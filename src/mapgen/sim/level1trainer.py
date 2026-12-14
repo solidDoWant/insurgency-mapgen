@@ -38,7 +38,7 @@ import numpy as np
 import optax
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import fingerprint
+from mapgen.sim import fingerprint, level0order
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
@@ -701,8 +701,10 @@ class _Trainer:
             "fire_rows": self.level1.fire_rows,
             "kit_stats": self.level1.kit_stats,
             "level0_state": self.level1.level0_state,
+            "conflict_rows": level0order.ROW_WIDTH,
             "team_counts": self.level1.team_counts,
             "respawn_lives": self.level1.respawn_lives,
+            "contract": self.level1.contract,
             "params": jax.tree.map(np.asarray, self.params),
             "optimizer": jax.tree.map(
                 np.asarray, flax.serialization.to_state_dict(self.state if state is None else state)
@@ -718,13 +720,18 @@ class _Trainer:
         if self.run_dir is None or not (self.run_dir / RESUME_FILE).is_file():
             raise Level1InputError("there is nothing to resume: the run folder has no resume file")
         state = flax.serialization.msgpack_restore((self.run_dir / RESUME_FILE).read_bytes())
-        for switch in ("fire_rows", "kit_stats", "level0_state", "team_counts", "respawn_lives"):
+        for switch in ("fire_rows", "kit_stats", "level0_state", "team_counts", "respawn_lives", "contract"):
             saved, now = bool(state.get(switch, False)), bool(getattr(self.level1, switch))
             if saved != now:
                 raise Level1InputError(
                     f"the run folder was saved with Level1Config.{switch} {'on' if saved else 'off'}: the network "
                     f"input has another width, so it cannot resume with it {'on' if now else 'off'}; start a new run"
                 )
+        if self.level1.level0_state and int(state.get("conflict_rows", 0)) != level0order.ROW_WIDTH:
+            raise Level1InputError(
+                f"the run folder was saved with {int(state.get('conflict_rows', 0))} conflict rows and the code has "
+                f"{level0order.ROW_WIDTH}: the network input has another width, so it cannot resume; start a new run"
+            )
         self.params = jax.tree.map(jnp.asarray, state["params"])
         missing = sorted(set(_head_layers(self.net)) - set(self.params["params"]))
         if missing:

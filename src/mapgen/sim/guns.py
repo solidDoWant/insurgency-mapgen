@@ -23,7 +23,9 @@ Sources of the filled values:
   take it from ``tests/fixtures/engine_golden.json`` (``rack.<weapon>.give.wait.ready``);
   ``weapon_m14``, ``weapon_m16a4``, ``weapon_mk18`` and ``weapon_mp5`` from the operator's measurement run
   ``/workspace/ops-logs/1452/run1/measure.json`` (builder ``sha-b031433df843``), which the regular engine
-  check does not repeat. A weapon with no measured rack keeps ``None`` and plays with a stand-in's
+  check does not repeat; ``weapon_akm``, ``weapon_rpk`` and ``weapon_sterling`` from the operator's
+  measurement run ``/workspace/ops-logs/2182/run1/measure.json`` (builder ``sha-89ad7d94ea7f``), where a
+  Security puppet was given each weapon. A weapon with no measured rack keeps ``None`` and plays with a stand-in's
   (`mapgen.sim.kits.rack_stand_ins`); with racking on, a weapon with neither refuses the run
   (`mapgen.sim.kits.missing_racks`).
 
@@ -66,7 +68,9 @@ class Gun:
     empty; firing interrupts the loading, and the shot comes `interrupt` seconds after.
 
     `rack` is the seconds from the first draw after a spawn or a resupply until the weapon can fire: the
-    draw racks it. Only a run with racking on reads it.
+    draw racks it. Only a run with racking on reads it. `draw` is the seconds from drawing the weapon (back
+    from a throw) until it can fire; `None` is not measured, and a weapon with no stand-in plays with
+    `mapgen.sim.level0order.DRAW_SECONDS`.
 
     Each round fires `pellets` pellets in a cone of half-angle `spread` (radians). A round reaches no
     target beyond `cutoff` units (`None`: no cutoff). `friendly` scales the chance that a round hits a
@@ -93,6 +97,7 @@ class Gun:
     cutoff: float | None = None
     friendly: float = 0.0
     rack: float | None = None
+    draw: float | None = None
     drop_partial: bool = False
 
     def missing(self) -> tuple[str, ...]:
@@ -180,14 +185,16 @@ MEASURED: Final[dict[str, Gun]] = {
     "weapon_mk18": _measured(empty=2.843, rack=2.25),
     "weapon_m14": _measured(empty=3.015, rack=1.5),
     "weapon_mp5": _measured(empty=2.343, rack=1.1718),
+    # The Insurgent kit weapons: measured rack times (see the module docstring); their reloads are not measured
+    # yet and come from a stand-in (`mapgen.sim.kits.STAND_INS`).
+    "weapon_akm": _measured(rack=2.0468),
+    "weapon_rpk": _measured(rack=2.1875),
+    "weapon_sterling": _measured(rack=2.6718),
     # The puppet has not measured the reloads of these weapons yet; they play with a stand-in's
     # (`mapgen.sim.kits.STAND_INS`).
     **{
         w: _measured()
         for w in (
-            "weapon_akm",
-            "weapon_rpk",
-            "weapon_sterling",
             "weapon_aks74u",
             "weapon_fal",
             "weapon_galil_sar",
@@ -199,6 +206,36 @@ MEASURED: Final[dict[str, Gun]] = {
         )
     },
 }
+
+# The measured draw time of each weapon: the ready time of a switch back from another weapon (``rack[]``, variant
+# ``redraw``, source ``give``) of the operator's engine runs in ``/workspace/ops-logs/3143/`` and
+# ``/workspace/ops-logs/2182/run1/``. A weapon not here has none measured.
+_DRAWS: Final[Mapping[str, float]] = {
+    **dict.fromkeys(
+        (
+            "weapon_akm",
+            "weapon_fal",
+            "weapon_galil_sar",
+            "weapon_l1a1",
+            "weapon_m4a1",
+            "weapon_mk18",
+            "weapon_m16a4",
+            "weapon_m14",
+            "weapon_mini14",
+            "weapon_sks",
+            "weapon_aks74u",
+            "weapon_m40a1",
+            "weapon_m590",
+        ),
+        0.7187,
+    ),
+    **dict.fromkeys(("weapon_m1a1", "weapon_sterling"), 0.7343),
+    "weapon_mp40": 0.7031,
+    **dict.fromkeys(("weapon_mp5", "weapon_ump45"), 0.6562),
+    "weapon_m249": 0.9062,
+    "weapon_rpk": 0.9375,
+}
+MEASURED.update({weapon: replace(gun, draw=_DRAWS[weapon]) for weapon, gun in MEASURED.items() if weapon in _DRAWS})
 
 TABLE_FILE: Final = Path(__file__).with_name("weapon_stats.json")
 

@@ -148,9 +148,8 @@ def test_every_played_weapon_has_a_rack_time_measured_or_from_its_class_stand_in
     assert missing_racks(["weapon_mosin", "weapon_akm", "weapon_m4a1"]) == ["weapon_mosin"]
 
 
-def test_an_insurgent_weapon_with_no_measured_rack_time_takes_its_class_stand_ins() -> None:
-    # The stand-ins of the operator's choice: the rifle, the machine gun and the smg of the same class.
-    expected = {"weapon_akm": "weapon_m4a1", "weapon_rpk": "weapon_m249", "weapon_sterling": "weapon_ump45"}
+def test_a_weapon_with_no_measured_rack_time_takes_its_class_stand_ins() -> None:
+    expected = {"weapon_aks74u": "weapon_m4a1", "weapon_mp40": "weapon_ump45"}
     for weapon in expected:
         assert GUNS[weapon].rack is None
     assert rack_stand_ins([*expected, "weapon_m14", "weapon_mosin"]) == expected
@@ -161,14 +160,22 @@ def test_an_insurgent_weapon_with_no_measured_rack_time_takes_its_class_stand_in
 def test_the_report_marks_each_stand_in_rack_time() -> None:
     racks = report_block()["racks"]
     assert isinstance(racks, dict)
-    for weapon, source in (
-        ("weapon_akm", "weapon_m4a1"),
-        ("weapon_rpk", "weapon_m249"),
-        ("weapon_sterling", "weapon_ump45"),
-    ):
-        assert racks[weapon] == {"from": source, "status": "stand-in"}
+    assert racks["weapon_aks74u"] == {"from": "weapon_m4a1", "status": "stand-in"}
     assert "weapon_m14" not in racks
     assert "weapon_m4a1" not in racks
+
+
+# The ready times after a give in the operator's rack run of the Insurgent kit weapons.
+INSURGENT_RACKS = {"weapon_akm": 2.0468, "weapon_rpk": 2.1875, "weapon_sterling": 2.6718}
+
+
+def test_the_insurgent_kit_weapons_play_with_their_measured_rack_times() -> None:
+    weapons = sorted(INSURGENT_RACKS)
+    assert rack_stand_ins(weapons) == {}
+    assert [g.rack for g in kit_guns(weapons)] == [INSURGENT_RACKS[w] for w in weapons]
+    racks = report_block()["racks"]
+    assert isinstance(racks, dict)
+    assert not set(weapons) & set(racks)
 
 
 def test_the_rack_times_of_the_golden_weapons_are_their_measured_ready_times_after_a_give_and_a_resupply() -> None:

@@ -70,6 +70,9 @@ LEVEL0: Final[dict[str, Source]] = {
     "recoil_settled": OWN,
     "magazines": OWN,
     "weapon_wait": OWN,
+    # The launcher in the bot's hands: out or away, and a switch under way. It knows both, as it knows its ammunition.
+    "launcher_out": OWN,
+    "launcher_switching": OWN,
     # The stat vector of its own weapon (`level0loadout.weapon_vectors`): the TUG table's values of the played
     # weapon (`weapon_stats.gun_vector`), its gun row and kit recoil values, and the damage the hit model lands
     # for the drawn ammo, with 0 in the columns the episode does not play. What a player knows of the gun in hand.
@@ -82,6 +85,9 @@ LEVEL0: Final[dict[str, Source]] = {
     "urgency": K,
     # The level-0 order: level 1 gives it, as it gives the route.
     "order": K,
+    # What the conflict rows did to the order this step: the bot's own state decides them.
+    "conflict_flag": OWN,
+    "conflict_rows": OWN,
 }
 
 LEVEL1: Final[dict[str, Source]] = {
@@ -184,6 +190,20 @@ LEVEL1: Final[dict[str, Source]] = {
     # gives a place, not a kit), from `weapon_stats.played_kit_vectors`.
     "own_kit": OWN,
     "enemy_kit": M,
+    # Reserved columns of the contract switch, all 0 for now. A teammate's velocity is seen, else told after the
+    # share delay; its goal, class and kit come over the team channel. The rest is the bot's own:
+    # the allowed items are what the class gives, the resupply timer, budget and pending flag its own
+    # state.
+    "ally_velocity": T,
+    "ally_known": T,
+    "ally_report_age": T,
+    "ally_next_waypoint": T,
+    "ally_class": T,
+    "ally_kit": T,
+    "resupply_in": OWN,
+    "supply_budget": OWN,
+    "kit_change_pending": OWN,
+    "allowed_items": OWN,
 }
 
 LEVEL2: Final[dict[str, Source]] = {

@@ -79,6 +79,7 @@ NO_CONFLICT_ROWS = [
     (13, {"fire": True}),
     (14, {"throw_kind": 0, "throw_area": 3, "has_move_point": True, "move_point": (100.0, 0.0, 0.0), "speed": RUN}),
     (27, {"has_pickup": True, "pickup_point": FAR_ITEM, "crouch": True, "speed": WALK}),
+    *[(held, {"fire": True}) for held in range(31, 36)],
 ]
 
 
@@ -260,21 +261,21 @@ def test_same_primitive_includes_the_hold() -> None:
     assert bool(lo.same_primitive(idle, _order(primitive=NO_PRIMITIVE, primitive_hold=0.4)))
 
 
-def test_the_row_vector_is_thirty_wide_with_none_first() -> None:
-    assert lo.ROW_WIDTH == 30
+def test_the_row_vector_is_sized_for_the_final_table_with_none_first() -> None:
+    assert lo.ROW_WIDTH == 36
     _, flag, rows = lo.resolve(_order(), _ctx())
     assert int(flag) == lo.KEPT
     np.testing.assert_array_equal(np.asarray(rows), np.asarray(lo.row_one_hot(0)))
     _, flag, rows = lo.resolve(_order(fire=True, speed=SPRINT), _ctx())
     assert int(flag) == lo.DROPPED
     np.testing.assert_array_equal(np.asarray(rows), np.asarray(lo.row_one_hot(16)))
-    assert rows.shape == (30,)
+    assert rows.shape == (36,)
 
 
 def test_resolve_applies_every_row_that_can_change_an_order() -> None:
     unchanged = {row for row, _ in NO_CONFLICT_ROWS}
-    assert len(lo.ROW_RULES) == lo.ROWS == 29
-    assert sorted(set(lo.APPLY_ORDER) | unchanged) == list(range(1, 30))
+    assert len(lo.ROW_RULES) == lo.ROWS == 35
+    assert sorted(set(lo.APPLY_ORDER) | unchanged) == list(range(1, 36))
     assert not set(lo.APPLY_ORDER) & unchanged
 
 

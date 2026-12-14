@@ -65,7 +65,7 @@ from mapgen.sim.level0orderinput import PRIMITIVE_HOLDS
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 
 SCHEMA_NAME: Final = "positional_exam"
-SCHEMA_VERSION: Final = 6
+SCHEMA_VERSION: Final = 7
 RESULTS_NAME: Final = "positional_exam.json"
 KINDS: Final = POSITIONAL_KINDS
 EXAM_SEED: Final = 20264

@@ -1517,6 +1517,17 @@ The seventh rack run of the operator (builder `sha-b09c88812625`) measured racki
 - "Ready" is the time from the draw until the weapon can fire. The extra time of the rack is the ready time after a give, less the ready time of a redraw (`rack_extra` `draw_seconds`).
 - The draw starts the rack. When the player holds fire from the draw, the shot comes in the tick in which the rack ends, or one tick later. So the press of fire does not start the rack, and it does not make the rack shorter. The time from the press to the shot over a redraw (`rack_extra` `fire_seconds`) is the extra time of the rack, less one tick.
 - A give and a resupply give the same times for every weapon. A picked-up weapon has the times of a redraw: its extra time is 0.0.
+- The simulator plays the redraw time of each weapon as its draw time (`Gun.draw`): when the gun can fire again after a throw. A weapon with no measured redraw takes the time of its stand-in (`mapgen.sim.kits.STAND_INS`), and a weapon with neither takes the m4a1's. The measurement is a switch back from another weapon, not from a grenade. The operator expects both to be the same, so the throw uses this time too.
+- The redraw ready times that the simulator plays (s), from the engine runs of the operator in `/workspace/ops-logs/3143/` and `/workspace/ops-logs/2182/run1/`:
+
+  | Weapons | Draw time (s) |
+  | --- | --- |
+  | ak74, akm, fal, galil_sar, l1a1, m4a1, mk18, m16a4, m14, mini14, sks, aks74u, m40a1, m590 | 0.7187 |
+  | m1a1, sterling | 0.7343 |
+  | mp40 | 0.7031 |
+  | mp5, ump45 | 0.6562 |
+  | m249 | 0.9062 |
+  | rpk | 0.9375 |
 - The kit try bought a class kit that held two firearms, `weapon_mp5` and `weapon_model10`. After a respawn and after a resupply, the puppet drew each one in turn. The second one could fire 1.1875 s after the respawn or the resupply. These two weapons are not among the five weapons above, so the kit time does not show the rack time of the five.
 - The fire-cycle and reload values above contain no rack. Before its first shot, and before it presses reload, the plugin waits until the weapon can fire, and the rack ends before that time. The fire-cycle step taps its first shot because a bolt-action or pump-action weapon fires only when the trigger is let go. This tap is not a rack.
 
@@ -1651,7 +1662,7 @@ The theater has no field with these names. One fitted `engagement_correction` mu
 
 The gun table (`mapgen.sim.guns.GUNS`) is built by `weapon_stats.row` from the stat table of the TUG theater (`weapon_stats.json`): the time between shots, the magazine size, the spare magazines and the kind of reload. The engine-measured fields come from `guns.MEASURED`. The table holds the five measured weapons and the weapons of the engine-baseline kits. Against the stock theater, the TUG theater changes only the spare magazines: one more for each rifle and submachine gun (4, not 3), and two more for the `weapon_m249` and the `weapon_rpk` (3, not 1). The fire cycle and magazine size of every weapon of the table are the same in both theaters, so the measured fire cycles, magazines and reloads of "Measured weapon values" still hold. The kit rows of `kit_values.json` take the same values from the stat table (`python -m mapgen.sim.weapon_stats --kit-values`); only the ammunition of the `weapon_m590` and the `weapon_toz` differs (`4buckshot`, not `buckshot`).
 
-With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rack`) after a spawn, a respawn or a resupply. The rack time is the "ready" time after a give. The scripted agents of both sides stay where they are until that time ends. A policy sees the wait in its observation. The first shot marks the gun racked. The simulator gives each agent one gun, so it has no redraw time.
+With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rack`) after a spawn, a respawn or a resupply. The rack time is the "ready" time after a give. The scripted agents of both sides stay where they are until that time ends. A policy sees the wait in its observation. The first shot marks the gun racked. The simulator gives each agent one gun, so it has no redraw time, except the draw after a level-0 throw (`Gun.draw`).
 
 | Weapon | Rack time (s) | Source |
 |---|---|---|
@@ -1664,8 +1675,11 @@ With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rac
 | `weapon_m16a4` | 2.25 | the same run |
 | `weapon_mk18` | 2.25 | the same run |
 | `weapon_mp5` | 1.1718 | the same run |
+| `weapon_akm` | 2.0468 | `/workspace/ops-logs/2182/run1/measure.json`, builder `sha-89ad7d94ea7f` |
+| `weapon_rpk` | 2.1875 | the same run |
+| `weapon_sterling` | 2.6718 | the same run |
 
-The other weapons have no measured rack time. The operator decided that they take the rack time of a measured weapon of the same class, the same stand-in that gives their missing reload times (`mapgen.sim.kits.STAND_INS`). For example, `weapon_akm` takes the time of `weapon_m4a1`, `weapon_rpk` the time of `weapon_m249`, and `weapon_sterling` the time of `weapon_ump45`. The calibration report marks each of these weapons as `stand-in` in `kits.racks`. If the switch is on and a weapon has no measured rack time and no stand-in (for example `weapon_mosin`), the run stops with an error that names the weapon.
+The other weapons have no measured rack time. The operator decided that they take the rack time of a measured weapon of the same class, the same stand-in that gives their missing reload times (`mapgen.sim.kits.STAND_INS`). For example, `weapon_aks74u` takes the time of `weapon_m4a1`, and `weapon_mp40` the time of `weapon_ump45`. The calibration report marks each of these weapons as `stand-in` in `kits.racks`. If the switch is on and a weapon has no measured rack time and no stand-in (for example `weapon_mosin`), the run stops with an error that names the weapon.
 
 Movement (`mapgen.sim.movement`) reads its speeds from the values file. Simulated players move as the puppets of the engine baselines do. They run, and sprint only when the order asks for a speed above the run speed (`limits.SPRINT_ABOVE`). A sprint is a standing step above that, and it turns at the theater's sprint limit:
 
@@ -1718,7 +1732,7 @@ The `lo` and `hi` of each value are in the table under `scales`. They are the sm
 
 The table stores the layout and its version (`weapon_stats.LAYOUT_VERSION`) under `layout`. `weapon_stats.load` refuses a table for another layout. `weapon_stats.fingerprint` is the sha256 of the layout and the scales.
 
-Level 0 reads the vector of the learner's own weapon and the armour vector of the armour class that it reads off the target, behind `episode_loadout` (`level0loadout.weapon_vectors` and `armour_vectors`, see [the trainer guide](../dev/sim-trainer.md)). Until the episode plays the drawn gun, only the damage columns follow the draw. A column the episode does not play reads 0. A level-0 checkpoint trained with these inputs records `weapon_stats.fingerprint` and the marker `weapon_draw` in its layout.
+Level 0 reads the vector of the learner's own weapon and the armour vector of the armour class that it reads off the target, behind `episode_loadout` (`level0loadout.weapon_vectors` and `armour_vectors`, see [the trainer guide](../dev/sim-trainer.md)). Until the episode plays the drawn gun, only the damage columns follow the draw. A column the episode does not play reads 0. A level-0 checkpoint trained with these inputs records `weapon_stats.fingerprint` and the marker `weapon_draw` in its layout. With `weapon_draw`, the episode plays the drawn gun with its perturbed stats, and the marker reads `drawn_gun`.
 
 | Values | Source | Scale |
 |---|---|---|

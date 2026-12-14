@@ -31,7 +31,7 @@ SCHEMA_NAME: Final = "checkpoint-fingerprint"
 SCHEMA_VERSION: Final = 1
 SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # The order input of a level-0 network that takes orders (`TrainConfig.orders`); a network that does not records 0.
-ORDER_INTERFACE_VERSION: Final = 1
+ORDER_INTERFACE_VERSION: Final = 2
 
 if TYPE_CHECKING:
     from mapgen.sim.level1env import Level1Config
@@ -83,8 +83,10 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
     from mapgen.sim import (  # noqa: PLC0415
         grenadestage,
         human_limits,
+        level0draw,
         level0exam,
         level0loadout,
+        level0weapons,
         rays,
         settings,
         trainer,
@@ -100,6 +102,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
                 config.urgency,
                 config.ladder_training,
                 orders=config.orders,
+                launcher=config.launcher is not None,
             ),
             "senses": config.senses,
             "weapon_lowering": config.weapon_lowering,
@@ -108,6 +111,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             "ladder_training": config.ladder_training,
             # Only a run with orders records the key, so a checkpoint of an older run compares as it did.
             **({"orders": True} if config.orders else {}),
+            # Likewise the launcher inputs (out, switch under way).
+            **({"launcher": True} if config.launcher is not None else {}),
         },
         "rays": {
             "inputs": rays.ray_features(config.rays),
@@ -128,12 +133,23 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             "crouch": trainer.CROUCH_CHOICES,
         },
     }
+    if config.launcher is not None:
+        layout["action_heads"]["switch"] = trainer.SWITCH_CHOICES
     if config.episode_loadout:
         # The loadout inputs are the weapon and armour stat vectors: their layout and their scales are the input's.
         layout["observation"]["weapon_stats"] = weapon_stats.fingerprint(weapon_stats.load())
         # Which values of the vector follow the episode's draw: a checkpoint that learnt that only the damage
         # changes cannot read a vector whose gun values change too.
-        layout["observation"]["weapon_draw"] = level0loadout.WEAPON_DRAW
+        # The run switch, not the gun mode: the curriculum's stages fingerprint the run's config, whose `guns` is not
+        # the stage's, and every gun stage of a run with the switch plays the drawn gun.
+        drawn_gun = config.weapon_draw
+        layout["observation"]["weapon_draw"] = level0weapons.WEAPON_DRAW if drawn_gun else level0loadout.WEAPON_DRAW
+        if drawn_gun:
+            # The weapons the run draws and those held out of it: another pool is another training distribution.
+            drawn = level0weapons.pool()
+            layout["observation"]["weapon_pool"] = list(drawn.weapons)
+            layout["observation"]["weapon_held_out"] = sorted(level0draw.DrawConfig().held_out)
+            layout["observation"]["weapon_perturbation"] = list(drawn.perturbation)
         # The columns the run's gun mode fills: a checkpoint that read 0 in a column cannot read it filled.
         layout["observation"]["weapon_played_columns"] = list(level0loadout.played_columns(config.guns))
     if throw_head:
@@ -166,6 +182,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
     from mapgen.sim import (  # noqa: PLC0415
         areafeatures,
         grenadeperception,
+        level0order,
+        level1contract,
         level1exam,
         level1heads,
         level1hints,
@@ -202,6 +220,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             if config.kit_stats
             else None,
             "level0_state": config.level0_state,
+            # The width of the conflict-row one-hot the own-state input holds when `level0_state` is on.
+            **({"conflict_rows": level0order.ROW_WIDTH} if config.level0_state else {}),
             "team_sizes": list(config.team_sizes()),
             "window_seconds": level1observations.WINDOW_SECONDS,
             "units": areafeatures.UNITS,
@@ -238,6 +258,11 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             "throw_kinds": list(level1heads.THROW_KINDS),
         },
     }
+    if config.contract:
+        # Present only with the switch on, so a layout without it keeps its bytes.
+        observation: dict[str, Any] = layout["observation"]  # type: ignore[assignment]
+        observation["contract"] = level1contract.FIELDS_LAYOUT
+        observation["area_features"] = [*areafeatures.FEATURES, *level1contract.AREA_COLUMNS]
     if params is not None:
         layout["input_widths"] = level1_input_widths(params)
     # How late level 1's orders reach level 0 changes what an order does, not the network's shape. The gun rows:
@@ -312,9 +337,10 @@ def order_interface_refusal(checkpoint: Path, config: TrainConfig) -> str | None
     found = None if stored is None else stored.get("layout", {}).get("order_interface")
     if found == ORDER_INTERFACE_VERSION:
         return None
+    what = "the observation without orders" if not found else f"order interface {found!r}"
     return (
-        f"{checkpoint} was trained on the observation without orders (order interface {found!r}, this run "
-        f"needs {ORDER_INTERFACE_VERSION}): train the level-0 stages again"
+        f"{checkpoint} was trained on {what}, this run needs order interface {ORDER_INTERFACE_VERSION}: "
+        "train the level-0 stages again"
     )
 
 

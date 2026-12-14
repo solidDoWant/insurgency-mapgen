@@ -213,8 +213,10 @@ def jax_round_damage(
     aim_height: Any,
     yaw_error: Any,
     pitch_error: Any,
+    damage_factor: Any = None,
 ) -> tuple[Any, Any]:
-    """`round_damage` in JAX, on the arrays of a `HitGroupMap` and a `DamageTable` (as float32 device arrays)."""
+    """`round_damage` in JAX, on the arrays of a `HitGroupMap` and a `DamageTable` (as float32 device arrays). With
+    `damage_factor` (one per round), each round's damage is scaled by it before the cap at full health."""
     across = _offsets(distance, yaw_error, jnp)
     up = aim_height + _offsets(distance, pitch_error, jnp)
     col = jnp.round((across - left) / step).astype(jnp.int32)
@@ -225,7 +227,12 @@ def jax_round_damage(
     group = jnp.where(inside, found, MISS)
     curve = _jax_interp(distance, distances[shooter], damages[shooter])
     factor = jnp.take_along_axis(factors[shooter], jnp.maximum(group, 0)[..., None], axis=-1)[..., 0]
-    lost = jnp.floor(jnp.minimum(curve * factor, bullet_damage.FULL_HEALTH) + 0.5)
+    if damage_factor is None:
+        lost = jnp.floor(jnp.minimum(curve * factor, bullet_damage.FULL_HEALTH) + 0.5)
+    else:
+        from mapgen.sim.level0draw import scale_damage  # noqa: PLC0415
+
+        lost = jnp.floor(scale_damage(curve * factor, damage_factor) + 0.5)
     return group, jnp.where(group == MISS, 0.0, lost)
 
 
