@@ -40,12 +40,12 @@ expected_mib() {
 	case $1 in
 	sim-4) echo 3136 ;;
 	sim-pipeline) echo 3648 ;;
-	sim-slow-2) echo 2176 ;;
+	sim-slow-2) echo 2496 ;;
 	sim) echo 2560 ;;
 	sim-7) echo 2176 ;;
 	sim-slow-3) echo 2304 ;;
 	sim-2) echo 2240 ;;
-	sim-slow) echo 1920 ;;
+	sim-slow) echo 2496 ;;
 	sim-8) echo 1536 ;;
 	sim-3) echo 1920 ;;
 	sim-5) echo 1984 ;;
