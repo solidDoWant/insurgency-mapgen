@@ -260,6 +260,7 @@ SIM_8_TESTS += tests/sim/test_jax_resupply.py
 SIM_8_TESTS += tests/sim/test_jax_spread.py
 SIM_8_TESTS += tests/sim/test_movementexam.py
 SIM_8_TESTS += tests/sim/test_positionalexam.py
+SIM_8_TESTS += tests/sim/test_positionalhold.py
 SIM_9_TESTS :=
 SIM_9_TESTS += tests/generate/test_sim_screen.py
 SIM_9_TESTS += tests/sim/test_aot.py

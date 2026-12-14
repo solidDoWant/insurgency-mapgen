@@ -268,6 +268,7 @@ class MotorState(NamedTuple):
     primitive_point: Any  # 3
     primitive_side: Any
     primitive_since: Any
+    primitive_hold: Any  # seconds the current primitive holds its spot; a new hold restarts it
     origin: Any  # 3: where the current primitive began
     fired: Any
     track_times: Any  # TRACK_HISTORY: times of the aim target's last positions, newest first, NaN when empty
@@ -462,6 +463,7 @@ def motor_state(position: Any, yaw: Any = 0.0, pitch: Any = 0.0, knobs: Level0Kn
         primitive_point=zero3,
         primitive_side=jnp.int32(1),
         primitive_since=jnp.float32(0.0),
+        primitive_hold=jnp.float32(PEEK_HOLD),
         origin=pos,
         fired=jnp.bool_(False),
         track_times=jnp.full(TRACK_HISTORY, jnp.nan, jnp.float32),
@@ -628,10 +630,12 @@ def motor_step(  # noqa: PLR0915, PLR0917
     and cannot fire until `RAISE_SECONDS` after the cause ends.
     """
     pos = state.position
+    hold = jnp.float32(PEEK_HOLD if peek_hold is None else peek_hold)
     same_primitive = (
         (intent.primitive == state.primitive)
         & (intent.primitive_side == state.primitive_side)
         & jnp.all(intent.primitive_point == state.primitive_point)
+        & (hold == state.primitive_hold)
     ) | ((intent.primitive == NO_PRIMITIVE) & (state.primitive == NO_PRIMITIVE))
     since = jnp.where(same_primitive, state.primitive_since, now)
     origin = jnp.where(same_primitive, state.origin, pos)
@@ -649,7 +653,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
         primitive_speed,
         now + dt - since,
         yaw_to_point,
-        PEEK_HOLD if peek_hold is None else peek_hold,
+        hold,
     )
     goal = jnp.where(intent.has_move_point, intent.move_point, walk_to)
     has_goal = intent.has_move_point | ((intent.move_to >= 0) & has_walk_to)
@@ -770,6 +774,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
         primitive_point=intent.primitive_point,
         primitive_side=intent.primitive_side.astype(jnp.int32),
         primitive_since=since,
+        primitive_hold=hold,
         origin=origin,
         fired=intent.fire & on_target & ~sliding & can_fire,
         track_times=track_times,
