@@ -1650,8 +1650,11 @@ class JaxCheckpointRules:
         # A capture or the end of a counterattack fills the pool and restarts the countdown.
         pool = jnp.where(refill, size, own["pool"])
         countdown = jnp.where(refill, first, own["countdown"])
-        infinite = live & (own["phase"] == _COUNTER) & (infinite_setting > 0)
-        respawn_at = jnp.where(died & ((pool > 0) | infinite), tick + delay, own["respawn_at"])
+        # The game's counterattack flag is set from the capture through the delay and the counterattack; each death in
+        # it refills the pool to its size plus one.
+        infinite = live & ((own["phase"] == _COUNTER_WAIT) | (own["phase"] == _COUNTER)) & (infinite_setting > 0)
+        pool = jnp.where(infinite & died.any(), size + 1, pool)
+        respawn_at = jnp.where(died & (pool > 0), tick + delay, own["respawn_at"])
         low = live & (pool <= low_line)
         countdown = jnp.where(low, countdown - 1, countdown)
         reinforce = low & (countdown <= 0) & ((pool <= 0) | (pool < low_line))
@@ -1662,7 +1665,7 @@ class JaxCheckpointRules:
         places = self._sizes[stage, 1]
         due = dead & (respawn_at <= tick) & (places > 0)
         area = self._places[stage, 1, self._defender_rank % jnp.maximum(places, 1)]
-        pool = jnp.where(infinite, pool, jnp.maximum(pool - due.sum().astype(jnp.int32), 0))
+        pool = jnp.maximum(pool - due.sum().astype(jnp.int32), 0)
         respawn_at = jnp.where(due, _NEVER_TICK, respawn_at)
         core = batch.place_round(core, due, area)
         own = {**own, "pool": pool, "countdown": countdown, "respawn_at": respawn_at, "was_alive": core["alive"]}
@@ -1683,7 +1686,8 @@ class JaxCheckpointRules:
             state["defenders_pool"] = pool
             state["defenders_countdown"] = np.asarray(own["countdown"]).astype(np.int64) * TICK
             state["defenders_countdown_running"] = pool <= int(self._lives_limits[1])
-            counter = np.asarray(own["phase"]) == _COUNTER
+            phase = np.asarray(own["phase"])
+            counter = (phase == _COUNTER_WAIT) | (phase == _COUNTER)
             state["defenders_pool_infinite"] = counter & bool(self._lives_limits[5])
         return state
 

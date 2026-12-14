@@ -62,8 +62,9 @@ below that line, the pool gains a quarter of its size (integer division) and
 every dead defender gets one more life and a respawn. A capture and the end of
 a counterattack fill the pool again and restart the countdown at
 `reinforce_time`. With `counterattack_infinite_pool` the pool is unbounded while the
-counterattack runs (the plugin's `sm_respawn_counterattack_type 2`): every death then respawns after
-`respawn_delay` and costs no life. Not modelled: the plugin's random 0 to 1 s added to each
+game's counterattack flag is set, from the capture through the delay and the counterattack (the plugin's
+`sm_respawn_counterattack_type 2`): each death then refills the pool to its size plus one, and the respawn
+takes one life off as usual. Not modelled: the plugin's random 0 to 1 s added to each
 delay, its limit of one bot respawn each second, and its countdown hints.
 """
 
@@ -367,6 +368,11 @@ class CheckpointRules:
         if mask.any():
             batch.place(mask, areas)
 
+    def _counter_window(self) -> Bools:
+        """Rounds where the game's counterattack flag is set: from the capture through the delay and the counterattack."""
+        result: Bools = (self.phase == _COUNTER_WAIT) | (self.phase == _COUNTER)
+        return result
+
     def _lives(self, batch: Batch, now: float) -> None:
         s = self.settings
         tick = round(now / TICK)
@@ -375,9 +381,11 @@ class CheckpointRules:
         defends = ~self.team_attacks[None, :]
         dead = ~batch.alive & defends & live[:, None]
         died = dead & self._was_alive
-        # With an infinite counterattack pool every death during the counterattack respawns and costs no life.
-        infinite = live & (self.phase == _COUNTER) & s.counterattack_infinite_pool
-        self.respawn_at = np.where(died & ((self.pool > 0) | infinite)[:, None], tick + delay, self.respawn_at)
+        # With an infinite counterattack pool each death while the game's counterattack flag is set (the delay and
+        # the counterattack itself) refills the pool to its size plus one; the respawn then takes one life off.
+        infinite = live & self._counter_window() & s.counterattack_infinite_pool
+        self.pool = np.where(infinite & died.any(axis=1), self._pool_size + 1, self.pool)
+        self.respawn_at = np.where(died & (self.pool > 0)[:, None], tick + delay, self.respawn_at)
         low = live & (self.pool <= self._low)
         self.countdown = np.where(low, self.countdown - 1, self.countdown)
         reinforce = low & (self.countdown <= 0) & ((self.pool <= 0) | (self.pool < self._low))
@@ -397,8 +405,7 @@ class CheckpointRules:
             for a in np.flatnonzero(due):
                 mask[r, a] = True
                 areas[r, a] = places[int(rank[a]) % len(places)]
-            if not infinite[r]:
-                self.pool[r] = max(0, int(self.pool[r]) - int(due.sum()))
+            self.pool[r] = max(0, int(self.pool[r]) - int(due.sum()))
         self.respawn_at = np.where(mask, _NEVER, self.respawn_at)
         if mask.any():
             batch.place(mask, areas)
@@ -416,7 +423,7 @@ class CheckpointRules:
             state["defenders_pool"] = self.pool.copy()
             state["defenders_countdown"] = self.countdown * TICK
             state["defenders_countdown_running"] = self.pool <= self._low
-            state["defenders_pool_infinite"] = (self.phase == _COUNTER) & self.settings.counterattack_infinite_pool
+            state["defenders_pool_infinite"] = self._counter_window() & self.settings.counterattack_infinite_pool
         return state
 
     # -- results ---------------------------------------------------------
