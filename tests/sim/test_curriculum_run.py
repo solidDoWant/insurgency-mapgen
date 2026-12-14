@@ -15,7 +15,7 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.report import live
-from mapgen.sim import curriculum_run
+from mapgen.sim import curriculum_run, fingerprint
 from mapgen.sim.curriculum import (
     LEVEL0_AIM,
     LEVEL0_GRENADES,
@@ -267,7 +267,7 @@ def test_a_level0_run_with_orders_trains_every_stage_on_the_order_input(tmp_path
     assert len(run.results) == 5
     for step in (3, 10, 14, 18, 22):
         sidecar = json.loads((folder / "checkpoints" / f"step-{step:08d}.fingerprint.json").read_text())
-        assert sidecar["layout"]["order_interface"] == 5
+        assert sidecar["layout"]["order_interface"] == fingerprint.ORDER_INTERFACE_VERSION
         assert sidecar["layout"]["observation"]["orders"] is True
 
 

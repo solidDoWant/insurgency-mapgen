@@ -232,6 +232,16 @@ def test_a_checkpoint_of_the_order_interface_before_the_ray_ring_fix_is_refused(
         pin_level0(_checkpoint(tmp_path, old), examiner=_no_exams)
 
 
+def test_a_checkpoint_with_a_ray_ring_cast_before_the_hull_fix_is_refused_whatever_its_orders(tmp_path: Path) -> None:
+    def old(document: dict[str, Any]) -> None:
+        del document["layout"]["rays"]["cast"]
+
+    with pytest.raises(Level0PinError, match=r"layout field `rays` differs"):
+        pin_level0(_checkpoint(tmp_path, old), examiner=_no_exams)
+    plain = fingerprint.level0_fingerprint(TrainConfig(orders=False))
+    assert "cast" not in plain["layout"]["rays"]
+
+
 def test_the_pinned_switches_are_those_the_checkpoint_was_trained_with(tmp_path: Path) -> None:
     plain = pin_level0(_checkpoint(tmp_path / "a"), examiner=_no_exams)
     assert plain.switches == Level0Switches(weapon_lowering=True)

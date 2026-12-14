@@ -35,6 +35,8 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # (`mapgen.sim.level0io.level0_features`). 4: with `ladder_training` the input holds the order's next link.
 # 5: the ray ring is no longer zeroed on a map with a hull field.
 ORDER_INTERFACE_VERSION: Final = 5
+# The way level 0's environment casts the ray ring; a checkpoint with a ring of another version reads other values.
+RAY_CAST_VERSION: Final = 2
 
 if TYPE_CHECKING:
     from mapgen.sim.level1env import Level1Config
@@ -137,6 +139,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             "ring_encoder": config.ring_encoder,
             "floor_scale": rays.FLOOR_SCALE,
             "range": rays.RANGE,
+            # Only a run with a ring records the key. 2: a map with a hull field is no longer cast as all zeros.
+            **({"cast": RAY_CAST_VERSION} if config.rays > 0 else {}),
         },
         "order_interface": ORDER_INTERFACE_VERSION if config.orders else 0,
         "action_heads": {
