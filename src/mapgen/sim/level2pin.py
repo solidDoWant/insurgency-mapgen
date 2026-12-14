@@ -100,6 +100,7 @@ def _level1_config(stored: Mapping[str, Any]) -> Level1Config:
         heads=bool(named - {"urgency"}),
         urgency="urgency" in named,
         level0_state=observation.get("level0_state", False),
+        contract="contract" in observation,
     )
 
 

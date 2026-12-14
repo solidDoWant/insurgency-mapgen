@@ -108,11 +108,15 @@ from mapgen.sim.level0hook import (
     under_order_rules,
 )
 from mapgen.sim.level0tables import region_hull_field
+from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1hints import EnemyHints
+from mapgen.sim.level1order import FIELDS as ORDER_FIELDS
+from mapgen.sim.level1order import GoalOrder, HeldOrder, OrderError, hold_order, order_rows
 from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.movement import RUN_SPEED
+from mapgen.sim.ordercontract import URGENCIES
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
@@ -157,8 +161,6 @@ SETTING_NAMES: Final = (
     "wave_dpr_attackers",
     "wave_dpr_defenders",
 )
-# The urgencies level 1 may choose for an order (the settings the level-0 exams judge): take no risk, balance, go fast.
-URGENCIES: Final = (0.0, 0.5, 1.0)
 SCRIPTED_URGENCY: Final = 0.5
 Opponents = Literal["passive", "shooting", "goals"]
 
@@ -243,6 +245,15 @@ class Level1Config:
     # The seconds an order of level 1 takes to reach level 0 (the measured live delay). It takes effect at the
     # first level-0 step at or after the delay (`mapgen.sim.level0hook.latency_steps`): one step at the default.
     order_latency: float = 0.0625
+    # The contract switch: the observation holds the input columns that the level-2 order and the loadout inputs fill
+    # later (`mapgen.sim.level1contract`: the ally rows, the resupply and kit inputs), at their final width and all 0.
+    # Off: the fields are None and nothing changes. With it on, each bot also holds the order of level 2 or of the
+    # task (`mapgen.sim.level1order`, given by `Level1Env.set_order`), and the observation gets its goal and utility
+    # rows. The urgency is then the order's, an input of level 1 only, so the urgency switch must be off.
+    contract: bool = False
+    # The urgency of every task a stage of this config builds (`level1exam.group_inputs`), in [0, 1]. None: each
+    # task's urgency is drawn from its own stream. Only the order reads it, so it changes nothing without the contract.
+    task_urgency: float | None = None
 
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
@@ -259,6 +270,10 @@ class Level1Config:
             raise Level1EnvError("order_latency must be at least 0 seconds")
         if not self.episode_seconds >= DECISION_STEP:
             raise Level1EnvError("episode_seconds must be at least one decision step")
+        if self.task_urgency is not None and not 0.0 <= self.task_urgency <= 1.0:
+            raise Level1EnvError(f"task_urgency {self.task_urgency} is outside [0, 1]")
+        if self.contract and self.urgency:
+            raise Level1EnvError("with the contract on, the order sets the urgency: level 1 has no urgency head")
         if self.opponents not in ("passive", "shooting", "goals"):
             raise Level1EnvError(f"opponents must be 'passive', 'shooting' or 'goals', not {self.opponents!r}")
 
@@ -512,6 +527,37 @@ class Observation(NamedTuple):
     # Never a weapon name or index.
     own_kit: Any = None
     enemy_kit: Any = None
+    # With `Level1Config.contract` (else None), reserved at their final width (`mapgen.sim.level1contract`) and 0
+    # until the parts that fill them exist. R x L x L (x 3, x width): each teammate's velocity, next waypoint,
+    # class and reported kit, seen or told after the share delay, with a known flag (0: no report yet) and the report's
+    # age in seconds. The resupply-zone and ally-goal flags are the last columns of `area_features`
+    # (`level1contract.AREA_COLUMNS`). R x L: seconds until the resupply is ready, the supply budget left and
+    # the kit-change-pending flag. R x L x width: the summary of the items the class allows.
+    ally_velocity: Any = None
+    ally_known: Any = None
+    ally_report_age: Any = None
+    ally_next_waypoint: Any = None
+    ally_class: Any = None
+    ally_kit: Any = None
+    resupply_in: Any = None
+    supply_budget: Any = None
+    kit_change_pending: Any = None
+    allowed_items: Any = None
+    # With `Level1Config.contract` (else None), the bot's own order (`mapgen.sim.level1order`), positions relative to
+    # the bot in units. The goal row, R x L: the kind (x 4, one-hot over `level1order.GOALS`, all 0 with no goal), the
+    # centre of X (x 3), the urgency, the next 3 waypoints (x 3 x 3), the watch point (x 3, 0 with no watch), its
+    # flag and the seconds since the order arrived. The utility row: the kind (x 3, one-hot over
+    # `level1order.UTILITY_KINDS`), the centre of Y (x 3) and the order's age; all 0 with no utility order.
+    order_kind: Any = None
+    order_center: Any = None
+    order_urgency: Any = None
+    order_waypoints: Any = None
+    watch_point: Any = None
+    has_watch: Any = None
+    order_age: Any = None
+    utility_kind: Any = None
+    utility_center: Any = None
+    utility_age: Any = None
 
 
 class _Snapshot(NamedTuple):
@@ -563,6 +609,22 @@ class OwnState(NamedTuple):
     conflict_rows: Any = None
     # With `Level1Config.fire_rows` (else None): R x L, how many flames burn on the learner itself, which it feels.
     own_flames: Any = None
+    # With `Level1Config.contract` (else None): the reserved resupply and kit columns of `Observation`.
+    resupply_in: Any = None
+    supply_budget: Any = None
+    kit_change_pending: Any = None
+    allowed_items: Any = None
+    # With `Level1Config.contract` (else None): the goal and utility rows of `Observation`.
+    order_kind: Any = None
+    order_center: Any = None
+    order_urgency: Any = None
+    order_waypoints: Any = None
+    watch_point: Any = None
+    has_watch: Any = None
+    order_age: Any = None
+    utility_kind: Any = None
+    utility_center: Any = None
+    utility_age: Any = None
 
 
 class Perception(NamedTuple):
@@ -622,6 +684,13 @@ class TeamChannels(NamedTuple):
     reinforce_hint_age: Any = None
     reinforce_arrived_ago: Any = None
     ally_saw_grenade: Any = None
+    # With `Level1Config.contract` (else None): the reserved ally columns of `Observation`.
+    ally_velocity: Any = None
+    ally_known: Any = None
+    ally_report_age: Any = None
+    ally_next_waypoint: Any = None
+    ally_class: Any = None
+    ally_kit: Any = None
 
 
 class MapKnowledge(NamedTuple):
@@ -734,6 +803,17 @@ def observe(knowledge: Knowledge) -> Observation:
         grenade_heard_known=seen.grenade_heard_known,
         own_kit=own.own_kit,
         enemy_kit=memory.enemy_kit,
+        ally_velocity=team.ally_velocity,
+        ally_known=team.ally_known,
+        ally_report_age=team.ally_report_age,
+        ally_next_waypoint=team.ally_next_waypoint,
+        ally_class=team.ally_class,
+        ally_kit=team.ally_kit,
+        resupply_in=own.resupply_in,
+        supply_budget=own.supply_budget,
+        kit_change_pending=own.kit_change_pending,
+        allowed_items=own.allowed_items,
+        **{n: getattr(own, n) for n in ORDER_FIELDS},
     )
 
 
@@ -751,6 +831,10 @@ class StepInfo(NamedTuple):
     to_teammates: Any = None
     died: Any = None
     alive: Any = None  # R x L: whether each learner was alive when the step began
+    # What the reward side reads to tell which teammates fight together, all at the step's end:
+    positions: Any = None  # R x L x 3: where each learner is
+    sees_mate: Any = None  # R x L x L: learner i sees teammate j now
+    sees_enemy: Any = None  # R x L x E: learner i sees enemy e now
 
 
 def scripted_commands(intents: IntentArrays) -> TeamOrders:
@@ -989,6 +1073,8 @@ class Level1Env:
         self._throw_tables = explosive_tables if throws and config.heads else None
         self._area_order = [int(a.id) for a in self.sim_map.areas]
         self._area_row = {a: k for k, a in enumerate(self._area_order)}
+        # With the contract on: each team's held orders, R x L (None: no order yet).
+        self._held: dict[int, list[list[HeldOrder | None]]] = {}
         self._memory = JaxSightMemory(publish_view=config.position_noise is not None)
         hooks.append(self._memory)
         if features.respawns:
@@ -1021,6 +1107,8 @@ class Level1Env:
             self.batch.keys = round_keys(play_seed, first_round, config.rounds)
             self.seed = play_seed
         self._ticks = max(1, round(DECISION_STEP / TICK))
+        # Teammate sight per round, compiled once: built fresh each step it costs about as much as the step itself.
+        self.mate_sight = jax.jit(jax.vmap(self.batch.teammate_sight, in_axes=(0, None)))
         # A watcher that follows the grenades tick by tick (`mapgen.sim.level1blast`); None leaves the steps alone.
         self.blast_watch: Any = None
         self._players = np.flatnonzero(self.batch.team == LEARNER_TEAM)
@@ -1181,6 +1269,9 @@ class Level1Env:
             level0 = self._own_level0(players, position)
             heads.update({n: getattr(level0, n) for n in LEVEL0_OWN_FIELDS})
             mapped = {"round_in_play": level0.round_in_play, "in_weapon_lower_zone": level0.in_weapon_lower_zone}
+        reserved = (
+            {n: jnp.asarray(v) for n, v in reserved_columns(rounds, count).items()} if self.config.contract else {}
+        )
         fire = self._fire_reading(team, players, alive, position) if self.config.fire_rows else {}
         own_flames = {"own_flames": fire.pop("own_flames")} if fire else {}
         return Knowledge(
@@ -1201,6 +1292,8 @@ class Level1Env:
                 **heads,
                 **self._own_kit(players, rounds),
                 **own_flames,
+                **{n: reserved[n] for n in OWN_RESERVED if n in reserved},
+                **(self._order_reading(team, players, position) if self.config.contract else {}),
             ),
             perception=Perception(
                 enemy_in_sight=remembered["enemy_in_sight"],
@@ -1225,6 +1318,7 @@ class Level1Env:
                 **self._team_reading(team, players, alive, position, ally),
                 **(self._count_reading(team, alive, opponents) if self.config.team_counts else {}),
                 **(self._grenade_callouts(players, ally) if self.config.live_grenades else {}),
+                **{n: reserved[n] for n in TEAM_RESERVED if n in reserved},
             ),
             map=MapKnowledge(
                 time=jnp.full(rounds, self.time, jnp.float32),
@@ -1714,7 +1808,8 @@ class Level1Env:
         rows, rounds = self.config.area_rows, self.config.rounds
         count = len(players)
         ids = np.full((rounds, count, rows), -1, np.int32)
-        features = np.zeros((rounds, count, rows, len(FEATURES)), np.float32)
+        width = len(FEATURES) + (len(AREA_COLUMNS) if self.config.contract else 0)
+        features = np.zeros((rounds, count, rows, width), np.float32)
         mask = np.zeros((rounds, count, rows), np.bool_)
         if self._areas is not None and rows > 0:
             cache = self._areas
@@ -1740,7 +1835,7 @@ class Level1Env:
                         throw_reach=self._throw_reach(int(area[r, i])),
                     )
                     view = cache.view(int(area[r, i]), target, rows, situation)
-                    ids[r, i], features[r, i], mask[r, i] = view.ids, view.features, view.mask
+                    ids[r, i], features[r, i, :, : len(FEATURES)], mask[r, i] = view.ids, view.features, view.mask
         return {"area_ids": jnp.asarray(ids), "area_features": jnp.asarray(features), "area_mask": jnp.asarray(mask)}
 
     def _throw_reach(self, area: int) -> frozenset[int]:
@@ -1982,6 +2077,43 @@ class Level1Env:
         )[..., 0]
         return orders._replace(aim_agent=np.where((slot >= 0) & known, picked, -1).astype(np.int32))
 
+    def set_order(self, order: GoalOrder, team: int = LEARNER_TEAM) -> None:
+        """Give `order` to every bot of `team` in every round, from now (`mapgen.sim.level1order`). With no route in
+        the order, each bot's route is the shortest nav path from its area now to X. Needs the contract switch."""
+        if not self.config.contract:
+            raise Level1EnvError("orders from above need the contract switch")
+        known = self._area_row
+        if order.kind is not None and order.area not in known:
+            raise OrderError(f"goal area {order.area} is not an area of the map")
+        if order.utility_kind is not None and order.utility_area not in known:
+            raise OrderError(f"utility area {order.utility_area} is not an area of the map")
+        if any(a not in known for a in order.route):
+            raise OrderError("the route names an area that is not on the map")
+        graph = self._nav_graph
+        area = self.batch.area_ids[:, self._team_players(team)]
+        self._held[team] = [[hold_order(order, int(a), self.time, graph) for a in row] for row in area]
+
+    @functools.cached_property
+    def _area_centers(self) -> dict[int, np.ndarray[Any, Any]]:
+        return {int(a.id): np.asarray(a.center, np.float64) for a in self.sim_map.areas}
+
+    @functools.cached_property
+    def _nav_graph(self) -> Any:
+        return self.sim_map.graph()
+
+    def _order_reading(self, team: int, players: np.ndarray[Any, Any], position: Any) -> dict[str, Any]:
+        rounds = self.config.rounds
+        held = self._held.get(team) or [[None] * len(players) for _ in range(rounds)]
+        rows = order_rows(
+            held,
+            np.asarray(position),
+            self.batch.area_ids[:, players],
+            self.time,
+            centers=self._area_centers,
+            graph=self._nav_graph,
+        )
+        return {n: jnp.asarray(v) for n, v in rows.items()}
+
     def _team_players(self, team: int) -> np.ndarray[Any, Any]:
         return self._players if team == LEARNER_TEAM else np.flatnonzero(self.batch.team == OPPONENT_TEAM)
 
@@ -2042,7 +2174,17 @@ class Level1Env:
         learner_died = died[:, players]
         # A death takes the health the bot had left, so a bot hit for 60 and then killed loses 100 in all.
         drop = np.maximum(health - np.asarray(self.batch.state["health"]), 0.0)[:, players]
+        memory = self.batch.hook_state[self.batch.hooks.index(self._memory)]
+        seen = np.asarray(memory["last_tick"]) == int(self.batch.tick)  # R x P x P: player i sees an enemy j now
+        # The sight memory tracks enemies only, so teammate sight comes from the batch's own test.
+        mate_sight = np.asarray(self.mate_sight(self.batch.state, self.batch.tick))
+        living = np.asarray(self.batch.state["alive"])
+        mate_sight = mate_sight & living[:, :, None] & living[:, None, :]
+        foes = np.flatnonzero(~mine)
         return StepInfo(
+            positions=np.asarray(self.batch.state["positions"])[:, players].astype(np.float32),
+            sees_mate=mate_sight[:, players][:, :, players],
+            sees_enemy=seen[:, players][:, :, foes],
             dealt=(credit[0][:, players] * FULL_HEALTH).astype(np.float32),
             taken=np.where(learner_died, health[:, players], drop).astype(np.float32),
             to_teammates=(credit[1][:, players] * FULL_HEALTH).astype(np.float32),

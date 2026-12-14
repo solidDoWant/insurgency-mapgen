@@ -210,10 +210,11 @@ def feature_count(
     ladders: bool = False,
     *,
     orders: bool = False,
+    launcher: bool = False,
 ) -> int:
     """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`, the
     ammo and armour inputs when `episode_loadout`, the urgency input when `urgency` and the next link's inputs when
-    `ladders` and the order's inputs when `orders`."""
+    `ladders` and the order's inputs when `orders` and the launcher's when `launcher`."""
     return (
         FEATURES
         + (SENSE_FEATURES if senses else 0)
@@ -222,6 +223,7 @@ def feature_count(
         + (URGENCY_FEATURES if urgency else 0)
         + (LADDER_FEATURES if ladders else 0)
         + (ORDER_FEATURES if orders else 0)
+        + (LAUNCHER_FEATURES if launcher else 0)
     )
 
 
@@ -237,6 +239,11 @@ LEAN_CHOICES: Final = 3
 # The crouch choice a policy with `crouch` on also makes, after the `LEAN_CHOICES` columns (which the environment
 # ignores unless its `lean` switch is on).
 CROUCH_CHOICES: Final = 1
+# The choice a policy with a `launcher` also makes, after the crouch column (the lean and crouch columns stay, so the
+# switch column has one place): put the launcher away (clear) or take it out (set).
+SWITCH_CHOICES: Final = 1
+# The extra inputs of `TrainConfig.launcher`: the launcher is out, and a switch is still under way.
+LAUNCHER_FEATURES: Final = 2
 LOG_2PI_E: Final = math.log(2 * math.pi * math.e)
 
 
@@ -499,6 +506,10 @@ class TrainConfig(BaseModel):
     # Give each episode an order (`Level0Config.orders`) and show it to the bot: the input grows by `ORDER_FEATURES`,
     # so a run with it does not load a checkpoint without. Off by default.
     orders: bool = False
+    # Play this row of the launcher table (`Level0Config.launcher`) and show the bot whether it is out and whether a
+    # switch is under way: the input grows by `LAUNCHER_FEATURES` and the network gets `SWITCH_CHOICES` more choice,
+    # so a run with it does not load a checkpoint without. None: no launcher.
+    launcher: str | None = None
     # Let the learner and the target block each other as enemy players do (`Level0Config.bot_collision`). Off by
     # default.
     bot_collision: bool = False
@@ -584,6 +595,9 @@ class TrainConfig(BaseModel):
     # to 25, which needs the budget to hold for 25 bots (`mapgen sim infer-bench --team-size 25`).
     max_team_bots: int = Field(default=16, ge=1, le=25)
     level2_rounds: int = Field(default=4, ge=1)
+    # The level-2 orders follow the level contract (`Level2Config.contract`): goal kind, urgency and watch heads
+    # replace the posture head. Off keeps every output as it was.
+    level2_contract: bool = False
     level2_seconds: float = Field(default=60.0, gt=0)
     level2_exam_rounds: int = Field(default=4, ge=1)
     level2_exam_seconds: float = Field(default=60.0, gt=0)
@@ -708,6 +722,16 @@ def _gun_features(obs: Observation) -> list[Any]:
     ]
 
 
+def _launcher_features(obs: Observation) -> list[Any]:
+    """The launcher inputs: it is out, and a switch is under way. Nothing when the observation has none."""
+    if obs.launcher_out is None:
+        return []
+    return [
+        jnp.asarray(obs.launcher_out, jnp.float32)[..., None],
+        jnp.asarray(obs.launcher_switching, jnp.float32)[..., None],
+    ]
+
+
 def features(obs: Observation, senses: bool = False) -> Any:
     """The network input of each observation in a batch: `feature_count(senses)` numbers. The target is where the
     bot saw it `tracking_lag` seconds ago, never where it is now. With `senses` the input ends with the bot's own
@@ -743,6 +767,7 @@ def features(obs: Observation, senses: bool = False) -> Any:
         ]
     parts += _weapon_features(obs)
     parts += _loadout_features(obs)
+    parts += _launcher_features(obs)
     if obs.urgency is not None:
         parts.append(jnp.asarray(obs.urgency, jnp.float32)[..., None])
     if obs.next_link is not None:
@@ -764,7 +789,14 @@ def teacher_actions(state: level0env.Level0State, obs: Observation, intents: Int
     (`level0env.teacher_view`, the scripted aim as a view change) and the choice bits."""
     move = (intents.move_point - obs.position) / SCALE
     view = level0env.teacher_view(state, intents) / episode_record.VIEW_SCALE
-    return jnp.concatenate([move, view, positional_bits(intents)], axis=-1)
+    columns = [move, view, positional_bits(intents)]
+    if obs.launcher_out is not None:
+        # The teacher never slides, leans or crouches, and keeps the launcher as it is: the switch label is 1 while it
+        # stays out, or what the teacher asks for.
+        asked = jnp.asarray(obs.launcher_out) if intents.switch is None else jnp.asarray(intents.switch)
+        columns.append(jnp.zeros((*move.shape[:-1], LEAN_CHOICES + CROUCH_CHOICES), jnp.float32))
+        columns.append(asked.astype(jnp.float32)[..., None])
+    return jnp.concatenate(columns, axis=-1)
 
 
 def teacher_rollout(
@@ -781,7 +813,7 @@ def teacher_rollout(
     observations, actions, rewards = [], [], []
     for k in jax.random.split(k_policy, env.steps):
         action = teacher_actions(state, obs, policy(obs, k))
-        result = level0env.step(state, to_intent(obs, action))
+        result = level0env.step(state, to_intent(obs, action, crouch=env.crouch))
         observations.append(obs)
         actions.append(action)
         rewards.append(result.reward)
@@ -789,7 +821,7 @@ def teacher_rollout(
     return jax.tree.map(lambda *xs: jnp.stack(xs), *observations), jnp.stack(actions), jnp.stack(rewards)
 
 
-def to_intent(obs: Observation, action: Any) -> IntentArrays:
+def to_intent(obs: Observation, action: Any, *, crouch: bool = True) -> IntentArrays:
     """The level-0 intents of a batch of actions: move to an offset of the bot, turn the view, fire.
 
     The intent always names the target: the motor holds the view still for the reaction time after it first
@@ -800,13 +832,18 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
     An action with one more column than `ACTION` (the slide bit, after the choices) also asks for a slide, which
     the environment drops unless the stage's `slide` switch is on. Two more after it (`LEAN_CHOICES` in all) ask
     for a lean left and a lean right (both or neither: upright); the environment drops a lean unless its `lean`
-    switch is on. One more after those (`CROUCH_CHOICES`) asks to crouch. The usual `ACTION` columns decode as before.
+    switch is on. One more after those (`CROUCH_CHOICES`) asks to crouch (read only with `crouch` on: a policy with
+    a launcher but no crouch has the column and the motor never sees it), and one more (`SWITCH_CHOICES`) asks for
+    the launcher out (set) or away (clear). The usual `ACTION` columns decode as before.
     """
     lean = None
     if action.shape[1] >= ACTION + LEAN_CHOICES:
         left, right = action[:, ACTION + 1] > 0.5, action[:, ACTION + 2] > 0.5
         lean = jnp.where(left & ~right, LEAN_LEFT, jnp.where(right & ~left, LEAN_RIGHT, LEAN_NONE)).astype(jnp.int32)
-    crouch = action[:, ACTION + LEAN_CHOICES] > 0.5 if action.shape[1] > ACTION + LEAN_CHOICES else None
+    asked_crouch = crouch and action.shape[1] > ACTION + LEAN_CHOICES
+    crouch_bit = action[:, ACTION + LEAN_CHOICES] > 0.5 if asked_crouch else None
+    switch_at = ACTION + LEAN_CHOICES + CROUCH_CHOICES
+    switch = action[:, switch_at] > 0.5 if action.shape[1] > switch_at else None
     batch = action.shape[0]
     point = obs.position + action[:, :MOVE] * SCALE
     peek, pie = action[:, GAUSSIAN + 1] > 0.5, action[:, GAUSSIAN + 2] > 0.5
@@ -822,7 +859,8 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
         reload=action[:, GAUSSIAN + 4] > 0.5,
         slide=action[:, ACTION] > 0.5 if action.shape[1] > ACTION else jnp.zeros(batch, jnp.bool_),
         lean=lean,
-        **({} if crouch is None else {"crouch": crouch}),
+        **({} if crouch_bit is None else {"crouch": crouch_bit}),
+        switch=switch,
     )
 
 
@@ -918,7 +956,11 @@ class Level0Net(linen.Module):
 
 def extra_choices(config: TrainConfig) -> int:
     """How many choices follow the `CHOICES` in the network's action: none, the slide and lean ones with `lean`, and
-    with `crouch` those and the crouch one (the lean columns stay, so the crouch column has one place)."""
+    with `crouch` those and the crouch one (the lean columns stay, so the crouch column has one place). With a
+    `launcher` all of those columns and the switch one, so the switch column has one place; `to_intent` reads the
+    crouch column only with `crouch` on."""
+    if config.launcher is not None:
+        return LEAN_CHOICES + CROUCH_CHOICES + SWITCH_CHOICES
     if config.crouch:
         return LEAN_CHOICES + CROUCH_CHOICES
     return LEAN_CHOICES if config.lean else 0
@@ -1176,7 +1218,8 @@ def level0_net(c: TrainConfig) -> Level0Net:
         + (LOADOUT_FEATURES if c.episode_loadout else 0)
         + (URGENCY_FEATURES if c.urgency else 0)
         + (LADDER_FEATURES if c.ladder_training else 0)
-        + (ORDER_FEATURES if c.orders else 0),
+        + (ORDER_FEATURES if c.orders else 0)
+        + (LAUNCHER_FEATURES if c.launcher is not None else 0),
         ring_encoder=c.ring_encoder,
         extra_choices=extra_choices(c),
     )
@@ -1184,7 +1227,15 @@ def level0_net(c: TrainConfig) -> Level0Net:
 
 def initial_params(net: Level0Net, c: TrainConfig) -> Any:
     """The freshly initialised parameters of `net`, with the input width the configuration gives."""
-    width = feature_count(c.senses, c.weapon_lowering, c.episode_loadout, c.urgency, c.ladder_training, orders=c.orders)
+    width = feature_count(
+        c.senses,
+        c.weapon_lowering,
+        c.episode_loadout,
+        c.urgency,
+        c.ladder_training,
+        orders=c.orders,
+        launcher=c.launcher is not None,
+    )
     return net.init(jax.random.key(c.seed), jnp.zeros((1, width + rays.ray_features(c.rays))))
 
 
@@ -1239,7 +1290,7 @@ class Trainer:
         self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs, self.config.senses))[:2]))
         # The greedy policy as intents in one compiled call: run op by op, building them costs more than the network.
         self._intent: Callable[[Any, Observation], IntentArrays] = jax.jit(
-            lambda params, obs: to_intent(obs, self._act(params, obs))
+            lambda params, obs: to_intent(obs, self._act(params, obs), crouch=self.config.crouch)
         )
         self._dataset: tuple[Any, Any, Any] | None = None
         self._policy_rounds = 0
@@ -1296,6 +1347,7 @@ class Trainer:
             urgency_value=self.exam_urgency,
             crouch=c.crouch,
             low_cover=c.low_cover,
+            launcher=c.launcher,
             start_rounds=c.start_rounds,
         )
 
@@ -1340,6 +1392,7 @@ class Trainer:
             bot_collision=c.bot_collision,
             crouch=c.crouch,
             low_cover=c.low_cover,
+            launcher=c.launcher,
             start_rounds=c.start_rounds,
             ladder_training=c.ladder_training,
         )
@@ -1351,7 +1404,7 @@ class Trainer:
             teacher = self._teacher(obs, k)
             observations.append(obs)
             labels.append(teacher_actions(state, obs, teacher))
-            result = level0env.step(state, to_intent(obs, self._act(params, obs)))
+            result = level0env.step(state, to_intent(obs, self._act(params, obs), crouch=self.config.crouch))
             rewards.append(result.reward)
             state, obs = result.state, result.observation
         stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *observations)
@@ -1426,6 +1479,7 @@ class Trainer:
             bot_collision=c.bot_collision,
             crouch=c.crouch,
             low_cover=c.low_cover,
+            launcher=c.launcher,
             start_rounds=c.start_rounds,
             ladder_training=c.ladder_training,
         )
@@ -1531,7 +1585,7 @@ class Trainer:
             move = mean + jnp.exp(log_std) * jax.random.normal(k_move, mean.shape)
             bits = jax.random.bernoulli(k_bits, jax.nn.sigmoid(logits)).astype(jnp.float32)
             action = jnp.concatenate([move, bits], axis=-1)
-            result = level0env.step(state, to_intent(observation, action))
+            result = level0env.step(state, to_intent(observation, action, crouch=self.config.crouch))
             out = (x, action, _log_prob(mean, logits, log_std, action), value, result.reward, _aim_stats(result.info))
             return (result.state, result.observation), out
 

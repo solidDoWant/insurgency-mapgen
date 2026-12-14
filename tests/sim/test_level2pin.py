@@ -270,3 +270,13 @@ def test_the_earlier_observations_are_those_of_the_runs_last_level1_exam(tmp_pat
     (tmp_path / "exams").mkdir()
     (tmp_path / "exams" / "level1_exam.json").write_text(json.dumps({"observations": {"mid": {"x": 1}}}))
     assert previous_observations(tmp_path) == {"mid": {"x": 1}}
+
+
+def test_a_level1_checkpoint_trained_with_the_contract_columns_is_kept(tmp_path: Path) -> None:
+    path = tmp_path / "run1" / "checkpoints" / "level1-00001.msgpack"
+    path.parent.mkdir(parents=True)
+    params = _level1_params()
+    path.write_bytes(bytes(serialization.to_bytes(params)))
+    fingerprint.write_sidecar(path, fingerprint.level1_fingerprint(Level1Config(contract=True), None, params))
+    spec = Level0Spec(path, hashlib.sha256(path.read_bytes()).hexdigest())
+    assert pin_level1(spec, examiner=_no_exams)["check"] == "ok"

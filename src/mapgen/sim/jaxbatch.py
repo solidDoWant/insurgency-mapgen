@@ -496,6 +496,8 @@ class JaxBatch:
             # time.
             "reloading": np.zeros((rounds, count), dtype=bool),
             "round_by_round": np.zeros((rounds, count), dtype=bool),
+            # Published by the engagement model: each agent's weapon's draw time, 0 where not measured.
+            "draw_seconds": np.zeros((rounds, count), dtype=np.float32),
             # Published by the engagement model for the policies' fire perception: the agent each agent fired
             # at this tick, or -1.
             "fired_at": np.full((rounds, count), -1, dtype=np.int32),
@@ -2079,6 +2081,7 @@ class JaxEngagement:
                 "racking": racking_now(guns),
                 "reloading": guns["kind"] != NO_RELOAD,
                 "round_by_round": jnp.asarray(tables.by_round, jnp.bool_),
+                "draw_seconds": tables.draw,
             }
             after.update({_GUN + k: v for k, v in guns.items()})
             has = has & (guns["shots"] > 0)

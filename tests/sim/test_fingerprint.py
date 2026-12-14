@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import fingerprint, model_versions
+from mapgen.sim import fingerprint, level1order, model_versions
 from mapgen.sim.curriculum import LEVEL1_MANY_V_MANY
 from mapgen.sim.fingerprint import Verdict, compare
 from mapgen.sim.grenadestage import ACTIONS, THROW_FEATURES
@@ -177,6 +177,7 @@ def test_sidecar_sits_beside_the_checkpoint_and_is_byte_identical_across_runs(tm
         ({"position_noise": PositionNoise()}, "observation"),
         ({"team_counts": True}, "observation"),
         ({"kit_stats": True}, "observation"),
+        ({"contract": True}, "observation"),
         ({"area_rows": 6}, "observation"),
         ({"heads": True}, "action_heads"),
         ({"urgency": True}, "action_heads"),
@@ -197,6 +198,37 @@ def test_level1_action_heads_list_only_the_heads_that_are_on() -> None:
     assert heads(urgency=True) == {"urgency"}
     assert heads(heads=True) == heads(heads=True, urgency=True) - {"urgency"}
     assert "urgency" in heads(heads=True, urgency=True)
+
+
+def test_the_level1_fingerprint_records_the_order_rows_only_with_the_contract_on() -> None:
+    assert "order" not in fingerprint.level1_fingerprint(Level1Config())["layout"]["observation"]
+    order = fingerprint.level1_fingerprint(Level1Config(contract=True))["layout"]["observation"]["order"]
+    assert order == {
+        "fields": [
+            "order_kind",
+            "order_center",
+            "order_urgency",
+            "order_waypoints",
+            "watch_point",
+            "has_watch",
+            "order_age",
+            "utility_kind",
+            "utility_center",
+            "utility_age",
+        ],
+        "goals": ["move", "take", "hold", "leave"],
+        "utility_kinds": ["frag", "smoke", "flash"],
+        "waypoints": 3,
+        "route_rejoin": 512.0,
+        "urgency_stream": 0x0E6C,
+    }
+
+
+def test_a_change_to_the_order_rows_means_retrain(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = fingerprint.level1_fingerprint(Level1Config(contract=True))
+    monkeypatch.setattr(level1order, "LAYOUT", {**level1order.LAYOUT, "waypoints": 4})
+    after = fingerprint.level1_fingerprint(Level1Config(contract=True))
+    assert compare(before, after) == Verdict("retrain", ("observation",))
 
 
 def _kernel(rows: int, columns: int = 4) -> dict[str, Any]:
@@ -338,3 +370,15 @@ def test_the_level1_fingerprint_changes_with_the_gun_model_version(monkeypatch: 
     after = fingerprint.level1_fingerprint(Level1Config())
     verdict = fingerprint.compare(before, after)
     assert (verdict.action, verdict.fields) == ("reexamine", ("gun",))
+
+
+def test_the_contract_layout_is_recorded_and_a_changed_width_reads_retrain() -> None:
+    from mapgen.sim import level1contract  # noqa: PLC0415
+
+    on = fingerprint.level1_fingerprint(Level1Config(contract=True))
+    observation = on["layout"]["observation"]
+    assert observation["contract"] == level1contract.FIELDS_LAYOUT
+    assert observation["area_features"][-2:] == ["resupply_zone", "ally_goal_here"]
+    patched = copy.deepcopy(on)
+    patched["layout"]["observation"]["contract"]["ally_kit"] = [99]
+    assert compare(patched, on) == Verdict("retrain", ("observation",))

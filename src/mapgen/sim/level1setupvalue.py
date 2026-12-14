@@ -130,11 +130,11 @@ def setup_inputs(
     regions: Sequence[Any], config: Level1Config, group: int, seed: int
 ) -> tuple[Any, tuple[Task, Task], int]:
     """Setup `group`: region `group` modulo the region count, and the goal order `group` divided by the region
-    count, modulo the goal orders, so each region plays every goal order in turn. The area and the seed are those
-    of `level1exam.group_inputs`."""
+    count, modulo the goal orders, so each region plays every goal order in turn. The area, the urgency and the seed
+    are those of `level1exam.group_inputs`."""
     sim_map, tasks, game_seed = group_inputs(regions, config, group, seed)
     first, second = GOALS[(group // len(regions)) % len(GOALS)]
-    return sim_map, (Task(first, tasks[0].area), Task(second, tasks[0].area)), game_seed
+    return sim_map, (replace(tasks[0], kind=first), replace(tasks[1], kind=second)), game_seed
 
 
 def play_pairs(  # noqa: PLR0917

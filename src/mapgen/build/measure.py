@@ -162,6 +162,11 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   distance and view offset (yaw, pitch) of an off-aim use press, the angle between the view and the item,
   the tries and which item the puppet picked up; ``pickup_aim_cone``: for each item and distance, the largest
   angle off the item that still picked it up and the smallest that did not; see ``mapgen.build.measure_pickup_aim``.
+- ``reload_fire``, ``reload_throw``, ``sprint_throw`` and ``sprint_reload``: present only when the run
+  logged lines of that kind. Fire or a throw pressed partway through a magazine reload (when the shot
+  came, whether the reload finished, and whether a throw was refused, waited for the reload or cancelled
+  it), and a throw or a reload pressed while sprinting (the speeds and times); see
+  ``mapgen.build.measure_reload_press``.
 - ``suppression``: for each weapon, path (``open``, or ``wall`` when the bullet went through a wall first) and
   miss distance of a bullet that passed a target puppet, the median rise of the target's suppression level;
   ``suppression_decay``: the median seconds before the level starts to fall and its fall per second, null
@@ -223,6 +228,9 @@ from mapgen.build.measure_light import Light, LightError
 from mapgen.build.measure_pickup_aim import FIELDS as PICKUP_AIM_FIELDS
 from mapgen.build.measure_pickup_aim import KIND as PICKUP_AIM_KIND
 from mapgen.build.measure_pickup_aim import PickupAim, PickupAimError
+from mapgen.build.measure_reload_press import FIELDS as RELOAD_PRESS_FIELDS
+from mapgen.build.measure_reload_press import KINDS as RELOAD_PRESS_KINDS
+from mapgen.build.measure_reload_press import ReloadPress, ReloadPressError
 from mapgen.build.measure_sequence import FIELDS as SEQUENCE_FIELDS
 from mapgen.build.measure_sequence import KIND as SEQUENCE_KIND
 from mapgen.build.measure_sequence import SequenceError, Sequences
@@ -267,6 +275,7 @@ STEP_NAMES = (
     "suppression",
     "stance",
     "pickup_aim",
+    *RELOAD_PRESS_KINDS,
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -415,6 +424,7 @@ _FIELDS = {
     CACHE_KIND: set(CACHE_FIELDS),
     PICKUP_AIM_KIND: set(PICKUP_AIM_FIELDS),
     **{kind: set(fields) for kind, fields in SUPPRESSION_FIELDS.items()},
+    **{kind: set(fields) for kind, fields in RELOAD_PRESS_FIELDS.items()},
 }
 # Fields a line may leave out, with the value that the absence means. A plugin that writes no ``full``
 # field only logs reloads that loaded a full magazine.
@@ -999,6 +1009,8 @@ _UNCLASSED_STEPS = (
     CACHE_KIND,
     "suppression",
     PICKUP_AIM_KIND,
+    # The weapon of a sprint_throw step is a throwable.
+    "sprint_throw",
 )
 # The weapon slots of a player's inventory, numbered from 0.
 MAX_SLOT = 5
@@ -1668,6 +1680,13 @@ def _add_pickup_aim(pickup_aim: PickupAim, fields: Mapping[str, str]) -> None:
         raise MeasureError(str(exc)) from exc
 
 
+def _add_reload_press(reload_press: ReloadPress, kind: str, fields: Mapping[str, str]) -> None:
+    try:
+        reload_press.add(kind, fields)
+    except ReloadPressError as exc:
+        raise MeasureError(str(exc)) from exc
+
+
 def _add_suppression(suppression: Suppression, kind: str, fields: Mapping[str, str]) -> None:
     try:
         suppression.add(kind, fields)
@@ -1745,6 +1764,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     lean_ticks: dict[tuple[str, str, str, str], str] = {}
     stance_ticks = StanceTicks()
     pickup_aim = PickupAim()
+    reload_press = ReloadPress()
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
         "rack_kit": lambda _, fields: kits.add(fields),
@@ -1760,6 +1780,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         CACHE_KIND: lambda _, fields: _add_cache(cache, fields),
         PICKUP_AIM_KIND: lambda _, fields: _add_pickup_aim(pickup_aim, fields),
         **dict.fromkeys(SUPPRESSION_KINDS, lambda kind, fields: _add_suppression(suppression, kind, fields)),
+        **dict.fromkeys(RELOAD_PRESS_KINDS, lambda kind, fields: _add_reload_press(reload_press, kind, fields)),
     }
     controls: list[tuple[int, int, int, int]] = []
     steps: list[dict[str, object]] = []
@@ -1800,7 +1821,10 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
 
     magazines, slides = per_weapon.magazines, per_weapon.slides
     rack = per_weapon.rack_rows(classes)
-    return {
+    # A reload-press section is in the document only when the run logged its lines, so a run without
+    # those steps gives the document it gave before the steps existed.
+    pressed = {kind: reload_press.rows(kind) for kind in reload_press.kinds()}
+    return pressed | {
         "schema_version": SCHEMA_VERSION,
         "map": next(iter(maps), None),
         "jump_apex": None if not apexes else {"value": max(apexes), "tries": len(apexes)},
