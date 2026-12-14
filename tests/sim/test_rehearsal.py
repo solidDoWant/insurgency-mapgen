@@ -222,6 +222,23 @@ def test_a_stage_that_did_not_pass_is_never_rehearsed(tmp_path: Path) -> None:
     assert "rehearsal" not in _status(tmp_path)["two"]
 
 
+def test_a_failed_stage_the_run_advanced_past_is_rehearsed(tmp_path: Path) -> None:
+    one, two = Rehearsed([0.5, 0.5, 0.5]), Rehearsed([0.9, 0.9, 0.9])
+    stages = (_stage("one"), _stage("two", "one"))
+    CurriculumTrainer(
+        tmp_path,
+        {"one": one, "two": two},
+        stages=stages,
+        checkpoint_every=EVERY,
+        advance_on_fail=True,
+        rehearsal_share=0.25,
+    ).run()
+    status = _status(tmp_path)
+    assert not status["one"]["passed"]
+    assert two.sets == [(0.25, 1)]
+    assert status["two"]["rehearsal"] == {"share": 0.25, "stages": ["one"], "episodes": {"one": 4}}
+
+
 def test_zero_share_writes_the_same_bytes_as_a_run_without_the_key(tmp_path: Path) -> None:
     scores = [0.5, 0.75, 0.9375, 0.875, 0.90625]
     for folder in ("a", "b"):

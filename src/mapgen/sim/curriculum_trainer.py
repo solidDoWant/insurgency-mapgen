@@ -727,9 +727,18 @@ class CurriculumTrainer:
         state = env.start(checkpoint_path(self.run_dir, step).read_bytes())
         return state, exams, self.status[decl.name], step - begun
 
+    def _rehearsable(self, name: str) -> bool:
+        """Whether an earlier stage is rehearsed: it passed, or (with `advance_on_fail`) it failed and the run went
+        on from its best checkpoint."""
+        entry = self.status.get(name, {})
+        if entry.get("passed"):
+            return True
+        return bool(self.advance_on_fail and entry.get("state") == "failed" and entry.get("best_checkpoint"))
+
     def _rehearse(self, decl: StageDeclaration, env: StageEnvironment, entry: dict[str, Any]) -> None:
         """Make the stage's batches a mix: `rehearsal_share` of each batch comes from the earlier stages that
-        passed, split evenly. Only stages whose environment draws episodes (`draw_episodes`) can be rehearsed.
+        passed (or failed and were advanced past with `advance_on_fail`), split evenly. Only stages whose
+        environment draws episodes (`draw_episodes`) can be rehearsed.
         The stage's status entry names the share, the stages and their episodes per batch (nothing when none)."""
         setter = getattr(env, "rehearse_with", None)
         if setter is None:
@@ -739,7 +748,7 @@ class CurriculumTrainer:
             (s.name, self.environments[s.name])
             for s in self.stages[: names.index(decl.name)]
             if s.name in self.environments
-            and self.status.get(s.name, {}).get("passed")
+            and self._rehearsable(s.name)
             and hasattr(self.environments[s.name], "draw_episodes")
         ]
         setter(self.rehearsal_share, [e for _, e in earlier])
