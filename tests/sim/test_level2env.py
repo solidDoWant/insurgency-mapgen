@@ -632,3 +632,12 @@ def test_a_checkpoint_without_the_guns_or_the_kit_columns_reads_retrain() -> Non
     assert fingerprint.compare(plain, guns) == fingerprint.Verdict("retrain", ("guns",))
     assert fingerprint.compare(guns, kits) == fingerprint.Verdict("retrain", ("observation",))
     assert fingerprint.compare(kits, kits) == fingerprint.Verdict("ok")
+
+
+def test_a_new_gun_model_re_examines_a_checkpoint_only_with_guns_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen.sim import model_versions  # noqa: PLC0415
+
+    plain, guns = fingerprint.level2_fingerprint(CONFIG), fingerprint.level2_fingerprint(GUNS)
+    monkeypatch.setattr(model_versions, "GUN_VERSION", model_versions.GUN_VERSION + 1)
+    assert fingerprint.compare(guns, fingerprint.level2_fingerprint(GUNS)) == fingerprint.Verdict("reexamine", ("gun",))
+    assert fingerprint.compare(plain, fingerprint.level2_fingerprint(CONFIG)) == fingerprint.Verdict("ok")

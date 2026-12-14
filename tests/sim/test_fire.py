@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import fields, replace
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -23,7 +24,12 @@ VALUES = FireValues(radius=240.0, start_radius=240.0, spread_seconds=0.1, lifeti
 
 def _fire(places: tuple[int, int], values: FireValues = VALUES, target: int = 6) -> tuple[Any, Any]:
     command = ExplosiveCommand(0, 1, 0, "fire", target)
-    return _batch("jax", corridor_map(), places, [{"fire": 1}, {}], [command], features=FIRE_ON, fire_values=values)
+    batch, hook = _batch(
+        "jax", corridor_map(), places, [{"fire": 1}, {}], [command], features=FIRE_ON, fire_values=values
+    )
+    # The victim is prone, so no flame follows the fire's own damage, which is what these tests measure.
+    batch.state["prone"] = jnp.asarray([[False, True]])
+    return batch, hook
 
 
 def _health(batch: Any) -> list[float]:

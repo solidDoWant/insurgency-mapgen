@@ -110,10 +110,10 @@ from mapgen.sim.curriculum import (
     POSITIONAL_SHOT_COST,
     POSITIONAL_TIME_COST,
     SHOT_COST,
-    STAGE_REWARD_TERMS,
     UNMEASURED_SKILL,
     exam_score,
     noise_band,
+    stage_reward_terms,
 )
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.heartbeat import write_bytes_atomic
@@ -304,10 +304,11 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
         # env keeps it at 0.
         "miss_extra": 0.0,
     }
-    terms = STAGE_REWARD_TERMS[stage]
+    terms = stage_reward_terms(stage, config.orders)
     if not config.exam_rewards and stage != LEVEL0_MOVEMENT.name:
-        terms = ("hit", "exposed") if stage == LEVEL0_POSITIONAL.name else ("path_error", "hit")
-        weights["exposed"] = EXPOSED_COST
+        terms = ("hit",) if stage == LEVEL0_POSITIONAL.name else ("path_error", "hit")
+        if not config.orders and stage == LEVEL0_POSITIONAL.name:
+            terms, weights["exposed"] = ("hit", "exposed"), EXPOSED_COST
     if config.urgency and stage == LEVEL0_POSITIONAL.name:
         # With urgency the positional stage pays for time too, so a slow pie is not always the best choice.
         weights["time"] = config.reward_positional_time
@@ -354,6 +355,11 @@ DEFAULT_EPISODE_SECONDS: Final = 5.0
 
 RAY_STEP: Final = rays.STEP
 DEFAULT_RAY_STEP: Final = 32.0
+
+
+# The config keys of the tactic terms (`curriculum.TACTIC_TERMS`): a run with `orders` refuses a value other than
+# the default.
+TACTIC_CONFIG_KEYS: Final = ("reward_exposed", "reward_bad_reload", "reward_aim_miss_share", "reward_aim_miss_cap")
 
 
 class TrainConfig(BaseModel):
@@ -461,7 +467,8 @@ class TrainConfig(BaseModel):
     # The positional stage's time weight per second, used only with `urgency` (which multiplies it by the urgency).
     reward_positional_time: float = Field(default=POSITIONAL_TIME_COST, gt=0)
     # Train the aim, move-and-shoot and positional stages on every term their exam checks (on), or on the earlier
-    # reward (off): hits and the path term for aim and move-and-shoot, hits and a fixed exposure cost for positional.
+    # reward (off): hits and the path term for aim and move-and-shoot, hits and a fixed exposure cost for positional
+    # (`orders` drops the exposure cost).
     exam_rewards: bool = False
     # The episode length in seconds. Unset: the movement stage plays `MOVEMENT_EPISODE_SECONDS` (its goal is a
     # point of the route, so the route must be long enough to be worth following), the other stages 5.
@@ -580,6 +587,9 @@ class TrainConfig(BaseModel):
     # The level-1 run (`curriculum: level1`): the fields of `Level1Config` and `Level1TrainConfig` that a config may
     # set (`mapgen.sim.level1run`); the regions come from `corpus` or `region_files` as at level 0.
     level1: dict[str, Any] = Field(default_factory=dict)
+    # The level-2 run (`curriculum: level2`): the lower levels it plays over, `level1` and `level0`, each `scripted` or
+    # a mapping with the `path` and `sha256` of a checkpoint (`mapgen.sim.level2pin`).
+    level2: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _one_region_folder(self) -> TrainConfig:
@@ -591,10 +601,21 @@ class TrainConfig(BaseModel):
             raise ValueError("extra regions need ladder_training and a corpus or region_files")
         if set(self.extra_region_maps) & set(STOCK_MAPS):
             raise ValueError("extra_region_maps must name maps outside the stock maps")
+        # A saved config lists every key at its default, so only a changed value counts as asking for the term.
+        if self.orders and (
+            given := [k for k in TACTIC_CONFIG_KEYS if getattr(self, k) != self.model_fields[k].default]
+        ):
+            raise ValueError(f"orders is on and the reward has no tactic terms; remove {given} from the config")
         if self.orders and self.urgency:
             raise ValueError("orders and urgency cannot both be on: urgency stops at level 1, the order has no urgency")
         if max(self.level2_attackers, self.level2_defenders) > self.max_team_bots:
             raise ValueError(f"level2_attackers and level2_defenders are at most max_team_bots ({self.max_team_bots})")
+        if self.level2 and self.curriculum != "level2":
+            raise ValueError("the level2 settings need curriculum: level2")
+        if self.level2:
+            from mapgen.sim.level2pin import parse_lower_levels  # noqa: PLC0415
+
+            parse_lower_levels(self.level2)
         if self.curriculum == "level1" or self.level1:
             if self.curriculum != "level1":
                 raise ValueError("the level1 settings need curriculum: level1")
@@ -1549,12 +1570,12 @@ class Trainer:
         out each run for its own steps only (`_collect_parts`). `own_episodes` is how many of the batch's first
         episodes are the stage's own (the rest are rehearsed from earlier stages); the logged `own_return` is
         their mean return. With `skill` (the aim stage's running estimate, below 0 when unmeasured) the stage's own
-        episodes are charged the skill-scaled miss cost, and the logged values carry the moved estimate
-        (`aim_skill`) and the cost used (`aim_miss_cost`)."""
+        episodes are charged the skill-scaled miss cost (not with `orders`, whose reward has no tactic term), and the
+        logged values carry the moved estimate (`aim_skill`) and the cost used (`aim_miss_cost`)."""
         cost = None
         if skill is not None:
             c = self.config
-            charged = c.stage == "aim" and c.exam_rewards and c.reward_aim_miss_share > 0
+            charged = c.stage == "aim" and c.exam_rewards and c.reward_aim_miss_share > 0 and not c.orders
             cost = (
                 skill_scaled_miss_cost(skill, c.reward_aim_miss_share, c.reward_aim_miss_cap, c.reward_aim_shot)
                 if charged

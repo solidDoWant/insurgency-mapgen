@@ -802,13 +802,27 @@ LEVEL0_POSITIONAL: Final = _level0(
 # for what each of its exam rules checks. Hits for the hit rates; goal and time for the reach rates (and the time
 # to goal); the path term for the path error; a shot cost for firing only on target; a cost for each badly timed
 # gun step for the reload rule; a cost for each second in the target's sight for the exposed seconds. The weights
-# are config keys (`mapgen.sim.trainer.TrainConfig`, `reward_<term>`).
+# are config keys (`mapgen.sim.trainer.TrainConfig`, `reward_<term>`). With `orders` the tactic terms drop out
+# (`stage_reward_terms`).
 STAGE_REWARD_TERMS: Final = {
     LEVEL0_MOVEMENT.name: ("path_error", "goal", "time", "fall"),
     LEVEL0_AIM.name: ("path_error", "hit", "goal", "time", "shot", "miss_extra"),
     LEVEL0_MOVE_AND_SHOOT.name: ("path_error", "hit", "goal", "time", "shot", "bad_reload"),
     LEVEL0_POSITIONAL.name: ("hit", "exposed", "shot"),
 }
+
+# The terms that grade a tactic rather than an outcome. A run with `Level0Config.orders` has none of them: the
+# environment refuses them in its weights, and the shooting stages train on hits and the shot cost only.
+TACTIC_TERMS: Final = ("exposed", "bad_reload", "miss_extra")
+
+
+def stage_reward_terms(stage: str, orders: bool) -> tuple[str, ...]:
+    """The reward terms of the level-0 sub-stage `stage`; with `orders` none grades a tactic
+    (`level0env.TACTIC_TERMS`)."""
+    terms = STAGE_REWARD_TERMS[stage]
+    return tuple(t for t in terms if t not in TACTIC_TERMS) if orders else terms
+
+
 # The default weights of the costs the shooting stages add: per round fired that does not hit (out of sight, or in
 # sight and off target; a round that hits is free: the hit pays it), per badly timed gun second and per second in the
 # target's sight (each against 1 per hit).

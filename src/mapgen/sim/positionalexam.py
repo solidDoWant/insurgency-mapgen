@@ -61,7 +61,7 @@ from mapgen.sim.level0env import _observe as _observe_one
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 
 SCHEMA_NAME: Final = "positional_exam"
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 RESULTS_NAME: Final = "positional_exam.json"
 KINDS: Final = POSITIONAL_KINDS
 EXAM_SEED: Final = 20264
@@ -102,9 +102,10 @@ def positional_config(training: Level0Config) -> Level0Config:
     weights = {
         "path_error": 0.0,
         "hit": given["hit"],
-        "exposed": given.get("exposed", EXPOSED_WEIGHT),
         "shot": given.get("shot", 0.0),
     }
+    if not training.orders:
+        weights["exposed"] = given.get("exposed", EXPOSED_WEIGHT)
     if training.urgency and "time" in given:
         # With urgency the stage also pays for time, weighted by each episode's urgency.
         weights["time"] = given["time"]

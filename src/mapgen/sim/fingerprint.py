@@ -168,6 +168,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         grenadeperception,
         level1exam,
         level1heads,
+        level1hints,
         level1learned,
         level1observations,
         weapon_stats,
@@ -190,6 +191,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             "launcher_rows": grenadeperception.ROUND_ROWS_LAYOUT
             if config.live_grenades and config.stage.features.explosives.launcher
             else None,
+            "respawn_lives": config.respawn_lives,
             # Which kit-block columns the simulator plays: per-weapon work that plays more of them changes this.
             "kit_stats": {
                 "kit": weapon_stats.kit_fingerprint(weapon_stats.load()),
@@ -209,8 +211,17 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
                 "kinds": level1learned.KINDS,
                 "hit_values": level1learned.HIT_VALUES,
                 "count_scale": level1learned.COUNT_SCALE,
+                "hint_scales": [
+                    level1learned.HINT_COUNT_SCALE,
+                    level1learned.REINFORCE_SCALE,
+                    level1learned.HINT_AGE_CAP,
+                    level1hints.HINT_PERIOD,
+                    level1hints.NEVER_AGO,
+                    list(level1hints.ANNOUNCED_COUNTDOWNS),
+                ],
                 "units": level1learned.UNITS,
                 "uncertainty_units": level1learned.UNCERTAINTY_UNITS,
+                "flame_scale": level1learned.FLAME_SCALE,
                 "knob_names": list(KNOB_NAMES),
                 "route_width": ROUTE_WIDTH,
                 "urgencies": list(URGENCIES),
@@ -229,7 +240,12 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
     }
     if params is not None:
         layout["input_widths"] = level1_input_widths(params)
-    models = {"exam": level1exam.SCHEMA_VERSION, "level0": level0 if level0 is not None else "scripted"}
+    # The gun rows: level 1 plays them through `kit_guns`, and the kit stats it reads are built from them.
+    models = {
+        "exam": level1exam.SCHEMA_VERSION,
+        "gun": mv.GUN_VERSION,
+        "level0": level0 if level0 is not None else "scripted",
+    }
     return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 
 
@@ -257,7 +273,9 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     }
     if params is not None:
         layout["input_width"] = _rows(_network(params), "Dense_1")
-    return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": {}}
+    # With guns on, the bots fire the gun rows, so a new gun model means re-examining the checkpoint.
+    models = {"gun": mv.GUN_VERSION} if config.guns else {}
+    return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 
 
 def compare(stored: Mapping[str, Any] | None, current: Mapping[str, Any]) -> Verdict:
