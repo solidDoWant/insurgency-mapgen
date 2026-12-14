@@ -199,7 +199,7 @@ class PositionalEnvironment(Rehearsing):
             returns.append(scores["return"])
         if env.orders and holdout:
             # The hold exam sweeps every hold and gait: the hold-out exam only, where the rule is judged.
-            result.update(positionalexam.gait_scores(policy, env, seed, c.exam_episodes))
+            result.update(positionalexam.gait_scores(policy, env, c.exam_episodes, seed))
         result["fire_rate"] = round(float(np.mean(fire_rates)), 4)
         result["return"] = round(float(np.mean(returns)), 4)
         measured = ranges.summarise(pool, env.steps * env.dt)

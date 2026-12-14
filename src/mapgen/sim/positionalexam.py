@@ -629,20 +629,22 @@ def _graded(  # noqa: PLR0917
             i for i in range(steps) if peeking[i] and (i == 0 or not peeking[i - 1] or since[i, e] != since[i - 1, e])
         ]
         rows: list[float] = []
+        cut_short = False
         for n, i in enumerate(starts):
             begin = float(since[i, e])
             end = begin + out + float(held[i, e])
             until = float(since[starts[n + 1], e]) if n + 1 < len(starts) else steps * dt
             if until < end - 1e-6:
-                continue  # restarted before its hold ended
+                cut_short = True  # restarted before its hold ended: the order is not carried out
+                continue
             window = (times > end + 1e-6) & (times <= until + 1e-6)
             rows.append(float((seen[window, e]).sum() * dt))
         seconds.append(rows)
         if starts:
             first = starts[0]
-            next_start = float(since[starts[1], e]) if len(starts) > 1 else steps * dt
-            kept = next_start >= float(since[first, e]) + out + hold - 1e-6
-            done[e] = bool(side[first, e] == ordered_side[e]) and abs(float(held[first, e]) - hold) < 1e-6 and kept
+            done[e] = (
+                bool(side[first, e] == ordered_side[e]) and abs(float(held[first, e]) - hold) < 1e-6 and not cut_short
+            )
     return seconds, done
 
 

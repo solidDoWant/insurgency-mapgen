@@ -195,3 +195,47 @@ def test_the_stage_metrics_name_each_gait_and_count_the_episodes() -> None:
     }
     assert scores["sight_after_hold_episodes"] == 4 * len(PRIMITIVE_HOLDS) * len(positionalexam.GAITS)
     assert all(v == 0.0 for k, v in scores.items() if k.endswith(positionalexam_gaits()))
+
+
+def _wrong_side(obs: Observation, key: jax.Array) -> IntentArrays:
+    """Carries out the order except that it peeks the opposite side."""
+    base = scripted_positional(obs, key)
+    return base._replace(primitive_side=-base.primitive_side)
+
+
+def test_a_bot_that_peeks_the_wrong_side_fails_the_order() -> None:
+    row = _sight(_wrong_side, PRIMITIVE_HOLDS[0], RUN_SPEED, False)
+    assert row["done_rate"] == 0.0
+    assert row["over_limit_share"] == 1.0
+
+
+def test_a_chain_of_peeks_each_restarted_just_before_its_hold_ends_fails_the_order() -> None:
+    dt, out, hold = 0.1, 0.5, 1.0
+    steps = 100
+    first = np.arange(steps)
+    # Peeks start at 0, 1.4, 2.8, ... and each is restarted 0.1 s before its hold (out + hold = 1.5 s) ends.
+    since = np.floor(first * dt / 1.4) * 1.4
+    since = since.astype(float)[:, None]
+    shape = (steps, 1)
+    done = positionalexam._graded(
+        np.ones(shape, bool),
+        np.full(shape, PEEK),
+        since,
+        np.ones(shape, np.int32),
+        np.full(shape, hold),
+        np.ones(1, np.int32),
+        hold,
+        out,
+        dt,
+    )[1]
+    assert not done[0]
+
+
+def test_the_stage_score_runs_the_hold_exam_on_the_holdout_with_orders_on() -> None:
+    from mapgen.sim.positionalstage import PositionalEnvironment  # noqa: PLC0415
+    from mapgen.sim.trainer import TrainConfig  # noqa: PLC0415
+
+    config = TrainConfig(hidden=8, rollout_episodes=4, exam_episodes=4, exam_rewards=True, orders=True)
+    scores = PositionalEnvironment(config)._score(scripted_positional, True, 3)
+    assert scores["sight_after_hold_episodes"] == 4 * len(PRIMITIVE_HOLDS) * len(positionalexam.GAITS)
+    assert all(f"sight_after_hold_over_limit_{g}" in scores for g in positionalexam_gaits())
