@@ -16,6 +16,7 @@ from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.level1env import Level1Config, Level1Env, Level1Episode
 from mapgen.sim.level1exam import Task
+from mapgen.sim.level1observations import observations
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
@@ -203,7 +204,7 @@ def test_a_win_rate_over_the_floor_with_a_wide_interval_does_not_beat_the_benchm
 @pytest.mark.xdist_group("level1_self_exam")
 def test_the_exam_reports_observations_without_changing_the_pass_result() -> None:
     report = _load(_self_exam())
-    assert report["schema_version"] == 6
+    assert report["schema_version"] == level1exam.SCHEMA_VERSION
     assert all("bullet_damage" in v["not_applicable"] for v in report["damage_concentration"].values())
     assert sorted(report["observations"]) == sorted(level1exam.SETTINGS_SKILLS)
     mid = report["observations"]["mid"]
@@ -348,3 +349,36 @@ def test_a_swapped_group_returns_the_score_flipped_and_kills_and_deaths_swapped_
     np.testing.assert_array_equal(swapped[0], 1.0 - score)
     np.testing.assert_array_equal(swapped[1], deaths)
     np.testing.assert_array_equal(swapped[2], kills)
+
+
+def test_the_intent_limits_and_the_earlier_intent_error_reach_the_observations(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[Any, Any]] = []
+    real = observations
+
+    def spy(counts: Any, limits: Any = None, previous: Any = None) -> Any:
+        seen.append((limits, previous))
+        return real(counts, limits, previous)
+
+    monkeypatch.setattr(level1exam, "observations", spy)
+    monkeypatch.setattr(level1exam, "play_group", _synthetic_games)
+    limits = {"path_error": 50.0, "aim_error": 4.0}
+    earlier = {
+        s: {"intent_error": {"path_error": 10.0 + i, "aim_error": 1.0 + i}}
+        for i, s in enumerate(level1exam.SETTINGS_SKILLS)
+    }
+    level1exam.run(
+        _Strength(1.0),
+        warm_start=_Strength(0.0),
+        benchmark=_Strength(0.0),
+        regions=[_sim()],
+        inference_p99_ms=0.5,
+        config=CONFIG,
+        episodes=120,
+        elo_games=60,
+        tables_for=lambda _m: _tables(),
+        intent_limits=limits,
+        previous_observations=earlier,
+    )
+    assert seen == [
+        (limits, {"path_error": 10.0 + i, "aim_error": 1.0 + i}) for i in range(len(level1exam.SETTINGS_SKILLS))
+    ]

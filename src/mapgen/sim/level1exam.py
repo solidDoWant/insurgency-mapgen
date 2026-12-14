@@ -68,7 +68,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
 
 SCHEMA_NAME: Final = "level1_exam"
-SCHEMA_VERSION: Final = 6
+SCHEMA_VERSION: Final = 7
 RESULTS_NAME: Final = "level1_exam.json"
 EXAM_SEED: Final = 20261
 WARM_START_NAME: Final = "warm_start"
@@ -573,8 +573,13 @@ def run(
     seed: int = EXAM_SEED,
     budget_ms: float = DEFAULT_BUDGET_MS,
     tables_for: TablesFor = _no_tables,
+    intent_limits: Mapping[str, float] | None = None,
+    previous_observations: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Sit `policy` on the exam in the hold-out `regions` (maps of regions) against the benchmark.
+
+    `intent_limits` (`path_error`, `aim_error`) are the level-0 exam's own limits and `previous_observations` the
+    `observations` of the earlier checkpoint's report: the alert of the intent error reads them, and no pass rule.
 
     `warm_start` and `earlier` (the last checkpoints of the stage, by name) are the frozen pool the Elo is fitted
     against, with the benchmark. `inference_p99_ms` is p99 per tick from the inference benchmark of the checkpoint.
@@ -656,7 +661,9 @@ def run(
         # Information only: no pass rule reads them.
         "observations": {
             s: {
-                **observations(counted[s]),
+                **observations(
+                    counted[s], intent_limits, ((previous_observations or {}).get(s) or {}).get("intent_error")
+                ),
                 "blast_damage": blasted[s].report() if config.live_grenades else {"not_measured": NOT_MEASURED},
             }
             for s in SETTINGS_SKILLS

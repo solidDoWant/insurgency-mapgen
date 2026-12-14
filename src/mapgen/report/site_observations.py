@@ -19,6 +19,10 @@ NAMES: Final = {
     "clear_a_room": "Clear a room",
     "hold_an_angle": "Hold an angle",
     "peeks": "Peeks",
+    "exposure": "Exposure",
+    "misses": "Missed rounds",
+    "grenade_landing": "Grenade landing",
+    "intent_error": "Intent error",
     "blast_damage": "Blast damage",
 }
 
