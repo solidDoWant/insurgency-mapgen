@@ -30,7 +30,8 @@ def test_class_shares_match_over_many_draws(drawn: d.Pool, many: tuple[np.ndarra
     classes = np.array([DOC["weapons"][drawn.weapons[i]]["class"] for i in index])
     rifle = np.isin(classes, d.RIFLE_CLASSES).mean()
     # 3 standard deviations of a share at 20000 draws is below 0.011.
-    assert rifle == pytest.approx(0.55, abs=0.015)
+    assert rifle == pytest.approx(0.50, abs=0.015)
+    assert (classes == "shotgun").mean() == pytest.approx(0.05, abs=0.015)
     assert (classes == "smg").mean() == pytest.approx(0.30, abs=0.015)
     assert (classes == "lmg").mean() == pytest.approx(0.15, abs=0.015)
 
@@ -40,7 +41,7 @@ def test_every_rifle_and_smg_has_an_equal_part_of_its_share(drawn: d.Pool) -> No
     rifles = [w for w in chance if DOC["weapons"][w]["class"] in d.RIFLE_CLASSES]
     smgs = [w for w in chance if DOC["weapons"][w]["class"] == "smg"]
     assert (len(rifles), len(smgs)) == (39, 18)
-    assert [chance[w] for w in rifles] == pytest.approx([0.55 / 39] * 39)
+    assert [chance[w] for w in rifles] == pytest.approx([0.50 / 39] * 39)
     assert [chance[w] for w in smgs] == pytest.approx([0.30 / 18] * 18)
 
 
@@ -60,7 +61,7 @@ def test_held_out_and_excluded_weapons_are_never_drawn(drawn: d.Pool, many: tupl
     for weapon in ("weapon_l85a2", "weapon_sr25", "weapon_mk46", "weapon_p90"):
         assert weapon not in drawn.weapons
         assert weapon not in seen
-    for out in ("weapon_glock17", "weapon_m590", "weapon_kar98", "weapon_rpg7"):
+    for out in ("weapon_glock17", "weapon_m590", "weapon_m1014", "weapon_kar98", "weapon_rpg7"):
         assert out not in drawn.weapons
     # Semi-only rifles are in at the theater rate.
     assert {"weapon_sks", "weapon_m1garand"} <= set(drawn.weapons)
@@ -75,7 +76,7 @@ def test_held_out_set_comes_from_the_config() -> None:
     with pytest.raises(ValueError, match="not in the table"):
         d.pool(DOC, d.DrawConfig(held_out=("weapon_nope",)))
     with pytest.raises(ValueError, match="sum to"):
-        d.pool(DOC, d.DrawConfig(rifle=0.5))
+        d.pool(DOC, d.DrawConfig(rifle=0.4))
 
 
 def test_same_key_gives_the_same_weapon_and_factors(drawn: d.Pool) -> None:

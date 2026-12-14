@@ -311,6 +311,13 @@ def test_the_loadout_layout_records_the_weapon_stat_vector_layout(monkeypatch: p
     assert "reload_empty" in full_columns
     assert full_columns == sorted(full_columns)
     assert compare(aim, full) == Verdict("retrain", ("observation",))
+    # The pellet count is played only with a drawn gun, so a run without the draw keeps its fingerprint.
+    from mapgen.sim import level0loadout  # noqa: PLC0415
+
+    for mode, columns in (("aim", aim_columns), ("full", full_columns)):
+        assert "projectile_pellets" not in columns
+        assert "projectile_pellets" in level0loadout.played_columns(mode, drawn=True)
+        assert "projectile_pellets" not in level0loadout.played_columns(mode)
     # A new vector layout or new scales mean retrain too.
     rescaled = copy.deepcopy(doc)
     rescaled["scales"]["fire_cycle"]["hi"] = float(rescaled["scales"]["fire_cycle"]["hi"]) * 2

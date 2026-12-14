@@ -299,6 +299,7 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
         throw_kind=jnp.where(thrown, kinds[kind_index], -1).astype(jnp.int32),
         throw_area=jnp.where(thrown, area, -1).astype(jnp.int32),
         active=jnp.ones(aim.shape, jnp.bool_),
+        throw_only=jnp.zeros(aim.shape, jnp.bool_),
     )
 
 
