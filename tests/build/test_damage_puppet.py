@@ -170,8 +170,11 @@ def test_the_loss_is_the_damage_the_game_reports_for_the_hit() -> None:
 
 
 def test_a_teammate_s_hit_counts_in_full_for_the_step_and_the_factor_is_put_back() -> None:
+    # The damage and launcher steps share the setup, which each target try calls first.
     target = _target()
-    setup = target[: target.index("LogToGame(")]
+    assert target.index("DamageFriendlyFireOn(client);") < target.index("DamagePlaceTarget();")
+    on = _source()[_source().index("void DamageFriendlyFireOn(") : _source().index("void DamageReset(")]
+    setup = on[: on.index("LogToGame(")]
     assert "g_damageFriendlyScale = scale == null ? 1.0 : scale.FloatValue;" in setup
     assert "scale.FloatValue = 1.0;" in setup
     restore = _source()[_source().index("void DamageRestore(") : _source().index("void DamageAct(")]
