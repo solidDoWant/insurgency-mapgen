@@ -274,6 +274,10 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
         # until then and stays out of the rest of the target's sight.
         changes["ends_at_goal"] = state.ends_at_goal | is_route
         changes["route_arc"] = jnp.where(is_route[:, None], ROUTE_ARC, jnp.zeros_like(state.route_arc))
+    if state.placed_side is not None:
+        # The order sampler reads the kind and side this scenario drew; a route has no pie or peek.
+        changes["placed_corner"] = corner & (kinds < len(KINDS))
+        changes["placed_side"] = side
     return level0env.placed(
         state._replace(
             motors=state.motors._replace(position=state.motors.position.at[:, 0].set(start).at[:, 1].set(b_center)),

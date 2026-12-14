@@ -2,30 +2,32 @@
 
 `order_features` turns an `Order` (`mapgen.sim.level0order`) and the bot's position into the `ORDER_FEATURES`
 numbers that join the observation when a run has `orders` on: points as offsets from the bot, the speed as a one-hot
-of walk, run or sprint, and each head's choice. `sample_orders` draws each episode's order for one stage. A stage
+of none, walk, run or sprint, and each head's choice. `sample_orders` draws each episode's order for one stage. A stage
 orders only what it teaches, so an order never asks for a thing the stage does not examine. Every draw comes from the
 episode's key, so the same key gives the same orders.
 
-The observation and the sampler are the only parts here; the conflict rows (`level0order.resolve`) run before the
-network sees an order, and the stages' sampled orders hold no conflict.
+The sampler runs each drawn order through the conflict rows (`level0order.resolve`), so the order the network sees is
+the order level 0 would carry out: a fire asked together with a magazine reload, for one, is dropped. The grenade
+stage builds its order from the throw it plays (`grenade_order`), not from a sampler.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim.explosive_use import FIRE_KINDS
 from mapgen.sim.explosive_use import KINDS as THROW_KINDS
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER
-from mapgen.sim.level0order import PICKUP_NONE, Order
+from mapgen.sim.level0order import PICKUP_NONE, Order, OrderContext, resolve
 from mapgen.sim.micromaps import SPACING
 from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
 
 # The stages that sample orders, in the curriculum's order.
-STAGES: Final = ("movement", "aim", "move-and-shoot", "positional", "grenades")
+STAGES: Final = ("movement", "aim", "move-and-shoot", "positional")
 # The seconds a primitive may hold its spot (the hold head's choices).
 PRIMITIVE_HOLDS: Final = (0.4, 1.0, 2.0, 4.0)
 HOLD_SCALE: Final = max(PRIMITIVE_HOLDS)
@@ -35,11 +37,14 @@ SPEEDS: Final = ("walk", "run", "sprint")
 POINT_SCALE: Final = SPACING
 PICKUP_STATES: Final = 4
 PRIMITIVES: Final = 4  # none, pie corner, peek, strafe shoot
+# The throw kinds the order may name: the explosives and the fire kinds.
+THROW_CHOICES: Final = len(THROW_KINDS) + len(FIRE_KINDS)
 # The columns: has a move point and its offset (4), the speed one-hot with none first (4), crouch and slide (2), has an
-# aim point and its offset (4), fire, the primitive one-hot (4), its side and hold (2), reload, the throw kind one-hot
-# with none first, has a pickup and its offset (4) and its state one-hot (4).
+# aim point and its offset (4), fire, the primitive one-hot (4), has a primitive point and its offset (4), its side and
+# hold (2), reload, the throw kind one-hot with none first, has a throw point and its offset (4), has a pickup and its
+# offset (4) and its state one-hot (4).
 ORDER_FEATURES: Final = (
-    4 + (1 + len(SPEEDS)) + 2 + 4 + 1 + PRIMITIVES + 2 + 1 + (1 + len(THROW_KINDS)) + 4 + PICKUP_STATES
+    4 + (1 + len(SPEEDS)) + 2 + 4 + 1 + PRIMITIVES + 4 + 2 + 1 + (1 + THROW_CHOICES) + 4 + 4 + PICKUP_STATES
 )
 
 
@@ -70,10 +75,13 @@ def order_features(order: Order, position: Any) -> Any:
         _offset(order.has_aim_point, order.aim_point, position),
         jnp.asarray(order.fire, jnp.float32)[..., None],
         _one_hot(order.primitive, PRIMITIVES),
+        _offset(jnp.asarray(order.primitive) != NO_PRIMITIVE, order.primitive_point, position),
         jnp.asarray(order.primitive_side, jnp.float32)[..., None],
         (jnp.asarray(order.primitive_hold, jnp.float32) / HOLD_SCALE)[..., None],
         jnp.asarray(order.reload, jnp.float32)[..., None],
-        _one_hot(order.throw_kind + 1, 1 + len(THROW_KINDS)),
+        _one_hot(jnp.asarray(order.throw_kind) + 1, 1 + THROW_CHOICES),
+        # The throw goes to the order's aim point.
+        _offset(jnp.asarray(order.throw_kind) >= 0, order.aim_point, position),
         _offset(order.has_pickup, order.pickup_point, position),
         _one_hot(order.pickup_status, PICKUP_STATES),
     ]
@@ -108,80 +116,113 @@ def _blank(position: Any, key: Any) -> Order:
     )
 
 
-def _gait(key: Any, order: Order) -> Order:
-    """A walk or a run, and a crouch or a stand, each by a fair draw."""
+class Placed(NamedTuple):
+    """What a sampler reads of one episode once its scenario is placed (leading axis for a batch). `aim_point` is the
+    centre of the target's nav area: level 1 knows the area, never the exact spot of a target it has not seen."""
+
+    position: Any  # 3: the bot
+    goal: Any  # 3
+    waypoint: Any  # 3: the route's next point (the opening of a positional scenario)
+    aim_point: Any  # 3
+    throw_area: Any
+    line_point: Any  # 3: the point that gives a peek its direction
+    corner: Any  # the scenario is a pie corner (else a peek)
+    side: Any  # +1 or -1: the side the exam placed the pie corner or peek on
+    can_load: Any  # the gun has room for a round and a spare to load
+    round_by_round: Any
+
+
+def _gait(key: Any, order: Order, crouch: bool) -> Order:
+    """A walk or a run by a fair draw, and a crouch or a stand by a fair draw when the run lets the bot crouch."""
     k_speed, k_crouch = jax.random.split(key)
     speed = jnp.where(jax.random.bernoulli(k_speed), jnp.float32(RUN_SPEED), jnp.float32(WALK_SPEED))
-    return order._replace(speed=speed, crouch=jax.random.bernoulli(k_crouch))
+    ducked = jax.random.bernoulli(k_crouch) if crouch else jnp.bool_(False)
+    return order._replace(speed=speed, crouch=ducked)
 
 
-def _movement(key: Any, position: Any, goal: Any, target: Any, throw_area: Any) -> Order:
+def _movement(key: Any, p: Placed, crouch: bool) -> Order:
     """Go to the goal at a drawn gait; no aim and no fire."""
-    del target, throw_area
-    order = _blank(position, key)
-    return _gait(key, order._replace(has_move_point=jnp.bool_(True), move_point=goal))
+    order = _blank(p.position, key)
+    return _gait(key, order._replace(has_move_point=jnp.bool_(True), move_point=p.goal), crouch)
 
 
-def _aim(key: Any, position: Any, goal: Any, target: Any, throw_area: Any) -> Order:
-    """Go to the goal at a drawn gait, aiming at the target and firing."""
-    del throw_area
-    order = _movement(key, position, goal, target, -1)
-    return order._replace(aim_at=jnp.int32(1), has_aim_point=jnp.bool_(True), aim_point=target, fire=jnp.bool_(True))
+def _aim(key: Any, p: Placed, crouch: bool) -> Order:
+    """Go to the goal at a drawn gait, aiming at the target's area and firing."""
+    order = _movement(key, p, crouch)
+    return order._replace(
+        aim_at=jnp.int32(1), has_aim_point=jnp.bool_(True), aim_point=p.aim_point, fire=jnp.bool_(True)
+    )
 
 
-def _move_and_shoot(key: Any, position: Any, goal: Any, target: Any, throw_area: Any) -> Order:
-    """As the aim stage, and a reload asked on a fair draw."""
-    order = _aim(key, position, goal, target, throw_area)
-    return order._replace(reload=jax.random.bernoulli(jax.random.fold_in(key, 1)))
+def _move_and_shoot(key: Any, p: Placed, crouch: bool) -> Order:
+    """As the aim stage, and a reload asked on a fair draw when the gun can load."""
+    order = _aim(key, p, crouch)
+    return order._replace(reload=jax.random.bernoulli(jax.random.fold_in(key, 1)) & p.can_load)
 
 
-def _positional(key: Any, position: Any, goal: Any, target: Any, throw_area: Any) -> Order:
-    """A peek or a pie corner on a drawn side with a drawn hold, aimed at the target; fire on a fair draw."""
-    del throw_area, goal
-    k_kind, k_side, k_hold, k_fire = jax.random.split(jax.random.fold_in(key, 2), 4)
-    order = _blank(position, key)
+def _positional(key: Any, p: Placed, crouch: bool) -> Order:
+    """The scenario's primitive: a pie corner around the opening or a peek along its line, on the scenario's side with a
+    drawn hold, a move to the opening, aimed at the target's area; fire on a fair draw."""
+    k_hold, k_fire = jax.random.split(jax.random.fold_in(key, 2))
     holds = jnp.asarray(PRIMITIVE_HOLDS, jnp.float32)
-    return _gait(key, order)._replace(
-        primitive=jnp.where(jax.random.bernoulli(k_kind), PEEK, PIE_CORNER).astype(jnp.int32),
-        primitive_point=target,
-        primitive_side=jnp.where(jax.random.bernoulli(k_side), 1, -1).astype(jnp.int32),
+    order = _gait(key, _blank(p.position, key), crouch)
+    return order._replace(
+        has_move_point=jnp.bool_(True),
+        move_point=p.waypoint,
+        primitive=jnp.where(p.corner, PIE_CORNER, PEEK).astype(jnp.int32),
+        primitive_point=jnp.where(p.corner, p.waypoint, p.line_point),
+        primitive_side=jnp.where(p.side >= 0, 1, -1).astype(jnp.int32),
         primitive_hold=holds[jax.random.randint(k_hold, (), 0, len(PRIMITIVE_HOLDS))],
         aim_at=jnp.int32(1),
         has_aim_point=jnp.bool_(True),
-        aim_point=target,
+        aim_point=p.aim_point,
         fire=jax.random.bernoulli(k_fire),
     )
 
 
-def _grenades(key: Any, position: Any, goal: Any, target: Any, throw_area: Any) -> Order:
-    """A throw of a drawn kind into the area of the target, standing still."""
-    del goal
-    order = _blank(position, key)
-    kind = jax.random.randint(jax.random.fold_in(key, 3), (), 0, len(THROW_KINDS)).astype(jnp.int32)
-    return order._replace(
-        throw_kind=kind,
-        throw_area=jnp.asarray(throw_area, jnp.int32),
-        has_aim_point=jnp.bool_(True),
-        aim_point=target,
-    )
-
-
-_SAMPLERS: Final[dict[str, Callable[[Any, Any, Any, Any, Any], Order]]] = {
+_SAMPLERS: Final[dict[str, Callable[[Any, Placed, bool], Order]]] = {
     "movement": _movement,
     "aim": _aim,
     "move-and-shoot": _move_and_shoot,
     "positional": _positional,
-    "grenades": _grenades,
 }
 
 
-def sample_orders(stage: str, keys: Any, *, position: Any, goal: Any, target: Any, throw_area: Any) -> Order:
-    """One order for each episode of a stage: `keys`, `position`, `goal`, `target` (the target's point) and
-    `throw_area` (the nav area of the target) have a leading episode axis. Raises `ValueError` for a stage
-    that is not one of `STAGES`."""
+def _resolved(order: Order, p: Placed) -> Order:
+    """`order` after the conflict rows, for a bot at the start of an episode with nothing under way."""
+    context = OrderContext(
+        now=jnp.float32(0.0),
+        position=p.position,
+        round_by_round=p.round_by_round,
+        weapon_lowered=jnp.bool_(False),
+        draw_ready_at=jnp.float32(0.0),
+        throw_point=p.aim_point,
+        sprint_time=jnp.float32(0.0),
+        throwing=jnp.bool_(False),
+        throw_kind=jnp.int32(-1),
+        throw_area=jnp.int32(-1),
+        reloading=jnp.bool_(False),
+    )
+    return resolve(order, context)[0]
+
+
+def sample_orders(stage: str, keys: Any, placed: Placed, *, crouch: bool) -> Order:
+    """One resolved order for each episode of a stage: `keys` and the fields of `placed` have a leading episode
+    axis. `crouch` says whether the run lets the bot crouch. Raises `ValueError` for a stage that is not one of
+    `STAGES`."""
     if stage not in _SAMPLERS:
         raise ValueError(f"no order sampler for the stage {stage!r}; the stages are {', '.join(STAGES)}")
-    return jax.vmap(_SAMPLERS[stage])(keys, position, goal, target, throw_area)
+    sampler = _SAMPLERS[stage]
+    return jax.vmap(lambda k, p: _resolved(sampler(k, p, crouch), p))(keys, placed)
+
+
+def grenade_order(kind: Any, origin: Any, target: Any) -> Order:
+    """The order of one throw of the grenade stage: standing at `origin`, a throw of `kind` (an index into
+    `explosive_use.KINDS`) to `target`. The stage does not read the area, so it is left unset."""
+    order = _blank(origin, None)
+    return order._replace(
+        throw_kind=jnp.asarray(kind, jnp.int32), has_aim_point=jnp.bool_(True), aim_point=jnp.asarray(target)
+    )
 
 
 __all__ = [
@@ -190,6 +231,9 @@ __all__ = [
     "PRIMITIVE_HOLDS",
     "SPEEDS",
     "STAGES",
+    "THROW_CHOICES",
+    "Placed",
+    "grenade_order",
     "order_features",
     "sample_orders",
     "speed_class",

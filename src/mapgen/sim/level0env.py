@@ -579,6 +579,10 @@ class Level0State(NamedTuple):
     urgency: Any = None
     # With `orders` (else None): each episode's order (a `mapgen.sim.level0order.Order`), fixed for the episode.
     order: Any = None
+    # With `orders` (else None): the pie corner (True) or peek an exam placed each episode as, and the side (+1 or -1)
+    # it placed it on. A scenario setup that draws them (`positionalexam.with_kinds`) overwrites the defaults.
+    placed_corner: Any = None
+    placed_side: Any = None
     # With `bot_collision` (else None): for each episode, whether its learner and target block each other.
     bot_collision: Any = None
     # With `falling` (else None): the downward speed of each bot (learner, target) in the air, units a second, and
@@ -2348,8 +2352,13 @@ def reset_counted(
         walks = route_whole(drawn) & ~within_reach(drawn.route[:, 0], drawn.goal)
         apart = _apart(drawn)
         walks = walks & apart
+        if config.orders:
+            drawn = drawn._replace(
+                placed_corner=jnp.zeros(config.batch, jnp.bool_), placed_side=jnp.ones(config.batch, jnp.float32)
+            )
         if setup is not None:
             drawn = setup(drawn, jax.random.fold_in(k, 1))
+        drawn = with_orders(drawn, config, k)
         good = valid(drawn) & walks
         if carry is None:
             ok0 = jnp.zeros(config.batch, jnp.bool_)
@@ -2576,7 +2585,6 @@ def _draw(
         **_health_fields(config, jax.random.fold_in(key, 10)),
         **_climb_fields(config, t),
         urgency=_episode_urgency(config, key, batch, fixed_urgency),
-        order=_episode_orders(config, key, batch, motors, goal, centers, map_id, episode_count),
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
         fall_speed=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
         fall_lost=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
@@ -2596,25 +2604,49 @@ def _episode_urgency(config: Level0Config, key: jax.Array, batch: int, fixed: An
     return jax.random.uniform(jax.random.fold_in(key, URGENCY_STREAM), (batch,), jnp.float32)
 
 
-def _episode_orders(  # noqa: PLR0917 - the draw's own locals
-    config: Level0Config,
-    key: jax.Array,
-    batch: int,
-    motors: MotorState,
-    goal: Any,
-    centers: Any,
-    map_id: Any,
-    count: Any,
-) -> Any:
-    """Each episode's order from the sampler of the config's stage: none without the switch."""
-    if not config.orders:
-        return None
-    position, target = motors.position[:, LEARNER], motors.position[:, TARGET]
-    area = jax.vmap(_area_of)(jnp.asarray(centers)[map_id], count, target)
-    keys = jax.random.split(jax.random.fold_in(key, ORDER_STREAM), batch)
-    return level0orderinput.sample_orders(
-        config.order_stage, keys, position=position, goal=goal, target=target, throw_area=area
+def _placed(state: Level0State, config: Level0Config) -> level0orderinput.Placed:
+    """What the order sampler reads of the placed episodes of `state` (a batch)."""
+    centers = state.centers[state.map_id]
+    target = state.motors.position[:, TARGET]
+    area = jax.vmap(_area_of)(centers, state.area_count, target)
+    obs = map_episodes(lambda one: _observe(one, False), state) if config.order_stage == "positional" else None
+    position = state.motors.position[:, LEARNER]
+    batch = position.shape[0]
+    if obs is None:
+        waypoint, line_point = state.goal, state.goal
+        corner, side = jnp.zeros(batch, jnp.bool_), jnp.ones(batch, jnp.float32)
+    else:
+        waypoint, line_point = obs.waypoint, peek_line_point(obs)
+        corner, side = state.placed_corner, state.placed_side
+    if state.gun is None:
+        loadable, by_round = jnp.zeros(batch, jnp.bool_), jnp.zeros(batch, jnp.bool_)
+    else:
+        capacity = state.gun_table.magazine[state.gun["kit"][:, 0]]
+        spare = jax.vmap(lambda g: level0guns.observe(state.gun_table, g)[2])(state.gun)
+        loadable = (state.gun["estimate"][:, 0] < capacity) & (spare > 0)
+        by_round = state.gun_table.by_round[state.gun["kit"][:, 0]]
+    return level0orderinput.Placed(
+        position=position,
+        goal=state.goal,
+        waypoint=waypoint,
+        aim_point=centers[jnp.arange(batch), area],
+        throw_area=area,
+        line_point=line_point,
+        corner=corner,
+        side=side,
+        can_load=loadable,
+        round_by_round=by_round,
     )
+
+
+def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Level0State:
+    """`state` with each episode's order from the sampler of the config's stage, drawn from the placed bots, target
+    and route: after an exam has moved them. Without `config.orders` the state is returned as it is."""
+    if not config.orders:
+        return state
+    keys = jax.random.split(jax.random.fold_in(key, ORDER_STREAM), state.step.shape[0])
+    order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config), crouch=config.crouch)
+    return state._replace(order=order)
 
 
 def _climb_fields(config: Level0Config, tables: MapTables) -> dict[str, Any]:

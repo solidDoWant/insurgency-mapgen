@@ -12,67 +12,131 @@ import pytest
 
 from mapgen.sim import fingerprint
 from mapgen.sim import level0orderinput as oi
-from mapgen.sim.explosive_use import KINDS
+from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER
 from mapgen.sim.level0env import Level0Config, reset
 from mapgen.sim.level0order import Order
-from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
+from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 from mapgen.sim.trainer import TrainConfig, feature_count, features
 
 SMALL = Level0Config(batch=16, episode_seconds=1.0, map_seeds=2, orders=True)
 
 
-def _sample(stage: str, batch: int = 64) -> tuple[Order, np.ndarray, np.ndarray]:
-    keys = jax.random.split(jax.random.key(7), batch)
-    position = jnp.zeros((batch, 3), jnp.float32)
-    goal = jnp.tile(jnp.asarray([300.0, 40.0, 0.0]), (batch, 1))
-    target = jnp.tile(jnp.asarray([-200.0, 90.0, 10.0]), (batch, 1))
-    order = oi.sample_orders(
-        stage, keys, position=position, goal=goal, target=target, throw_area=jnp.full(batch, 3, jnp.int32)
+GOAL = np.asarray([300.0, 40.0, 0.0], np.float32)
+AIM = np.asarray([-200.0, 90.0, 10.0], np.float32)
+WAYPOINT = np.asarray([50.0, 60.0, 0.0], np.float32)
+LINE = np.asarray([450.0, 60.0, 0.0], np.float32)
+
+
+def _placed(batch: int, *, corner: bool = False, can_load: bool = True, by_round: bool = False) -> oi.Placed:
+    def rows(point: np.ndarray) -> jax.Array:
+        return jnp.tile(jnp.asarray(point), (batch, 1))
+
+    return oi.Placed(
+        position=jnp.zeros((batch, 3), jnp.float32),
+        goal=rows(GOAL),
+        waypoint=rows(WAYPOINT),
+        aim_point=rows(AIM),
+        throw_area=jnp.full(batch, 3, jnp.int32),
+        line_point=rows(LINE),
+        corner=jnp.full(batch, corner),
+        side=jnp.where(jnp.arange(batch) % 2 == 0, 1.0, -1.0),
+        can_load=jnp.full(batch, can_load),
+        round_by_round=jnp.full(batch, by_round),
     )
-    return order, np.asarray(goal), np.asarray(target)
+
+
+def _sample(stage: str, batch: int = 64, *, crouch: bool = True, **placed: bool) -> Order:
+    keys = jax.random.split(jax.random.key(7), batch)
+    return oi.sample_orders(stage, keys, _placed(batch, **placed), crouch=crouch)
 
 
 def test_the_movement_stage_orders_a_move_to_the_goal_and_nothing_else() -> None:
-    order, goal, _ = _sample("movement")
+    order = _sample("movement")
     assert bool(np.all(order.has_move_point))
-    np.testing.assert_array_equal(order.move_point, goal)
+    np.testing.assert_array_equal(order.move_point, np.tile(GOAL, (64, 1)))
     assert not bool(np.any(order.fire | order.reload | order.has_aim_point | order.has_pickup))
     assert bool(np.all(order.primitive == NO_PRIMITIVE))
     assert bool(np.all(order.throw_kind == -1))
-    assert set(np.asarray(order.speed).tolist()) == {np.float32(WALK_SPEED), np.float32(RUN_SPEED)}
+    # A crouch turns a walk into a crouch walk and a run into a crouch run (the conflict rows).
+    standing = ~np.asarray(order.crouch)
+    assert set(np.asarray(order.speed)[standing].tolist()) == {
+        float(np.float32(WALK_SPEED)),
+        float(np.float32(RUN_SPEED)),
+    }
+    assert set(np.asarray(order.speed)[~standing].tolist()) == {CROUCH_WALK_SPEED, CROUCH_RUN_SPEED}
     assert set(np.asarray(order.crouch).tolist()) == {False, True}
 
 
-def test_the_aim_stage_orders_the_target_aimed_at_and_fired_on() -> None:
-    order, goal, target = _sample("aim")
-    np.testing.assert_array_equal(order.move_point, goal)
-    np.testing.assert_array_equal(order.aim_point, target)
+def test_no_order_crouches_when_the_run_cannot_crouch() -> None:
+    assert not bool(np.any(_sample("movement", crouch=False).crouch))
+
+
+def test_the_aim_stage_orders_the_targets_area_aimed_at_and_fired_on() -> None:
+    order = _sample("aim")
+    np.testing.assert_array_equal(order.aim_point, np.tile(AIM, (64, 1)))
     assert bool(np.all(order.has_aim_point & order.fire))
     assert not bool(np.any(order.reload))
 
 
-def test_the_move_and_shoot_stage_also_draws_reloads() -> None:
-    order, _, target = _sample("move-and-shoot")
-    np.testing.assert_array_equal(order.aim_point, target)
+def test_the_move_and_shoot_stage_also_draws_reloads_that_drop_the_fire() -> None:
+    order = _sample("move-and-shoot", 128)
     assert set(np.asarray(order.reload).tolist()) == {False, True}
+    # A magazine reload and fire are in conflict: the resolved order keeps the reload and drops the fire.
+    assert not bool(np.any(order.reload & order.fire))
+    assert bool(np.all(order.fire[~order.reload]))
 
 
-def test_the_positional_stage_orders_a_primitive_with_a_hold_and_no_move() -> None:
-    order, _, target = _sample("positional")
-    assert set(np.asarray(order.primitive).tolist()) == {PEEK, PIE_CORNER}
-    assert set(np.asarray(order.primitive_side).tolist()) == {-1, 1}
+def test_a_gun_that_cannot_load_is_never_ordered_to_reload() -> None:
+    order = _sample("move-and-shoot", 128, can_load=False)
+    assert not bool(np.any(order.reload))
+    assert bool(np.all(order.fire))
+
+
+def test_a_round_by_round_reload_keeps_the_fire_and_drops_the_reload() -> None:
+    order = _sample("move-and-shoot", 128, by_round=True)
+    assert bool(np.all(order.fire))
+
+
+def test_a_pie_corner_scenario_orders_a_pie_around_the_opening() -> None:
+    order = _sample("positional", corner=True)
+    assert bool(np.all(order.primitive == PIE_CORNER))
+    np.testing.assert_array_equal(order.primitive_point, np.tile(WAYPOINT, (64, 1)))
+    np.testing.assert_array_equal(order.move_point, np.tile(WAYPOINT, (64, 1)))
+
+
+def test_a_peek_scenario_orders_a_peek_along_its_line_on_the_scenarios_side() -> None:
+    order = _sample("positional")
+    assert bool(np.all(order.primitive == PEEK))
+    np.testing.assert_array_equal(order.primitive_point, np.tile(LINE, (64, 1)))
+    np.testing.assert_array_equal(order.primitive_side, np.where(np.arange(64) % 2 == 0, 1, -1))
+    np.testing.assert_array_equal(order.aim_point, np.tile(AIM, (64, 1)))
     assert set(np.asarray(order.primitive_hold).tolist()) == {float(np.float32(h)) for h in oi.PRIMITIVE_HOLDS}
-    np.testing.assert_array_equal(order.primitive_point, target)
-    assert not bool(np.any(order.has_move_point))
     assert set(np.asarray(order.fire).tolist()) == {False, True}
 
 
-def test_the_grenade_stage_orders_a_throw_of_every_kind_into_the_target_area() -> None:
-    order, _, _ = _sample("grenades", 256)
-    assert set(np.asarray(order.throw_kind).tolist()) == set(range(len(KINDS)))
-    assert bool(np.all(order.throw_area == 3))
-    assert not bool(np.any(order.fire | order.has_move_point))
+def test_a_grenade_order_is_the_throw_it_plays() -> None:
+    kinds = jnp.asarray([2, 0, 1])
+    origin = jnp.asarray([[10.0, 0.0, 60.0]] * 3)
+    target = jnp.asarray([[210.0, 0.0, 0.0]] * 3)
+    order = jax.vmap(oi.grenade_order)(kinds, origin, target)
+    assert order.throw_kind.tolist() == [2, 0, 1]
+    out = np.asarray(oi.order_features(order, origin))
+    assert out.shape == (3, oi.ORDER_FEATURES)
+    # The throw point's offset is the throw's target relative to the hand.
+    start = oi.ORDER_FEATURES - oi.PICKUP_STATES - 4 - 4
+    np.testing.assert_allclose(out[:, start + 1 : start + 4] * oi.POINT_SCALE, np.asarray(target - origin), rtol=1e-5)
+
+
+def test_the_throw_kind_one_hot_has_room_for_every_explosive_and_fire_kind() -> None:
+    width = 1 + len(KINDS) + len(FIRE_KINDS)
+    assert len(KINDS) + len(FIRE_KINDS) == oi.THROW_CHOICES
+    for kind in range(oi.THROW_CHOICES):
+        order = oi.grenade_order(kind, jnp.zeros(3), jnp.zeros(3))
+        out = np.asarray(oi.order_features(order, jnp.zeros(3)))
+        block = out[-oi.PICKUP_STATES - 4 - 4 - width : -oi.PICKUP_STATES - 4 - 4]
+        assert block.argmax() == kind + 1
+        assert block.sum() == 1.0
 
 
 @pytest.mark.parametrize("stage", oi.STAGES)
@@ -88,7 +152,7 @@ def test_an_unknown_stage_has_no_sampler() -> None:
 
 
 def test_the_features_read_the_points_as_offsets_and_the_gait_as_a_one_hot() -> None:
-    order, goal, _ = _sample("movement", 4)
+    order, goal = _sample("movement", 4, crouch=False), np.tile(GOAL, (4, 1))
     position = jnp.asarray([[100.0, 0.0, 0.0]] * 4)
     out = np.asarray(oi.order_features(order, position))
     assert out.shape == (4, oi.ORDER_FEATURES)

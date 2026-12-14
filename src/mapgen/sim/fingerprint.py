@@ -96,7 +96,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             "episode_loadout": config.episode_loadout,
             "urgency": config.urgency,
             "ladder_training": config.ladder_training,
-            "orders": config.orders,
+            # Only a run with orders records the key, so a checkpoint of an older run compares as it did.
+            **({"orders": True} if config.orders else {}),
         },
         "rays": {
             "inputs": rays.ray_features(config.rays),

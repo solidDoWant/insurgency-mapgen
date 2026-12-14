@@ -591,6 +591,8 @@ class TrainConfig(BaseModel):
             raise ValueError("extra regions need ladder_training and a corpus or region_files")
         if set(self.extra_region_maps) & set(STOCK_MAPS):
             raise ValueError("extra_region_maps must name maps outside the stock maps")
+        if self.orders and self.urgency:
+            raise ValueError("orders and urgency cannot both be on: urgency stops at level 1, the order has no urgency")
         if max(self.level2_attackers, self.level2_defenders) > self.max_team_bots:
             raise ValueError(f"level2_attackers and level2_defenders are at most max_team_bots ({self.max_team_bots})")
         if self.curriculum == "level1" or self.level1:
