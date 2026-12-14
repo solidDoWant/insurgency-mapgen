@@ -725,10 +725,12 @@ class Level1Env:
         episode: Level1Episode | None = None,
         block_enemies: bool = False,
         play_seed: int | None = None,
+        record_blast_damage: bool = False,
     ) -> None:
         """`play_seed` replaces the seed of what happens during the rounds (the round keys of the level-1 and
         level-0 skills, the enemy-event draws), while `seed` still decides the starts. Two envs with the same
-        `seed` and `episode` and different `play_seed` begin from the same starts."""
+        `seed` and `episode` and different `play_seed` begin from the same starts. `record_blast_damage` makes the
+        explosives hook keep the damage of each blast, for the exam's blast tally (`mapgen.sim.level1blast`)."""
         features = config.stage.features
         if not sim_map.areas:
             raise Level1EnvError(f"map {sim_map.map_name!r} has no areas")
@@ -770,6 +772,7 @@ class Level1Env:
                 features=self.explosives,
                 policy_throws=True,
                 record_victims=True,
+                record_damage=record_blast_damage,
                 view_turns=config.position_noise is not None,
             )
             hooks.append(self._explosives)
@@ -819,6 +822,8 @@ class Level1Env:
             self.batch.keys = round_keys(play_seed, first_round, config.rounds)
             self.seed = play_seed
         self._ticks = max(1, round(DECISION_STEP / TICK))
+        # A watcher that follows the grenades tick by tick (`mapgen.sim.level1blast`); None leaves the steps alone.
+        self.blast_watch: Any = None
         self._players = np.flatnonzero(self.batch.team == LEARNER_TEAM)
         self._history: list[_Snapshot] = []
         # R x P: how often each player has died since the env began, also when a respawn followed.
@@ -1177,6 +1182,17 @@ class Level1Env:
             "grenade_heard_distance": jnp.asarray(heard.distance),
             "grenade_heard_known": jnp.asarray(heard.known),
         }
+
+    def grenade_callout_heard(self) -> np.ndarray[Any, Any]:
+        """R x A: a living teammate called "grenade!" as the snapshot `CHANNELS.sighting_delay` ago shows it, and the
+        agent is alive. The call says nothing of which grenade."""
+        told = self._snapshot_at(int(self.batch.tick) - round(CHANNELS.sighting_delay / TICK)) or self._history[0]
+        assert told.sees_grenade is not None
+        called = told.sees_grenade & told.alive
+        team = np.asarray(self.batch.team)
+        mates = (team[:, None] == team[None, :]) & ~np.eye(team.size, dtype=bool)
+        heard = (called[:, None, :] & mates[None]).any(axis=-1)
+        return np.asarray(heard & np.asarray(self.batch.state["alive"]))
 
     def _grenade_callouts(self, players: np.ndarray[Any, Any], ally: np.ndarray[Any, Any]) -> dict[str, Any]:
         """R x L x L: which teammates called "grenade!", as the snapshot `CHANNELS.sighting_delay` ago shows it."""
@@ -1634,12 +1650,16 @@ class Level1Env:
         health = np.asarray(state["health"]).copy()
         credit = np.zeros((2, *alive.shape), np.int64)
         died = np.zeros(alive.shape, bool)
+        if self.blast_watch is not None:
+            self.blast_watch.decide()
         for _ in range(self._ticks):
             if self.done:
                 break
             before = self._before_tick()
             kills, mates = self._credit_counts()
             self.batch.step()
+            if self.blast_watch is not None:
+                self.blast_watch.after_tick()
             died |= self._notice(before)
             self._credit_tick(credit, kills, mates)
         self._record()
