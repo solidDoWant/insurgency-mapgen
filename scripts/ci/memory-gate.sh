@@ -40,12 +40,12 @@ expected_mib() {
 	case $1 in
 	sim-4) echo 3136 ;;
 	sim-pipeline) echo 3648 ;;
-	sim-slow-2) echo 2176 ;;
+	sim-slow-2) echo 2496 ;;
 	sim) echo 2560 ;;
 	sim-7) echo 2176 ;;
 	sim-slow-3) echo 2304 ;;
 	sim-2) echo 2240 ;;
-	sim-slow) echo 1920 ;;
+	sim-slow) echo 2496 ;;
 	sim-8) echo 1536 ;;
 	sim-3) echo 1920 ;;
 	sim-5) echo 1984 ;;
@@ -61,10 +61,11 @@ expected_mib() {
 
 # Expected run time of each stage in seconds, not counting its wait at this gate: it orders the
 # queue only. Measured on master run push-5kkvj (wall minus queued seconds); a value stays when it is
-# within 2 times of that measurement.
+# within 2 times of that measurement. `sim-5`, `sim-slow` and `sim-slow-2` hold the estimated times of their files after two
+# files moved between them (measured on a slow node: wall minus queued seconds, then summed); a master run replaces them.
 expected_seconds() {
 	case $1 in
-	sim-5) echo 1750 ;;
+	sim-5) echo 1200 ;;
 	sim-8) echo 253 ;;
 	sim) echo 420 ;;
 	sim-9) echo 667 ;;
@@ -76,9 +77,9 @@ expected_seconds() {
 	sim-3) echo 990 ;;
 	sim-10) echo 920 ;;
 	sim-11) echo 405 ;;
-	sim-slow-2) echo 257 ;;
+	sim-slow-2) echo 830 ;;
 	sim-pipeline) echo 345 ;;
-	sim-slow) echo 221 ;;
+	sim-slow) echo 1320 ;;
 	unit) echo 135 ;;
 	solve) echo 75 ;;
 	*) echo 0 ;;
