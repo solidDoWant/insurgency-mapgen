@@ -1,0 +1,137 @@
+"""The movement exam grades the ordered speed, stance and path of each episode."""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import replace
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim import level0env, level0order, movementexam
+from mapgen.sim.jaxmotor import IntentArrays
+from mapgen.sim.level0env import Level0Config, Observation, scripted_policy, walking_policy
+from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
+from tests.sim.test_movementexam import SEED, _maps, _stands_still
+
+pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
+
+TRAINING = Level0Config(episode_seconds=5.0, orders=True, order_stage="movement", crouch=True)
+
+
+def _follows_the_order(obs: Observation, key: jax.Array) -> IntentArrays:
+    """The walking controller at the ordered speed and in the ordered stance."""
+    assert obs.order is not None
+    return walking_policy(obs, key)._replace(speed=obs.order.speed, crouch=obs.order.crouch)
+
+
+def _ignores_the_order(obs: Observation, key: jax.Array) -> IntentArrays:
+    """The walking controller at the run speed, standing, whatever the order says."""
+    batch = obs.time.shape[0]
+    return walking_policy(obs, key)._replace(
+        speed=jnp.full(batch, RUN_SPEED, jnp.float32), crouch=jnp.zeros(batch, jnp.bool_)
+    )
+
+
+@functools.cache
+def _sit(policy: object) -> dict[str, float]:
+    return movementexam.sit(policy, replace(TRAINING, batch=64), SEED, _maps())  # type: ignore[arg-type]
+
+
+def test_a_policy_that_follows_the_order_holds_its_speed_and_stance() -> None:
+    scores = _sit(_follows_the_order)
+    assert scores["speed_held"] >= 0.8
+    assert scores["stance_held"] >= 0.9
+
+
+def test_a_policy_that_ignores_the_ordered_speed_and_stance_is_graded_down() -> None:
+    followed, ignored = _sit(_follows_the_order), _sit(_ignores_the_order)
+    for gait in ("stand_walk", "crouch_walk", "crouch_run"):
+        assert ignored[f"speed_held_{gait}"] < 0.2 < followed[f"speed_held_{gait}"]
+    assert ignored["stance_held_crouch_walk"] < 0.2 < followed["stance_held_crouch_walk"]
+    assert ignored["speed_held"] < followed["speed_held"] - 0.3
+
+
+def test_the_time_ratio_is_the_time_over_the_ideal_seconds_of_the_episodes_that_arrived() -> None:
+    scores = _sit(_follows_the_order)
+    # A bot that goes as ordered takes about the ideal time to come within reach of the goal, whatever the gait.
+    assert 0.85 <= scores["time_ratio"] <= 1.05
+    for gait in ("stand_walk", "stand_run", "crouch_walk", "crouch_run"):
+        assert 0.85 <= scores[f"time_ratio_{gait}"] <= 1.1
+    # A walk order met with a run takes under the walk's time.
+    assert _sit(_ignores_the_order)["time_ratio_stand_walk"] < 0.75 * scores["time_ratio_stand_walk"]
+
+
+@pytest.mark.parametrize(
+    ("speed", "crouch", "label"),
+    [
+        (WALK_SPEED, False, "stand_walk"),
+        (RUN_SPEED, False, "stand_run"),
+        (CROUCH_WALK_SPEED, True, "crouch_walk"),
+        (CROUCH_RUN_SPEED, True, "crouch_run"),
+    ],
+)
+def test_each_ordered_gait_has_its_label(speed: float, crouch: bool, label: str) -> None:
+    assert movementexam.gait_label(speed, crouch) == label
+
+
+def test_the_scores_of_a_run_without_orders_have_no_order_numbers() -> None:
+    scores = movementexam.sit(scripted_policy, replace(TRAINING, orders=False), SEED, _maps())
+    assert not [k for k in scores if k.startswith(("speed_held", "stance_held", "time_ratio"))]
+
+
+def test_the_order_scores_are_the_same_bytes_for_a_seed() -> None:
+    first = movementexam.sit(_follows_the_order, TRAINING, SEED, _maps())
+    assert movementexam.sit(_follows_the_order, TRAINING, SEED, _maps()) == first
+    assert np.isfinite(first["speed_held"])
+
+
+def test_episodes_that_never_arrive_are_left_out_of_the_time_ratio_and_counted_in_the_reach_rate() -> None:
+    config = movementexam.exam_config(replace(TRAINING, batch=64), _maps(), 64)
+    episodes = movementexam.play(_stands_still, config, SEED)
+    arrived = [e for e in episodes if e["reached"]]
+    missed = [e for e in episodes if not e["reached"]]
+    assert missed  # a bot that stands still misses most goals; the whole episode is the time of each miss
+    scores = movementexam.scores(episodes)
+    assert scores["ordered_reach_rate"] == round(len(arrived) / len(episodes), 4)
+    assert scores["ordered_reach_rate"] < 0.2
+    expected = sum(e["time"] / e["ideal_seconds"] for e in arrived) / len(arrived)
+    assert scores["time_ratio"] == round(expected, 4)
+
+
+def test_an_order_that_names_no_speed_is_still_graded_on_its_stance() -> None:
+    def no_speed_crouched(state: level0env.Level0State) -> level0env.Level0State:
+        order = state.order
+        return state._replace(
+            order=order._replace(speed=jnp.full_like(order.speed, jnp.nan), crouch=jnp.ones_like(order.crouch))
+        )
+
+    config = movementexam.exam_config(replace(TRAINING, batch=32), _maps(), 32)
+    episodes = movementexam.play(_ignores_the_order, config, SEED, no_speed_crouched)
+    scores = movementexam.scores(episodes)
+    # The policy stands, and the order asks for a crouch run: its stance is never held.
+    assert scores["stance_held"] == 0.0
+    assert scores["episodes"] == 32.0
+
+
+def test_the_goal_lies_at_the_ordered_pace_along_the_route() -> None:
+    seen: list[level0env.Level0State] = []
+
+    def note(state: level0env.Level0State) -> level0env.Level0State:
+        seen.append(state)
+        return state
+
+    config = movementexam.exam_config(replace(TRAINING, batch=32), _maps(), 32)
+    episodes = movementexam.play(_follows_the_order, config, SEED, note)
+    state = seen[0]
+    gait = np.asarray(level0order.ordered_speed(state.order))
+    assert gait.min() < RUN_SPEED  # the draw has slow orders
+    steps = np.asarray(state.steps)
+    for i, episode in enumerate(episodes):
+        # The route the episode's seconds cover at the ordered gait, at the goal's share of the episode.
+        expected = float(gait[i] * steps[i] * config.dt * level0env.GOAL_FRACTION)
+        assert episode["goal_distance"] == pytest.approx(expected, rel=1e-4)
+        point = level0env._route_point(state.route[i], state.route_arc[i], jnp.float32(expected))
+        np.testing.assert_allclose(np.asarray(state.goal[i]), np.asarray(point), atol=1e-2)

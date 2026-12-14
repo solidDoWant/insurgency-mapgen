@@ -32,7 +32,7 @@ def _with_goal_for(state: level0env.Level0State, speed: float, crouch: bool) -> 
     shape = state.step.shape
     order = state.order._replace(speed=jnp.full(shape, speed, jnp.float32), crouch=jnp.full(shape, crouch))
     state = state._replace(order=order)
-    distance = level0env._path_length(state)
+    distance = level0env.goal_distance(state)
     return state._replace(goal=jax.vmap(level0env._route_point)(state.route, state.route_arc, distance))
 
 
@@ -70,7 +70,8 @@ def test_a_bot_that_takes_the_path_over_gait_speed_seconds_gets_a_time_ratio_of_
     state, obs = _ordered(speed, crouch)
     ideal = np.asarray(level0env.ideal_seconds(state))
     path = gait * np.asarray(state.steps) * np.asarray(state.dt) * level0env.GOAL_FRACTION
-    np.testing.assert_allclose(ideal, path / gait, rtol=1e-5)
+    # The ideal is the time to come within reach of the goal: the path less the reach radius, over the gait.
+    np.testing.assert_allclose(ideal, (path - level0env.REACH_RADIUS) / gait, rtol=1e-5)
     # The cost of a step is the weight times its share of the ideal time: the steps of exactly the ideal time
     # pay the weight once, the ratio 1.
     per_step = _time_paid(state, obs)
@@ -79,19 +80,30 @@ def test_a_bot_that_takes_the_path_over_gait_speed_seconds_gets_a_time_ratio_of_
     np.testing.assert_allclose(per_step * ideal / np.asarray(state.dt), TIME_WEIGHT, rtol=1e-4)
 
 
+def test_a_goal_inside_the_reach_radius_has_an_ideal_of_one_step() -> None:
+    state, _ = _ordered(WALK_SPEED, True)
+    # Five steps of the crouch walk cover less than the reach radius.
+    state = state._replace(steps=jnp.full_like(state.steps, 5))
+    assert (np.asarray(level0env.goal_distance(state)) < level0env.REACH_RADIUS).all()
+    ideal = np.asarray(level0env.ideal_seconds(state))
+    assert ideal.min() > 0.0
+    np.testing.assert_allclose(ideal, np.asarray(state.dt), rtol=1e-5)
+
+
 def test_the_time_term_reads_the_order_and_not_the_urgency() -> None:
     walk, _ = _ordered(WALK_SPEED, False)
     run, _ = _ordered(RUN_SPEED, False)
-    # The same episode: the walk's path to the goal is the walk's share of the run's, and the ideal time is the same.
+    # The same episode: the walk's path to the goal is the walk's share of the run's.
     np.testing.assert_allclose(
-        np.asarray(level0env._path_length(walk)) / np.asarray(level0env._path_length(run)),
+        np.asarray(level0env.goal_distance(walk)) / np.asarray(level0env.goal_distance(run)),
         WALK_SPEED / RUN_SPEED,
         rtol=1e-5,
     )
-    np.testing.assert_allclose(level0env.ideal_seconds(walk), level0env.ideal_seconds(run), rtol=1e-5)
+    walk_ideal = (np.asarray(level0env.goal_distance(walk)) - level0env.REACH_RADIUS) / WALK_SPEED
+    np.testing.assert_allclose(level0env.ideal_seconds(walk), walk_ideal, rtol=1e-5)
     # A walking bot is graded on its own order: the step costs a share of the walk's ideal time.
     state = walk._replace(order=walk.order._replace(speed=jnp.full(walk.step.shape, RUN_SPEED, jnp.float32)))
-    assert not np.allclose(level0env._path_length(state), level0env._path_length(walk))
+    assert not np.allclose(level0env.goal_distance(state), level0env.goal_distance(walk))
     state, _ = reset(jax.random.key(3), replace(SMALL, urgency=True, orders=False))
     assert state.urgency is not None
     assert level0env.ideal_seconds(state) is None
@@ -132,12 +144,13 @@ def test_a_reset_places_the_goal_where_the_ordered_gait_arrives_in_the_episode(s
     gait = np.asarray(level0order.ordered_speed(state.order))
     seconds = np.asarray(state.steps) * np.asarray(state.dt)
     for i in range(16):
-        # An obedient bot walking the route at its gait arrives in 0.8 of the episode: the ideal time, a ratio of 1.
+        # The goal lies 0.8 of the episode's walk at the gait along the route.
         distance = float(gait[i] * seconds[i] * level0env.GOAL_FRACTION)
         np.testing.assert_allclose(
             np.asarray(state.goal[i]), _point_at(np.asarray(state.route[i]), distance), rtol=1e-4, atol=1e-2
         )
-        np.testing.assert_allclose(distance / gait[i], np.asarray(level0env.ideal_seconds(state))[i], rtol=1e-5)
+        ideal = (distance - level0env.REACH_RADIUS) / gait[i]
+        np.testing.assert_allclose(ideal, np.asarray(level0env.ideal_seconds(state))[i], rtol=1e-5)
     assert gait.min() < RUN_SPEED  # the draw has slow orders, which the old run-speed goal could not be reached in
 
 
@@ -167,9 +180,10 @@ def test_a_bot_that_obeys_a_walk_or_a_crouch_order_reaches_the_goal_with_a_time_
     assert reached[-1].all()
     # The replay draws the goal at the tick the ordered pace gets there.
     np.testing.assert_allclose(result.goal_tick, np.asarray(result.lengths) * level0env.GOAL_FRACTION)
-    # The reach radius lets a bot arrive a little before the goal point, never after the episode's 0.8 share.
-    assert 0.8 < cost.mean() < 1.05
-    assert cost.max() < 1.2
+    # The ideal is the time to come within reach of the goal, so a bot that goes as ordered pays about once; the step
+    # it arrives on is paid too, and the first steps are slower than the gait.
+    assert 0.85 < cost.mean() < 1.1
+    assert cost.max() < 1.25
 
 
 @pytest.mark.parametrize(("speed", "crouch"), [(WALK_SPEED, False), (RUN_SPEED, True)])
