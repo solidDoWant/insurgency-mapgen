@@ -24,6 +24,7 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim.core import TICK
 from mapgen.sim.guns import GUNS, Gun
 from mapgen.sim.jaxguns import GunTables, gun_state, gun_tables, gun_tick, magazines_carried
 from mapgen.sim.launchers import load_table
@@ -45,6 +46,9 @@ def launcher_values(row: str) -> dict[str, float]:
     entry = rows[row]
     rounds = entry["rounds"]
     held = int(rounds["clips_at_spawn"]["value"]) + int(rounds["clips_carried"]["value"])
+    # A player never holds more clips than the weapon's maximum.
+    if "clips_max" in rounds:
+        held = min(held, int(rounds["clips_max"]["value"]))
     return {
         **{name: float(cell["value"]) for name, cell in entry["interim"].items()},
         "rounds": float(max(held, 1)),
@@ -64,6 +68,19 @@ def launcher_gun(row: str) -> Gun:
         tactical=reload,
         empty=reload,
         spread=math.radians(values["spread_angle"]),
+    )
+
+
+def launcher_recoil(table: Any, row: str) -> Any:
+    """`table` (a weapon's recoil table) for a launcher: no kick and no aim punch, and the launcher's own spread
+    cone (the table's ``spread_angle``, degrees) in place of the weapon's."""
+    zero = jnp.zeros_like(table.vertical)
+    return table._replace(
+        vertical=zero,
+        lateral=jnp.zeros_like(table.lateral),
+        aim_punch=jnp.zeros_like(table.aim_punch),
+        spread=jnp.float32(launcher_values(row)["spread_angle"]),
+        by_weight=None,
     )
 
 
@@ -137,16 +154,20 @@ def tick(
 ) -> tuple[dict[str, Any], Any]:
     """One step of an episode's gun (an agent axis of 1). `firing`: the trigger is held; `reload`: the bot asks for
     a reload; `sees`: the target is in sight. `unlimited` (the ``aim`` mode) keeps the gun full and unreloading.
-    `switch` (a gun with a launcher out, `with_launcher`): the bot asks to put the launcher away or take it out
-    again. While it is away nothing fires and no reload starts; each switch makes the gun wait the switch time.
+    `switch` (a gun with a launcher, `with_launcher`) is a level: whether the bot wants the launcher out (None: it
+    stays as it is). A change of level makes the gun wait the switch time (at least what it already waited). While
+    the launcher is away nothing fires, no reload starts and a reload under way does not advance; the step that
+    puts it away fires nothing either.
     Returns the new state and the rounds fired (a scalar)."""
     launcher = "out" in g
     if launcher:
         # The gun the state of `gun_tick` knows; the launcher keys ride along unchanged.
         extra = {"out": g["out"], "switch_seconds": g["switch_seconds"]}
         g = {k: v for k, v in g.items() if k not in extra}
-        firing = firing & extra["out"][0]
-        reload = reload & extra["out"][0]
+        was_out = extra["out"][0]
+        wanted = was_out if switch is None else jnp.asarray(switch)
+        firing = firing & was_out & wanted
+        reload = reload & was_out & wanted
     one = jnp.ones(1, jnp.bool_)
     new = gun_tick(
         tables,
@@ -170,16 +191,21 @@ def tick(
         "kind": jnp.where(unlimited, 0, new["kind"]),
         "reload": jnp.where(unlimited, 0.0, new["reload"]),
     }
+    shots = new["shots"][0]
     if launcher:
-        asked = jnp.asarray(False) if switch is None else jnp.asarray(switch)
-        out = jnp.where(asked, ~extra["out"], extra["out"])
+        # Away: the gun stands still, and only a switch's wait runs down.
+        frozen = {k: jnp.where(was_out, kept[k], g.get(k, kept[k])) for k in kept}
+        frozen["wait"] = jnp.where(was_out, kept["wait"], jnp.maximum(g["wait"] - TICK, 0.0))
+        changed = wanted != was_out
+        switch_seconds = extra["switch_seconds"][0]
         kept = {
-            **kept,
-            "wait": jnp.where(asked, extra["switch_seconds"][0], kept["wait"]),
-            "out": out,
+            **frozen,
+            "wait": jnp.where(changed, jnp.maximum(frozen["wait"], switch_seconds), frozen["wait"]),
+            "out": jnp.where(changed, ~extra["out"], extra["out"]),
             "switch_seconds": extra["switch_seconds"],
         }
-    return kept, new["shots"][0]
+        shots = jnp.where(was_out, shots, 0)
+    return kept, shots
 
 
 def observe(tables: GunTables, g: dict[str, Any]) -> tuple[Any, Any, Any]:
@@ -200,6 +226,7 @@ __all__ = [
     "GUN_MODES",
     "initial",
     "launcher_gun",
+    "launcher_recoil",
     "launcher_values",
     "learner_gun",
     "observe",

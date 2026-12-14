@@ -418,6 +418,9 @@ class Level0Config:
             raise Level0EnvError(f"start_rounds must be a share from 0 to 1, not {self.start_rounds}")
         if self.launcher is not None and self.guns == "off":
             raise Level0EnvError("a launcher needs a gun: set guns to aim or full")
+        if self.launcher is not None and self.target_health:
+            # The damage and the weapon columns of the hit model are the weapon's, not the launcher's.
+            raise Level0EnvError("a launcher does not play with target_health or episode_loadout yet")
         if self.guns != "off":
             if abs(self.dt - TICK) > 1e-9:
                 raise Level0EnvError(f"a gun plays in steps of {TICK} s, not dt {self.dt}")
@@ -1446,12 +1449,17 @@ def _gun_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
         "gun_table": tables,
         "gun_unlimited": jnp.full(config.batch, config.guns == "aim", jnp.bool_),
         "recoil": level0recoil.initial(config.batch),
-        "recoil_table": level0recoil.table_of(
-            config.weapon,
-            cycle=played.cycle,
-            weight=kit_values.weapon_kit_weight(kit_values.load(), config.weapon) if config.recoil_by_weight else None,
-        ),
+        "recoil_table": _recoil_table(config, played),
     }
+
+
+def _recoil_table(config: Level0Config, played: Gun) -> level0recoil.RecoilTable:
+    table = level0recoil.table_of(
+        config.weapon,
+        cycle=played.cycle,
+        weight=kit_values.weapon_kit_weight(kit_values.load(), config.weapon) if config.recoil_by_weight else None,
+    )
+    return table if config.launcher is None else level0guns.launcher_recoil(table, config.launcher)
 
 
 def _health_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
@@ -1558,8 +1566,8 @@ def leaned_points(motor: MotorState) -> tuple[jax.Array, jax.Array]:
 
 
 def _with_switch_history(past: IntentArrays, config: Level0Config) -> IntentArrays:
-    """The intent history with a switch column when the stage plays a launcher, else without."""
-    return past if config.launcher is None else past._replace(switch=jnp.zeros(past.fire.shape, jnp.bool_))
+    """The intent history with a switch column (launcher out) when the stage plays a launcher, else without."""
+    return past if config.launcher is None else past._replace(switch=jnp.ones(past.fire.shape, jnp.bool_))
 
 
 def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[IntentArrays, IntentArrays, Any]:
@@ -1575,7 +1583,7 @@ def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[
     if state.history.switch is None:
         action = action._replace(switch=None)
     elif action.switch is None:
-        action = action._replace(switch=jnp.zeros(state.history.switch.shape[1:], jnp.bool_))
+        action = action._replace(switch=jnp.ones(state.history.switch.shape[1:], jnp.bool_))
     scripted = action.view_change is None
     if scripted:
         action = action._replace(view_change=state.history.view_change[0])
@@ -1848,6 +1856,10 @@ def _bad_gun_seconds(state: Level0State, gun: dict[str, Any], reload: Any, befor
     clip emptied by firing is not counted: a bot that keeps hitting a target that does not die must make it."""
     tactical = reload & (before_kind == 0) & (before_clip > 0) & (gun["kind"][0] != 0) & (gun["clip"][0] > 0)
     dry = (before_clip == 0) & (before_kind == 0) & (gun["kind"][0] == 0)
+    if "out" in state.gun:
+        # A launcher with no round left, or one put away, cannot be fired: that is not bad timing.
+        spare = level0guns.observe(state.gun_table, state.gun)[2] > 0
+        dry = dry & spare & state.gun["out"][0]
     return (
         jnp.where(tactical, before_clip * state.gun_table.cycle[gun["kit"][0]], 0.0)
         + jnp.where(dry, state.dt, 0.0)
