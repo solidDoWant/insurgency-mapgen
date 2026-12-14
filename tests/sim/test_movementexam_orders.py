@@ -56,9 +56,10 @@ def test_a_policy_that_ignores_the_ordered_speed_and_stance_is_graded_down() -> 
 
 def test_the_time_ratio_is_the_time_over_the_ideal_seconds_of_the_episodes_that_arrived() -> None:
     scores = _sit(_follows_the_order)
-    # A bot that goes as ordered takes the time the path needs at the ordered speed, less the part of it inside the
-    # reach radius of the goal: never more than the ideal, and not far under it.
-    assert 0.6 <= scores["time_ratio"] <= 1.05
+    # A bot that goes as ordered takes about the ideal time to come within reach of the goal, whatever the gait.
+    assert 0.85 <= scores["time_ratio"] <= 1.05
+    for gait in ("stand_walk", "stand_run", "crouch_walk", "crouch_run"):
+        assert 0.85 <= scores[f"time_ratio_{gait}"] <= 1.1
     # A walk order met with a run takes under the walk's time.
     assert _sit(_ignores_the_order)["time_ratio_stand_walk"] < 0.75 * scores["time_ratio_stand_walk"]
 
@@ -113,3 +114,26 @@ def test_an_order_that_names_no_speed_is_still_graded_on_its_stance() -> None:
     # The policy stands, and the order asks for a crouch run: its stance is never held.
     assert scores["stance_held"] == 0.0
     assert scores["episodes"] == 32.0
+
+
+@pytest.mark.parametrize(("speed", "crouch"), [(WALK_SPEED, False), (CROUCH_WALK_SPEED, True)])
+def test_the_goal_lies_at_the_ordered_pace_along_the_route(speed: float, crouch: bool) -> None:
+    gait = CROUCH_WALK_SPEED if crouch else speed
+    seen: list[level0env.Level0State] = []
+
+    def note(state: level0env.Level0State) -> level0env.Level0State:
+        seen.append(state)
+        return state._replace(
+            order=state.order._replace(
+                speed=jnp.full_like(state.order.speed, speed), crouch=jnp.full_like(state.order.crouch, crouch)
+            )
+        )
+
+    config = movementexam.exam_config(replace(TRAINING, batch=16), _maps(), 16)
+    episodes = movementexam.play(_follows_the_order, config, SEED, note)
+    steps = np.asarray(seen[0].steps)
+    for i, episode in enumerate(episodes):
+        # The route the episode's seconds cover at the gait, at the goal's share of the episode.
+        expected = gait * steps[i] * config.dt * level0env.GOAL_FRACTION
+        assert episode["goal_distance"] == pytest.approx(expected, rel=1e-4)
+        assert episode["ideal_seconds"] == pytest.approx((expected - level0env.REACH_RADIUS) / gait, rel=1e-4)

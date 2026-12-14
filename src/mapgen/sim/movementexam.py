@@ -37,7 +37,7 @@ from mapgen.sim.curriculum import (
 )
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
-from mapgen.sim.level0env import FALL_DEPTH, GOAL_FRACTION, LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
+from mapgen.sim.level0env import FALL_DEPTH, LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.movement import CROUCH_WALK_SPEED, WALK_SPEED
 from mapgen.sim.regions import Region
@@ -146,7 +146,7 @@ def play(
         state = arrange(state)
     lengths = np.asarray(state.steps)
     # The goal lies where the ordered gait reaches in the episode (`level0env.ideal_seconds` is the time that takes).
-    goal_distances = _pace(state) * lengths * config.dt * GOAL_FRACTION
+    goal_distances = np.asarray(level0env.goal_distance(state))
     route = np.asarray(state.route)
     arc = np.asarray(state.route_arc)
     batch = route.shape[0]
@@ -234,11 +234,6 @@ def play(
     ]
 
 
-def _pace(state: level0env.Level0State) -> np.ndarray | float:
-    """The speed the episode's goal is placed for: the ordered stance and gait, else the run speed."""
-    return RUN_SPEED if state.order is None else np.asarray(level0order.ordered_speed(state.order))
-
-
 def _count_order_steps(
     tally: np.ndarray | None,
     state: level0env.Level0State,
@@ -279,10 +274,11 @@ def _held_steps(
 def _order_notes(state: level0env.Level0State, tally: np.ndarray) -> list[dict[str, Any]]:
     """Per episode with an order: its `gait`, the steps it counted (`order_steps`, from row 0 of `tally`), the steps
     that held the ordered speed (row 1) and stance (row 2), and `ideal_seconds`, the time the ordered gait takes to
-    walk the path to the goal (`level0env.ideal_seconds`, the quantity the `time` reward term is graded against)."""
+    come within reach of the goal (`level0env.ideal_seconds`, the quantity the `time` reward term is graded against)."""
     speeds = np.asarray(level0order.ordered_speed(state.order), float)
     crouch = np.asarray(state.order.crouch, bool)
     ideal = np.asarray(level0env.ideal_seconds(state), float)
+    goal_distance = np.asarray(level0env.goal_distance(state), float)
     return [
         {
             "gait": gait_label(float(speeds[i]), bool(crouch[i])),
@@ -290,6 +286,7 @@ def _order_notes(state: level0env.Level0State, tally: np.ndarray) -> list[dict[s
             "speed_steps": int(tally[1, i]),
             "stance_steps": int(tally[2, i]),
             "ideal_seconds": float(ideal[i]),
+            "goal_distance": float(goal_distance[i]),
         }
         for i in range(len(speeds))
     ]
