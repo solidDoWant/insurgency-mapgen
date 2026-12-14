@@ -9,7 +9,12 @@ values are the engine measurements in `docs/design/game-mechanics.md` ("Drops an
 * ``pos``: where the item lies (the death position, or where the agent stood when it swapped);
 * ``gun``: for a firearm, its index in the batch's gun catalogue; ``rounds``: the rounds loaded in it. A
   dropped firearm has no reserve, so there is nothing else to keep;
-* ``count``: for a grenade item, the grenades in it.
+* ``count``: for a grenade item, the grenades in it;
+* ``grenade_kind``: for a grenade item, its kind (a column of the agents' grenade counts), else 0. An agent that
+  holds several kinds drops one item per kind held.
+
+`grenades` is the agents' counts: A rows of one count each (all of kind 0) or A x K counts, one column per kind.
+The functions return it in the shape they got it.
 
 The rules:
 
@@ -67,6 +72,7 @@ class ItemTables(NamedTuple):
     gun: Any
     rounds: Any
     count: Any
+    grenade_kind: Any
 
 
 def no_items(capacity: int = MIN_ITEM_LIMIT) -> ItemTables:
@@ -79,10 +85,13 @@ def no_items(capacity: int = MIN_ITEM_LIMIT) -> ItemTables:
         gun=jnp.zeros(capacity, jnp.int32),
         rounds=jnp.zeros(capacity, jnp.int32),
         count=jnp.zeros(capacity, jnp.int32),
+        grenade_kind=jnp.zeros(capacity, jnp.int32),
     )
 
 
-def _put(items: ItemTables, kind: int, pos: Any, *, gun: Any, rounds: Any, count: Any, when: Any) -> ItemTables:
+def _put(
+    items: ItemTables, kind: int, pos: Any, *, gun: Any, rounds: Any, count: Any, when: Any, grenade_kind: Any = 0
+) -> ItemTables:
     """Put one item in the first free slot when `when` holds; with no free slot, nothing."""
     free = items.kind == FREE
     slot = jnp.argmax(free)
@@ -94,6 +103,7 @@ def _put(items: ItemTables, kind: int, pos: Any, *, gun: Any, rounds: Any, count
         gun=jnp.where(hit, gun, items.gun),
         rounds=jnp.where(hit, rounds, items.rounds),
         count=jnp.where(hit, count, items.count),
+        grenade_kind=jnp.where(hit, grenade_kind, items.grenade_kind),
     )
 
 
@@ -102,16 +112,29 @@ def drop_on_death(
 ) -> tuple[ItemTables, dict[str, Any], Any]:
     """The agents in `died` drop their firearm (loaded clip only) and their grenades at their positions.
     Returns the items, the gun state with the dead agents' guns emptied, and their grenade counts (0)."""
+    flat = grenades.ndim == 1
+    held = grenades[:, None] if flat else grenades
     for a in range(positions.shape[0]):
         has_gun = died[a]
         items = _put(items, FIREARM, positions[a], gun=g["kit"][a], rounds=g["clip"][a], count=0, when=has_gun)
-        items = _put(items, GRENADE, positions[a], gun=0, rounds=0, count=grenades[a], when=died[a] & (grenades[a] > 0))
+        for k in range(held.shape[1]):
+            items = _put(
+                items,
+                GRENADE,
+                positions[a],
+                gun=0,
+                rounds=0,
+                count=held[a, k],
+                when=died[a] & (held[a, k] > 0),
+                grenade_kind=k,
+            )
     g = {
         **g,
         "clip": jnp.where(died, 0, g["clip"]),
         "mags": jnp.where(died[:, None], 0, g["mags"]),
     }
-    return items, g, jnp.where(died, 0, grenades)
+    kept = jnp.where(died if flat else died[:, None], 0, grenades)
+    return items, g, kept
 
 
 def pickup_tick(
@@ -128,6 +151,9 @@ def pickup_tick(
     """One tick of pickups for the agents in `want` (the pickup intent) that are alive. `eyes` are the eye
     positions and `views` the unit view directions, one row per agent. Returns the items, the gun state and
     the grenade counts."""
+    flat = grenades.ndim == 1
+    if flat:
+        grenades = grenades[:, None]
     cos_cone = float(np.cos(np.radians(PICKUP_CONE_DEGREES)))
     for a in range(positions.shape[0]):
         dist = jnp.sqrt(((items.pos - positions[a][None, :]) ** 2).sum(axis=1))
@@ -143,7 +169,7 @@ def pickup_tick(
         is_gun = take & (items.kind[slot] == FIREARM)
         is_nade = take & (items.kind[slot] == GRENADE)
         # A grenade pickup: one grenade out of the item.
-        grenades = grenades.at[a].add(is_nade.astype(grenades.dtype))
+        grenades = grenades.at[a, items.grenade_kind[slot]].add(is_nade.astype(grenades.dtype))
         left = items.count - (slot_hot & is_nade).astype(jnp.int32)
         emptied = slot_hot & is_nade & (left <= 0)
         # A firearm pickup: swap the held firearm into the item's slot.
@@ -157,6 +183,7 @@ def pickup_tick(
             gun=jnp.where(swap_hot, held_gun, items.gun),
             rounds=jnp.where(swap_hot, held_clip, items.rounds),
             count=left,
+            grenade_kind=items.grenade_kind,
         )
         row = jnp.arange(g["kit"].shape[0]) == a
         mine = row & is_gun
@@ -172,7 +199,7 @@ def pickup_tick(
             "reload": jnp.where(mine, 0.0, g["reload"]),
             "wait": jnp.where(mine, PICKUP_SECONDS, g["wait"]),
         }
-    return items, g, grenades
+    return items, g, grenades[:, 0] if flat else grenades
 
 
 __all__ = [
