@@ -346,6 +346,7 @@ class Recorder:
         """What level 0 carries out for the learners now: the point it goes to, the aim point and the throw area (A
         wide, NaN or -1 for the agents of other teams and for an order that has none)."""
         hook, batch = self._hook, self.env.batch
+        assert hook is not None
         state = batch.hook_state[batch.hooks.index(hook)]
         tree = jax.tree_util.tree_unflatten(hook._tree, [state[n] for n in hook._names])
         order = tree["carry"].last_order
