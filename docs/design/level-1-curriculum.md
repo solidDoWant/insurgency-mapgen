@@ -148,7 +148,7 @@ Level 0 is frozen in every level-1 stage. Level-1 training never sends a gradien
 
 Level 0 under level 1 is the level-0 checkpoint that passed its exams. Level 0 is trained on the primitives and the grenade throws before level 1 depends on them (#1584). Level 1 starts only when a level-0 checkpoint has passed the exams for moves, aim, fire, the primitives and the throws.
 
-Fine-tuning is not needed now. The level-1 exam measures how well level 0 carries out the intents in the level-1 scenarios (the "intent error" metric below). If that error is over the level-0 exam's own limits, the fix is a new level-0 stage run on the level-1 regions. It is not a joint fine-tune.
+Fine-tuning is not needed now. The level-1 exam measures how well level 0 carries out the intents in the level-1 scenarios (the "intent error" metric below). The intent error is a diagnostic, never a reward or a pass rule. It raises an alert when it is over the level-0 exam's own limits or up by more than 25% between checkpoints. The fix is a new level-0 stage run on the level-1 regions. It is not a joint fine-tune.
 
 ### When the frozen level 0 goes stale
 
@@ -171,6 +171,7 @@ The observation of one bot at one decision step has fixed-size parts. Positions 
 | Self | velocity, view yaw and pitch, stance, health, suppression level, alive time | 9 |
 | Gun | ammo estimate as a fraction of the magazine, carried magazines with rounds, reload in progress, time until the gun can fire | 4 |
 | Loadout | weapon class (one-hot), rate of fire, accuracy class, effective range, magazine size, optics, armour, explosives held by kind | 18 |
+| Level 0 state | the bot's own, all known to it: ground speed / 170; stance, and whether a change is under way; weapon raised or lowered, and seconds until raised; reloading, and its own estimate of the seconds left; primitive kind, under way or done, and seconds of hold left; throw under way; `pickup_status` (none, under way, done, not found); the conflict flag (kept, changed, dropped) and the 30-wide row one-hot. The rows are those of `level0order.py`, and the masks are those of `level1heads.head_masks`. None of these reads an enemy or the true ammo count; each is listed in `observation_sources`, so the leak test covers it. | per bot |
 | Knobs | the bot's own level-0 skill knobs (item 10) | 4 |
 | Server settings | the sampled settings of item 11 that change level 1 (friendly fire, `bot_damage`, respawn delay, resupply delay and penalty) | 6 |
 | Goal | kind (one-hot over the four goals), the centre of X, the next 3 waypoints of the nav path to X, time since the goal started | 17 |
@@ -252,17 +253,19 @@ The action is factored into heads. Each head is a categorical choice. A mask rem
 | Head | Choices | Mask |
 |---|---|---|
 | Move | stop, follow the goal's path, one of the 8 nearby areas | areas not connected |
-| Speed | walk, run, sprint | sprint, until stamina is modelled |
+| Speed | walk, run, sprint | sprint, until stamina is modelled (#1841) |
 | Stance | stand, crouch | |
 | Aim | none, one of the 4 enemy slots (the last known position if not seen), the goal point, the move direction | empty slots |
-| Fire | no, yes | |
+| Fire | no, yes | round not in play; a `func_weapon_lower` zone (defined, never set until the simulator has such zones); and, as a pair mask with the heads chosen in order, a sprint chosen (`allow_sprint_shoot` is 0) |
 | Primitive | none, pie a corner, peek, strafe and shoot, each to the left or the right, at the aim point | no aim point |
-| Reload | no, yes | gun full, or no magazine with rounds |
+| Primitive hold | 0.4, 1, 2, 4 seconds (part of the "same primitive" test, so a repeated order does not reset it) | no primitive |
+| Reload | no, yes | gun full, or no magazine with rounds. A reload under a sprint is masked once the `allow_reload_*` values of the stock theater are measured; until then the conflict table lets the reload run at run speed. |
 | Throw | none, frag, smoke, flash, each at an enemy slot's area or a nearby area | none held, throw table refuses, or switch off |
+| Pickup | none, or one of the item slots in view | empty item slot |
 
-**Urgency stops at level 1 (owner decision).** Level 0 grades nothing on urgency: exposure is level 1's concern, and level 0's time term is graded against the speed that the order names. Level 1 sends no urgency to level 0. The urgency head is retired. The switch `Level1Config.urgency` stays, is off by default, and no longer reaches level 0. Level 1 judges the trade-off between speed and safety from round outcomes alone.
+**Urgency stops at level 1 (owner decision).** Level 0 grades nothing on urgency: exposure is level 1's concern, and level 0's time term is graded against the speed that the order names. Level 1 takes urgency from level 2 as an input and a time price (`level-contract.md`) and sends none to level 0. The Time reward below becomes urgency-priced. The urgency head is retired. The switch `Level1Config.urgency` stays, is off by default, and no longer reaches level 0. Level 1 judges the trade-off between speed and safety from round outcomes alone.
 
-**Level 0 carries out the order (layering rule, `SPEC.md` principle 6).** Level 0 gets the order of each head as its input: move point, speed, stance, aim, fire, primitive with its hold (0.4, 1, 2 or 4 seconds), reload, throw and pickup. Each level-0 term grades one of them, and level 1 is scored on outcomes only (damage, deaths, time, objective). Where two heads of the order conflict, or an action is still under way when a new order arrives, level 0 applies one fixed rule for each case. Level 1 sees the rule that was applied as a flag (kept, changed, dropped) and as a one-hot row id in its observation. Level 0's learned output reaches the game through the same motor as at level 0 (`jaxmotor`), so the frozen policy plays the same in training, under level 1 and in the engine. Level 0 steps every 0.1 s, and an order takes effect after the order latency (`Level1Config.order_latency`, 0.0625 s by default).
+**Level 0 carries out the order (layering rule, `SPEC.md` principle 6).** Level 0 gets the order of each head as its input: move point, speed, stance, aim, fire, primitive with its hold (0.4, 1, 2 or 4 seconds), reload, throw and pickup. Each level-0 term grades one of them, and level 1 is scored on outcomes only (damage, deaths, time, objective). Where two heads of the order conflict, or an action is still under way when a new order arrives, level 0 applies one fixed rule for each case. Level 1 sees the rule that was applied as a flag (kept, changed, dropped) and as a one-hot row id in its observation. Level 0's learned output reaches the game through the same motor as at level 0 (`jaxmotor`), so the frozen policy plays the same in training, under level 1 and in the engine. Level 0 decides once per 0.1 s for each bot (staggered over the engine ticks live), and the motor applies the held output on every engine tick, synchronously. Levels 1 and 2 run asynchronously and do not share the tick budget. An order takes effect at the first level-0 step at or after the order latency (`Level1Config.order_latency`, 0.0625 s by default). A 64 Hz level 0 is a separate measured issue. The sprint follows the sprint fix of the simulator: the sprint test is above 170, `MAX_SPEED` is 288 and reachable only on a sprint order, and a crouch after a sprint gives the slide. **Pending:** the order input, the interface with `order_latency`, and the sprint fix are not built yet.
 
 Prone is not in `IntentArrays`, so it is not a choice. It can join later as a third stance.
 
@@ -400,7 +403,7 @@ All three stages declare these:
 - Damage dealt and taken per episode, the exchange ratio, and kills per death.
 - Time to the goal.
 - Rounds fired per kill.
-- The intent error: the path error and the aim error of level 0 under level-1 intents.
+- The intent error: the path error and the aim error of level 0 under level-1 intents. A diagnostic with an alert (over the level-0 exam limits, or up more than 25% between checkpoints), never a reward or a pass rule.
 - The stage state: passed, plateaued, capped, and the best checkpoint.
 
 The many-v-many stages add teammate damage by cause (`weapon`, `explosive`) and the team size. The respawn stage adds lives per episode, resupplies per life and the kit chosen at each respawn.
