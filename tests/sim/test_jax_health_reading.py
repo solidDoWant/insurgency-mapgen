@@ -74,6 +74,6 @@ def test_the_reading_is_absent_and_the_state_is_the_same_without_the_switch() ->
     for _ in range(10):
         off.step()
         again.step()
-    assert "health_belief" not in _own(off)
+    assert "health_age" not in _own(off)
     assert "health_estimate" not in off.state
     assert np.array_equal(np.asarray(off.state["positions"]), np.asarray(again.state["positions"]))
