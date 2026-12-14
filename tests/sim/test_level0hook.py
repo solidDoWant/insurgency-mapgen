@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import math
+from dataclasses import replace
 from typing import Any
 
 import jax
@@ -13,11 +14,13 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import load_collision_mesh
+from mapgen.sim import level0env
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.hullfield import PAD, HullField, build_field
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxmotor import CROUCH_SECONDS, LEAN_RIGHT, PEEK, IntentArrays, idle_intents
+from mapgen.sim.level0env import Level0Config
 from mapgen.sim.level0hook import (
     LEARNED_ACTION,
     Level0,
@@ -38,10 +41,12 @@ from mapgen.sim.level0hook import (
 )
 from mapgen.sim.level0io import GAUSSIAN
 from mapgen.sim.level0order import CHANGED, DRAW_SECONDS, PICKUP_NONE, ROW_WIDTH, Order, order_from_intents, to_intents
+from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1EnvError, level1_envs
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 from mapgen.sim.rays import RANGE
-from mapgen.sim.regions import RegionSource
+from mapgen.sim.regions import Region, RegionSource
+from tests.sim.test_hull_clip import _yard
 from tests.sim.test_hullfield import _boxes
 from tests.sim.test_level1env import BSP, _config, _region_map, _source, _tables, no_action_batch
 
@@ -697,3 +702,30 @@ def test_a_respawned_learner_starts_level0_over() -> None:
             assert (counts[~back] == step + 1).all(), counts[~back]
             return
     pytest.fail("no learner came back to life")
+
+
+@pytest.mark.parametrize("step", [32.0, 48.0])
+@pytest.mark.parametrize("crouch", [False, True])
+def test_the_hook_ray_ring_equals_the_ring_level0_casts_on_the_same_field(step: float, crouch: bool) -> None:
+    source = _yard("yard_coop")
+    config = replace(
+        Level0Config(batch=3, episode_seconds=2.0, rays=8, ray_step=step, ray_crouch=crouch),
+        region_sources={"yard_coop": source},
+        region_count=1,
+        held_out=(),
+    )
+    state, _ = level0env.reset(jax.random.key(3), config)
+    # The whole ring cast from where the learners stand.
+    state = jax.vmap(
+        lambda s: level0env._sweep(s, True), in_axes=(level0env.EPISODE_AXES,), out_axes=level0env.EPISODE_AXES
+    )(state)
+    region = config.maps()[0]
+    assert isinstance(region, Region)
+    field = region_hull_field(region, source)
+    assert field is not None
+    learner = jax.tree.map(lambda a: a[:, level0env.LEARNER], state.motors)
+    ring = np.asarray(own_rays(field, learner.position, learner.yaw, 8, step=step, crouch=crouch))
+    cast = np.stack([np.asarray(v) for v in (state.ray_dist, state.ray_floor, state.ray_low)], axis=-1)
+    # Level 0 reads the field as packed heights (a quarter unit apart); the hook reads it whole.
+    np.testing.assert_allclose(ring, cast, atol=0.01)
+    assert (cast[..., 0] < 1.0).any()

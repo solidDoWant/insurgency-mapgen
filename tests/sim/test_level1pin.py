@@ -202,6 +202,18 @@ def test_a_checkpoint_without_the_order_input_is_refused(tmp_path: Path) -> None
         pin_level0(spec, examiner=_no_exams)
 
 
+@pytest.mark.parametrize(
+    ("update", "named"),
+    [({"launcher": "weapon_rpg7"}, "launcher"), ({"fire_mode": True, "crouch": True}, "fire mode")],
+)
+def test_a_checkpoint_with_an_input_level1_does_not_fill_is_refused(
+    tmp_path: Path, update: dict[str, Any], named: str
+) -> None:
+    spec = _checkpoint(tmp_path, config=CONFIG.model_copy(update={"guns": "aim", **update}))
+    with pytest.raises(Level0PinError, match=rf"{named} input.*retrain"):
+        pin_level0(spec, examiner=_no_exams)
+
+
 def test_a_refused_run_records_the_refusal_in_run_json_and_still_raises(tmp_path: Path) -> None:
     from mapgen.sim.level1run import _check_level0  # noqa: PLC0415
 

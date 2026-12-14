@@ -6,6 +6,8 @@ of the current code (`mapgen.sim.fingerprint`):
 
 - a layout field differs: refuse, naming the field (retrain level 0);
 - the network has no order input (it was trained with `orders` off): refuse, because level 1 sends orders to level 0;
+- the network was trained with the launcher or fire-mode input: refuse, because level 1's live input does not fill
+  them;
 - only model versions differ: run the level-0 exams on the checkpoint, and continue only when every stage still
   retains its result; otherwise stop with the failing rules and the suggested action (fine-tune from it, and retrain
   only if the fine-tune fails);
@@ -182,6 +184,17 @@ def examine_checkpoint(checkpoint: Path) -> list[str]:
     return failing
 
 
+def _unsupported_inputs(stored: Mapping[str, Any]) -> str | None:
+    """Why level 1 cannot fill the input of the network `stored` describes, or None. Level 1's live input has no
+    launcher state (out, switch under way) and no fire mode (mode asked, burst left), so a network trained with
+    either would read an input too narrow."""
+    observation = stored.get("layout", {}).get("observation", {})
+    missing = [label for key, label in (("launcher", "launcher"), ("fire_mode", "fire mode")) if observation.get(key)]
+    if not missing:
+        return None
+    return f"it was trained with the {' and '.join(missing)} input, which level 1 does not fill"
+
+
 def pin_checkpoint(
     spec: Level0Spec,
     *,
@@ -233,6 +246,9 @@ def pin_checkpoint(
         refusal = fingerprint.order_interface_refusal(path, TrainConfig(orders=True)) if order_input else None
         if refusal is not None:
             raise refuse(f"{name} checkpoint {path} cannot be used: {refusal}; {retrain}", reason=refusal)
+        unsupported = _unsupported_inputs(stored) if order_input else None
+        if unsupported is not None:
+            raise refuse(f"{name} checkpoint {path} cannot be used: {unsupported}; {retrain}", reason=unsupported)
         params = read_params(data)
         verdict = fingerprint.compare(stored, current(stored, params))
     except Level0PinError:
