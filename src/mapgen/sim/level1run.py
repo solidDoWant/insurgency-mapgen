@@ -107,6 +107,8 @@ ENVIRONMENT_KEYS: Final = frozenset(
         "fire_rows",
         "kit_stats",
         "scripted_fire",
+        "team_counts",
+        "respawn_lives",
     }
 )
 _NO_MESH: Final = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))

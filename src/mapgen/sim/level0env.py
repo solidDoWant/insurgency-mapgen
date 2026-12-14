@@ -62,7 +62,7 @@ from mapgen.sim import (
     target_styles,
 )
 from mapgen.sim.core import TICK
-from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TERRAIN_KINDS
+from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TACTIC_TERMS, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxmotor import (
@@ -216,6 +216,9 @@ class Level0Config:
     # - bad_reload x (the seconds of avoidable bad gun timing in sight, `StepInfo.bad_reload`; 0 without the full gun).
     # `miss_extra`: - miss_extra x (each round fired that does not hit, on top of `shot`). The trainer sets it each
     # iteration from the learner's measured skill (`trainer.skill_scaled_miss_cost`), so it is not a config weight.
+    # With `orders` `exposed`, `bad_reload` and `miss_extra` (`curriculum.TACTIC_TERMS`) are refused, and each
+    # remaining term grades one part of the order: `path_error`, `goal`, `time` and `fall` the move point, `hit` the
+    # aim point and fire, `shot` fire (charged on every round that does not hit, whatever the order says).
     reward_weights: Mapping[str, float] = field(default_factory=lambda: {"path_error": 0.1, "hit": 1.0})
     # Let the intents carry a primitive (pie corner or peek); the stages before the positional one take them out.
     primitives: bool = False
@@ -355,6 +358,15 @@ class Level0Config:
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
 
+    def _check_reward_weights(self) -> None:
+        names = set(self.reward_weights)
+        if not {"hit", "path_error"} <= names or not names <= set(REWARD_TERMS):
+            raise Level0EnvError(f"reward_weights must name hit and path_error, and may name {list(REWARD_TERMS[2:])}")
+        if self.orders and (named := sorted(names & set(TACTIC_TERMS))):
+            raise Level0EnvError(
+                f"a run with orders has no tactic terms in its reward; remove {named} from reward_weights"
+            )
+
     def __post_init__(self) -> None:
         if self.episode_loadout and not self.target_health:
             raise Level0EnvError("episode_loadout needs target_health")
@@ -363,9 +375,7 @@ class Level0Config:
         for name, (low, high) in self.knob_ranges.items():
             if not (math.isfinite(low) and math.isfinite(high) and 0.0 <= low <= high):
                 raise Level0EnvError(f"knob range {name} must be finite with 0 <= low <= high, not {(low, high)}")
-        names = set(self.reward_weights)
-        if not {"hit", "path_error"} <= names or not names <= set(REWARD_TERMS):
-            raise Level0EnvError(f"reward_weights must name hit and path_error, and may name {list(REWARD_TERMS[2:])}")
+        self._check_reward_weights()
         shares = self.terrain_shares
         if not set(shares) <= set(TERRAIN_KINDS) - {"flat"} or not all(v >= 0.0 for v in shares.values()):
             raise Level0EnvError("terrain_shares must name non-flat terrain kinds with shares of 0 or more")

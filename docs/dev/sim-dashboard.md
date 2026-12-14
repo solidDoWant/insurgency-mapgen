@@ -62,7 +62,7 @@ A metric of a stage regressed at a checkpoint when its training-split exam value
 
 ### Exam metric labels
 
-The table is generated from code. Under the layering rule (`SPEC.md`, principle 6) the metrics that grade a tactic will be removed when level 0 takes the order input: `bad_reload_seconds`, `exposed_seconds` and `dwell`, and the shots-near-target and miss-extra terms. The intent error (how far level 0's output is from the order) will become a diagnostic. It will raise an alert when it is over the level-0 exam limits or up by more than 25% between checkpoints. No reward reads it, and it is shown beside the exams, never in a pass rule.
+The table is generated from code. Under the layering rule (`SPEC.md`, principle 6) a run with the level-0 order input has no reward term that grades a tactic (`exposed`, `bad_reload`, `miss_extra` and the grenade dwell cost). The metrics `bad_reload_seconds`, `exposed_seconds` and `dwell` stay as diagnostics until their exam rules are removed. The intent error (how far level 0's output is from the order) will become a diagnostic. It will raise an alert when it is over the level-0 exam limits or up by more than 25% between checkpoints. No reward reads it, and it is shown beside the exams, never in a pass rule.
 
 Every exam metric has a plain label, a one-line description and a better direction. They live in one table in code, `FAMILIES` in `mapgen.sim.metric_help`; the stage page shows them (the description under the group heading and on hover) and this table is the same text. The per-kind variants of a metric (flat, slope, stairs, drop, ...) are grouped under one heading with the key of the family.
 

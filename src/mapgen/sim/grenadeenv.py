@@ -319,7 +319,7 @@ def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
     dwell = np.where(touched, np.maximum(flight - hit * DT, 0.0), 0.0)
     error = np.linalg.norm(blast - ep.target, axis=1)
     damage = np.maximum(1.0 - error / SCORE_RADIUS, 0.0)
-    return Outcome(error, error <= SUCCESS_RADIUS, dwell, damage - DWELL_COST * dwell)
+    return Outcome(error, error <= SUCCESS_RADIUS, dwell, damage - (0.0 if config.orders else DWELL_COST) * dwell)
 
 
 def landing_time(ep: Episode, action: Action) -> Any:
