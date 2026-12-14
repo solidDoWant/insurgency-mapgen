@@ -157,6 +157,8 @@ def episode_guns(index: Any, factors: Any) -> GunTables:
         empty=_raw(values, "reload_empty")[None],
         tactical=_raw(values, "reload_tactical")[None],
         rack=_raw(values, "rack")[None],
+        burst_rounds=_raw(values, "cycling_burst_count").astype(jnp.int32)[None],
+        burst_delay=_raw(values, "cycling_burst_delay")[None],
         start_mags=mags[None],
     )
 
@@ -264,4 +266,6 @@ def gun_start(tables: GunTables) -> dict[str, Any]:
         "kit": jnp.zeros(1, jnp.int32),
         "pending": jnp.full(1, -1, jnp.int32),
         "racked": jnp.zeros(1, bool),
+        "queue": jnp.zeros(1, jnp.int32),
+        "held": jnp.zeros(1, bool),
     }
