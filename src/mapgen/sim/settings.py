@@ -90,6 +90,9 @@ class GameSettings:
     # pool size // multiplier + base lives.
     reinforce_multiplier: int = 3
     reinforce_multiplier_base: int = 18
+    # sm_respawn_counterattack_type 2 (and the final counterattack's type): while the counterattack runs the
+    # defenders' pool is unbounded. Only in lives mode.
+    counterattack_infinite_pool: bool = False
 
     def __post_init__(self) -> None:
         if self.respawn_mode not in RESPAWN_MODES:
