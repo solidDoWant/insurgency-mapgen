@@ -7,7 +7,7 @@ UV_RUN := uv run --locked
 
 # The stock checkpoint maps, space separated. The workshop ladder maps are a training-only role and stay out of
 # the corpus ranges.
-STOCK_MAP_NAMES = $(shell $(UV_RUN) python -c 'from mapgen.sim.regions import STOCK_MAPS; print(*STOCK_MAPS)')
+STOCK_MAP_NAMES = $(shell $(UV_RUN) python -c 'from mapgen.corpus.roles import STOCK_MAPS; print(*STOCK_MAPS)')
 
 # pytest cuts its `FAILED` summary lines to the terminal width; a wide one keeps every node ID whole
 # for the master guard, which reads them.

@@ -44,6 +44,7 @@ import networkx as nx
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.corpus.roles import STOCK_MAPS, WORKSHOP_MAPS
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import setuptiming
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
@@ -71,38 +72,12 @@ from mapgen.sim.map import (
 from mapgen.sim.record import write_npz
 from mapgen.workerpool import worker_pool
 
-# The thirteen stock checkpoint maps.
-STOCK_MAPS: Final = (
-    "buhriz_coop",
-    "contact_coop",
-    "district_coop",
-    "drycanal_coop",
-    "embassy_coop",
-    "heights_coop",
-    "market_coop",
-    "ministry_coop",
-    "revolt_coop",
-    "siege_coop",
-    "sinjar_coop",
-    "tell_coop",
-    "verticality_coop",
-)
 # Two held-out sets, each pinned by name so that adding a map to the corpus never changes them. Runs and fits made
 # before and after an addition stay comparable. The first is the bot training regions' (the seeded split of the
 # thirteen stock maps); the second is the calibration fit's and level 2's (the seeded split of the twelve stock maps
 # without buhriz_coop).
 REGION_HELD_OUT_MAPS: Final = frozenset({"contact_coop", "ministry_coop", "siege_coop", "sinjar_coop"})
 CALIBRATION_HELD_OUT_MAPS: Final = frozenset({"heights_coop", "revolt_coop", "siege_coop", "verticality_coop"})
-# The workshop ladder maps. They are a training-only role: they never join the calibration's fit or its held-out
-# set, and the generator does not learn from them. Their game modes and scale differ from the stock coop maps.
-WORKSHOP_MAPS: Final = (
-    "crash_course",
-    "cs_assault",
-    "hard_rain",
-    "iron_express",
-    "karkar_b11",
-    "the_sacrifice",
-)
 # Walking distance, in units, from the anchor area to the farthest area of a region.
 RADIUS: Final = 600.0
 # The most areas of a region, nearest to the anchor first, and the fewest a region may have.

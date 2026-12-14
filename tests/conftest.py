@@ -17,6 +17,7 @@ from hypothesis import settings
 from mapgen.analyze.cache import cache_from_environment
 from mapgen.corpus import CORPUS_ENV, default_corpus_dir
 from mapgen.corpus.manifest import MANIFEST_NAME, read_manifest
+from mapgen.corpus.roles import STOCK_MAPS
 from tests import compile_budget
 
 pytest_plugins = ["tests.worker_exit"]
@@ -132,8 +133,6 @@ def corpus_dir() -> Path:
 def corpus_maps(corpus_dir: Path) -> list[str]:
     """The corpus maps to run on: those named in $MAPGEN_CORPUS_MAPS (stock or workshop), else the stock maps the
     manifest lists. The workshop maps are a training-only role; their numbers are not the stock maps' facts."""
-    from mapgen.sim.regions import STOCK_MAPS  # noqa: PLC0415 - heavy import, needed only here
-
     listed = sorted({item.map_name for item in read_manifest(corpus_dir)})
     wanted = os.environ.get(MAPS_ENV, "").split()
     unknown = sorted(set(wanted) - set(listed))
