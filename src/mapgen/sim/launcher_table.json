@@ -3,9 +3,8 @@
     "weapon_at4": {
       "arming": {
         "on_touch": {
-          "interim": true,
           "note": "a rocket explodes on any touch and has no arming delay",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": true
         }
       },
@@ -51,9 +50,8 @@
       },
       "projectile": {
         "gravity": {
-          "interim": true,
           "note": "a rocket flies with no gravity unless the theater sets RocketGravity",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": 0
         },
         "rocketacceleration": {
@@ -196,9 +194,8 @@
           "value": 0
         },
         "gravity": {
-          "interim": true,
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": 800
         },
         "impactdetonation": {
@@ -329,9 +326,8 @@
           "value": 0
         },
         "gravity": {
-          "interim": true,
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": 800
         },
         "impactdetonation": {
@@ -458,9 +454,8 @@
           "value": 0
         },
         "gravity": {
-          "interim": true,
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": 800
         },
         "impactdetonation": {
@@ -621,9 +616,8 @@
           "value": 0
         },
         "gravity": {
-          "interim": true,
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": 800
         },
         "impactdetonation": {
@@ -736,9 +730,8 @@
           "value": 0
         },
         "gravity": {
-          "interim": true,
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": 800
         },
         "impactdetonation": {
@@ -854,9 +847,8 @@
           "value": 0
         },
         "gravity": {
-          "interim": true,
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": 800
         },
         "impactdetonation": {
@@ -968,9 +960,8 @@
           "value": 0
         },
         "gravity": {
-          "interim": true,
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": 800
         },
         "impactdetonation": {
@@ -1095,9 +1086,8 @@
           "value": 0
         },
         "gravity": {
-          "interim": true,
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": 800
         },
         "impactdetonation": {
@@ -1141,7 +1131,7 @@
         "delay": {
           "interim": true,
           "note": "the round sets no ArmDelay, so it arms at once",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": 0
         },
         "distance": {
@@ -1259,9 +1249,8 @@
           "value": 0
         },
         "gravity": {
-          "interim": true,
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": 800
         },
         "impactdetonation": {
@@ -1378,9 +1367,8 @@
           "value": 0
         },
         "gravity": {
-          "interim": true,
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": 800
         },
         "impactdetonation": {
@@ -1512,9 +1500,8 @@
           "value": 0
         },
         "gravity": {
-          "interim": true,
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": 800
         },
         "impactdetonation": {
@@ -1551,9 +1538,8 @@
     "weapon_rpg7": {
       "arming": {
         "on_touch": {
-          "interim": true,
           "note": "a rocket explodes on any touch and has no arming delay",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": true
         }
       },
@@ -1599,9 +1585,8 @@
       },
       "projectile": {
         "gravity": {
-          "interim": true,
           "note": "a rocket flies with no gravity unless the theater sets RocketGravity",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175 and issue 3121",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
           "value": 0
         },
         "rocketacceleration": {
@@ -1651,7 +1636,7 @@
       "weapon": "weapon_rpg7"
     }
   },
-  "method": "A row is a launcher as configured: the weapon with one upgrade's overrides. Every number is read from the merged server theater at the file and key beside it. The arming distance is ArmDelay times RocketStartSpeed. An interim fact is a static read of the server library; a gap is not known yet and names its operator issue.",
+  "method": "A row is a launcher as configured: the weapon with one upgrade's overrides. Every number is read from the merged server theater at the file and key beside it. The arming distance is ArmDelay times RocketStartSpeed. A fact with a source is the operator's static read of the server library. An interim fact is a static read that a live run on the operator issue must still confirm. A gap is not known yet and names its operator issue.",
   "schema_version": 1,
   "theater": {
     "entry": "theater_tug_nvg_default.theater",
