@@ -23,7 +23,7 @@ from mapgen.sim.level0env import (
     scripted_policy,
 )
 from mapgen.sim.level0exam import SETTINGS, exam_config
-from mapgen.sim.limits import RUN_SPEED
+from mapgen.sim.limits import MAX_SPEED, RUN_SPEED
 from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_hull_clip import _yard
 from tests.sim.test_regions import HELD, NAMES, _sources
@@ -129,7 +129,7 @@ def test_no_request_beats_the_horizontal_speed_and_reaction_limits() -> None:
     position = np.asarray(played.observations.position)
     steps = np.diff(position, axis=0)
     # The game limits the ground speed: a climb adds its height on top, and a fall adds gravity.
-    assert (np.linalg.norm(steps[..., :2], axis=-1) <= RUN_SPEED * config.dt + 1e-3).all()
+    assert (np.linalg.norm(steps[..., :2], axis=-1) <= MAX_SPEED * config.dt + 1e-3).all()
     assert (steps[..., 2] <= STEP_HEIGHT + 1e-3).all()
     knobs = np.asarray(played.observations.knobs)
     early = np.asarray(played.observations.time)[:, :] < knobs[:, :, 0]
