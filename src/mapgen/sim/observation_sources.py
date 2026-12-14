@@ -254,6 +254,11 @@ LEVEL2: Final[dict[str, Source]] = {
     "kit": OWN,
     # Each bot's last delivered `kit` report: the team channel, after `report_delay`.
     "kit_report": T,
+    # The sighting events the bots reported (level contract), after the report delay and loss.
+    "known_enemy": T,
+    "known_enemy_reporter": T,
+    "known_enemy_position": T,
+    "known_enemy_age": T,
 }
 
 REGISTRIES: Final[dict[str, tuple[type[NamedTuple], dict[str, Source]]]] = {
