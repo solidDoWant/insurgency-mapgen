@@ -85,7 +85,7 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.jaxstock import stock_defenders, stock_params, stock_state, stock_tables
-from mapgen.sim.kitreport import KitReports, kit_stats, reported_counts
+from mapgen.sim.kitreport import COMMANDER, KitReports, kit_stats, reported_counts
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
@@ -1034,7 +1034,7 @@ class Level2Env:
         """R x P: the commander's view of its bots' kits, from the `kit` reports delivered by now."""
         reports = self._sides[side].kit_reports
         assert reports is not None
-        return reports.deliver(self.time, self.episode.knobs.report_delay)
+        return reports.deliver(COMMANDER, self.time, self.episode.knobs.report_delay)
 
     def _reports(self, side: Side = "attack") -> Report:
         """The commander's picture of its bots (R x P each): losses, sightings, nav area and position, as they were
@@ -1459,7 +1459,7 @@ class Level2Env:
                 "reported": side.reported is not None,
             }
             if side.kit_reports is not None:
-                sides[name]["kit_reports"] = self._save_kit_reports(arrays, f"side.{name}.kit", side.kit_reports)
+                sides[name]["kit_reports"] = side.kit_reports.save(arrays, f"side.{name}.kit")
         meta = {
             "map": self.sim_map.map_name,
             "stage": self.config.stage.name,
@@ -1515,7 +1515,7 @@ class Level2Env:
             ]
             side.reported = self._load_report(arrays, f"side.{name}.reported") if info["reported"] else None
             if side.kit_reports is not None:
-                self._load_kit_reports(arrays, f"side.{name}.kit", info["kit_reports"], side.kit_reports)
+                side.kit_reports.load(arrays, f"side.{name}.kit", info["kit_reports"])
             side.pending = [
                 (
                     float(due),
@@ -1532,27 +1532,6 @@ class Level2Env:
             ]
         self._reward[:] = 0.0
         self._credit[:] = 0.0
-
-    @staticmethod
-    def _save_kit_reports(arrays: dict[str, np.ndarray[Any, Any]], prefix: str, reports: KitReports) -> dict[str, Any]:
-        arrays[f"{prefix}.delivered"] = reports.delivered.copy()
-        if reports.kit is not None:
-            arrays[f"{prefix}.kit"] = reports.kit.copy()
-        for i, (_, kept, stats) in enumerate(reports.queue):
-            arrays[f"{prefix}.queue.{i}.kept"], arrays[f"{prefix}.queue.{i}.stats"] = kept.copy(), stats.copy()
-        return {"batches": reports.batches, "times": [t for t, _, _ in reports.queue], "kit": reports.kit is not None}
-
-    @staticmethod
-    def _load_kit_reports(
-        arrays: dict[str, np.ndarray[Any, Any]], prefix: str, info: dict[str, Any], reports: KitReports
-    ) -> None:
-        reports.delivered = arrays[f"{prefix}.delivered"].copy()
-        reports.kit = arrays[f"{prefix}.kit"].copy() if info["kit"] else None
-        reports.batches = int(info["batches"])
-        reports.queue = [
-            (float(t), arrays[f"{prefix}.queue.{i}.kept"].copy(), arrays[f"{prefix}.queue.{i}.stats"].copy())
-            for i, t in enumerate(info["times"])
-        ]
 
     @staticmethod
     def _load_report(arrays: dict[str, np.ndarray[Any, Any]], prefix: str) -> Report:

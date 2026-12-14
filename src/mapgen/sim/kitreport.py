@@ -2,8 +2,8 @@
 
 A bot reports its kit stats (explosives by kind, engagement class, armour class) at each spawn, each resupply and
 each pickup that changes its kit. A throw is not a report: the reported counts stay as they were until the next
-event. Each event has one loss draw. The commander reads an event `report_delay` seconds after it, unless it was
-lost; a bot whose report was lost keeps its older report in the commander's view.
+event. Each event has one loss draw. Each reader (such as level 2's commander) reads an event its own delay after
+it, unless it was lost; a bot whose report was lost keeps its older report in that reader's view.
 
 The layout of the stats is the one of level 1's ally kit columns (`level1contract.ALLY_KIT_WIDTH`): the explosive
 counts in `explosive_use.KINDS` order, then the engagement class one-hot, then the armour class one-hot.
@@ -25,8 +25,10 @@ KIT_REPORT_WIDTH: Final = ALLY_KIT_WIDTH
 _COUNTS: Final = len(EXPLOSIVE_KINDS)
 _CLASS_AT: Final = _COUNTS
 _ARMOUR_AT: Final = _COUNTS + len(ENGAGEMENT_CLASSES)
-# The stream of the loss draws, apart from the other report streams of the level-2 environment.
-_LOSS_STREAM: Final = 5
+# The stream of the loss draws, apart from the other seeded streams of the level-2 environment and its exam.
+_LOSS_STREAM: Final = 6
+# The reader of the events that level 2's commander is.
+COMMANDER: Final = "commander"
 
 
 def kit_stats(counts: Any, engagement: Sequence[int], armour: Sequence[int]) -> np.ndarray[Any, Any]:
@@ -58,9 +60,20 @@ def kit_events(before: Any, after: Any, spawned: Any, resupplied: Any) -> np.nda
 
 
 @dataclass
-class KitReports:
-    """One side's `kit` report events and what its commander got of them.
+class _Reader:
+    """How far one reader of the events got: the index of its next event (counted from the first ever queued) and
+    each bot's last report it got, zeros for a bot with none yet."""
 
+    cursor: int
+    delivered: np.ndarray[Any, Any]
+
+
+@dataclass
+class KitReports:
+    """One side's `kit` report events and what each of its readers got of them.
+
+    Each event has one loss draw, made when it is sent; every reader sees the same events with the same losses,
+    each after its own delay and from its own cursor. An event leaves the queue once every reader is past it.
     `seed` and `side` (0 attack, 1 defend) seed the loss draws: the draw of each event comes from the stream of its
     batch of events, which is the index of the call to `send` that queued it."""
 
@@ -68,15 +81,19 @@ class KitReports:
     side: int
     rounds: int
     players: int
+    readers: tuple[str, ...] = (COMMANDER,)
     # The kit each bot had at its last `send`, to tell a pickup from a throw; None before the first.
     kit: np.ndarray[Any, Any] | None = None
-    # Events not yet delivered: (time, R x P sent and not lost, R x P x width stats), oldest first.
+    # Events not every reader got yet: (time, R x P sent and not lost, R x P x width stats), oldest first.
     queue: list[tuple[float, np.ndarray[Any, Any], np.ndarray[Any, Any]]] = field(default_factory=list)
+    # The index of `queue[0]`, counted from the first event ever queued.
+    first: int = 0
     batches: int = 0
-    delivered: np.ndarray[Any, Any] = field(init=False)
+    views: dict[str, _Reader] = field(init=False)
 
     def __post_init__(self) -> None:
-        self.delivered = np.zeros((self.rounds, self.players, KIT_REPORT_WIDTH), np.float32)
+        shape = (self.rounds, self.players, KIT_REPORT_WIDTH)
+        self.views = {name: _Reader(0, np.zeros(shape, np.float32)) for name in self.readers}
 
     def send(self, time: float, stats: Any, spawned: Any, resupplied: Any, drop: float) -> np.ndarray[Any, Any]:
         """Queue the events of the bots whose kit report goes out at `time`; returns which bots sent one. A bot
@@ -85,19 +102,58 @@ class KitReports:
         sent = np.ones(now.shape[:2], bool) if self.kit is None else kit_events(self.kit, now, spawned, resupplied)
         self.kit = now.copy()
         if sent.any():
-            rng = np.random.default_rng(np.random.SeedSequence([self.seed, _LOSS_STREAM, self.side, self.batches]))
-            lost = rng.random(sent.shape) < drop
+            # The last element is never zero: `SeedSequence` drops trailing zeros, which would merge streams.
+            entropy = [self.seed, _LOSS_STREAM, self.side + 1, self.batches + 1]
+            lost = np.random.default_rng(np.random.SeedSequence(entropy)).random(sent.shape) < drop
             self.queue.append((time, sent & ~lost, now.copy()))
         self.batches += 1
         return sent
 
-    def deliver(self, now: float, delay: float) -> np.ndarray[Any, Any]:
-        """The commander's view at `now`: each bot's last report that was sent `delay` seconds ago or earlier and
-        not lost; zeros for a bot with none yet."""
-        while self.queue and self.queue[0][0] + delay <= now + 1e-6:
-            _, kept, stats = self.queue.pop(0)
-            self.delivered = np.where(kept[..., None], stats, self.delivered)
-        return self.delivered
+    def deliver(self, reader: str, now: float, delay: float) -> np.ndarray[Any, Any]:
+        """`reader`'s view at `now`: each bot's last report that was sent `delay` seconds ago or earlier and not
+        lost; zeros for a bot with none yet."""
+        view = self.views[reader]
+        while view.cursor < self.first + len(self.queue):
+            time, kept, stats = self.queue[view.cursor - self.first]
+            if time + delay > now + 1e-6:
+                break
+            view.delivered = np.where(kept[..., None], stats, view.delivered)
+            view.cursor += 1
+        done = min(v.cursor for v in self.views.values()) - self.first
+        if done > 0:
+            del self.queue[:done]
+            self.first += done
+        return view.delivered
+
+    def save(self, arrays: dict[str, np.ndarray[Any, Any]], prefix: str) -> dict[str, Any]:
+        """Put the arrays of this state into `arrays` under `prefix`; returns the rest, JSON-ready."""
+        if self.kit is not None:
+            arrays[f"{prefix}.kit"] = self.kit.copy()
+        for i, (_, kept, stats) in enumerate(self.queue):
+            arrays[f"{prefix}.queue.{i}.kept"], arrays[f"{prefix}.queue.{i}.stats"] = kept.copy(), stats.copy()
+        cursors = {}
+        for name in self.readers:
+            arrays[f"{prefix}.reader.{name}.delivered"] = self.views[name].delivered.copy()
+            cursors[name] = self.views[name].cursor
+        return {
+            "batches": self.batches,
+            "first": self.first,
+            "times": [t for t, _, _ in self.queue],
+            "kit": self.kit is not None,
+            "cursors": cursors,
+        }
+
+    def load(self, arrays: dict[str, np.ndarray[Any, Any]], prefix: str, info: dict[str, Any]) -> None:
+        """Restore the state `save` wrote."""
+        self.kit = arrays[f"{prefix}.kit"].copy() if info["kit"] else None
+        self.batches, self.first = int(info["batches"]), int(info["first"])
+        self.queue = [
+            (float(t), arrays[f"{prefix}.queue.{i}.kept"].copy(), arrays[f"{prefix}.queue.{i}.stats"].copy())
+            for i, t in enumerate(info["times"])
+        ]
+        for name in self.readers:
+            delivered = arrays[f"{prefix}.reader.{name}.delivered"].copy()
+            self.views[name] = _Reader(int(info["cursors"][name]), delivered)
 
 
-__all__ = ["KIT_REPORT_WIDTH", "KitReports", "kit_events", "kit_stats", "reported_counts"]
+__all__ = ["COMMANDER", "KIT_REPORT_WIDTH", "KitReports", "kit_events", "kit_stats", "reported_counts"]

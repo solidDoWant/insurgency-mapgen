@@ -122,6 +122,7 @@ SIM_4_TESTS += tests/sim/test_grenadeexam.py
 SIM_4_TESTS += tests/sim/test_jax_ammo_estimate.py
 SIM_4_TESTS += tests/sim/test_jax_stock.py
 SIM_4_TESTS += tests/sim/test_jaxbatch.py
+SIM_4_TESTS += tests/sim/test_kit_reports.py
 SIM_4_TESTS += tests/sim/test_level0_knobs.py
 SIM_4_TESTS += tests/sim/test_level0env.py
 SIM_4_TESTS += tests/sim/test_level0hook.py
