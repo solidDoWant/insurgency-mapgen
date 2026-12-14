@@ -142,7 +142,7 @@ def test_with_orders_and_the_fire_mode_the_input_carries_the_mode_and_both_decod
         assert np.asarray(hooked_intents.burst).tobytes() == np.asarray(decoded.burst[bot]).tobytes(), bot
 
 
-@pytest.mark.parametrize("switch", ["senses", "episode_loadout", "ladder_training"])
+@pytest.mark.parametrize("switch", ["senses", "episode_loadout"])
 def test_orders_refuse_a_switch_whose_input_level1_cannot_give(switch: str) -> None:
     TrainConfig.model_validate({switch: True})
     with pytest.raises(ValueError, match=switch):
@@ -150,7 +150,7 @@ def test_orders_refuse_a_switch_whose_input_level1_cannot_give(switch: str) -> N
 
 
 def test_orders_keep_the_switches_the_level1_hook_plays() -> None:
-    TrainConfig(orders=True, lean=True, crouch=True, weapon_lowering=True)
+    TrainConfig(orders=True, lean=True, crouch=True, weapon_lowering=True, ladder_training=True)
 
 
 def test_an_order_checkpoint_of_the_old_layout_reads_retrain(tmp_path: Path) -> None:

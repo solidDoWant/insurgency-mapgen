@@ -61,6 +61,9 @@ AMMO_SCALE: Final = 30.0
 # The bot's own columns of `level0_features` before the ray ring: velocity (3), view (2), crouched, reloading,
 # weapon ready and the ammunition estimate.
 OWN_FEATURES: Final = 3 + 2 + 3 + 1
+# The inputs of a level 0 that reads the next link of the order's route: 1 for a ladder (0 for a walk), then the link's
+# foot and its top as offsets from the bot in units of `MOVE_SCALE`.
+NEXT_LINK_FEATURES: Final = 1 + 3 + 3
 
 
 class Level0Input(NamedTuple):
@@ -85,16 +88,34 @@ class Level0Input(NamedTuple):
     # With the fire mode (else None): the mode asked last step (burst set), and the share of the burst left to fire.
     fire_burst: Any = None
     burst_left: Any = None
+    # With ladders (else None): the order's next nav link, `NEXT_LINK_FEATURES` numbers from `next_link_input`.
+    next_link: Any = None
 
 
-def feature_width(rays: int, *, launcher: bool = False, fire_mode: bool = False) -> int:
-    """The width of `level0_features` with a ring of `rays` rays, the launcher's inputs when `launcher` and the fire
-    mode's when `fire_mode`."""
+def next_link_input(position: Any, here: Any, there: Any, ends: Any, has_next: Any) -> jax.Array:
+    """The `Level0Input.next_link` of a bot at `position` whose order's route takes it from the area centred at `here`
+    to the area centred at `there`. `ends` (2 x 3) are the foot and the top of the link when it is a ladder and NaN
+    when it is a walk; a walk's foot is `here` and its top `there`. Without a next link (`has_next` clear: the route
+    ends here) every number is 0. The one builder of this input: level 0's own trainer (from the route it plays) and
+    the level-1 hook (from the area the order walks to next) both call it."""
+    ladder = ~jnp.isnan(jnp.asarray(ends)[..., 0, 0])
+    foot = jnp.where(ladder[..., None], ends[..., 0, :], here)
+    top = jnp.where(ladder[..., None], ends[..., 1, :], there)
+    link = jnp.concatenate(
+        [ladder[..., None].astype(jnp.float32), (foot - position) / MOVE_SCALE, (top - position) / MOVE_SCALE], axis=-1
+    )
+    return jnp.where(jnp.asarray(has_next)[..., None], link, 0.0).astype(jnp.float32)
+
+
+def feature_width(rays: int, *, launcher: bool = False, fire_mode: bool = False, ladders: bool = False) -> int:
+    """The width of `level0_features` with a ring of `rays` rays, the launcher's inputs when `launcher`, the fire
+    mode's when `fire_mode` and the next link's when `ladders`."""
     return (
         OWN_FEATURES
         + 3 * rays
         + (LAUNCHER_FEATURES if launcher else 0)
         + (FIRE_MODE_FEATURES if fire_mode else 0)
+        + (NEXT_LINK_FEATURES if ladders else 0)
         + ORDER_FEATURES
     )
 
@@ -102,7 +123,7 @@ def feature_width(rays: int, *, launcher: bool = False, fire_mode: bool = False)
 def level0_features(own: Level0Input, order: Order) -> jax.Array:
     """The input of a level-0 network that takes orders: the bot's own state scaled to about 1, the ray ring as three
     runs (every ray's distance, then every floor, then every crouch gain), the launcher's inputs and then the fire
-    mode's when `own` has them, then the order in level 0's one order encoding
+    mode's when `own` has them, then the next link when it has one, then the order in level 0's one order encoding
     (`mapgen.sim.level0orderinput.order_features`). Nothing else: no route, no target, no knob."""
     rays = jnp.asarray(own.rays, jnp.float32)
     ring = jnp.swapaxes(rays, -1, -2).reshape(*rays.shape[:-2], -1)
@@ -126,6 +147,8 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
             jnp.asarray(own.fire_burst, jnp.float32)[..., None],
             jnp.asarray(own.burst_left, jnp.float32)[..., None],
         ]
+    if own.next_link is not None:
+        parts.append(jnp.asarray(own.next_link, jnp.float32))
     parts += [
         jnp.asarray(order_features(order, own.position), jnp.float32),
     ]
@@ -194,6 +217,7 @@ __all__ = [
     "LAUNCHER_FEATURES",
     "LEAN_CHOICES",
     "MOVE",
+    "NEXT_LINK_FEATURES",
     "OWN_FEATURES",
     "SWITCH_CHOICES",
     "VIEW",
@@ -201,4 +225,5 @@ __all__ = [
     "action_intents",
     "feature_width",
     "level0_features",
+    "next_link_input",
 ]
