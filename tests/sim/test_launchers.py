@@ -218,6 +218,20 @@ def test_a_rocket_has_no_gravity_and_no_arming_and_a_grenade_has_server_gravity(
     assert rows()["weapon_standalone+magazine_b"]["arming"]["distance"]["value"] == 0
 
 
+def test_only_the_arming_delay_of_a_round_without_armdelay_is_interim() -> None:
+    table = rows()
+    for fact in (
+        table["weapon_rocket"]["projectile"]["gravity"],
+        table["weapon_rocket"]["arming"]["on_touch"],
+        table["weapon_tube+underbarrel_a"]["projectile"]["gravity"],
+    ):
+        assert "interim" not in fact
+    delay = table["weapon_standalone+magazine_b"]["arming"]["delay"]
+    assert delay["interim"] is True
+    assert "3121" not in delay["source"]
+    assert "3114" in delay["source"]
+
+
 def test_the_settled_launcher_facts_cite_the_static_read_and_no_gap_is_closed_by_a_guess() -> None:
     table = load_table()
     for name in ("weapon_rpg7", "weapon_at4"):

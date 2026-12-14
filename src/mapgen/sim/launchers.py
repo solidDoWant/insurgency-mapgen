@@ -18,9 +18,10 @@ display name. A row holds:
 - ``arming``: the theater's delay (seconds) and the distance flown in it (units): delay times start speed.
 
 Every number read from the theater names its theater file and key path. A value the theater lacks is either a
-fact from the operator's static read of the server library (gravity, no arming of rockets), with its
-source, or a named gap with the operator issue that asks for it (`OPS_ISSUE`). The table holds no sway or free
-aim numbers: no mechanic uses them. The document holds numbers, names and key paths, never theater text
+fact from the operator's static read of the server library (gravity, no arming of rockets), with its source,
+or a named gap with the operator issue that asks for it (`OPS_ISSUE`). An ``interim`` fact is a static read that
+a live run on that issue must still confirm. The table holds no sway or free aim numbers: no mechanic uses
+them. The document holds numbers, names and key paths, never theater text
 (principle 1), and the same theater gives the same bytes.
 
 ``python -m mapgen.sim.launchers <entry theater> [<base dir> ...]`` rewrites `TABLE_FILE`; the entry's own
@@ -68,10 +69,7 @@ OVERRIDE_KEYS: Final = ("ammo_type_override", "explosive_override", "maxcarry_ov
 # A curve a round sets replaces the imported one whole.
 WHOLE_BLOCKS: Final = frozenset({"impactdamage"})
 LIBRARY_SHA256: Final = "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483"
-SOURCE: Final = (
-    f"operator static read of the server library (sha256 {LIBRARY_SHA256}), "
-    "issue 3114 comment 7681618175 and issue 3121"
-)
+SOURCE: Final = f"operator static read of the server library (sha256 {LIBRARY_SHA256}), issue 3114 comment 7681618175"
 SV_GRAVITY: Final = 800
 GAPS: Final = {
     "switch_time": "not measured yet: seconds to switch to or from the launcher",
@@ -270,9 +268,9 @@ def document(theater: Theater) -> dict[str, Any]:
         "method": (
             "A row is a launcher as configured: the weapon with one upgrade's overrides. Every number is read "
             "from the merged server theater at the file and key beside it. The arming distance is ArmDelay "
-            "times RocketStartSpeed. A fact from the static read is the operator's read of the library; "
-            "a gap is not known "
-            "yet and names its operator issue."
+            "times RocketStartSpeed. A fact with a source is the operator's static read of the server library. "
+            "An interim fact is a static read that a live run on the operator issue must still confirm. "
+            "A gap is not known yet and names its operator issue."
         ),
         "launchers": dict(sorted(rows.items())),
     }
