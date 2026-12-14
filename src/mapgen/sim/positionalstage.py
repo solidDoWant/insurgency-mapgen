@@ -54,7 +54,9 @@ class PositionalEnvironment(Rehearsing):
         self.config = config
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
-            self.trainer = Trainer(Path(folder), lr_decay=config.positional_lr_decay_iterations)
+            self.trainer = Trainer(
+                Path(folder), lr_decay=config.positional_lr_decay_iterations, stage_name=LEVEL0_POSITIONAL.name
+            )
         self.train_config = positionalexam.positional_config(
             replace(
                 self.trainer.env,

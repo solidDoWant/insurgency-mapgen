@@ -161,7 +161,7 @@ RUN_INFO_NAME: Final = "run.json"
 EXAMS_SCHEMA: Final = "trainer_exams"
 EXAMS_VERSION: Final = 2
 REPLAY_SCHEMA: Final = "trainer_replay"
-REPLAY_VERSION: Final = 2
+REPLAY_VERSION: Final = 3
 LIGHT_SUFFIX: Final = ".light.json"
 KEYFRAME_SECONDS: Final = 1.0
 REPLAY_UNITS: Final = 1000.0  # Hammer units per trajectory unit of the replay videos
@@ -1344,9 +1344,18 @@ class Trainer:
     # While an exam judges the policy at one urgency (`mapgen.sim.urgencyexam`), the urgency of every episode.
     exam_urgency: float | None = None
 
-    def __init__(self, run_dir: Path, config: TrainConfig | None = None, *, lr_decay: int | None = None) -> None:
-        """`lr_decay`: the stage's own learning-rate decay length in PPO iterations (None: the config's shared one)."""
+    def __init__(
+        self,
+        run_dir: Path,
+        config: TrainConfig | None = None,
+        *,
+        lr_decay: int | None = None,
+        stage_name: str | None = None,
+    ) -> None:
+        """`lr_decay`: the stage's own learning-rate decay length in PPO iterations (None: the config's shared one).
+        `stage_name`: the curriculum stage this trainer records for (None: the one the config names)."""
         self.run_dir = run_dir
+        self.stage_name = stage_name
         # Replay files are encoded and written here when `background_writes` is set (a training run), so the device
         # keeps training meanwhile; `flush_writes` waits for them.
         self.background_writes = False
@@ -2281,6 +2290,8 @@ class Trainer:
 
     def _stage_name(self) -> str:
         """The curriculum sub-stage this run trains, by the name `stages.json` gives it."""
+        if self.stage_name is not None:
+            return self.stage_name
         return LEVEL0_MOVEMENT.name if self.config.stage == "movement" else LEVEL0_AIM.name
 
     def _ground_extras(self, region: Any) -> dict[str, Any]:

@@ -34,7 +34,7 @@ import optax
 from flax import linen, serialization
 
 from mapgen.sim import fingerprint, grenadeenv, grenadeexam, level0orderinput, rays
-from mapgen.sim.curriculum import THROW_KINDS
+from mapgen.sim.curriculum import LEVEL0_GRENADES, THROW_KINDS
 from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripted_policy
@@ -125,7 +125,9 @@ class GrenadeEnvironment:
         self.config = config
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
-            self.trainer = Trainer(Path(folder), lr_decay=config.grenade_lr_decay_iterations)
+            self.trainer = Trainer(
+                Path(folder), lr_decay=config.grenade_lr_decay_iterations, stage_name=LEVEL0_GRENADES.name
+            )
         self.train_config: Level0Config = replace(self.trainer.env, batch=config.rollout_episodes, holdout=False)
         self.head = ThrowHead(config.hidden)
         self.optimizer = optax.chain(

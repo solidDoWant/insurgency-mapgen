@@ -28,6 +28,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import aimexam, fingerprint, level0env, ranges
+from mapgen.sim.curriculum import LEVEL0_AIM
 from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
@@ -56,7 +57,7 @@ class AimEnvironment(Rehearsing):
         own = config.model_copy(update={"bc_steps": cloning, "guns": "aim"})
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.yaml").write_text(own.model_dump_json(), encoding="utf-8")
-            self.trainer = Trainer(Path(folder), lr_decay=config.aim_lr_decay_iterations)
+            self.trainer = Trainer(Path(folder), lr_decay=config.aim_lr_decay_iterations, stage_name=LEVEL0_AIM.name)
         self.train_config = aimexam.aim_config(self.trainer.env)
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
         self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))
