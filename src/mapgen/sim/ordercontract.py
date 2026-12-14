@@ -1,7 +1,8 @@
 """The order schema of the level contract (`docs/design/level-contract.md`) that level 1 and level 2 share.
 
-An order is a goal kind, an urgency and an optional watch. Both levels import these constants from here, so the
-schema has one source and neither level keeps its own copy.
+An order is a goal kind, an urgency and an optional watch; each bot reports back a goal status and a utility
+status. Both levels import these constants from here, so the schema has one source and neither level keeps its own
+copy.
 """
 
 from __future__ import annotations
@@ -20,6 +21,13 @@ UTILITY_NAMES: Final = ("none", "frag", "smoke", "flash")
 # The urgencies an order can carry: the price of time against the bot's own safety. Take no risk, balance, go fast.
 URGENCIES: Final = (0.0, 0.5, 1.0)
 
+# What each bot reports of its goal: no order, under way, done, or no nav path from the bot's area to X.
+GOAL_STATUS_NONE, GOAL_STATUS_IN_PROGRESS, GOAL_STATUS_DONE, GOAL_STATUS_BLOCKED = range(4)
+# What each bot reports of its utility order: no order, under way, the item landed in Y, or it could not be done.
+UTILITY_STATUS_NONE, UTILITY_STATUS_PENDING, UTILITY_STATUS_DONE, UTILITY_STATUS_FAILED = range(4)
+# Seconds after a utility order arrives by which its item must land in Y, else the order failed. A starting value.
+UTILITY_DEADLINE: Final = 10.0
+
 __all__ = [
     "GOAL_HOLD",
     "GOAL_KINDS",
@@ -27,11 +35,20 @@ __all__ = [
     "GOAL_MOVE",
     "GOAL_NAMES",
     "GOAL_NONE",
+    "GOAL_STATUS_BLOCKED",
+    "GOAL_STATUS_DONE",
+    "GOAL_STATUS_IN_PROGRESS",
+    "GOAL_STATUS_NONE",
     "GOAL_TAKE",
     "URGENCIES",
+    "UTILITY_DEADLINE",
     "UTILITY_FLASH",
     "UTILITY_FRAG",
     "UTILITY_NAMES",
     "UTILITY_NONE",
     "UTILITY_SMOKE",
+    "UTILITY_STATUS_DONE",
+    "UTILITY_STATUS_FAILED",
+    "UTILITY_STATUS_NONE",
+    "UTILITY_STATUS_PENDING",
 ]

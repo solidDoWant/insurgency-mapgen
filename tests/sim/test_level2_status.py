@@ -1,0 +1,340 @@
+"""What level 2's bots report up under the level contract: the goal status and the utility status, delivered after
+`report_delay` and lost with `report_drop` like the other reports."""
+
+from __future__ import annotations
+
+import functools
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import explosives
+from mapgen.sim.core import TICK
+from mapgen.sim.explosive_use import GONE_OFF, SMOKE, ExplosiveFeatures
+from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.features import CurriculumStage
+from mapgen.sim.level2env import (
+    LEVEL2_STAGES,
+    POSTURE_NONE,
+    UTILITY_NONE,
+    Level2Config,
+    Level2Env,
+    Orders,
+    sample_episode,
+)
+from mapgen.sim.map import SimMap
+from mapgen.sim.ordercontract import (
+    GOAL_HOLD,
+    GOAL_LEAVE,
+    GOAL_MOVE,
+    GOAL_NONE,
+    GOAL_STATUS_BLOCKED,
+    GOAL_STATUS_DONE,
+    GOAL_STATUS_IN_PROGRESS,
+    GOAL_STATUS_NONE,
+    GOAL_TAKE,
+    UTILITY_DEADLINE,
+    UTILITY_STATUS_DONE,
+    UTILITY_STATUS_FAILED,
+    UTILITY_STATUS_NONE,
+    UTILITY_STATUS_PENDING,
+)
+from mapgen.sim.screen import load_sim_map
+
+BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+# One defender: the attackers outlive it, so a round goes on for longer than the utility deadline.
+CONTRACT = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=1, rounds=2, contract=True)
+SMOKE_ORDER = SMOKE + 1
+# A nav area id that is not on the fixture map, so no nav path leads to it.
+NOWHERE = 99999
+
+
+@functools.cache
+def _sim() -> SimMap:
+    return load_sim_map(BSP)
+
+
+@functools.cache
+def _tables() -> ExplosiveTables:
+    return explosives.build_tables(_sim(), CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
+
+
+def _env(config: Level2Config = CONTRACT, *, delay: float = 0.0, drop: float = 0.0, seed: int = 4) -> Level2Env:
+    episode = sample_episode(config, seed)
+    episode = replace(episode, knobs=replace(episode.knobs, report_delay=delay, report_drop=drop))
+    throws = any(config.stage.features.explosives.enabled())
+    return Level2Env(_sim(), config, seed, episode=episode, explosive_tables=_tables() if throws else None)
+
+
+def _orders(
+    goal: list[list[int]], area: list[list[int]], utility: int = UTILITY_NONE, utility_area: int = -1
+) -> Orders:
+    """Contract orders for two rounds of three bots."""
+    shape = (2, 3)
+    return Orders(
+        jnp.asarray([[0, 1, 2]] * 2, jnp.int32),
+        jnp.asarray(area, jnp.int32),
+        jnp.full(shape, -1, jnp.int32),
+        jnp.full(shape, POSTURE_NONE, jnp.int32),
+        jnp.zeros(shape, jnp.float32),
+        jnp.full(shape, -1, jnp.int32),
+        jnp.full(shape, utility, jnp.int32),
+        jnp.full(shape, utility_area, jnp.int32),
+        goal_kind=jnp.asarray(goal, jnp.int32),
+        urgency=jnp.ones(shape, jnp.float32),
+        watch_group=jnp.full(shape, -1, jnp.int32),
+        watch_area=jnp.full(shape, -1, jnp.int32),
+    )
+
+
+def _goal_status(env: Level2Env) -> np.ndarray[Any, Any]:
+    return np.asarray(env.observation().goal_status)
+
+
+def _utility_status(env: Level2Env) -> np.ndarray[Any, Any]:
+    return np.asarray(env.observation().utility_status)
+
+
+def _neighbour(env: Level2Env, here: int) -> int:
+    """The nearest other area to `here` by walking time, as an id."""
+    return min(
+        (a.id for a in env.sim_map.areas if a.id != here), key=lambda a: float(env._walk_to(a)[env._area_index[here]])
+    )
+
+
+def _first_done(env: Level2Env, ticks: int) -> list[float]:
+    """The game times at which each round's first bot is first reported done, within `ticks` ticks."""
+    seen: list[float] = [np.inf, np.inf]
+    for _ in range(ticks):
+        env.tick()
+        status = _goal_status(env)
+        for r in range(2):
+            if status[r, 0] == GOAL_STATUS_DONE and not np.isfinite(seen[r]):
+                seen[r] = env.time
+    return seen
+
+
+def test_the_switch_off_reports_no_goal_or_utility_status() -> None:
+    obs = _env(replace(CONTRACT, contract=False)).observation()
+    assert obs.goal_status is None
+    assert obs.utility_status is None
+
+
+def test_move_take_leave_and_hold_report_their_status_and_none_before_an_order() -> None:
+    env = _env()
+    here = int(env.batch.area_ids[0, 0])
+    other = _neighbour(env, here)
+    assert (_goal_status(env) == GOAL_STATUS_NONE).all()
+    # Round 0: move to and take the area the bots stand in (no defender there), and leave another area.
+    # Round 1: hold where they stand, move elsewhere, no order.
+    env.set_orders(
+        _orders(
+            [[GOAL_MOVE, GOAL_TAKE, GOAL_LEAVE], [GOAL_HOLD, GOAL_MOVE, GOAL_NONE]],
+            [[here, here, other], [here, other, -1]],
+        )
+    )
+    env.tick()
+    status = _goal_status(env)
+    assert status[0].tolist() == [GOAL_STATUS_DONE] * 3
+    assert status[1].tolist() == [GOAL_STATUS_IN_PROGRESS, GOAL_STATUS_IN_PROGRESS, GOAL_STATUS_NONE]
+    # A hold is never done, however long the bot holds.
+    for _ in range(30):
+        env.tick()
+    assert _goal_status(env)[1, 0] == GOAL_STATUS_IN_PROGRESS
+
+
+def test_a_take_is_done_only_in_the_area_with_no_enemy_the_bot_knows_of() -> None:
+    env = _env(replace(CONTRACT, defenders=3))
+    enemy_area = int(env.batch.area_ids[0, 3])
+    env.set_orders(_orders([[GOAL_TAKE] * 3] * 2, [[enemy_area] * 3] * 2))
+    # Where bot 0 of each round last saw each defender alive, -1 for one it never saw or saw die.
+    known = np.full((2, 3), -1)
+    contested = cleared = 0
+    for _ in range(300):
+        env.tick()
+        status = _goal_status(env)
+        seen = np.asarray(env.batch.sight)[:, 0, 3:]
+        alive = np.asarray(env.batch.state["alive"])[:, 3:]
+        areas = env.batch.area_ids
+        known = np.where(seen, areas[:, 3:], known)
+        known = np.where(seen & ~alive, -1, known)
+        for r in range(2):
+            in_x = areas[r, 0] == enemy_area
+            knows_enemy_in_x = bool((known[r] == enemy_area).any())
+            if in_x and knows_enemy_in_x:
+                contested += 1
+                assert status[r, 0] == GOAL_STATUS_IN_PROGRESS
+            elif in_x:
+                cleared += 1
+                assert status[r, 0] == GOAL_STATUS_DONE
+            else:
+                assert status[r, 0] == GOAL_STATUS_IN_PROGRESS
+    # The walk saw both cases: the take in the area while the bot knew of a defender there, and after.
+    assert contested > 0
+    assert cleared > 0
+
+
+def test_a_take_is_done_with_a_living_enemy_in_the_area_that_the_bot_has_not_seen() -> None:
+    env = _env()
+    here = int(env.batch.area_ids[0, 0])
+    # The defender stands in the attackers' area in both rounds. The fixture's ray matrix gives no line of sight
+    # inside that area, so no attacker sees it.
+    mask = np.zeros((2, 4), bool)
+    mask[:, 3] = True
+    env.batch.place(mask, np.full((2, 4), here))
+    env.set_orders(_orders([[GOAL_TAKE] * 3] * 2, [[here] * 3] * 2))
+    for _ in range(5):
+        env.tick()
+        assert np.asarray(env.batch.state["alive"])[:, 3].all()
+        assert (env.batch.area_ids == here).all()
+        assert not np.asarray(env.batch.sight)[:, :3, 3].any()
+        assert (_goal_status(env)[:, 0] == GOAL_STATUS_DONE).all()
+
+
+def test_a_take_is_done_in_the_area_where_the_bot_saw_its_enemy_die() -> None:
+    env = _env()
+    # Play until bot 0 of a round sees the defender in the tick it dies.
+    for _ in range(300):
+        env.tick()
+        seen_dying = np.asarray(env.batch.sight)[:, 0, 3] & ~np.asarray(env.batch.state["alive"])[:, 3]
+        if seen_dying.any():
+            break
+    assert seen_dying.any()
+    r = int(np.flatnonzero(seen_dying)[0])
+    died_in = int(env.batch.area_ids[r, 3])
+    env.set_orders(_orders([[GOAL_TAKE] * 3] * 2, [[died_in] * 3] * 2))
+    for _ in range(300):
+        env.tick()
+        if env.batch.area_ids[r, 0] == died_in:
+            break
+    assert env.batch.area_ids[r, 0] == died_in
+    # No new life of the defender has been seen since.
+    assert not np.asarray(env.batch.sight)[r, 0, 3]
+    assert _goal_status(env)[r, 0] == GOAL_STATUS_DONE
+
+
+def test_the_goal_status_reaches_the_commander_after_exactly_the_report_delay() -> None:
+    now, late = _env(), _env(delay=2.0)
+    here = int(now.batch.area_ids[0, 0])
+    other = _neighbour(now, here)
+    orders = _orders([[GOAL_MOVE] * 3, [GOAL_MOVE] * 3], [[other] * 3, [other] * 3])
+    for env in (now, late):
+        env.set_orders(orders)
+    # The move is first in progress, then done once the bot walks into the area.
+    now.tick()
+    assert (_goal_status(now)[:, 0] == GOAL_STATUS_IN_PROGRESS).all()
+    done_at = _first_done(now, 120)
+    assert np.isfinite(done_at).all()
+    late_done = _first_done(late, 150)
+    assert np.allclose(np.asarray(late_done), np.asarray(done_at) + 2.0, atol=1e-4)
+
+
+def test_an_order_to_an_area_with_no_nav_path_reports_blocked_until_another_order() -> None:
+    env = _env()
+    here = int(env.batch.area_ids[0, 0])
+    env.set_orders(_orders([[GOAL_MOVE] * 3, [GOAL_MOVE] * 3], [[NOWHERE] * 3, [here] * 3]))
+    # The mark stays on every tick until another order.
+    for _ in range(20):
+        env.tick()
+        status = _goal_status(env)
+        assert (status[0] == GOAL_STATUS_BLOCKED).all()
+        assert (status[1] == GOAL_STATUS_DONE).all()
+    env.set_orders(_orders([[GOAL_HOLD] * 3, [GOAL_MOVE] * 3], [[here] * 3, [here] * 3]))
+    env.tick()
+    assert (_goal_status(env)[0] == GOAL_STATUS_IN_PROGRESS).all()
+
+
+def test_a_lost_status_report_leaves_the_commander_with_the_older_one() -> None:
+    env = _env(drop=1.0)
+    here = int(env.batch.area_ids[0, 0])
+    env.set_orders(_orders([[GOAL_MOVE] * 3, [GOAL_MOVE] * 3], [[here] * 3, [here] * 3]))
+    env.tick()
+    assert (_goal_status(env) == GOAL_STATUS_NONE).all()
+
+
+def _explosive_config(kit: tuple[tuple[str, int], ...]) -> Level2Config:
+    stage = CurriculumStage(
+        "test", replace(LEVEL2_STAGES[1].features, explosives=ExplosiveFeatures(frag=True, smoke=True))
+    )
+    return replace(CONTRACT, stage=stage, kit=kit)
+
+
+def _throwable(env: Level2Env, reach: bool) -> int:
+    """An area every attacker's throw reaches (`reach`), or one none reaches, as an id."""
+    ids = [a.id for a in env.sim_map.areas]
+    here = [ids.index(int(a)) for a in env.batch.area_ids[0, :3]]
+    for i, area in enumerate(ids):
+        if all(_tables().throw_reaches(h, i) == reach for h in here):
+            return area
+    raise AssertionError("no such area on the fixture map")
+
+
+def _hold_with_utility(env: Level2Env, area: int) -> Orders:
+    here = int(env.batch.area_ids[0, 0])
+    return _orders([[GOAL_HOLD] * 3] * 2, [[here] * 3] * 2, SMOKE_ORDER, area)
+
+
+def test_a_utility_order_is_pending_then_done_when_the_item_lands_in_the_ordered_area() -> None:
+    env = _env(_explosive_config((("frag", 1), ("smoke", 1))))
+    assert (_utility_status(env) == UTILITY_STATUS_NONE).all()
+    env.set_orders(_hold_with_utility(env, _throwable(env, reach=True)))
+    env.tick()
+    assert (_utility_status(env) == UTILITY_STATUS_PENDING).all()
+    for _ in range(int(UTILITY_DEADLINE / TICK) - 2):
+        env.tick()
+    assert (_utility_status(env) == UTILITY_STATUS_DONE).all()
+
+
+def test_a_utility_order_fails_when_the_bot_holds_no_such_item() -> None:
+    env = _env(_explosive_config((("frag", 1),)))
+    env.set_orders(_hold_with_utility(env, _throwable(env, reach=True)))
+    env.tick()
+    assert (_utility_status(env) == UTILITY_STATUS_FAILED).all()
+
+
+def test_a_utility_order_whose_item_never_lands_in_the_area_fails_at_the_deadline() -> None:
+    env = _env(_explosive_config((("frag", 1), ("smoke", 1))))
+    env.set_orders(_hold_with_utility(env, _throwable(env, reach=False)))
+    deadline = round(UTILITY_DEADLINE / TICK)
+    for _ in range(deadline - 1):
+        env.tick()
+        assert (_utility_status(env) == UTILITY_STATUS_PENDING).all()
+    env.tick()
+    assert (_utility_status(env) == UTILITY_STATUS_FAILED).all()
+
+
+def test_a_saved_and_loaded_round_keeps_its_statuses_and_their_delay() -> None:
+    env = _env(delay=1.0)
+    here = int(env.batch.area_ids[0, 0])
+    env.set_orders(_orders([[GOAL_MOVE] * 3, [GOAL_MOVE] * 3], [[NOWHERE] * 3, [here] * 3]))
+    for _ in range(5):
+        env.tick()
+    copy = Level2Env.from_state(_sim(), CONTRACT, env.save(), episode=env.episode)
+    for _ in range(8):
+        env.tick()
+        copy.tick()
+        assert _goal_status(copy).tolist() == _goal_status(env).tolist()
+    assert (_goal_status(copy)[0] == GOAL_STATUS_BLOCKED).all()
+    assert (_goal_status(copy)[1] == GOAL_STATUS_DONE).all()
+
+
+def test_an_item_that_goes_off_outside_the_ordered_area_does_not_do_the_order() -> None:
+    env = _env(_explosive_config((("frag", 1), ("smoke", 2))))
+    env.set_orders(_hold_with_utility(env, _throwable(env, reach=True)))
+    slots = np.asarray(env.batch.hook_state[1]["command_state"]).shape[1] - 4 + np.arange(3)
+    for _ in range(20):
+        env.tick()
+        if (np.asarray(env.batch.hook_state[1]["command_state"])[:, slots] >= 0).all():
+            break
+    # The first smoke is on its way to the first area. A new order now names an area no throw reaches, so only
+    # that first smoke can go off, outside the new order's area.
+    env.set_orders(_hold_with_utility(env, _throwable(env, reach=False)))
+    for _ in range(round(UTILITY_DEADLINE / TICK) - 1):
+        env.tick()
+        assert (_utility_status(env) == UTILITY_STATUS_PENDING).all()
+    went_off = np.asarray(env.batch.hook_state[1]["command_state"])[:, slots]
+    assert (went_off == GONE_OFF).all()

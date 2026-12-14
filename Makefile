@@ -144,6 +144,7 @@ SIM_4_TESTS += tests/sim/test_enemy_hints.py
 SIM_4_TESTS += tests/sim/test_level2_contract_orders.py
 SIM_4_TESTS += tests/sim/test_level2_sides.py
 SIM_4_TESTS += tests/sim/test_level2_sightings.py
+SIM_4_TESTS += tests/sim/test_level2_status.py
 SIM_4_TESTS += tests/sim/test_level2_utility.py
 SIM_4_TESTS += tests/sim/test_level2env.py
 SIM_4_TESTS += tests/sim/test_level_skills.py

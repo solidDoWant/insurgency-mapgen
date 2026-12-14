@@ -52,7 +52,7 @@ from scipy.sparse.csgraph import dijkstra
 
 from mapgen.sim import weapon_stats
 from mapgen.sim.core import TICK, AgentSpec
-from mapgen.sim.explosive_use import KINDS
+from mapgen.sim.explosive_use import GONE_OFF, KINDS
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
@@ -91,7 +91,24 @@ from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.loadout import ENGAGEMENT_CLASS
 from mapgen.sim.map import SimMap
-from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_KINDS, GOAL_LEAVE, GOAL_MOVE, GOAL_NONE, GOAL_TAKE, URGENCIES
+from mapgen.sim.ordercontract import (
+    GOAL_HOLD,
+    GOAL_KINDS,
+    GOAL_LEAVE,
+    GOAL_MOVE,
+    GOAL_NONE,
+    GOAL_STATUS_BLOCKED,
+    GOAL_STATUS_DONE,
+    GOAL_STATUS_IN_PROGRESS,
+    GOAL_STATUS_NONE,
+    GOAL_TAKE,
+    URGENCIES,
+    UTILITY_DEADLINE,
+    UTILITY_STATUS_DONE,
+    UTILITY_STATUS_FAILED,
+    UTILITY_STATUS_NONE,
+    UTILITY_STATUS_PENDING,
+)
 from mapgen.sim.policy import DECISION_STEP, ENGAGEMENT_CLASSES, TeamObservations
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import ROUND_SERVER, GameSettings, sample_settings
@@ -671,6 +688,10 @@ class CommanderObs(NamedTuple):
     # R x P x `weapon_stats.KIT_WIDTH`: the kit block of each of the commander's bots, the played columns only;
     # None when the config's `kit_stats` is off.
     kit: Any = None
+    # R x P: what each bot last reported of its goal (`GOAL_STATUS_*`) and of its utility order
+    # (`UTILITY_STATUS_*`), after `report_delay` and `report_drop` like `alive`; None without the level contract.
+    goal_status: Any = None
+    utility_status: Any = None
     # R x P x `kitreport.KIT_REPORT_WIDTH`: each bot's last delivered `kit` report (`mapgen.sim.kitreport`), zeros
     # before the first; None without the level contract.
     kit_report: Any = None
@@ -709,6 +730,8 @@ class CommanderChannels(NamedTuple):
     counterattack: Any
     area: Any
     position: Any
+    goal_status: Any = None
+    utility_status: Any = None
     kit_report: Any = None
     # The delivered sighting events as tokens (the `CommanderObs` fields of the same names); None without the level
     # contract.
@@ -757,6 +780,8 @@ def observe(knowledge: CommanderKnowledge) -> CommanderObs:
         key=knowledge.key,
         recent_fire=seen.recent_fire,
         kit=own.kit,
+        goal_status=team.goal_status,
+        utility_status=team.utility_status,
         kit_report=team.kit_report,
         known_enemy=team.known_enemy,
         known_enemy_reporter=team.known_enemy_reporter,
@@ -892,7 +917,26 @@ STATE_MAGIC: Final = b"L2RS2\n"
 
 # What a commander's bots report (each R x P, position R x P x 3): alive, sees an enemy, nav area, position.
 REPORT_FIELDS: Final = ("alive", "sees", "area", "position")
-Report = tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]
+# What they also report under the level contract (each R x P): the goal status and the utility status.
+CONTRACT_REPORT_FIELDS: Final = ("goal_status", "utility_status")
+# The arrays of `REPORT_FIELDS`, then those of `CONTRACT_REPORT_FIELDS` under the level contract.
+Report = tuple[np.ndarray[Any, Any], ...]
+# What a side keeps under the level contract to work out its bots' statuses (each R x P): whether the goal has no
+# nav path, the utility order's status, kind, area and the tick it arrived, and (R x P x A) the area where each bot
+# last saw each agent alive, -1 for one it never saw or saw die.
+STATUS_FIELDS: Final = ("blocked", "utility_status", "utility_kind", "utility_area", "utility_since", "known_area")
+
+
+def _no_status(shape: tuple[int, int], agents: int) -> dict[str, np.ndarray[Any, Any]]:
+    """The `STATUS_FIELDS` of a side before any order: not blocked, no utility order and no enemy seen."""
+    return {
+        "known_area": np.full((*shape, agents), -1, np.int32),
+        "blocked": np.zeros(shape, bool),
+        "utility_status": np.full(shape, UTILITY_STATUS_NONE, np.int32),
+        "utility_kind": np.full(shape, UTILITY_NONE, np.int32),
+        "utility_area": np.full(shape, -1, np.int32),
+        "utility_since": np.zeros(shape, np.int64),
+    }
 
 
 @dataclass
@@ -909,6 +953,8 @@ class _SideState:
     # What the bots' reports said at each tick, and what the commander last got.
     snapshots: list[tuple[float, Report]] = field(default_factory=list)
     reported: Report | None = None
+    # Under the level contract: the arrays of `STATUS_FIELDS`.
+    status: dict[str, np.ndarray[Any, Any]] = field(default_factory=dict)
     # The bots' `kit` report events and what the commander got of them; None without the level contract.
     kit_reports: KitReports | None = None
     # With the level contract: the bots' sighting events, and the time of the side's last decision.
@@ -1004,6 +1050,9 @@ class Level2Env:
                 players,
                 commanded,
                 np.full(config.rounds, -1, np.int32),
+                status=_no_status((config.rounds, int(np.sum(self.batch.team == team))), len(agents))
+                if config.contract
+                else {},
                 sightings=SightingQueue(config.rounds, len(players), seed, int(side == "defend"))
                 if config.contract and commanded
                 else None,
@@ -1034,7 +1083,11 @@ class Level2Env:
             sees = np.asarray(state["seen_enemy"])[:, side.players] >= 0
             area = batch_area[:, side.players].astype(np.int32)
             position = np.asarray(state["positions"])[:, side.players]
-            side.snapshots.append((self.time, (alive.copy(), sees.copy(), area.copy(), position.copy())))
+            report: Report = (alive.copy(), sees.copy(), area.copy(), position.copy())
+            if self.config.contract:
+                self._update_known(side)
+                report = (*report, self._goal_status(side), self._utility_status(side))
+            side.snapshots.append((self.time, report))
             if side.sightings is not None:
                 foes = np.flatnonzero(self.batch.team != side.team)
                 sight = np.asarray(state["sight"])[:, side.players][:, :, foes]
@@ -1084,6 +1137,61 @@ class Level2Env:
         assert reports is not None
         return reports.deliver(COMMANDER, self.time, self.episode.knobs.report_delay)
 
+    def _update_known(self, side: _SideState) -> None:
+        """Update where each bot of the side knows enemies to be, from the sight of the tick just played: a bot
+        knows of an enemy in the area where it last saw it alive, and forgets it once it sees it die (seen this
+        tick and dead after it)."""
+        if self.batch.sight is None:
+            return
+        seen = np.asarray(self.batch.sight)[:, side.players] & (self.batch.team != side.team)[None, None, :]
+        alive = np.asarray(self.batch.state["alive"])[:, None, :]
+        areas = np.broadcast_to(self.batch.area_ids[:, None, :], seen.shape).astype(np.int32)
+        known = np.where(seen, areas, side.status["known_area"])
+        side.status["known_area"] = np.where(seen & ~alive, -1, known).astype(np.int32)
+
+    def _goal_status(self, side: _SideState) -> np.ndarray[Any, Any]:
+        """R x P: each bot's goal status now (`level-contract.md`, status up). It is the bot's callout: move is
+        done in X, take in X when the bot knows of no living enemy in X (`_update_known`), leave out of X; hold is
+        never done; blocked (no nav path to X when the order came) stays until another order."""
+        own = self.batch.hook_state[0]
+        kind = np.asarray(own[f"state.{side.team}.{self._order_names.index('goal_kind')}"])
+        goal = np.asarray(own[f"state.{side.team}.{self._order_names.index('area')}"])
+        here = self.batch.area_ids[:, side.players]
+        in_x = here == goal
+        known = side.status["known_area"]
+        enemy_in_x = ((known == goal[:, :, None]) & (known >= 0)).any(axis=2)
+        done = (
+            ((kind == GOAL_MOVE) & in_x) | ((kind == GOAL_TAKE) & in_x & ~enemy_in_x) | ((kind == GOAL_LEAVE) & ~in_x)
+        )
+        status = np.where(kind == GOAL_NONE, GOAL_STATUS_NONE, GOAL_STATUS_IN_PROGRESS)
+        status = np.where(done & (kind != GOAL_NONE), GOAL_STATUS_DONE, status)
+        status = np.where(side.status["blocked"] & (kind != GOAL_NONE), GOAL_STATUS_BLOCKED, status)
+        return status.astype(np.int32)
+
+    def _utility_status(self, side: _SideState) -> np.ndarray[Any, Any]:
+        """R x P: each bot's utility status now. A pending order is done when an item of the ordered kind that the
+        bot threw after the order went off in nav area Y, and failed once `UTILITY_DEADLINE` passes without it."""
+        st = side.status
+        pending = st["utility_status"] == UTILITY_STATUS_PENDING
+        if self._throws and pending.any():
+            hook = self.batch.hook_state[1]
+            slots = np.asarray(hook["command_state"]).shape[1] - len(self.batch.team) + side.players
+            went_off = np.asarray(hook["command_state"])[:, slots] == GONE_OFF
+            since = np.asarray(hook["command_tick"])[:, slots] >= st["utility_since"]
+            kind = np.asarray(hook["command_kind"])[:, slots] == st["utility_kind"] - 1
+            ids = np.asarray(self.batch.geometry.ids)
+            landed = ids[np.asarray(hook["command_target"])[:, slots]]
+            if "local" in hook:
+                # A cooked grenade that goes off in the hand lands where its holder stands.
+                local = np.asarray(hook["local"])[:, slots]
+                landed = np.where(local, self.batch.area_ids[:, side.players], landed)
+            done = pending & went_off & since & kind & (landed == st["utility_area"])
+            st["utility_status"] = np.where(done, UTILITY_STATUS_DONE, st["utility_status"]).astype(np.int32)
+        pending = st["utility_status"] == UTILITY_STATUS_PENDING
+        late = (self.batch.tick - st["utility_since"]) * TICK >= UTILITY_DEADLINE - 1e-6
+        st["utility_status"] = np.where(pending & late, UTILITY_STATUS_FAILED, st["utility_status"]).astype(np.int32)
+        return st["utility_status"].copy()
+
     def _reports(self, side: Side = "attack") -> Report:
         """The commander's picture of its bots (R x P each): losses, sightings, nav area and position, as they were
         `report_delay` seconds ago, where each report is lost with the chance `report_drop` (the commander
@@ -1093,9 +1201,11 @@ class Level2Env:
             return mine.snapshots[-1][1]
         wanted = self.time - knobs.report_delay
         old = next((snap for snap in reversed(mine.snapshots) if snap[0] <= wanted + 1e-6), mine.snapshots[0])
-        alive, sees, area, position = old[1]
+        alive, sees, area, position, *statuses = old[1]
         if mine.reported is None:
-            mine.reported = (np.ones_like(alive), np.zeros_like(sees), np.full_like(area, -1), np.zeros_like(position))
+            # Before any report: alive, no sighting, no place, and no goal or utility status.
+            first = (np.ones_like(alive), np.zeros_like(sees), np.full_like(area, -1), np.zeros_like(position))
+            mine.reported = (*first, *(np.zeros_like(s) for s in statuses))
         entropy = [self.seed, 4, self._decisions] + ([1] if side == "defend" else [])
         rng = np.random.default_rng(np.random.SeedSequence(entropy))
         lost = rng.random(alive.shape) < knobs.report_drop
@@ -1105,6 +1215,7 @@ class Level2Env:
             np.where(lost, last[1], sees),
             np.where(lost, last[2], area),
             np.where(np.expand_dims(lost, -1), last[3], position),
+            *(np.where(lost, before, now) for before, now in zip(last[4:], statuses, strict=True)),
         )
         return mine.reported
 
@@ -1191,7 +1302,8 @@ class Level2Env:
         self._stage_began = np.where(changed, np.float32(self.time), self._stage_began)
         self._last_stage = stage
         skill = np.asarray(self.episode.skill, np.float32)
-        alive, sees, area, position = self._reports(side)
+        alive, sees, area, position, *statuses = self._reports(side)
+        goal_status, utility_status = (jnp.asarray(s) for s in statuses) if statuses else (None, None)
         queue, tokens = self._sides[side].sightings, None
         if queue is not None:
             # Under the level contract the sighting events replace the latch: a bot sees an enemy when one of its
@@ -1224,6 +1336,8 @@ class Level2Env:
                     # The bots' places as their last reports gave them (`_reports`).
                     area=jnp.asarray(area),
                     position=jnp.asarray(position),
+                    goal_status=goal_status,
+                    utility_status=utility_status,
                     kit_report=jnp.asarray(self._kit_view(side)) if self.config.contract else None,
                     **_token_fields(tokens),
                 ),
@@ -1286,11 +1400,47 @@ class Level2Env:
             leave = depart_times(row, travel, self.time, jitter)
             depart[r] = np.where(changed[r], leave, depart[r])
         allowed = self._allowed_utility(new[names.index("utility")], new[names.index("utility_area")], players, side)
+        if self.config.contract:
+            self._start_statuses(mine, new[names.index("goal_kind")], new[names.index("area")], changed, areas)
+            self._start_utility(mine, new[names.index("utility")], new[names.index("utility_area")], allowed)
         new[names.index("utility")] = np.where(allowed, new[names.index("utility")], UTILITY_NONE)
         new[names.index("utility_area")] = np.where(allowed, new[names.index("utility_area")], -1)
         for k, value in enumerate(new):
             own[f"state.{team}.{k}"] = value.astype(old[k].dtype)
         own[f"state.{team}.{len(names)}"] = depart.astype(np.float32)
+
+    def _start_statuses(
+        self,
+        side: _SideState,
+        kind: np.ndarray[Any, Any],
+        goal: np.ndarray[Any, Any],
+        changed: np.ndarray[Any, Any],
+        areas: np.ndarray[Any, Any],
+    ) -> None:
+        """Mark each bot whose order changed as blocked when its goal has no nav path from its area on the
+        pre-round map, which every bot knows in full; the mark stays until another order."""
+        blocked = side.status["blocked"]
+        for r, b in zip(*np.nonzero(changed), strict=True):
+            at = self._area_index.get(int(areas[r, b]))
+            no_path = at is not None and not np.isfinite(self._walk_to(int(goal[r, b]))[at])
+            blocked[r, b] = bool(kind[r, b] != GOAL_NONE) and no_path
+
+    def _start_utility(
+        self,
+        side: _SideState,
+        utility: np.ndarray[Any, Any],
+        area: np.ndarray[Any, Any],
+        allowed: np.ndarray[Any, Any],
+    ) -> None:
+        """Start the utility status of each bot given a utility order now: pending when the order stands, failed
+        when the bot holds no such item (or the stage has no such kind, or Y is no area of the map)."""
+        st = side.status
+        ordered = utility > UTILITY_NONE
+        start = np.where(allowed, UTILITY_STATUS_PENDING, UTILITY_STATUS_FAILED)
+        st["utility_status"] = np.where(ordered, start, st["utility_status"]).astype(np.int32)
+        st["utility_kind"] = np.where(ordered, utility, st["utility_kind"]).astype(np.int32)
+        st["utility_area"] = np.where(ordered, area, st["utility_area"]).astype(np.int32)
+        st["utility_since"] = np.where(ordered, self.batch.tick, st["utility_since"]).astype(np.int64)
 
     def _allowed_utility(
         self,
@@ -1502,11 +1652,13 @@ class Level2Env:
         for name, side in self._sides.items():
             arrays[f"side.{name}.ordered_stage"] = side.ordered_stage.copy()
             for i, (_, report) in enumerate(side.snapshots):
-                for field_name, value in zip(REPORT_FIELDS, report, strict=True):
+                for field_name, value in zip(self._report_fields, report, strict=True):
                     arrays[f"side.{name}.snapshot.{i}.{field_name}"] = value
             if side.reported is not None:
-                for field_name, value in zip(REPORT_FIELDS, side.reported, strict=True):
+                for field_name, value in zip(self._report_fields, side.reported, strict=True):
                     arrays[f"side.{name}.reported.{field_name}"] = value
+            for field_name, value in side.status.items():
+                arrays[f"side.{name}.status.{field_name}"] = value.copy()
             for i, (_, orders, _decision) in enumerate(side.pending):
                 arrays.update(self._orders_arrays(f"side.{name}.pending.{i}", orders))
             if side.sightings is not None:
@@ -1575,6 +1727,7 @@ class Level2Env:
                 for i, t in enumerate(info["snapshot_times"])
             ]
             side.reported = self._load_report(arrays, f"side.{name}.reported") if info["reported"] else None
+            side.status = {f: arrays[f"side.{name}.status.{f}"].copy() for f in side.status}
             if side.kit_reports is not None:
                 side.kit_reports.load(arrays, f"side.{name}.kit", info["kit_reports"])
             if side.sightings is not None:
@@ -1597,10 +1750,18 @@ class Level2Env:
         self._reward[:] = 0.0
         self._credit[:] = 0.0
 
-    @staticmethod
-    def _load_report(arrays: dict[str, np.ndarray[Any, Any]], prefix: str) -> Report:
-        a, b, c, d = (arrays[f"{prefix}.{f}"].copy() for f in REPORT_FIELDS)
-        return a, b, c, d
+    @functools.cached_property
+    def _order_names(self) -> tuple[str, ...]:
+        """The names of the order fields of this environment, in the order of the level-1 hook's state."""
+        return tuple(order_fields(no_orders(1, contract=self.config.contract)))
+
+    @property
+    def _report_fields(self) -> tuple[str, ...]:
+        """The fields of this environment's reports: the contract's statuses only with the level contract."""
+        return REPORT_FIELDS + (CONTRACT_REPORT_FIELDS if self.config.contract else ())
+
+    def _load_report(self, arrays: dict[str, np.ndarray[Any, Any]], prefix: str) -> Report:
+        return tuple(arrays[f"{prefix}.{f}"].copy() for f in self._report_fields)
 
     @classmethod
     def from_state(

@@ -255,6 +255,9 @@ LEVEL2: Final[dict[str, Source]] = {
     "recent_fire": P,
     # The kit block of each of the commander's own bots, from `weapon_stats.played_kit_vectors`.
     "kit": OWN,
+    # What each bot calls out of its goal and its utility order, delayed and lost like the other reports.
+    "goal_status": T,
+    "utility_status": T,
     # Each bot's last delivered `kit` report: the team channel, after `report_delay`.
     "kit_report": T,
     # The sighting events the bots reported (level contract), after the report delay and loss.
