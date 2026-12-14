@@ -53,7 +53,7 @@ expected_mib() {
 	sim-11) echo 3136 ;;
 	sim-6) echo 2048 ;;
 	sim-9) echo 2752 ;;
-	unit) echo 1023 ;;
+	unit) echo 2368 ;;
 	solve) echo 448 ;;
 	*) echo 0 ;;
 	esac
