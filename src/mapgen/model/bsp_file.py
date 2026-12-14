@@ -12,7 +12,9 @@ import lzma
 import struct
 from pathlib import Path
 
+from srctools import Keyvalues
 from srctools.bsp import BSP
+from srctools.vmf import OUTPUT_SEP, Output
 
 MAX_LUMP_BYTES = 128 * 1024 * 1024
 _HEADER = struct.Struct("<4sIIbI")  # signature, decompressed size, compressed size, properties, dictionary size
@@ -98,3 +100,24 @@ def open_bsp(path: Path) -> BSP:
     """`BSP(path)`, after refusing compressed lumps that decompress to too much."""
     check_bsp_lumps(path.read_bytes(), path)
     return BSP(path)
+
+
+_ESC_OUTPUT_SHORT_FIELDS = 4
+_strict_output_parse = Output.parse
+
+
+def _parse_output(prop: Keyvalues) -> Output:
+    """`Output.parse`, also taking an ESC-separated output of 4 fields.
+
+    Some newer maps write `target ESC input ESC parameter ESC times`, with no delay field. srctools
+    refuses it. The delay is 0 for such an output.
+    """
+    fields = prop.value.split(OUTPUT_SEP)
+    if len(fields) == _ESC_OUTPUT_SHORT_FIELDS:
+        target, inp, param, times = fields
+        prop = Keyvalues(prop.real_name, OUTPUT_SEP.join((target, inp, param, "0", times)))
+    return _strict_output_parse(prop)
+
+
+# srctools reads outputs while it loads the entity lump, so the change must be in place before `BSP(path)`.
+Output.parse = staticmethod(_parse_output)  # type: ignore[method-assign]
