@@ -223,6 +223,7 @@ SIM_6_TESTS += tests/sim/test_team_critic.py
 SIM_6_TESTS += tests/sim/test_turning.py
 SIM_6_TESTS += tests/sim/test_weapon_stats.py
 SIM_6_TESTS += tests/sim/test_weighted_pick.py
+SIM_6_TESTS += tests/sim/test_level1items.py
 SIM_7_TESTS :=
 SIM_7_TESTS += tests/sim/test_areafeatures.py
 SIM_7_TESTS += tests/sim/test_armour.py

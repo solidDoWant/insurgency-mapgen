@@ -15,6 +15,9 @@ values are the engine measurements in `docs/design/game-mechanics.md` ("Drops an
 
 `grenades` is the agents' counts: A rows of one count each (all of kind 0) or A x K counts, one column per kind.
 The functions return it in the shape they got it.
+Drop and pickup must see the same column count K: a pickup adds to column ``grenade_kind`` of the counts, and JAX
+silently drops an update whose column is out of range, so an item dropped with more columns than the pickup's
+counts have would vanish on pickup without an error.
 
 The rules:
 
