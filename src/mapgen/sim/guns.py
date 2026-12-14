@@ -144,8 +144,9 @@ def _measured(**fields: Any) -> Gun:
 
 
 # The empty reload, the tactical reload and the rack (``give``, ``wait``, ``ready``) of the weapons that the
-# operator measured with the TUG theater (``/workspace/ops-logs/3143/check-1..8/``, ``summary.txt``). The server
-# holds the content of these weapons only; the TUG-only weapons have no animations to time and keep a stand-in.
+# operator measured with the TUG theater (8 engine checks, their build ids and builders listed at
+# https://github.com/solidDoWant/insurgency-mapgen/issues/3143#issuecomment-7688949946;
+# files ``/workspace/ops-logs/3143/check-1..8/``). The TUG-only weapons were measured later and are not used yet.
 # The reloads equal the stock theater's, and the base reload is not scaled by the theater's ``reload_speed``
 # (only `with_upgrade` scales it). The SMGs do not rack under TUG (the rack is the redraw), unlike the stock
 # theater, where `weapon_ump45` and `weapon_mp5` racked in 1.1718 s and `weapon_sterling` in 2.6718 s. A

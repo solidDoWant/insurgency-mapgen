@@ -1680,7 +1680,7 @@ With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rac
 
 The simulator plays the TUG theater, because the server runs TUG. So the TUG value is the one in `Gun.rack`. The stock values stay in the table above and in `tests/fixtures/engine_golden.json` only as stock measurements. Under TUG the SMGs do not rack: the rack time is the redraw time.
 
-**The TUG run.** The operator timed 19 weapons with `theater_tug_39_default_checkpoint` (8 checks, files in `/workspace/ops-logs/3143/check-1..8/`). The reload times are the same as in the stock theater, and a base reload is not divided by `reload_speed` (only a reload upgrade is, `guns.with_upgrade`). In seconds (`guns.TUG_TIMES`, marked **measured**, and part of the weapon fingerprint):
+**The TUG run.** The operator timed 19 weapons with `theater_tug_39_default_checkpoint` (8 checks; the build ids, builders and method are in [the #3143 comment](https://github.com/solidDoWant/insurgency-mapgen/issues/3143#issuecomment-7688949946); files in `/workspace/ops-logs/3143/check-1..8/`). The reload times are the same as in the stock theater, and a base reload is not divided by `reload_speed` (only a reload upgrade is, `guns.with_upgrade`). In seconds (`guns.TUG_TIMES`, marked **measured**, and part of the weapon fingerprint):
 
 | Weapon | Empty reload | Tactical reload | Rack |
 |---|---|---|---|
@@ -1700,7 +1700,7 @@ The simulator plays the TUG theater, because the server runs TUG. So the TUG val
 | `weapon_mp5`, `weapon_ump45` | 2.343, 2.546 | 2.343, 2.546 | 0.6562 |
 | `weapon_sterling` | 3.218 | 2.453 | 0.7343 |
 
-The other 45 weapons of the TUG theater are TUG-only. The server has no content for them, so they have no measured times and stay **interim**.
+The other 45 weapons of the TUG theater are TUG-only. They were measured once the TUG content was installed on the measurement server (#3143), but are not used yet (#3287), so they stay **interim**.
 
 The weapons outside the tables above have no measured rack time. The operator decided that they take the rack time of a measured weapon of the same class, the same stand-in that gives their missing reload times (`mapgen.sim.kits.STAND_INS`). For example, the TUG-only `weapon_acr` takes the time of `weapon_m4a1`. The calibration report marks each of these weapons as `stand-in` in `kits.racks`. If the switch is on and a weapon has no measured rack time and no stand-in (for example `weapon_mosin`), the run stops with an error that names the weapon.
 
