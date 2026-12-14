@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.sim.core import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand
+from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
+from mapgen.sim.launcher_flight import area_grid, flight_times, fly, round_values
+from mapgen.sim.launchers import LauncherTableError, load_table
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import BACKENDS, checkpoint_rules, new_batch
 from tests.sim.test_explosive_use import ALL_ON, _batch, _cache_map, _hook, _own, _tables
+from tests.sim.test_health import _watch
 
 GRENADE = {"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "grenade_m203_he"}
 ROCKET = {"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "rocket_rpg7"}
@@ -110,9 +116,21 @@ def test_a_cache_falls_only_when_the_round_lands_on_it(backend: str) -> None:
     assert done()
 
 
-def _landings(backend: str, spread: float, seed: int = 1, rounds: int = 16) -> np.ndarray[Any, Any]:
-    sim = corridor_map()
-    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
+def _landings(
+    backend: str,
+    spread: float | dict[str, float],
+    seed: int = 1,
+    rounds: int = 16,
+    *,
+    aim_spread: tuple[float, float] = (0.0, 0.0),
+    route: tuple[int, ...] = (1,),
+    shift: tuple[float, float] = (0.0, 0.0),
+) -> np.ndarray[Any, Any]:
+    """Where agent 0's round lands in each of `rounds` rounds, fired at area 6 at tick 2 with this launcher spread
+    (one value for every stance, or degrees by stance) and these aim error knobs of the two agents."""
+    sim = corridor_map(shift=shift)
+    agents = [AgentSpec(ATTACK, (route,)), AgentSpec(DEFEND, ((10,),))]
+    stances = spread if isinstance(spread, dict) else {"stand": spread, "move": spread, "aimed": spread}
     hook = _hook(
         backend,
         _tables(sim),
@@ -120,7 +138,8 @@ def _landings(backend: str, spread: float, seed: int = 1, rounds: int = 16) -> n
         [ExplosiveCommand(r, 2, 0, "launcher", 6) for r in range(rounds)],
         features=ALL_ON,
         definitions=GRENADE,
-        launcher_spread={"stand": spread, "move": spread, "aimed": spread},
+        launcher_spread=stances,
+        aim_spread=list(aim_spread),
     )
     batch = new_batch(
         backend, sim, agents, seed=seed, rounds=rounds, time_limit=30.0, hooks=(hook,), ends_on_arrival=False
@@ -146,3 +165,100 @@ def test_launcher_landings_are_the_same_bytes_in_two_runs() -> None:
 
 def test_both_cores_land_an_unscattered_round_at_the_same_point() -> None:
     np.testing.assert_allclose(_landings("numpy", 0.0), _landings("jax", 0.0), rtol=1e-6, atol=1e-4)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_shooter_with_a_wider_aim_error_scatters_more(backend: str) -> None:
+    # Only the shooter's own aim error knob counts: the other agent's knob changes nothing.
+    sloppy = _landings(backend, 0.0, aim_spread=(6.0, 0.5))
+    steady = _landings(backend, 0.0, aim_spread=(0.5, 6.0))
+    assert np.ptp(sloppy[:, 1]) > 2.0 * np.ptp(steady[:, 1]) > 0.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_move_spread_scatters_a_shooter_that_moved_and_not_one_that_stood(backend: str) -> None:
+    # The map is shifted off whole units, so a standing shooter's position is not exact in single precision.
+    spread = {"stand": 0.0, "move": 3.0, "aimed": 0.0}
+    stood = _landings(backend, spread, shift=(0.1, 0.1))
+    moved = _landings(backend, spread, route=(1, 10), shift=(0.1, 0.1))
+    assert np.ptp(stood[:, 1]) == 0.0
+    assert np.ptp(moved[:, 1]) > 20.0
+
+
+def test_a_dud_kill_is_recorded_like_a_blast_kill() -> None:
+    # The dud of the direct-hit test, on the core that records blast victims, damage and hit direction (kept
+    # with policy throws, so a policy team publishes the throw requests).
+    teams = {DEFEND: JaxTeam(_watch, lambda players: jnp.zeros(players, jnp.float32), jnp.float32(0))}
+    batch, hook = _batch(
+        "jax",
+        corridor_map(),
+        (1, 3),
+        [{"launcher": 1}, {}],
+        [ExplosiveCommand(0, 2, 0, "launcher", 3)],
+        features=ALL_ON,
+        definitions=GRENADE,
+        policy_throws=True,
+        record_victims=True,
+        record_damage=True,
+        extra=(JaxPolicies(corridor_map(), teams, [6]),),
+    )
+    # The record holds the victims of the tick just played: stop at the tick the defender dies.
+    for _ in range(20):
+        batch.step()
+        if not bool(np.asarray(batch.alive)[0, 1]):
+            break
+    own = _own("jax", batch, hook)
+    assert not bool(own["launch_armed"][0])
+    assert bool(own["command_victims"][0][1])
+    assert float(own["command_damage"][0][1]) == 100.0
+    assert int(np.asarray(batch.state["blast_hit_tick"])[0, 1]) > 0
+    np.testing.assert_allclose(np.asarray(batch.state["blast_from"])[0, 1], own["launch_point"][0])
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda row: row["projectile"].pop("gravity"), "gravity"),
+        (lambda row: row["arming"].pop("delay"), "arming delay"),
+        (lambda row: row["blast"].pop("impact_damage_by_speed"), "impact damage"),
+    ],
+)
+def test_a_launcher_row_missing_a_flight_value_is_refused(change: Any, message: str) -> None:
+    rows = copy.deepcopy(load_table())
+    for row in rows.values():
+        if row["entity"] == "grenade_m79":
+            change(row)
+    with pytest.raises(LauncherTableError, match=message):
+        round_values("grenade_m79", rows)
+
+
+def test_a_round_fired_straight_down_hits_at_its_speed_plus_its_fall() -> None:
+    # The speed along the line and the fall add up when both point down; at right angles they would not.
+    rects = np.array([[-100.0, -100.0, 100.0, 100.0]])
+    heights = np.zeros((1, 4))
+    times = np.asarray(flight_times())
+    values = np.array([3000.0, 0.0, 3000.0, 800.0, 0.0])
+    _, _, _, _, speed = fly(
+        np, np.array([0.0, 0.0, 100.0]), np.array([0.0, 0.0, -1.0]), values, 0, rects, heights,
+        np.ones((1, 1), bool), times, tuple(area_grid(rects)),
+    )  # fmt: skip
+    # It lands at one of the flight's sample times t, at 3000 + 800 t; at right angles it would be about 3000.
+    assert np.isclose(float(speed), 3000.0 + 800.0 * times, rtol=0.0, atol=1e-6).any()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_two_launcher_shots_due_in_one_tick_fly_one_tick_apart(backend: str) -> None:
+    batch, hook = _batch(
+        backend,
+        corridor_map(),
+        (1, 10),
+        [{"launcher": 2}, {}],
+        [ExplosiveCommand(0, 2, 0, "launcher", 6), ExplosiveCommand(0, 2, 0, "launcher", 6)],
+        features=ALL_ON,
+        definitions=GRENADE,
+    )
+    for _ in range(3):
+        batch.step()
+    own = _own(backend, batch, hook)
+    assert int(own["count"][0][2]) == 0
+    assert int(own["blast_tick"][1]) == int(own["blast_tick"][0]) + 1
