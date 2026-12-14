@@ -45,6 +45,18 @@ FIELDS: Final = (
     "utility_center",
     "utility_age",
 )
+# Folded into a game seed to draw a task's sampled urgency without moving any other draw.
+URGENCY_STREAM: Final = 0x0E6C
+
+# What a checkpoint trained with the contract on learned the order rows from: a change to any of it means retrain.
+LAYOUT: Final = {
+    "fields": list(FIELDS),
+    "goals": list(GOALS),
+    "utility_kinds": list(UTILITY_KINDS),
+    "waypoints": WAYPOINTS,
+    "route_rejoin": ROUTE_REJOIN,
+    "urgency_stream": URGENCY_STREAM,
+}
 
 
 class OrderError(ValueError):

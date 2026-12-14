@@ -63,7 +63,7 @@ from mapgen.sim.level1env import (
     Level1Episode,
 )
 from mapgen.sim.level1observations import Counts, Recorder, count_round, observations
-from mapgen.sim.level1order import GoalOrder
+from mapgen.sim.level1order import URGENCY_STREAM, GoalOrder
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
@@ -114,10 +114,6 @@ class Task:
     watch: tuple[float, float, float] | None = None
     utility_kind: str | None = None
     utility_area: int = -1
-
-
-# Folded into a game seed to draw a task's urgency without moving any other draw.
-URGENCY_STREAM: Final = 0x0E6C
 
 
 def task_order(task: Task, seed: int, side: int) -> GoalOrder:
@@ -402,7 +398,9 @@ def group_inputs(
     rng = np.random.default_rng(np.random.SeedSequence([seed, 3, group]))
     area = int(rng.choice(sorted(a.id for a in sim_map.areas)))
     first, second = GOALS[group % len(GOALS)]
-    return sim_map, (Task(first, area), Task(second, area)), int(rng.integers(2**31 - 1))
+    urgency: float | Literal["sample"] = "sample" if config.task_urgency is None else config.task_urgency
+    tasks = (Task(first, area, urgency), Task(second, area, urgency))
+    return sim_map, tasks, int(rng.integers(2**31 - 1))
 
 
 def play_cell(

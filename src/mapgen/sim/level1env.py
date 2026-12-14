@@ -251,6 +251,9 @@ class Level1Config:
     # task (`mapgen.sim.level1order`, given by `Level1Env.set_order`), and the observation gets its goal and utility
     # rows. The urgency is then the order's, an input of level 1 only, so the urgency switch must be off.
     contract: bool = False
+    # The urgency of every task a stage of this config builds (`level1exam.group_inputs`), in [0, 1]. None: each
+    # task's urgency is drawn from its own stream. Only the order reads it, so it changes nothing without the contract.
+    task_urgency: float | None = None
 
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
@@ -267,6 +270,8 @@ class Level1Config:
             raise Level1EnvError("order_latency must be at least 0 seconds")
         if not self.episode_seconds >= DECISION_STEP:
             raise Level1EnvError("episode_seconds must be at least one decision step")
+        if self.task_urgency is not None and not 0.0 <= self.task_urgency <= 1.0:
+            raise Level1EnvError(f"task_urgency {self.task_urgency} is outside [0, 1]")
         if self.contract and self.urgency:
             raise Level1EnvError("with the contract on, the order sets the urgency: level 1 has no urgency head")
         if self.opponents not in ("passive", "shooting", "goals"):

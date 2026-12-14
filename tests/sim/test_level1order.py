@@ -11,9 +11,18 @@ import numpy as np
 import pytest
 
 from mapgen.sim.jaxmotor import IntentArrays
-from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Env, Level1EnvError, scripted_commands
-from mapgen.sim.level1exam import Task, give_orders, task_order
+from mapgen.sim.level1env import (
+    LEARNER_TEAM,
+    OPPONENT_TEAM,
+    Level1Config,
+    Level1Env,
+    Level1EnvError,
+    scripted_commands,
+)
+from mapgen.sim.level1exam import Task, give_orders, group_inputs, task_order
 from mapgen.sim.level1order import GoalOrder, HeldOrder, OrderError, hold_order, next_waypoints, shortest_path
+from mapgen.sim.level1run import settings_of
+from mapgen.sim.level1setupvalue import setup_inputs
 from mapgen.sim.policy import TeamOrders
 from tests.sim.test_level1env import _config, _goto, _region_map, _tables
 
@@ -231,3 +240,24 @@ def test_an_ordered_run_gives_the_same_bytes_twice() -> None:
         return b"".join(np.asarray(leaf).tobytes() for leaf in jax.tree.leaves(env.observation()))
 
     assert run() == run()
+
+
+@pytest.mark.parametrize("urgency", [0.0, 0.25, 1.0])
+def test_a_stage_with_a_fixed_urgency_builds_its_tasks_with_it(urgency: float) -> None:
+    config = Level1Config(task_urgency=urgency)
+    _, tasks, _ = group_inputs([_region_map()], config, 0, 5)
+    assert [t.urgency for t in tasks] == [urgency, urgency]
+    _, tasks, _ = setup_inputs([_region_map()], config, 1, 5)
+    assert [t.urgency for t in tasks] == [urgency, urgency]
+    assert settings_of({"task_urgency": urgency})[0].task_urgency == urgency
+
+
+def test_a_stage_without_a_fixed_urgency_samples_it() -> None:
+    _, tasks, _ = group_inputs([_region_map()], Level1Config(), 0, 5)
+    assert [t.urgency for t in tasks] == ["sample", "sample"]
+
+
+@pytest.mark.parametrize("urgency", [-0.01, 1.01])
+def test_a_stage_urgency_outside_zero_to_one_is_refused(urgency: float) -> None:
+    with pytest.raises(Level1EnvError, match="task_urgency"):
+        Level1Config(task_urgency=urgency)
