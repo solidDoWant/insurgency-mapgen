@@ -145,6 +145,9 @@ class Rewards:
     # With `Level1Config.contract`: the time weight grows with the urgency u of the bot's order, to
     # `time * (1 + urgency_time * u)` (-0.01 at u = 0, -0.055 at 0.5, -0.1 at 1): urgency is the price of time.
     urgency_time: float = 9.0
+    # With `Level1Config.contract`: paid once to a bot when an item of its utility order's kind went off in nav area
+    # Y before `ordercontract.UTILITY_DEADLINE` (`Level1Env.utility_done_seconds`). Nothing grades when or from where.
+    utility_done: float = 0.5
     team_share: float = 0.5  # the fraction of the team's mean terms each bot also gets, with many v many
     # Whose terms a bot shares in: "none", "local" (a living teammate within `share_radius`, or one that sees or is
     # seen by the bot, or one that sees an enemy the bot sees) or "team" (every living teammate).
@@ -477,8 +480,9 @@ def play_recorded(  # noqa: PLR0917
     ended (T x R x L). With `swapped` the learner and `other` change seats, as in `play_group`: the learner has the
     second seat's goal and team, and its score, kills and deaths are its own.
 
-    With `Level1Config.contract`, each bot pays the time weight of its order's urgency, and a death with the goal
-    undone adds the death time charge (`death_time_charge`, discounted by `gamma`)."""
+    With `Level1Config.contract`, each bot pays the time weight of its order's urgency, a death with the goal
+    undone adds the death time charge (`death_time_charge`, discounted by `gamma`), and a bot gets `utility_done`
+    once, at the step its utility order is done."""
     config = replace(config, opponents="goals")
     env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables, **live_arguments(level0, sim_map))
     give_orders(env, tasks, seed)
@@ -494,6 +498,7 @@ def play_recorded(  # noqa: PLR0917
     ended = np.zeros(config.rounds, np.bool_)
     last = np.zeros(config.rounds, np.int64)
     priced = _TimePrice(env, tasks[1] if swapped else tasks[0], seat, rewards) if config.contract else None
+    utility_paid = np.zeros(env.utility_done_seconds(seat).shape, bool)
     watch = None if concentrated is None else concentrated.watch(env, seat)
     while not env.done:
         mine: Action = own(env.observation(seat))
@@ -507,6 +512,10 @@ def play_recorded(  # noqa: PLR0917
         # A round that ended before this step pays and learns nothing more.
         urgency = None if priced is None else priced.record(info)
         step = bot_rewards(info, rewards, many=config.learners > 1 and config.opponents_count > 1, urgency=urgency)
+        if priced is not None:
+            done = ~np.isnan(env.utility_done_seconds(seat))
+            step = (step + rewards.utility_done * (done & ~utility_paid)).astype(np.float32)
+            utility_paid |= done
         reward.append(np.where(ended[:, None], 0.0, step).astype(np.float32))
         lives.append(np.asarray(info.died) & ~ended[:, None])
         live.append(~ended)

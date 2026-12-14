@@ -223,6 +223,7 @@ SIM_6_TESTS += tests/sim/test_level0_target_health.py
 SIM_6_TESTS += tests/sim/test_level1_urgency.py
 SIM_6_TESTS += tests/sim/test_level1learned.py
 SIM_6_TESTS += tests/sim/test_level1contract.py
+SIM_6_TESTS += tests/sim/test_level1utility.py
 SIM_6_TESTS += tests/sim/test_level1_ally_kit.py
 SIM_6_TESTS += tests/sim/test_level1_ally_plan.py
 SIM_6_TESTS += tests/sim/test_level1order.py
