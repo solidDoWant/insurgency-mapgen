@@ -188,8 +188,11 @@ LADDER_FEATURES: Final = 4
 ORDER_FEATURES: Final = level0orderinput.ORDER_FEATURES
 # The switches whose inputs level 1 cannot give level 0, so a run with `orders` refuses them: `senses` reads the
 # target's share in sight and the gun's magazines and shot wait, `episode_loadout` the target's armour, and
-# `ladder_training` the route's next link. `urgency` is refused on its own.
-ORDER_REFUSED_SWITCHES: Final = ("senses", "episode_loadout", "ladder_training")
+# `urgency` is refused on its own. `ladder_training` is not refused: level 1's order has a route, so level 0 reads its
+# next link (`level0io.next_link_input`).
+ORDER_REFUSED_SWITCHES: Final = ("senses", "episode_loadout")
+# The inputs of `ladder_training` with `orders`: the order's next link (`level0io.NEXT_LINK_FEATURES`).
+NEXT_LINK_FEATURES: Final = level0io.NEXT_LINK_FEATURES
 # The gun inputs' scales: rounds, spare magazines and seconds of wait (a longer wait reads the same).
 AMMO_SCALE: Final = 30.0
 MAGAZINE_SCALE: Final = 8.0
@@ -217,12 +220,14 @@ def feature_count(
     ammo and armour inputs when `episode_loadout`, the urgency input when `urgency` and the next link's inputs when
     `ladders` and the order's inputs when `orders` and the launcher's when `launcher` and the fire mode's when
     `fire_mode`. With `orders` the input is level 0's own one (`level0io.level0_features`: the bot's own state,
-    the launcher's and the fire mode's inputs when on, and the order) and the other switches add nothing."""
+    the launcher's and the fire mode's inputs when on, the next link when `ladders`, and the order) and the other
+    switches add nothing."""
     if orders:
         return (
             level0io.OWN_FEATURES
             + (LAUNCHER_FEATURES if launcher else 0)
             + (FIRE_MODE_FEATURES if fire_mode else 0)
+            + (NEXT_LINK_FEATURES if ladders else 0)
             + ORDER_FEATURES
         )
     return (
@@ -851,6 +856,7 @@ def level0_input(obs: Observation) -> level0io.Level0Input:
         launcher_switching=obs.launcher_switching,
         fire_burst=obs.fire_burst,
         burst_left=obs.burst_left,
+        next_link=obs.next_link,
     )
 
 
@@ -1286,7 +1292,7 @@ def level0_net(c: TrainConfig) -> Level0Net:
         layer_norm=c.layer_norm,
         rays=c.rays,
         after_rays=(
-            ORDER_FEATURES
+            ORDER_FEATURES + (NEXT_LINK_FEATURES if c.ladder_training else 0)
             if c.orders
             else (SENSE_FEATURES if c.senses else 0)
             + (WEAPON_FEATURES if c.weapon_lowering else 0)

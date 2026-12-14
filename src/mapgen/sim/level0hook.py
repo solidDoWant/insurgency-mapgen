@@ -63,7 +63,7 @@ from mapgen.sim.level0env import (
     is_crouched,
     leaned_points,
 )
-from mapgen.sim.level0io import ACTION, LEAN_CHOICES, Level0Input, action_intents, level0_features
+from mapgen.sim.level0io import ACTION, LEAN_CHOICES, Level0Input, action_intents, level0_features, next_link_input
 from mapgen.sim.level0order import (
     DRAW_SECONDS,
     KEPT,
@@ -329,12 +329,14 @@ class Level0Switches(NamedTuple):
     """The switches of level 0's own environment (`mapgen.sim.level0env.Level0Config`) a level 0 was trained with,
     which its motor keeps under level 1: `lean` (the Q and E keys; a leaning bot's rounds start from its leaned shot
     start), `crouch` (an eye that follows the stance) and `weapon_lowering` (a sprint, a slide or a wall within
-    `weapon_reach` of the eye lowers the weapon, which then fires no round)."""
+    `weapon_reach` of the eye lowers the weapon, which then fires no round) and `ladders` (`ladder_training`: the
+    network reads the next link of the order's route, `level0io.next_link_input`)."""
 
     lean: bool = False
     crouch: bool = False
     weapon_lowering: bool = False
     weapon_reach: float = 0.0
+    ladders: bool = False
 
 
 class Level0Hook:
@@ -454,6 +456,8 @@ class Level0Hook:
             throw_point=throw_point,
             draw_seconds=measured,
         )
+        if self.switches.ladders:
+            inputs = inputs._replace(next_link=self._next_links(batch, positions[p], orders.move_to))
         intents, carry = jax.vmap(self.level0)(mine["carry"], inputs, orders)
         intents = self._taught(intents)
         match = (ids[None, :] == intents.move_to[:, None]) & (intents.move_to[:, None] >= 0)
@@ -494,6 +498,22 @@ class Level0Hook:
         leaves = jax.tree_util.tree_leaves(tree)
         out = {**rest, **dict(zip(names, leaves, strict=True))}
         return core, out
+
+    def _next_links(self, batch: JaxBatch, positions: Any, move_to: Any) -> Any:
+        """P x `NEXT_LINK_FEATURES`: the next link of each learner's route, from the area it stands in to the area
+        its order walks to next (`move_to`, an area id; -1: none), by `level0io.next_link_input`. The link is a
+        ladder when a ladder edge joins the two areas; its foot and top are the edge's climb points."""
+        ids = self.policies._ids
+        there_hit = (ids[None, :] == move_to[:, None]) & (move_to[:, None] >= 0)
+        there = jnp.argmax(there_hit, axis=-1)
+        here = batch.area_at(positions)
+        centers = batch._centers
+        joins = (batch._source[None, :] == here[:, None]) & (batch._target[None, :] == there[:, None])
+        joins = joins & batch._ladder[None, :]
+        edge = jnp.argmax(joins, axis=-1)
+        ends = jnp.where(joins.any(axis=-1)[:, None, None], batch._points[edge][:, 1:3], jnp.nan)
+        has_next = there_hit.any(axis=-1) & (here != there)
+        return jax.vmap(next_link_input)(positions, centers[here], centers[there], ends, has_next)
 
     def _hull_move(self, batch: JaxBatch, start: Any, target: Any, crouched: Any) -> Any:
         """Where each learner ends up moving from `start` toward `target`."""
