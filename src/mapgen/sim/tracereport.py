@@ -15,6 +15,7 @@ import html
 import json
 import math
 import multiprocessing
+import os
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -24,6 +25,7 @@ from typing import Final
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.workerpool import die_with_parent
 from mapgen_trace import HumanTrace, TraceError, load_trace
 from mapgen_trace.parquet import COPY_SUFFIX, SUFFIXES, is_parquet, prefix_of
 from mapgen_trace.v2 import Life, Player
@@ -243,7 +245,9 @@ def collect(folder: Path, mapping: Mapping[bool, str], into: Collected, jobs: in
         results = (_load_round(path, mapping) for path in paths)
         _merge(results, into)
         return
-    with multiprocessing.get_context("spawn").Pool(min(jobs, len(paths))) as pool:
+    with multiprocessing.get_context("spawn").Pool(
+        min(jobs, len(paths)), initializer=die_with_parent, initargs=(os.getpid(),)
+    ) as pool:
         _merge(pool.imap(_load_round_args, [(path, mapping) for path in paths], chunksize=4), into)
 
 

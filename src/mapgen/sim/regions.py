@@ -69,7 +69,7 @@ from mapgen.sim.map import (
     write_sim_map,
 )
 from mapgen.sim.record import write_npz
-from mapgen.workerpool import kill_workers_on_failure
+from mapgen.workerpool import worker_pool
 
 # The thirteen stock checkpoint maps.
 STOCK_MAPS: Final = (
@@ -614,9 +614,7 @@ def _complete_all(sources: Mapping[str, RegionSource], shapes: list[Region]) -> 
         with warnings.catch_warnings():
             # The fork warning is about threads of this process; the workers use only numpy and the ray caster.
             warnings.simplefilter("ignore", DeprecationWarning)
-            with kill_workers_on_failure(
-                ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork"))
-            ) as pool:
+            with worker_pool(ProcessPoolExecutor, workers, mp_context=multiprocessing.get_context("fork")) as pool:
                 return tuple(pool.map(_complete_one, shapes))
     finally:
         _WORKER_SOURCES = {}
@@ -915,8 +913,11 @@ def _run_exports(
         # A fresh worker for each map, so what one map leaves in a worker's memory never adds to the next.
         with (
             pool_environment(device, processes),
-            kill_workers_on_failure(
-                ProcessPoolExecutor(processes, mp_context=multiprocessing.get_context("spawn"), max_tasks_per_child=1)
+            worker_pool(
+                ProcessPoolExecutor,
+                processes,
+                mp_context=multiprocessing.get_context("spawn"),
+                max_tasks_per_child=1,
             ) as pool,
         ):
             futures = {

@@ -9,8 +9,15 @@ them.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterator
+import ctypes
+import os
+import signal
+import sys
+from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor
+from typing import Any
+
+_PR_SET_PDEATHSIG = 1
 
 
 @contextlib.contextmanager
@@ -28,3 +35,45 @@ def kill_workers_on_failure(pool: ProcessPoolExecutor) -> Iterator[ProcessPoolEx
             for worker in workers:
                 worker.join()
             raise
+
+
+def die_with_parent(parent_pid: int) -> None:
+    """Pool initializer: the worker is killed when its parent process ends, however it ends.
+
+    A forked worker inherits the read end of the pool's result pipe, so when the parent is killed (for
+    example by the memory cap) a worker that is writing a result never sees the pipe close: it blocks
+    for ever and keeps the parent's output pipe open.
+
+    `parent_pid` is the pid of the process that made the pool, read before the worker started. The
+    kernel signals the worker when the *thread* that started it exits, so the pool must be made and
+    used from a thread that outlives its workers (the main thread, in this project). If the parent
+    ended before the signal was set, no signal ever comes: the worker then exits at once. Linux only;
+    where the signal cannot be set, the worker runs on without it.
+    """
+    if sys.platform != "linux":
+        return
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        set_signal = libc.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL) == 0
+    except (OSError, AttributeError):
+        return
+    if set_signal and os.getppid() != parent_pid:
+        os._exit(1)
+
+
+def _start_worker(parent_pid: int, initializer: Callable[..., object] | None, initargs: tuple[Any, ...]) -> None:
+    die_with_parent(parent_pid)
+    if initializer is not None:
+        initializer(*initargs)
+
+
+def worker_pool(
+    executor: Callable[..., ProcessPoolExecutor], *args: Any, **kwargs: Any
+) -> contextlib.AbstractContextManager[ProcessPoolExecutor]:
+    """`executor(*args, **kwargs)` as a context manager, with workers that end when this process ends and
+    that are killed if the block raises. `executor` is `ProcessPoolExecutor`, taken as an argument so
+    a module's own name for it stays the one a test can replace. An `initializer` in `kwargs` still runs."""
+    initializer = kwargs.pop("initializer", None)
+    initargs = kwargs.pop("initargs", ())
+    pool = executor(*args, initializer=_start_worker, initargs=(os.getpid(), initializer, initargs), **kwargs)
+    return kill_workers_on_failure(pool)
