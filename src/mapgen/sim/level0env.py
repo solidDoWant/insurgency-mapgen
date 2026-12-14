@@ -688,6 +688,10 @@ class Level0State(NamedTuple):
     ladder_ends: Any = None
     climb_link: Any = None
     climb_time: Any = None
+    # With `ladder_training` (else None): the lowest height a bot can be at without having fallen on a route that
+    # takes a ladder: the lower of the start and the ends of the ladders it takes (infinite on a route with none).
+    # The fall term charges a bot only below it, as the exam counts falls (`movementexam.ladder_floors`).
+    ladder_floor: Any = None
     # With `urgency` (else None): each episode's urgency in [0, 1], which weights its `time` reward term (not with
     # `orders`, which refuses it).
     urgency: Any = None
@@ -2187,6 +2191,14 @@ def _shot_cost(state: Level0State, fired: Any) -> Any:
     return jnp.where(state.order.fire, 0.0, fired)
 
 
+def _fallen(state: Level0State, position: jax.Array, route_now: jax.Array) -> jax.Array:
+    """Whether a bot at `position` is fallen: below the route's pace point by `FALL_DEPTH`, and on a route with a
+    ladder also below the ladder floor, so waiting at the foot while the pace point climbs is not a fall."""
+    lowest = route_now[2] if state.ladder_floor is None else jnp.minimum(route_now[2], state.ladder_floor)
+    result: jax.Array = position[2] < lowest - FALL_DEPTH
+    return result
+
+
 def _play_step(
     state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array, targets: jax.Array
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
@@ -2264,7 +2276,7 @@ def _play_step(
     near = within_reach(learner.position, state.goal) & _followed_to_goal(state, followed)
     reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, ordered_pace(state) * time)
-    fell = learner.position[2] < route_now[2] - FALL_DEPTH
+    fell = _fallen(state, learner.position, route_now)
     exposed = state.has_target & seen_from(state, area_of(state, target.position), head)
     # The area table is coarser than the walls: the target's eye must also have a clear line to the learner's eye
     # in the hull field, whatever the stance switches, so a bot behind cover in a seen area is not exposed.
@@ -2940,10 +2952,28 @@ def _draw(
         fall_speed=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
         fall_lost=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
     )
+    if config.ladder_training:
+        state = state._replace(
+            ladder_floor=jax.vmap(
+                lambda r, m: _ladder_floor(r, state.centers[m], state.links[m], state.ladder_ends[m])
+            )(state.route, state.map_id)
+        )
     result: Level0State = jax.vmap(
         lambda s: _remember(s, None, True if whole_ring else None), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES
     )(state)
     return result, fell_back
+
+
+def _ladder_floor(route: jax.Array, centers: jax.Array, links: jax.Array, ends: jax.Array) -> jax.Array:
+    """The lowest height a bot can be at on `route` (the centres of areas of one map) without having fallen, when
+    the route takes a ladder link: the lower of the start and the heights of both ends of its ladders. A bot that
+    waits at the foot while the pace point climbs, or one whose pace point is on the top floor while it climbs, is
+    above it. Infinite for a route with no ladder link. `links` and `ends` are the map's tables, as in `_timed_arc`."""
+    area = jnp.argmin(jnp.linalg.norm(centers[None] - route[:, None], axis=-1), axis=-1)
+    here, there = area[:-1], area[1:]
+    slots = (links[here] == there[:, None]) & ~jnp.isnan(ends[here, :, 0, 0]) & (here != there)[:, None]
+    heights = jnp.where(slots[..., None], ends[here][..., 2], jnp.inf)  # (R - 1) x D x 2
+    return jnp.where(jnp.any(slots), jnp.minimum(route[0, 2], jnp.min(heights)), jnp.inf)
 
 
 def _episode_urgency(config: Level0Config, key: jax.Array, batch: int, fixed: Any = None) -> Any:
