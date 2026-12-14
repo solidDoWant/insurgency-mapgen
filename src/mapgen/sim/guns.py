@@ -67,7 +67,9 @@ class Gun:
     `rack` is the seconds from the first draw after a spawn or a resupply until the weapon can fire: the
     draw racks it. Only a run with racking on reads it. `draw` is the seconds from drawing the weapon (back
     from a throw) until it can fire; `None` is not measured, and a weapon with no stand-in plays with
-    `mapgen.sim.level0order.DRAW_SECONDS`.
+    `mapgen.sim.level0order.DRAW_SECONDS`. `reload_fire_gap` is the seconds from the end of a magazine reload to the
+    first shot, when fire was held through the reload (the reload is not interrupted); `None` is not measured, and the
+    gun fires as the reload ends.
 
     Each round fires `pellets` pellets in a cone of half-angle `spread` (radians). A round reaches no
     target beyond `cutoff` units (`None`: no cutoff). `friendly` scales the chance that a round hits a
@@ -99,6 +101,7 @@ class Gun:
     friendly: float = 0.0
     rack: float | None = None
     draw: float | None = None
+    reload_fire_gap: float | None = None
     drop_partial: bool = False
     burst_rounds: int = 0
     burst_delay: float = 0.0
@@ -339,6 +342,17 @@ _DRAWS: Final[Mapping[str, float]] = {
     "weapon_thompson": 0.7187,
     "weapon_uzi": 0.75,
 }
+# The measured gap from the end of a magazine reload to the first shot, with fire pressed during the reload (the
+# operator's engine check; the press time does not change it). A weapon not here has none measured and fires as its
+# reload ends (interim).
+_RELOAD_FIRE_GAPS: Final[Mapping[str, float]] = {"weapon_m4a1": 1.03, "weapon_ak74": 0.92, "weapon_mp5": 0.86}
+MEASURED.update(
+    {
+        weapon: replace(gun, reload_fire_gap=_RELOAD_FIRE_GAPS[weapon])
+        for weapon, gun in MEASURED.items()
+        if weapon in _RELOAD_FIRE_GAPS
+    }
+)
 MEASURED.update({weapon: replace(gun, draw=_DRAWS[weapon]) for weapon, gun in MEASURED.items() if weapon in _DRAWS})
 
 TABLE_FILE: Final = Path(__file__).with_name("weapon_stats.json")

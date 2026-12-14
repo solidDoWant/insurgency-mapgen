@@ -117,21 +117,27 @@ def test_a_throw_wins_over_fire_until_the_gun_is_drawn() -> None:
     assert (bool(drawn.fire), flag) == (True, lo.KEPT)
 
 
-def test_a_reload_goes_first_and_the_throw_waits() -> None:
+def test_a_throw_cancels_the_reload_whatever_point_it_has_reached() -> None:
     out, flag = _run(5, _order(reload=True, throw_kind=0, throw_area=3))
-    assert (int(out.throw_kind), int(out.throw_area), bool(out.reload), flag) == (-1, -1, True, lo.CHANGED)
+    assert (int(out.throw_kind), int(out.throw_area), bool(out.reload), flag) == (0, 3, False, lo.CHANGED)
+    under_way, flag = _run(5, _order(throw_kind=0, throw_area=3), _ctx(reloading=True))
+    assert (int(under_way.throw_kind), bool(under_way.reload), flag) == (0, False, lo.CHANGED)
     no_reload, flag = _run(5, _order(throw_kind=0, throw_area=3))
     assert (int(no_reload.throw_kind), flag) == (0, lo.KEPT)
+
+
+def test_a_reload_under_way_goes_on_unless_the_order_throws() -> None:
+    goes_on, _, rows = lo.resolve(_order(), _ctx(reloading=True))
+    assert (bool(goes_on.reload), bool(rows[29])) == (True, True)
+    throws, _, rows = lo.resolve(_order(throw_kind=0, throw_area=3), _ctx(reloading=True))
+    assert (bool(throws.reload), int(throws.throw_kind), bool(rows[29]), bool(rows[5])) == (False, 0, False, True)
 
 
 def test_a_reload_does_not_put_off_a_throw_already_pressed() -> None:
     order = _order(reload=True, throw_kind=0, throw_area=3)
     ctx = _ctx(throwing=True, throw_kind=0, throw_area=3)
-    alone, flag = _run(5, order, ctx)
-    assert (int(alone.throw_kind), int(alone.throw_area), flag) == (0, 3, lo.KEPT)
-    out, _, rows = lo.resolve(order, ctx)
-    assert (int(out.throw_kind), int(out.throw_area)) == (0, 3)
-    assert not bool(rows[5])
+    out, _, _ = lo.resolve(order, ctx)
+    assert (int(out.throw_kind), int(out.throw_area), bool(out.reload)) == (0, 3, False)
 
 
 def test_a_primitive_replaces_the_move() -> None:
@@ -162,19 +168,49 @@ def test_fire_in_a_sprint_is_dropped_but_not_at_a_run() -> None:
     assert (bool(run.fire), flag) == (True, lo.KEPT)
 
 
-@pytest.mark.parametrize(
-    ("row", "fields"),
-    [
-        (17, {"reload": True}),
-        (19, {"primitive": PEEK}),
-        (20, {"throw_kind": 0, "throw_area": 3}),
-    ],
-)
-def test_a_sprint_drops_to_a_run_for_a_reload_a_primitive_or_a_throw(row: int, fields: dict[str, Any]) -> None:
-    out, flag = _run(row, _order(speed=SPRINT, **fields))
+def test_a_sprint_drops_to_a_run_for_a_primitive() -> None:
+    out, flag = _run(19, _order(speed=SPRINT, primitive=PEEK))
     assert (float(out.speed), flag) == (RUN, lo.CHANGED)
-    walking, flag = _run(row, _order(speed=WALK, **fields))
+    walking, flag = _run(19, _order(speed=WALK, primitive=PEEK))
     assert (float(walking.speed), flag) == (WALK, lo.KEPT)
+
+
+def test_a_throw_in_a_sprint_is_refused_and_the_sprint_goes_on() -> None:
+    out, flag = _run(20, _order(speed=SPRINT, throw_kind=0, throw_area=3))
+    assert (int(out.throw_kind), int(out.throw_area), float(out.speed), flag) == (-1, -1, SPRINT, lo.DROPPED)
+    run, flag = _run(20, _order(speed=RUN, throw_kind=0, throw_area=3))
+    assert (int(run.throw_kind), flag) == (0, lo.KEPT)
+    pressed, flag = _run(20, _order(speed=SPRINT, throw_kind=0, throw_area=3), _ctx(throwing=True))
+    assert (int(pressed.throw_kind), flag) == (0, lo.KEPT)
+
+
+def test_a_refused_throw_leaves_the_reload_under_way_and_the_pickup_alone() -> None:
+    order = _order(speed=SPRINT, throw_kind=0, throw_area=3, has_pickup=True, pickup_point=(5000.0, 0.0, 0.0))
+    out, _, rows = lo.resolve(order, _ctx(reloading=True))
+    assert (int(out.throw_kind), bool(out.reload), bool(out.has_pickup)) == (-1, True, True)
+    assert (bool(rows[20]), bool(rows[5]), bool(rows[25])) == (True, False, False)
+
+
+def test_a_reload_in_a_stock_sprint_is_dropped_and_the_sprint_goes_on() -> None:
+    out, flag = _run(17, _order(speed=SPRINT, reload=True))
+    assert (bool(out.reload), float(out.speed), flag) == (False, SPRINT, lo.DROPPED)
+    run, flag = _run(17, _order(speed=RUN, reload=True))
+    assert (bool(run.reload), flag) == (True, lo.KEPT)
+    under_way, flag = _run(17, _order(speed=SPRINT, reload=True), _ctx(reloading=True))
+    assert (bool(under_way.reload), flag) == (True, lo.KEPT)
+
+
+def test_a_reload_in_a_sprint_where_the_theater_allows_it_runs_at_the_capped_speed() -> None:
+    allowed = _ctx(allow_reload_sprint=True)
+    out, flag = _run(17, _order(speed=SPRINT, reload=True), allowed)
+    assert (bool(out.reload), float(out.speed), flag) == (True, lo.RELOAD_SPRINT_SPEED, lo.CHANGED)
+    assert lo.RELOAD_SPRINT_SPEED == 216.0
+    held, flag = _run(17, _order(speed=SPRINT), _ctx(allow_reload_sprint=True, reloading=True))
+    assert (float(held.speed), flag) == (216.0, lo.CHANGED)
+    slow, flag = _run(17, _order(speed=200.0, reload=True), allowed)
+    assert (float(slow.speed), flag) == (200.0, lo.KEPT)
+    none, flag = _run(17, _order(speed=SPRINT), allowed)
+    assert (float(none.speed), flag) == (SPRINT, lo.KEPT)
 
 
 def test_a_crouch_from_a_long_sprint_slides_and_from_a_short_one_crouch_runs() -> None:

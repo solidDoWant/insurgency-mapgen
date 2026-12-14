@@ -100,6 +100,7 @@ class GunTables(NamedTuple):
     friendly: Any
     rack: Any
     draw: Any  # 0 where not measured
+    reload_fire_gap: Any  # 0 where not measured
     drop_partial: Any
     burst_rounds: Any  # rounds of a burst; 0 without a burst mode
     burst_delay: Any
@@ -143,6 +144,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         friendly=floats("friendly"),
         rack=floats("rack"),
         draw=floats("draw"),
+        reload_fire_gap=floats("reload_fire_gap"),
         drop_partial=jnp.asarray([g.drop_partial for g in guns]),
         burst_rounds=jnp.asarray([g.burst_rounds for g in guns], jnp.int32),
         burst_delay=floats("burst_delay"),
@@ -278,6 +280,14 @@ def _estimate_after(g: dict[str, Any], shots: Any, target: Any, key: Any, noise:
     return estimate
 
 
+def _ready_after(t: GunTables, g: dict[str, Any], aiming: Any, reload: Any) -> Any:
+    """The wait of a gun whose reload ends this tick (`reload`: the seconds left, at most 0): it can fire from the
+    moment inside the tick that the reload ended, and a magazine reload ended under a held trigger fires
+    `reload_fire_gap` later."""
+    gap = jnp.where(aiming & (g["kind"] != ROUNDS), t.reload_fire_gap, 0.0)
+    return jnp.maximum(g["wait"], TICK + reload + gap)
+
+
 def gun_tick(
     catalogue: GunTables,
     g: dict[str, Any],
@@ -295,6 +305,7 @@ def gun_tick(
     auto_reload: Any = True,
     racking: bool = False,
     burst: Any = False,
+    cancel_reload: Any = False,
 ) -> dict[str, Any]:
     """One tick of every agent's gun in one round. `catalogue` holds the guns the agents' ``kit`` and
     ``pending`` indices pick. `resupplied`: the agent resupplies at the start of this tick, which, like a
@@ -342,8 +353,9 @@ def gun_tick(
         "mags": jnp.where(fresh[:, None], t.start_mags, g["mags"]),
         "wait": jnp.where(fresh, t.rack if racking else 0.0, g["wait"]),
         "racked": jnp.where(fresh, not racking, g["racked"]),
-        "kind": jnp.where(fresh | ~alive, NONE, g["kind"]),
-        "reload": jnp.where(fresh | ~alive, 0.0, g["reload"]),
+        # A cancelled reload (a switch to a grenade) stops at once and loads nothing: the clip keeps its count.
+        "kind": jnp.where(fresh | ~alive | cancel_reload, NONE, g["kind"]),
+        "reload": jnp.where(fresh | ~alive | cancel_reload, 0.0, g["reload"]),
     }
     # A target stops a round-by-round reload when a round is in the gun.
     stop = (g["kind"] == ROUNDS) & aiming & (g["clip"] > 0)
@@ -357,7 +369,7 @@ def gun_tick(
     reload = jnp.where(busy, g["reload"] - TICK, g["reload"])
     done = busy & (reload <= _SLACK)
     # The gun can fire from the moment inside this tick that the reload (or this round's loading) ended.
-    g = {**g, "reload": reload, "wait": jnp.where(done, jnp.maximum(g["wait"], TICK + reload), g["wait"])}
+    g = {**g, "reload": reload, "wait": jnp.where(done, _ready_after(t, g, aiming, reload), g["wait"])}
     g = _take_magazine(t, g, done & (g["kind"] != ROUNDS))
     loaded = done & (g["kind"] == ROUNDS)
     clip = g["clip"] + loaded.astype(jnp.int32)

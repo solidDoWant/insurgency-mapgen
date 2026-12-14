@@ -2085,6 +2085,7 @@ class JaxEngagement:
                 reload_request=core.get("reload_request", False),
                 auto_reload=core.get("auto_reload", True),
                 racking=self.racking,
+                cancel_reload=core.get("reload_cancel", False),
             )
             tables = agent_tables(self._guns, guns["kit"])
             core = {

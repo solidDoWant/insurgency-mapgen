@@ -383,6 +383,9 @@ class Level0Config:
     # sampler of `order_stage`. Off: no episode has an order and the state, the steps and the observation are as before.
     orders: bool = False
     order_stage: str = "aim"
+    # The theater's `allow_reload_sprint` for the conflict rows: False is the stock engine default (a reload pressed
+    # in a sprint is dropped), True is TUG's (it runs, at a capped speed).
+    allow_reload_sprint: bool = False
     # Let the learner and the target block each other as enemy players do (`hullfield.players_move`): neither ends a
     # step inside the other's hull. Off: they move as before, through each other, and the step is the same program.
     bot_collision: bool = False
@@ -649,6 +652,8 @@ class Level0State(NamedTuple):
     gun: Any = None
     gun_table: Any = None
     gun_unlimited: Any = None
+    # With `orders`: the theater's `allow_reload_sprint` (`Level0Config.allow_reload_sprint`), one per episode.
+    allow_reload_sprint: Any = None
     # The learner's recoil (`mapgen.sim.level0recoil`) and the weapon's recoil table (shared); None with `guns` off.
     recoil: Any = None
     recoil_table: Any = None
@@ -1429,6 +1434,7 @@ def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
         throw_kind=jnp.int32(-1),
         throw_area=jnp.int32(-1),
         carried_throw_point=learner.position,
+        allow_reload_sprint=False if state.allow_reload_sprint is None else state.allow_reload_sprint,
     )
     return level0order.resolve(state.order, context)
 
@@ -3013,7 +3019,7 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config), crouch=config.crouch)
     # The goal lies where the ordered gait reaches in the episode (a walk's is nearer than a run's), and the order
     # that moves to the goal is drawn again for it: the draws are the same, so the speed and stance do not change.
-    state = state._replace(order=order)
+    state = state._replace(order=order, allow_reload_sprint=jnp.full(state.step.shape[0], config.allow_reload_sprint))
     state = state._replace(goal=jax.vmap(_route_point)(state.route, state.route_arc, goal_distance(state)))
     order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config), crouch=config.crouch)
     return state._replace(order=order)
