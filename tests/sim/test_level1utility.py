@@ -13,11 +13,19 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level1env
+from mapgen.sim import level1env, level1exam, level1progress
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxexplosives import JaxExplosives
-from mapgen.sim.level1env import Action, Level1Env, Level1Episode, Observation
-from mapgen.sim.level1exam import Task, scripted_benchmark, skill_knobs
+from mapgen.sim.level1env import (
+    UTILITY_LATE,
+    UTILITY_NO_KIT,
+    UTILITY_NOT_FAILED,
+    Action,
+    Level1Env,
+    Level1Episode,
+    Observation,
+)
+from mapgen.sim.level1exam import UTILITY_KEY, Task, scripted_benchmark, skill_knobs
 from mapgen.sim.level1order import GoalOrder
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.level1trainer import Demonstrator, Rewards, play_recorded
@@ -184,3 +192,107 @@ def test_a_stage_without_utility_explosives_reports_not_measured() -> None:
     features = stage.features
     off = replace(features, explosives=replace(features.explosives, frag=False, smoke=False, flash=False), flash=False)
     assert _report(replace(CONTRACT, stage=replace(stage, features=off))) == {"not_measured": NO_UTILITY}
+
+
+class _Scripted:
+    """The scripted benchmark with a strength, so the exam's stand-in games can tell the seats apart."""
+
+    def __init__(self, strength: float) -> None:
+        self.strength = strength
+
+    def __call__(self, env: Level1Env, task: Task) -> Level1Policy:
+        return scripted_benchmark(env, task)
+
+
+def _stand_in_games(sim_map: Any, config: Any, learner: Any, other: Any, *args: Any, **kw: Any) -> Any:
+    """The cells' games without a simulation: the stronger seat wins every round."""
+    win = np.full(config.rounds, float(learner.strength > other.strength))
+    return win, win * 2, 1.0 - win
+
+
+def _exam(config: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The exam's report, with every cell but the utility orders played by cheap stand-ins."""
+    monkeypatch.setattr(level1exam, "play_group", _stand_in_games)
+    monkeypatch.setattr(level1exam, "play_setup", lambda *a, **k: (np.ones(config.rounds), np.ones(config.rounds)))
+    monkeypatch.setattr(level1progress, "progress_under_fire", lambda *a, **k: {})
+    return level1exam.run(
+        _Scripted(1.0),
+        warm_start=_Scripted(0.0),
+        benchmark=_Scripted(0.0),
+        regions=[_sim()],
+        inference_p99_ms=0.5,
+        config=config,
+        episodes=4,
+        elo_games=2,
+        seed=11,
+        tables_for=lambda _m: _trainer_tables(),
+    )
+
+
+def test_the_exam_reports_utility_orders_only_with_the_contract_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    on = _exam(CONTRACT, monkeypatch)
+    assert on[UTILITY_KEY]["orders"] > 0
+    assert on[UTILITY_KEY]["done"] == on[UTILITY_KEY]["orders"]
+    off = _exam(replace(CONTRACT, contract=False, heads=False), monkeypatch)
+    assert UTILITY_KEY not in off
+
+
+def test_an_order_for_smoke_fails_at_once_for_a_bot_that_carries_none() -> None:
+    config = replace(_config(0, contract=True, heads=True, area_rows=6), episode_seconds=2.0)
+    env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+    start = int(np.asarray(env.observation().area)[0, 0])
+    counts = np.asarray(env.batch.state["explosive_count"]).copy()
+    first = int(env._players[0])
+    counts[:, first, SMOKE] = 0
+    env.batch.state["explosive_count"] = counts
+    env.set_order(GoalOrder("hold", start, utility_kind="smoke", utility_area=_two_away(env, start)))
+    failed = env.utility_failed()
+    assert failed[:, 0].tolist() == [UTILITY_NO_KIT] * config.rounds
+    assert (failed[:, 1:] == UTILITY_NOT_FAILED).all()
+
+
+def test_an_order_for_a_kind_the_stage_has_off_fails_at_once() -> None:
+    stage = _config(0).stage
+    features = stage.features
+    off = replace(features, explosives=replace(features.explosives, smoke=False))
+    config = replace(
+        _config(0, contract=True, heads=True, area_rows=6), stage=replace(stage, features=off), episode_seconds=2.0
+    )
+    env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+    start = int(np.asarray(env.observation().area)[0, 0])
+    env.set_order(GoalOrder("hold", start, utility_kind="smoke", utility_area=_two_away(env, start)))
+    assert (env.utility_failed() == UTILITY_NO_KIT).all()
+
+
+@pytest.mark.parametrize("ticks_past", [0, 1])
+def test_an_order_not_done_fails_as_late_once_the_deadline_passes(
+    ticks_past: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def play(steps: int) -> Level1Env:
+        env, start, y = _ordered()
+        graph = env.sim_map.graph()
+        other = next(n for n in sorted(graph.successors(start)) if n not in (start, y))
+        thrower = _thrower(env, SMOKE, other)
+        for _ in range(steps):
+            env.step(thrower(env.observation()))
+        return env
+
+    reached = int(play(3).batch.tick)  # the order arrived at tick 0
+    # The deadline is a starting value; ending it at the tick reached, or one tick before, tests the boundary.
+    monkeypatch.setattr(level1env, "UTILITY_DEADLINE", (reached - ticks_past) * 0.1)
+    env = play(3)
+    assert np.isnan(env.utility_done_seconds()).all()
+    expected = UTILITY_LATE if ticks_past else UTILITY_NOT_FAILED
+    assert (env.utility_failed() == expected).all()
+
+
+def test_the_exam_counts_failed_orders_by_why() -> None:
+    def never(env: Level1Env, task: Task) -> Level1Policy:
+        scripted = ScriptedLevel1Policy(env, task.area)
+        return lambda obs: scripted(obs._replace(utility_kind=jnp.zeros_like(obs.utility_kind)))
+
+    assert _report()["failed"] == {"no_kit": 0, "late": 0}
+    # The deadline is a starting value; a short one passes inside the exam's rounds.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(level1env, "UTILITY_DEADLINE", 2.0)
+        assert _report(policy=never)["failed"] == {"no_kit": 0, "late": 4}

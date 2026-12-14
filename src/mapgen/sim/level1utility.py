@@ -5,7 +5,8 @@ gives the learner's team a take goal on an area X with a utility order on X (Y =
 kinds the stage turns on), against a scripted team that holds X. An order is done when an item of the ordered kind
 that the bot threw went off in Y within `ordercontract.UTILITY_DEADLINE` of the order's arrival
 (`mapgen.sim.utilityorder`). The report gives, over the learner's bots, the number of orders, the share done and the
-seconds from arrival to done. No pass rule reads it. Every seed is fixed, so the same policy gives the same bytes.
+seconds from arrival to done, and the orders failed: for want of the item at arrival (`no_kit`) or because the
+deadline passed (`late`). No pass rule reads it. Every seed is fixed, so the same policy gives the same bytes.
 """
 
 from __future__ import annotations
@@ -17,7 +18,15 @@ from typing import Any, Final
 
 import numpy as np
 
-from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
+from mapgen.sim.level1env import (
+    LEARNER_TEAM,
+    OPPONENT_TEAM,
+    UTILITY_LATE,
+    UTILITY_NO_KIT,
+    Level1Config,
+    Level1Env,
+    Level1Episode,
+)
 from mapgen.sim.level1exam import (
     PolicyFactory,
     TablesFor,
@@ -55,9 +64,9 @@ def play_setup(  # noqa: PLR0917
     seed: int,
     settings: GameSettings,
     tables_for: TablesFor = _no_tables,
-) -> np.ndarray[Any, Any]:
+) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
     """One group of rounds of `policy` on `task` against scripted holders of X: the seconds from arrival to done of
-    each learner's utility order (R x L, NaN where not done)."""
+    each learner's utility order (R x L, NaN where not done) and why each failed (`Level1Env.utility_failed`)."""
     config = replace(config, opponents="goals")
     team, other = config.team_sizes()
     knobs = (*skill_knobs("mid", team, seed), *skill_knobs("mid", other, seed + 1))
@@ -67,7 +76,7 @@ def play_setup(  # noqa: PLR0917
     own, enemy = policy(env, tasks[0]), scripted_benchmark(env, tasks[1])
     while not env.done:
         env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
-    return env.utility_done_seconds(LEARNER_TEAM)
+    return env.utility_done_seconds(LEARNER_TEAM), env.utility_failed(LEARNER_TEAM)
 
 
 def utility_orders(
@@ -80,24 +89,29 @@ def utility_orders(
     seed: int,
     tables_for: TablesFor = _no_tables,
 ) -> dict[str, Any]:
-    """The report: the orders given, the share done and the seconds to done (mean and median of the done ones)."""
+    """The report: the orders given, the share done, the seconds to done (mean and median of the done ones) and the
+    orders failed, by why."""
     kinds = stage_kinds(config)
     if not kinds:
         return {"not_measured": NO_UTILITY}
     seconds: list[float] = []
+    no_kit = late = 0
     for group in range(math.ceil(games / config.rounds)):
         sim_map = regions[group % len(regions)]
         rng = np.random.default_rng(np.random.SeedSequence([seed, SETUP_STREAM, group]))
         area = int(rng.choice(sorted(a.id for a in sim_map.areas)))
         task = Task("take", area, URGENCY, utility_kind=kinds[group % len(kinds)], utility_area=area)
-        done = play_setup(sim_map, config, policy, task, int(rng.integers(2**31 - 1)), settings, tables_for)
+        done, failed = play_setup(sim_map, config, policy, task, int(rng.integers(2**31 - 1)), settings, tables_for)
         seconds += [float(s) for s in done.ravel()]
+        no_kit += int(np.count_nonzero(failed == UTILITY_NO_KIT))
+        late += int(np.count_nonzero(failed == UTILITY_LATE))
     finished = [s for s in seconds if not math.isnan(s)]
     return {
         "deadline": UTILITY_DEADLINE,
         "orders": len(seconds),
         "done": len(finished),
         "share_done": len(finished) / len(seconds) if seconds else 0.0,
+        "failed": {"no_kit": no_kit, "late": late},
         "seconds_to_done": (
             {"mean": float(np.mean(finished)), "median": float(np.median(finished))} if finished else None
         ),

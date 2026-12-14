@@ -1175,7 +1175,7 @@ class Level2Env:
         st = side.status
         pending = st["utility_status"] == UTILITY_STATUS_PENDING
         if self._throws and pending.any():
-            went_off, _ = ordered_item_went_off(
+            went_off, blast = ordered_item_went_off(
                 self.batch.hook_state[1],
                 np.asarray(self.batch.geometry.ids),
                 len(self.batch.team),
@@ -1185,7 +1185,10 @@ class Level2Env:
                 st["utility_kind"] - 1,
                 st["utility_area"],
             )
-            done = pending & went_off
+            # The status is read at snapshots, so the item may have gone off before the deadline passed or after:
+            # its own blast tick decides, as in level 1.
+            in_time = (blast - st["utility_since"]) * TICK <= UTILITY_DEADLINE + 1e-6
+            done = pending & went_off & in_time
             st["utility_status"] = np.where(done, UTILITY_STATUS_DONE, st["utility_status"]).astype(np.int32)
         pending = st["utility_status"] == UTILITY_STATUS_PENDING
         late = (self.batch.tick - st["utility_since"]) * TICK >= UTILITY_DEADLINE - 1e-6

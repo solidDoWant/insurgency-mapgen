@@ -440,7 +440,7 @@ The exam observations put names on what the bots did. They are information only.
 | Grenade landing | Per throw: the share of the blast at the target and the seconds the grenade lay before the blast. |
 | Intent error | The distance of the bot from level 0's route point and the angle of its view from the ordered aim point, with an alert (over the level-0 exam limits, or more than 25% over the earlier checkpoint). |
 | Progress under fire (contract switch, reserved) | A take or move route crosses the sight line of one shooting opponent, at u = 0 and u = 1. The path progress in the first 10 s, the goal-done rate and the damage taken. Rule 8 grades the first two. |
-| Utility orders (contract switch) | A take goal on X with a utility order on X, of each kind that the stage turns on, against a scripted holder. The share of utility orders done, and the mean and median time to done. No pass rule reads it. |
+| Utility orders (contract switch) | A take goal on X with a utility order on X, of each kind that the stage turns on, against a scripted holder. The share of utility orders done, the mean and median time to done, and the count of failed orders: no item of the kind when the order arrived, or done too late. No pass rule reads it. |
 | Explosive share (contract switch, reserved) | The share of kits with explosives, for each class. |
 | Repeated pickup (contract switch, reserved) | Pickup orders within the search radius of the same bot's `not found` spot in the last 30 s with no sighting since. |
 

@@ -149,6 +149,9 @@ from mapgen.sim.teamchannels import CHANNELS
 from mapgen.sim.utilityorder import ordered_item_went_off
 
 LEARNER_TEAM, OPPONENT_TEAM = 2, 3
+# Why a bot's utility order failed (`Level1Env.utility_failed`): not failed; at arrival the bot carried no item of the
+# ordered kind or the stage has that kind off; `UTILITY_DEADLINE` passed before its item went off in Y.
+UTILITY_NOT_FAILED, UTILITY_NO_KIT, UTILITY_LATE = 0, 1, 2
 # The most areas of a route or a room in one goal.
 ROUTE_WIDTH: Final = 4
 # The seconds into a round and the kind of each fire the scripted thrower of the fire stage throws.
@@ -1158,8 +1161,9 @@ class Level1Env:
         # With the contract on: each team's held orders, R x L (None: no order yet).
         self._held: dict[int, list[list[HeldOrder | None]]] = {}
         # With the contract on: each team's utility order (none: no entry), as its kind (an `explosive_use.KINDS`
-        # index), area Y, the tick it arrived and, R x L, the tick its item went off in Y in time (-1: not yet).
-        self._utility: dict[int, tuple[int, int, int, np.ndarray[Any, Any]]] = {}
+        # index), area Y, the tick it arrived and, R x L, the tick its item went off in Y in time (-1: not yet) and
+        # why it failed (`UTILITY_NOT_FAILED`, `UTILITY_NO_KIT`, `UTILITY_LATE`).
+        self._utility: dict[int, tuple[int, int, int, np.ndarray[Any, Any], np.ndarray[Any, Any]]] = {}
         # Each team's orders as they were given: (game second, held orders), oldest first. A teammate's plan shows
         # in the ally rows `SHARE_DELAY` after the order was given.
         self._order_log: dict[int, list[tuple[float, list[list[HeldOrder | None]]]]] = {}
@@ -2340,7 +2344,11 @@ class Level1Env:
         self._utility.pop(team, None)
         if order.utility_kind is not None:
             kind = EXPLOSIVE_KINDS.index(order.utility_kind)
-            self._utility[team] = (kind, order.utility_area, int(self.batch.tick), np.full(area.shape, -1, np.int64))
+            done = np.full(area.shape, -1, np.int64)
+            carried = self.held_explosives(team)[..., kind] > 0
+            on = self.explosives.enabled()[kind]
+            failed = np.where(on & carried, UTILITY_NOT_FAILED, UTILITY_NO_KIT).astype(np.int8)
+            self._utility[team] = (kind, order.utility_area, int(self.batch.tick), done, failed)
         self._order_log.setdefault(team, []).append((self.time, self._held[team]))
 
     def utility_done_seconds(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
@@ -2350,15 +2358,31 @@ class Level1Env:
         rounds, count = self.config.rounds, len(self._team_players(team))
         if team not in self._utility:
             return np.full((rounds, count), np.nan)
-        _, _, since, done = self._utility[team]
+        _, _, since, done, _ = self._utility[team]
         return np.where(done >= 0, (done - since) * TICK, np.nan)
+
+    def utility_failed(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
+        """R x L: why each bot of `team` failed its utility order: `UTILITY_NO_KIT` when, at the order's arrival, it
+        carried no item of the ordered kind or the stage has that kind off; `UTILITY_LATE` once `UTILITY_DEADLINE`
+        passed without the order done; `UTILITY_NOT_FAILED` otherwise (done, still pending, or no utility order)."""
+        if team not in self._utility:
+            return np.full((self.config.rounds, len(self._team_players(team))), UTILITY_NOT_FAILED, np.int8)
+        return self._utility[team][4].copy()
 
     def has_utility_order(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
         """R x L: whether each bot of `team` holds a utility order."""
         return np.full((self.config.rounds, len(self._team_players(team))), team in self._utility)
 
     def _watch_utility(self) -> None:
-        """Mark each utility order whose item went off in Y within `UTILITY_DEADLINE` of its arrival."""
+        """Mark each utility order whose item went off in Y within `UTILITY_DEADLINE` of its arrival, and each one
+        still pending once that deadline has passed as late."""
+        self._watch_utility_blasts()
+        for _, _, since, done, failed in self._utility.values():
+            late = (done < 0) & (failed == UTILITY_NOT_FAILED)
+            if (int(self.batch.tick) - since) * TICK > UTILITY_DEADLINE + 1e-6:
+                failed[late] = UTILITY_LATE
+
+    def _watch_utility_blasts(self) -> None:
         hook = next(
             (
                 own
@@ -2369,7 +2393,7 @@ class Level1Env:
         )
         if hook is None:
             return
-        for team, (kind, area, since, done) in self._utility.items():
+        for team, (kind, area, since, done, failed) in self._utility.items():
             players = self._team_players(team)
             went, tick = ordered_item_went_off(
                 hook,
@@ -2381,7 +2405,9 @@ class Level1Env:
                 kind,
                 area,
             )
-            new = went & (done < 0) & ((tick - since) * TICK <= UTILITY_DEADLINE + 1e-6)
+            new = (
+                went & (done < 0) & (failed == UTILITY_NOT_FAILED) & ((tick - since) * TICK <= UTILITY_DEADLINE + 1e-6)
+            )
             done[new] = tick[new]
 
     def order_urgency(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
@@ -2627,6 +2653,9 @@ __all__ = [
     "SCRIPTED_URGENCY",
     "SETTING_NAMES",
     "URGENCIES",
+    "UTILITY_LATE",
+    "UTILITY_NOT_FAILED",
+    "UTILITY_NO_KIT",
     "Action",
     "HeadOrders",
     "Knowledge",

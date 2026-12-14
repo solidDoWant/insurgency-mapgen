@@ -10,9 +10,10 @@ from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives
+from mapgen.sim import explosives, level2env
 from mapgen.sim.core import TICK
 from mapgen.sim.explosive_use import GONE_OFF, SMOKE, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
@@ -338,3 +339,34 @@ def test_an_item_that_goes_off_outside_the_ordered_area_does_not_do_the_order() 
         assert (_utility_status(env) == UTILITY_STATUS_PENDING).all()
     went_off = np.asarray(env.batch.hook_state[1]["command_state"])[:, slots]
     assert (went_off == GONE_OFF).all()
+
+
+@pytest.mark.parametrize("ticks_short", [0, 1])
+def test_an_item_that_goes_off_after_the_deadline_between_snapshots_does_not_do_the_order(
+    ticks_short: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def ordered() -> tuple[Level2Env, np.ndarray[Any, Any]]:
+        env = _env(_explosive_config((("frag", 1), ("smoke", 1))))
+        env.set_orders(_hold_with_utility(env, _throwable(env, reach=True)))
+        env.tick()
+        slots = np.asarray(env.batch.hook_state[1]["command_state"]).shape[1] - 4 + np.arange(3)
+        return env, slots
+
+    probe, slots = ordered()
+    for _ in range(round(UTILITY_DEADLINE / TICK)):
+        probe.tick()
+    assert (np.asarray(probe.batch.hook_state[1]["command_state"])[:, slots] == GONE_OFF).all()
+    since = probe._sides["attack"].status["utility_since"]
+    took = np.asarray(probe.batch.hook_state[1]["blast_tick"])[:, slots] - since
+    # The deadline is a starting value; setting it to the latest landing tick, or one tick less, tests the boundary.
+    deadline = int(took.max()) - ticks_short
+    monkeypatch.setattr(level2env, "UTILITY_DEADLINE", deadline * TICK)
+    env, _ = ordered()
+    # Every item goes off with no snapshot in between: only its own blast tick tells whether it was in time.
+    for _ in range(int(took.max())):
+        env.batch.step()
+    env._snapshot()
+    status = env._sides["attack"].snapshots[-1][1][-1]
+    expected = np.where(took <= deadline, UTILITY_STATUS_DONE, UTILITY_STATUS_FAILED)
+    assert status.tolist() == expected.tolist()
+    assert (status == UTILITY_STATUS_FAILED).any() == bool(ticks_short)
