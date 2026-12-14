@@ -79,7 +79,7 @@ from mapgen.sim.level1heads import (
     urgency_values,
 )
 from mapgen.sim.level1league import EpisodeResult, run_league_training
-from mapgen.sim.level1learned import action_for_rows, flat_input
+from mapgen.sim.level1learned import action_for_rows, critic_input, flat_input
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP
@@ -220,6 +220,8 @@ class Step(NamedTuple):
     # With the heads: the choice of each head (R x L x heads) and the masks it was made under (R x L x choices).
     choice: np.ndarray[Any, Any] | None = None
     head_mask: np.ndarray[Any, Any] | None = None
+    # With `Level1Config.team_critic`: the true team state the value head reads (R x L x width).
+    critic: np.ndarray[Any, Any] | None = None
 
 
 class Batch(NamedTuple):
@@ -235,13 +237,20 @@ class Batch(NamedTuple):
     valid: Any
     choice: Any = None
     head_mask: Any = None
+    critic: Any = None
 
 
 @functools.partial(jax.jit, static_argnums=0)
 def _forward(net: AreaNet, params: Any, obs: Observation) -> tuple[Any, Any, Any, Any]:
     flat = flat_input(obs)
-    scores, value, *extra = net.apply(params, obs.area_features, obs.area_mask, flat)
+    scores, value, *extra = net.apply(params, obs.area_features, obs.area_mask, flat, critic_input(obs))
     return flat, scores, value, (extra[0] if net.action_heads else None)
+
+
+def _critic(obs: Observation) -> np.ndarray[Any, Any] | None:
+    """The critic's input of `obs` as numpy, or None without the team critic."""
+    seen = critic_input(obs)
+    return None if seen is None else np.asarray(seen)
 
 
 class _Recorder:
@@ -278,6 +287,7 @@ class _Recorder:
             np.zeros(shape, np.float32),
             np.zeros(shape, np.bool_),
             *self._no_heads(obs),
+            _critic(obs),
         )
         self.steps.append(step)
         return self._opening(obs)
@@ -319,6 +329,7 @@ class Sampler(_Recorder):
                 np.asarray(obs.alive) & np.asarray(obs.area_mask).any(-1),
                 None if choice is None else np.asarray(choice),
                 None if head_mask is None else np.asarray(head_mask),
+                _critic(obs),
             )
         )
         return action
@@ -354,6 +365,7 @@ class Demonstrator(_Recorder):
                 np.asarray(obs.alive) & hit.any(axis=-1),
                 choice,
                 head_mask,
+                _critic(obs),
             )
         )
         return action
@@ -520,6 +532,7 @@ def _stack(steps: Sequence[Step], adv: np.ndarray[Any, Any], target: np.ndarray[
         np.stack([s.valid for s in steps]),
         None if steps[0].choice is None else np.stack([s.choice for s in steps if s.choice is not None]),
         None if steps[0].head_mask is None else np.stack([s.head_mask for s in steps if s.head_mask is not None]),
+        None if steps[0].critic is None else np.stack([s.critic for s in steps if s.critic is not None]),
     )
 
 
@@ -546,7 +559,7 @@ def _flatten(batch: Batch) -> Batch:
 
 
 def _ppo_loss(net: AreaNet, params: Any, b: Batch, cfg: Level1TrainConfig) -> tuple[Any, dict[str, Any]]:
-    scores, value, *extra = net.apply(params, b.areas, b.mask, b.flat)
+    scores, value, *extra = net.apply(params, b.areas, b.mask, b.flat, b.critic)
     logp_all = jax.nn.log_softmax(scores, axis=-1)
     logp = jnp.take_along_axis(logp_all, b.row[..., None], axis=-1)[..., 0]
     heads = heads_terms(extra[0], b.choice, b.head_mask) if net.action_heads else None
@@ -575,7 +588,7 @@ def _ppo_loss(net: AreaNet, params: Any, b: Batch, cfg: Level1TrainConfig) -> tu
 
 
 def _bc_loss(net: AreaNet, params: Any, b: Batch, cfg: Level1TrainConfig) -> tuple[Any, dict[str, Any]]:
-    scores, value, *extra = net.apply(params, b.areas, b.mask, b.flat)
+    scores, value, *extra = net.apply(params, b.areas, b.mask, b.flat, b.critic)
     logp = jnp.take_along_axis(jax.nn.log_softmax(scores, axis=-1), b.row[..., None], axis=-1)[..., 0]
     weight = b.valid.astype(jnp.float32)
     n = jnp.maximum(weight.sum(), 1.0)
@@ -705,6 +718,7 @@ class _Trainer:
             "level0_state": self.level1.level0_state,
             "conflict_rows": level0order.ROW_WIDTH,
             "team_counts": self.level1.team_counts,
+            "team_critic": self.level1.team_critic,
             "respawn_lives": self.level1.respawn_lives,
             "contract": self.level1.contract,
             "params": jax.tree.map(np.asarray, self.params),
@@ -722,7 +736,15 @@ class _Trainer:
         if self.run_dir is None or not (self.run_dir / RESUME_FILE).is_file():
             raise Level1InputError("there is nothing to resume: the run folder has no resume file")
         state = flax.serialization.msgpack_restore((self.run_dir / RESUME_FILE).read_bytes())
-        for switch in ("fire_rows", "kit_stats", "level0_state", "team_counts", "respawn_lives", "contract"):
+        for switch in (
+            "fire_rows",
+            "kit_stats",
+            "level0_state",
+            "team_counts",
+            "respawn_lives",
+            "contract",
+            "team_critic",
+        ):
             saved, now = bool(state.get(switch, False)), bool(getattr(self.level1, switch))
             if saved != now:
                 raise Level1InputError(
@@ -798,7 +820,13 @@ class _Trainer:
         first = data
         optimizer = _optimizer(cfg, cfg.bc_learning_rate)
         if self.params is None:
-            self.params = self.net.init(jax.random.PRNGKey(cfg.seed), first.areas[:1], first.mask[:1], first.flat[:1])
+            self.params = self.net.init(
+                jax.random.PRNGKey(cfg.seed),
+                first.areas[:1],
+                first.mask[:1],
+                first.flat[:1],
+                None if first.critic is None else first.critic[:1],
+            )
             state = optimizer.init(self.params)
         else:
             state = self.state
@@ -993,7 +1021,7 @@ def train(
     once the warm start is over, before the PPO iterations, with the number of updates already done (non-zero when
     resuming)."""
     _check_inputs(regions, level1, run_dir, resume)
-    net = net or AreaNet(urgency=level1.urgency, action_heads=level1.heads)
+    net = net or AreaNet(urgency=level1.urgency, action_heads=level1.heads, critic_width=level1.critic_width())
     if level1.heads != net.action_heads or (level1.urgency and not net.urgency):
         raise Level1TrainError("Level1Config.heads and urgency must match the network's heads and urgency")
     if run_dir is not None:

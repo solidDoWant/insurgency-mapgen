@@ -40,7 +40,7 @@ _CONTINUOUS_NAMES: Final = tuple(name for name, _ in weapon_stats.CONTINUOUS)
 
 
 class Catalogue(NamedTuple):
-    """The pool's weapons as host tables, one row each, in `level0draw.Pool.weapons` order."""
+    """The pool's weapons, then the held-out ones, as host tables, one row each (`catalogue_weapons` order)."""
 
     guns: GunTables
     spares: Any  # K: the spare magazines each weapon starts with
@@ -56,6 +56,21 @@ class Catalogue(NamedTuple):
 def pool() -> level0draw.Pool:
     """The weapons an episode may draw, with the chance of each."""
     return level0draw.pool(weapon_stats.load())
+
+
+def held_out() -> tuple[str, ...]:
+    """The weapons the training draw never plays, in the order of their exams."""
+    return tuple(level0draw.DrawConfig().held_out)
+
+
+def catalogue_weapons() -> tuple[str, ...]:
+    """The catalogue's rows: the pool's weapons, then the held-out ones (never drawn; only an exam plays them)."""
+    return (*pool().weapons, *held_out())
+
+
+def catalogue_index(weapon: str) -> int:
+    """The row of `weapon` in the catalogue; raises ValueError for a weapon it does not hold."""
+    return catalogue_weapons().index(weapon)
 
 
 def _curve(doc: dict[str, Any], weapon: str) -> tuple[list[tuple[float, float]], list[float]]:
@@ -80,7 +95,7 @@ def catalogue() -> Catalogue:
 
 def _catalogue() -> Catalogue:
     doc = weapon_stats.load()
-    weapons = pool().weapons
+    weapons = catalogue_weapons()
     guns = [weapon_stats.gun(doc, weapon_stats.configure(doc, w)) for w in weapons]
     if any(g.round_by_round for g in guns):
         raise ValueError("a round-by-round weapon is in the draw; its reload is not perturbed")
@@ -157,6 +172,8 @@ def episode_guns(index: Any, factors: Any) -> GunTables:
         empty=_raw(values, "reload_empty")[None],
         tactical=_raw(values, "reload_tactical")[None],
         rack=_raw(values, "rack")[None],
+        burst_rounds=_raw(values, "cycling_burst_count").astype(jnp.int32)[None],
+        burst_delay=_raw(values, "cycling_burst_delay")[None],
         start_mags=mags[None],
     )
 
@@ -241,8 +258,14 @@ def draws(key: jax.Array, batch: int) -> tuple[tuple[Any, Any], tuple[Any, Any]]
 
 def mean_rack_seconds() -> float:
     """The rack time an episode waits on average: the pool weapons' rack times weighted by their chances."""
-    rack = np.asarray(catalogue().guns.rack, np.float64)
-    return float(np.dot(rack, np.asarray(pool().chances, np.float64)))
+    chances = np.asarray(pool().chances, np.float64)
+    rack = np.asarray(catalogue().guns.rack, np.float64)[: len(chances)]
+    return float(np.dot(rack, chances))
+
+
+def rack_seconds(weapon: str) -> float:
+    """The unperturbed rack time of catalogue weapon `weapon`."""
+    return float(np.asarray(catalogue().guns.rack, np.float64)[catalogue_index(weapon)])
 
 
 def gun_start(tables: GunTables) -> dict[str, Any]:
@@ -264,4 +287,6 @@ def gun_start(tables: GunTables) -> dict[str, Any]:
         "kit": jnp.zeros(1, jnp.int32),
         "pending": jnp.full(1, -1, jnp.int32),
         "racked": jnp.zeros(1, bool),
+        "queue": jnp.zeros(1, jnp.int32),
+        "held": jnp.zeros(1, bool),
     }

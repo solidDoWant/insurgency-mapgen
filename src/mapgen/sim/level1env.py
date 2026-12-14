@@ -221,6 +221,9 @@ class Level1Config:
     # off the scoreboard, and `enemy_alive_count`, read off the kill feed, so `CHANNELS.kill_feed_delay` late).
     # Off: both are None and nothing changes.
     team_counts: bool = False
+    # The team-critic switch: the observation gets `Observation.team_truth`, the true state of both teams (alive,
+    # health, position), for a training-time critic only. No policy input reads it. Off: it is None.
+    team_critic: bool = False
     # The lives switch: the opponents respawn as the `bm2_respawn` plugin of our servers has them (a shared pool of
     # lives, one bot at a time; `GameSettings.respawn_mode` "lives") instead of in waves. It needs the stage's
     # `respawns`. With `team_counts` also on, the enemy count is the plugin's 30 s hint (`mapgen.sim.level1hints`).
@@ -282,6 +285,10 @@ class Level1Config:
         if self.stage.features.teammates:
             return self.learners, self.opponents_count
         return 1, 1
+
+    def critic_width(self) -> int:
+        """The width of the critic's team input (`TEAM_TRUTH_COLUMNS` per player of both teams); 0 with it off."""
+        return TEAM_TRUTH_COLUMNS * sum(self.team_sizes()) if self.team_critic else 0
 
 
 @dataclass(frozen=True)
@@ -380,6 +387,19 @@ HIT_NONE, HIT_FRONT, HIT_LEFT, HIT_RIGHT, HIT_BEHIND = -1, 0, 1, 2, 3
 HIT_QUARTER = 45.0  # degrees: half the width of the front and of the behind quarters
 
 
+# What `TeamTruth` holds for each player: alive, health and the three position coordinates.
+TEAM_TRUTH_COLUMNS: Final = 5
+
+
+class TeamTruth(NamedTuple):
+    """The true state of both teams, read from the world, for the training-time critic. Each is R x P (the players of
+    the team, then of the other) with `position` R x P x 3."""
+
+    alive: Any
+    health: Any
+    position: Any
+
+
 class Observation(NamedTuple):
     """What the learner sees, with a leading axis of rounds (R) and L learners."""
 
@@ -453,6 +473,9 @@ class Observation(NamedTuple):
     area_offset: Any = None
     skill_intent: Any = None
     skill_aim_slot: Any = None
+    # With `Level1Config.team_critic` (else None), for the host only: the true `TeamTruth` of the learners' team and
+    # then the other. Only the critic's value head reads it.
+    team_truth: Any = None
     # With `Level1Config.level0_state` (else None), R x L, each from `mapgen.sim.level1own.OwnLevel0` and all the
     # bot's own: ground speed over `RUN_SPEED`; crouched and whether the stance is changing; weapon lowered and the
     # seconds until it is raised; reloading and the seconds left; the primitive's kind, state (none, under way, done)
@@ -721,6 +744,7 @@ class Knowledge(NamedTuple):
     # target of behaviour cloning, never an input of a policy.
     skill_intent: Any = None
     skill_aim_slot: Any = None
+    team_truth: Any = None
 
 
 def observe(knowledge: Knowledge) -> Observation:
@@ -777,6 +801,7 @@ def observe(knowledge: Knowledge) -> Observation:
         area_offset=own.area_offset,
         skill_intent=knowledge.skill_intent,
         skill_aim_slot=knowledge.skill_aim_slot,
+        team_truth=knowledge.team_truth,
         **{n: getattr(own, n) for n in LEVEL0_OWN_FIELDS},
         round_in_play=known.round_in_play,
         in_weapon_lower_zone=known.in_weapon_lower_zone,
@@ -1329,7 +1354,20 @@ class Level1Env:
                 **mapped,
             ),
             area_ids=rows["area_ids"],
+            team_truth=self._team_truth(players, opponents) if self.config.team_critic else None,
             **(self._skill_reading(team, remembered["order"]) if self.config.heads else {}),
+        )
+
+    def _team_truth(self, players: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> TeamTruth:
+        """The true alive, health and position of `players` followed by the `opponents`."""
+        state = self.batch.state
+        order = np.concatenate([players, np.flatnonzero(opponents)])
+        alive = np.asarray(state["alive"])[:, order]
+        health = np.where(alive, np.clip(np.asarray(state["health"])[:, order], 0.0, 100.0), 0.0)
+        return TeamTruth(
+            jnp.asarray(alive),
+            jnp.asarray(health.astype(np.float32)),
+            jnp.asarray(np.asarray(state["positions"])[:, order].astype(np.float32)),
         )
 
     def _record(self) -> None:
