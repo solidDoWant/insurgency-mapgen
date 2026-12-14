@@ -141,12 +141,21 @@ def test_the_beretta_is_in_the_draw_and_the_burst_columns_are_played_with_a_draw
 
 def test_the_network_chooses_the_fire_mode_and_to_intent_reads_it() -> None:
     config = trainer.TrainConfig(crouch=True, fire_mode=True)
-    assert trainer.extra_choices(config) == trainer.LEAN_CHOICES + trainer.CROUCH_CHOICES + trainer.FIRE_MODE_CHOICES
+    # The launcher's switch column keeps its place before the fire-mode column.
+    assert trainer.extra_choices(config) == (
+        trainer.LEAN_CHOICES + trainer.CROUCH_CHOICES + trainer.SWITCH_CHOICES + trainer.FIRE_MODE_CHOICES
+    )
     assert trainer.extra_choices(trainer.TrainConfig(crouch=True)) == trainer.LEAN_CHOICES + trainer.CROUCH_CHOICES
     with pytest.raises(ValueError, match="fire_mode needs crouch"):
         trainer.TrainConfig(fire_mode=True)
     _, obs = reset(jax.random.key(0), Level0Config(batch=4, episode_seconds=1.0, map_seeds=1))
-    width = trainer.ACTION + trainer.LEAN_CHOICES + trainer.CROUCH_CHOICES + trainer.FIRE_MODE_CHOICES
+    width = (
+        trainer.ACTION
+        + trainer.LEAN_CHOICES
+        + trainer.CROUCH_CHOICES
+        + trainer.SWITCH_CHOICES
+        + trainer.FIRE_MODE_CHOICES
+    )
     column = width - 1
     action = jnp.zeros((4, width), jnp.float32).at[:, column].set(jnp.array([0, 1, 0, 1.0]))
     assert np.asarray(trainer.to_intent(obs, action).burst).tolist() == [False, True, False, True]
