@@ -35,6 +35,15 @@ def test_class_shares_match_over_many_draws(drawn: d.Pool, many: tuple[np.ndarra
     assert (classes == "lmg").mean() == pytest.approx(0.15, abs=0.015)
 
 
+def test_every_rifle_and_smg_has_an_equal_part_of_its_share(drawn: d.Pool) -> None:
+    chance = dict(zip(drawn.weapons, drawn.chances, strict=True))
+    rifles = [w for w in chance if DOC["weapons"][w]["class"] in d.RIFLE_CLASSES]
+    smgs = [w for w in chance if DOC["weapons"][w]["class"] == "smg"]
+    assert (len(rifles), len(smgs)) == (39, 17)
+    assert [chance[w] for w in rifles] == pytest.approx([0.55 / 39] * 39)
+    assert [chance[w] for w in smgs] == pytest.approx([0.30 / 17] * 17)
+
+
 def test_weapons_of_a_class_are_equally_likely(drawn: d.Pool) -> None:
     lmgs = [c for w, c in zip(drawn.weapons, drawn.chances, strict=True) if DOC["weapons"][w]["class"] == "lmg"]
     assert len(lmgs) == 6
@@ -99,7 +108,35 @@ def test_factors_apply_to_raw_values_by_name() -> None:
     factors = np.linspace(0.9, 1.1, len(d.FACTOR_NAMES))
     out = d.apply_factors(raw, factors)
     assert list(out) == [name for name, _ in ws.CONTINUOUS]
-    assert out["magazine"] == pytest.approx(
-        raw["magazine"] * factors[1 + [n for n, _ in ws.CONTINUOUS].index("magazine")]
-    )
+    at = d.FACTOR_NAMES.index("fire_cycle")
+    assert out["fire_cycle"] == pytest.approx(raw["fire_cycle"] * factors[at])
     assert d.FACTOR_NAMES[0] == "damage"
+
+
+def test_counts_stay_whole_numbers_after_perturbation() -> None:
+    raw = ws.raw_values(DOC, ws.configure(DOC, "weapon_m4a1"))
+    assert raw["spare_magazines"] == 4
+    low = d.apply_factors(raw, np.full(len(d.FACTOR_NAMES), 0.9))
+    high = d.apply_factors(raw, np.full(len(d.FACTOR_NAMES), 1.1))
+    assert (low["spare_magazines"], high["spare_magazines"]) == (4, 4)
+    assert (low["magazine"], high["magazine"]) == (27, 33)
+    big = d.apply_factors({**raw, "spare_magazines": 10.0}, np.full(len(d.FACTOR_NAMES), 1.1))
+    assert big["spare_magazines"] == 11
+    assert d.apply_factors({"magazine": 1.0}, np.full(len(d.FACTOR_NAMES), 0.9))["magazine"] == 1
+
+
+def test_recoil_range_ends_share_one_factor() -> None:
+    raw = {"recoil_vertical_lo": 1.0, "recoil_vertical_hi": 2.0, "recoil_lateral_lo": -1.0, "recoil_lateral_hi": 1.0}
+    factors = np.full(len(d.FACTOR_NAMES), 1.0)
+    factors[d.FACTOR_NAMES.index("recoil_vertical")] = 1.1
+    out = d.apply_factors(raw, factors)
+    assert out["recoil_vertical_lo"] == pytest.approx(1.1)
+    assert out["recoil_vertical_hi"] == pytest.approx(2.2)
+    assert out["recoil_lateral_lo"] == pytest.approx(-1.0)
+    assert "recoil_vertical_lo" not in d.FACTOR_NAMES
+
+
+def test_damage_factor_scales_before_the_full_health_cap() -> None:
+    assert float(d.scale_damage(40.0, 1.1)) == pytest.approx(44.0)
+    assert float(d.scale_damage(95.0, 1.1)) == 100.0
+    assert float(d.scale_damage(95.0, 0.9)) == pytest.approx(85.5)

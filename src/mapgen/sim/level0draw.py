@@ -11,9 +11,10 @@ cycling is played, and a weapon takes an equal part of its class's share.
 `jax.jit` and `jax.vmap`. `draw_pair` gives the learner and the target their own key streams.
 
 The factors have the layout `FACTOR_NAMES`: the first scales every damage sample of the weapon together (the damage
-curve keeps its shape), and each other one scales the `mapgen.sim.weapon_stats.CONTINUOUS` value of the same name.
-Each is uniform in `DrawConfig.perturbation`. `apply_factors` is the form the simulator and the network input
-share: multiply the raw continuous value (`mapgen.sim.weapon_stats.raw_values`) by its factor, then scale.
+curve keeps its shape; `scale_damage`), and each other one scales the `mapgen.sim.weapon_stats.CONTINUOUS` value of
+that name (`factor_name`: the two ends of a recoil range share one). Each is uniform in `DrawConfig.perturbation`.
+`apply_factors` is the form the simulator and the network input share: multiply the raw continuous value
+(`mapgen.sim.weapon_stats.raw_values`) by its factor, round the counts of `COUNTS` to whole numbers, then scale.
 """
 
 from __future__ import annotations
@@ -26,9 +27,25 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.weapon_stats import CONTINUOUS
 
-FACTOR_NAMES: Final[tuple[str, ...]] = ("damage", *(name for name, _ in CONTINUOUS))
+# Whole-number values of the gun: the game plays a whole count, so the perturbed value is rounded.
+COUNTS: Final = frozenset({"magazine", "spare_magazines"})
+
+
+def factor_name(value: str) -> str:
+    """The factor that scales the `CONTINUOUS` value `value`: the two ends of a recoil range share one factor, so a
+    perturbed range keeps its centre and its order."""
+    if value.startswith("recoil_") and value.endswith(("_lo", "_hi")):
+        return value[:-3]
+    return value
+
+
+FACTOR_NAMES: Final[tuple[str, ...]] = (
+    "damage",
+    *dict.fromkeys(factor_name(name) for name, _ in CONTINUOUS),
+)
 
 RIFLE_CLASSES: Final = ("rifle_automatic_fire", "rifle_controlled_fire")
 DRAWN_CLASSES: Final = (*RIFLE_CLASSES, "smg", "lmg")
@@ -111,6 +128,16 @@ def draw_pair(key: jax.Array, drawn: Pool) -> tuple[tuple[jax.Array, jax.Array],
 
 
 def apply_factors(raw: Mapping[str, float], factors: np.ndarray) -> dict[str, float]:
-    """The perturbed continuous values: each raw value times the factor of its name in `FACTOR_NAMES`."""
+    """The perturbed continuous values: each raw value times the factor of its `factor_name`. A count in `COUNTS`
+    is rounded to a whole number, at least 1 when it was above 0."""
     by_name = dict(zip(FACTOR_NAMES, (float(f) for f in factors), strict=True))
-    return {name: value * by_name[name] for name, value in raw.items()}
+    out: dict[str, float] = {}
+    for name, value in raw.items():
+        scaled = value * by_name[factor_name(name)]
+        out[name] = float(max(1, round(scaled)) if value > 0 else 0) if name in COUNTS else scaled
+    return out
+
+
+def scale_damage(lost: Any, factor: Any) -> Any:
+    """Health lost by one hit after the damage factor, capped at full health (the cap comes after the factor)."""
+    return jnp.minimum(jnp.asarray(lost) * factor, FULL_HEALTH)
