@@ -172,7 +172,7 @@ After each exam of a stage that fires (its exam reports a fire rate for the scri
 
 With `Level1Config.urgency` on (off by default), `Action.urgency` (R x L, one of `URGENCIES`: 0, 0.5, 1) is the urgency of each order. It is kept with the goal and reaches level 0 in `IntentArrays.urgency`; only the scripted level 0 gets it for now, and its controllers ignore it. A learned level 0 does not read it yet: the level-0 function of the level-1 environment takes intents, and nothing builds the learned bot's `obs.urgency` from them. `set_action` clips each urgency to [0, 1] and refuses NaN. Off, `Action.urgency` and `IntentArrays.urgency` are None and nothing changes. `AreaNet(urgency=True)` adds the Urgency head (three logits, no mask) as a third output, and `LearnedLevel1Policy` takes its argmax. `ScriptedLevel1Policy` sends 0.5 for every order. Level 1 has no reward term for urgency.
 
-With `Level1Config.heads` on (off by default), `Action.orders` (`level1env.HeadOrders`) carries the other heads of the design as level-0 intents: speed (walk or run), stance, aim, fire, primitive, reload and throw. `mapgen.sim.level1heads` holds the choices (`HEAD_SIZES`), the masks (`head_masks`, `primitive_mask`) and `orders_from_choices`.
+With `Level1Config.heads` on (off by default), `Action.orders` (`level1env.HeadOrders`) carries the other heads of the design as level-0 intents: speed (walk, run or sprint; sprint is reserved and always masked until stamina exists, and a sprint order drops fire), stance, aim, fire, primitive, reload and throw. `mapgen.sim.level1heads` holds the choices (`HEAD_SIZES`), the masks (`head_masks`, `primitive_mask`) and `orders_from_choices`.
 
 A mask removes only choices that are impossible:
 

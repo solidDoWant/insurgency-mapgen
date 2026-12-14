@@ -25,6 +25,7 @@ from mapgen.sim.level1heads import (
     PRIMITIVES,
     RUN,
     SLOTS,
+    SPRINT,
     THROW_TARGETS,
     Choices,
     choose,
@@ -36,7 +37,7 @@ from mapgen.sim.level1heads import (
 )
 from mapgen.sim.level1learned import LearnedLevel1Policy, flat_input
 from mapgen.sim.level1policy import ScriptedLevel1Policy
-from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
+from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 from mapgen.sim.policy import TeamOrders
 from tests.sim.test_level1env import _config, _goto, _region_map, _tables
 
@@ -70,7 +71,7 @@ def _choices(shape: tuple[int, int], **kw: int) -> Choices:
 
 def test_head_sizes_match_the_design_table() -> None:
     assert HEAD_SIZES == {
-        "speed": 2,
+        "speed": 3,
         "stance": 2,
         "aim": 7,
         "fire": 2,
@@ -166,6 +167,20 @@ def test_the_choices_map_to_level_0_intents() -> None:
     assert (np.asarray(rest.primitive) == NO_PRIMITIVE).all()
     assert not np.asarray(rest.has_aim_point).any()
     assert (np.asarray(rest.throw_kind) == -1).all()
+
+
+def test_the_speed_head_masks_sprint_and_a_sprint_order_drops_fire() -> None:
+    env = _env()
+    obs = _obs(env)
+    shape = np.asarray(obs.alive).shape
+    mask = np.asarray(head_masks(obs)["speed"])
+    assert mask[..., :SPRINT].all()
+    assert not mask[..., SPRINT].any()
+    orders = orders_from_choices(obs, _choices(shape, speed=SPRINT, fire=1), jnp.zeros(shape, jnp.int32))
+    assert (np.asarray(orders.speed) == np.float32(SPRINT_SPEED)).all()
+    assert not np.asarray(orders.fire).any()
+    run = orders_from_choices(obs, _choices(shape, speed=RUN, fire=1), jnp.zeros(shape, jnp.int32))
+    assert np.asarray(run.fire).all()
 
 
 def test_a_throw_choice_names_the_kind_and_the_area_of_its_row() -> None:

@@ -23,7 +23,7 @@ from mapgen.sim.level0env import (
     scripted_policy,
 )
 from mapgen.sim.level0exam import SETTINGS, exam_config
-from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_hull_clip import _yard
 from tests.sim.test_regions import HELD, NAMES, _sources
@@ -129,7 +129,7 @@ def test_no_request_beats_the_horizontal_speed_and_reaction_limits() -> None:
     position = np.asarray(played.observations.position)
     steps = np.diff(position, axis=0)
     # The game limits the ground speed: a climb adds its height on top, and a fall adds gravity.
-    assert (np.linalg.norm(steps[..., :2], axis=-1) <= MAX_SPEED * config.dt + 1e-3).all()
+    assert (np.linalg.norm(steps[..., :2], axis=-1) <= RUN_SPEED * config.dt + 1e-3).all()
     assert (steps[..., 2] <= STEP_HEIGHT + 1e-3).all()
     knobs = np.asarray(played.observations.knobs)
     early = np.asarray(played.observations.time)[:, :] < knobs[:, :, 0]
@@ -503,7 +503,7 @@ def test_the_stop_and_aim_benchmark_stops_only_in_sight_and_within_the_slack() -
     fire = np.asarray(played.actions.fire)
     walks = np.asarray(played.actions.has_move_point)
     behind = np.linalg.norm(np.asarray(obs.route_point - obs.position)[..., :2], axis=-1)
-    within_slack = behind <= MAX_SPEED * aimexam.STOP_SLACK
+    within_slack = behind <= RUN_SPEED * aimexam.STOP_SLACK
     assert fire.any()
     assert not (fire & ~seen).any()
     assert (walks == ~(seen & within_slack)).all()

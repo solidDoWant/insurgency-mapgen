@@ -18,7 +18,7 @@ from typing import Final
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.limits import RUN_SPEED
 
 STYLES: Final = ("steady", "strafe", "stop_and_go", "crouch", "direction_change", "sprint_burst")
 STEADY, STRAFE, STOP_AND_GO, CROUCH, DIRECTION_CHANGE, SPRINT_BURST = range(len(STYLES))
@@ -90,7 +90,7 @@ def target_command(  # noqa: PLR0917
     point = jnp.where(style == STRAFE, strafe_point, jnp.where((style == DIRECTION_CHANGE) & reverse, behind, ahead))
     moving = jnp.where(style == STOP_AND_GO, going, jnp.bool_(True))
     crouch = (style == CROUCH) & crouched
-    speed = jnp.where((style == SPRINT_BURST) & ~burst, WALK_SPEED_FACTOR * MAX_SPEED, jnp.float32(jnp.nan))
+    speed = jnp.where((style == SPRINT_BURST) & ~burst, WALK_SPEED_FACTOR * RUN_SPEED, jnp.float32(jnp.nan))
     return point, moving, crouch, speed.astype(jnp.float32)
 
 

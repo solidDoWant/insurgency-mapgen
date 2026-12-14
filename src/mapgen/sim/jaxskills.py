@@ -20,7 +20,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.jaxmotor import PEEK, PIE_CORNER, SLACK, IntentArrays, idle_intents
-from mapgen.sim.limits import DECISION_NOISE, MAX_SPEED, MIN_REACTION, SHARE_DELAY
+from mapgen.sim.limits import DECISION_NOISE, MIN_REACTION, RUN_SPEED, SHARE_DELAY
 from mapgen.sim.policy import DECISION_STEP, TeamObservations
 from mapgen.sim.skill_params import BOUNDS, SkillParams
 from mapgen.sim.team_skills import SIGHT_MEMORY
@@ -43,7 +43,7 @@ def jax_skill_params(params: SkillParams) -> JaxSkillParams:
     """The pytree form of skill params, cut to their bounds."""
     p = params.clamped()
     return JaxSkillParams(
-        speed=jnp.float32(min(p.speed, MAX_SPEED)),
+        speed=jnp.float32(min(p.speed, RUN_SPEED)),
         reaction=jnp.float32(max(p.reaction, MIN_REACTION)),
         room_pause=jnp.float32(p.room_pause),
         peek_period=jnp.float32(max(p.peek_period, BOUNDS["peek_period"][0])),
@@ -179,7 +179,7 @@ def skills(  # noqa: PLR0915
     near_crouch = has_target & (near_distance <= params.angle_crouch_range)
     base = idle_intents(players)
     here = obs.nav_area
-    speed = jnp.full(players, jnp.clip(params.speed, 0.0, MAX_SPEED), jnp.float32)
+    speed = jnp.full(players, jnp.clip(params.speed, 0.0, RUN_SPEED), jnp.float32)
 
     def engaged(crouch: Any) -> IntentArrays:
         return _intent(

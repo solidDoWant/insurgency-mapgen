@@ -1,8 +1,9 @@
 """The simulator's movement speeds, read from the stock theater values (`mapgen.sim.theater_values`).
 
 Simulated players move as the engine baselines' puppets do: at ``speed_run`` standing and at
-``speed_crouch_run`` crouched, never sprinting and never walking, so a nav area's WALK attribute does not slow
-them. A crouch-only area (attribute CROUCH) is crossed crouched. The stock defenders use ``speed_run`` as well.
+``speed_crouch_run`` crouched, never sprinting unless ordered to and never walking, so a nav area's WALK
+attribute does not slow them. A crouch-only area (attribute CROUCH) is crossed crouched. The stock defenders
+use ``speed_run`` as well.
 The layout analyzers keep their own speeds (`mapgen.model.navgraph`); these are for the simulator only.
 """
 
@@ -26,6 +27,7 @@ def _player_speed(key: str) -> float:
 RUN_SPEED: Final = _player_speed("speed_run")
 CROUCH_RUN_SPEED: Final = _player_speed("speed_crouch_run")
 WALK_SPEED: Final = _player_speed("speed_walk")
+SPRINT_SPEED: Final = _player_speed("speed_sprint")
 
 # Units per second for each gait an agent can have. Every policy plays ``run``.
 GAIT_SPEEDS: Final[dict[str, float]] = {"run": RUN_SPEED, "walk": WALK_SPEED, "crouch": CROUCH_RUN_SPEED}
@@ -40,4 +42,4 @@ def area_speed(area: NavArea) -> float:
     return speed
 
 
-__all__ = ["CROUCH_RUN_SPEED", "GAIT_SPEEDS", "RUN_SPEED", "WALK_SPEED", "area_speed"]
+__all__ = ["CROUCH_RUN_SPEED", "GAIT_SPEEDS", "RUN_SPEED", "SPRINT_SPEED", "WALK_SPEED", "area_speed"]

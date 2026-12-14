@@ -137,7 +137,7 @@ from mapgen.sim.limits import (
     AIM_TAIL_DF,
     AIM_VERTICAL_OFFSET_UNITS,
     AIM_VERTICAL_RATIO,
-    MAX_SPEED,
+    RUN_SPEED,
 )
 from mapgen.sim.micromaps import SPACING
 from mapgen.sim.regions import (
@@ -172,7 +172,7 @@ REPLAY_UNITS: Final = 1000.0  # Hammer units per trajectory unit of the replay v
 # Positions reach the network relative to the bot and in units of the micro-maps' area spacing.
 SCALE: Final = SPACING
 # Velocities reach the network in units of the run speed, view rates in units of `VIEW_RATE_SCALE`.
-VELOCITY_SCALE: Final = MAX_SPEED
+VELOCITY_SCALE: Final = RUN_SPEED
 VIEW_RATE_SCALE: Final = 360.0
 FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + 3 + 2 + 3 + 2
 # The extra inputs of `TrainConfig.senses`: speed, on-ground flag, target exposure, the last choice bits and the

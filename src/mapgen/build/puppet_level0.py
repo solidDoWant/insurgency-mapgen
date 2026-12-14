@@ -57,7 +57,7 @@ import numpy as np
 from mapgen.sim import turning
 from mapgen.sim.intent import PEEK, STRAFE_SHOOT, Intent
 from mapgen.sim.kinematics import FIRE_CONE, SPRINT_SHARE
-from mapgen.sim.limits import AIM_ERROR_DEG, MAX_SPEED, MIN_REACTION, TURN_RATE, aim_draw, aim_pitch_at, aim_spread_at
+from mapgen.sim.limits import AIM_ERROR_DEG, MIN_REACTION, RUN_SPEED, TURN_RATE, aim_draw, aim_pitch_at, aim_spread_at
 from mapgen.sim.policy import Contact, Observation, Vec3
 
 # A wished move whose read speed stays below this many units per second for STUCK_SECONDS is stuck.
@@ -112,8 +112,8 @@ DECISION_STEP = 0.1
 # standing puppet that sprints, and a prone puppet that moves (crawls).
 TURN_STATES = ("stand", "crouch", "prone", "sprint", "crawl")
 # A standing puppet this fast, in units per second, turns as a sprinting one: the simulator's motor counts a
-# standing step of at least `SPRINT_SHARE` of the full step at `MAX_SPEED` as sprinting.
-SPRINT_SPEED = round(SPRINT_SHARE * MAX_SPEED, 6)
+# standing step of at least `SPRINT_SHARE` of the full step at the run speed as sprinting.
+SPRINT_SPEED = round(SPRINT_SHARE * RUN_SPEED, 6)
 # A prone puppet faster than this, in units per second, crawls. Not zero, so that the small speed the engine
 # reports for a player lying still does not count as a crawl.
 CRAWL_SPEED = 1.0

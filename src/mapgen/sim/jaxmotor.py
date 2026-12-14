@@ -22,9 +22,10 @@ JAX's numbers differ from the NumPy generator's.
 With a `lean` intent (the Q and E keys) and a lean state (`MotorState.lean`, None leaves leaning out), the
 bot leans left or right: `lean_shot_offset` and `lean_head_offset` give how far its shot start and head move.
 
-With the slide intent, a bot that has sprinted long enough slides as measured in the game (`slide_distance`).
-The motor honours the intent whenever it is set; the level-0 environment takes it out of every action unless
-the `slide` feature switch is on.
+A bot sprints only when its speed request is above `RUN_SPEED` (a sprint order); a run order never lowers the weapon.
+With the slide intent, or a crouch, a bot that has sprinted long enough slides as measured in the game
+(`slide_distance`). The motor honours the slide intent whenever it is set; the level-0 environment takes it out
+of every action unless the `slide` feature switch is on.
 
 The intent is an `IntentArrays`: the fields of `mapgen.sim.intent.Intent` as arrays, with -1 for "none"
 in the ids and NaN for "no requested speed".
@@ -48,7 +49,6 @@ from mapgen.sim.kinematics import (
     PEEK_HOLD,
     PEEK_OFFSET,
     PIE_SWEEP,
-    SPRINT_SHARE,
     STRAFE_PERIOD,
     STRAFE_SPEED_FACTOR,
     TRACK_HISTORY,
@@ -63,6 +63,8 @@ from mapgen.sim.limits import (
     AIM_VERTICAL_RATIO,
     MAX_CROUCH_SPEED,
     MAX_SPEED,
+    RUN_SPEED,
+    SPRINT_ABOVE,
 )
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
@@ -85,8 +87,8 @@ AIM_NONE, AIM_AGENT, AIM_POINT = 0, 1, 2
 # The slide, as measured in the engine on flat ground and down a 15 degree slope (the same for every weapon):
 # 136.7 units in 0.531 s, at 270 units per second for the first 0.4 s. The distance left after those 0.4 s is
 # covered at a constant speed, so the total is exactly the measured one. The measured speed at the press (236)
-# is the sprint speed of the measurement puppet; the simulator's bots sprint at `MAX_SPEED`, and the speed at
-# the end of the slide (108, the crouch run speed) is the speed the bot has once it moves on crouched.
+# is the sprint speed of the measurement puppet; the simulator's bots sprint at `MAX_SPEED` when ordered to, and the
+# speed at the end of the slide (108, the crouch run speed) is the speed the bot has once it moves on crouched.
 SLIDE_SECONDS = 0.531
 SLIDE_DISTANCE = 136.7
 SLIDE_FAST_SPEED = 270.0
@@ -271,7 +273,7 @@ class MotorState(NamedTuple):
     aim_spread: Any
     tracking_lag: Any
     turn_rate: Any
-    sprint_time: Any  # seconds the bot has moved at the full run speed, standing, without a break
+    sprint_time: Any  # seconds the bot has sprinted (moved above the run speed, standing), without a break
     heading: Any  # 2: the direction of the bot's last move
     slide_since: Any  # when the last slide began, NaN for none yet
     slide_origin: Any  # 3: where it began
@@ -476,7 +478,8 @@ def motor_state(position: Any, yaw: Any = 0.0, pitch: Any = 0.0, knobs: Level0Kn
 def limit_speed(requested: Any, crouched: Any) -> jax.Array:
     """The speed a bot can go: the request cut to the game's speed for its stance, never below 0."""
     cap = jnp.where(crouched, MAX_CROUCH_SPEED, MAX_SPEED)
-    return jnp.where(jnp.isnan(requested), cap, jnp.minimum(jnp.maximum(requested, 0.0), cap))
+    default = jnp.where(crouched, MAX_CROUCH_SPEED, RUN_SPEED)
+    return jnp.where(jnp.isnan(requested), default, jnp.minimum(jnp.maximum(requested, 0.0), cap))
 
 
 def look_at(origin: Any, target: Any) -> tuple[jax.Array, jax.Array]:
@@ -628,6 +631,8 @@ def motor_step(  # noqa: PLR0915, PLR0917
     origin = jnp.where(same_primitive, state.origin, pos)
     speed = limit_speed(intent.speed, intent.crouch)
     cap = speed * dt
+    # A primitive runs at the run speed at most: a sprint lowers the weapon a peek needs.
+    primitive_speed = jnp.minimum(speed, RUN_SPEED)
     # Movement: a primitive replaces the walk.
     yaw_to_point, _ = look_at(origin, intent.primitive_point)
     on_path = _primitive_position(
@@ -635,20 +640,20 @@ def motor_step(  # noqa: PLR0915, PLR0917
         intent.primitive_point,
         intent.primitive_side,
         origin,
-        speed,
+        primitive_speed,
         now + dt - since,
         yaw_to_point,
     )
     goal = jnp.where(intent.has_move_point, intent.move_point, walk_to)
     has_goal = intent.has_move_point | ((intent.move_to >= 0) & has_walk_to)
     walked = jnp.where(has_goal, _toward(pos, goal, cap), pos)
-    new = jnp.where(intent.primitive != NO_PRIMITIVE, _toward(pos, on_path, cap), walked)
+    new = jnp.where(intent.primitive != NO_PRIMITIVE, _toward(pos, on_path, primitive_speed * dt), walked)
     # The barrier keeps the walk compiled as it is without a slide, so the positions stay byte-identical.
     new = jax.lax.optimization_barrier(new)  # type: ignore[no-untyped-call]
     # Slide: from a sprint, the intent starts one; it runs its measured course and the bot cannot fire in it.
     in_slide = jnp.isfinite(state.slide_since) & (now - state.slide_since < SLIDE_SECONDS - SLACK)
     starts = (
-        intent.slide
+        (intent.slide | intent.crouch)
         & ~in_slide
         & (state.sprint_time >= SLIDE_MIN_SPRINT - SLACK)
         & (now >= state.slide_ends + SLIDE_MIN_PAUSE - SLACK)
@@ -660,7 +665,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
     slid = slide_origin + jnp.concatenate([state.heading, jnp.zeros(1)]) * slide_distance(now + dt - slide_since)
     new = jnp.where(sliding, slid, new)
     step_length = jnp.linalg.norm((new - pos)[:2])
-    sprinting = ~sliding & ~intent.crouch & (step_length >= SPRINT_SHARE * MAX_SPEED * dt)
+    sprinting = ~sliding & ~intent.crouch & (step_length > SPRINT_ABOVE * dt)
     sprint_time = jnp.where(sprinting, state.sprint_time + dt, 0.0)
     heading = jnp.where(~sliding & (step_length > 0.0), (new - pos)[:2] / jnp.maximum(step_length, 1e-9), state.heading)
     # Aim: the target, by agent, then point, then a peek or strafe's point.

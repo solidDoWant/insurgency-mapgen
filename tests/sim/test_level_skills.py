@@ -17,7 +17,7 @@ from mapgen.sim.drive import PolicyDriver
 from mapgen.sim.intent import PEEK, PIE_CORNER, STRAFE_SHOOT, Intent, Primitive
 from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_OFFSET, Motor, Pose, look_at
 from mapgen.sim.layered import LayeredAttackerFactory, LayeredDefenderFactory
-from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION
+from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION, RUN_SPEED
 from mapgen.sim.policy import Contact, Observation, Vec3, read_observations, write_observations
 from mapgen.sim.skill_params import BOUNDS, SkillParams
 from mapgen.sim.team_skills import ClearRoom, HoldAngle, SkillBrain, SkillGoal
@@ -72,7 +72,7 @@ def test_primitives_stay_within_the_game_speed(kind: str) -> None:
     m = motor()
     poses = [Pose(ORIGIN, 0, 0), *run(m, Intent(speed=1e9, primitive=Primitive(kind, (200.0, 0.0, 0.0))), 3.0)]
     steps = [math.dist(a.position, b.position) for a, b in pairwise(poses)]
-    assert max(steps) <= MAX_SPEED * DT + 1e-6
+    assert max(steps) <= RUN_SPEED * DT + 1e-6
 
 
 def test_peek_steps_out_holds_and_comes_back() -> None:
@@ -139,7 +139,7 @@ def test_a_bot_fires_no_sooner_than_the_reaction_time_whatever_its_parameter() -
 def test_a_skill_never_asks_for_more_than_the_game_speed() -> None:
     b = brain(speed=1e6)
     (i,) = b.act([obs(1, 0.0, 1)], {1: MoveTo(8)})
-    assert i.speed == MAX_SPEED
+    assert i.speed == RUN_SPEED
 
 
 def test_parameters_are_cut_to_their_bounds() -> None:

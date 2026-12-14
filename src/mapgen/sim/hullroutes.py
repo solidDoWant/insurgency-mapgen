@@ -41,7 +41,7 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield, setuptiming
 from mapgen.sim.doors import player_can_open
-from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import SimArea, SimMap, SimMapError
 
 logger = logging.getLogger(__name__)
@@ -396,7 +396,7 @@ def passable_links(
     passes = _walked(grid, starts, ends, _strides(starts, ends))
     if bounds is not None:
         for start in _offcentre_starts(centers, bounds, index):
-            moved = mover_passes(grid, start, ends, step=MAX_SPEED * MOVER_DT, reach=MOVER_REACH)
+            moved = mover_passes(grid, start, ends, step=RUN_SPEED * MOVER_DT, reach=MOVER_REACH)
             passes &= moved | ~_standing(grid, start)
     graph: nx.DiGraph[int] = nx.DiGraph()
     graph.add_edges_from((int(a), int(b)) for (a, b), good in zip(index, passes, strict=True) if good)
