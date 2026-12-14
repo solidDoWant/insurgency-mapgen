@@ -328,6 +328,7 @@ _AIM_PLAYED = {
     "fire_cycle",
     "spread",
     "rack",
+    "projectile_pellets",
     "recoil_additive_factor",
     "recoil_aim_punch_hi",
     "recoil_aim_punch_lo",

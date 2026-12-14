@@ -187,6 +187,7 @@ SIM_6_TESTS += tests/sim/test_benchmark_floor.py
 SIM_6_TESTS += tests/sim/test_breaks.py
 SIM_6_TESTS += tests/sim/test_bullet_damage.py
 SIM_6_TESTS += tests/sim/test_crouch.py
+SIM_6_TESTS += tests/sim/test_pellets.py
 SIM_6_TESTS += tests/sim/test_enemyevents.py
 SIM_6_TESTS += tests/sim/test_exposure_eye_line.py
 SIM_6_TESTS += tests/sim/test_flash.py

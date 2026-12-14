@@ -242,6 +242,18 @@ def bullets_off(table: RecoilTable, st: RecoilState, key: Any, crouched: Any, sp
     return offset + jnp.stack([jnp.float32(0.0), st.pitch])
 
 
+def pellets_off(  # noqa: PLR0917
+    table: RecoilTable, st: RecoilState, key: Any, crouched: Any, speed: Any, count: int
+) -> Any:
+    """`count` x 2: the yaw and pitch that each pellet of a round leaves off the view. Each pellet has its own spread
+    draw (`spread_offset` on its own key, as the game draws one per pellet); the aim punch is the same for all. The
+    first row is `bullets_off` of `key`."""
+    factor = spread_factor(crouched, speed, st.shots)
+    keys = jnp.concatenate([key[None], jax.vmap(lambda k: jax.random.fold_in(key, k))(jnp.arange(1, count))])
+    offsets = jax.vmap(lambda k: spread_offset(table, k, factor))(keys)
+    return offsets + jnp.stack([jnp.float32(0.0), st.pitch])
+
+
 def after_shots(
     table: RecoilTable,
     st: RecoilState,
@@ -297,6 +309,7 @@ __all__ = [
     "bullets_off",
     "curve_at",
     "initial",
+    "pellets_off",
     "recoil_scale",
     "replaced_turn",
     "settled",
