@@ -35,6 +35,7 @@ from mapgen.sim.level2env import (
 )
 from mapgen.sim.level2policy import (
     CONTRACT_HEAD_NAMES,
+    CONTRACT_HEAD_SIZES,
     GROUPS,
     SLOTS,
     WATCHES,
@@ -42,6 +43,8 @@ from mapgen.sim.level2policy import (
     Net,
     decode_orders,
     encode_orders,
+    head_columns,
+    head_shares,
     masks_of,
     watch_mask,
 )
@@ -206,9 +209,40 @@ def test_contract_orders_survive_the_policy_heads_and_back() -> None:
     stage = jnp.zeros(1, jnp.int32)
     actions = encode_orders(batch, env.tables, stage)
     assert actions.shape[-1] == len(CONTRACT_HEAD_NAMES)
+    # Every class fits the head it sits in, so a field written into another field's column shows.
+    assert (np.asarray(actions) < np.asarray(CONTRACT_HEAD_SIZES)).all()
+    column = head_columns(contract=True)
+    written = {name: np.asarray(actions[0, :, column[name]]).tolist() for name in column}
+    slot = 1 + ids.index(second)
+    assert written["goal_kind"] == [GOAL_HOLD, GOAL_LEAVE, GOAL_TAKE]
+    assert written["urgency"] == [0, 1, 2]
+    assert written["watch"] == [1 + 2, 1 + GROUPS + ids.index(second), 0]
+    assert written["area"] == [1 + ids.index(first), slot, 1 + ids.index(first)]
+    assert written["route"] == [1, 1, 1]
+    assert written["group"] == [0, 1, 2]
     back = decode_orders(actions, env.tables, stage, contract=True)
     for name in ("goal_kind", "urgency", "watch_group", "watch_area", "area", "route", "group"):
         np.testing.assert_array_equal(np.asarray(getattr(back, name)), np.asarray(getattr(batch, name)), err_msg=name)
+
+
+def test_the_order_metrics_read_the_sync_and_utility_heads_by_name() -> None:
+    env = _env()
+    ids = sorted(int(a) for a in np.asarray(env.tables.zone[0]) if a >= 0)
+    one = _contract_orders([GOAL_TAKE] * 3, [ids[0]] * 3, group=(0, 1, 1))
+    # One sync, two utilities and no start delay: each share differs from those of the heads next to it.
+    one = one._replace(
+        sync_with=jnp.asarray([1, -1, -1], jnp.int32),
+        utility=jnp.asarray([1, 1, UTILITY_NONE], jnp.int32),
+        utility_area=jnp.asarray([ids[0]] * 3, jnp.int32),
+    )
+    batch = jax.tree.map(lambda v: v[None], one)
+    stage = jnp.zeros(1, jnp.int32)
+    actions = encode_orders(batch, env.tables, stage)
+    assert head_shares(actions, contract=True) == {
+        "groups_mean": 2.0,
+        "sync_share": 0.333333,
+        "utility_share": 0.666667,
+    }
 
 
 def test_the_contract_network_has_goal_urgency_and_watch_heads_and_no_posture_head() -> None:
@@ -285,3 +319,58 @@ def test_the_contract_heads_are_in_the_checkpoint_layout_only_with_the_switch_on
     assert "heads" not in off["layout"]
     assert on["layout"]["heads"] == list(CONTRACT_HEAD_NAMES)
     assert fingerprint.compare(off, on).action == "retrain"
+
+
+def test_one_contract_training_step_logs_the_shares_of_its_decoded_orders(tmp_path: Path) -> None:
+    import json  # noqa: PLC0415
+    import shutil  # noqa: PLC0415
+
+    from mapgen.sim.curriculum_run import environments  # noqa: PLC0415
+    from mapgen.sim.level2stage import LEVEL2, Level2Environment  # noqa: PLC0415
+    from mapgen.sim.trainer import TrainConfig  # noqa: PLC0415
+
+    hold = tmp_path / "holdout_copy" / "holdout_copy.bsp"
+    hold.parent.mkdir()
+    for suffix in (".bsp", ".nav", ".txt"):
+        shutil.copy(BSP.with_suffix(suffix), hold.with_suffix(suffix))
+    config = TrainConfig(
+        curriculum="level2",
+        level2_train_maps=(str(BSP),),
+        level2_holdout_maps=(str(hold),),
+        level2_attackers=3,
+        level2_defenders=3,
+        level2_rounds=2,
+        level2_seconds=8.0,
+        level2_contract=True,
+        bc_episodes=1,
+        bc_steps=2,
+        bc_batch=64,
+        rollout_episodes=1,
+        ppo_epochs=1,
+        hidden=16,
+        level2_warm_start_floor=0.0,
+    )
+    run = tmp_path / "run"
+    stage = environments(config, run)[LEVEL2[0].name]
+    assert isinstance(stage, Level2Environment)
+    seen: list[Any] = []
+    update = stage._update
+
+    def recording(params: Any, opt_state: Any, batch: Any) -> Any:
+        seen.append(np.asarray(batch["actions"]))
+        return update(params, opt_state, batch)
+
+    stage._update = recording  # type: ignore[assignment]
+    stage.step(stage.start(None), 0)
+    actions = seen[-1]
+    rows = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
+    logged = next(r for r in reversed(rows) if r["phase"] == "ppo")
+    tables = _env().tables
+    orders = decode_orders(jnp.asarray(actions), tables, jnp.zeros(actions.shape[0], jnp.int32), contract=True)
+    assert orders.goal_kind is not None
+    sync = float(np.mean(np.asarray(orders.sync_with) >= 0))
+    utility = float(np.mean(np.asarray(orders.utility) != UTILITY_NONE))
+    groups = float(np.mean([len(set(row)) for row in np.asarray(orders.group).tolist()]))
+    assert logged["sync_share"] == round(sync, 6)
+    assert logged["utility_share"] == round(utility, 6)
+    assert logged["groups_mean"] == round(groups, 6)

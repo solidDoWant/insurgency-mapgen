@@ -77,6 +77,7 @@ from mapgen.sim.level2policy import (
     encode_orders,
     features,
     greedy,
+    head_shares,
     log_prob,
     masks_of,
     ppo_loss,
@@ -651,7 +652,6 @@ class Level2Environment:
             if not float(stats["updated"]):
                 break
             epochs += 1
-        actions = np.asarray(batch["actions"])
         self._log(
             {
                 "step": step + 1,
@@ -668,9 +668,7 @@ class Level2Environment:
                 "grad_norm": round(float(stats["grad_norm"]), 6),
                 "epochs": epochs,
                 "defend_share": round(float(np.mean([r["side"] for r in returns])), 6),
-                "groups_mean": round(float(np.mean([len(set(row)) for row in actions[:, :, 0].tolist()])), 6),
-                "sync_share": round(float(np.mean(actions[:, :, 5] > 0)), 6),
-                "utility_share": round(float(np.mean(actions[:, :, 6] > 0)), 6),
+                **head_shares(batch["actions"], self.net.contract),
             }
         )
         hall = state.hall

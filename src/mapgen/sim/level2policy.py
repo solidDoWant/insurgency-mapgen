@@ -29,17 +29,15 @@ import numpy as np
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxscripted import AttackTables
 from mapgen.sim.level2env import (
-    GOAL_KINDS,
-    GOAL_NONE,
     KNOB_NAMES,
     KNOB_RANGES,
     POSTURE_NONE,
     SETTING_NAMES,
-    URGENCIES,
     UTILITY_NONE,
     CommanderObs,
     Orders,
 )
+from mapgen.sim.ordercontract import GOAL_KINDS, GOAL_NONE, URGENCIES
 from mapgen.sim.settings import SETTING_RANGES
 
 GROUPS: Final = 4
@@ -52,39 +50,47 @@ DELAYS: Final = 8
 # commander orders no flashbang, so the head keeps its size.
 UTILITIES: Final = 1 + KINDS.index("launcher") + 1
 SYNCS: Final = GROUPS + 1
-HEAD_SIZES: Final = (GROUPS, SLOTS + 1, ROUTES + 1, POSTURES, DELAYS, SYNCS, UTILITIES, SLOTS + 1)
-HEAD_NAMES: Final = ("group", "area", "route", "posture", "delay", "sync", "utility", "utility_area")
+# The heads in their column order, with the size of each: the one source of the action layout. Encode, decode, the
+# network and the metrics all take a head's column by its name from these.
+HEADS: Final = (
+    ("group", GROUPS),
+    ("area", SLOTS + 1),
+    ("route", ROUTES + 1),
+    ("posture", POSTURES),
+    ("delay", DELAYS),
+    ("sync", SYNCS),
+    ("utility", UTILITIES),
+    ("utility_area", SLOTS + 1),
+)
 # The watch head: 0 is none, 1..GROUPS a group, then one class per area slot.
 WATCHES: Final = 1 + GROUPS + SLOTS
-CONTRACT_HEAD_SIZES: Final = (
-    GROUPS,
-    SLOTS + 1,
-    ROUTES + 1,
-    GOAL_KINDS,
-    len(URGENCIES),
-    DELAYS,
-    SYNCS,
-    WATCHES,
-    UTILITIES,
-    SLOTS + 1,
+# With the contract, the goal kind, urgency and watch heads replace the posture head.
+CONTRACT_HEADS: Final = (
+    ("group", GROUPS),
+    ("area", SLOTS + 1),
+    ("route", ROUTES + 1),
+    ("goal_kind", GOAL_KINDS),
+    ("urgency", len(URGENCIES)),
+    ("delay", DELAYS),
+    ("sync", SYNCS),
+    ("watch", WATCHES),
+    ("utility", UTILITIES),
+    ("utility_area", SLOTS + 1),
 )
-CONTRACT_HEAD_NAMES: Final = (
-    "group",
-    "area",
-    "route",
-    "goal_kind",
-    "urgency",
-    "delay",
-    "sync",
-    "watch",
-    "utility",
-    "utility_area",
-)
+HEAD_NAMES: Final = tuple(name for name, _ in HEADS)
+HEAD_SIZES: Final = tuple(size for _, size in HEADS)
+CONTRACT_HEAD_NAMES: Final = tuple(name for name, _ in CONTRACT_HEADS)
+CONTRACT_HEAD_SIZES: Final = tuple(size for _, size in CONTRACT_HEADS)
 
 
 def head_layout(contract: bool) -> tuple[tuple[str, ...], tuple[int, ...]]:
     """The names and sizes of the heads: with the contract's heads, or with the posture head."""
     return (CONTRACT_HEAD_NAMES, CONTRACT_HEAD_SIZES) if contract else (HEAD_NAMES, HEAD_SIZES)
+
+
+def head_columns(contract: bool) -> dict[str, int]:
+    """The column of each head in the actions, by name."""
+    return {name: k for k, name in enumerate(head_layout(contract)[0])}
 
 
 TOKEN: Final = 7
@@ -199,28 +205,30 @@ def _slot_of(tables: AttackTables, stage: Any, area: Any) -> Any:
 def encode_orders(orders: Orders, tables: AttackTables, stage: Any) -> Any:
     """Orders as class indices (R x P x heads, in the order of `head_layout`); anything outside the vocabulary maps
     to its nearest class. Orders with the contract's fields are written in the contract's heads."""
-    area = _slot_of(tables, stage, orders.area)
-    util_area = _slot_of(tables, stage, orders.utility_area)
-    delay = jnp.clip(jnp.round(orders.start_delay / DELAY_STEP), 0, DELAYS - 1)
-    head = [jnp.clip(orders.group, 0, GROUPS - 1), area, jnp.clip(orders.route + 1, 0, ROUTES)]
-    tail = [
-        jnp.clip(orders.utility, UTILITY_NONE, UTILITIES - 1),
-        util_area,
-    ]
-    sync = jnp.clip(orders.sync_with + 1, 0, SYNCS - 1)
-    if orders.goal_kind is None:
-        cols = [*head, jnp.clip(orders.posture, 0, POSTURES - 1), delay, sync, *tail]
-    else:
+    contract = orders.goal_kind is not None
+    cols = {
+        "group": jnp.clip(orders.group, 0, GROUPS - 1),
+        "area": _slot_of(tables, stage, orders.area),
+        "route": jnp.clip(orders.route + 1, 0, ROUTES),
+        "delay": jnp.clip(jnp.round(orders.start_delay / DELAY_STEP), 0, DELAYS - 1),
+        "sync": jnp.clip(orders.sync_with + 1, 0, SYNCS - 1),
+        "utility": jnp.clip(orders.utility, UTILITY_NONE, UTILITIES - 1),
+        "utility_area": _slot_of(tables, stage, orders.utility_area),
+    }
+    if contract:
         levels = jnp.asarray(URGENCIES, jnp.float32)
-        urgency = jnp.argmin(jnp.abs(orders.urgency[..., None] - levels), axis=-1)
         watch_slot = _slot_of(tables, stage, orders.watch_area)
-        watch = jnp.where(
+        cols["goal_kind"] = jnp.clip(orders.goal_kind, 0, GOAL_KINDS - 1)
+        cols["urgency"] = jnp.argmin(jnp.abs(orders.urgency[..., None] - levels), axis=-1)
+        cols["watch"] = jnp.where(
             orders.watch_group >= 0,
             1 + jnp.clip(orders.watch_group, 0, GROUPS - 1),
             jnp.where(watch_slot > 0, GROUPS + watch_slot, 0),
         )
-        cols = [*head, jnp.clip(orders.goal_kind, 0, GOAL_KINDS - 1), urgency, delay, sync, watch, *tail]
-    return jnp.stack([c.astype(jnp.int32) for c in cols], axis=-1)
+    else:
+        cols["posture"] = jnp.clip(orders.posture, 0, POSTURES - 1)
+    names, _ = head_layout(contract)
+    return jnp.stack([cols[name].astype(jnp.int32) for name in names], axis=-1)
 
 
 def decode_orders(actions: Any, tables: AttackTables, stage: Any, *, contract: bool = False) -> Orders:
@@ -233,33 +241,47 @@ def decode_orders(actions: Any, tables: AttackTables, stage: Any, *, contract: b
         )[..., 0]
         return jnp.where(slot > 0, picked, -1).astype(jnp.int32)
 
-    a = actions
-    if contract:
-        watch = a[..., 7]
-        return Orders(
-            a[..., 0].astype(jnp.int32),
-            area_of(a[..., 1]),
-            (a[..., 2] - 1).astype(jnp.int32),
-            jnp.full(a.shape[:-1], POSTURE_NONE, jnp.int32),
-            (a[..., 5] * DELAY_STEP).astype(jnp.float32),
-            (a[..., 6] - 1).astype(jnp.int32),
-            a[..., 8].astype(jnp.int32),
-            area_of(a[..., 9]),
-            goal_kind=jnp.where(a[..., 3] < GOAL_KINDS, a[..., 3], GOAL_NONE).astype(jnp.int32),
-            urgency=jnp.asarray(URGENCIES, jnp.float32)[jnp.clip(a[..., 4], 0, len(URGENCIES) - 1)],
-            watch_group=jnp.where((watch >= 1) & (watch <= GROUPS), watch - 1, -1).astype(jnp.int32),
-            watch_area=area_of(jnp.where(watch > GROUPS, watch - GROUPS, 0)),
-        )
-    return Orders(
-        a[..., 0].astype(jnp.int32),
-        area_of(a[..., 1]),
-        (a[..., 2] - 1).astype(jnp.int32),
-        a[..., 3].astype(jnp.int32),
-        (a[..., 4] * DELAY_STEP).astype(jnp.float32),
-        (a[..., 5] - 1).astype(jnp.int32),
-        a[..., 6].astype(jnp.int32),
-        area_of(a[..., 7]),
+    column = head_columns(contract)
+
+    def head(name: str) -> Any:
+        return actions[..., column[name]]
+
+    shared = (
+        head("group").astype(jnp.int32),
+        area_of(head("area")),
+        (head("route") - 1).astype(jnp.int32),
     )
+    tail = (
+        (head("delay") * DELAY_STEP).astype(jnp.float32),
+        (head("sync") - 1).astype(jnp.int32),
+        head("utility").astype(jnp.int32),
+        area_of(head("utility_area")),
+    )
+    if not contract:
+        return Orders(*shared, head("posture").astype(jnp.int32), *tail)
+    kind, watch = head("goal_kind"), head("watch")
+    return Orders(
+        *shared,
+        jnp.full(actions.shape[:-1], POSTURE_NONE, jnp.int32),
+        *tail,
+        goal_kind=jnp.where(kind < GOAL_KINDS, kind, GOAL_NONE).astype(jnp.int32),
+        urgency=jnp.asarray(URGENCIES, jnp.float32)[jnp.clip(head("urgency"), 0, len(URGENCIES) - 1)],
+        watch_group=jnp.where((watch >= 1) & (watch <= GROUPS), watch - 1, -1).astype(jnp.int32),
+        watch_area=area_of(jnp.where(watch > GROUPS, watch - GROUPS, 0)),
+    )
+
+
+def head_shares(actions: Any, contract: bool) -> dict[str, float]:
+    """The training log's order metrics of a batch of actions (N x P x heads): the mean number of distinct groups per
+    row, and the share of orders with a sync and with a utility. The columns are taken by head name."""
+    a = np.asarray(actions)
+    column = head_columns(contract)
+    groups = [len(set(row)) for row in a[..., column["group"]].reshape(-1, a.shape[-2]).tolist()]
+    return {
+        "groups_mean": round(float(np.mean(groups)), 6),
+        "sync_share": round(float(np.mean(a[..., column["sync"]] > 0)), 6),
+        "utility_share": round(float(np.mean(a[..., column["utility"]] > 0)), 6),
+    }
 
 
 def log_prob(logits: tuple[Any, ...], actions: Any) -> Any:
@@ -360,8 +382,10 @@ def ppo_loss(
 
 __all__ = [
     "CONTEXT",
+    "CONTRACT_HEADS",
     "CONTRACT_HEAD_NAMES",
     "CONTRACT_HEAD_SIZES",
+    "HEADS",
     "HEAD_NAMES",
     "HEAD_SIZES",
     "TOKEN",
@@ -375,7 +399,9 @@ __all__ = [
     "entropy",
     "features",
     "greedy",
+    "head_columns",
     "head_layout",
+    "head_shares",
     "log_prob",
     "masks_of",
     "ppo_loss",

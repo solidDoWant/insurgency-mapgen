@@ -88,6 +88,7 @@ from mapgen.sim.jaxstock import stock_defenders, stock_params, stock_state, stoc
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
 from mapgen.sim.map import SimMap
+from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_KINDS, GOAL_LEAVE, GOAL_MOVE, GOAL_NONE, GOAL_TAKE, URGENCIES
 from mapgen.sim.policy import DECISION_STEP, TeamObservations
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import ROUND_SERVER, GameSettings, sample_settings
@@ -96,12 +97,6 @@ from mapgen.sim.walks import walk_graph
 from mapgen.sim.weapon_stats import KIT_WIDTH
 
 POSTURE_NONE, POSTURE_AGGRESSIVE, POSTURE_CAUTIOUS, POSTURE_HOLD, POSTURE_OVERWATCH = range(5)
-# The goal kinds of the level contract (`docs/design/level-contract.md`). With `Level2Config.contract` on they
-# replace the postures: an order is a goal kind, an urgency and an optional watch.
-GOAL_NONE, GOAL_MOVE, GOAL_TAKE, GOAL_HOLD, GOAL_LEAVE = range(5)
-GOAL_KINDS: Final = 5
-# The urgencies an order can carry: the price of time against the bot's own safety, read by level 1 only.
-URGENCIES: Final = (0.0, 0.5, 1.0)
 # A utility order is `UTILITY_NONE`, or 1 + the index of an explosive kind (`mapgen.sim.explosive_use.KINDS`).
 UTILITY_NONE: Final = 0
 # What each agent carries in a stage with explosives: the one fixed kit.
