@@ -289,3 +289,43 @@ def test_the_plugin_names_the_steps_the_reader_knows() -> None:
 def test_a_malformed_reload_press_line_stops_the_read(line: str) -> None:
     with pytest.raises(MeasureError):
         read_measurements([line], CLASSES)
+
+
+def _function(source: str, name: str) -> str:
+    """The body of the plugin function `name`, up to the next top-level closing brace."""
+    found = re.search(rf"\n[\w ]+ {name}\([^)]*\)\n\{{\n(.*?)\n\}}\n", source, re.S)
+    assert found is not None, name
+    return found.group(1)
+
+
+def test_a_sprint_try_sets_the_forward_move_that_the_measure_command_zeroes() -> None:
+    magazine = (SOURCEMOD / "mapgen_magazine.inc").read_text()
+    measure = (SOURCEMOD / "mapgen_measure.inc").read_text()
+    # The puppet moves from the command's forward move, not from the forward button.
+    assert "vel[0] = MOVE_INPUT;" in _function(magazine, "ReloadPressSprint")
+    act = _function(magazine, "ReloadPressAct")
+    assert act.count("ReloadPressSprint(buttons, vel);") == 2
+    assert "ReloadPressAct(client, buttons, vel, now, map, uid);" in _function(measure, "MeasureRunCmd")
+
+
+def test_a_throw_try_waits_for_live_grenades_of_the_try_before() -> None:
+    magazine = (SOURCEMOD / "mapgen_magazine.inc").read_text()
+    grenade = (SOURCEMOD / "mapgen_grenade.inc").read_text()
+    throws = _function(magazine, "ReloadPressThrows")
+    assert "RELOAD_PRESS_THROW" in throws
+    assert "RELOAD_PRESS_SPRINT_THROW" in throws
+    wait = _function(grenade, "GrenadeWaitClear")
+    assert "!GrenadeKind(g_tryKind[t]) && !ReloadPressThrows(t)" in wait
+    assert "ReloadPressThrows(t) ? RELOAD_PRESS_CLEAR" in wait
+
+
+def test_the_fire_and_throw_steps_skip_a_weapon_that_loads_round_by_round() -> None:
+    magazine = (SOURCEMOD / "mapgen_magazine.inc").read_text()
+    measure = (SOURCEMOD / "mapgen_measure.inc").read_text()
+    act = _function(magazine, "ReloadPressAct")
+    assert "bool magazineOnly = press == RELOAD_PRESS_FIRE || press == RELOAD_PRESS_THROW;" in act
+    assert "magazineOnly && ReloadPressRoundByRound(g_tryWeapon[t])" in act
+    assert "magazineOnly && g_reloadPressRises > 1" in act
+    assert act.count('MeasureSkipStep(client, "round_by_round");') == 2
+    # A reload try that sees a second clip rise tells the reload-press steps.
+    assert re.search(r"if \(roundByRound\)\s*\{\s*ReloadPressNoteRoundByRound\(g_tryWeapon\[t\]\);", measure)
