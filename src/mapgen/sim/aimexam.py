@@ -66,7 +66,7 @@ from mapgen.sim.settings import HUMAN_LIMITS_VERSION_OFFSET
 from mapgen.sim.target_styles import STYLES
 
 SCHEMA_NAME: Final = "aim_exam"
-SCHEMA_VERSION: Final = 6
+SCHEMA_VERSION: Final = 7
 RESULTS_NAME: Final = "aim_exam.json"
 KINDS: Final = AIM_KINDS
 EXAM_SEED: Final = 20262
