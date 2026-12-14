@@ -245,7 +245,9 @@ def test_a_run_with_the_critic_trains_resumes_and_plays_without_it(tmp_path: Pat
     assert obs.team_truth is None
     task = Task("take", min(a.id for a in env.sim_map.areas))
     for factory in (policy_factory(params), policy_factory(params, AreaNet(critic_width=level1.critic_width()))):
-        action = factory(env, task)(obs)
+        play = factory(env, task)
+        play(obs)  # The first call is the scripted opening; the second runs the trained network.
+        action = play(env.observation())
         assert isinstance(action, Action)
         assert np.asarray(action.kind).shape == np.asarray(obs.alive).shape
 
