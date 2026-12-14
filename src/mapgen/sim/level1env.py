@@ -129,7 +129,7 @@ from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.loadout import ENGAGEMENT_CLASS
 from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.movement import RUN_SPEED
-from mapgen.sim.ordercontract import URGENCIES
+from mapgen.sim.ordercontract import URGENCIES, UTILITY_DEADLINE
 from mapgen.sim.policy import DECISION_STEP, ENGAGEMENT_CLASSES, TeamObservations, TeamOrders
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
@@ -146,6 +146,7 @@ from mapgen.sim.settings import (
 )
 from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.teamchannels import CHANNELS
+from mapgen.sim.utilityorder import ordered_item_went_off
 
 LEARNER_TEAM, OPPONENT_TEAM = 2, 3
 # The most areas of a route or a room in one goal.
@@ -1156,6 +1157,9 @@ class Level1Env:
         self._area_row = {a: k for k, a in enumerate(self._area_order)}
         # With the contract on: each team's held orders, R x L (None: no order yet).
         self._held: dict[int, list[list[HeldOrder | None]]] = {}
+        # With the contract on: each team's utility order (none: no entry), as its kind (an `explosive_use.KINDS`
+        # index), area Y, the tick it arrived and, R x L, the tick its item went off in Y in time (-1: not yet).
+        self._utility: dict[int, tuple[int, int, int, np.ndarray[Any, Any]]] = {}
         # With the contract on: each team's memory of the dropped items its bots saw. No drops are played here yet, so
         # nothing feeds it and it has no gun catalogue.
         self._known_items: dict[int, KnownItems] = {}
@@ -2263,6 +2267,51 @@ class Level1Env:
         graph = self._nav_graph
         area = self.batch.area_ids[:, self._team_players(team)]
         self._held[team] = [[hold_order(order, int(a), self.time, graph) for a in row] for row in area]
+        self._utility.pop(team, None)
+        if order.utility_kind is not None:
+            kind = EXPLOSIVE_KINDS.index(order.utility_kind)
+            self._utility[team] = (kind, order.utility_area, int(self.batch.tick), np.full(area.shape, -1, np.int64))
+
+    def utility_done_seconds(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
+        """R x L: for each bot of `team`, the seconds from its utility order's arrival to the tick an item of the
+        ordered kind that it threw went off in nav area Y, when that came within `UTILITY_DEADLINE`; NaN where the
+        bot holds no utility order or the order is not done (`mapgen.sim.utilityorder`)."""
+        rounds, count = self.config.rounds, len(self._team_players(team))
+        if team not in self._utility:
+            return np.full((rounds, count), np.nan)
+        _, _, since, done = self._utility[team]
+        return np.where(done >= 0, (done - since) * TICK, np.nan)
+
+    def has_utility_order(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
+        """R x L: whether each bot of `team` holds a utility order."""
+        return np.full((self.config.rounds, len(self._team_players(team))), team in self._utility)
+
+    def _watch_utility(self) -> None:
+        """Mark each utility order whose item went off in Y within `UTILITY_DEADLINE` of its arrival."""
+        hook = next(
+            (
+                own
+                for h, own in zip(self.batch.hooks, self.batch.hook_state, strict=True)
+                if isinstance(h, JaxExplosives)
+            ),
+            None,
+        )
+        if hook is None:
+            return
+        for team, (kind, area, since, done) in self._utility.items():
+            players = self._team_players(team)
+            went, tick = ordered_item_went_off(
+                hook,
+                np.asarray(self.batch.geometry.ids),
+                len(self.batch.team),
+                players,
+                self.batch.area_ids[:, players],
+                since,
+                kind,
+                area,
+            )
+            new = went & (done < 0) & ((tick - since) * TICK <= UTILITY_DEADLINE + 1e-6)
+            done[new] = tick[new]
 
     def order_urgency(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
         """R x L: the urgency of the order each bot of `team` holds now, 0 where it holds no goal."""
@@ -2367,6 +2416,8 @@ class Level1Env:
             died |= tick_died
             self._credit_tick(credit, kills, mates)
             self._log_killers(tick_died)
+        if self._utility:
+            self._watch_utility()
         if self.config.level0_state:
             moved = np.linalg.norm(np.asarray(state["positions"])[:, self._players, :2] - start, axis=-1)
             self._track.advance(self._orders, moved, self.time, self._ticks * TICK, died[:, self._players])

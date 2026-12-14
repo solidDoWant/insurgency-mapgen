@@ -175,7 +175,7 @@ The observation of one bot at one decision step has fixed-size parts. Positions 
 | Knobs | the bot's own level-0 skill knobs (item 10) | 4 |
 | Server settings | the sampled settings of item 11 that change level 1 (friendly fire, `bot_damage`, respawn delay, resupply delay and penalty) | 6 |
 | Goal | kind (one-hot over the four goals), the centre of X, the urgency, the next 3 waypoints of the route (the route of the order, else the shortest nav path to X), the watch point and its flag, time since the order started | 17; with `Level1Config.contract`: + urgency, watch and flag (reserved) |
-| Utility order | kind (one-hot), the relative centre of Y, the age of the order | reserved |
+| Utility order | kind (one-hot), the relative centre of Y, the age of the order | with `Level1Config.contract` |
 | Kit and items | resupply-zone flag, seconds until the resupply is ready, the budget, a kit-change flag, the allowed-item summary of the class, up to 4 known dropped items (position, seconds since seen, in sight, kind, class, fill, grenade kind and count, not found). Never an item id. | reserved |
 | Nearby areas | the 16 nearest areas by path length: the per-area features of the next section, as one set read by attention | 16 x 15 |
 | Enemies | up to 4: relative position, seen now, time since last seen | 4 x 5 |
@@ -266,7 +266,7 @@ The action is factored into heads. Each head is a categorical choice. A mask rem
 | Primitive | none, pie a corner, peek, strafe and shoot, each to the left or the right, at the aim point | no aim point |
 | Primitive hold | 0.4, 1, 2, 4 seconds (part of the "same primitive" test, so a repeated order does not reset it) | no primitive |
 | Reload | no, yes | gun full, or no magazine with rounds. A reload under a sprint is masked once the `allow_reload_*` values of the stock theater are measured; until then the conflict table lets the reload run at run speed. |
-| Throw | none, frag, smoke, flash, each at an enemy slot's area or a nearby area. With `Level1Config.contract` on, it also carries out the utility order of level 2 (contract switch, reserved). | none held, throw table refuses, or switch off. With the contract on, there is no reserve mask. |
+| Throw | none, frag, smoke, flash, each at an enemy slot's area or a nearby area. With `Level1Config.contract` on, it also carries out the utility order of level 2. | none held, throw table refuses, or switch off. With the contract on, there is no reserve mask. |
 | Pickup (contract switch, reserved) | none, or one of the 4 known-item slots | empty slots |
 | Kit (contract switch, reserved; asked at the first spawn, at a death and at a ready resupply, not at 10 Hz) | a pointer over candidate item rows for one slot kind at a time | items the class does not allow, items that cost more than the budget left |
 
@@ -440,7 +440,7 @@ The exam observations put names on what the bots did. They are information only.
 | Grenade landing | Per throw: the share of the blast at the target and the seconds the grenade lay before the blast. |
 | Intent error | The distance of the bot from level 0's route point and the angle of its view from the ordered aim point, with an alert (over the level-0 exam limits, or more than 25% over the earlier checkpoint). |
 | Progress under fire (contract switch, reserved) | A take or move route crosses the sight line of one shooting opponent, at u = 0 and u = 1. The path progress in the first 10 s, the goal-done rate and the damage taken. Rule 8 grades the first two. |
-| Utility orders (contract switch, reserved) | The share of utility orders done, and the time to done. |
+| Utility orders (contract switch) | A take goal on X with a utility order on X, of each kind that the stage turns on, against a scripted holder. The share of utility orders done, and the mean and median time to done. No pass rule reads it. |
 | Explosive share (contract switch, reserved) | The share of kits with explosives, for each class. |
 | Repeated pickup (contract switch, reserved) | Pickup orders within the search radius of the same bot's `not found` spot in the last 30 s with no sighting since. |
 

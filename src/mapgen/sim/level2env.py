@@ -52,7 +52,7 @@ from scipy.sparse.csgraph import dijkstra
 
 from mapgen.sim import weapon_stats
 from mapgen.sim.core import TICK, AgentSpec
-from mapgen.sim.explosive_use import GONE_OFF, KINDS
+from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
@@ -114,6 +114,7 @@ from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import ROUND_SERVER, GameSettings, sample_settings
 from mapgen.sim.sightings import KnownEnemies, SightingQueue
 from mapgen.sim.skill_params import SkillParams
+from mapgen.sim.utilityorder import ordered_item_went_off
 from mapgen.sim.walks import walk_graph
 from mapgen.sim.weapon_stats import KIT_WIDTH
 
@@ -1174,18 +1175,17 @@ class Level2Env:
         st = side.status
         pending = st["utility_status"] == UTILITY_STATUS_PENDING
         if self._throws and pending.any():
-            hook = self.batch.hook_state[1]
-            slots = np.asarray(hook["command_state"]).shape[1] - len(self.batch.team) + side.players
-            went_off = np.asarray(hook["command_state"])[:, slots] == GONE_OFF
-            since = np.asarray(hook["command_tick"])[:, slots] >= st["utility_since"]
-            kind = np.asarray(hook["command_kind"])[:, slots] == st["utility_kind"] - 1
-            ids = np.asarray(self.batch.geometry.ids)
-            landed = ids[np.asarray(hook["command_target"])[:, slots]]
-            if "local" in hook:
-                # A cooked grenade that goes off in the hand lands where its holder stands.
-                local = np.asarray(hook["local"])[:, slots]
-                landed = np.where(local, self.batch.area_ids[:, side.players], landed)
-            done = pending & went_off & since & kind & (landed == st["utility_area"])
+            went_off, _ = ordered_item_went_off(
+                self.batch.hook_state[1],
+                np.asarray(self.batch.geometry.ids),
+                len(self.batch.team),
+                side.players,
+                self.batch.area_ids[:, side.players],
+                st["utility_since"],
+                st["utility_kind"] - 1,
+                st["utility_area"],
+            )
+            done = pending & went_off
             st["utility_status"] = np.where(done, UTILITY_STATUS_DONE, st["utility_status"]).astype(np.int32)
         pending = st["utility_status"] == UTILITY_STATUS_PENDING
         late = (self.batch.tick - st["utility_since"]) * TICK >= UTILITY_DEADLINE - 1e-6

@@ -1,0 +1,186 @@
+"""Utility orders in level 1: done when the ordered item goes off in nav area Y in time, paid once, and reported by
+the exam."""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim import level1env
+from mapgen.sim.explosive_use import KINDS
+from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.level1env import Action, Level1Env, Level1Episode, Observation
+from mapgen.sim.level1exam import Task, scripted_benchmark, skill_knobs
+from mapgen.sim.level1order import GoalOrder
+from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
+from mapgen.sim.level1trainer import Demonstrator, Rewards, play_recorded
+from mapgen.sim.level1utility import NO_UTILITY, utility_orders
+from mapgen.sim.ordercontract import UTILITY_DEADLINE
+from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.test_level1env import _config, _region_map, _tables
+from tests.sim.test_level1policy import _two_away
+from tests.sim.test_level1trainer import LEVEL1, _sim
+from tests.sim.test_level1trainer import _tables as _trainer_tables
+
+pytestmark = pytest.mark.xdist_group("level1trainer")
+
+SMOKE, FRAG = KINDS.index("smoke"), KINDS.index("frag")
+UTILITY_ONLY = Rewards(dealt=0.0, taken=0.0, teammates=0.0, goal=0.0, time=0.0, team_share=0.0)
+
+
+def _ordered(seconds: float = 6.0) -> tuple[Level1Env, int, int]:
+    config = replace(_config(0, contract=True, heads=True, area_rows=6), episode_seconds=seconds)
+    env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+    start = int(np.asarray(env.observation().area)[0, 0])
+    y = _two_away(env, start)
+    env.set_order(GoalOrder("hold", start, utility_kind="smoke", utility_area=y))
+    return env, start, y
+
+
+def _thrower(env: Level1Env, kind: int, area: int, at_tick: int = 0) -> Callable[[Observation], Action]:
+    """The scripted policy, but its only throw is `kind` at `area` at the first decision from `at_tick`."""
+    scripted = ScriptedLevel1Policy(env)
+    thrown = [False]
+
+    def policy(obs: Observation) -> Action:
+        action = scripted(obs)
+        fire = not thrown[0] and int(env.batch.tick) >= at_tick
+        thrown[0] |= fire
+        shape = np.asarray(obs.alive).shape
+        orders = action.orders._replace(
+            throw_kind=jnp.full(shape, kind if fire else -1, jnp.int32),
+            throw_area=jnp.full(shape, area if fire else -1, jnp.int32),
+            throw_only=jnp.full(shape, fire, jnp.bool_),
+        )
+        return action._replace(orders=orders)
+
+    return policy
+
+
+def _blast_tick(env: Level1Env) -> int:
+    """The tick the learner's own command went off, read from the explosives hook."""
+    own = next(o for h, o in zip(env.batch.hooks, env.batch.hook_state, strict=True) if isinstance(h, JaxExplosives))
+    slot = np.asarray(own["command_state"]).shape[1] - len(env.batch.team) + int(env._players[0])
+    return int(np.asarray(own["blast_tick"])[0, slot])
+
+
+def test_a_scripted_utility_order_is_done_when_its_smoke_goes_off_in_y() -> None:
+    env, _, _ = _ordered()
+    env.play(ScriptedLevel1Policy(env), seconds=1.0)
+    assert np.isnan(env.utility_done_seconds()).all()
+    env.play(ScriptedLevel1Policy(env), seconds=5.0)
+    done = env.utility_done_seconds()
+    assert env.has_utility_order().all()
+    assert np.isfinite(done).all()
+    np.testing.assert_allclose(done, _blast_tick(env) * 0.1)
+    assert (done <= UTILITY_DEADLINE).all()
+
+
+def test_an_item_that_goes_off_outside_y_does_not_do_the_order() -> None:
+    env, start, y = _ordered()
+    graph = env.sim_map.graph()
+    other = next(n for n in sorted(graph.successors(start)) if n not in (start, y))
+    env.play(_thrower(env, SMOKE, other), seconds=5.0)
+    assert _blast_tick(env) > 0
+    assert np.isnan(env.utility_done_seconds()).all()
+
+
+def test_an_item_of_another_kind_does_not_do_the_order() -> None:
+    env, _, y = _ordered()
+    env.play(_thrower(env, FRAG, y), seconds=5.0)
+    assert _blast_tick(env) > 0
+    assert np.isnan(env.utility_done_seconds()).all()
+
+
+@pytest.mark.parametrize("ticks_short", [0, 1])
+def test_an_item_that_goes_off_after_the_deadline_does_not_do_the_order(
+    ticks_short: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probe, _, y = _ordered()
+    probe.play(_thrower(probe, SMOKE, y), seconds=5.0)
+    landed = _blast_tick(probe)  # the order arrived at tick 0
+    # The deadline is a starting value; setting it to the landing tick, or one tick less, tests the boundary.
+    monkeypatch.setattr(level1env, "UTILITY_DEADLINE", (landed - ticks_short) * 0.1)
+    env, _, _ = _ordered()
+    env.play(_thrower(env, SMOKE, y), seconds=5.0)
+    assert _blast_tick(env) == landed
+    done = env.utility_done_seconds()
+    if ticks_short:
+        assert np.isnan(done).all()
+    else:
+        np.testing.assert_allclose(done, landed * 0.1)
+
+
+def _recorded(rewards: Rewards, utility: str | None) -> tuple[Any, ...]:
+    sim = _sim()
+    areas = sorted(a.id for a in sim.areas)
+    area = areas[0]
+    tasks = (Task("take", area, 0.0, utility_kind=utility, utility_area=area), Task("hold", area, 0.0))
+    episode = Level1Episode(skill_knobs("mid", 1, 0) + skill_knobs("mid", 1, 1), ROUND_SERVER)
+    config = replace(LEVEL1, contract=True, heads=True, combat=False, rounds=2, episode_seconds=5.0)
+
+    def other(env: object, task: Task) -> Level1Policy:
+        return ScriptedLevel1Policy(env, task.area)  # type: ignore[arg-type]
+
+    return play_recorded(sim, config, Demonstrator, other, tasks, episode, 5, _trainer_tables(), rewards)
+
+
+def test_a_done_utility_order_pays_utility_done_once_at_its_step() -> None:
+    *_, reward, _ = _recorded(UTILITY_ONLY, "smoke")
+    # A bot killed before its smoke goes off is not paid, so not every round pays; a paying round pays once.
+    paid = np.count_nonzero(reward, axis=0)
+    assert paid.sum() >= 1
+    assert paid.max() == 1
+    np.testing.assert_allclose(reward[reward != 0], 0.5)
+    none = _recorded(UTILITY_ONLY, None)[4]
+    assert not none.any()
+    zero = _recorded(replace(UTILITY_ONLY, utility_done=0.0), "smoke")[4]
+    assert not zero.any()
+
+
+CONTRACT = replace(LEVEL1, contract=True, heads=True, rounds=2, episode_seconds=5.0)
+
+
+def _report(config: Any = CONTRACT, policy: Any = scripted_benchmark) -> dict[str, Any]:
+    return utility_orders(
+        policy, [_sim()], config, settings=ROUND_SERVER, games=4, seed=11, tables_for=lambda _m: _trainer_tables()
+    )
+
+
+def test_the_exam_reports_the_share_of_utility_orders_done_and_the_time_to_done() -> None:
+    report = _report()
+    assert report["orders"] == 4
+    assert report["done"] == 4
+    assert report["share_done"] == 1.0
+    assert report["deadline"] == UTILITY_DEADLINE
+    seconds = report["seconds_to_done"]
+    assert 0.0 < seconds["median"] <= UTILITY_DEADLINE
+    assert math.isfinite(seconds["mean"])
+    assert json.dumps(report, sort_keys=True) == json.dumps(_report(), sort_keys=True)
+
+
+def test_a_policy_that_never_throws_does_none_of_its_utility_orders() -> None:
+    def never(env: Level1Env, task: Task) -> Level1Policy:
+        scripted = ScriptedLevel1Policy(env, task.area)
+        # The scripted policy throws a held utility order, so hiding it leaves the move alone.
+        return lambda obs: scripted(obs._replace(utility_kind=jnp.zeros_like(obs.utility_kind)))
+
+    report = _report(policy=never)
+    assert report["orders"] == 4
+    assert report["done"] == 0
+    assert report["share_done"] == 0.0
+    assert report["seconds_to_done"] is None
+
+
+def test_a_stage_without_utility_explosives_reports_not_measured() -> None:
+    stage = CONTRACT.stage
+    features = stage.features
+    off = replace(features, explosives=replace(features.explosives, frag=False, smoke=False, flash=False), flash=False)
+    assert _report(replace(CONTRACT, stage=replace(stage, features=off))) == {"not_measured": NO_UTILITY}
