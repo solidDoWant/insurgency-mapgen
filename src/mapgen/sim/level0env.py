@@ -289,6 +289,12 @@ class Level0Config:
     guns: str = "off"
     weapon: str = level0guns.DEFAULT_WEAPON
     gun: Gun | None = field(default=None, compare=False, repr=False)
+    # With `guns` aim or full: play the launcher of this row of the launcher table (`mapgen.sim.launchers`, for
+    # example ``weapon_rpg7`` or ``weapon_m203_he+underbarrel_m203_he``) in place of `weapon`'s gun: one round in
+    # the gun, the launcher's reload and spread, and a draw at the start that costs its switch time. `IntentArrays
+    # .switch` puts it away or takes it out again, each time costing the switch time; nothing fires while it is
+    # away. None: no launcher.
+    launcher: str | None = None
     # With `guns` full: the share of episodes (0 to 1) whose gun starts with a clip drawn uniformly from 1 to the
     # magazine size (the bot's estimate starts right), so a bot meets an empty gun early in an episode.
     start_rounds: float = 0.0
@@ -410,11 +416,13 @@ class Level0Config:
             raise Level0EnvError(f"guns must be one of {list(level0guns.GUN_MODES)}, not {self.guns!r}")
         if not 0.0 <= self.start_rounds <= 1.0:
             raise Level0EnvError(f"start_rounds must be a share from 0 to 1, not {self.start_rounds}")
+        if self.launcher is not None and self.guns == "off":
+            raise Level0EnvError("a launcher needs a gun: set guns to aim or full")
         if self.guns != "off":
             if abs(self.dt - TICK) > 1e-9:
                 raise Level0EnvError(f"a gun plays in steps of {TICK} s, not dt {self.dt}")
             try:
-                level0guns.learner_gun(self.weapon, self.gun)
+                level0guns.learner_gun(self.weapon, self.gun, self.launcher)
             except ValueError as error:
                 raise Level0EnvError(str(error)) from error
 
@@ -1427,9 +1435,12 @@ def _gun_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
     """The gun's fields of a new batch: none with `guns` off."""
     if config.guns == "off":
         return {}
-    tables, gun = level0guns.initial(level0guns.learner_gun(config.weapon, config.gun), config.batch)
+    played = level0guns.learner_gun(config.weapon, config.gun, config.launcher)
+    tables, gun = level0guns.initial(played, config.batch)
     if config.guns == "full" and config.start_rounds > 0.0:
         gun = level0guns.partial_start(tables, gun, config.start_rounds, key)
+    if config.launcher is not None:
+        gun = level0guns.with_launcher(gun, config.launcher)
     return {
         "gun": gun,
         "gun_table": tables,
@@ -1437,7 +1448,7 @@ def _gun_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
         "recoil": level0recoil.initial(config.batch),
         "recoil_table": level0recoil.table_of(
             config.weapon,
-            cycle=level0guns.learner_gun(config.weapon, config.gun).cycle,
+            cycle=played.cycle,
             weight=kit_values.weapon_kit_weight(kit_values.load(), config.weapon) if config.recoil_by_weight else None,
         ),
     }
@@ -1546,6 +1557,11 @@ def leaned_points(motor: MotorState) -> tuple[jax.Array, jax.Array]:
     return shot, head
 
 
+def _with_switch_history(past: IntentArrays, config: Level0Config) -> IntentArrays:
+    """The intent history with a switch column when the stage plays a launcher, else without."""
+    return past if config.launcher is None else past._replace(switch=jnp.zeros(past.fire.shape, jnp.bool_))
+
+
 def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[IntentArrays, IntentArrays, Any]:
     """The new intent history, the intent applied this step (held back by the decision noise) and its lag.
 
@@ -1556,6 +1572,10 @@ def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[
         action = action._replace(lean=None)
     elif action.lean is None:
         action = action._replace(lean=jnp.zeros(state.history.lean.shape[1:], jnp.int32))
+    if state.history.switch is None:
+        action = action._replace(switch=None)
+    elif action.switch is None:
+        action = action._replace(switch=jnp.zeros(state.history.switch.shape[1:], jnp.bool_))
     scripted = action.view_change is None
     if scripted:
         action = action._replace(view_change=state.history.view_change[0])
@@ -1898,6 +1918,7 @@ def _play_step(
             reload=applied.reload,
             sees=visible & state.has_target,
             key=k_gun,
+            switch=applied.switch,
         )
         recoil, kick = level0recoil.after_shots(
             state.recoil_table,
@@ -2565,7 +2586,9 @@ def _draw(
         target_route=target_route,
         target_next=jnp.zeros(batch, jnp.int32),
         decision_noise=noise,
-        history=past if not config.lean else past._replace(lean=jnp.zeros(past.fire.shape, jnp.int32)),
+        history=_with_switch_history(
+            past if not config.lean else past._replace(lean=jnp.zeros(past.fire.shape, jnp.int32)), config
+        ),
         lag=jnp.zeros(batch, jnp.int32),
         centers=centers,
         area_count=episode_count,

@@ -48,6 +48,29 @@
           "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
+      "interim": {
+        "reload_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
+          "unit": "seconds",
+          "value": 1.25
+        },
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        },
+        "switch_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
+          "unit": "seconds",
+          "value": 2.25
+        }
+      },
       "projectile": {
         "gravity": {
           "note": "a rocket flies with no gravity unless the theater sets RocketGravity",
@@ -187,6 +210,29 @@
           "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
+      "interim": {
+        "reload_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
+          "unit": "seconds",
+          "value": 1.25
+        },
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        },
+        "switch_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
+          "unit": "seconds",
+          "value": 2.25
+        }
+      },
       "projectile": {
         "fusetime": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -319,6 +365,29 @@
           "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
+      "interim": {
+        "reload_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
+          "unit": "seconds",
+          "value": 1.25
+        },
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        },
+        "switch_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
+          "unit": "seconds",
+          "value": 2.25
+        }
+      },
       "projectile": {
         "fusetime": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -445,6 +514,29 @@
         "switch_time": {
           "ops_issue": 3114,
           "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "interim": {
+        "reload_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
+          "unit": "seconds",
+          "value": 1.25
+        },
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        },
+        "switch_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
+          "unit": "seconds",
+          "value": 2.25
         }
       },
       "projectile": {
@@ -609,6 +701,29 @@
           "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
+      "interim": {
+        "reload_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
+          "unit": "seconds",
+          "value": 1.25
+        },
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        },
+        "switch_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
+          "unit": "seconds",
+          "value": 2.25
+        }
+      },
       "projectile": {
         "fusetime": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -721,6 +836,29 @@
         "switch_time": {
           "ops_issue": 3114,
           "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "interim": {
+        "reload_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
+          "unit": "seconds",
+          "value": 1.25
+        },
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        },
+        "switch_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
+          "unit": "seconds",
+          "value": 2.25
         }
       },
       "projectile": {
@@ -840,6 +978,29 @@
           "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
+      "interim": {
+        "reload_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
+          "unit": "seconds",
+          "value": 1.25
+        },
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        },
+        "switch_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
+          "unit": "seconds",
+          "value": 2.25
+        }
+      },
       "projectile": {
         "fusetime": {
           "file": "theater_tug_nvg_default.theater",
@@ -951,6 +1112,29 @@
         "switch_time": {
           "ops_issue": 3114,
           "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "interim": {
+        "reload_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
+          "unit": "seconds",
+          "value": 1.25
+        },
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        },
+        "switch_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
+          "unit": "seconds",
+          "value": 2.25
         }
       },
       "projectile": {
@@ -1077,6 +1261,29 @@
         "switch_time": {
           "ops_issue": 3114,
           "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "interim": {
+        "reload_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
+          "unit": "seconds",
+          "value": 1.25
+        },
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        },
+        "switch_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
+          "unit": "seconds",
+          "value": 2.25
         }
       },
       "projectile": {
@@ -1242,6 +1449,29 @@
           "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
+      "interim": {
+        "reload_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
+          "unit": "seconds",
+          "value": 1.25
+        },
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        },
+        "switch_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
+          "unit": "seconds",
+          "value": 2.25
+        }
+      },
       "projectile": {
         "fusetime": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -1358,6 +1588,29 @@
         "switch_time": {
           "ops_issue": 3114,
           "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "interim": {
+        "reload_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
+          "unit": "seconds",
+          "value": 1.25
+        },
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        },
+        "switch_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
+          "unit": "seconds",
+          "value": 2.25
         }
       },
       "projectile": {
@@ -1493,6 +1746,29 @@
           "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
+      "interim": {
+        "reload_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
+          "unit": "seconds",
+          "value": 1.25
+        },
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        },
+        "switch_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
+          "unit": "seconds",
+          "value": 2.25
+        }
+      },
       "projectile": {
         "fusetime": {
           "file": "theater_tug_39_custom_weapon.theater",
@@ -1581,6 +1857,29 @@
         "switch_time": {
           "ops_issue": 3114,
           "reason": "not measured yet: seconds to switch to or from the launcher"
+        }
+      },
+      "interim": {
+        "reload_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
+          "unit": "seconds",
+          "value": 1.25
+        },
+        "spread_angle": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+          "unit": "degrees",
+          "value": 0.0
+        },
+        "switch_time": {
+          "interim": true,
+          "ops_issue": 3114,
+          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
+          "unit": "seconds",
+          "value": 2.25
         }
       },
       "projectile": {

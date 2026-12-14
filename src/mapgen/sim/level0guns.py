@@ -17,6 +17,7 @@ Recoil and the weapon's spread are in `mapgen.sim.level0recoil`; the motor turns
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from typing import Any, Final
 
@@ -25,6 +26,7 @@ import jax.numpy as jnp
 
 from mapgen.sim.guns import GUNS, Gun
 from mapgen.sim.jaxguns import GunTables, gun_state, gun_tables, gun_tick, magazines_carried
+from mapgen.sim.launchers import load_table
 from mapgen.sim.settings import DEFAULT_AMMO_NOISE
 
 GUN_MODES: Final = ("off", "aim", "full")
@@ -33,9 +35,43 @@ DEFAULT_WEAPON: Final = "weapon_m4a1"
 _NOISE: Final = replace(DEFAULT_AMMO_NOISE, under_fire=0.0)
 
 
-def learner_gun(weapon: str, override: Gun | None) -> Gun:
-    """The learner's gun: `override`, else the weapon's row of `GUNS`. Raises ValueError for an unknown weapon or a
-    gun with a value not measured yet."""
+def launcher_values(row: str) -> dict[str, float]:
+    """The numbers level 0 plays a launcher with, from its row of the launcher table: ``switch_time`` and
+    ``reload_time`` (seconds), ``spread_angle`` (degrees) and ``rounds`` (clips given at spawn and carried, at
+    least one). The timing and the spread are the table's interim values until a live run measures them."""
+    rows = load_table()
+    if row not in rows:
+        raise ValueError(f"unknown launcher {row!r}; the table has {', '.join(sorted(rows))}")
+    entry = rows[row]
+    rounds = entry["rounds"]
+    held = int(rounds["clips_at_spawn"]["value"]) + int(rounds["clips_carried"]["value"])
+    return {
+        **{name: float(cell["value"]) for name, cell in entry["interim"].items()},
+        "rounds": float(max(held, 1)),
+    }
+
+
+def launcher_gun(row: str) -> Gun:
+    """The launcher of table row `row` as a one-round gun: a shot is followed by the launcher's reload, and the
+    rounds it carries are its clips (the first one in the gun)."""
+    values = launcher_values(row)
+    reload = values["reload_time"]
+    return Gun(
+        cycle=reload,
+        magazine=1,
+        spares=int(values["rounds"]) - 1,
+        chamber=False,
+        tactical=reload,
+        empty=reload,
+        spread=math.radians(values["spread_angle"]),
+    )
+
+
+def learner_gun(weapon: str, override: Gun | None, launcher: str | None = None) -> Gun:
+    """The learner's gun: the launcher of table row `launcher`, else `override`, else the weapon's row of `GUNS`.
+    Raises ValueError for an unknown weapon or launcher or a gun with a value not measured yet."""
+    if launcher is not None:
+        return launcher_gun(launcher)
     gun = override if override is not None else GUNS.get(weapon)
     if gun is None:
         raise ValueError(f"unknown weapon {weapon!r}")
@@ -52,6 +88,19 @@ def initial(gun: Gun, batch: int) -> tuple[GunTables, dict[str, Any]]:
         tables = gun_tables([gun])
         state = gun_state([gun], tables, batch)
         return tables, {name: jnp.asarray(value) for name, value in state.items()}
+
+
+def with_launcher(g: dict[str, Any], row: str) -> dict[str, Any]:
+    """`g` with a launcher in hand: the launcher is drawn at the start, so it waits its switch time before the
+    first shot. The state holds the switch time, so `tick` charges it for each later switch too."""
+    switch = launcher_values(row)["switch_time"]
+    batch = g["wait"].shape[0]
+    return {
+        **g,
+        "wait": jnp.full_like(g["wait"], switch),
+        "out": jnp.ones((batch, 1), jnp.bool_),
+        "switch_seconds": jnp.full((batch, 1), switch, jnp.float32),
+    }
 
 
 def partial_start(tables: GunTables, g: dict[str, Any], share: float, key: Any) -> dict[str, Any]:
@@ -76,11 +125,28 @@ def run_dry_seconds(gun: Gun) -> float:
 
 
 def tick(
-    tables: GunTables, g: dict[str, Any], *, unlimited: Any, firing: Any, reload: Any, sees: Any, key: Any
+    tables: GunTables,
+    g: dict[str, Any],
+    *,
+    unlimited: Any,
+    firing: Any,
+    reload: Any,
+    sees: Any,
+    key: Any,
+    switch: Any = None,
 ) -> tuple[dict[str, Any], Any]:
     """One step of an episode's gun (an agent axis of 1). `firing`: the trigger is held; `reload`: the bot asks for
     a reload; `sees`: the target is in sight. `unlimited` (the ``aim`` mode) keeps the gun full and unreloading.
+    `switch` (a gun with a launcher out, `with_launcher`): the bot asks to put the launcher away or take it out
+    again. While it is away nothing fires and no reload starts; each switch makes the gun wait the switch time.
     Returns the new state and the rounds fired (a scalar)."""
+    launcher = "out" in g
+    if launcher:
+        # The gun the state of `gun_tick` knows; the launcher keys ride along unchanged.
+        extra = {"out": g["out"], "switch_seconds": g["switch_seconds"]}
+        g = {k: v for k, v in g.items() if k not in extra}
+        firing = firing & extra["out"][0]
+        reload = reload & extra["out"][0]
     one = jnp.ones(1, jnp.bool_)
     new = gun_tick(
         tables,
@@ -104,6 +170,15 @@ def tick(
         "kind": jnp.where(unlimited, 0, new["kind"]),
         "reload": jnp.where(unlimited, 0.0, new["reload"]),
     }
+    if launcher:
+        asked = jnp.asarray(False) if switch is None else jnp.asarray(switch)
+        out = jnp.where(asked, ~extra["out"], extra["out"])
+        kept = {
+            **kept,
+            "wait": jnp.where(asked, extra["switch_seconds"][0], kept["wait"]),
+            "out": out,
+            "switch_seconds": extra["switch_seconds"],
+        }
     return kept, new["shots"][0]
 
 
@@ -124,10 +199,13 @@ __all__ = [
     "DEFAULT_WEAPON",
     "GUN_MODES",
     "initial",
+    "launcher_gun",
+    "launcher_values",
     "learner_gun",
     "observe",
     "partial_start",
     "run_dry_seconds",
     "shot_wait",
     "tick",
+    "with_launcher",
 ]

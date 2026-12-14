@@ -198,6 +198,9 @@ class IntentArrays(NamedTuple):
     # True where the stage's `slide` switch is off: no slide starts, neither one asked for nor a crouch from a
     # sprint. `None` (no leaves): slides allowed, the same compiled code as before.
     slide_off: Any = None
+    # The bot asks to put its launcher away or take it out again (`Level0Config.launcher`); `None` (no leaves): no
+    # switch asked, the same compiled code as before.
+    switch: Any = None
 
 
 def idle_intents(players: int) -> IntentArrays:

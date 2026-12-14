@@ -24,6 +24,10 @@ a live run on that issue must still confirm. The table holds no sway or free aim
 them. The document holds numbers, names and key paths, never theater text
 (principle 1), and the same theater gives the same bytes.
 
+``interim``: stand-in ``switch_time``, ``reload_time`` and ``spread_angle`` (`INTERIM_TIMING`, each with its
+source and the operator issue), which level 0 plays a launcher with until the live run measures them. The gap
+rows stay.
+
 ``python -m mapgen.sim.launchers <entry theater> [<base dir> ...]`` rewrites `TABLE_FILE`; the entry's own
 directory and each base directory are searched for the ``#base`` files.
 """
@@ -42,7 +46,7 @@ from mapgen.build.theater import Node, Reader, Theater, load, resolve_imports
 SCHEMA_VERSION: Final = 1
 TABLE_FILE: Final = Path(__file__).with_name("launcher_table.json")
 OPS_ISSUE: Final = 3114
-ROW_SECTIONS: Final = ("carry", "rounds", "projectile", "blast", "arming", "gaps")
+ROW_SECTIONS: Final = ("carry", "rounds", "projectile", "blast", "arming", "gaps", "interim")
 PROJECTILE_KEYS: Final = (
     "rocketstartspeed",
     "rockettopspeed",
@@ -79,6 +83,35 @@ GAPS: Final = {
     "arming_from_launch": "not confirmed yet: whether the arming delay counts from the launch",
     "grenade_drag": "not measured yet: drag on a grenade round in flight",
 }
+
+
+# Stand-in values for the three gaps that level 0 needs to play a launcher, each with where it comes from. They
+# replace nothing: the gap rows stay until a live run (`OPS_ISSUE`) measures the number, and the follow-up swaps
+# these for it. The theater holds none of them.
+INTERIM_TIMING: Final = {
+    "switch_time": (
+        2.25,
+        "seconds",
+        "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
+    ),
+    "reload_time": (
+        1.25,
+        "seconds",
+        "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
+    ),
+    "spread_angle": (
+        0.0,
+        "degrees",
+        "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
+    ),
+}
+
+
+def _interim_timing() -> dict[str, Any]:
+    return {
+        name: {"value": value, "unit": unit, "source": source, "interim": True, "ops_issue": OPS_ISSUE}
+        for name, (value, unit, source) in sorted(INTERIM_TIMING.items())
+    }
 
 
 class LauncherTableError(ValueError):
@@ -235,6 +268,7 @@ def _row(
         "blast": dict(sorted(blast.items())),
         "arming": dict(sorted(arming.items())),
         "gaps": dict(sorted(gaps.items())),
+        "interim": _interim_timing(),
     }
 
 
