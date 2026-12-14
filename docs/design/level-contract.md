@@ -1,6 +1,6 @@
 # The level-2 to level-1 contract
 
-**Status: approved design (2026-12-13). Built so far: the level-2 order (section 1: goal kind, urgency, route, watch and utility heads, and the warm start), behind `Level2Config.contract`, the order input of level 1 (section 1, the goal row and the utility row in the observation of level 1), and the reserved columns.** Each part is added behind the switches below, in the order of the split. The test file in section 7 is planned.
+**Status: approved design (2026-12-13). Built so far: the level-2 order (section 1: goal kind, urgency, route, watch and utility heads, and the warm start), behind `Level2Config.contract`, the order input of level 1 (section 1, the goal row and the utility row in the observation of level 1), the reserved columns, and the goal and utility status that level 2 gets (section 2).** Each part is added behind the switches below, in the order of the split. The test file in section 7 is planned. Tests 2 and 3 of section 7 are in `tests/sim/test_level2_status.py` for now, on the fixture map.
 
 This page lists the fields that pass between level 2 (the team commander) and level 1 (the bot policy). It also lists the loadout and dropped-item fields of level 1. The other design pages cite it: [`level-2-curriculum.md`](level-2-curriculum.md) and [`level-1-curriculum.md`](level-1-curriculum.md). `SPEC.md` does not change.
 
@@ -85,6 +85,14 @@ Level 1 reports these fields for each bot.
 - Blocked means only "no nav path from the area of the bot to X on the map that the bot knows". It stays until level 2 gives another order.
 - `alive` already reports a death.
 - For a utility order, done means that the ordered item lands in nav area Y. Failed means that the bot holds no such item, or that `UTILITY_DEADLINE` (10 s, a starting value) passes.
+
+How the code applies these rules (planner decisions on the issue, which can change):
+
+- Every bot knows the map before the round in full. So blocked means that the human walk graph has no path from the area of the bot to X. The check is made when the order arrives.
+- Until sighting events are built, the enemies that the bot knows of in X are the living enemies in X. The bot is in X itself, so they are in its own area.
+- An item lands where it goes off: the target area of the throw, or the area of the holder for a cooked grenade that goes off in the hand. The throw counts whoever asked for it. Until level 1 carries out utility orders, the commanded throw of level 2 stands in for level 1.
+- A utility order that the stage or the map does not allow (the kind is off, or Y is not an area of the map) is failed at once, like an order for an item that the bot does not hold.
+- A new order changes the status from the next tick. The commander gets that status `report_delay` seconds later.
 
 **Sighting events replace the latch** when the switch is on. The bot queues each event at the tick it happens, with the position that the bot saw. The event arrives at `time + report_delay`. `report_drop` can lose it, with one draw for each event, seeded by seed, side and event index. Delivery reads nothing of the later state of the reporter, so a death after the sighting does not cancel the event. A queue also keeps a sighting that starts and ends between two decisions. The tokens "sees an enemy now" and "known enemy" of level 2 come from this queue. With the switch off, the latch stays.
 
