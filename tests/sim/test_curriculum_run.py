@@ -5,6 +5,8 @@ from __future__ import annotations
 import functools
 import gc
 import json
+import os
+import signal
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -24,7 +26,7 @@ from mapgen.sim.curriculum import (
     LEVEL0_POSITIONAL,
 )
 from mapgen.sim.curriculum_run import train_curriculum
-from mapgen.sim.curriculum_trainer import CurriculumRun
+from mapgen.sim.curriculum_trainer import CurriculumRun, CurriculumTrainer
 from mapgen.sim.examcache import clear_shared_scores
 from mapgen.sim.grenadestage import GrenadeEnvironment
 from mapgen.sim.movementstage import MovementEnvironment
@@ -300,3 +302,25 @@ def test_a_level0_run_with_orders_and_ladder_training_trains_every_stage(tmp_pat
     observation = sidecar["layout"]["observation"]
     assert observation["orders"] is True
     assert observation["ladder_training"] is True
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_an_interrupt_or_terminate_signal_asks_the_run_to_stop_even_when_the_process_inherited_it_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signum: signal.Signals
+) -> None:
+    seen: list[bool] = []
+
+    def run(self: CurriculumTrainer) -> CurriculumRun:
+        os.kill(os.getpid(), signum)
+        seen.append(self.stop.is_set())
+        return CurriculumRun(0, (), "stopped at a checkpoint; run again to resume")
+
+    monkeypatch.setattr(curriculum_run, "environments", lambda *_: {})
+    monkeypatch.setattr(CurriculumTrainer, "run", run)
+    before = signal.signal(signum, signal.SIG_IGN)  # what a background job of a non-interactive shell inherits
+    try:
+        train_curriculum(_folder(tmp_path / "run"), config=tmp_path / "run" / "source.yaml")
+        assert signal.getsignal(signum) is signal.SIG_IGN, "the inherited disposition is put back"
+    finally:
+        signal.signal(signum, before)
+    assert seen == [True]
