@@ -13,6 +13,7 @@ from flax import serialization
 from mapgen.sim import curriculum_run, fingerprint
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT
 from mapgen.sim.grenadestage import THROW_FEATURES
+from mapgen.sim.level0hook import Level0Switches
 from mapgen.sim.level1pin import Level0PinError, Level0Spec, examine_checkpoint, parse_level0, pin_level0, record_level0
 from mapgen.sim.level1run import settings_of
 from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
@@ -229,6 +230,15 @@ def test_a_checkpoint_of_the_order_interface_before_the_ray_ring_fix_is_refused(
 
     with pytest.raises(Level0PinError, match=r"order interface 4.*retrain|train the level-0"):
         pin_level0(_checkpoint(tmp_path, old), examiner=_no_exams)
+
+
+def test_the_pinned_switches_are_those_the_checkpoint_was_trained_with(tmp_path: Path) -> None:
+    plain = pin_level0(_checkpoint(tmp_path / "a"), examiner=_no_exams)
+    assert plain.switches == Level0Switches(weapon_lowering=True)
+    wide = CONFIG.model_copy(update={"ladder_training": True, "weapon_lowering": False})
+    pinned = pin_level0(_checkpoint(tmp_path / "b", config=wide), examiner=_no_exams)
+    assert pinned.switches == Level0Switches(ladders=True)
+    assert pin_level0(Level0Spec(), examiner=_no_exams).switches == Level0Switches()
 
 
 def test_a_refused_run_records_the_refusal_in_run_json_and_still_raises(tmp_path: Path) -> None:

@@ -33,6 +33,7 @@ from flax import serialization
 from mapgen.analyze.output import dumps
 from mapgen.sim import fingerprint, level0loadout, level0weapons
 from mapgen.sim.level0env import DEFAULT_RAY_STEP
+from mapgen.sim.level0hook import Level0Switches
 from mapgen.sim.trainer import RUN_INFO_NAME, TrainConfig, TrainerError, initial_params, level0_net
 
 if TYPE_CHECKING:
@@ -76,6 +77,19 @@ class PinnedLevel0:
 
     record: dict[str, Any]
     params: Any = None
+
+    @property
+    def switches(self) -> Level0Switches:
+        """The switches of level 0's environment the pinned network was trained with that its layout records
+        (`weapon_lowering`, `ladders`; none for the scripted level 0). Pass them as the `switches` of the
+        `Level0Plug`. The layout holds the lean and crouch columns whatever the run's switches were, so `lean` and
+        `crouch` stay off here and the caller sets them."""
+        layout = self.record.get("fingerprint", {}).get("layout", {})
+        observation = layout.get("observation", {})
+        return Level0Switches(
+            weapon_lowering=bool(observation.get("weapon_lowering", False)),
+            ladders=bool(observation.get("ladder_training", False)),
+        )
 
 
 # The failing rules of the level-0 exams on a checkpoint: empty when every stage still retains its result.
