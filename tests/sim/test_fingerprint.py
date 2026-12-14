@@ -304,3 +304,10 @@ def test_the_level0_state_switch_changes_the_level1_layout() -> None:
         fingerprint.level1_fingerprint(Level1Config(heads=True, level0_state=True)),
     )
     assert verdict == Verdict("retrain", ("observation",))
+
+
+def test_the_order_latency_is_recorded_with_the_level1_models() -> None:
+    verdict = compare(
+        fingerprint.level1_fingerprint(Level1Config()), fingerprint.level1_fingerprint(Level1Config(order_latency=0.25))
+    )
+    assert verdict == Verdict("reexamine", ("order_latency",))

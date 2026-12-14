@@ -9,8 +9,12 @@ the level-1 skills (`mapgen.sim.jaxskills`) and level 0 (`mapgen.sim.jaxmotor`) 
 step (`mapgen.sim.policy.DECISION_STEP`, 10 Hz). Opponents (team 3) are passive: they stand still, and with
 `Level1Config.opponents == "shooting"` they shoot what they see.
 
-Level 0 is frozen. `scripted_level0` is the scripted one; `frozen_level0` wraps a level-0 function that has
-parameters (a checkpoint) so that no gradient reaches them.
+Level 0 is frozen. By default the learners' intents pass to the batch as they are (the scripted level 0 on the
+batch's own walk). A `Level0Plug` (a level 0 of `mapgen.sim.level0hook`: `scripted_level0`, or `learned_level0`
+with its parameters) plays the learners through the motor instead (`mapgen.sim.level0hook.Level0Hook`): level 0
+gets each learner's order `Level1Config.order_latency` late, resolved by the conflict rules
+(`mapgen.sim.level0hook.under_order_rules`), and moves, turns and fires the bot. Its parameters are held fixed
+(`frozen_level0`), so no gradient reaches them.
 
 The observation and the action are the two small named tuples `Observation` and `Action`; nothing else of the
 environment depends on their layout. The environment gives no reward: it gives what happened in a step
@@ -42,6 +46,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import grenadeperception as grenades
 from mapgen.sim import weapon_stats
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
@@ -63,9 +68,10 @@ from mapgen.sim.explosive_use import (
     ticks,
 )
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
-from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.fireperception import BEARING_NOISE, DISTANCE_NOISE, hearing_range
+from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import (
     DETECT_SEED,
     JaxBatch,
@@ -90,6 +96,18 @@ from mapgen.sim.jaxskills import (
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
 from mapgen.sim.level0env import MIN_START_SEPARATION
+from mapgen.sim.level0hook import (
+    Level0,
+    Level0Hook,
+    Level0Switches,
+    frozen_level0,
+    latency_steps,
+    learned_level0,
+    level0_carry,
+    scripted_level0,
+    under_order_rules,
+)
+from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimMap, SimStage, SimZone
@@ -142,8 +160,16 @@ SETTING_NAMES: Final = (
 URGENCIES: Final = (0.0, 0.5, 1.0)
 SCRIPTED_URGENCY: Final = 0.5
 Opponents = Literal["passive", "shooting", "goals"]
-# Level 0: the intents of a team in, its orders out. The first argument is the level-0 parameters.
-Level0 = Callable[[Any, IntentArrays], TeamOrders]
+
+
+class Level0Plug(NamedTuple):
+    """A level 0 for the learners (`mapgen.sim.level0hook.Level0`), its parameters, one bot's carry before its
+    first step, and the switches of its own environment it was trained with (lean, crouch eye, weapon lowering)."""
+
+    level0: Level0
+    params: Any = None
+    carry: Any = ()
+    switches: Level0Switches = Level0Switches()
 
 
 class Level1EnvError(ValueError):
@@ -208,6 +234,9 @@ class Level1Config:
     # are filled, the rest are 0. An enemy's kit is known only once the learner itself saw that enemy; a teammate's
     # callout does not tell it. Off: both are None and nothing changes.
     kit_stats: bool = False
+    # The seconds an order of level 1 takes to reach level 0 (the measured live delay). It takes effect at the
+    # first level-0 step at or after the delay (`mapgen.sim.level0hook.latency_steps`): one step at the default.
+    order_latency: float = 0.0625
 
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
@@ -220,6 +249,8 @@ class Level1Config:
             raise Level1EnvError("the level-0 state needs the heads switch")
         if self.area_rows < 0:
             raise Level1EnvError("area_rows must be at least 0")
+        if not self.order_latency >= 0:
+            raise Level1EnvError("order_latency must be at least 0 seconds")
         if not self.episode_seconds >= DECISION_STEP:
             raise Level1EnvError("episode_seconds must be at least one decision step")
         if self.opponents not in ("passive", "shooting", "goals"):
@@ -689,16 +720,10 @@ class StepInfo(NamedTuple):
     alive: Any = None  # R x L: whether each learner was alive when the step began
 
 
-def scripted_level0(params: Any, intents: IntentArrays) -> TeamOrders:
-    """The scripted level 0: the move, stance, aim, fire, reload and throw intents pass through."""
-    del params
+def scripted_commands(intents: IntentArrays) -> TeamOrders:
+    """The batch's command for the learners' intents when no level 0 plays them through the motor: the move, stance,
+    aim, fire, reload and throw intents pass through."""
     return command(intents, requests=True)
-
-
-def frozen_level0(level0: Level0, params: Any) -> Callable[[IntentArrays], TeamOrders]:
-    """`level0` with its `params` held fixed: the gradient of anything with respect to them is zero."""
-    fixed = jax.tree.map(jax.lax.stop_gradient, params)
-    return lambda intents: level0(fixed, intents)
 
 
 class GoalState(NamedTuple):
@@ -715,6 +740,8 @@ class GoalState(NamedTuple):
 class LearnerState(NamedTuple):
     goals: GoalState
     skills: SkillState
+    # The intents of the last decision, which `Level0Hook` reads as the order; None on the batch's own walk.
+    order: Any = None
 
 
 def _area_center(ids: Any, centers: Any, area: Any) -> Any:
@@ -747,7 +774,7 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
 
 
 def _learners(
-    bound: tuple[Any, Any, Callable[[IntentArrays], TeamOrders]],
+    bound: tuple[Any, Any, Callable[[IntentArrays], TeamOrders] | None],
     obs: TeamObservations,
     state: LearnerState,
     params: JaxSkillParams,
@@ -768,6 +795,16 @@ def _learners(
     intents, skill = skills(obs, goals, state.skills, params, key)
     if g.orders is not None:
         intents = _with_orders(intents, g.orders)
+    if level0 is None:
+        # Level 0 carries the order out (`Level0Hook`): the order waits in the state, and the hook makes the
+        # learners' moves, stance, fire and requests from level 0's output, so none of them come from here.
+        held = intents._replace(
+            move_to=jnp.full_like(intents.move_to, -1),
+            reload=jnp.zeros_like(intents.reload),
+            throw_kind=jnp.full_like(intents.throw_kind, -1),
+            throw_area=jnp.full_like(intents.throw_area, -1),
+        )
+        return command(held, requests=True), LearnerState(g, skill, intents)
     return level0(intents), LearnerState(g, skill)
 
 
@@ -792,19 +829,31 @@ class Level1Env:
         *,
         first_round: int = 0,
         explosive_tables: ExplosiveTables | None = None,
-        level0: Callable[[IntentArrays], TeamOrders] | None = None,
+        level0: Level0Plug | None = None,
+        commands: Callable[[IntentArrays], TeamOrders] | None = None,
         episode: Level1Episode | None = None,
         block_enemies: bool = False,
         play_seed: int | None = None,
         record_blast_damage: bool = False,
+        hull_field: HullField | None = None,
+        rays: int = 0,
     ) -> None:
-        """`play_seed` replaces the seed of what happens during the rounds (the round keys of the level-1 and
-        level-0 skills, the enemy-event draws), while `seed` still decides the starts. Two envs with the same
-        `seed` and `episode` and different `play_seed` begin from the same starts. `record_blast_damage` makes the
-        explosives hook keep the damage of each blast, for the exam's blast tally (`mapgen.sim.level1blast`)."""
+        """`level0` plays the learners through the motor (see the module); without it `commands` (by default
+        `scripted_commands`) turns their intents into the batch's orders. `play_seed` replaces the seed of what
+        happens during the rounds (the round keys of the level-1 and level-0 skills, the enemy-event draws), while
+        `seed` still decides the starts. Two envs with the same `seed` and `episode` and different `play_seed` begin
+        from the same starts. `record_blast_damage` makes the explosives hook keep the damage of each blast, for the
+        exam's blast tally (`mapgen.sim.level1blast`). `rays` is the size of the ray ring a level 0 reads, cast on
+        `hull_field` (the region's; without one the ring reads open space)."""
         features = config.stage.features
         if not sim_map.areas:
             raise Level1EnvError(f"map {sim_map.map_name!r} has no areas")
+        if level0 is not None and not config.bullet_damage:
+            # A level 0's rounds leave along the motor's view, which only the bullet hook reads.
+            raise Level1EnvError("a level 0 needs bullet_damage on")
+        if level0 is not None and hull_field is None:
+            # The motor moves the learners against the region's collision mesh.
+            raise Level1EnvError("a level 0 needs the region's hull_field")
         self.config, self.seed = config, seed
         self.sim_map = features.play_map(sim_map)
         self.learners, opponents = config.team_sizes()
@@ -819,8 +868,25 @@ class Level1Env:
         if config.live_grenades and not (throws and explosive_tables is not None):
             raise Level1EnvError("live grenades need a stage with explosives on")
         self._grenade_static: dict[str, Any] | None = None
-        self._policy_hook = self._policies(len(agents), level0 or functools.partial(scripted_level0, None))
+        self._policy_hook = self._policies(len(agents), None if level0 is not None else commands or scripted_commands)
+        # An exam passes the episode it wants; training lets the seed draw one.
+        self.episode = episode or sample_episode(config, seed, len(agents))
         hooks: list[Any] = [self._policy_hook]
+        self._level0_hook: Level0Hook | None = None
+        if level0 is not None:
+            self._level0_hook = Level0Hook(
+                self._policy_hook,
+                LEARNER_TEAM,
+                frozen_level0(under_order_rules(level0.level0), level0.params),
+                level0_carry(level0.carry),
+                latency=latency_steps(config.order_latency, TICK),
+                knobs=self.episode.knobs[: self.learners],
+                rays=rays,
+                field=hull_field,
+                switches=level0.switches,
+                slides=features.slide,
+            )
+            hooks = [self._level0_hook]
         self._explosives: JaxExplosives | None = None
         self._flame_memory: dict[int, tuple[Any, Any]] = {}
         if config.fire_rows and not features.explosives.fire:
@@ -829,11 +895,11 @@ class Level1Env:
         self.episode = episode or sample_episode(config, seed, len(agents))
         if throws and explosive_tables is not None:
             kit = dict(config.kit)
-            commands: list[ExplosiveCommand] = []
+            fire_commands: list[ExplosiveCommand] = []
             if self.explosives.fire and config.scripted_fire:
                 kit.setdefault("fire", 1)
                 kit.setdefault("incendiary", 1)
-                commands = [
+                fire_commands = [
                     ExplosiveCommand(r, ticks(seconds), self.learners, name, NEAREST_ENEMY)
                     for r in range(config.rounds)
                     for seconds, name in SCRIPTED_FIRE
@@ -841,7 +907,7 @@ class Level1Env:
             self._explosives = JaxExplosives(
                 explosive_tables,
                 [kit] * len(agents),
-                commands,
+                fire_commands,
                 features=self.explosives,
                 policy_throws=True,
                 record_victims=True,
@@ -946,7 +1012,7 @@ class Level1Env:
         )
         return replace(sim, attacking_team=LEARNER_TEAM, stages=(stage,))
 
-    def _policies(self, agents: int, level0: Callable[[IntentArrays], TeamOrders]) -> JaxPolicies:
+    def _policies(self, agents: int, level0: Callable[[IntentArrays], TeamOrders] | None) -> JaxPolicies:
         sim = self.sim_map
         ordered = sorted(sim.areas, key=lambda a: a.id)
         ids = jnp.asarray([a.id for a in ordered], jnp.int32)
@@ -954,6 +1020,11 @@ class Level1Env:
         shoot = self.config.opponents == "shooting"
 
         def learner_init(players: int) -> LearnerState:
+            action = no_action(players, self.config.urgency, self.config.heads)
+            order = idle_intents(players) if level0 is None else None
+            return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH), order)
+
+        def goal_init(players: int) -> LearnerState:
             action = no_action(players, self.config.urgency, self.config.heads)
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH))
 
@@ -967,7 +1038,11 @@ class Level1Env:
         }
         if self.config.opponents == "goals":
             # The opponents are given goals like the learners, by `set_opponent_action`.
-            teams[OPPONENT_TEAM] = JaxTeam(functools.partial(_learners, (ids, centers, level0)), learner_init, params)
+            teams[OPPONENT_TEAM] = JaxTeam(
+                functools.partial(_learners, (ids, centers, level0 or scripted_commands)),
+                goal_init,
+                params,
+            )
         return JaxPolicies(
             sim, teams, [int(a.id) for a in ordered], fire_perception=True, position_noise=self.config.position_noise
         )
@@ -1875,13 +1950,34 @@ def level1_envs(
     holdout: bool = False,
     held_out: tuple[str, ...] | None = None,
     min_height_span: float = 0.0,
+    level0: Level0Plug | None = None,
+    rays: int = 0,
 ) -> list[Level1Env]:
     """One environment for each of `count` sampled regions. Regions of the held-out maps are played only when
-    `holdout` is set, and then only those."""
+    `holdout` is set, and then only those. A `level0` plays the learners through the motor, with a ray ring of
+    `rays` cast on the region's hull field (`mapgen.sim.level0tables.region_hull_field`)."""
     regions: tuple[Region, ...] = sample_regions(
         sources, count, seed, holdout=holdout, held_out=held_out, min_height_span=min_height_span
     )
-    return [Level1Env(region_sim_map(sources[r.map_name].sim, r), config, seed + i) for i, r in enumerate(regions)]
+    features = config.stage.features
+    throws = any(replace(features.explosives, flash=features.flash).enabled())
+    envs = []
+    for i, r in enumerate(regions):
+        source = sources[r.map_name]
+        sim = region_sim_map(source.sim, r)
+        mesh = source.mesh or CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64))
+        envs.append(
+            Level1Env(
+                sim,
+                config,
+                seed + i,
+                explosive_tables=build_tables(sim, mesh) if throws else None,
+                level0=level0,
+                rays=rays,
+                hull_field=region_hull_field(r, source) if level0 is not None else None,
+            )
+        )
+    return envs
 
 
 __all__ = [
@@ -1897,6 +1993,7 @@ __all__ = [
     "HeadOrders",
     "Knowledge",
     "Level0",
+    "Level0Plug",
     "Level1Config",
     "Level1Env",
     "Level1EnvError",
@@ -1909,10 +2006,12 @@ __all__ = [
     "StepInfo",
     "TeamChannels",
     "frozen_level0",
+    "learned_level0",
     "level1_envs",
     "no_action",
     "no_orders",
     "observe",
     "sample_episode",
+    "scripted_commands",
     "scripted_level0",
 ]

@@ -15,7 +15,7 @@ from hypothesis import strategies as st
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, IntentArrays, idle_intents
 from mapgen.sim.level1areanet import AreaNet
-from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation, no_action, scripted_level0
+from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation, no_action, scripted_commands
 from mapgen.sim.level1heads import (
     AIM_GOAL,
     AIM_MOVE,
@@ -282,9 +282,11 @@ def test_orders_reach_level_0_and_replace_the_skills_intents() -> None:
         jax.debug.callback(
             lambda c, r: seen.append((np.asarray(c).copy(), np.asarray(r).copy())), intents.crouch, intents.reload
         )
-        return scripted_level0(None, intents)
+        return scripted_commands(intents)
 
-    env = Level1Env(_region_map(), _config(0, heads=True, area_rows=ROWS), 3, explosive_tables=_tables(), level0=level0)
+    env = Level1Env(
+        _region_map(), _config(0, heads=True, area_rows=ROWS), 3, explosive_tables=_tables(), commands=level0
+    )
     obs = _obs(env)
     shape = np.asarray(obs.alive).shape
     action = _goto(env, 0)

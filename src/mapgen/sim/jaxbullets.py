@@ -87,6 +87,7 @@ class BulletHits:
         spread_tan: Any,
         blind: Any = None,
         blocked: Any = None,
+        view_error: Any = None,
     ) -> tuple[Any, Any, Any]:
         """The health each agent loses this tick (A), how many of each shooter's rounds hit (A), and the
         suppression each agent gains (A; None with the switch off). `blocked` (A, bool) marks the shooters
@@ -95,6 +96,9 @@ class BulletHits:
         `shots` (A) is the rounds each shooter fired at `target` (A, agent index) `distance` (A) away;
         `stance` (A) is each agent's stance index in `bullet_hits.STANCES`. `blind` (A) is each shooter's flash
         strength, or None: a round of a blinded shooter misses with that chance, from a stream of its own.
+        `view_error` (A x 2, radians, NaN for none) is how far the view of a shooter its own motor turns
+        (`mapgen.sim.level0hook.Level0Hook`) is off its aim point in yaw and pitch: such a round goes along the view,
+        which already carries the shooter's aim error, so no aim error is drawn for it; the gun's spread still is.
 
         A shooter's suppression level does not move its rounds. Suppression widens the engine's view sway,
         but the engine's shots do not follow it: the measured shot spread of a standing `weapon_m4a1` with
@@ -105,6 +109,12 @@ class BulletHits:
         sigma = jnp.radians(aim_spread_at(self.aim_spread, distance))
         sigma_pitch = jnp.radians(aim_pitch_at(self.aim_spread, distance))
         spread = jnp.arctan(spread_tan)
+        offset = jnp.zeros((count, 2), jnp.float32)
+        if view_error is not None:
+            from_view = ~jnp.isnan(view_error[:, 0])
+            sigma = jnp.where(from_view, 0.0, sigma)
+            sigma_pitch = jnp.where(from_view, 0.0, sigma_pitch)
+            offset = jnp.where(from_view[:, None], view_error, 0.0)
         draws = jax.random.normal(jax.random.fold_in(key, STREAM), (self.rounds, 4, count))
         if settings.HUMAN_AIM:
             # The aim error (the first two draws of each round) has the measured heavy tail.
@@ -117,8 +127,8 @@ class BulletHits:
         if blind is not None:
             misses = jax.random.uniform(jax.random.fold_in(key, BLIND_STREAM), (self.rounds, count)) < blind[None, :]
         for k in range(self.rounds):
-            yaw_error = aim_error(draws[k, 0], sigma, radians=True) + spread * draws[k, 2]
-            pitch_error = aim_error(draws[k, 1], sigma_pitch, radians=True) + spread * draws[k, 3]
+            yaw_error = aim_error(draws[k, 0], sigma, radians=True) + spread * draws[k, 2] + offset[:, 0]
+            pitch_error = aim_error(draws[k, 1], sigma_pitch, radians=True) + spread * draws[k, 3] + offset[:, 1]
             group, health = bullet_hits.jax_round_damage(
                 self.cells,
                 left=self.left,
