@@ -51,6 +51,8 @@ from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.enemyevents import EnemyEvents
 from mapgen.sim.explosive_use import (
     EYE_HEIGHT,
+    FIRE,
+    FIRE_KINDS,
     GONE_OFF,
     NEAREST_ENEMY,
     PENDING,
@@ -1217,17 +1219,22 @@ class Level1Env:
         distance error that grows toward the edge of the hearing range, drawn once for each fire and listener."""
         hook, state = self._explosives, self.batch.state
         assert hook is not None
-        assert hook.fire_values is not None
+        assert hook.fire_values
         values, tick = hook.fire_values, int(self.batch.tick)
         rounds, count = alive.shape
         start, fire_area = (np.asarray(state[k]).reshape(rounds, -1) for k in ("fire_start", "fire_area"))
         centre = np.asarray(state["fire_center"]).reshape(rounds, -1, 3)
-        burning = (start >= 0) & (tick - start < ticks(values.lifetime))  # R x F
+        # The fire kinds (`FIRE_KINDS`) have their own lifetime and sound level: pick each fire's by its kind.
+        kind = np.asarray(state["fire_kind"]).reshape(rounds, -1)
+        lifetime = np.asarray([ticks(values[k].lifetime) for k in FIRE_KINDS])[kind - FIRE]
+        burning = (start >= 0) & (tick - start < lifetime)  # R x F
         looking = alive[:, :, None] & burning[:, None, :] & self._sees_points(players, centre, fire_area)
         first, told = self._fire_memory(team, looking, start, burning, tick)
         gap = (centre[:, None, :, :] - position[:, :, None, :]).astype(np.float32)  # R x L x F x 3
         distance = np.linalg.norm(gap, axis=-1)
-        reach = float(hearing_range(values.sound_db))
+        reaches = np.asarray([float(hearing_range(values[k].sound_db)) for k in FIRE_KINDS])
+        reach_each = reaches[kind - FIRE]  # R x F
+        reach = reach_each[:, None, :]
         live = burning[:, None, :] & alive[:, :, None]
         seen, heard = live & told, live & (distance <= reach)
         order_seen = np.argsort(np.where(seen, distance, np.inf), axis=-1, kind="stable")[..., :FIRE_SLOTS]
@@ -1239,7 +1246,7 @@ class Level1Env:
 
         seen_known, heard_known = pick(seen, order_seen), pick(heard, order_heard)
         age = np.maximum(tick - first, 0) * TICK * np.ones_like(distance)
-        share = np.minimum(distance / max(reach, 1.0), 1.0)
+        share = np.minimum(distance / np.maximum(reach, 1.0), 1.0)
         bearing_sigma = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * share
         distance_sigma = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * share
         draws = self._fire_noise(team, start, (rounds, count, start.shape[1]))

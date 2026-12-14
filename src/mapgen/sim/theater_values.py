@@ -112,6 +112,22 @@ CARRIED_EXPLOSIVES: Final = (
     "grenade_molotov",
     "rocket_rpg7",
 )
+# The explosives that leave a burning area (the fire), and the keys that describe it: lifetime, tick spacing, the
+# radius it starts at and grows to, the seconds it takes to grow, and the damage of one tick.
+AREA_DAMAGE_DEFINITIONS: Final = (
+    "grenade_anm14",
+    "grenade_m203_incid",
+    "grenade_m79_napalm",
+    "grenade_molotov",
+)
+AREA_DAMAGE_KEYS: Final = (
+    "areadamagetime",
+    "areadamagefrequency",
+    "areadamageminradius",
+    "areadamagemaxradius",
+    "areadamagegrowspeed",
+    "areadamageamount",
+)
 KEYS: Final = (
     KeySet(
         "weapons",
@@ -170,6 +186,7 @@ KEYS: Final = (
         ("grenade_anm14", "grenade_molotov"),
         ("detonatedamage", "detonatedamageradius", "detonatepenetrationradius", "fusetime", "cookable"),
     ),
+    KeySet("explosives", AREA_DAMAGE_DEFINITIONS, AREA_DAMAGE_KEYS),
     KeySet("explosives", ("grenade_m84",), ("detonatedamage", "detonatedamageradius", "fusetime")),
     KeySet("explosives", ("grenade_m18",), ("fusetime", "rocketstartspeed")),
     KeySet("player_gear", ARMOUR_ITEMS, ("penetration_power_loss", "damagehitgroups/*")),
