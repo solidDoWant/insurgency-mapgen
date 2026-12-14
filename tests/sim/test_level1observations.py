@@ -263,10 +263,33 @@ def test_the_exam_alert_reads_the_limits_and_the_earlier_checkpoint() -> None:
     )
 
 
-def test_path_error_is_measured_to_the_route_point_not_a_straight_line() -> None:
+def test_path_error_is_measured_to_the_route_point_at_each_step_in_three_dimensions() -> None:
     trace = _trace(steps=3)
-    trace.route_point[..., 0], trace.route_point[..., 1] = 50.0, 40.0  # the route turns a corner
-    trace.position[..., 1] = 40.0
-    assert path_errors(trace, np.ones((3, 2), bool))[0] == pytest.approx(0.0)
-    trace.position[..., 0] = 80.0
-    assert path_errors(trace, np.ones((3, 2), bool))[0] == pytest.approx(30.0)
+    trace.position[...] = 0.0
+    trace.route_point[:, :, 0] = np.array([[0.0], [3.0], [6.0]])  # the route point moves each step
+    trace.route_point[:, :, 2] = np.array([[0.0], [4.0], [8.0]])  # and rises: 3-4-5 and 6-8-10 triangles
+    errors = path_errors(trace, np.array([[True, False]] * 3))
+    np.testing.assert_allclose(errors, [0.0, 5.0, 10.0])
+
+
+def test_the_miss_share_is_never_below_zero_when_hits_exceed_rounds() -> None:
+    rounds = np.zeros((40, 2), int)
+    hits = np.zeros((40, 2), int)
+    rounds[10, 0], hits[10, 0] = 1, 3  # a pellet round hits three times
+    assert _counted(_with(_rec(), rounds=rounds, hits=hits))["misses"]["share_missed"] == 0.0
+
+
+def test_grenade_landing_and_intent_error_need_every_round_to_have_their_fields() -> None:
+    full = _with(
+        _rec(steps=10),
+        throw_share=np.zeros((10, 2)),
+        throw_dwell=np.zeros((10, 2)),
+        intent=_trace(),
+    )
+    bare = _rec(steps=10)
+    assert "not_measured" not in _counted(full)["grenade_landing"]
+    assert "not_measured" not in _counted(full)["intent_error"]
+    for rounds in ((full, bare), (bare, full)):
+        result = _counted(*rounds)
+        assert result["grenade_landing"] == {"not_measured": obs.MISSING_THROW_DETAIL}
+        assert result["intent_error"] == {"not_measured": obs.MISSING_INTENT}

@@ -362,7 +362,10 @@ def test_the_intent_limits_and_the_earlier_intent_error_reach_the_observations(m
     monkeypatch.setattr(level1exam, "observations", spy)
     monkeypatch.setattr(level1exam, "play_group", _synthetic_games)
     limits = {"path_error": 50.0, "aim_error": 4.0}
-    earlier = {s: {"intent_error": {"path_error": 10.0, "aim_error": 1.0}} for s in level1exam.SETTINGS_SKILLS}
+    earlier = {
+        s: {"intent_error": {"path_error": 10.0 + i, "aim_error": 1.0 + i}}
+        for i, s in enumerate(level1exam.SETTINGS_SKILLS)
+    }
     level1exam.run(
         _Strength(1.0),
         warm_start=_Strength(0.0),
@@ -376,4 +379,6 @@ def test_the_intent_limits_and_the_earlier_intent_error_reach_the_observations(m
         intent_limits=limits,
         previous_observations=earlier,
     )
-    assert seen == [(limits, {"path_error": 10.0, "aim_error": 1.0})] * len(level1exam.SETTINGS_SKILLS)
+    assert seen == [
+        (limits, {"path_error": 10.0 + i, "aim_error": 1.0 + i}) for i in range(len(level1exam.SETTINGS_SKILLS))
+    ]

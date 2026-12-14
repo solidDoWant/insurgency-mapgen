@@ -36,9 +36,7 @@ class IntentTrace:
 
 def path_errors(trace: IntentTrace, live: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
     """The path error in units of each (step, agent) where `live` holds and a route point is given."""
-    error = np.linalg.norm(
-        np.asarray(trace.position, float)[..., :2] - np.asarray(trace.route_point, float)[..., :2], axis=-1
-    )
+    error = np.linalg.norm(np.asarray(trace.position, float) - np.asarray(trace.route_point, float), axis=-1)
     return np.asarray(error[np.asarray(live, bool) & ~np.isnan(error)])
 
 

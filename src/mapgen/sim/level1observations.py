@@ -278,7 +278,7 @@ def observations(
         "misses": {
             "rounds_fired": counts.rounds_fired,
             "rounds_hit": counts.rounds_hit,
-            "share_missed": _per(counts.rounds_fired - counts.rounds_hit, counts.rounds_fired),
+            "share_missed": _per(max(counts.rounds_fired - counts.rounds_hit, 0), counts.rounds_fired),
         }
         if counts.played and counts.with_hits == counts.played
         else {"not_measured": MISSING_HITS},
