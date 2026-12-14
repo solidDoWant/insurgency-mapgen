@@ -16,6 +16,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -989,6 +990,37 @@ class RetestTest(unittest.TestCase):
         github.retest(10, "insurgency-mapgen-pull-request-abc12")
         self.assertEqual(calls, [("pr", "comment", "10", "-R", "o/r", "--body", "/retest insurgency-mapgen-pull-request-")])
 
+    def ready_github(self, view, dry_run=False):
+        calls = []
+        github = s.GitHub({"repo": "o/r"}, dry_run=dry_run)
+
+        def fake(*args, **kwargs):
+            calls.append(args)
+            return view if args[:2] in (("pr", "view"), ("pr", "list")) else ""
+        github._gh = fake
+        return github, calls
+
+    def test_ready_draft_pr_runs_gh_pr_ready_on_a_draft(self):
+        github, calls = self.ready_github("true\n")
+        self.assertEqual(github.ready_draft_pr(10, None), 10)
+        self.assertIn(("pr", "ready", "10", "--repo", "o/r"), calls)
+
+    def test_ready_draft_pr_leaves_a_ready_pr_alone(self):
+        github, calls = self.ready_github("false\n")
+        self.assertIsNone(github.ready_draft_pr(10, None))
+        self.assertFalse(any(c[:2] == ("pr", "ready") for c in calls))
+
+    def test_ready_draft_pr_finds_the_pr_by_branch(self):
+        github, calls = self.ready_github('[{"number": 77}]')
+        github.ready_draft_pr(None, "fix/x-1")
+        self.assertIn(("pr", "list", "--repo", "o/r", "--head", "fix/x-1", "--state", "open", "--json", "number"),
+                      calls)
+
+    def test_ready_draft_pr_dry_run_writes_nothing(self):
+        github, calls = self.ready_github("true\n", dry_run=True)
+        github.ready_draft_pr(10, None)
+        self.assertFalse(any(c[:2] == ("pr", "ready") for c in calls))
+
     def test_stage_report_is_the_check_run_output_text(self):
         github = s.GitHub({"repo": "o/r"})
         github._gh = lambda *args, **kwargs: json.dumps({"output": {"text": "FAILED tests/test_x.py::test_x"}}) if args == (
@@ -1017,11 +1049,26 @@ class FakeGitHub:
     def pr_merged(self, number):
         return number in self.merged_prs
 
+    comments_fail = False
+
     def new_comments(self, numbers, since):
+        if self.comments_fail:
+            raise RuntimeError("gh api: HTTP 502")
         return [c for c in self.new_issue_comments if c["number"] in numbers and c["created_at"] > since]
 
     def retest(self, pr, run):
         self.writes.append(("retest", pr, run))
+
+    draft_prs = ()  # numbers of open draft PRs
+    ready_fails = False
+
+    def ready_draft_pr(self, pr, branch):
+        if self.ready_fails:
+            raise RuntimeError("gh pr ready: rc=1")
+        if pr in self.draft_prs:
+            self.writes.append(("ready", pr))
+            return pr
+        return None
 
     def stage_report(self, check_id):
         self.log_reads.append(check_id)
@@ -1301,7 +1348,7 @@ class SchedulerTest(unittest.TestCase):
         self.assertNotIn("old comment", text)
         self.assertNotIn("Comments posted since", text)
 
-    def finish_pr_ready_run(self, comments):
+    def finish_pr_ready_run(self, comments, **run_extra):
         """Ends a worker run that hands back pr-ready, with `comments` posted on its issue since it started."""
         self.disable_planner()
         started = s.iso(s.now_utc())
@@ -1311,7 +1358,8 @@ class SchedulerTest(unittest.TestCase):
         self.gh.new_issue_comments = comments
         self.sched.state["running"]["mid"] = {
             "key": "worker:1", "role": "issue-worker", "started": started, "mode": "fresh", "claims": [],
-            "locks": [], "trigger": "t", "issue": 1, "pr": 10, "log": str(log), "fingerprint": "fp"}
+            "locks": [], "trigger": "t", "issue": 1, "pr": 10, "log": str(log), "fingerprint": "fp",
+            **run_extra}
         self.sched.finish("mid", 0)
         return self.sched.state["sessions"]["worker:1"]
 
@@ -1324,6 +1372,102 @@ class SchedulerTest(unittest.TestCase):
         prompt = s.resume_prompt(s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, 10, ()),
                                  sess, self.sched.new_comments_for(s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, 10, ()), sess))
         self.assertIn("/pm review failed", prompt)
+
+    def test_pr_ready_hand_back_on_a_draft_pr_marks_it_ready(self):
+        self.gh.draft_prs = (10,)
+        self.finish_pr_ready_run([])
+        self.assertIn(("ready", 10), self.gh.writes)
+
+    def test_pr_ready_hand_back_on_a_non_draft_pr_makes_no_ready_call(self):
+        self.finish_pr_ready_run([])
+        self.assertNotIn(("ready", 10), self.gh.writes)
+
+    def test_failed_ready_call_keeps_the_hand_back_and_is_recorded(self):
+        self.gh.draft_prs = (10,)
+        self.gh.ready_fails = True
+        sess = self.finish_pr_ready_run([])
+        self.assertEqual(sess["handoff"]["state"], "pr-ready")
+        self.assertIn("ready_failed", sess)
+
+    def test_sent_back_draft_with_a_review_comment_is_not_readied(self):
+        self.gh.draft_prs = (10,)
+        self.finish_pr_ready_run([{"number": 10, "author": "solidDoWant", "created_at": "2999-01-01T00:00:00Z",
+                                   "body": "/pm Operator: review FAIL"}], pr_draft_at_start=True)
+        self.assertNotIn(("ready", 10), self.gh.writes)
+
+    def test_failed_comment_check_does_not_ready_the_pr(self):
+        self.gh.draft_prs = (10,)
+        self.gh.comments_fail = True
+        self.finish_pr_ready_run([], pr_draft_at_start=True)
+        self.assertNotIn(("ready", 10), self.gh.writes)
+
+    def test_pr_ready_at_launch_and_draft_at_exit_is_left_alone(self):
+        self.gh.draft_prs = (10,)
+        self.finish_pr_ready_run([], pr_draft_at_start=False)
+        self.assertNotIn(("ready", 10), self.gh.writes)
+
+    def test_draft_at_launch_is_readied(self):
+        self.gh.draft_prs = (10,)
+        self.finish_pr_ready_run([], pr_draft_at_start=True)
+        self.assertIn(("ready", 10), self.gh.writes)
+
+    def test_a_failed_comment_check_then_a_human_comment_keeps_the_draft(self):
+        self.gh.draft_prs = (10,)
+        calls = iter([RuntimeError("github down"),
+                      [{"number": 10, "author": "solidDoWant", "created_at": "2999-01-01T00:00:01Z",
+                        "body": "/pm review failed"}]])
+
+        def flaky(numbers, since):
+            got = next(calls)
+            if isinstance(got, Exception):
+                raise got
+            return got
+        self.gh.new_comments = flaky
+        self.finish_pr_ready_run([], pr_draft_at_start=True)
+        self.assertNotIn(("ready", 10), self.gh.writes)
+
+    def test_launch_records_whether_the_pr_was_a_draft(self):
+        self.disable_planner()
+        self.sched.poll()
+        self.wait_idle()
+        p = pr(10, 1)
+        p.draft = True
+        self.gh.snap = snap([issue(1, status="status:todo")], [p])
+        seen = []
+        real = self.sched.finish
+        self.sched.finish = lambda job_id, rc: (seen.append(dict(self.sched.state["running"][job_id])),
+                                                real(job_id, rc))
+        self.sched.poll()
+        self.wait_idle()
+        self.assertEqual([r.get("pr_draft_at_start") for r in seen], [True])
+
+    def test_branch_is_looked_up_when_the_run_has_no_pr(self):
+        self.gh.draft_prs = (77,)
+        calls = []
+        self.gh.ready_draft_pr = lambda pr, branch: calls.append((pr, branch)) or None
+        self.sched.git = lambda *a, **k: types.SimpleNamespace(stdout="fix/x-1\n")
+        self.finish_pr_ready_run([], pr=None, worktree="/wt")
+        self.assertEqual(calls, [(None, "fix/x-1")])
+
+    def test_draft_listed_with_the_ready_command_only_when_the_call_failed_and_no_worker_runs(self):
+        p = pr(10, 1)
+        p.draft = True
+        base = {"sessions": {"worker:1": {"handoff": {"state": "pr-ready", "pr": None}, "ready_failed": "t"}}}
+        world = snap([issue(1, status="status:in-progress")], [p])
+        plan = plan_for(world, base)
+        self.assertTrue(any(t == "PR #10" and "gh pr ready" in why for t, why in plan.skipped), plan.skipped)
+        running = {**base, "running": {"j": {"key": "worker:1"}}}
+        plan = plan_for(world, running)
+        self.assertEqual([w for t, w in plan.skipped if t == "PR #10"], ["draft (sent back)"])
+        no_fail = {"sessions": {"worker:1": {"handoff": {"state": "pr-ready", "pr": None}}}}
+        plan = plan_for(world, no_fail)
+        self.assertEqual([w for t, w in plan.skipped if t == "PR #10"], ["draft (sent back)"])
+
+    def test_todo_issue_with_a_draft_pr_lists_the_draft_as_sent_back(self):
+        p = pr(10, 1)
+        p.draft = True
+        plan = plan_for(snap([issue(1, status="status:todo")], [p]))
+        self.assertEqual([w for t, w in plan.skipped if t == "PR #10"], ["draft (sent back)"])
 
     def test_pr_ready_without_an_operator_comment_stays_ready(self):
         sess = self.finish_pr_ready_run([
