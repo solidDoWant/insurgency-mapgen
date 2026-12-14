@@ -955,6 +955,9 @@ class JaxBatch:
             "alive": s["alive"] | mask,
             "health": jnp.where(mask, FULL_HEALTH, s["health"]),
         }
+        if "flame_until" in s:
+            # A player placed again starts a new life without its old flames.
+            s["flame_until"] = jnp.where(mask[:, None], -1, s["flame_until"])
         return self._place(s)
 
     # -- stepping --------------------------------------------------------
