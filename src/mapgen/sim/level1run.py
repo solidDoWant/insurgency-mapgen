@@ -108,6 +108,7 @@ ENVIRONMENT_KEYS: Final = frozenset(
         "kit_stats",
         "scripted_fire",
         "team_counts",
+        "team_critic",
         "respawn_lives",
         "contract",
     }

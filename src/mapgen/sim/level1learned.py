@@ -161,6 +161,25 @@ def flat_input(obs: Observation) -> Any:
     return jnp.concatenate(parts, axis=-1)
 
 
+def critic_input(obs: Observation) -> Any:
+    """R x L x D: the true team state (`Observation.team_truth`) scaled to about -1..1, the same for each learner of a
+    round. The value head reads it in training; no policy head does. None when the observation holds none."""
+    truth = obs.team_truth
+    if truth is None:
+        return None
+    f = jnp.float32
+    rounds, learners = obs.alive.shape
+    row = jnp.concatenate(
+        [
+            jnp.asarray(truth.alive, f),
+            jnp.asarray(truth.health, f) / 100.0,
+            (jnp.asarray(truth.position, f) / UNITS).reshape(rounds, -1),
+        ],
+        axis=-1,
+    )
+    return jnp.broadcast_to(row[:, None, :], (rounds, learners, row.shape[-1]))
+
+
 class LearnedLevel1Policy:
     """`Observation` to `Action`: each learner moves to the area of its best-scoring row."""
 
@@ -178,7 +197,7 @@ class LearnedLevel1Policy:
 
 
 def _act_eagerly(net: AreaNet, params: Any, obs: Observation) -> Action:
-    scores, _, *extra = net.apply(params, obs.area_features, obs.area_mask, flat_input(obs))
+    scores, _, *extra = net.apply(params, obs.area_features, obs.area_mask, flat_input(obs))  # no critic input
     if net.action_heads:
         return action_with_heads(obs, jnp.argmax(scores, axis=-1), extra[0])
     urgency = jnp.asarray(URGENCIES, jnp.float32)[jnp.argmax(extra[0], axis=-1)] if extra else None
@@ -212,4 +231,4 @@ def action_for_rows(obs: Observation, row: Any, urgency: Any = None) -> Action:
     )
 
 
-__all__ = ["LearnedLevel1Policy", "action_for_rows", "action_with_heads", "flat_input"]
+__all__ = ["LearnedLevel1Policy", "action_for_rows", "action_with_heads", "critic_input", "flat_input"]

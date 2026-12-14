@@ -27,6 +27,7 @@ PARTS: dict[str, Source] = {
     "host": Source.HOST_ONLY,
     "skill_intent": Source.HOST_ONLY,
     "skill_aim_slot": Source.HOST_ONLY,
+    "team_truth": Source.HOST_ONLY,
 }
 
 

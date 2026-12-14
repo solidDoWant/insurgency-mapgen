@@ -142,7 +142,7 @@ def examine_level1(checkpoint: Path) -> list[str]:
         drawn = sample_regions(sources, settings.region_count, trainer.seed, holdout=True)
         regions = [(region_sim_map(sources[r.map_name].sim, r), sources[r.map_name]) for r in drawn]
         warm = checkpoint.with_name(f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")
-        net = AreaNet(urgency=level1.urgency, action_heads=level1.heads)
+        net = AreaNet(urgency=level1.urgency, action_heads=level1.heads, critic_width=level1.critic_width())
         report = level1exam.run(
             policy_factory(load_params(checkpoint), net),
             warm_start=policy_factory(load_params(warm), net),
