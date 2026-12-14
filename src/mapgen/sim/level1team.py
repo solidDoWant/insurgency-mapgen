@@ -49,6 +49,7 @@ from mapgen.sim.settings import GameSettings
 SCHEMA_NAME: Final = "level1_team_exam"
 SCHEMA_VERSION: Final = 1
 RESULTS_NAME: Final = "level1_team_exam.json"
+# The starting value of the trade window of the design (`docs/design/level-1-curriculum.md`, Rewards).
 DEFAULT_WINDOW_SECONDS: Final = 5.0
 
 
@@ -79,18 +80,11 @@ class TeamCounts:
     exposed_seconds: float = 0.0  # bot-seconds that could hang back
 
 
-def _died(alive: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
-    """T x A: died in step t (alive in the step before, not now); step 0 has no deaths."""
-    out = np.zeros_like(alive, dtype=bool)
-    out[1:] = alive[:-1] & ~alive[1:]
-    return out
-
-
 def trades(rnd: TeamRound, window_seconds: float) -> tuple[int, int]:
     """The team's deaths to an enemy in this round, and how many of them were traded: the killer died to a player of
     the team in the same step or within `window_seconds` after it."""
     window = max(round(window_seconds / rnd.step_seconds), 0)
-    died = _died(rnd.alive)
+    died = rnd.killer >= 0  # a death by an enemy's hand, also when a respawn followed in the step
     deaths = traded = 0
     for t, victim in zip(*np.nonzero(died & rnd.mine[None, :]), strict=True):
         killer = int(rnd.killer[t, victim])
@@ -172,8 +166,9 @@ class TeamRecorder:
 
     def step(self) -> None:
         batch, state = self.env.batch, self.env.batch.state
-        index = np.asarray(state["area_index"])
-        visible = np.asarray(batch._vis)[index[:, :, None], index[:, None, :]]
+        # The sight the environment gives the policies: smoke, blinding and hidden players are in it.
+        memory = batch.hook_state[batch.hooks.index(self.env._memory)]
+        visible = np.asarray(memory["last_tick"]) == int(batch.tick)
         enemies = np.asarray(batch.team)[:, None] != np.asarray(batch.team)[None, :]
         alive = np.asarray(state["alive"])
         self.frames.append(

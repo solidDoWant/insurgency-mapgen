@@ -2231,10 +2231,11 @@ class JaxEngagement:
 
     def _killer_of(self, reached: Any, before: Any, after: Any, previous: Any) -> Any:
         """The shooter of each agent's last death (A): `reached` is as in `_kills_of` and the lowest-numbered shooter
-        counts. An agent that died of anything else has -1; agents that did not die keep `previous`."""
+        counts. An agent that died of anything else has -1; a living agent has -1 too, so a respawned one that dies to
+        a blast, fire or a fall does not keep its old killer; a dead agent keeps `previous`."""
         credited = reached & (self._team[:, None] != self._team[None, :])
         killer = jnp.where(credited.any(axis=0), jnp.argmax(credited, axis=0), -1).astype(jnp.int32)
-        return jnp.where(before & ~after, killer, previous)
+        return jnp.where(before & ~after, killer, jnp.where(after, -1, previous)).astype(jnp.int32)
 
     def _stray(
         self,

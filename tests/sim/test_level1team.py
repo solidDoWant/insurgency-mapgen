@@ -1,16 +1,19 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.sim import level1fights, level1team
-from mapgen.sim.curriculum import LEVEL1_MANY_V_MANY
-from mapgen.sim.level1env import OPPONENT_TEAM, Level1Config, Level1Env
+from mapgen.sim.curriculum import LEVEL1_MANY_V_MANY, LEVEL1_RESPAWNS, StageDeclaration
+from mapgen.sim.jaxbatch import JaxEngagement
+from mapgen.sim.level1env import OPPONENT_TEAM, Action, Level1Config, Level1Env, Observation, no_action
 from mapgen.sim.level1exam import ExamError, Task, scripted_benchmark
 from mapgen.sim.level1team import TeamCounts, TeamRound, hang_back, trades
 from mapgen.sim.screen import load_sim_map
@@ -140,22 +143,58 @@ def test_the_exam_plays_a_scripted_policy_and_writes_the_same_bytes_twice(tmp_pa
     assert one.read_bytes() == two.read_bytes()
 
 
-def test_the_environment_names_an_enemy_as_the_killer_of_each_death() -> None:
-    config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=4, episode_seconds=20.0)
+@pytest.mark.parametrize("stage", [LEVEL1_MANY_V_MANY, LEVEL1_RESPAWNS])
+def test_the_environment_names_an_enemy_as_the_killer_of_each_death(stage: StageDeclaration) -> None:
+    config = Level1Config(stage=stage.stage, rounds=4, episode_seconds=20.0)
     sim = load_sim_map(BSP)
     env = Level1Env(sim, replace(config, opponents="goals"), 5, explosive_tables=level1fights._tables(sim))
     task = Task("take", int(sorted(a.id for a in sim.areas)[0]))
     own, enemy = scripted_benchmark(env, task), scripted_benchmark(env, task)
     team = np.asarray(env.batch.team)
-    deaths = 0
+    deaths = named = 0
     while not env.done:
-        before = np.asarray(env.batch.state["alive"]).copy()
+        counted = env.death_counts.copy()
         env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
-        dead = before & ~np.asarray(env.batch.state["alive"])
+        dead = env.death_counts > counted  # also a death that a respawn followed in the step
         for r, p in zip(*np.nonzero(dead), strict=True):
             deaths += 1
             by = int(env.killers[r, p])
-            assert by >= 0
-            assert team[by] != team[p]
+            named += by >= 0
+            assert by == -1 or team[by] != team[p]
         assert (env.killers[~dead] == -1).all()
     assert deaths > 0
+    assert named > 0
+
+
+def _stands_still(env: Level1Env, task: Task) -> Callable[[Observation], Action]:
+    """A policy with no goal: its bots stay where they start."""
+
+    def act(observation: Observation) -> Action:
+        rounds, players = np.asarray(observation.alive).shape
+        base = no_action(players)
+        return Action(*(jnp.broadcast_to(x, (rounds, *x.shape)) if x is not None else None for x in base))
+
+    return act
+
+
+def test_a_policy_that_stands_still_loses_and_its_own_team_is_measured() -> None:
+    config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=4, episode_seconds=20.0)
+    sim = load_sim_map(BSP)
+    report = level1team.run([sim], config, _stands_still, share_mode="none", games=8, tables_for=level1fights._tables)
+    measures = report["measures"]
+    assert measures["win_rate"] < 0.5
+    assert measures["deaths"] > 0
+    assert measures["traded"] < measures["deaths"]
+
+
+def test_a_living_agent_has_no_killer_so_a_respawned_one_does_not_keep_the_old_one() -> None:
+    engagement: Any = SimpleNamespace(_team=jnp.array([0, 0, 1, 1]))
+    previous = jnp.array([2, 3, -1, -1], jnp.int32)  # agents 0 and 1 were killed by 2 and 3 in earlier lives
+    reached = jnp.zeros((4, 4), bool).at[2, 1].set(True)  # this tick enemy 2 kills agent 1; agent 0 lives
+    before = jnp.array([True, True, True, True])
+    after = jnp.array([True, False, True, True])
+    killer = JaxEngagement._killer_of(engagement, reached, before, after, previous)
+    assert killer.tolist() == [-1, 2, -1, -1]
+    # Agent 0 dies of something else this tick (no enemy rounds reached it): -1, not its old killer.
+    killer = JaxEngagement._killer_of(engagement, jnp.zeros((4, 4), bool), before, after.at[0].set(False), previous)
+    assert killer.tolist() == [-1, -1, -1, -1]
