@@ -24,7 +24,7 @@ from tests.sim.test_level1env import _env
 from tests.sim.test_level1trainer import CONFIG, LEVEL1, _sim, _tables
 
 ROWS = 8
-ONE_HOT = {"move": [1, 0, 0, 0], "take": [0, 1, 0, 0], "hold": [0, 0, 1, 0], "leave": [0, 0, 0, 1]}
+ONE_HOT = {goal: [int(i == k) for i in range(len(level1order.GOALS))] for k, goal in enumerate(level1order.GOALS)}
 
 
 def _width(obs: Any) -> int:
@@ -58,6 +58,34 @@ def test_the_goal_row_follows_the_flat_input_with_its_kind_over_the_four_goals(k
     assert full[0, 0, flat.shape[-1] + 4 + 3] == 0.5  # the urgency, after the centre of X
 
 
+def test_the_order_input_holds_each_field_at_its_offset_scaled() -> None:
+    obs = _env(1, contract=True, area_rows=ROWS).observation()
+    shape = np.asarray(obs.alive).shape
+
+    def filled(name: str, values: list[float]) -> Any:
+        return np.broadcast_to(np.asarray(values, np.float32), (*shape, len(values))).reshape(
+            np.asarray(getattr(obs, name)).shape
+        )
+
+    obs = obs._replace(
+        order_kind=filled("order_kind", [0, 0, 1, 0]),
+        order_center=filled("order_center", [4096, -2048, 1024]),
+        order_urgency=filled("order_urgency", [0.25]),
+        order_waypoints=filled("order_waypoints", [409.6 * i for i in range(1, 10)]),
+        watch_point=filled("watch_point", [-4096, 8192, 2048]),
+        has_watch=filled("has_watch", [1]),
+        order_age=filled("order_age", [60]),
+        utility_kind=filled("utility_kind", [0, 1, 0]),
+        utility_center=filled("utility_center", [1024, 0, -1024]),
+        utility_age=filled("utility_age", [240]),
+    )
+    row = np.asarray(order_input(obs))[0, 0]
+    expected = [0, 0, 1, 0, 1, -0.5, 0.25, 0.25, *(0.1 * i for i in range(1, 10)), -1, 2, 0.5, 1, 0.5, 0, 1, 0]
+    expected += [0.25, 0, -0.25, 1]  # the utility centre, then its age stopped at the cap
+    assert row.shape == (29,)
+    np.testing.assert_allclose(row, expected, rtol=1e-6, atol=1e-6)
+
+
 def test_with_the_switch_off_the_network_input_is_the_flat_input_and_the_layout_adds_nothing() -> None:
     obs = _env(1, area_rows=ROWS).observation()
     assert order_input(obs) is None
@@ -72,18 +100,22 @@ def test_with_the_switch_off_the_network_input_is_the_flat_input_and_the_layout_
 
 def test_the_area_set_is_the_nearest_areas_then_the_goal_and_the_waypoints() -> None:
     cache = area_features(_map())
-    # The two nearest (rows - 1 - 3 waypoints), then the goal and the waypoints in order.
+    # The bot's area, the nearest areas in the rows the goal and the two kept waypoints leave, then the goal and
+    # the waypoints in order.
     view = cache.view(bot_area=70, goal_area=91, rows=6, waypoints=(45, 8, 91))
-    assert view.ids.tolist() == [70, 12, 91, 45, 8, -1]
-    assert view.mask.tolist() == [True] * 5 + [False]
+    assert view.ids.tolist() == [70, 12, 33, 91, 45, 8]
+    assert view.mask.tolist() == [True] * 6
 
 
 def test_the_area_set_removes_duplicates_and_keeps_at_most_its_rows() -> None:
     cache = area_features(_map())
     view = cache.view(bot_area=70, goal_area=91, rows=6, waypoints=(12, 91, 91))
-    assert view.ids.tolist() == [70, 12, 91, -1, -1, -1]
+    assert view.ids.tolist() == [70, 33, 45, 8, 91, 12]
     tight = cache.view(bot_area=70, goal_area=91, rows=2, waypoints=(45, 8, 91))
-    assert tight.ids.tolist() == [91, 45]
+    assert tight.ids.tolist() == [70, 91]
+    # A waypoint on the bot's own area or off the map takes no row.
+    own = cache.view(bot_area=70, goal_area=91, rows=4, waypoints=(70, 9999, 45))
+    assert own.ids.tolist() == [70, 12, 91, 45]
 
 
 def test_an_ordered_bot_reads_its_goal_area_and_waypoints_in_the_area_set() -> None:

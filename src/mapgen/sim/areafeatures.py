@@ -101,11 +101,12 @@ class AreaFeatures:
         situation: Situation | None = None,
         waypoints: tuple[int, ...] | None = None,
     ) -> AreaView:
-        """The `rows` areas nearest `bot_area` by path length (ties by id),, and `goal_area` always
+        """The `rows` areas nearest `bot_area` by path length (ties by id), and `goal_area` always
         (it takes the last row when it is not near). The bot's own area comes first. With a `situation`, the
         dynamic columns are filled: an area is `seen_from_enemy` when it is seen from an area where an enemy was
-        last seen. With `waypoints` (the order's next waypoints), the set is the `rows - 1 - len(waypoints)` nearest
-        areas, then the goal area and the waypoints, with duplicates removed: at most `rows` rows."""
+        last seen. With `waypoints` (the order's next waypoints), the set is the bot's own area, then the nearest areas,
+        then the goal area and the waypoints, with duplicates removed: the nearest areas fill every row the goal and
+        the kept waypoints leave, and with too few rows the last waypoints are dropped."""
         situation = situation or Situation()
         index = {a: i for i, a in enumerate(self.ids)}
         if bot_area not in index or goal_area not in index:
@@ -118,9 +119,12 @@ class AreaFeatures:
             if goal_area not in chosen:
                 chosen = [*chosen[: rows - 1], goal_area] if rows else []
         else:
-            wanted = [goal_area, *(a for a in waypoints if a in index)]
-            nearest = order[: max(rows - 1 - len(waypoints), 0)]
-            chosen = list(dict.fromkeys([*nearest, *wanted]))[:rows]
+            # Only the waypoints that are kept take a row: one off the map, a repeat or the bot's own area leaves
+            # its row to the next nearest area.
+            wanted = [a for a in dict.fromkeys([goal_area, *waypoints]) if a in index and a != bot_area]
+            wanted = wanted[: max(rows - 1, 0)]
+            nearest = [a for a in order if a not in wanted and a != bot_area][: max(rows - 1 - len(wanted), 0)]
+            chosen = [bot_area, *nearest, *wanted] if rows else []
         ids = np.full(rows, -1, np.int64)
         features = np.zeros((rows, len(FEATURES)), np.float32)
         mask = np.zeros(rows, np.bool_)

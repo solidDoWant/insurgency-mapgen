@@ -16,7 +16,7 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim import level1contract
+from mapgen.sim import level1contract, level1order
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.fire import MAX_FLAMES
 from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL
@@ -178,24 +178,29 @@ def order_input(obs: Observation) -> Any:
     def own(x: Any) -> Any:
         return jnp.asarray(x, f).reshape(rounds, learners, -1)
 
+    def position(x: Any) -> Any:
+        return own(jnp.asarray(x, f) / UNITS)
+
     def age(x: Any) -> Any:
         return own(jnp.minimum(jnp.asarray(x, f), ORDER_AGE_CAP) / ORDER_AGE_CAP)
 
-    return jnp.concatenate(
-        [
-            own(obs.order_kind),
-            own(jnp.asarray(obs.order_center, f) / UNITS),
-            own(obs.order_urgency),
-            own(jnp.asarray(obs.order_waypoints, f) / UNITS),
-            own(jnp.asarray(obs.watch_point, f) / UNITS),
-            own(obs.has_watch),
-            age(obs.order_age),
-            own(obs.utility_kind),
-            own(jnp.asarray(obs.utility_center, f) / UNITS),
-            age(obs.utility_age),
-        ],
-        axis=-1,
-    )
+    # One scale per field of the order layout, in its order: a field added to the layout without a scale here
+    # stops the input instead of going unread.
+    scale = {
+        "order_kind": own,
+        "order_center": position,
+        "order_urgency": own,
+        "order_waypoints": position,
+        "watch_point": position,
+        "has_watch": own,
+        "order_age": age,
+        "utility_kind": own,
+        "utility_center": position,
+        "utility_age": age,
+    }
+    if tuple(scale) != level1order.FIELDS:
+        raise ValueError(f"order_input scales {tuple(scale)} do not match the order fields {level1order.FIELDS}")
+    return jnp.concatenate([scale[name](getattr(obs, name)) for name in level1order.FIELDS], axis=-1)
 
 
 def network_input(obs: Observation) -> Any:

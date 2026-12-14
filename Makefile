@@ -91,6 +91,7 @@ SIM_2_TESTS += tests/sim/test_jax_cache.py
 SIM_2_TESTS += tests/sim/test_jax_layered.py
 SIM_2_TESTS += tests/sim/test_jax_scripted.py
 SIM_2_TESTS += tests/sim/test_jaxcore.py
+SIM_2_TESTS += tests/sim/test_level1network_input.py
 SIM_2_TESTS += tests/sim/test_level1pin.py
 SIM_2_TESTS += tests/sim/test_level2pin.py
 SIM_2_TESTS += tests/sim/test_model_versions.py
