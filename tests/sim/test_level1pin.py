@@ -18,7 +18,7 @@ from mapgen.sim.level1run import settings_of
 from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
 
 # Every switch that changes the network input is on, so the checkpoint's layout is read back from its fingerprint.
-CONFIG = TrainConfig(hidden=8, senses=True, rays=8, ring_encoder="conv", urgency=True)
+CONFIG = TrainConfig(hidden=8, senses=True, rays=8, ring_encoder="conv", orders=True)
 
 
 def _checkpoint(tmp_path: Path, edit: Any = None, *, throw: bool = False, step: int = 1) -> Level0Spec:
