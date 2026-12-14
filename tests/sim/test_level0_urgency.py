@@ -81,13 +81,13 @@ def test_the_same_key_draws_the_same_urgencies_and_they_cover_zero_to_one() -> N
     assert counts.min() >= 10
 
 
-def test_the_time_cost_of_a_step_is_the_urgency_times_the_weight_times_the_step() -> None:
+def test_the_time_cost_of_a_step_does_not_read_the_urgency() -> None:
     state, obs = reset(jax.random.key(7), replace(SMALL, urgency=True))
     action = scripted_policy(obs, jax.random.key(0))
     free = state._replace(weights=state.weights.at[:, 3].set(0.0))
     paid = step(state, action).reward
     unpaid = step(free, action).reward
-    expected = np.asarray(state.urgency) * TIME_WEIGHT * np.asarray(state.dt) * ~np.asarray(state.reached)
+    expected = TIME_WEIGHT * np.asarray(state.dt) * ~np.asarray(state.reached)
     assert np.asarray(state.urgency).std() > 0.1
     np.testing.assert_allclose(np.asarray(unpaid - paid), expected, rtol=1e-5, atol=1e-6)
 

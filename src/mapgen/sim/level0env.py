@@ -56,6 +56,7 @@ from mapgen.sim import (
     ladders,
     level0guns,
     level0loadout,
+    level0order,
     level0orderinput,
     level0recoil,
     rays,
@@ -1888,9 +1889,32 @@ def _after_hits(state: Level0State, hit: Any, landing: Any) -> tuple[Any, Any, A
     return health - taken, state.has_target & (health - taken > 0.0), jnp.minimum(taken, jnp.maximum(health, 0.0))
 
 
-def _time_weight(state: Level0State) -> Any:
-    """The factor of the `time` reward term: the episode's urgency, or 1 without one."""
-    return 1.0 if state.urgency is None else state.urgency
+def _path_length(state: Level0State) -> Any:
+    """The route length from the start to the goal (the goal lies this far along the route)."""
+    return RUN_SPEED * state.steps * state.dt * GOAL_FRACTION
+
+
+def ideal_seconds(state: Level0State) -> Any:
+    """The seconds a bot needs to walk the path to the goal at the speed of its order's stance and gait; None
+    without an order."""
+    if state.order is None:
+        return None
+    return _path_length(state) / level0order.ordered_speed(state.order)
+
+
+def _time_cost(state: Level0State) -> Any:
+    """The `time` cost factor of a step: the step as a share of `ideal_seconds`, so a bot that takes exactly the
+    ideal time pays the weight once (a ratio of 1). Without an order it is the step's seconds."""
+    ideal = ideal_seconds(state)
+    return state.dt if ideal is None else state.dt / ideal
+
+
+def _shot_cost(state: Level0State, fired: Any) -> Any:
+    """The rounds the `shot` term charges: all of them, but with an order only those fired while it says fire = no
+    (under fire = yes accuracy is paid through `hit`)."""
+    if state.order is None:
+        return fired
+    return jnp.where(state.order.fire, 0.0, fired)
 
 
 def _play_step(
@@ -1987,10 +2011,12 @@ def _play_step(
         -state.weights[0] * state.dt * path_error
         + state.weights[1] * paid
         + state.weights[2] * reached_now.astype(jnp.float32)
-        - state.weights[3] * _time_weight(state) * state.dt * (~state.reached).astype(jnp.float32)
+        - state.weights[3] * _time_cost(state) * (~state.reached).astype(jnp.float32)
         - state.weights[4] * state.dt * fell.astype(jnp.float32)
         - state.weights[5] * state.dt * exposed.astype(jnp.float32)
-        - state.weights[6] * (applied.fire if shots is None else shots).astype(jnp.float32) * (~hit).astype(jnp.float32)
+        - state.weights[6]
+        * _shot_cost(state, (applied.fire if shots is None else shots).astype(jnp.float32))
+        * (~hit).astype(jnp.float32)
         - state.weights[8] * (applied.fire if shots is None else shots).astype(jnp.float32) * (~hit).astype(jnp.float32)
     )
     if shots is not None:
