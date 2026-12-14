@@ -191,6 +191,23 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 |  |
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_stomach` | no definition | 0.1 |  |
 | player_gear | `sec_medic_heavy_armor` | `penetration_power_loss` | no definition | unset | unknown: not looked up in the server library |
+| weapon_ammo | `weapon_ak74` | `carry` | 12 (`545x39`) | 12 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damage/10` | 82 (`545x39`) | 82 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damage/8000` | 50 (`545x39`) | 50 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damagehitgroups/hitgroup_chest` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damagehitgroups/hitgroup_head` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damagehitgroups/hitgroup_leftarm` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damagehitgroups/hitgroup_leftleg` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damagehitgroups/hitgroup_rightarm` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damagehitgroups/hitgroup_rightleg` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `damagehitgroups/hitgroup_stomach` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `magsize` | 30 (`545x39`) | 30 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `penetrationdamage/0` | 1 (`545x39`) | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `penetrationdamage/100` | 0.5 (`545x39`) | 0.5 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `penetrationdamage/200` | 0.1 (`545x39`) | 0.1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `penetrationpower/10` | 150 (`545x39`) | 150 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `penetrationpower/8000` | 90 (`545x39`) | 90 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `suppressionincrement` | 30 (`545x39`) | 30 (`545x39`) |  |
 | weapon_ammo | `weapon_akm` | `carry` | 12 (`762x38_box`) | 12 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `damage/10` | 100 (`762x38_box`) | 100 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `damage/12000` | 80 (`762x38_box`) | 80 (`762x38_box`) |  |
@@ -573,6 +590,15 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_ump45` | `penetrationpower/10` | 200 (`45acp`) | 200 (`45acp`) |  |
 | weapon_ammo | `weapon_ump45` | `penetrationpower/8000` | 135 (`45acp`) | 135 (`45acp`) |  |
 | weapon_ammo | `weapon_ump45` | `suppressionincrement` | 30 (`45acp`) | 30 (`45acp`) |  |
+| weapons | `weapon_ak74` | `ammo_clip/clip_default` | 3 | 4 |  |
+| weapons | `weapon_ak74` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
+| weapons | `weapon_ak74` | `ballistics/bulletcount` | 1 | 1 |  |
+| weapons | `weapon_ak74` | `ballistics/maxrange` | 10000 | 10000 |  |
+| weapons | `weapon_ak74` | `ballistics/spread` | 0.2 0.2 0.2 | 0.2 0.2 0.2 |  |
+| weapons | `weapon_ak74` | `ballistics/spread_frac_lean` | unset | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_ak74` | `rounds_per_minute` | 650 | 650 |  |
+| weapons | `weapon_ak74` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
+| weapons | `weapon_ak74` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
 | weapons | `weapon_akm` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_akm` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
 | weapons | `weapon_akm` | `ballistics/bulletcount` | 1 | 1 |  |
