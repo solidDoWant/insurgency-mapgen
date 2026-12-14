@@ -2590,25 +2590,23 @@ class Trainer:
         return state.step
 
 
-def warm_up_plateau(exams: list[dict[str, Any]], checks: int, bc_steps: int, key: str = "return") -> str | None:
+def warm_up_plateau(exams: list[dict[str, Any]], checks: int, bc_steps: int) -> str | None:
     """Why the cloning should stop now, or None. `exams` are the run's exams in step order. The last `checks` exams
     of the cloning part must each fail to beat the best exam before them by more than its noise band; the start
-    (step 0) is no reference, so `checks` + 1 exams after it are needed. `key` is the hold-out score judged: the
-    return, or for a stage whose return is mostly the route (aim) the score the cloning is for."""
+    (step 0) is no reference, so `checks` + 1 exams after it are needed."""
     cloning = [e for e in exams if 0 < e["step"] < bc_steps]
     if checks <= 0 or len(cloning) < checks + 1:
         return None
-    scores = [exam_score(e, "holdout", "policy", key) for e in cloning]
+    scores = [exam_score(e, "holdout", "policy", "return") for e in cloning]
     if any(score is None for score in scores):
         return None
     values = [float(v) for v in scores if v is not None]
     best_index = max(range(len(values) - checks), key=lambda i: values[i])
     best = values[best_index]
-    band = noise_band(cloning[best_index], "holdout", key, best)
+    band = noise_band(cloning[best_index], "holdout", "return", best)
     if all(value <= best + band for value in values[-checks:]):
         step = cloning[best_index]["step"]
-        name = key.replace("_", " ")
-        return f"hold-out {name} did not improve by more than {band:.4g} in {checks} exams after step {step}"
+        return f"hold-out return did not improve by more than {band:.4g} in {checks} exams after step {step}"
     return None
 
 

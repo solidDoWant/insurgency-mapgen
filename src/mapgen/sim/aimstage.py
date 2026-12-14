@@ -44,10 +44,6 @@ from mapgen.sim.trainer import (
     warm_up_plateau,
 )
 
-# The hold-out score the aim cloning is judged on: its return is mostly the route, which the movement stage's
-# weights already walk, so the return flattens long before the clone has learned to look at the target.
-AIM_CLONE_SCORE = "hit_rate_in_sight_static"
-
 
 class AimEnvironment(Rehearsing):
     """A `StageEnvironment` for the aim sub-stage."""
@@ -138,14 +134,22 @@ class AimEnvironment(Rehearsing):
             cloned, _, _ = trainer.train_steps(cloned, self.base, min(every, steps - cloned.step))
             if trainer.config.bc_plateau_exams and cloned.step < steps:
                 exams.append({"step": cloned.step, **self.exam(cloned)})
-                reason = warm_up_plateau(exams, trainer.config.bc_plateau_exams, steps, AIM_CLONE_SCORE)
+                reason = warm_up_plateau(exams, trainer.config.bc_plateau_exams, steps)
                 if reason is not None:
                     self.warm_up_stop = f"step {cloned.step}: {reason}"
                     print(f"trainer: aim cloning stopped at {self.warm_up_stop}", file=sys.stderr)
                     break
         # The cloning data and programs are of no use to PPO, which reads none of them.
         trainer._release_cloning_data()
-        return cloned.params
+        return self._with_initial_noise(cloned.params)
+
+    def _with_initial_noise(self, params: Any) -> Any:
+        """`params` with the noise of every Gaussian head (the move and the view) at its initial value. The cloning
+        loss reads only the heads' means, so the noise the movement stage's PPO left in them would otherwise reach
+        the aim stage: a view head noisy enough to turn at the limit every tick never finds the target."""
+        log_std = params["params"]["log_std"]
+        fresh = jnp.full_like(log_std, self.config.initial_log_std)
+        return {**params, "params": {**params["params"], "log_std": fresh}}
 
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
