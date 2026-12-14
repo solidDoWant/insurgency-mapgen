@@ -50,6 +50,7 @@ class Catalogue(NamedTuple):
     distances: Any  # K x P: the ammo's damage curve
     damages: Any  # K x P
     factors: Any  # K x G: the ammo's and the player's hit-group factors, multiplied
+    pellets: Any  # K: the pellets of one round, the ammo's ``bulletcount`` (1 for a bullet)
 
 
 @cache
@@ -133,6 +134,9 @@ def _catalogue() -> Catalogue:
         distances=np.asarray([[d for d, _ in c] for c in padded], np.float32),
         damages=np.asarray([[v for _, v in c] for c in padded], np.float32),
         factors=np.asarray([groups for _, groups in curves], np.float32),
+        pellets=np.asarray(
+            [weapon_stats.pellets_of(doc, weapon_stats.configure(doc, w).ammo) for w in weapons], np.int32
+        ),
     )
 
 

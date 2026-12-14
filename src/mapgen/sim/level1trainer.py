@@ -61,6 +61,7 @@ from mapgen.sim.level1exam import (
     Task,
     _no_tables,
     give_orders,
+    goal_done,
     group_inputs,
     play_cell,
     scripted_benchmark,
@@ -136,6 +137,9 @@ class Rewards:
     teammates: float = -1.0  # per 100 health taken from teammates
     goal: float = 2.0
     time: float = -0.01  # per game second until the round ends
+    # With `Level1Config.contract`: the time weight grows with the urgency u of the bot's order, to
+    # `time * (1 + urgency_time * u)` (-0.01 at u = 0, -0.055 at 0.5, -0.1 at 1): urgency is the price of time.
+    urgency_time: float = 9.0
     team_share: float = 0.5  # the fraction of the team's mean terms each bot also gets, with many v many
     # Whose terms a bot shares in: "none", "local" (a living teammate within `share_radius`, or one that sees or is
     # seen by the bot, or one that sees an enemy the bot sees) or "team" (every living teammate).
@@ -383,11 +387,18 @@ def _same_fight(info: Any, radius: float) -> np.ndarray[Any, Any]:
     return result
 
 
-def bot_rewards(info: Any, rewards: Rewards, *, many: bool) -> np.ndarray[Any, Any]:
+def time_weight(rewards: Rewards, urgency: Any) -> np.ndarray[Any, Any]:
+    """The time weight per game second of a bot whose order has `urgency` (any shape): the price of time."""
+    weight: np.ndarray[Any, Any] = rewards.time * (1.0 + rewards.urgency_time * np.asarray(urgency, np.float64))
+    return weight
+
+
+def bot_rewards(info: Any, rewards: Rewards, *, many: bool, urgency: Any = None) -> np.ndarray[Any, Any]:
     """R x L: each learner's reward terms of one step (without the goal bonus). The damage terms are each bot's own;
     with `many`, each bot also gets `team_share` of the mean damage terms of its living teammates (not itself).
     `share_mode` picks which teammates count.
-    The time term is the same for every bot and is never shared."""
+    The time term is never shared. Without `urgency` it is the same for every bot; with it (R x L, the urgency of
+    each bot's order), each bot pays the time weight of its own urgency (`time_weight`)."""
     damage = (
         rewards.dealt * np.asarray(info.dealt)
         + rewards.taken * np.asarray(info.taken)
@@ -402,8 +413,35 @@ def bot_rewards(info: Any, rewards: Rewards, *, many: bool) -> np.ndarray[Any, A
         total = (damage[:, None, :] * others).sum(axis=2)
         count = others.sum(axis=2)
         own = damage + rewards.team_share * np.where(count > 0, total / np.maximum(count, 1), 0.0)
-    result: np.ndarray[Any, Any] = (own + rewards.time * DECISION_STEP).astype(np.float32)
+    time = rewards.time if urgency is None else time_weight(rewards, urgency)
+    result: np.ndarray[Any, Any] = (own + time * DECISION_STEP).astype(np.float32)
     return result
+
+
+def death_time_charge(  # noqa: PLR0917
+    died: np.ndarray[Any, Any],
+    alive: np.ndarray[Any, Any],
+    undone: np.ndarray[Any, Any],
+    weight: np.ndarray[Any, Any],
+    gamma: float,
+    cut: int,
+) -> np.ndarray[Any, Any]:
+    """T x R x L: the time charge a death adds, once, at its step, so a death is never cheaper than living on
+    without progress.
+
+    `died` and `alive` (whether a learner was alive when the step began) are T x R x L, `undone` (whether the goal
+    of the learner's side was not done at the step's end) T x R, `weight` the learner's time weight per game second
+    at the step (T x R x L). A death at step t with the goal undone adds `weight * step * sum(gamma^k)` for k = 1 to
+    K, the steps it would have been charged: those before the bot's respawn (the first later step it begins alive;
+    from there its new life pays the time itself), else those to the episode cut, the `cut`-th step."""
+    steps = died.shape[0]
+    charge = np.zeros(died.shape, np.float64)
+    for t, r, i in zip(*np.nonzero(died & undone[:, :, None]), strict=True):
+        back = np.flatnonzero(alive[t + 1 :, r, i])
+        end = t + 1 + int(back[0]) if back.size else max(cut, steps)
+        k = np.arange(1, end - t)
+        charge[t, r, i] = weight[t, r, i] * DECISION_STEP * float((gamma**k).sum())
+    return charge.astype(np.float32)
 
 
 def play_recorded(  # noqa: PLR0917
@@ -418,6 +456,8 @@ def play_recorded(  # noqa: PLR0917
     rewards: Rewards,
     swapped: bool = False,
     concentrated: Concentration | None = None,
+    *,
+    gamma: float = 1.0,
 ) -> tuple[
     np.ndarray[Any, Any],
     np.ndarray[Any, Any],
@@ -429,7 +469,10 @@ def play_recorded(  # noqa: PLR0917
     """Play one group as `play_group` does, with the learner recording. Returns the score, kills and deaths of each
     round, the learner's steps, the reward of each step, round and learner (T x R x L) and where a learner's life
     ended (T x R x L). With `swapped` the learner and `other` change seats, as in `play_group`: the learner has the
-    second seat's goal and team, and its score, kills and deaths are its own."""
+    second seat's goal and team, and its score, kills and deaths are its own.
+
+    With `Level1Config.contract`, each bot pays the time weight of its order's urgency, and a death with the goal
+    undone adds the death time charge (`death_time_charge`, discounted by `gamma`)."""
     config = replace(config, opponents="goals")
     env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
     give_orders(env, tasks, seed)
@@ -444,6 +487,7 @@ def play_recorded(  # noqa: PLR0917
     lives: list[np.ndarray[Any, Any]] = []
     ended = np.zeros(config.rounds, np.bool_)
     last = np.zeros(config.rounds, np.int64)
+    priced = _TimePrice(env, tasks[1] if swapped else tasks[0], seat, rewards) if config.contract else None
     watch = None if concentrated is None else concentrated.watch(env, seat)
     while not env.done:
         mine: Action = own(env.observation(seat))
@@ -455,7 +499,8 @@ def play_recorded(  # noqa: PLR0917
             watch.after()
         outcome.watch()
         # A round that ended before this step pays and learns nothing more.
-        step = bot_rewards(info, rewards, many=config.learners > 1 and config.opponents_count > 1)
+        urgency = None if priced is None else priced.record(info)
+        step = bot_rewards(info, rewards, many=config.learners > 1 and config.opponents_count > 1, urgency=urgency)
         reward.append(np.where(ended[:, None], 0.0, step).astype(np.float32))
         lives.append(np.asarray(info.died) & ~ended[:, None])
         live.append(~ended)
@@ -471,8 +516,44 @@ def play_recorded(  # noqa: PLR0917
         if score[r] == 1.0:
             table[last[r], r] += rewards.goal
     deaths_table = np.stack(lives)
+    if priced is not None:
+        table = table + priced.charge(deaths_table, gamma)
     steps = [s._replace(valid=s.valid & live[t][:, None]) for t, s in enumerate(own.steps)]
     return score, kills, deaths, steps, table, deaths_table
+
+
+class _TimePrice:
+    """What the urgency price reads of a recorded game, step by step: each bot's urgency and time weight, whether
+    it began the step alive, and whether its side's goal was undone at the step's end."""
+
+    def __init__(self, env: Level1Env, task: Task, team: int, rewards: Rewards) -> None:
+        self.env, self.task, self.team, self.rewards = env, task, team, rewards
+        self.weights: list[np.ndarray[Any, Any]] = []
+        self.began: list[np.ndarray[Any, Any]] = []
+        self.undone: list[np.ndarray[Any, Any]] = []
+
+    def record(self, info: Any) -> np.ndarray[Any, Any]:
+        """Record the step just played and return the urgency of each bot's order (R x L)."""
+        urgency = self.env.order_urgency(self.team)
+        self.weights.append(time_weight(self.rewards, urgency))
+        self.began.append(np.asarray(info.alive, bool))
+        self.undone.append(~_goal_done_now(self.env, self.task, self.team))
+        return urgency
+
+    def charge(self, died: np.ndarray[Any, Any], gamma: float) -> np.ndarray[Any, Any]:
+        """The death time charge of the recorded steps (T x R x L)."""
+        cut = math.ceil(self.env.config.episode_seconds / DECISION_STEP - 1e-9)
+        return death_time_charge(died, np.stack(self.began), np.stack(self.undone), np.stack(self.weights), gamma, cut)
+
+
+def _goal_done_now(env: Level1Env, task: Task, team: int) -> np.ndarray[Any, Any]:
+    """R: whether the goal of `task` is done now for `team`. A hold is never done: it lasts while the bot lives."""
+    if task.kind == "hold":
+        return np.zeros(env.config.rounds, np.bool_)
+    batch = env.batch
+    return goal_done(
+        task.kind, task.area, np.asarray(batch.area_ids), np.asarray(batch.state["alive"]), batch.team == team
+    )
 
 
 def _per_learner(reward: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
@@ -810,6 +891,7 @@ class _Trainer:
                 gseed,
                 tables_for(sim_map),
                 cfg.rewards,
+                gamma=cfg.gamma,
             )
             batches.append(
                 _stack(
@@ -915,6 +997,7 @@ class _Trainer:
             self.cfg.rewards,
             swapped,
             self.damage if config.bullet_damage else None,
+            gamma=self.cfg.gamma,
         )
         adv, target = _advantages(steps, reward, self.cfg, ends)
         self.pending.append(_stack(steps, adv, target))
@@ -1090,10 +1173,12 @@ __all__ = [
     "Rewards",
     "TrainResult",
     "bot_rewards",
+    "death_time_charge",
     "load_params",
     "param_bytes",
     "policy_factory",
     "save_params",
+    "time_weight",
     "train",
     "warm_start_ready",
 ]

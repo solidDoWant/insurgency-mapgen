@@ -28,7 +28,9 @@ The pass rules (`pass_rules` lists them with the numbers; none depends on a name
 6. at every server-settings sweep point that was played (a listed setting with no range yet, or off in the
    stage, is reported under `not_swept`, never as a pass), the win rate is at least `SWEEP_FLOOR` and at most
    `SWEEP_DROP` under the win rate at the centre of the ranges;
-7. the inference benchmark found p99 per tick under the budget.
+7. the inference benchmark found p99 per tick under the budget;
+8. with the contract switch on, the two rules of the "progress under fire" cell (`mapgen.sim.level1progress`):
+   urgency 1 makes more progress than urgency 0, and urgency 1 does not refuse the goal.
 
 Every seed is fixed, so the same policies give the same bytes.
 """
@@ -90,6 +92,8 @@ MONOTONE_SLACK: Final = 0.02
 SWEEP_FLOOR: Final = 0.5
 SWEEP_DROP: Final = 0.10
 WILSON_Z: Final = 1.96
+# The report key of the "progress under fire" cell, present only with the contract switch on.
+PROGRESS_KEY: Final = "progress_under_fire"
 # The knob ends that are the worst and the best of the training range.
 _WORST: Final = {"reaction_time": 1, "aim_spread": 1, "tracking_lag": 1, "turn_rate": 0}
 
@@ -573,6 +577,8 @@ def pass_rules(report: Mapping[str, Any], budget_ms: float) -> dict[str, bool]:
             for k, v in sweep["points"].items()
         ),
         "within_inference_budget": report["inference"]["p99_ms"] < budget_ms,
+        # With the contract switch: the rules of the "progress under fire" cell (`mapgen.sim.level1progress`).
+        **report.get(PROGRESS_KEY, {}).get("rules", {}),
     }
 
 
@@ -677,6 +683,20 @@ def run(
         balance = setup_balance(
             benchmark, regions, config, settings=centre, games=elo_games, seed=seed, tables_for=tables_for
         )
+        progress = None
+        if config.contract:
+            from mapgen.sim.level1progress import progress_under_fire  # noqa: PLC0415 (it imports this module)
+
+            progress = progress_under_fire(
+                policy,
+                regions,
+                config,
+                settings=centre,
+                games=episodes,
+                seed=seed,
+                benchmark=benchmark,
+                tables_for=tables_for,
+            )
     except Level1EnvError as error:
         raise ExamError(str(error)) from error
     report: dict[str, Any] = {
@@ -710,6 +730,7 @@ def run(
         "exchange_ratio_counts": "kills",
         "elo": {k: round(v, 3) for k, v in sorted(ratings.items())},
         "inference": {"p99_ms": inference_p99_ms, "budget_ms": budget_ms},
+        **({PROGRESS_KEY: progress} if progress is not None else {}),
     }
     report["rules"] = pass_rules(report, budget_ms)
     report["passed"] = all(report["rules"].values())
