@@ -7,6 +7,11 @@ is the area nearest the middle of the region unless one is given. With the heads
 that are not active (the skills keep their intents), so the play is the same with the switch on or off. With the
 urgency switch on, every order carries the urgency 0.5 (level 0's scripted controllers ignore it, so the play
 is unchanged).
+With `Level1Config.contract` on and an order held, each learner plays the goal of its order instead, read from the
+observation: move is `MOVE_TO`, take is `FOLLOW_ROUTE` on the order's waypoints, hold is `HOLD_ANGLE` at X looking at
+the watch point (the stage's default look, a zero point, with no watch), and leave is `FALL_BACK`. It never plays
+`CLEAR_ROOM`, ignores the urgency, and keeps today's play for a utility order (the skills throw at the next
+decision). A learner with no order keeps the standing move.
 It is the warm-start source and the benchmark opponent of a learned policy, and either can be passed to
 `Level1Env.play` or `Level1Env.step` in place of the other.
 """
@@ -14,13 +19,19 @@ It is the warm-start source and the benchmark opponent of a learned policy, and 
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.jaxskills import MOVE_TO
+from mapgen.sim.jaxskills import FALL_BACK, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO
 from mapgen.sim.level1env import ROUTE_WIDTH, SCRIPTED_URGENCY, Action, Level1Env, Level1EnvError, Observation
 from mapgen.sim.level1heads import orders_from_choices, scripted_choices
+from mapgen.sim.level1order import GOALS
+from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_LEAVE, GOAL_MOVE, GOAL_NAMES, GOAL_TAKE
+
+# The skill each goal kind of an order plays; no kind here is `CLEAR_ROOM`.
+_SKILL_OF_GOAL = {GOAL_MOVE: MOVE_TO, GOAL_TAKE: FOLLOW_ROUTE, GOAL_HOLD: HOLD_ANGLE, GOAL_LEAVE: FALL_BACK}
 
 Level1Policy = Callable[[Observation], Action]
 
@@ -40,6 +51,9 @@ class ScriptedLevel1Policy:
         ids = {int(a.id) for a in env.sim_map.areas}
         self.urgency = env.config.urgency
         self.heads = env.config.heads
+        areas = sorted(env.sim_map.areas, key=lambda a: a.id)
+        self._ids = np.asarray([a.id for a in areas], np.int64)
+        self._centers = np.asarray([a.center for a in areas], np.float64)
         self.target = middle_area(env) if target is None else target
         if self.target not in ids:
             raise Level1EnvError(f"area {self.target} is not in the region")
@@ -53,14 +67,50 @@ class ScriptedLevel1Policy:
             # Not active: the scripted skills keep playing, so the benchmark is the same with the heads on or off.
             orders = orders_from_choices(obs, scripted_choices(obs), row)
             orders = orders._replace(active=jnp.zeros((rounds, learners), jnp.bool_))
+        kind = np.full((rounds, learners), MOVE_TO, np.int32)
+        area = np.full((rounds, learners), self.target, np.int32)
+        point = np.zeros((rounds, learners, 3), np.float32)
+        route = np.full((rounds, learners, ROUTE_WIDTH), -1, np.int32)
+        if obs.order_kind is not None:
+            self._play_orders(obs, kind, area, point, route)
         return Action(
-            jnp.full((rounds, learners), MOVE_TO, jnp.int32),
-            jnp.full((rounds, learners), self.target, jnp.int32),
-            jnp.zeros((rounds, learners, 3), jnp.float32),
-            jnp.full((rounds, learners, ROUTE_WIDTH), -1, jnp.int32),
+            jnp.asarray(kind),
+            jnp.asarray(area),
+            jnp.asarray(point),
+            jnp.asarray(route),
             jnp.full((rounds, learners), SCRIPTED_URGENCY, jnp.float32) if self.urgency else None,
             orders,
         )
+
+    def _area_at(self, point: np.ndarray[Any, Any]) -> int:
+        """The id of the area whose center is nearest `point` (an order names its areas by their centers)."""
+        return int(self._ids[int(np.argmin(np.linalg.norm(self._centers - point, axis=1)))])
+
+    def _play_orders(
+        self,
+        obs: Observation,
+        kind: np.ndarray[Any, Any],
+        area: np.ndarray[Any, Any],
+        point: np.ndarray[Any, Any],
+        route: np.ndarray[Any, Any],
+    ) -> None:
+        """Overwrite the standing move of each learner that holds an order, in place."""
+        goal = np.asarray(obs.order_kind)
+        here = np.asarray(obs.position, np.float64)
+        center = np.asarray(obs.order_center, np.float64)
+        waypoints = np.asarray(obs.order_waypoints, np.float64)
+        watch = np.asarray(obs.watch_point, np.float64)
+        has_watch = np.asarray(obs.has_watch) > 0.5
+        for r, i in zip(*np.nonzero(goal.any(axis=-1)), strict=True):
+            goal_kind = GOAL_NAMES.index(GOALS[int(goal[r, i].argmax())])
+            kind[r, i] = _SKILL_OF_GOAL[goal_kind]
+            area[r, i] = self._area_at(here[r, i] + center[r, i])
+            if goal_kind == GOAL_TAKE:
+                ids = [self._area_at(here[r, i] + w) for w in waypoints[r, i]]
+                ahead = [a for n, a in enumerate(ids) if n == 0 or a != ids[n - 1]][:ROUTE_WIDTH]
+                route[r, i, : len(ahead)] = ahead
+            elif goal_kind == GOAL_HOLD and has_watch[r, i]:
+                point[r, i] = here[r, i] + watch[r, i]
 
 
 __all__ = ["Level1Policy", "ScriptedLevel1Policy", "middle_area"]
