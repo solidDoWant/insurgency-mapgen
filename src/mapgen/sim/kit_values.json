@@ -1359,12 +1359,12 @@
   "weapons": {
     "weapon_akm": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_akm/ammo_clip/ammo_type",
         "value": "762x38_box"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_akm/ammo_clip/clip_max_rounds",
         "value": 30
       },
@@ -1374,7 +1374,7 @@
         "value": 10000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_akm/ballistics/spread",
         "value": [
           0.22,
@@ -1383,12 +1383,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_akm/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_akm/recoil/recoil_aim_punch",
         "value": [
           0.5,
@@ -1416,7 +1416,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_akm/recoil/recoil_lateral_range",
         "value": [
           -0.75,
@@ -1424,22 +1424,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_akm/recoil/recoil_punch_additive_factor",
         "value": 0.85
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_akm/recoil/recoil_rest_delay",
         "value": 0.12
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_akm/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_akm/recoil/recoil_rest_rate",
         "value": 7
       },
@@ -1487,12 +1487,12 @@
         "value": 6
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_akm/recoil/recoil_shot_reset_time",
         "value": 0.5
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_akm/recoil/recoil_vertical_range",
         "value": [
           2.775,
@@ -1515,8 +1515,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_akm/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -1575,19 +1575,19 @@
         "value": 1
       },
       "rounds_per_minute": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_akm/rounds_per_minute",
         "value": 600
       }
     },
     "weapon_aks74u": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_aks74u/ammo_clip/ammo_type",
         "value": "545x39"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_aks74u/ammo_clip/clip_max_rounds",
         "value": 30
       },
@@ -1597,7 +1597,7 @@
         "value": 8000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_aks74u/ballistics/spread",
         "value": [
           0.25,
@@ -1606,12 +1606,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_aks74u/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_aks74u/recoil/recoil_aim_punch",
         "value": [
           0.4,
@@ -1639,7 +1639,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_aks74u/recoil/recoil_lateral_range",
         "value": [
           -0.8,
@@ -1647,22 +1647,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_aks74u/recoil/recoil_punch_additive_factor",
         "value": 0.8
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_aks74u/recoil/recoil_rest_delay",
         "value": 0.15
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_aks74u/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_aks74u/recoil/recoil_rest_rate",
         "value": 5
       },
@@ -1710,12 +1710,12 @@
         "value": 5
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_aks74u/recoil/recoil_shot_reset_time",
         "value": 0.5
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_aks74u/recoil/recoil_vertical_range",
         "value": [
           1.875,
@@ -1738,8 +1738,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_aks74u/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -1798,7 +1798,7 @@
         "value": 1
       },
       "rounds_per_minute": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_aks74u/rounds_per_minute",
         "value": 700
       }
@@ -2246,12 +2246,12 @@
     },
     "weapon_fal": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_fal/ammo_clip/ammo_type",
         "value": "762x51_box_20rnd"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_fal/ammo_clip/clip_max_rounds",
         "value": 20
       },
@@ -2261,7 +2261,7 @@
         "value": 10000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_fal/ballistics/spread",
         "value": [
           0.16,
@@ -2270,12 +2270,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_fal/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_fal/recoil/recoil_aim_punch",
         "value": [
           0.5,
@@ -2303,7 +2303,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_fal/recoil/recoil_lateral_range",
         "value": [
           -0.5,
@@ -2311,22 +2311,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_fal/recoil/recoil_punch_additive_factor",
         "value": 0.88
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_fal/recoil/recoil_rest_delay",
         "value": 0.12
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_fal/recoil/recoil_rest_rate",
         "value": 7
       },
@@ -2374,12 +2374,12 @@
         "value": 7
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_fal/recoil/recoil_shot_reset_time",
         "value": 0.5
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_fal/recoil/recoil_vertical_range",
         "value": [
           3.225,
@@ -2402,8 +2402,8 @@
         "value": 0.36
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_fal/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -2462,19 +2462,19 @@
         "value": 1
       },
       "rounds_per_minute": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_fal/rounds_per_minute",
         "value": 620
       }
     },
     "weapon_m14": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m14/ammo_clip/ammo_type",
         "value": "762x51_mag"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m14/ammo_clip/clip_max_rounds",
         "value": 20
       },
@@ -2484,7 +2484,7 @@
         "value": 10000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m14/ballistics/spread",
         "value": [
           0.19,
@@ -2493,12 +2493,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m14/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m14/recoil/recoil_aim_punch",
         "value": [
           0.6,
@@ -2526,7 +2526,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m14/recoil/recoil_lateral_range",
         "value": [
           -0.3,
@@ -2534,22 +2534,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m14/recoil/recoil_punch_additive_factor",
         "value": 0.75
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m14/recoil/recoil_rest_delay",
         "value": 0.1
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m14/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m14/recoil/recoil_rest_rate",
         "value": 5
       },
@@ -2597,12 +2597,12 @@
         "value": 6
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m14/recoil/recoil_shot_reset_time",
         "value": 0.3
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m14/recoil/recoil_vertical_range",
         "value": [
           3.6,
@@ -2625,8 +2625,8 @@
         "value": 0.4
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m14/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -2685,19 +2685,19 @@
         "value": 1
       },
       "rounds_per_minute": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m14/rounds_per_minute",
         "value": 710
       }
     },
     "weapon_m16a4": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m16a4/ammo_clip/ammo_type",
         "value": "556_stanag"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m16a4/ammo_clip/clip_max_rounds",
         "value": 30
       },
@@ -2707,7 +2707,7 @@
         "value": 10000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m16a4/ballistics/spread",
         "value": [
           0.18,
@@ -2716,12 +2716,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m16a4/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m16a4/recoil/recoil_aim_punch",
         "value": [
           0.4,
@@ -2749,7 +2749,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m16a4/recoil/recoil_lateral_range",
         "value": [
           -0.65,
@@ -2757,22 +2757,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m16a4/recoil/recoil_punch_additive_factor",
         "value": 0.85
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m16a4/recoil/recoil_rest_delay",
         "value": 0.12
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m16a4/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m16a4/recoil/recoil_rest_rate",
         "value": 5
       },
@@ -2820,12 +2820,12 @@
         "value": 5
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m16a4/recoil/recoil_shot_reset_time",
         "value": 0.5
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m16a4/recoil/recoil_vertical_range",
         "value": [
           1.875,
@@ -2848,8 +2848,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m16a4/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -2908,7 +2908,7 @@
         "value": 1
       },
       "rounds_per_minute": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m16a4/rounds_per_minute",
         "value": 780
       }
@@ -3062,12 +3062,12 @@
     },
     "weapon_m1a1": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m1a1/ammo_clip/ammo_type",
         "value": "30_carbine"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m1a1/ammo_clip/clip_max_rounds",
         "value": 15
       },
@@ -3077,7 +3077,7 @@
         "value": 10000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m1a1/ballistics/spread",
         "value": [
           0.19,
@@ -3086,12 +3086,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m1a1/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m1a1/recoil/recoil_aim_punch",
         "value": [
           0.5,
@@ -3119,7 +3119,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m1a1/recoil/recoil_lateral_range",
         "value": [
           -0.4,
@@ -3127,22 +3127,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m1a1/recoil/recoil_punch_additive_factor",
         "value": 0.85
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m1a1/recoil/recoil_rest_delay",
         "value": 0.12
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m1a1/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m1a1/recoil/recoil_rest_rate",
         "value": 5
       },
@@ -3190,12 +3190,12 @@
         "value": 6
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m1a1/recoil/recoil_shot_reset_time",
         "value": 0.5
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m1a1/recoil/recoil_vertical_range",
         "value": [
           2.325,
@@ -3218,8 +3218,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m1a1/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -3278,19 +3278,19 @@
         "value": 1
       },
       "rounds_per_minute": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m1a1/rounds_per_minute",
         "value": 600
       }
     },
     "weapon_m249": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m249/ammo_clip/ammo_type",
         "value": "556_m27"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m249/ammo_clip/clip_max_rounds",
         "value": 200
       },
@@ -3300,7 +3300,7 @@
         "value": 8000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m249/ballistics/spread",
         "value": [
           0.24,
@@ -3309,12 +3309,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m249/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m249/recoil/recoil_aim_punch",
         "value": [
           0.65,
@@ -3342,7 +3342,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m249/recoil/recoil_lateral_range",
         "value": [
           -2.5,
@@ -3350,22 +3350,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m249/recoil/recoil_punch_additive_factor",
         "value": 0.92
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m249/recoil/recoil_rest_delay",
         "value": 0.09
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m249/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m249/recoil/recoil_rest_rate",
         "value": 10
       },
@@ -3413,12 +3413,12 @@
         "value": 5
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m249/recoil/recoil_shot_reset_time",
         "value": 0.6
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m249/recoil/recoil_vertical_range",
         "value": [
           2.6,
@@ -3441,7 +3441,7 @@
         "value": 0.2
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m249/recoil/recoilcrouchfracbyweight/0",
         "value": 0.9
       },
@@ -3501,19 +3501,19 @@
         "value": 1
       },
       "rounds_per_minute": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m249/rounds_per_minute",
         "value": 775
       }
     },
     "weapon_m40a1": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m40a1/ammo_clip/ammo_type",
         "value": "762x51mm"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m40a1/ammo_clip/clip_max_rounds",
         "value": 5
       },
@@ -3523,7 +3523,7 @@
         "value": 40000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m40a1/ballistics/spread",
         "value": [
           0.08,
@@ -3532,12 +3532,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_additional_rest_per_shot",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m40a1/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m40a1/recoil/recoil_aim_punch",
         "value": [
           0.8,
@@ -3565,7 +3565,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m40a1/recoil/recoil_lateral_range",
         "value": [
           -2.2,
@@ -3573,17 +3573,17 @@
         ]
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m40a1/recoil/recoil_rest_delay",
         "value": 0.05
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m40a1/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m40a1/recoil/recoil_rest_rate",
         "value": 12
       },
@@ -3626,12 +3626,12 @@
         "value": 70
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m40a1/recoil/recoil_shot_reset_time",
         "value": 0.3
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m40a1/recoil/recoil_vertical_range",
         "value": [
           5.5,
@@ -3654,8 +3654,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m40a1/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -3716,12 +3716,12 @@
     },
     "weapon_m4a1": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m4a1/ammo_clip/ammo_type",
         "value": "556_stanag_m4"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m4a1/ammo_clip/clip_max_rounds",
         "value": 30
       },
@@ -3731,7 +3731,7 @@
         "value": 10000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m4a1/ballistics/spread",
         "value": [
           0.22,
@@ -3740,12 +3740,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m4a1/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m4a1/recoil/recoil_aim_punch",
         "value": [
           0.4,
@@ -3773,7 +3773,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m4a1/recoil/recoil_lateral_range",
         "value": [
           -0.8,
@@ -3781,22 +3781,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m4a1/recoil/recoil_punch_additive_factor",
         "value": 0.85
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m4a1/recoil/recoil_rest_delay",
         "value": 0.12
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m4a1/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m4a1/recoil/recoil_rest_rate",
         "value": 5
       },
@@ -3844,12 +3844,12 @@
         "value": 8
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m4a1/recoil/recoil_shot_reset_time",
         "value": 0.5
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m4a1/recoil/recoil_vertical_range",
         "value": [
           2.55,
@@ -3872,8 +3872,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m4a1/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -3932,19 +3932,19 @@
         "value": 1
       },
       "rounds_per_minute": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m4a1/rounds_per_minute",
         "value": 740
       }
     },
     "weapon_m590": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m590/ammo_clip/ammo_type",
-        "value": "buckshot"
+        "value": "4buckshot"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m590/ammo_clip/clip_max_rounds",
         "value": 8
       },
@@ -3954,7 +3954,7 @@
         "value": 3000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m590/ballistics/spread",
         "value": [
           2,
@@ -3963,12 +3963,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m590/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m590/recoil/recoil_aim_punch",
         "value": [
           0.8,
@@ -3996,7 +3996,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m590/recoil/recoil_lateral_range",
         "value": [
           -1,
@@ -4004,22 +4004,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m590/recoil/recoil_punch_additive_factor",
         "value": 0.85
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m590/recoil/recoil_rest_delay",
         "value": 0.15
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m590/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m590/recoil/recoil_rest_rate",
         "value": 24
       },
@@ -4067,12 +4067,12 @@
         "value": 5
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m590/recoil/recoil_shot_reset_time",
         "value": 0.3
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_m590/recoil/recoil_vertical_range",
         "value": [
           9.75,
@@ -4095,8 +4095,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_m590/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -4304,12 +4304,12 @@
     },
     "weapon_mk18": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mk18/ammo_clip/ammo_type",
         "value": "556_stanag_m4"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mk18/ammo_clip/clip_max_rounds",
         "value": 30
       },
@@ -4319,7 +4319,7 @@
         "value": 10000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mk18/ballistics/spread",
         "value": [
           0.22,
@@ -4328,12 +4328,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mk18/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mk18/recoil/recoil_aim_punch",
         "value": [
           0.4,
@@ -4361,7 +4361,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mk18/recoil/recoil_lateral_range",
         "value": [
           -0.8,
@@ -4369,22 +4369,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mk18/recoil/recoil_punch_additive_factor",
         "value": 0.85
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mk18/recoil/recoil_rest_delay",
         "value": 0.12
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_mk18/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mk18/recoil/recoil_rest_rate",
         "value": 5
       },
@@ -4432,12 +4432,12 @@
         "value": 8
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mk18/recoil/recoil_shot_reset_time",
         "value": 0.5
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mk18/recoil/recoil_vertical_range",
         "value": [
           2.55,
@@ -4460,8 +4460,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_mk18/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -4520,7 +4520,7 @@
         "value": 1
       },
       "rounds_per_minute": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mk18/rounds_per_minute",
         "value": 740
       }
@@ -4674,12 +4674,12 @@
     },
     "weapon_mosin": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mosin/ammo_clip/ammo_type",
         "value": "762x54mm"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mosin/ammo_clip/clip_max_rounds",
         "value": 5
       },
@@ -4689,7 +4689,7 @@
         "value": 20000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mosin/ballistics/spread",
         "value": [
           0.08,
@@ -4698,12 +4698,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_additional_rest_per_shot",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_mosin/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mosin/recoil/recoil_aim_punch",
         "value": [
           0.8,
@@ -4731,7 +4731,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mosin/recoil/recoil_lateral_range",
         "value": [
           -2.2,
@@ -4739,17 +4739,17 @@
         ]
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mosin/recoil/recoil_rest_delay",
         "value": 0.05
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_mosin/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mosin/recoil/recoil_rest_rate",
         "value": 12
       },
@@ -4792,12 +4792,12 @@
         "value": 70
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_mosin/recoil/recoil_shot_reset_time",
         "value": 0.3
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mosin/recoil/recoil_vertical_range",
         "value": [
           5.5,
@@ -4820,8 +4820,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_mosin/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -4882,12 +4882,12 @@
     },
     "weapon_mp40": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp40/ammo_clip/ammo_type",
         "value": "9x19mm_smg"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp40/ammo_clip/clip_max_rounds",
         "value": 32
       },
@@ -4897,7 +4897,7 @@
         "value": 8000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp40/ballistics/spread",
         "value": [
           0.4,
@@ -4906,12 +4906,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp40/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp40/recoil/recoil_aim_punch",
         "value": [
           0.8,
@@ -4939,7 +4939,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp40/recoil/recoil_lateral_range",
         "value": [
           -1.1,
@@ -4947,22 +4947,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp40/recoil/recoil_punch_additive_factor",
         "value": 0.82
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp40/recoil/recoil_rest_delay",
         "value": 0.14
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_mp40/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp40/recoil/recoil_rest_rate",
         "value": 6
       },
@@ -5010,12 +5010,12 @@
         "value": 5
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp40/recoil/recoil_shot_reset_time",
         "value": 0.5
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp40/recoil/recoil_vertical_range",
         "value": [
           1.675,
@@ -5038,8 +5038,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_mp40/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -5098,19 +5098,19 @@
         "value": 1
       },
       "rounds_per_minute": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp40/rounds_per_minute",
         "value": 500
       }
     },
     "weapon_mp5": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp5/ammo_clip/ammo_type",
         "value": "9x19mm_smg"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp5/ammo_clip/clip_max_rounds",
         "value": 30
       },
@@ -5120,7 +5120,7 @@
         "value": 8000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp5/ballistics/spread",
         "value": [
           0.4,
@@ -5129,12 +5129,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp5/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp5/recoil/recoil_aim_punch",
         "value": [
           0.3,
@@ -5162,7 +5162,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp5/recoil/recoil_lateral_range",
         "value": [
           -0.55,
@@ -5170,22 +5170,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp5/recoil/recoil_punch_additive_factor",
         "value": 0.82
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp5/recoil/recoil_rest_delay",
         "value": 0.14
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_mp5/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp5/recoil/recoil_rest_rate",
         "value": 5
       },
@@ -5233,12 +5233,12 @@
         "value": 5
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp5/recoil/recoil_shot_reset_time",
         "value": 0.5
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp5/recoil/recoil_vertical_range",
         "value": [
           1.725,
@@ -5261,8 +5261,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_mp5/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -5321,29 +5321,29 @@
         "value": 1
       },
       "rounds_per_minute": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_mp5/rounds_per_minute",
         "value": 900
       }
     },
     "weapon_rpg7": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpg7/ammo_clip/ammo_type",
         "value": "no_carry"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpg7/ammo_clip/clip_max_rounds",
         "value": 1
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_additional_rest_per_shot",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_rpg7/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpg7/recoil/recoil_aim_punch",
         "value": [
           1,
@@ -5371,7 +5371,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpg7/recoil/recoil_lateral_range",
         "value": [
           -1,
@@ -5379,17 +5379,17 @@
         ]
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpg7/recoil/recoil_rest_delay",
         "value": 0
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_rpg7/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpg7/recoil/recoil_rest_rate",
         "value": 12
       },
@@ -5419,12 +5419,12 @@
         "value": 0.1
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_shot_reset_time",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_rpg7/recoil/recoil_shot_reset_time",
         "value": 0.3
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpg7/recoil/recoil_vertical_range",
         "value": [
           4,
@@ -5447,8 +5447,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_rpg7/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -5509,12 +5509,12 @@
     },
     "weapon_rpk": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpk/ammo_clip/ammo_type",
         "value": "762x38_drum"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpk/ammo_clip/clip_max_rounds",
         "value": 75
       },
@@ -5524,7 +5524,7 @@
         "value": 10000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpk/ballistics/spread",
         "value": [
           0.24,
@@ -5533,12 +5533,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpk/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpk/recoil/recoil_aim_punch",
         "value": [
           0.4,
@@ -5566,7 +5566,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpk/recoil/recoil_lateral_range",
         "value": [
           -1.15,
@@ -5574,22 +5574,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpk/recoil/recoil_punch_additive_factor",
         "value": 0.85
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpk/recoil/recoil_rest_delay",
         "value": 0.12
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_rpk/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpk/recoil/recoil_rest_rate",
         "value": 7
       },
@@ -5637,12 +5637,12 @@
         "value": 6
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpk/recoil/recoil_shot_reset_time",
         "value": 0.5
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpk/recoil/recoil_vertical_range",
         "value": [
           2.925,
@@ -5665,7 +5665,7 @@
         "value": 0.35
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpk/recoil/recoilcrouchfracbyweight/0",
         "value": 0.8
       },
@@ -5725,19 +5725,19 @@
         "value": 1
       },
       "rounds_per_minute": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_rpk/rounds_per_minute",
         "value": 600
       }
     },
     "weapon_sks": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_sks/ammo_clip/ammo_type",
         "value": "762x38mm_clip"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_sks/ammo_clip/clip_max_rounds",
         "value": 20
       },
@@ -5747,7 +5747,7 @@
         "value": 12000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_sks/ballistics/spread",
         "value": [
           0.16,
@@ -5756,12 +5756,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_sks/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_sks/recoil/recoil_aim_punch",
         "value": [
           0.5,
@@ -5789,7 +5789,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_sks/recoil/recoil_lateral_range",
         "value": [
           -0.35,
@@ -5797,22 +5797,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_sks/recoil/recoil_punch_additive_factor",
         "value": 0.92
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_sks/recoil/recoil_rest_delay",
         "value": 0.12
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_sks/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_sks/recoil/recoil_rest_rate",
         "value": 7
       },
@@ -5860,12 +5860,12 @@
         "value": 6
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_sks/recoil/recoil_shot_reset_time",
         "value": 0.5
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_sks/recoil/recoil_vertical_range",
         "value": [
           3.15,
@@ -5888,8 +5888,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_sks/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -5948,19 +5948,19 @@
         "value": 1
       },
       "rounds_per_minute": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_sks/rounds_per_minute",
         "value": 600
       }
     },
     "weapon_toz": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_toz/ammo_clip/ammo_type",
-        "value": "buckshot"
+        "value": "4buckshot"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_toz/ammo_clip/clip_max_rounds",
         "value": 6
       },
@@ -5970,7 +5970,7 @@
         "value": 5000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_toz/ballistics/spread",
         "value": [
           1.84,
@@ -5979,12 +5979,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_toz/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_toz/recoil/recoil_aim_punch",
         "value": [
           0.8,
@@ -6012,7 +6012,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_toz/recoil/recoil_lateral_range",
         "value": [
           -1,
@@ -6020,22 +6020,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_toz/recoil/recoil_punch_additive_factor",
         "value": 0.85
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_toz/recoil/recoil_rest_delay",
         "value": 0.15
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_toz/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_toz/recoil/recoil_rest_rate",
         "value": 24
       },
@@ -6083,12 +6083,12 @@
         "value": 5
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_toz/recoil/recoil_shot_reset_time",
         "value": 0.3
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_toz/recoil/recoil_vertical_range",
         "value": [
           9.75,
@@ -6111,8 +6111,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_toz/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -6173,12 +6173,12 @@
     },
     "weapon_ump45": {
       "ammo_clip/ammo_type": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_ump45/ammo_clip/ammo_type",
         "value": "45acp"
       },
       "ammo_clip/clip_max_rounds": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_ump45/ammo_clip/clip_max_rounds",
         "value": 25
       },
@@ -6188,7 +6188,7 @@
         "value": 8000
       },
       "ballistics/spread": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_ump45/ballistics/spread",
         "value": [
           0.4,
@@ -6197,12 +6197,12 @@
         ]
       },
       "recoil/recoil_additional_rest_per_shot": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_ump45/recoil/recoil_additional_rest_per_shot",
         "value": 2.5
       },
       "recoil/recoil_aim_punch": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_ump45/recoil/recoil_aim_punch",
         "value": [
           0.4,
@@ -6230,7 +6230,7 @@
         "value": 0.6
       },
       "recoil/recoil_lateral_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_ump45/recoil/recoil_lateral_range",
         "value": [
           -0.7,
@@ -6238,22 +6238,22 @@
         ]
       },
       "recoil/recoil_punch_additive_factor": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_ump45/recoil/recoil_punch_additive_factor",
         "value": 0.8
       },
       "recoil/recoil_rest_delay": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_ump45/recoil/recoil_rest_delay",
         "value": 0.15
       },
       "recoil/recoil_rest_max_shots": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoil_rest_max_shots",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_ump45/recoil/recoil_rest_max_shots",
         "value": 5
       },
       "recoil/recoil_rest_rate": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_ump45/recoil/recoil_rest_rate",
         "value": 5
       },
@@ -6301,12 +6301,12 @@
         "value": 5
       },
       "recoil/recoil_shot_reset_time": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_ump45/recoil/recoil_shot_reset_time",
         "value": 0.5
       },
       "recoil/recoil_vertical_range": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_ump45/recoil/recoil_vertical_range",
         "value": [
           1.725,
@@ -6329,8 +6329,8 @@
         "value": 0.3
       },
       "recoil/recoilcrouchfracbyweight/0": {
-        "file": "base_weapon.theater",
-        "key": "theater/weapons/weapon_base/recoil/recoilcrouchfracbyweight/0",
+        "file": "theater_tug_39_default_checkpoint.theater",
+        "key": "theater/weapons/weapon_ump45/recoil/recoilcrouchfracbyweight/0",
         "value": 0.75
       },
       "recoil/recoilironsightfracbyweight/0": {
@@ -6389,7 +6389,7 @@
         "value": 1
       },
       "rounds_per_minute": {
-        "file": "default_weapon.theater",
+        "file": "theater_tug_39_default_checkpoint.theater",
         "key": "theater/weapons/weapon_ump45/rounds_per_minute",
         "value": 600
       }

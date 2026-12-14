@@ -42,8 +42,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import kit_values
-from mapgen.sim.guns import GUNS
+from mapgen.sim import guns, kit_values
 
 # The turn that a kick gives the view over the 0.1 s it lasts at 64 ticks a second: a full kick, and a kick that the
 # next round (6 ticks later) replaces.
@@ -143,7 +142,7 @@ def _number(values: dict[str, Any], key: str) -> float:
 
 
 def _gun_replaced(weapon: str) -> float:
-    gun = GUNS.get(weapon)
+    gun = guns.GUNS.get(weapon)
     return replaced_turn(gun.cycle) if gun is not None and gun.cycle is not None else KICK_REPLACED
 
 

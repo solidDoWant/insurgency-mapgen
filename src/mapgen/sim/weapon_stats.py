@@ -44,15 +44,14 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
-from mapgen.sim import kits, level0recoil, theater_values
+from mapgen.sim import kit_values, kits, level0recoil, theater_values
 from mapgen.sim.aimed_zoom import DEFAULT_FOV, aimed_fov
 from mapgen.sim.bullet_damage import FULL_HEALTH, health_lost, health_lost_cells
-from mapgen.sim.guns import GUNS, RELOAD_UPGRADES, Gun, with_upgrade
+from mapgen.sim.guns import MEASURED, RELOAD_UPGRADES, TABLE_FILE, Gun, with_upgrade
 
 SCHEMA_VERSION: Final = 2
 # The version of `LAYOUT` and `ARMOUR_LAYOUT`: a change of the names or their order raises it.
 LAYOUT_VERSION: Final = 3
-TABLE_FILE: Final = Path(__file__).with_name("weapon_stats.json")
 
 # The firearm classes: the table holds only weapons of these classes (grenades, melee, explosives, the
 # healthkit and the defibrillator are not guns the simulator plays), and the class one-hot names each.
@@ -84,7 +83,7 @@ RECOIL_WEIGHTS: Final = (200, 400, 640)
 
 # Interim: a weapon that `mapgen.sim.kits.STAND_INS` does not name takes the reload, rack and (for a weapon with
 # no ``rounds_per_minute``) fire-cycle values it lacks from this measured weapon of its class (rows of
-# `mapgen.sim.guns.GUNS`). A measurement of every drawable weapon replaces this table.
+# `mapgen.sim.guns.MEASURED`). A measurement of every drawable weapon replaces this table.
 INTERIM_STAND_INS: Final[Mapping[str, str]] = {
     "rifle_automatic_fire": "weapon_m4a1",
     "rifle_controlled_fire": "weapon_m4a1",
@@ -446,7 +445,7 @@ def stand_in(doc: Mapping[str, Any], weapon: str) -> str:
         return kits.STAND_INS[weapon]
     feed = single_reload(doc, weapon)
     source = INTERIM_STAND_INS.get(doc["weapons"][weapon]["class"] or "", INTERIM_DEFAULT)
-    return source if GUNS[source].round_by_round == feed else INTERIM_BY_FEED[feed]
+    return source if MEASURED[source].round_by_round == feed else INTERIM_BY_FEED[feed]
 
 
 def _count(values: Mapping[str, Any], key: str) -> int | None:
@@ -454,19 +453,16 @@ def _count(values: Mapping[str, Any], key: str) -> int | None:
     return int(got) if isinstance(got, float | int) else None
 
 
-def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
-    """The `Gun` the simulator plays for the configured weapon. The fire cycle, magazine, spares and kind of
-    reload (``ballistics/singlereload``) come from the table's theater for every weapon; the measured fields
-    come from the weapon's `mapgen.sim.guns.GUNS` row, and `mapgen.sim.kits.kit_guns` fills the ones it lacks
-    from `stand_in`. Then the upgrades' magazine and reload upgrades (`mapgen.sim.guns.with_upgrade`) apply."""
-    weapon = configured.weapon
-    source = stand_in(doc, weapon)
-    measured = GUNS[source]
+def row(doc: Mapping[str, Any], weapon: str) -> Gun:
+    """The row of `weapon` in `mapgen.sim.guns.GUNS`: the fire cycle, magazine, spares and kind of reload
+    (``ballistics/singlereload``) from the table's theater, and the engine-measured fields of
+    `mapgen.sim.guns.MEASURED`. A pump or bolt weapon with no ``rounds_per_minute`` and no measured cycle keeps
+    ``None``, and so do the reloads and racks it lacks: `gun` fills them from its stand-in."""
     values = doc["weapons"][weapon]["values"]
     rpm = float(values.get("rounds_per_minute", 0.0))
-    own = GUNS.get(weapon, Gun(cycle=None, magazine=None, spares=None))
+    own = MEASURED.get(weapon, Gun(cycle=None, magazine=None, spares=None))
     feed = single_reload(doc, weapon)
-    if own.round_by_round != feed and weapon in GUNS:
+    if own.round_by_round != feed and weapon in MEASURED:
         raise WeaponStatsError(f"{weapon}: the theater and the measured row load it in different ways")
     base = replace(
         own,
@@ -475,11 +471,22 @@ def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
         spares=_count(values, "ammo_clip/clip_default"),
         round_by_round=feed,
     )
+    return base
+
+
+def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
+    """The `Gun` the simulator plays for the configured weapon: its `row`, with the reloads and rack time it lacks
+    filled in from `stand_in` by `mapgen.sim.kits.kit_guns`, then the upgrades' magazine and reload upgrades
+    (`mapgen.sim.guns.with_upgrade`)."""
+    weapon = configured.weapon
+    source = stand_in(doc, weapon)
+    sources = {weapon: source} if source != weapon else {}
+    base = row(doc, weapon)
     if base.cycle is None:
         # Interim, as the reloads: a pump or bolt weapon's time between shots is measured, not in the theater.
-        base = replace(base, cycle=measured.cycle)
-    sources = {weapon: source} if source != weapon else {}
-    (played,) = kits.kit_guns([weapon], {**GUNS, weapon: base}, sources=sources)
+        source_rpm = float(doc["weapons"].get(source, {}).get("values", {}).get("rounds_per_minute", 0.0))
+        base = replace(base, cycle=60.0 / source_rpm if source_rpm > 0 else MEASURED[source].cycle)
+    (played,) = kits.kit_guns([weapon], {**MEASURED, weapon: base}, sources=sources)
     if configured.magazine is not None:
         played = replace(played, magazine=configured.magazine)
     for name in configured.reload_upgrades:
@@ -829,10 +836,64 @@ def kit_fingerprint(doc: Mapping[str, Any]) -> str:
     return hashlib.sha256(dumps({"kit_layout": list(KIT_LAYOUT), "table": fingerprint(doc)})).hexdigest()
 
 
+# The kit-value keys that the stat table holds for a weapon: its rows replace them in the kit document. Other keys
+# of a kit row (``ballistics/maxrange``, the base, move, stand and max recoil curves) stay as the stock report gave
+# them, because the table does not read them.
+_KIT_TABLE_KEYS: Final = (
+    "ammo_clip/ammo_type",
+    "ammo_clip/clip_max_rounds",
+    "ballistics/spread",
+    "rounds_per_minute",
+    "recoil/recoil_vertical_range",
+    "recoil/recoil_lateral_range",
+    "recoil/recoil_aim_punch",
+    *level0recoil.NUMBER_DEFAULTS,
+)
+_KIT_TABLE_PREFIXES: Final = ("recoil/recoilcrouchfracbyweight/",)
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
+def kit_values_from_table(kit: Mapping[str, Any], doc: Mapping[str, Any]) -> dict[str, Any]:
+    """The kit document `kit` (`mapgen.sim.kit_values`) with the rows of every firearm that the stat table holds
+    rebuilt from the table: the keys of `_KIT_TABLE_KEYS` take the table's value (and the table's ammo type), a
+    key the table leaves unset is dropped, and each entry names the TUG theater file. Other rows and keys are
+    untouched."""
+    theater_file = doc["theater"]["file"]
+    out = {**kit, "weapons": dict(kit["weapons"])}
+    for weapon in sorted(out["weapons"]):
+        row = doc["weapons"].get(weapon)
+        if row is None:
+            continue
+        kept = {
+            k: v
+            for k, v in out["weapons"][weapon].items()
+            if k not in _KIT_TABLE_KEYS and not k.startswith(_KIT_TABLE_PREFIXES)
+        }
+        held = {"ammo_clip/ammo_type": row["ammo"], **row["values"]}
+        for key, value in held.items():
+            if key in _KIT_TABLE_KEYS or key.startswith(_KIT_TABLE_PREFIXES):
+                kept[key] = {"file": theater_file, "key": f"theater/weapons/{weapon}/{key}", "value": _plain(value)}
+        out["weapons"][weapon] = {k: kept[k] for k in sorted(kept)}
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
+    if args == ["--kit-values"]:
+        # Rebuild the firearm rows of the kit document from the committed table.
+        loaded = kit_values.load()
+        kit_values.VALUES_FILE.write_bytes(kit_values.to_bytes(kit_values_from_table(loaded, load())))
+        return 0
     if len(args) not in (1, 2):
-        print("usage: python -m mapgen.sim.weapon_stats <theater path> [<out>]", file=sys.stderr)
+        print(
+            "usage: python -m mapgen.sim.weapon_stats <theater path> [<out>] | --kit-values",
+            file=sys.stderr,
+        )
         return 2
     out = Path(args[1]) if len(args) == 2 else TABLE_FILE
     doc = table(theater_files.load_path(Path(args[0])))
@@ -880,12 +941,14 @@ __all__ = [
     "gun",
     "gun_vector",
     "kit_fingerprint",
+    "kit_values_from_table",
     "kit_vector",
     "load",
     "played_columns",
     "played_kit_vectors",
     "played_vector",
     "raw_values",
+    "row",
     "scales",
     "single_reload",
     "stand_in",

@@ -921,3 +921,82 @@ def test_a_round_by_round_gun_reads_the_time_it_takes_to_load_its_whole_tube(cha
     assert host["reload_tactical"] == pytest.approx(_played_scaled(scales["reload_tactical"], loads), abs=1e-6)
     assert host["reload_empty"] == pytest.approx(_played_scaled(scales["reload_empty"], loads + extra), abs=1e-6)
     assert host["spare_magazines"] == 0.0
+||||||| parent of d48d397a (feat(sim): build the gun rows and kit rows from the TUG stat table)
+
+def test_every_gun_row_is_the_stat_table_row_before_the_stand_ins_fill_it() -> None:
+    from mapgen.sim.guns import GUNS, MEASURED  # noqa: PLC0415
+
+    doc = ws.load()
+    assert set(GUNS) == set(MEASURED)
+    for weapon, row in GUNS.items():
+        values = doc["weapons"][weapon]["values"]
+        assert row.magazine == int(values["ammo_clip/clip_max_rounds"]), weapon
+        assert row.spares == int(values["ammo_clip/clip_default"]), weapon
+        assert row.round_by_round == bool(values.get("ballistics/singlereload", 0.0)), weapon
+        if "rounds_per_minute" in values:
+            assert row.cycle == pytest.approx(60.0 / values["rounds_per_minute"]), weapon
+        # The engine-measured fields are the ones of the measured table, untouched by the theater.
+        for field in ("rack", "tactical", "empty", "first_round", "per_round", "interrupt"):
+            assert getattr(row, field) == getattr(MEASURED[weapon], field), (weapon, field)
+
+
+def test_every_gun_row_plays_as_the_stat_table_gun_once_its_stand_in_fills_it() -> None:
+    from mapgen.sim.guns import GUNS, MEASURED  # noqa: PLC0415
+
+    doc = ws.load()
+    for weapon, row in GUNS.items():
+        source = ws.stand_in(doc, weapon)
+        (filled,) = kits.kit_guns([weapon], GUNS, sources={weapon: source} if source != weapon else {})
+        # The stand-in fills the rows' reloads and racks: that is what the vector reads.
+        played = ws.gun(doc, ws.configure(doc, weapon))
+        # A pump or bolt weapon with no rate in the theater and no measured cycle takes its stand-in's cycle.
+        if row.cycle is None:
+            assert weapon in {"weapon_toz", "weapon_mosin"}, weapon
+            assert played.cycle == MEASURED[source].cycle, weapon
+            filled = replace(filled, cycle=played.cycle)
+        assert filled == played, weapon
+
+
+def test_the_kit_rows_of_the_firearms_hold_the_stat_table_values() -> None:
+    from mapgen.sim import kit_values  # noqa: PLC0415
+
+    doc, kit = ws.load(), kit_values.load()
+    rows = kit["weapons"]
+    assert isinstance(rows, dict)
+    for weapon, row in rows.items():
+        table_row = doc["weapons"].get(weapon)
+        if table_row is None:
+            continue
+        assert row["ammo_clip/ammo_type"]["value"] == table_row["ammo"], weapon
+        for key, value in table_row["values"].items():
+            if key in ws._KIT_TABLE_KEYS or key.startswith(ws._KIT_TABLE_PREFIXES):
+                assert row[key]["value"] == value, (weapon, key)
+    # Rebuilding from the table changes nothing in the committed document.
+    assert kit_values.to_bytes(ws.kit_values_from_table(kit, doc)) == kit_values.to_bytes(kit)
+
+
+def test_a_key_the_table_leaves_unset_is_dropped_from_the_kit_row() -> None:
+    doc = {
+        "theater": {"file": "t.theater"},
+        "weapons": {"weapon_a": {"ammo": "ball", "values": {"rounds_per_minute": 600.0}}},
+    }
+    kit = {
+        "weapons": {
+            "weapon_a": {
+                "rounds_per_minute": {"file": "old", "key": "k", "value": 500},
+                "recoil/recoil_rest_rate": {"file": "old", "key": "k", "value": 9},
+                "ballistics/maxrange": {"file": "old", "key": "k", "value": 100},
+            },
+            "weapon_b": {"rounds_per_minute": {"file": "old", "key": "k", "value": 1}},
+        }
+    }
+    out = ws.kit_values_from_table(kit, doc)["weapons"]
+    assert out["weapon_a"]["rounds_per_minute"] == {
+        "file": "t.theater",
+        "key": "theater/weapons/weapon_a/rounds_per_minute",
+        "value": 600,
+    }
+    assert out["weapon_a"]["ammo_clip/ammo_type"]["value"] == "ball"
+    assert "recoil/recoil_rest_rate" not in out["weapon_a"]
+    assert out["weapon_a"]["ballistics/maxrange"]["value"] == 100
+    assert out["weapon_b"] == kit["weapons"]["weapon_b"]

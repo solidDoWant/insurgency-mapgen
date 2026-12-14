@@ -1,15 +1,16 @@
 """Per-weapon fire cycle, magazines and reload times for the engagement model.
 
-`Gun` holds one weapon's numbers. `GUNS` is the table of the game's weapons. Each value comes from the
-stock theater, read from `mapgen.sim.theater_values` (its key path under ``theater/weapons/<weapon>/``), from
-the measurement puppet's ``measure.json`` (``mapgen.build.measure``), or is ``None`` where neither holds it
-yet. Theater values are fixed inputs and win over measured ones; measured values fill what the theater does
-not hold, mainly the reload times. A weapon whose row has a ``None`` in a field the engagement model needs
-cannot be used yet (`Gun.missing`); tests build their own `Gun` values in code.
+`Gun` holds one weapon's numbers. `GUNS` is the table of the game's weapons, one row per weapon of `MEASURED`.
+Each row is `mapgen.sim.weapon_stats.row`: the values the TUG theater holds (the stat table, ``weapon_stats.json``)
+and the engine-measured fields of `MEASURED` (from the measurement puppet's ``measure.json``,
+``mapgen.build.measure``), or ``None`` where neither holds it yet. Theater values are fixed inputs and win over
+measured ones; measured values fill what the theater does not hold, mainly the reload times. A weapon whose
+row has a ``None`` in a field the engagement model needs cannot be used yet (`Gun.missing`); tests build
+their own `Gun` values in code.
 
 Sources of the filled values:
 
-* ``cycle``: 60 / ``rounds_per_minute`` from the theater; for the pump and bolt weapons, which have no
+* ``cycle``: 60 / ``rounds_per_minute`` from the TUG theater; for the pump and bolt weapons, which have no
   ``rounds_per_minute``, the measured time between two shots (``fire[].cycle_seconds``).
 * ``magazine``: ``ammo_clip/clip_max_rounds``. ``spares``: ``ammo_clip/clip_default``, the magazines
   carried for a magazine weapon and the loose rounds for a round-by-round weapon.
@@ -45,11 +46,15 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
-from typing import Any, Final, Literal
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from mapgen.sim import theater_values
 
 Choice = Literal["fullest", "next"]
+
+if TYPE_CHECKING:
+    GUNS: dict[str, Gun]
 
 
 @dataclass(frozen=True)
@@ -125,10 +130,6 @@ def with_upgrade(gun: Gun, upgrade: str) -> Gun:
 _VALUES: Final = theater_values.load()
 
 
-def _stock(weapon: str, key: str) -> object:
-    return theater_values.stock_value(_VALUES, "weapons", weapon, key)
-
-
 def theater_cycle(weapon: str, values: Mapping[str, object] = _VALUES) -> float | None:
     """The stock theater's time between two shots in a values document (`mapgen.sim.theater_values`):
     60 / ``rounds_per_minute``, or `None` when the theater leaves it unset or 0 (the engine then reads
@@ -137,30 +138,21 @@ def theater_cycle(weapon: str, values: Mapping[str, object] = _VALUES) -> float 
     return 60 / rpm if isinstance(rpm, int | float) and rpm > 0 else None
 
 
-def _count(weapon: str, key: str) -> int | None:
-    value = _stock(weapon, key)
-    return int(value) if isinstance(value, int | float) else None
+def _measured(**fields: Any) -> Gun:
+    return Gun(cycle=None, magazine=None, spares=None, **fields)
 
 
-def _gun(weapon: str, measured_cycle: float | None = None, **measured: Any) -> Gun:
-    """One weapon's row: the fire cycle, magazine and spares from the stock theater values, the measured
-    cycle only where the theater holds none, and the measured reloads."""
-    cycle = theater_cycle(weapon)
-    theater = Gun(
-        cycle=measured_cycle if cycle is None else cycle,
-        magazine=_count(weapon, "ammo_clip/clip_max_rounds"),
-        spares=_count(weapon, "ammo_clip/clip_default"),
-    )
-    return replace(theater, **measured)
-
-
-GUNS: Final[dict[str, Gun]] = {
-    "weapon_m4a1": _gun("weapon_m4a1", rack=2.25, chamber=False, tactical=2.843, empty=2.843),
-    "weapon_m249": _gun("weapon_m249", rack=2.6093, chamber=False, tactical=7.187, empty=9.281),
-    "weapon_ump45": _gun("weapon_ump45", rack=1.1718, chamber=False, tactical=2.546, empty=2.546),
-    "weapon_m590": _gun(
-        "weapon_m590",
-        measured_cycle=0.9201,
+# The engine-measured fields of each weapon the puppet measured, and nothing else: the theater holds the fire
+# cycle, magazine, spares and kind of reload, which `mapgen.sim.weapon_stats.row` takes from the stat table of the
+# TUG theater. The cycle is here only for the pump and bolt weapons, which have no ``rounds_per_minute``.
+MEASURED: Final[dict[str, Gun]] = {
+    "weapon_m4a1": _measured(rack=2.25, chamber=False, tactical=2.843, empty=2.843),
+    "weapon_m249": _measured(rack=2.6093, chamber=False, tactical=7.187, empty=9.281),
+    "weapon_ump45": _measured(rack=1.1718, chamber=False, tactical=2.546, empty=2.546),
+    "weapon_m590": Gun(
+        cycle=0.9201,
+        magazine=None,
+        spares=None,
         round_by_round=True,
         first_round=1.125,
         per_round=0.7343,
@@ -168,9 +160,10 @@ GUNS: Final[dict[str, Gun]] = {
         interrupt=0.953,
         rack=2.1718,
     ),
-    "weapon_m40a1": _gun(
-        "weapon_m40a1",
-        measured_cycle=1.7677,
+    "weapon_m40a1": Gun(
+        cycle=1.7677,
+        magazine=None,
+        spares=None,
         round_by_round=True,
         first_round=1.25,
         per_round=0.8125,
@@ -178,30 +171,52 @@ GUNS: Final[dict[str, Gun]] = {
         interrupt=1.515,
         rack=2.9687,
     ),
-    # The theater holds the magazines; the puppet has not measured these two yet.
-    "weapon_toz": _gun("weapon_toz", round_by_round=True),
-    "weapon_mosin": _gun("weapon_mosin", round_by_round=True),
+    # The puppet has not measured these two yet; the theater holds their magazines.
+    "weapon_toz": _measured(round_by_round=True),
+    "weapon_mosin": _measured(round_by_round=True),
     # The stock kit weapons of the engine baselines. The puppet measured the empty reloads of these four; their
     # tactical reloads failed (no loaded magazine), so those stay unmeasured. Their rack times come from the
     # operator's measurement run (see the module docstring).
-    "weapon_m16a4": _gun("weapon_m16a4", empty=2.843, rack=2.25),
-    "weapon_mk18": _gun("weapon_mk18", empty=2.843, rack=2.25),
-    "weapon_m14": _gun("weapon_m14", empty=3.015, rack=1.5),
-    "weapon_mp5": _gun("weapon_mp5", empty=2.343, rack=1.1718),
-    # The puppet has not measured the reloads of these three yet.
-    "weapon_akm": _gun("weapon_akm"),
-    "weapon_rpk": _gun("weapon_rpk"),
-    "weapon_sterling": _gun("weapon_sterling"),
-    # The other stock class kit primaries; reloads come from `mapgen.sim.kits.STAND_INS`.
-    "weapon_aks74u": _gun("weapon_aks74u"),
-    "weapon_fal": _gun("weapon_fal"),
-    "weapon_galil_sar": _gun("weapon_galil_sar"),
-    "weapon_l1a1": _gun("weapon_l1a1"),
-    "weapon_m1a1": _gun("weapon_m1a1"),
-    "weapon_mini14": _gun("weapon_mini14"),
-    "weapon_mp40": _gun("weapon_mp40"),
-    "weapon_sks": _gun("weapon_sks"),
+    "weapon_m16a4": _measured(empty=2.843, rack=2.25),
+    "weapon_mk18": _measured(empty=2.843, rack=2.25),
+    "weapon_m14": _measured(empty=3.015, rack=1.5),
+    "weapon_mp5": _measured(empty=2.343, rack=1.1718),
+    # The puppet has not measured the reloads of these weapons yet; they play with a stand-in's
+    # (`mapgen.sim.kits.STAND_INS`).
+    **{
+        w: _measured()
+        for w in (
+            "weapon_akm",
+            "weapon_rpk",
+            "weapon_sterling",
+            "weapon_aks74u",
+            "weapon_fal",
+            "weapon_galil_sar",
+            "weapon_l1a1",
+            "weapon_m1a1",
+            "weapon_mini14",
+            "weapon_mp40",
+            "weapon_sks",
+        )
+    },
 }
+
+TABLE_FILE: Final = Path(__file__).with_name("weapon_stats.json")
+
+
+def _rows() -> dict[str, Gun]:
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    doc = weapon_stats.load()
+    return {weapon: weapon_stats.row(doc, weapon) for weapon in MEASURED}
+
+
+def __getattr__(name: str) -> Any:
+    """`GUNS`, built on first use: the stat table imports this module, so the rows cannot be built at import."""
+    if name == "GUNS":
+        rows = globals()["GUNS"] = _rows()
+        return rows
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # The weapons whose spread cone the wall test measured, and the pellets for each round of those that fire
@@ -221,8 +236,10 @@ def theater_spread(weapon: str, values: Mapping[str, object] = _VALUES) -> float
     return math.radians(max(float(value[0]), float(value[1])))
 
 
-def measured_spreads(table: Mapping[str, Gun] = GUNS) -> dict[str, Gun]:
-    """`table` with the measured spread (and pellet count) on each weapon of `MEASURED_SPREAD_WEAPONS`."""
+def measured_spreads(table: Mapping[str, Gun] | None = None) -> dict[str, Gun]:
+    """`table` (default `GUNS`) with the measured spread (and pellet count) on each weapon of
+    `MEASURED_SPREAD_WEAPONS`."""
+    table = __getattr__("GUNS") if table is None else table
     return {
         weapon: replace(gun, spread=theater_spread(weapon), pellets=MEASURED_PELLETS.get(weapon, gun.pellets))
         if weapon in MEASURED_SPREAD_WEAPONS
@@ -233,8 +250,10 @@ def measured_spreads(table: Mapping[str, Gun] = GUNS) -> dict[str, Gun]:
 
 __all__ = [
     "GUNS",
+    "MEASURED",
     "MEASURED_PELLETS",
     "MEASURED_SPREAD_WEAPONS",
+    "TABLE_FILE",
     "Choice",
     "Gun",
     "measured_spreads",
