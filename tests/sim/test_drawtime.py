@@ -11,11 +11,14 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim import level1env
 from mapgen.sim.guns import GUNS
 from mapgen.sim.kits import kit_guns
-from mapgen.sim.level0hook import Level0Carry, level0_carry, under_order_rules
+from mapgen.sim.level0hook import Level0Carry, level0_carry, scripted_level0, under_order_rules
 from mapgen.sim.level0order import Order
-from tests.sim.test_level0hook import _order, _own, _seen
+from mapgen.sim.level1env import Level0Plug, Level1Env
+from tests.sim.test_level0hook import _fixture_field, _order, _own, _seen
+from tests.sim.test_level1env import _config, _region_map, _tables, no_action_batch
 
 MEASURED_DRAWS = {
     "weapon_akm": 0.7187,
@@ -75,11 +78,6 @@ def test_fire_comes_back_exactly_the_drawn_weapons_time_after_the_throw(seconds:
 def test_the_batch_gives_each_learner_the_draw_time_of_its_own_weapon_after_a_throw(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from mapgen.sim import level1env
-    from mapgen.sim.level0hook import scripted_level0
-    from mapgen.sim.level1env import Level0Plug, Level1Env
-    from tests.sim.test_level0hook import _fixture_field
-    from tests.sim.test_level1env import _config, _region_map, _tables, no_action_batch
 
     weapons = ["weapon_mp5", "weapon_rpk", "weapon_m590", "weapon_m249"]
     monkeypatch.setattr(level1env, "attacker_weapons", lambda count: [weapons[i % len(weapons)] for i in range(count)])
