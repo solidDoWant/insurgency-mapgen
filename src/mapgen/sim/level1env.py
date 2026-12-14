@@ -1091,7 +1091,7 @@ class Level1Env:
             health_noise=config.health_noise,
             bullet_weapons=weapons if config.bullet_damage else None,
             team_kill_credit=config.combat,
-            count_rounds=level0 is not None and config.bullet_damage,
+            count_rounds=level0 is not None,
         )
         hooks.append(self._engagement)
         self._areas = area_features(self.sim_map) if config.area_rows > 0 else None

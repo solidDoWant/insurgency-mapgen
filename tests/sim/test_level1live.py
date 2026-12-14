@@ -15,7 +15,7 @@ from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.level0hook import scripted_level0
 from mapgen.sim.level0order import to_intents
-from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env
+from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1EnvError
 from mapgen.sim.level1exam import LiveLevel0
 from mapgen.sim.level1observations import Counts, Recorder, observations
 from mapgen.sim.settings import GameSettings
@@ -38,7 +38,7 @@ def _live() -> LiveLevel0:
     return LiveLevel0(Level0Plug(scripted_level0), _field)
 
 
-def _cell(live: bool, *, limits: Any = None, previous: Any = None) -> dict[str, Any]:
+def _cell(live: bool, *, limits: Any = None, previous: Any = None, config: Level1Config = CONFIG) -> dict[str, Any]:
     """The observations of the policy's rounds of one cell: what `level1exam.run` reports for a skill setting."""
     counts = Counts()
     level1exam.play_cell(
@@ -121,9 +121,9 @@ def test_the_intent_alert_fires_in_a_live_exam_when_the_error_is_over_the_limit(
 
 
 def _fires_and_throws(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
-    """A level 0 that holds the trigger and throws a grenade at the area with id 2, whatever the order."""
+    """A level 0 that holds the trigger and throws a grenade at the area with id 9 (index 4), whatever the order."""
     del params, own
-    return to_intents(order)._replace(fire=jnp.bool_(True), throw_kind=jnp.int32(0), throw_area=jnp.int32(2)), carry
+    return to_intents(order)._replace(fire=jnp.bool_(True), throw_kind=jnp.int32(0), throw_area=jnp.int32(9)), carry
 
 
 def _fought(plug: Level0Plug) -> list[Any]:
@@ -151,8 +151,10 @@ def test_a_grenade_that_goes_off_at_the_ordered_area_scores_one_and_has_a_dwell(
     for rec in _fought(Level0Plug(_fires_and_throws)):
         assert rec.throw_share is not None
         assert rec.throw_dwell is not None
-        assert float(rec.throw_share.sum()) == 1.0
-        assert float(rec.throw_dwell.sum()) == pytest.approx(4.0)
+        throws = int((rec.throw_share > 0).sum())
+        assert throws >= 1
+        assert float(rec.throw_share.sum()) == throws
+        assert float(rec.throw_dwell.sum()) == pytest.approx(4.0 * throws)
 
 
 def test_a_level0_that_throws_nothing_scores_no_throw() -> None:
@@ -192,3 +194,15 @@ def test_a_grenade_dropped_at_its_holders_death_scores_by_the_area_the_holder_fe
     assert _scored_throw(drop_step=2, holder_area_index=0) == 0.0
     assert _scored_throw(drop_step=2, holder_area_index=1) == 1.0
     assert _scored_throw(drop_step=-1, holder_area_index=0) == 1.0
+
+
+def test_a_level0_without_bullet_damage_is_refused_so_no_round_count_can_read_zero() -> None:
+    with pytest.raises(Level1EnvError, match="bullet_damage"):
+        Level1Env(
+            _region_map(),
+            _config(1, opponents="shooting", bullet_damage=False),
+            3,
+            explosive_tables=_tables(),
+            level0=Level0Plug(scripted_level0),
+            hull_field=_fixture_field(),
+        )
