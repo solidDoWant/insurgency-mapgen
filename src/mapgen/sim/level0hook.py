@@ -227,8 +227,9 @@ def own_rays(field: HullField | None, position: Any, yaw: Any, count: int) -> ja
 def learned_intents(action: Any, own: Level0Input, order: Order) -> IntentArrays:
     """One bot's intents from a network output `action` under `order`: the move, the view change, fire, the
     primitive (a peek about the order's primitive point), its side, reload and, when the action has their columns,
-    slide, lean, crouch, the launcher switch and burst fire, decoded as the level-0 trainer decodes them (`mapgen.sim.level0io.action_intents`). The
-    order's speed, aim target, primitive hold, throw and pickup pass through."""
+    slide, lean, crouch, the launcher switch and burst fire, decoded as the level-0 trainer decodes them
+    (`mapgen.sim.level0io.action_intents`). The order's speed, aim target, primitive hold, throw and pickup pass
+    through."""
     decoded = jax.tree.map(
         lambda leaf: leaf[0],
         action_intents(
