@@ -38,6 +38,7 @@ def test_the_rule_is_off_at_zero_and_ignores_exams_at_or_after_the_cap() -> None
 
 
 CONFIG = """seed: 3
+stage: movement
 hidden: 8
 bc_steps: 40
 bc_episodes: 4
@@ -138,3 +139,13 @@ def test_a_curriculum_movement_stage_jumps_to_ppo_when_the_rule_fires(
     assert "warm_up_stop" not in movement[1]
     assert "flat" in movement[2]["warm_up_stop"]
     assert "Warm-up ended early at step 6: flat" in dashboard_html(tmp_path)
+
+
+def test_the_default_applies_the_rule_to_the_movement_stage_only(tmp_path: Path) -> None:
+    from mapgen.sim.aimstage import AimEnvironment  # noqa: PLC0415
+
+    config = trainer.read_config(Path(__file__).parents[2] / "trainer" / "config.yaml")
+    assert config.bc_plateau_exams == 3
+    assert config.aim_bc_plateau_exams == 0
+    small = config.model_copy(update={"hidden": 8, "bc_steps": 2, "exam_episodes": 4, "rollout_episodes": 4})
+    assert AimEnvironment(small).trainer.config.bc_plateau_exams == 0

@@ -33,7 +33,7 @@ def test_a_resumed_aim_stage_is_not_cloned_again() -> None:
 
 def test_the_aim_cloning_stops_early_when_the_plateau_rule_fires(monkeypatch: pytest.MonkeyPatch) -> None:
     config = SMALL.model_copy(
-        update={"aim_bc_steps": 6, "bc_plateau_exams": 1, "checkpoint_every": 2, "exam_episodes": 4}
+        update={"aim_bc_steps": 6, "aim_bc_plateau_exams": 1, "checkpoint_every": 2, "exam_episodes": 4}
     )
     env = AimEnvironment(config)
     counts: list[int] = []

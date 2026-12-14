@@ -426,8 +426,10 @@ class TrainConfig(BaseModel):
     bc_policy_rounds: int = Field(default=2, ge=0)
     # Ends the cloning early: when the last this-many exams of the cloning part (one every `checkpoint_every` steps)
     # did not lift the hold-out return above the best earlier one by more than the exam's noise band, the run jumps
-    # to `bc_steps` and starts PPO. `bc_steps` stays the cap; 0 turns the rule off.
-    bc_plateau_exams: int = Field(default=0, ge=0)
+    # to `bc_steps` and starts PPO. `bc_steps` stays the cap; 0 turns the rule off. It applies to the movement
+    # stage; the aim stage's own cloning reads `aim_bc_plateau_exams`.
+    bc_plateau_exams: int = Field(default=3, ge=0)
+    aim_bc_plateau_exams: int = Field(default=0, ge=0)
     # PPO: iterations, episodes per iteration, full-batch updates per iteration.
     ppo_iterations: int = Field(default=100, ge=0)
     rollout_episodes: int = Field(default=64, ge=1)
@@ -2221,6 +2223,11 @@ class Trainer:
         result["return"] = float(np.mean(episode_returns(played)))
         return {name: round(value, 4) for name, value in sorted(result.items())}
 
+    @property
+    def _plateau_exams(self) -> int:
+        """The plateau rule's count for a plain run: it applies to the movement stage only."""
+        return self.config.bc_plateau_exams if self.config.stage == "movement" else 0
+
     def _exam(
         self, state: _State, exams: list[dict[str, Any]], *, spread: bool = True
     ) -> tuple[dict[str, Any], level0env.Rollout]:
@@ -2256,7 +2263,7 @@ class Trainer:
                 entry[split]["policy"].update(
                     movementexam.sit(policy, env, self.config.exam_seed, holdout=split == "holdout")
                 )
-        if spread and self.config.bc_plateau_exams and state.step < self.config.bc_steps:
+        if spread and self._plateau_exams and state.step < self.config.bc_steps:
             again = self._score(
                 level0env.rollout(jax.random.key(self.config.exam_seed + 1), self._split_env(holdout=True), policy)
             )
@@ -2557,7 +2564,7 @@ class Trainer:
         last, samples = started, 0
         while state.step < steps:
             if state.step < c.bc_steps and exams and exams[-1]["step"] == state.step:
-                reason = warm_up_plateau(exams, c.bc_plateau_exams, c.bc_steps)
+                reason = warm_up_plateau(exams, self._plateau_exams, c.bc_steps)
                 if reason is not None:
                     print(f"trainer: cloning stopped at step {state.step}: {reason}", file=sys.stderr)
                     self._warm_up_stop = f"step {state.step}: {reason}"
