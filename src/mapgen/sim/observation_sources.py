@@ -151,7 +151,8 @@ LEVEL1: Final[dict[str, Source]] = {
     "own_alive_count": T,
     "enemy_alive_count": T,
     # Live grenades: what the bot sees now (position, kind, seconds since it landed; never the fuse), the landings
-    # it hears (a noisy bearing and distance), and the teammates' "grenade!" callouts after the share delay.
+    # it hears (a noisy bearing and distance), and the teammates' "grenade!" callouts after the share delay. With
+    # launchers on, the same rows hold the launcher rounds it sees in flight and the firing and impact it hears.
     "grenade_known": P,
     "grenade_position": P,
     "grenade_landed_ago": P,

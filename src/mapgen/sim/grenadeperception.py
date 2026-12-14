@@ -26,11 +26,25 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.fireperception import BEARING_NOISE, DISTANCE_NOISE, FIELD_OF_VIEW, RECENT_SECONDS, hearing_range
+from mapgen.sim.core import TICK
+from mapgen.sim.fireperception import (
+    BEARING_NOISE,
+    DISTANCE_NOISE,
+    FIELD_OF_VIEW,
+    RECENT_SECONDS,
+    UNSILENCED_DB,
+    hearing_range,
+)
 
 # The sound level of a grenade that lands, dB. Interim: the sound scripts of the grenades are not read yet, so it
 # takes the level of the physics impact and footstep sounds (`docs/design/game-mechanics.md`, sound table).
 LANDING_DB: Final = 90.0
+# The sound level of a launcher's firing and of its round's impact, dB. Interim: the level of unsilenced gunfire,
+# since the launcher sound scripts are not read yet.
+LAUNCHER_DB: Final = UNSILENCED_DB
+# How long an impact stays in sight after the round stops, seconds (the dust and the fire of the blast).
+IMPACT_SEEN_SECONDS: Final = 1.0
+IMPACT_SECONDS_TICKS: Final = round(IMPACT_SEEN_SECONDS / TICK)
 # The rows of each kind an observer keeps.
 SLOTS: Final = 4
 
@@ -94,6 +108,12 @@ def seen_rows(seen: Any, where: Any, positions: Any, landed_ago: Any, kind: Any)
     )
 
 
+def _reach(level_db: Any, shape: Any) -> Any:
+    """R x C: the hearing range of each sound, from its level (`LANDING_DB` for all when none is given)."""
+    level = np.full(shape, LANDING_DB, np.float32) if level_db is None else np.asarray(level_db, np.float32)
+    return np.asarray(hearing_range(level), np.float64)
+
+
 def heard_mask(
     landed: Any,
     where: Any,
@@ -105,6 +125,7 @@ def heard_mask(
     players: Any,
     positions: Any,
     alive: Any,
+    level_db: Any = None,
 ) -> np.ndarray[Any, np.dtype[np.bool_]]:
     """R x P x C: player (agent id in `players`) hears landing `c` now. The arguments are those of `heard_rows`."""
     distance = np.linalg.norm(where[:, None, :, :] - positions[:, players, None, :], axis=-1)
@@ -113,7 +134,7 @@ def heard_mask(
         landed[:, None, :]
         & (age[:, None, :] >= 0.0)
         & (age[:, None, :] <= RECENT_SECONDS)
-        & (distance <= float(hearing_range(LANDING_DB)))
+        & (distance <= _reach(level_db, landed.shape)[:, None, :])
         & (thrower[:, None, :] != np.asarray(players)[None, :, None])
         & alive[:, players, None]
     )
@@ -131,6 +152,7 @@ def heard_rows(
     positions: Any,
     alive: Any,
     noise: Any,
+    level_db: Any = None,
 ) -> HeardRows:
     """The landings each player (agent ids `players`) hears. `landed` is R x C (the grenade has landed),
     `landed_tick` and `thrower` R x C, `where` R x C x 3, `positions` R x A x 3 and `alive` R x A for every agent.
@@ -139,7 +161,7 @@ def heard_rows(
     gap = where[:, None, :, :] - positions[:, players, None, :]
     distance = np.linalg.norm(gap, axis=-1)
     age = (tick - landed_tick) * step_seconds
-    reach = float(hearing_range(LANDING_DB))
+    reach_all = _reach(level_db, landed.shape)
     heard = heard_mask(
         landed,
         where,
@@ -150,10 +172,12 @@ def heard_rows(
         players=players,
         positions=positions,
         alive=alive,
+        level_db=level_db,
     )
     idx, known = _first(np.broadcast_to(age[:, None, :], heard.shape), heard)
     d = np.take_along_axis(distance, idx, axis=-1)
     delta = np.take_along_axis(gap, idx[..., None], axis=2)
+    reach = np.take_along_axis(np.broadcast_to(reach_all[:, None, :], heard.shape), idx, axis=-1)
     far = np.clip(d / reach, 0.0, 1.0)
     z = np.take_along_axis(noise, idx[..., None], axis=2)
     bearing_sd = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * far
@@ -196,3 +220,56 @@ def landing_noise(key: Any, landed_tick: Any, players: Any) -> Any:
         jnp.asarray(ticks.ravel().astype(np.int64) & 0xFFFFFFFF, jnp.uint32),
     )
     return np.asarray(out).reshape(rounds, len(ids), commands, 2)
+
+
+class RoundEvents(NamedTuple):
+    """The three things a launcher round gives a bot to perceive, each a block of C columns like the grenades of
+    `mapgen.sim.level1env.Level1Env._grenade_world`: the round in flight, its firing sound and its impact."""
+
+    flight_where: Any
+    flight_live: Any
+    fired_where: Any
+    fired: Any
+    fired_tick: Any
+    impact_where: Any
+    impact: Any
+    impact_live: Any
+    impact_tick: Any
+
+
+def round_events(
+    *,
+    is_round: Any,
+    state: Any,
+    fired_tick: Any,
+    impact_tick: Any,
+    origin: Any,
+    stop: Any,
+    tick: int,
+    pending: int,
+    gone_off: int,
+) -> RoundEvents:
+    """The state of every launcher command (R x C; `origin` and `stop` R x C x 3) at `tick`.
+
+    A round is in flight from its firing tick until it stops, at a point on the line from the muzzle to where it
+    stops (the same on both cores, which keep only these two points). Its aim point is never kept, so nothing
+    here can show it. The firing is heard from the firing tick, at the muzzle, and the impact from the stop tick,
+    at the stop point, whether the round blasts or is a dud."""
+    started = is_round & ((state == pending) | (state == gone_off)) & (fired_tick <= tick)
+    flying = started & (state == pending)
+    span = np.maximum(impact_tick - fired_tick, 1)
+    along = np.clip((tick - fired_tick) / span, 0.0, 1.0)[..., None]
+    where = origin + along * (stop - origin)
+    landed = started & (impact_tick <= tick)
+    recent = tick - impact_tick <= IMPACT_SECONDS_TICKS
+    return RoundEvents(
+        flight_where=where,
+        flight_live=flying,
+        fired_where=origin,
+        fired=started,
+        fired_tick=fired_tick,
+        impact_where=stop,
+        impact=landed,
+        impact_live=landed & recent,
+        impact_tick=impact_tick,
+    )

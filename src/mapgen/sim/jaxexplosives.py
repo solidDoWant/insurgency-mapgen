@@ -227,6 +227,7 @@ class JaxExplosives(ExplosiveSettings):
             "command_under": np.zeros((rounds, agents), dtype=np.int32),
             "command_cancel": np.zeros((rounds, agents), dtype=np.int32),
             "launch_point": np.zeros((rounds, agents, 3), dtype=np.float32),
+            "launch_origin": np.zeros((rounds, agents, 3), dtype=np.float32),
             "launch_armed": np.zeros((rounds, agents), dtype=bool),
             "launch_speed": np.zeros((rounds, agents), dtype=np.float32),
         }
@@ -369,6 +370,7 @@ class JaxExplosives(ExplosiveSettings):
         command_tick = own["command_tick"]
         if launcher:
             launch_point, launch_armed, launch_speed = own["launch_point"], own["launch_armed"], own["launch_speed"]
+            launch_origin = own["launch_origin"]
             stream = jax.random.fold_in(key, LAUNCH_STREAM)
             draws = jnp.concatenate([aim_noise(stream, (2,)), jax.random.normal(jax.random.fold_in(stream, 1), (2,))])
             last = own["last_position"]
@@ -451,6 +453,8 @@ class JaxExplosives(ExplosiveSettings):
                 target = jnp.where(fires, where, target)
                 targets = targets.at[i].set(target)
                 launch_point = launch_point.at[i].set(jnp.where(fires, point, launch_point[i]))
+                eye = positions[agent] + jnp.asarray([0.0, 0.0, EYE_HEIGHT], positions.dtype)
+                launch_origin = launch_origin.at[i].set(jnp.where(fires, eye, launch_origin[i]))
                 launch_armed = launch_armed.at[i].set(jnp.where(fires, armed, launch_armed[i]))
                 launch_speed = launch_speed.at[i].set(jnp.where(fires, speed, launch_speed[i]))
             blast_tick = blast_tick.at[i].set(jnp.where(lands, fuse_at, blast_tick[i]))
@@ -539,6 +543,7 @@ class JaxExplosives(ExplosiveSettings):
         if launcher:
             own_launch = {
                 "launch_point": launch_point,
+                "launch_origin": launch_origin,
                 "launch_armed": launch_armed,
                 "launch_speed": launch_speed,
                 "last_position": positions,

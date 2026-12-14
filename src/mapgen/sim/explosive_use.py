@@ -416,6 +416,7 @@ class ExplosiveSettings:
         if self.features.launcher:
             # Where each launcher round stops, whether it was armed there, and its speed there.
             table["launch_point"] = np.zeros((rounds, width, 3), dtype=np.float32)
+            table["launch_origin"] = np.zeros((rounds, width, 3), dtype=np.float32)
             table["launch_armed"] = np.zeros((rounds, width), dtype=bool)
             table["launch_speed"] = np.zeros((rounds, width), dtype=np.float32)
             table["last_position"] = np.full((rounds, agents, 3), np.nan, dtype=np.float64)
@@ -587,6 +588,7 @@ class Explosives(ExplosiveSettings):
             np, position, moving, self._centers[target], self.aim_spread[agent], draws, area, self._flight
         )
         s["launch_point"][r, i] = point
+        s["launch_origin"][r, i] = position + np.array([0.0, 0.0, EYE_HEIGHT])
         s["launch_armed"][r, i] = bool(armed)
         s["launch_speed"][r, i] = float(speed)
         s["command_target"][r, i] = int(where)
