@@ -61,6 +61,7 @@ def test_solid_brush_entities_are_kept_whatever_the_case_of_their_class(classnam
         ("func_brush", {"Solidity": "1"}),
         ("func_illusionary", {}),
         ("func_detail_blocker", {}),
+        ("func_teamblocker", {"teamNum": "2"}),
         ("FUNC_DETAIL_BLOCKER", {}),
     ],
 )
@@ -86,6 +87,7 @@ def test_a_brush_class_the_exporter_does_not_know_is_named_with_its_count() -> N
         "trigger_hurt",
         "ins_spawnzone",
         "func_detail_blocker",
+        "func_teamblocker",
     ],
 )
 def test_known_brush_classes_are_not_reported(classname: str) -> None:
