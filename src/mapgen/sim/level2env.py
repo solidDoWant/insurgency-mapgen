@@ -710,8 +710,12 @@ class CommanderChannels(NamedTuple):
     area: Any
     position: Any
     kit_report: Any = None
-    # The delivered sighting events as tokens; None without the level contract.
-    known_enemies: KnownEnemies | None = None
+    # The delivered sighting events as tokens (the `CommanderObs` fields of the same names); None without the level
+    # contract.
+    known_enemy: Any = None
+    known_enemy_reporter: Any = None
+    known_enemy_position: Any = None
+    known_enemy_age: Any = None
 
 
 class CommanderMap(NamedTuple):
@@ -754,16 +758,15 @@ def observe(knowledge: CommanderKnowledge) -> CommanderObs:
         recent_fire=seen.recent_fire,
         kit=own.kit,
         kit_report=team.kit_report,
-        **_token_fields(team.known_enemies),
+        known_enemy=team.known_enemy,
+        known_enemy_reporter=team.known_enemy_reporter,
+        known_enemy_position=team.known_enemy_position,
+        known_enemy_age=team.known_enemy_age,
     )
 
 
-def _finite_or_none(value: float) -> float | None:
-    return value if math.isfinite(value) else None
-
-
 def _token_fields(tokens: KnownEnemies | None) -> dict[str, Any]:
-    """The known-enemy fields of `CommanderObs`; none set without tokens."""
+    """The known-enemy fields of `CommanderChannels`; none set without tokens."""
     if tokens is None:
         return {}
     return {
@@ -772,6 +775,10 @@ def _token_fields(tokens: KnownEnemies | None) -> dict[str, Any]:
         "known_enemy_position": jnp.asarray(tokens.position),
         "known_enemy_age": jnp.asarray(tokens.age),
     }
+
+
+def _finite_or_none(value: float) -> float | None:
+    return value if math.isfinite(value) else None
 
 
 CommanderPolicy = Callable[[CommanderObs], Orders]
@@ -1217,7 +1224,7 @@ class Level2Env:
                     area=jnp.asarray(area),
                     position=jnp.asarray(position),
                     kit_report=jnp.asarray(self._kit_view(side)) if self.config.contract else None,
-                    known_enemies=tokens,
+                    **_token_fields(tokens),
                 ),
                 map=CommanderMap(
                     time=jnp.full(rounds, self.time, jnp.float32),
