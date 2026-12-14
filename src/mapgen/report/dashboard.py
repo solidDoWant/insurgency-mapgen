@@ -239,17 +239,10 @@ def _text_list(value: object) -> str:
     return "; ".join(str(v) for v in value) if isinstance(value, list) else ""
 
 
-def _read_pins(folder: Path) -> list[dict[str, str]]:
-    """The lower-level checkpoints the run pinned, from `run.json` only: the short sha256, the fingerprint and a
+def pins_of(info: object) -> list[dict[str, str]]:
+    """The lower-level checkpoints a `run.json` record says the run pinned: the short sha256, the fingerprint and a
     badge (`stale` when the pin refused the checkpoint, `re-examined` when a model differed and the exams passed,
     else none), with the fields that differ, the refusal reason and the failing exam rules when present."""
-    path = folder / "run.json"
-    if not path.is_file():
-        return []
-    try:
-        info = json.loads(_read_text(path))
-    except (ValueError, UnicodeDecodeError) as error:
-        raise DashboardError(f"{path}: {error}") from error
     if not isinstance(info, dict):
         return []
     pins: list[dict[str, str]] = []
@@ -272,6 +265,17 @@ def _read_pins(folder: Path) -> list[dict[str, str]]:
             }
         )
     return pins
+
+
+def _read_pins(folder: Path) -> list[dict[str, str]]:
+    """`pins_of` the folder's `run.json`, or nothing when it has none."""
+    path = folder / "run.json"
+    if not path.is_file():
+        return []
+    try:
+        return pins_of(json.loads(_read_text(path)))
+    except (ValueError, UnicodeDecodeError) as error:
+        raise DashboardError(f"{path}: {error}") from error
 
 
 def dashboard_html(folder: Path, page_folder: Path | None = None) -> str:
