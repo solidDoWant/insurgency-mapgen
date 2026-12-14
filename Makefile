@@ -210,6 +210,7 @@ SIM_6_TESTS += tests/sim/test_hull_mover_cost.py
 SIM_6_TESTS += tests/sim/test_hull_players.py
 SIM_6_TESTS += tests/sim/test_inferbench.py
 SIM_6_TESTS += tests/sim/test_kits.py
+SIM_6_TESTS += tests/sim/test_tug_only_weapons.py
 SIM_6_TESTS += tests/sim/test_launchers.py
 SIM_6_TESTS += tests/sim/test_lean.py
 SIM_6_TESTS += tests/sim/test_learned_aim_group.py

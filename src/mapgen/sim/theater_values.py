@@ -26,6 +26,13 @@ The rows of `weapon_ak74` were added without a new report: its ammunition rows a
 ``545x39``), and its weapon rows come from the reports of the last full run, with ``spread_frac_lean`` as that run's
 `weapon_aks74u` row reads it. Regenerate the file from fresh reports to replace them.
 
+The rows of the 45 weapons that only the TUG theater defines (the weapons of `mapgen.sim.guns.TUG_TIMES` that the stock
+theater lacks) were added the same way: `document` ran on the stock report and a `theater-records` report of
+``theater_tug_39_default_checkpoint.theater`` with the TUG weapon content, and only the rows of those weapons were
+kept. The recorded theater hashes and every other row are unchanged. Their stock cells are ``absent`` (the stock report
+does not read ``spread_frac_lean``, so `document` writes ``not_read`` there). Regenerate the file from fresh reports
+to replace the splice.
+
 ``python -m mapgen.sim.theater_values <page>`` rewrites the table in ``<page>`` from the committed
 `VALUES_FILE`; ``make docs-check`` runs it and fails when the page changes.
 """
@@ -73,29 +80,74 @@ class KeySet:
 # engine baselines' puppets and bots carry. The gun table reads its theater values from this file, so the
 # list lives here.
 GUN_WEAPONS: Final = (
+    "weapon_acr",
+    "weapon_ak12u",
     "weapon_ak74",
-    "weapon_aks74u",
     "weapon_akm",
+    "weapon_aks74u",
+    "weapon_c96carbine",
+    "weapon_car15",
+    "weapon_cm901",
+    "weapon_colt9mm",
+    "weapon_dragunovsvu",
+    "weapon_f2000",
     "weapon_fal",
+    "weapon_famas",
+    "weapon_g33",
+    "weapon_g36c",
     "weapon_galil_sar",
+    "weapon_hk417",
+    "weapon_honeybadger",
+    "weapon_krissvector",
     "weapon_l1a1",
+    "weapon_l85a2",
+    "weapon_m107",
     "weapon_m14",
+    "weapon_m16a1",
     "weapon_m16a4",
+    "weapon_m1918bar",
     "weapon_m1a1",
+    "weapon_m1asocom16",
+    "weapon_m1garand",
+    "weapon_m240",
     "weapon_m249",
     "weapon_m40a1",
     "weapon_m4a1",
+    "weapon_m4a1sopmod",
     "weapon_m590",
+    "weapon_m60",
+    "weapon_mac10",
+    "weapon_mg42",
     "weapon_mini14",
     "weapon_mk18",
+    "weapon_mk46",
     "weapon_mosin",
     "weapon_mp40",
     "weapon_mp5",
+    "weapon_mp5a4",
+    "weapon_mp7",
+    "weapon_ots33",
+    "weapon_p90",
+    "weapon_pecheneg",
+    "weapon_ppsh41",
     "weapon_rpk",
+    "weapon_sandstorm_m110",
+    "weapon_sandstorm_sig_mcx",
+    "weapon_scar",
+    "weapon_scarl",
+    "weapon_sig553",
     "weapon_sks",
+    "weapon_spectre",
+    "weapon_sr25",
+    "weapon_sten",
     "weapon_sterling",
+    "weapon_steyraug",
+    "weapon_stg44",
+    "weapon_svd",
+    "weapon_thompson",
     "weapon_toz",
     "weapon_ump45",
+    "weapon_uzi",
 )
 # The armour items of the kits (the other gear holds no hit group factors).
 ARMOUR_ITEMS: Final = (

@@ -191,6 +191,41 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 |  |
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_stomach` | no definition | 0.1 |  |
 | player_gear | `sec_medic_heavy_armor` | `penetration_power_loss` | no definition | unset | unknown: not looked up in the server library |
+| weapon_ammo | `weapon_acr` | `carry` | no definition | 12 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `damage/10` | no definition | 110 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `damage/12000` | no definition | 46 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `damage/2700` | no definition | 80 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `magsize` | no definition | 30 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `penetrationdamage/0` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `penetrationdamage/100` | no definition | 0.5 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `penetrationdamage/200` | no definition | 0.1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `penetrationpower/10` | no definition | 600 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `penetrationpower/12000` | no definition | 175 (`556_stanag`) |  |
+| weapon_ammo | `weapon_acr` | `suppressionincrement` | no definition | 50 (`556_stanag`) |  |
+| weapon_ammo | `weapon_ak12u` | `carry` | no definition | 12 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `damage/10` | no definition | 82 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `damage/8000` | no definition | 50 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `damagehitgroups/hitgroup_head` | no definition | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `magsize` | no definition | 30 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `penetrationdamage/0` | no definition | 1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `penetrationdamage/100` | no definition | 0.5 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `penetrationdamage/200` | no definition | 0.1 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `penetrationpower/10` | no definition | 150 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `penetrationpower/8000` | no definition | 90 (`545x39`) |  |
+| weapon_ammo | `weapon_ak12u` | `suppressionincrement` | no definition | 30 (`545x39`) |  |
 | weapon_ammo | `weapon_ak74` | `carry` | 12 (`545x39`) | 12 (`545x39`) |  |
 | weapon_ammo | `weapon_ak74` | `damage/10` | 82 (`545x39`) | 82 (`545x39`) |  |
 | weapon_ammo | `weapon_ak74` | `damage/8000` | 50 (`545x39`) | 50 (`545x39`) |  |
@@ -242,6 +277,111 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_aks74u` | `penetrationpower/10` | 150 (`545x39`) | 150 (`545x39`) |  |
 | weapon_ammo | `weapon_aks74u` | `penetrationpower/8000` | 90 (`545x39`) | 90 (`545x39`) |  |
 | weapon_ammo | `weapon_aks74u` | `suppressionincrement` | 30 (`545x39`) | 30 (`545x39`) |  |
+| weapon_ammo | `weapon_c96carbine` | `carry` | no definition | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `damage/10` | no definition | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `damage/16000` | no definition | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `damagehitgroups/hitgroup_chest` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `damagehitgroups/hitgroup_head` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `damagehitgroups/hitgroup_leftarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `damagehitgroups/hitgroup_leftleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `damagehitgroups/hitgroup_rightarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `damagehitgroups/hitgroup_rightleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `damagehitgroups/hitgroup_stomach` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `magsize` | no definition | 30 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `penetrationdamage/0` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `penetrationdamage/100` | no definition | 0.5 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `penetrationdamage/200` | no definition | 0.1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `penetrationpower/10` | no definition | 200 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `penetrationpower/8000` | no definition | 135 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_c96carbine` | `suppressionincrement` | no definition | 20 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_car15` | `carry` | no definition | 12 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `damage/10` | no definition | 110 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `damage/12000` | no definition | 46 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `damage/2700` | no definition | 80 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `magsize` | no definition | 30 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `penetrationdamage/0` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `penetrationdamage/100` | no definition | 0.5 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `penetrationdamage/200` | no definition | 0.1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `penetrationpower/10` | no definition | 600 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `penetrationpower/12000` | no definition | 175 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_car15` | `suppressionincrement` | no definition | 50 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_cm901` | `carry` | no definition | 12 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `damage/10` | no definition | 110 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `damage/10000` | no definition | 46 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `damage/450` | no definition | 80 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `magsize` | no definition | 30 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `penetrationdamage/0` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `penetrationdamage/100` | no definition | 0.5 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `penetrationdamage/200` | no definition | 0.1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `penetrationpower/10` | no definition | 600 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `penetrationpower/12000` | no definition | 175 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_cm901` | `suppressionincrement` | no definition | 50 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_colt9mm` | `carry` | no definition | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `damage/10` | no definition | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `damage/16000` | no definition | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `damagehitgroups/hitgroup_chest` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `damagehitgroups/hitgroup_head` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `damagehitgroups/hitgroup_leftarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `damagehitgroups/hitgroup_leftleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `damagehitgroups/hitgroup_rightarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `damagehitgroups/hitgroup_rightleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `damagehitgroups/hitgroup_stomach` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `magsize` | no definition | 30 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `penetrationdamage/0` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `penetrationdamage/100` | no definition | 0.5 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `penetrationdamage/200` | no definition | 0.1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `penetrationpower/10` | no definition | 200 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `penetrationpower/8000` | no definition | 135 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_colt9mm` | `suppressionincrement` | no definition | 20 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `carry` | no definition | 12 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `damage/10` | no definition | 100 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `damage/12000` | no definition | 80 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `damagehitgroups/hitgroup_head` | no definition | 1 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `magsize` | no definition | 20 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `penetrationdamage/0` | no definition | 1 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `penetrationdamage/100` | no definition | 0.5 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `penetrationdamage/200` | no definition | 0.1 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `penetrationpower/10` | no definition | 600 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `penetrationpower/12000` | no definition | 175 (`762x54svu`) |  |
+| weapon_ammo | `weapon_dragunovsvu` | `suppressionincrement` | no definition | 60 (`762x54svu`) |  |
+| weapon_ammo | `weapon_f2000` | `carry` | no definition | 12 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `damage/10` | no definition | 110 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `damage/10000` | no definition | 46 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `damage/450` | no definition | 80 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `magsize` | no definition | 30 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `penetrationdamage/0` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `penetrationdamage/100` | no definition | 0.5 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `penetrationdamage/200` | no definition | 0.1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `penetrationpower/10` | no definition | 600 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `penetrationpower/12000` | no definition | 175 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_f2000` | `suppressionincrement` | no definition | 50 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_fal` | `carry` | 12 (`762x51_box_20rnd`) | 12 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_fal` | `damage/10` | 160 (`762x51_box_20rnd`) | 160 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_fal` | `damage/20000` | 100 (`762x51_box_20rnd`) | 100 (`762x51_box_20rnd`) |  |
@@ -259,6 +399,59 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_fal` | `penetrationpower/10` | 1100 (`762x51_box_20rnd`) | 1100 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_fal` | `penetrationpower/20000` | 600 (`762x51_box_20rnd`) | 600 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_fal` | `suppressionincrement` | 90 (`762x51_box_20rnd`) | 90 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_famas` | `carry` | no definition | 12 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `damage/10` | no definition | 110 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `damage/12000` | no definition | 46 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `damage/2700` | no definition | 80 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `magsize` | no definition | 25 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `penetrationdamage/0` | no definition | 1 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `penetrationdamage/100` | no definition | 0.5 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `penetrationdamage/200` | no definition | 0.1 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `penetrationpower/10` | no definition | 600 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `penetrationpower/12000` | no definition | 175 (`556_f1`) |  |
+| weapon_ammo | `weapon_famas` | `suppressionincrement` | no definition | 50 (`556_f1`) |  |
+| weapon_ammo | `weapon_g33` | `carry` | no definition | 12 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `damage/10` | no definition | 160 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `damage/20000` | no definition | 100 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `damagehitgroups/hitgroup_head` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `magsize` | no definition | 20 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `penetrationdamage/0` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `penetrationdamage/100` | no definition | 0.5 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `penetrationdamage/200` | no definition | 0.1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `penetrationpower/10` | no definition | 1100 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `penetrationpower/20000` | no definition | 600 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g33` | `suppressionincrement` | no definition | 90 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_g36c` | `carry` | no definition | 12 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `damage/10` | no definition | 110 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `damage/10000` | no definition | 46 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `damage/450` | no definition | 80 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `magsize` | no definition | 30 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `penetrationdamage/0` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `penetrationdamage/100` | no definition | 0.5 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `penetrationdamage/200` | no definition | 0.1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `penetrationpower/10` | no definition | 600 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `penetrationpower/12000` | no definition | 175 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_g36c` | `suppressionincrement` | no definition | 50 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_galil_sar` | `carry` | 12 (`556_35box`) | 12 (`556_35box`) |  |
 | weapon_ammo | `weapon_galil_sar` | `damage/10` | 110 (`556_35box`) | 110 (`556_35box`) |  |
 | weapon_ammo | `weapon_galil_sar` | `damage/10000` | 46 (`556_35box`) | 46 (`556_35box`) |  |
@@ -277,6 +470,58 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_galil_sar` | `penetrationpower/10` | 600 (`556_35box`) | 600 (`556_35box`) |  |
 | weapon_ammo | `weapon_galil_sar` | `penetrationpower/12000` | 175 (`556_35box`) | 175 (`556_35box`) |  |
 | weapon_ammo | `weapon_galil_sar` | `suppressionincrement` | 50 (`556_35box`) | 50 (`556_35box`) |  |
+| weapon_ammo | `weapon_hk417` | `carry` | no definition | 12 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `damage/10` | no definition | 160 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `damage/20000` | no definition | 100 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `damagehitgroups/hitgroup_head` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `magsize` | no definition | 20 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `penetrationdamage/0` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `penetrationdamage/100` | no definition | 0.5 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `penetrationdamage/200` | no definition | 0.1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `penetrationpower/10` | no definition | 1100 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `penetrationpower/20000` | no definition | 600 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_hk417` | `suppressionincrement` | no definition | 90 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_honeybadger` | `carry` | no definition | 12 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `damage/10` | no definition | 110 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `damage/10000` | no definition | 46 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `damage/450` | no definition | 80 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `magsize` | no definition | 30 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `penetrationdamage/0` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `penetrationdamage/100` | no definition | 0.5 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `penetrationdamage/200` | no definition | 0.1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `penetrationpower/10` | no definition | 600 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `penetrationpower/12000` | no definition | 175 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_honeybadger` | `suppressionincrement` | no definition | 50 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_krissvector` | `carry` | no definition | 12 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `damage/10` | no definition | 76 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `damage/8000` | no definition | 32 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `damagehitgroups/hitgroup_chest` | no definition | 0.6 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `damagehitgroups/hitgroup_head` | no definition | 1 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `damagehitgroups/hitgroup_leftarm` | no definition | 1.5 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `damagehitgroups/hitgroup_leftleg` | no definition | 1.5 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `damagehitgroups/hitgroup_rightarm` | no definition | 1.5 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `damagehitgroups/hitgroup_rightleg` | no definition | 1.5 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `damagehitgroups/hitgroup_stomach` | no definition | 0.6 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `magsize` | no definition | 25 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `penetrationdamage/0` | no definition | 1 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `penetrationdamage/100` | no definition | 0.5 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `penetrationdamage/200` | no definition | 0.1 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `penetrationpower/10` | no definition | 200 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `penetrationpower/8000` | no definition | 135 (`45acp`) |  |
+| weapon_ammo | `weapon_krissvector` | `suppressionincrement` | no definition | 30 (`45acp`) |  |
 | weapon_ammo | `weapon_l1a1` | `carry` | 12 (`762x51_box_20rnd`) | 12 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_l1a1` | `damage/10` | 160 (`762x51_box_20rnd`) | 160 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_l1a1` | `damage/20000` | 100 (`762x51_box_20rnd`) | 100 (`762x51_box_20rnd`) |  |
@@ -294,6 +539,41 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_l1a1` | `penetrationpower/10` | 1100 (`762x51_box_20rnd`) | 1100 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_l1a1` | `penetrationpower/20000` | 600 (`762x51_box_20rnd`) | 600 (`762x51_box_20rnd`) |  |
 | weapon_ammo | `weapon_l1a1` | `suppressionincrement` | 90 (`762x51_box_20rnd`) | 90 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_l85a2` | `carry` | no definition | 12 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `damage/10` | no definition | 110 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `damage/12000` | no definition | 46 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `damage/2700` | no definition | 80 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `magsize` | no definition | 30 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `penetrationdamage/0` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `penetrationdamage/100` | no definition | 0.5 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `penetrationdamage/200` | no definition | 0.1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `penetrationpower/10` | no definition | 600 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `penetrationpower/12000` | no definition | 175 (`556_stanag`) |  |
+| weapon_ammo | `weapon_l85a2` | `suppressionincrement` | no definition | 50 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m107` | `carry` | no definition | 12 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `damage/10` | no definition | 405 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `damage/40000` | no definition | 320 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `damagehitgroups/hitgroup_chest` | no definition | 7.9 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `damagehitgroups/hitgroup_head` | no definition | 8 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `damagehitgroups/hitgroup_leftarm` | no definition | 3.4 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `damagehitgroups/hitgroup_leftleg` | no definition | 3.4 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `damagehitgroups/hitgroup_rightarm` | no definition | 3.4 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `damagehitgroups/hitgroup_rightleg` | no definition | 3.4 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `damagehitgroups/hitgroup_stomach` | no definition | 7.9 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `magsize` | no definition | 11 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `penetrationdamage/0` | no definition | 1 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `penetrationdamage/100` | no definition | 0.5 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `penetrationdamage/200` | no definition | 0.1 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `penetrationpower/10` | no definition | 2400 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `penetrationpower/40000` | no definition | 1900 (`50_bmg_mag`) |  |
+| weapon_ammo | `weapon_m107` | `suppressionincrement` | no definition | 330 (`50_bmg_mag`) |  |
 | weapon_ammo | `weapon_m14` | `carry` | 12 (`762x51_mag`) | 12 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m14` | `damage/10` | 160 (`762x51_mag`) | 160 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m14` | `damage/20000` | 100 (`762x51_mag`) | 100 (`762x51_mag`) |  |
@@ -311,6 +591,24 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m14` | `penetrationpower/10` | 1100 (`762x51_mag`) | 1100 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m14` | `penetrationpower/20000` | 600 (`762x51_mag`) | 600 (`762x51_mag`) |  |
 | weapon_ammo | `weapon_m14` | `suppressionincrement` | 90 (`762x51_mag`) | 90 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_m16a1` | `carry` | no definition | 12 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `damage/10` | no definition | 110 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `damage/12000` | no definition | 46 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `damage/2700` | no definition | 80 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `magsize` | no definition | 30 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `penetrationdamage/0` | no definition | 1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `penetrationdamage/100` | no definition | 0.5 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `penetrationdamage/200` | no definition | 0.1 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `penetrationpower/10` | no definition | 600 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `penetrationpower/12000` | no definition | 175 (`556_stanag_m16a1`) |  |
+| weapon_ammo | `weapon_m16a1` | `suppressionincrement` | no definition | 50 (`556_stanag_m16a1`) |  |
 | weapon_ammo | `weapon_m16a4` | `carry` | 12 (`556_stanag`) | 12 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m16a4` | `damage/10` | 110 (`556_stanag`) | 110 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m16a4` | `damage/12000` | 46 (`556_stanag`) | 46 (`556_stanag`) |  |
@@ -329,6 +627,23 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m16a4` | `penetrationpower/10` | 600 (`556_stanag`) | 600 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m16a4` | `penetrationpower/12000` | 175 (`556_stanag`) | 175 (`556_stanag`) |  |
 | weapon_ammo | `weapon_m16a4` | `suppressionincrement` | 50 (`556_stanag`) | 50 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m1918bar` | `carry` | no definition | 12 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `damage/10` | no definition | 100 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `damage/12000` | no definition | 80 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `damagehitgroups/hitgroup_head` | no definition | 1 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `magsize` | no definition | 20 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `penetrationdamage/0` | no definition | 1 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `penetrationdamage/100` | no definition | 0.5 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `penetrationdamage/200` | no definition | 0.1 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `penetrationpower/10` | no definition | 650 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `penetrationpower/12000` | no definition | 225 (`30_bar`) |  |
+| weapon_ammo | `weapon_m1918bar` | `suppressionincrement` | no definition | 60 (`30_bar`) |  |
 | weapon_ammo | `weapon_m1a1` | `carry` | 12 (`30_carbine`) | 12 (`30_carbine`) |  |
 | weapon_ammo | `weapon_m1a1` | `damage/10` | 100 (`30_carbine`) | 100 (`30_carbine`) |  |
 | weapon_ammo | `weapon_m1a1` | `damage/12000` | 80 (`30_carbine`) | 80 (`30_carbine`) |  |
@@ -346,6 +661,57 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m1a1` | `penetrationpower/10` | 600 (`30_carbine`) | 600 (`30_carbine`) |  |
 | weapon_ammo | `weapon_m1a1` | `penetrationpower/12000` | 175 (`30_carbine`) | 175 (`30_carbine`) |  |
 | weapon_ammo | `weapon_m1a1` | `suppressionincrement` | 60 (`30_carbine`) | 60 (`30_carbine`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `carry` | no definition | 12 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `damage/10` | no definition | 160 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `damage/20000` | no definition | 100 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `damagehitgroups/hitgroup_head` | no definition | 1 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `magsize` | no definition | 30 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `penetrationdamage/0` | no definition | 1 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `penetrationdamage/100` | no definition | 0.5 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `penetrationdamage/200` | no definition | 0.1 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `penetrationpower/10` | no definition | 1100 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `penetrationpower/20000` | no definition | 600 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1asocom16` | `suppressionincrement` | no definition | 90 (`762x51_mag30`) |  |
+| weapon_ammo | `weapon_m1garand` | `carry` | no definition | 12 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `damage/10` | no definition | 160 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `damage/20000` | no definition | 100 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `damagehitgroups/hitgroup_head` | no definition | 1 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `magsize` | no definition | 8 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `penetrationdamage/0` | no definition | 1 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `penetrationdamage/100` | no definition | 0.5 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `penetrationdamage/200` | no definition | 0.1 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `penetrationpower/10` | no definition | 1100 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `penetrationpower/20000` | no definition | 600 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m1garand` | `suppressionincrement` | no definition | 90 (`762x51_mag_8rnd`) |  |
+| weapon_ammo | `weapon_m240` | `carry` | no definition | 12 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `damage/10` | no definition | 160 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `damage/20000` | no definition | 100 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `damagehitgroups/hitgroup_head` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `magsize` | no definition | 200 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `penetrationdamage/0` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `penetrationdamage/100` | no definition | 0.5 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `penetrationdamage/200` | no definition | 0.1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `penetrationpower/10` | no definition | 1100 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `penetrationpower/20000` | no definition | 600 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m240` | `suppressionincrement` | no definition | 90 (`762x51_200`) |  |
 | weapon_ammo | `weapon_m249` | `carry` | 6 (`556_m27`) | 6 (`556_m27`) |  |
 | weapon_ammo | `weapon_m249` | `damage/10` | 110 (`556_m27`) | 110 (`556_m27`) |  |
 | weapon_ammo | `weapon_m249` | `damage/12000` | 46 (`556_m27`) | 46 (`556_m27`) |  |
@@ -399,6 +765,24 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m4a1` | `penetrationpower/10` | 600 (`556_stanag_m4`) | 600 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m4a1` | `penetrationpower/12000` | 175 (`556_stanag_m4`) | 175 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m4a1` | `suppressionincrement` | 50 (`556_stanag_m4`) | 50 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `carry` | no definition | 12 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `damage/10` | no definition | 110 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `damage/10000` | no definition | 46 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `damage/450` | no definition | 80 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `magsize` | no definition | 30 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `penetrationdamage/0` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `penetrationdamage/100` | no definition | 0.5 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `penetrationdamage/200` | no definition | 0.1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `penetrationpower/10` | no definition | 600 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `penetrationpower/12000` | no definition | 175 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_m4a1sopmod` | `suppressionincrement` | no definition | 50 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_m590` | `carry` | 72 (`buckshot`) | 72 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `damage/2000` | 14 (`buckshot`) | 35 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `damage/7000` | 4 (`buckshot`) | 20 (`4buckshot`) |  |
@@ -417,6 +801,57 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_m590` | `penetrationpower/1000` | 100 (`buckshot`) | 85 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `penetrationpower/8000` | 10 (`buckshot`) | 30 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m590` | `suppressionincrement` | 60 (`buckshot`) | 80 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m60` | `carry` | no definition | 12 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `damage/10` | no definition | 160 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `damage/20000` | no definition | 100 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `damagehitgroups/hitgroup_head` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `magsize` | no definition | 200 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `penetrationdamage/0` | no definition | 1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `penetrationdamage/100` | no definition | 0.5 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `penetrationdamage/200` | no definition | 0.1 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `penetrationpower/10` | no definition | 1100 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `penetrationpower/20000` | no definition | 600 (`762x51_200`) |  |
+| weapon_ammo | `weapon_m60` | `suppressionincrement` | no definition | 90 (`762x51_200`) |  |
+| weapon_ammo | `weapon_mac10` | `carry` | no definition | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `damage/10` | no definition | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `damage/16000` | no definition | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `damagehitgroups/hitgroup_chest` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `damagehitgroups/hitgroup_head` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `damagehitgroups/hitgroup_leftarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `damagehitgroups/hitgroup_leftleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `damagehitgroups/hitgroup_rightarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `damagehitgroups/hitgroup_rightleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `damagehitgroups/hitgroup_stomach` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `magsize` | no definition | 30 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `penetrationdamage/0` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `penetrationdamage/100` | no definition | 0.5 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `penetrationdamage/200` | no definition | 0.1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `penetrationpower/10` | no definition | 200 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `penetrationpower/8000` | no definition | 135 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mac10` | `suppressionincrement` | no definition | 20 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mg42` | `carry` | no definition | 4 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `damage/10` | no definition | 75 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `damage/8000` | no definition | 35 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `damagehitgroups/hitgroup_head` | no definition | 1 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `magsize` | no definition | 200 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `penetrationdamage/0` | no definition | 1 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `penetrationdamage/100` | no definition | 0.5 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `penetrationdamage/200` | no definition | 0.1 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `penetrationpower/10` | no definition | 500 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `penetrationpower/8000` | no definition | 200 (`792x57_belt`) |  |
+| weapon_ammo | `weapon_mg42` | `suppressionincrement` | no definition | 60 (`792x57_belt`) |  |
 | weapon_ammo | `weapon_mini14` | `carry` | 12 (`556_box`) | 12 (`556_box`) |  |
 | weapon_ammo | `weapon_mini14` | `damage/10` | 110 (`556_box`) | 110 (`556_box`) |  |
 | weapon_ammo | `weapon_mini14` | `damage/12000` | 46 (`556_box`) | 46 (`556_box`) |  |
@@ -453,6 +888,24 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_mk18` | `penetrationpower/10` | 600 (`556_stanag_m4`) | 600 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mk18` | `penetrationpower/12000` | 175 (`556_stanag_m4`) | 175 (`556_stanag_m4`) |  |
 | weapon_ammo | `weapon_mk18` | `suppressionincrement` | 50 (`556_stanag_m4`) | 50 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_mk46` | `carry` | no definition | 6 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `damage/10` | no definition | 110 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `damage/12000` | no definition | 46 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `damage/2700` | no definition | 80 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `magsize` | no definition | 200 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `penetrationdamage/0` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `penetrationdamage/100` | no definition | 0.5 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `penetrationdamage/200` | no definition | 0.1 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `penetrationpower/10` | no definition | 600 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `penetrationpower/12000` | no definition | 175 (`556_m27`) |  |
+| weapon_ammo | `weapon_mk46` | `suppressionincrement` | no definition | 50 (`556_m27`) |  |
 | weapon_ammo | `weapon_mosin` | `carry` | 120 (`762x54mm`) | 120 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `damage/10` | 160 (`762x54mm`) | 160 (`762x54mm`) |  |
 | weapon_ammo | `weapon_mosin` | `damage/20000` | 100 (`762x54mm`) | 100 (`762x54mm`) |  |
@@ -504,6 +957,112 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_mp5` | `penetrationpower/10` | 200 (`9x19mm_smg`) | 200 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `penetrationpower/8000` | 135 (`9x19mm_smg`) | 135 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_mp5` | `suppressionincrement` | 20 (`9x19mm_smg`) | 20 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `carry` | no definition | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `damage/10` | no definition | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `damage/16000` | no definition | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `damagehitgroups/hitgroup_chest` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `damagehitgroups/hitgroup_head` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `damagehitgroups/hitgroup_leftarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `damagehitgroups/hitgroup_leftleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `damagehitgroups/hitgroup_rightarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `damagehitgroups/hitgroup_rightleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `damagehitgroups/hitgroup_stomach` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `magsize` | no definition | 30 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `penetrationdamage/0` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `penetrationdamage/100` | no definition | 0.5 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `penetrationdamage/200` | no definition | 0.1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `penetrationpower/10` | no definition | 200 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `penetrationpower/8000` | no definition | 135 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp5a4` | `suppressionincrement` | no definition | 20 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `carry` | no definition | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `damage/10` | no definition | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `damage/16000` | no definition | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `damagehitgroups/hitgroup_chest` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `damagehitgroups/hitgroup_head` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `damagehitgroups/hitgroup_leftarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `damagehitgroups/hitgroup_leftleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `damagehitgroups/hitgroup_rightarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `damagehitgroups/hitgroup_rightleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `damagehitgroups/hitgroup_stomach` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `magsize` | no definition | 30 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `penetrationdamage/0` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `penetrationdamage/100` | no definition | 0.5 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `penetrationdamage/200` | no definition | 0.1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `penetrationpower/10` | no definition | 200 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `penetrationpower/8000` | no definition | 135 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_mp7` | `suppressionincrement` | no definition | 20 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_ots33` | `carry` | no definition | 10 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `damage/1` | no definition | 60 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `damage/100` | no definition | 60 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `damage/5000` | no definition | 32 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `damagehitgroups/hitgroup_chest` | no definition | 0.6 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `damagehitgroups/hitgroup_head` | no definition | 1 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `damagehitgroups/hitgroup_leftarm` | no definition | 1.3 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `damagehitgroups/hitgroup_leftleg` | no definition | 1.3 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `damagehitgroups/hitgroup_rightarm` | no definition | 1.3 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `damagehitgroups/hitgroup_rightleg` | no definition | 1.3 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `damagehitgroups/hitgroup_stomach` | no definition | 0.6 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `magsize` | no definition | 8 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `penetrationdamage/0` | no definition | 1 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `penetrationdamage/100` | no definition | 0.5 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `penetrationdamage/200` | no definition | 0.1 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `penetrationpower/10` | no definition | 200 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `penetrationpower/8000` | no definition | 135 (`9x18mm`) |  |
+| weapon_ammo | `weapon_ots33` | `suppressionincrement` | no definition | 20 (`9x18mm`) |  |
+| weapon_ammo | `weapon_p90` | `carry` | no definition | 12 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `damage/10` | no definition | 110 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `damage/10000` | no definition | 46 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `damage/450` | no definition | 80 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `damagehitgroups/hitgroup_head` | no definition | 1 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `magsize` | no definition | 50 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `penetrationdamage/0` | no definition | 1 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `penetrationdamage/100` | no definition | 0.5 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `penetrationdamage/200` | no definition | 0.1 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `penetrationpower/10` | no definition | 600 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `penetrationpower/12000` | no definition | 175 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_p90` | `suppressionincrement` | no definition | 50 (`5_7x28mm_p90`) |  |
+| weapon_ammo | `weapon_pecheneg` | `carry` | no definition | 6 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `damage/10` | no definition | 110 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `damage/12000` | no definition | 46 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `damage/2700` | no definition | 80 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `magsize` | no definition | 200 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `penetrationdamage/0` | no definition | 1 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `penetrationdamage/100` | no definition | 0.5 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `penetrationdamage/200` | no definition | 0.1 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `penetrationpower/10` | no definition | 600 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `penetrationpower/12000` | no definition | 175 (`556_m27`) |  |
+| weapon_ammo | `weapon_pecheneg` | `suppressionincrement` | no definition | 50 (`556_m27`) |  |
+| weapon_ammo | `weapon_ppsh41` | `carry` | no definition | 12 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `damage/1` | no definition | 52 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `damage/5000` | no definition | 47 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `damage/8000` | no definition | 30 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `damagehitgroups/hitgroup_head` | no definition | 1 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `magsize` | no definition | 30 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `penetrationdamage/0` | no definition | 1 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `penetrationdamage/100` | no definition | 0.5 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `penetrationdamage/200` | no definition | 0.1 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `penetrationpower/10` | no definition | 200 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `penetrationpower/8000` | no definition | 135 (`7.62ã25nam`) |  |
+| weapon_ammo | `weapon_ppsh41` | `suppressionincrement` | no definition | 10 (`7.62ã25nam`) |  |
 | weapon_ammo | `weapon_rpk` | `carry` | 6 (`762x38_drum`) | 6 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_rpk` | `damage/10` | 100 (`762x38_drum`) | 100 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_rpk` | `damage/12000` | 80 (`762x38_drum`) | 80 (`762x38_drum`) |  |
@@ -521,6 +1080,93 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_rpk` | `penetrationpower/10` | 750 (`762x38_drum`) | 750 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_rpk` | `penetrationpower/12000` | 350 (`762x38_drum`) | 350 (`762x38_drum`) |  |
 | weapon_ammo | `weapon_rpk` | `suppressionincrement` | 60 (`762x38_drum`) | 60 (`762x38_drum`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `carry` | no definition | 12 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `damage/10` | no definition | 160 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `damage/20000` | no definition | 100 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `damagehitgroups/hitgroup_head` | no definition | 1 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `magsize` | no definition | 10 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `penetrationdamage/0` | no definition | 1 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `penetrationdamage/100` | no definition | 0.5 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `penetrationdamage/200` | no definition | 0.1 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `penetrationpower/10` | no definition | 1100 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `penetrationpower/20000` | no definition | 600 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_m110` | `suppressionincrement` | no definition | 90 (`762x51_10_mag`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `carry` | no definition | 12 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `damage/10` | no definition | 100 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `damage/12000` | no definition | 80 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `damagehitgroups/hitgroup_head` | no definition | 1 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `magsize` | no definition | 30 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `penetrationdamage/0` | no definition | 1 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `penetrationdamage/100` | no definition | 0.5 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `penetrationdamage/200` | no definition | 0.1 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `penetrationpower/10` | no definition | 750 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `penetrationpower/12000` | no definition | 350 (`300_blackout`) |  |
+| weapon_ammo | `weapon_sandstorm_sig_mcx` | `suppressionincrement` | no definition | 60 (`300_blackout`) |  |
+| weapon_ammo | `weapon_scar` | `carry` | no definition | 12 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `damage/10` | no definition | 160 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `damage/20000` | no definition | 100 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `damagehitgroups/hitgroup_head` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `magsize` | no definition | 20 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `penetrationdamage/0` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `penetrationdamage/100` | no definition | 0.5 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `penetrationdamage/200` | no definition | 0.1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `penetrationpower/10` | no definition | 1100 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `penetrationpower/20000` | no definition | 600 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scar` | `suppressionincrement` | no definition | 90 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_scarl` | `carry` | no definition | 12 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `damage/10` | no definition | 110 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `damage/10000` | no definition | 46 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `damage/450` | no definition | 80 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `magsize` | no definition | 30 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `penetrationdamage/0` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `penetrationdamage/100` | no definition | 0.5 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `penetrationdamage/200` | no definition | 0.1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `penetrationpower/10` | no definition | 600 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `penetrationpower/12000` | no definition | 175 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_scarl` | `suppressionincrement` | no definition | 50 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_sig553` | `carry` | no definition | 12 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `damage/10` | no definition | 110 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `damage/12000` | no definition | 46 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `damage/2700` | no definition | 80 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `magsize` | no definition | 30 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `penetrationdamage/0` | no definition | 1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `penetrationdamage/100` | no definition | 0.5 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `penetrationdamage/200` | no definition | 0.1 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `penetrationpower/10` | no definition | 600 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `penetrationpower/12000` | no definition | 175 (`556_stanag`) |  |
+| weapon_ammo | `weapon_sig553` | `suppressionincrement` | no definition | 50 (`556_stanag`) |  |
 | weapon_ammo | `weapon_sks` | `carry` | 12 (`762x38mm_clip`) | 12 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sks` | `damage/10` | 100 (`762x38mm_clip`) | 100 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sks` | `damage/12000` | 80 (`762x38mm_clip`) | 80 (`762x38mm_clip`) |  |
@@ -538,6 +1184,57 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_sks` | `penetrationpower/10` | 750 (`762x38mm_clip`) | 750 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sks` | `penetrationpower/12000` | 350 (`762x38mm_clip`) | 350 (`762x38mm_clip`) |  |
 | weapon_ammo | `weapon_sks` | `suppressionincrement` | 60 (`762x38mm_clip`) | 60 (`762x38mm_clip`) |  |
+| weapon_ammo | `weapon_spectre` | `carry` | no definition | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `damage/10` | no definition | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `damage/16000` | no definition | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `damagehitgroups/hitgroup_chest` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `damagehitgroups/hitgroup_head` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `damagehitgroups/hitgroup_leftarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `damagehitgroups/hitgroup_leftleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `damagehitgroups/hitgroup_rightarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `damagehitgroups/hitgroup_rightleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `damagehitgroups/hitgroup_stomach` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `magsize` | no definition | 30 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `penetrationdamage/0` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `penetrationdamage/100` | no definition | 0.5 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `penetrationdamage/200` | no definition | 0.1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `penetrationpower/10` | no definition | 200 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `penetrationpower/8000` | no definition | 135 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_spectre` | `suppressionincrement` | no definition | 20 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sr25` | `carry` | no definition | 12 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `damage/10` | no definition | 160 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `damage/20000` | no definition | 100 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `damagehitgroups/hitgroup_head` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `magsize` | no definition | 20 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `penetrationdamage/0` | no definition | 1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `penetrationdamage/100` | no definition | 0.5 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `penetrationdamage/200` | no definition | 0.1 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `penetrationpower/10` | no definition | 1100 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `penetrationpower/20000` | no definition | 600 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sr25` | `suppressionincrement` | no definition | 90 (`762x51_mag`) |  |
+| weapon_ammo | `weapon_sten` | `carry` | no definition | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `damage/10` | no definition | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `damage/16000` | no definition | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `damagehitgroups/hitgroup_chest` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `damagehitgroups/hitgroup_head` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `damagehitgroups/hitgroup_leftarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `damagehitgroups/hitgroup_leftleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `damagehitgroups/hitgroup_rightarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `damagehitgroups/hitgroup_rightleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `damagehitgroups/hitgroup_stomach` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `magsize` | no definition | 30 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `penetrationdamage/0` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `penetrationdamage/100` | no definition | 0.5 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `penetrationdamage/200` | no definition | 0.1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `penetrationpower/10` | no definition | 200 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `penetrationpower/8000` | no definition | 135 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_sten` | `suppressionincrement` | no definition | 20 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `carry` | 12 (`9x19mm_smg`) | 12 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `damage/10` | 60 (`9x19mm_smg`) | 60 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `damage/16000` | 32 (`9x19mm_smg`) | 32 (`9x19mm_smg`) |  |
@@ -555,6 +1252,76 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_sterling` | `penetrationpower/10` | 200 (`9x19mm_smg`) | 200 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `penetrationpower/8000` | 135 (`9x19mm_smg`) | 135 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_sterling` | `suppressionincrement` | 20 (`9x19mm_smg`) | 20 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_steyraug` | `carry` | no definition | 12 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `damage/10` | no definition | 110 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `damage/10000` | no definition | 46 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `damage/450` | no definition | 80 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `damagehitgroups/hitgroup_head` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `magsize` | no definition | 30 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `penetrationdamage/0` | no definition | 1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `penetrationdamage/100` | no definition | 0.5 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `penetrationdamage/200` | no definition | 0.1 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `penetrationpower/10` | no definition | 600 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `penetrationpower/12000` | no definition | 175 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_steyraug` | `suppressionincrement` | no definition | 50 (`556_stanag_m4`) |  |
+| weapon_ammo | `weapon_stg44` | `carry` | no definition | 12 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `damage/10` | no definition | 160 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `damage/20000` | no definition | 100 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `damagehitgroups/hitgroup_head` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `magsize` | no definition | 20 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `penetrationdamage/0` | no definition | 1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `penetrationdamage/100` | no definition | 0.5 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `penetrationdamage/200` | no definition | 0.1 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `penetrationpower/10` | no definition | 1100 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `penetrationpower/20000` | no definition | 600 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_stg44` | `suppressionincrement` | no definition | 90 (`762x51_box_20rnd`) |  |
+| weapon_ammo | `weapon_svd` | `carry` | no definition | 12 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `damage/10` | no definition | 100 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `damage/12000` | no definition | 80 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `damagehitgroups/hitgroup_chest` | no definition | 1 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `damagehitgroups/hitgroup_head` | no definition | 1 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `damagehitgroups/hitgroup_leftleg` | no definition | 1 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `damagehitgroups/hitgroup_stomach` | no definition | 1 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `magsize` | no definition | 10 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `penetrationdamage/0` | no definition | 1 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `penetrationdamage/100` | no definition | 0.5 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `penetrationdamage/200` | no definition | 0.1 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `penetrationpower/10` | no definition | 750 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `penetrationpower/12000` | no definition | 350 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_svd` | `suppressionincrement` | no definition | 60 (`762x38mm_clip_svd`) |  |
+| weapon_ammo | `weapon_thompson` | `carry` | no definition | 12 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `damage/1` | no definition | 85 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `damage/100` | no definition | 85 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `damage/5000` | no definition | 40 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `damagehitgroups/hitgroup_chest` | no definition | 0.6 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `damagehitgroups/hitgroup_head` | no definition | 1 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `damagehitgroups/hitgroup_leftarm` | no definition | 1.5 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `damagehitgroups/hitgroup_leftleg` | no definition | 1.5 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `damagehitgroups/hitgroup_rightarm` | no definition | 1.5 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `damagehitgroups/hitgroup_rightleg` | no definition | 1.5 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `damagehitgroups/hitgroup_stomach` | no definition | 0.6 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `magsize` | no definition | 20 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `penetrationdamage/0` | no definition | 1 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `penetrationdamage/100` | no definition | 0.5 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `penetrationdamage/200` | no definition | 0.1 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `penetrationpower/10` | no definition | 200 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `penetrationpower/8000` | no definition | 135 (`45acp_thompson`) |  |
+| weapon_ammo | `weapon_thompson` | `suppressionincrement` | no definition | 30 (`45acp_thompson`) |  |
 | weapon_ammo | `weapon_toz` | `carry` | 72 (`buckshot`) | 72 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `damage/2000` | 14 (`buckshot`) | 35 (`4buckshot`) |  |
 | weapon_ammo | `weapon_toz` | `damage/7000` | 4 (`buckshot`) | 20 (`4buckshot`) |  |
@@ -590,6 +1357,41 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_ump45` | `penetrationpower/10` | 200 (`45acp`) | 200 (`45acp`) |  |
 | weapon_ammo | `weapon_ump45` | `penetrationpower/8000` | 135 (`45acp`) | 135 (`45acp`) |  |
 | weapon_ammo | `weapon_ump45` | `suppressionincrement` | 30 (`45acp`) | 30 (`45acp`) |  |
+| weapon_ammo | `weapon_uzi` | `carry` | no definition | 12 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `damage/10` | no definition | 60 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `damage/16000` | no definition | 32 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `damagehitgroups/hitgroup_chest` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `damagehitgroups/hitgroup_head` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `damagehitgroups/hitgroup_leftarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `damagehitgroups/hitgroup_leftleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `damagehitgroups/hitgroup_rightarm` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `damagehitgroups/hitgroup_rightleg` | no definition | 1.3 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `damagehitgroups/hitgroup_stomach` | no definition | 0.6 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `magsize` | no definition | 30 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `penetrationdamage/0` | no definition | 1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `penetrationdamage/100` | no definition | 0.5 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `penetrationdamage/200` | no definition | 0.1 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `penetrationpower/10` | no definition | 200 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `penetrationpower/8000` | no definition | 135 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_uzi` | `suppressionincrement` | no definition | 20 (`9x19mm_smg`) |  |
+| weapons | `weapon_acr` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_acr` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_acr` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_acr` | `ballistics/maxrange` | no definition | 14000 |  |
+| weapons | `weapon_acr` | `ballistics/spread` | no definition | 0.22 0.22 0.22 |  |
+| weapons | `weapon_acr` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_acr` | `rounds_per_minute` | no definition | 800 |  |
+| weapons | `weapon_acr` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_acr` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_ak12u` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_ak12u` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_ak12u` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_ak12u` | `ballistics/maxrange` | no definition | 14000 |  |
+| weapons | `weapon_ak12u` | `ballistics/spread` | no definition | 0.2 0.2 3.2 |  |
+| weapons | `weapon_ak12u` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_ak12u` | `rounds_per_minute` | no definition | 680 |  |
+| weapons | `weapon_ak12u` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_ak12u` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_ak74` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_ak74` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
 | weapons | `weapon_ak74` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -617,6 +1419,60 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_aks74u` | `rounds_per_minute` | 700 | 700 |  |
 | weapons | `weapon_aks74u` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_aks74u` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_c96carbine` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_c96carbine` | `ammo_clip/clip_max_rounds` | no definition | 20 |  |
+| weapons | `weapon_c96carbine` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_c96carbine` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_c96carbine` | `ballistics/spread` | no definition | 0.9 0.9 0.9 |  |
+| weapons | `weapon_c96carbine` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_c96carbine` | `rounds_per_minute` | no definition | 1000 |  |
+| weapons | `weapon_c96carbine` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_c96carbine` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_car15` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_car15` | `ammo_clip/clip_max_rounds` | no definition | 20 |  |
+| weapons | `weapon_car15` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_car15` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_car15` | `ballistics/spread` | no definition | 0.19 0.19 0.19 |  |
+| weapons | `weapon_car15` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_car15` | `rounds_per_minute` | no definition | 750 |  |
+| weapons | `weapon_car15` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_car15` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_cm901` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_cm901` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_cm901` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_cm901` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_cm901` | `ballistics/spread` | no definition | 0.22 0.22 0.22 |  |
+| weapons | `weapon_cm901` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_cm901` | `rounds_per_minute` | no definition | 665 |  |
+| weapons | `weapon_cm901` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_cm901` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_colt9mm` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_colt9mm` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_colt9mm` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_colt9mm` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_colt9mm` | `ballistics/spread` | no definition | 0.22 0.22 0.22 |  |
+| weapons | `weapon_colt9mm` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_colt9mm` | `rounds_per_minute` | no definition | 900 |  |
+| weapons | `weapon_colt9mm` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_colt9mm` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_dragunovsvu` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_dragunovsvu` | `ammo_clip/clip_max_rounds` | no definition | 20 |  |
+| weapons | `weapon_dragunovsvu` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_dragunovsvu` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_dragunovsvu` | `ballistics/spread` | no definition | 0.19 0.19 0.19 |  |
+| weapons | `weapon_dragunovsvu` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_dragunovsvu` | `rounds_per_minute` | no definition | 600 |  |
+| weapons | `weapon_dragunovsvu` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_dragunovsvu` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_f2000` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_f2000` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_f2000` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_f2000` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_f2000` | `ballistics/spread` | no definition | 0.22 0.22 0.22 |  |
+| weapons | `weapon_f2000` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_f2000` | `rounds_per_minute` | no definition | 850 |  |
+| weapons | `weapon_f2000` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_f2000` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_fal` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_fal` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
 | weapons | `weapon_fal` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -626,6 +1482,33 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_fal` | `rounds_per_minute` | 620 | 620 |  |
 | weapons | `weapon_fal` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_fal` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_famas` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_famas` | `ammo_clip/clip_max_rounds` | no definition | 25 |  |
+| weapons | `weapon_famas` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_famas` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_famas` | `ballistics/spread` | no definition | 0.19 0.19 0.19 |  |
+| weapons | `weapon_famas` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_famas` | `rounds_per_minute` | no definition | 1000 |  |
+| weapons | `weapon_famas` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_famas` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_g33` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_g33` | `ammo_clip/clip_max_rounds` | no definition | 20 |  |
+| weapons | `weapon_g33` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_g33` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_g33` | `ballistics/spread` | no definition | 0.16 0.16 0.16 |  |
+| weapons | `weapon_g33` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_g33` | `rounds_per_minute` | no definition | 600 |  |
+| weapons | `weapon_g33` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_g33` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_g36c` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_g36c` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_g36c` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_g36c` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_g36c` | `ballistics/spread` | no definition | 0.22 0.22 0.22 |  |
+| weapons | `weapon_g36c` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_g36c` | `rounds_per_minute` | no definition | 750 |  |
+| weapons | `weapon_g36c` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_g36c` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_galil_sar` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_galil_sar` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
 | weapons | `weapon_galil_sar` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -635,6 +1518,33 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_galil_sar` | `rounds_per_minute` | 650 | 650 |  |
 | weapons | `weapon_galil_sar` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_galil_sar` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_hk417` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_hk417` | `ammo_clip/clip_max_rounds` | no definition | 20 |  |
+| weapons | `weapon_hk417` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_hk417` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_hk417` | `ballistics/spread` | no definition | 0.12 0.12 0.12 |  |
+| weapons | `weapon_hk417` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_hk417` | `rounds_per_minute` | no definition | 600 |  |
+| weapons | `weapon_hk417` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_hk417` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_honeybadger` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_honeybadger` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_honeybadger` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_honeybadger` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_honeybadger` | `ballistics/spread` | no definition | 0.12 0.12 0.12 |  |
+| weapons | `weapon_honeybadger` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_honeybadger` | `rounds_per_minute` | no definition | 800 |  |
+| weapons | `weapon_honeybadger` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_honeybadger` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_krissvector` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_krissvector` | `ammo_clip/clip_max_rounds` | no definition | 25 |  |
+| weapons | `weapon_krissvector` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_krissvector` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_krissvector` | `ballistics/spread` | no definition | 0.3 0.3 0.3 |  |
+| weapons | `weapon_krissvector` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_krissvector` | `rounds_per_minute` | no definition | 1200 |  |
+| weapons | `weapon_krissvector` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_krissvector` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_l1a1` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_l1a1` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
 | weapons | `weapon_l1a1` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -644,6 +1554,24 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_l1a1` | `rounds_per_minute` | 620 | 620 |  |
 | weapons | `weapon_l1a1` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_l1a1` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_l85a2` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_l85a2` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_l85a2` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_l85a2` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_l85a2` | `ballistics/spread` | no definition | 0.2 0.2 0.2 |  |
+| weapons | `weapon_l85a2` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_l85a2` | `rounds_per_minute` | no definition | 675 |  |
+| weapons | `weapon_l85a2` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_l85a2` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_m107` | `ammo_clip/clip_default` | no definition | 0 |  |
+| weapons | `weapon_m107` | `ammo_clip/clip_max_rounds` | no definition | 11 |  |
+| weapons | `weapon_m107` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_m107` | `ballistics/maxrange` | no definition | 80000 |  |
+| weapons | `weapon_m107` | `ballistics/spread` | no definition | 0.04 0.04 0.04 |  |
+| weapons | `weapon_m107` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_m107` | `rounds_per_minute` | no definition | 450 |  |
+| weapons | `weapon_m107` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_m107` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_m14` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_m14` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
 | weapons | `weapon_m14` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -653,6 +1581,15 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m14` | `rounds_per_minute` | 710 | 710 |  |
 | weapons | `weapon_m14` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m14` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_m16a1` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_m16a1` | `ammo_clip/clip_max_rounds` | no definition | 20 |  |
+| weapons | `weapon_m16a1` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_m16a1` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_m16a1` | `ballistics/spread` | no definition | 0.17 0.17 0.17 |  |
+| weapons | `weapon_m16a1` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_m16a1` | `rounds_per_minute` | no definition | 700 |  |
+| weapons | `weapon_m16a1` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_m16a1` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_m16a4` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_m16a4` | `ammo_clip/clip_max_rounds` | 30 | 30 |  |
 | weapons | `weapon_m16a4` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -662,6 +1599,15 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m16a4` | `rounds_per_minute` | 780 | 780 |  |
 | weapons | `weapon_m16a4` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m16a4` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_m1918bar` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_m1918bar` | `ammo_clip/clip_max_rounds` | no definition | 20 |  |
+| weapons | `weapon_m1918bar` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_m1918bar` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_m1918bar` | `ballistics/spread` | no definition | 0.15 0.15 0.15 |  |
+| weapons | `weapon_m1918bar` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_m1918bar` | `rounds_per_minute` | no definition | 650 |  |
+| weapons | `weapon_m1918bar` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_m1918bar` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_m1a1` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_m1a1` | `ammo_clip/clip_max_rounds` | 15 | 15 |  |
 | weapons | `weapon_m1a1` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -671,6 +1617,33 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m1a1` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_m1a1` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m1a1` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_m1asocom16` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_m1asocom16` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_m1asocom16` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_m1asocom16` | `ballistics/maxrange` | no definition | 12000 |  |
+| weapons | `weapon_m1asocom16` | `ballistics/spread` | no definition | 0.13 0.13 0.13 |  |
+| weapons | `weapon_m1asocom16` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_m1asocom16` | `rounds_per_minute` | no definition | 800 |  |
+| weapons | `weapon_m1asocom16` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_m1asocom16` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_m1garand` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_m1garand` | `ammo_clip/clip_max_rounds` | no definition | 8 |  |
+| weapons | `weapon_m1garand` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_m1garand` | `ballistics/maxrange` | no definition | 12000 |  |
+| weapons | `weapon_m1garand` | `ballistics/spread` | no definition | 0.1 0.1 0.1 |  |
+| weapons | `weapon_m1garand` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_m1garand` | `rounds_per_minute` | no definition | 500 |  |
+| weapons | `weapon_m1garand` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_m1garand` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_m240` | `ammo_clip/clip_default` | no definition | 3 |  |
+| weapons | `weapon_m240` | `ammo_clip/clip_max_rounds` | no definition | 200 |  |
+| weapons | `weapon_m240` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_m240` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_m240` | `ballistics/spread` | no definition | 0.18 0.18 0.18 |  |
+| weapons | `weapon_m240` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_m240` | `rounds_per_minute` | no definition | 650 |  |
+| weapons | `weapon_m240` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_m240` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_m249` | `ammo_clip/clip_default` | 1 | 3 |  |
 | weapons | `weapon_m249` | `ammo_clip/clip_max_rounds` | 200 | 200 |  |
 | weapons | `weapon_m249` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -698,6 +1671,15 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m4a1` | `rounds_per_minute` | 740 | 740 |  |
 | weapons | `weapon_m4a1` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m4a1` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_m4a1sopmod` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_m4a1sopmod` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_m4a1sopmod` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_m4a1sopmod` | `ballistics/maxrange` | no definition | 12000 |  |
+| weapons | `weapon_m4a1sopmod` | `ballistics/spread` | no definition | 0.18 0.18 0.18 |  |
+| weapons | `weapon_m4a1sopmod` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_m4a1sopmod` | `rounds_per_minute` | no definition | 840 |  |
+| weapons | `weapon_m4a1sopmod` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_m4a1sopmod` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_m590` | `ammo_clip/clip_default` | 24 | 24 |  |
 | weapons | `weapon_m590` | `ammo_clip/clip_max_rounds` | 8 | 8 |  |
 | weapons | `weapon_m590` | `ballistics/bulletcount` | unset | unset | not read (`Ammo_t::InitFromKV(KeyValues*, char const*, bool)` at `0x1b6674`) |
@@ -707,7 +1689,34 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_m590` | `rounds_per_minute` | unset | unset | 0 (`weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)` at `0x2d2b87`) |
 | weapons | `weapon_m590` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_m590` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_m60` | `ammo_clip/clip_default` | no definition | 3 |  |
+| weapons | `weapon_m60` | `ammo_clip/clip_max_rounds` | no definition | 200 |  |
+| weapons | `weapon_m60` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_m60` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_m60` | `ballistics/spread` | no definition | 0.2 0.2 0.2 |  |
+| weapons | `weapon_m60` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_m60` | `rounds_per_minute` | no definition | 550 |  |
+| weapons | `weapon_m60` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_m60` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_m67` | `explosives/grenadethrowspeed` | 1000 | 1000 |  |
+| weapons | `weapon_mac10` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_mac10` | `ammo_clip/clip_max_rounds` | no definition | 32 |  |
+| weapons | `weapon_mac10` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_mac10` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_mac10` | `ballistics/spread` | no definition | 0.5 0.5 0.5 |  |
+| weapons | `weapon_mac10` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_mac10` | `rounds_per_minute` | no definition | 1250 |  |
+| weapons | `weapon_mac10` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_mac10` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_mg42` | `ammo_clip/clip_default` | no definition | 2 |  |
+| weapons | `weapon_mg42` | `ammo_clip/clip_max_rounds` | no definition | 200 |  |
+| weapons | `weapon_mg42` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_mg42` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_mg42` | `ballistics/spread` | no definition | 0.25 0.25 0.25 |  |
+| weapons | `weapon_mg42` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_mg42` | `rounds_per_minute` | no definition | 1200 |  |
+| weapons | `weapon_mg42` | `sway/sway_radius_crouch_frac` | no definition | 0.75 |  |
+| weapons | `weapon_mg42` | `sway/sway_radius_stand_frac` | no definition | 1.25 |  |
 | weapons | `weapon_mini14` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_mini14` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
 | weapons | `weapon_mini14` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -726,6 +1735,15 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_mk18` | `rounds_per_minute` | 740 | 740 |  |
 | weapons | `weapon_mk18` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_mk18` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_mk46` | `ammo_clip/clip_default` | no definition | 3 |  |
+| weapons | `weapon_mk46` | `ammo_clip/clip_max_rounds` | no definition | 200 |  |
+| weapons | `weapon_mk46` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_mk46` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_mk46` | `ballistics/spread` | no definition | 0.3 0.3 0.3 |  |
+| weapons | `weapon_mk46` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_mk46` | `rounds_per_minute` | no definition | 730 |  |
+| weapons | `weapon_mk46` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_mk46` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_mosin` | `ammo_clip/clip_default` | 15 | 15 |  |
 | weapons | `weapon_mosin` | `ammo_clip/clip_max_rounds` | 5 | 5 |  |
 | weapons | `weapon_mosin` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -753,6 +1771,60 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_mp5` | `rounds_per_minute` | 900 | 900 |  |
 | weapons | `weapon_mp5` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_mp5` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_mp5a4` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_mp5a4` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_mp5a4` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_mp5a4` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_mp5a4` | `ballistics/spread` | no definition | 0.3 0.3 0.3 |  |
+| weapons | `weapon_mp5a4` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_mp5a4` | `rounds_per_minute` | no definition | 800 |  |
+| weapons | `weapon_mp5a4` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_mp5a4` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_mp7` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_mp7` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_mp7` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_mp7` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_mp7` | `ballistics/spread` | no definition | 0.2 0.2 0.2 |  |
+| weapons | `weapon_mp7` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_mp7` | `rounds_per_minute` | no definition | 950 |  |
+| weapons | `weapon_mp7` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_mp7` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_ots33` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_ots33` | `ammo_clip/clip_max_rounds` | no definition | 27 |  |
+| weapons | `weapon_ots33` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_ots33` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_ots33` | `ballistics/spread` | no definition | 0.4 0.4 0.4 |  |
+| weapons | `weapon_ots33` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_ots33` | `rounds_per_minute` | no definition | 800 |  |
+| weapons | `weapon_ots33` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_ots33` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_p90` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_p90` | `ammo_clip/clip_max_rounds` | no definition | 50 |  |
+| weapons | `weapon_p90` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_p90` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_p90` | `ballistics/spread` | no definition | 0.3 0.3 0.3 |  |
+| weapons | `weapon_p90` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_p90` | `rounds_per_minute` | no definition | 900 |  |
+| weapons | `weapon_p90` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_p90` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_pecheneg` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_pecheneg` | `ammo_clip/clip_max_rounds` | no definition | 200 |  |
+| weapons | `weapon_pecheneg` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_pecheneg` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_pecheneg` | `ballistics/spread` | no definition | 0.24 0.24 0.24 |  |
+| weapons | `weapon_pecheneg` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_pecheneg` | `rounds_per_minute` | no definition | 600 |  |
+| weapons | `weapon_pecheneg` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_pecheneg` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_ppsh41` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_ppsh41` | `ammo_clip/clip_max_rounds` | no definition | 35 |  |
+| weapons | `weapon_ppsh41` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_ppsh41` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_ppsh41` | `ballistics/spread` | no definition | 0.6 0.6 0.6 |  |
+| weapons | `weapon_ppsh41` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_ppsh41` | `rounds_per_minute` | no definition | 1000 |  |
+| weapons | `weapon_ppsh41` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_ppsh41` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_rpk` | `ammo_clip/clip_default` | 1 | 3 |  |
 | weapons | `weapon_rpk` | `ammo_clip/clip_max_rounds` | 75 | 75 |  |
 | weapons | `weapon_rpk` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -762,6 +1834,51 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_rpk` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_rpk` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_rpk` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_sandstorm_m110` | `ammo_clip/clip_default` | no definition | 3 |  |
+| weapons | `weapon_sandstorm_m110` | `ammo_clip/clip_max_rounds` | no definition | 10 |  |
+| weapons | `weapon_sandstorm_m110` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_sandstorm_m110` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_sandstorm_m110` | `ballistics/spread` | no definition | 0.12 0.12 0.12 |  |
+| weapons | `weapon_sandstorm_m110` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_sandstorm_m110` | `rounds_per_minute` | no definition | 730 |  |
+| weapons | `weapon_sandstorm_m110` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_sandstorm_m110` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_sandstorm_sig_mcx` | `ammo_clip/clip_default` | no definition | 3 |  |
+| weapons | `weapon_sandstorm_sig_mcx` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_sandstorm_sig_mcx` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_sandstorm_sig_mcx` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_sandstorm_sig_mcx` | `ballistics/spread` | no definition | 0.22 0.22 0.22 |  |
+| weapons | `weapon_sandstorm_sig_mcx` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_sandstorm_sig_mcx` | `rounds_per_minute` | no definition | 855 |  |
+| weapons | `weapon_sandstorm_sig_mcx` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_sandstorm_sig_mcx` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_scar` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_scar` | `ammo_clip/clip_max_rounds` | no definition | 20 |  |
+| weapons | `weapon_scar` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_scar` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_scar` | `ballistics/spread` | no definition | 0.19 0.19 0.19 |  |
+| weapons | `weapon_scar` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_scar` | `rounds_per_minute` | no definition | 625 |  |
+| weapons | `weapon_scar` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_scar` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_scarl` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_scarl` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_scarl` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_scarl` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_scarl` | `ballistics/spread` | no definition | 0.22 0.22 0.22 |  |
+| weapons | `weapon_scarl` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_scarl` | `rounds_per_minute` | no definition | 600 |  |
+| weapons | `weapon_scarl` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_scarl` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_sig553` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_sig553` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_sig553` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_sig553` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_sig553` | `ballistics/spread` | no definition | 0.22 0.22 0.22 |  |
+| weapons | `weapon_sig553` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_sig553` | `rounds_per_minute` | no definition | 700 |  |
+| weapons | `weapon_sig553` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_sig553` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_sks` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_sks` | `ammo_clip/clip_max_rounds` | 20 | 20 |  |
 | weapons | `weapon_sks` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -771,6 +1888,33 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_sks` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_sks` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_sks` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_spectre` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_spectre` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_spectre` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_spectre` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_spectre` | `ballistics/spread` | no definition | 0.3 0.3 0.3 |  |
+| weapons | `weapon_spectre` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_spectre` | `rounds_per_minute` | no definition | 850 |  |
+| weapons | `weapon_spectre` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_spectre` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_sr25` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_sr25` | `ammo_clip/clip_max_rounds` | no definition | 20 |  |
+| weapons | `weapon_sr25` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_sr25` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_sr25` | `ballistics/spread` | no definition | 0.1 0.1 0.1 |  |
+| weapons | `weapon_sr25` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_sr25` | `rounds_per_minute` | no definition | 710 |  |
+| weapons | `weapon_sr25` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_sr25` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_sten` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_sten` | `ammo_clip/clip_max_rounds` | no definition | 32 |  |
+| weapons | `weapon_sten` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_sten` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_sten` | `ballistics/spread` | no definition | 0.6 0.6 0.6 |  |
+| weapons | `weapon_sten` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_sten` | `rounds_per_minute` | no definition | 550 |  |
+| weapons | `weapon_sten` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_sten` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_sterling` | `ammo_clip/clip_default` | 3 | 4 |  |
 | weapons | `weapon_sterling` | `ammo_clip/clip_max_rounds` | 34 | 34 |  |
 | weapons | `weapon_sterling` | `ballistics/bulletcount` | 1 | 1 |  |
@@ -780,6 +1924,42 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_sterling` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_sterling` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_sterling` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_steyraug` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_steyraug` | `ammo_clip/clip_max_rounds` | no definition | 30 |  |
+| weapons | `weapon_steyraug` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_steyraug` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_steyraug` | `ballistics/spread` | no definition | 0.2 0.2 0.2 |  |
+| weapons | `weapon_steyraug` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_steyraug` | `rounds_per_minute` | no definition | 750 |  |
+| weapons | `weapon_steyraug` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_steyraug` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_stg44` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_stg44` | `ammo_clip/clip_max_rounds` | no definition | 20 |  |
+| weapons | `weapon_stg44` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_stg44` | `ballistics/maxrange` | no definition | 10000 |  |
+| weapons | `weapon_stg44` | `ballistics/spread` | no definition | 0.15 0.15 0.15 |  |
+| weapons | `weapon_stg44` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_stg44` | `rounds_per_minute` | no definition | 550 |  |
+| weapons | `weapon_stg44` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_stg44` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_svd` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_svd` | `ammo_clip/clip_max_rounds` | no definition | 10 |  |
+| weapons | `weapon_svd` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_svd` | `ballistics/maxrange` | no definition | 12000 |  |
+| weapons | `weapon_svd` | `ballistics/spread` | no definition | 0.08 0.08 0.08 |  |
+| weapons | `weapon_svd` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_svd` | `rounds_per_minute` | no definition | 600 |  |
+| weapons | `weapon_svd` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_svd` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_thompson` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_thompson` | `ammo_clip/clip_max_rounds` | no definition | 20 |  |
+| weapons | `weapon_thompson` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_thompson` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_thompson` | `ballistics/spread` | no definition | 0.2 0.2 0.2 |  |
+| weapons | `weapon_thompson` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_thompson` | `rounds_per_minute` | no definition | 700 |  |
+| weapons | `weapon_thompson` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_thompson` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_toz` | `ammo_clip/clip_default` | 18 | 18 |  |
 | weapons | `weapon_toz` | `ammo_clip/clip_max_rounds` | 6 | 6 |  |
 | weapons | `weapon_toz` | `ballistics/bulletcount` | unset | unset | not read (`Ammo_t::InitFromKV(KeyValues*, char const*, bool)` at `0x1b6674`) |
@@ -798,6 +1978,15 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_ump45` | `rounds_per_minute` | 600 | 600 |  |
 | weapons | `weapon_ump45` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_ump45` | `sway/sway_radius_stand_frac` | 1 | 1 |  |
+| weapons | `weapon_uzi` | `ammo_clip/clip_default` | no definition | 4 |  |
+| weapons | `weapon_uzi` | `ammo_clip/clip_max_rounds` | no definition | 32 |  |
+| weapons | `weapon_uzi` | `ballistics/bulletcount` | no definition | 1 |  |
+| weapons | `weapon_uzi` | `ballistics/maxrange` | no definition | 8000 |  |
+| weapons | `weapon_uzi` | `ballistics/spread` | no definition | 0.2 0.3 0.8 |  |
+| weapons | `weapon_uzi` | `ballistics/spread_frac_lean` | no definition | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_uzi` | `rounds_per_minute` | no definition | 600 |  |
+| weapons | `weapon_uzi` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_uzi` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 
 <!-- theater-values:end -->
 
@@ -1726,9 +2915,57 @@ The simulator plays the TUG theater, because the server runs TUG. So the TUG val
 | `weapon_mp5`, `weapon_ump45` | 2.343, 2.546 | 2.343, 2.546 | 0.6562 |
 | `weapon_sterling` | 3.218 | 2.453 | 0.7343 |
 
-The other 45 weapons of the TUG theater are TUG-only. They were measured once the TUG content was installed on the measurement server (#3143), but are not used yet (#3287), so they stay **interim**.
+**The 45 TUG-only weapons.** The stock theater has no definition of them. The operator timed them with the same theater once the TUG weapon content was installed on the measurement server (6 checks; files in `/workspace/ops-logs/3143/tug/check-tug1..6/`). They are in `guns.TUG_TIMES` too, marked **measured**, with the same rules: the reloads are not divided by `reload_speed`, and the rack is the TUG value. Their redraw is in `guns.MEASURED` as `draw`. `weapon_c96carbine` and `weapon_sten` read a rack ready before the redraw ready (a negative extra of 0.17 s and 0.19 s). They do not rack, so their rack is their redraw. `weapon_m1garand` and `weapon_mk46` have a tactical reload longer than the empty one; both load by magazine in the theater, so the measured values are used as they are. Several rifles share timings because TUG reuses animations. In seconds:
 
-The weapons outside the tables above have no measured rack time. The operator decided that they take the rack time of a measured weapon of the same class, the same stand-in that gives their missing reload times (`mapgen.sim.kits.STAND_INS`). For example, the TUG-only `weapon_acr` takes the time of `weapon_m4a1`. The calibration report marks each of these weapons as `stand-in` in `kits.racks`. If the switch is on and a weapon has no measured rack time and no stand-in (for example `weapon_mosin`), the run stops with an error that names the weapon.
+| Weapon | Empty reload | Tactical reload | Rack | Redraw |
+|---|---|---|---|---|
+| `weapon_acr` | 2.312 | 2.312 | 2.1406 | 0.6093 |
+| `weapon_ak12u` | 2.046 | 2.046 | 1.9687 | 0.7187 |
+| `weapon_c96carbine` | 2.265 | 2.265 | 1.0156 | 1.0156 |
+| `weapon_car15` | 2.281 | 2.281 | 1.5468 | 0.7343 |
+| `weapon_cm901` | 2.703 | 2.703 | 2.25 | 0.7187 |
+| `weapon_colt9mm` | 2.703 | 2.703 | 0.7187 | 0.7187 |
+| `weapon_dragunovsvu` | 2.343 | 2.343 | 2.2812 | 0.7343 |
+| `weapon_f2000` | 2.906 | 2.906 | 2.25 | 0.7187 |
+| `weapon_m107` | 2.734 | 2.734 | 1.5 | 0.7187 |
+| `weapon_famas` | 2.0 | 2.0 | 1.8281 | 0.7187 |
+| `weapon_g33` | 2.234 | 2.234 | 1.8125 | 0.7187 |
+| `weapon_g36c` | 2.312 | 2.312 | 2.1406 | 0.6093 |
+| `weapon_hk417` | 2.703 | 2.703 | 2.25 | 0.7187 |
+| `weapon_honeybadger` | 2.703 | 2.703 | 2.25 | 0.7187 |
+| `weapon_krissvector` | 2.109 | 2.109 | 0.625 | 0.625 |
+| `weapon_l85a2` | 2.843 | 2.843 | 2.25 | 0.7187 |
+| `weapon_m16a1` | 2.281 | 2.281 | 1.5468 | 0.7343 |
+| `weapon_m1918bar` | 4.921 | 3.546 | 2.4062 | 0.8125 |
+| `weapon_m1asocom16` | 2.14 | 2.14 | 1.5 | 0.7343 |
+| `weapon_m1garand` | 2.171 | 3.593 | 1.875 | 1.2031 |
+| `weapon_m240` | 9.281 | 7.187 | 2.6093 | 0.9062 |
+| `weapon_m4a1sopmod` | 2.703 | 2.703 | 2.25 | 0.7187 |
+| `weapon_m60` | 9.281 | 7.187 | 2.6093 | 0.9062 |
+| `weapon_mac10` | 4.203 | 2.437 | 0.75 | 0.75 |
+| `weapon_mg42` | 6.906 | 6.156 | 3.1406 | 0.9062 |
+| `weapon_mk46` | 4.765 | 5.906 | 2.6093 | 0.9062 |
+| `weapon_mp5a4` | 1.296 | 1.296 | 0.5468 | 0.5468 |
+| `weapon_mp7` | 2.015 | 2.015 | 0.8437 | 0.8437 |
+| `weapon_ots33` | 3.218 | 2.453 | 0.7343 | 0.7343 |
+| `weapon_p90` | 2.343 | 2.343 | 0.6562 | 0.6562 |
+| `weapon_pecheneg` | 9.281 | 7.187 | 2.6093 | 0.9062 |
+| `weapon_ppsh41` | 4.171 | 3.078 | 0.6875 | 0.6875 |
+| `weapon_sandstorm_m110` | 2.812 | 2.812 | 2.25 | 1.2187 |
+| `weapon_sandstorm_sig_mcx` | 2.89 | 2.89 | 2.1875 | 1.2187 |
+| `weapon_scar` | 2.703 | 2.703 | 2.25 | 0.7187 |
+| `weapon_scarl` | 3.296 | 3.296 | 2.25 | 0.7187 |
+| `weapon_sig553` | 2.171 | 2.171 | 2.0468 | 0.7187 |
+| `weapon_spectre` | 1.171 | 1.171 | 0.8437 | 0.8437 |
+| `weapon_sr25` | 3.015 | 3.015 | 1.9062 | 0.7187 |
+| `weapon_sten` | 2.437 | 2.437 | 0.8593 | 0.8593 |
+| `weapon_steyraug` | 2.328 | 2.328 | 1.5 | 0.4843 |
+| `weapon_stg44` | 2.234 | 2.234 | 1.8125 | 0.7187 |
+| `weapon_svd` | 2.281 | 2.281 | 1.6406 | 0.6875 |
+| `weapon_thompson` | 3.781 | 2.453 | 0.7187 | 0.7187 |
+| `weapon_uzi` | 4.203 | 2.437 | 0.75 | 0.75 |
+
+The weapons outside the tables above have no measured rack time. The operator decided that they take the rack time of a measured weapon of the same class, the same stand-in that gives their missing reload times (`mapgen.sim.kits.STAND_INS`). The calibration report marks each of these weapons as `stand-in` in `kits.racks`. If the switch is on and a weapon has no measured rack time and no stand-in (for example `weapon_mosin`), the run stops with an error that names the weapon.
 
 Movement (`mapgen.sim.movement`) reads its speeds from the values file. Simulated players move as the puppets of the engine baselines do. They run, and sprint only when the order asks for a speed above the run speed (`limits.SPRINT_ABOVE`). A sprint is a standing step above that, and it turns at the theater's sprint limit:
 
@@ -1810,7 +3047,7 @@ The order is `weapon_stats.LAYOUT`. It has 84 values.
 
 The armour vector has 3 values: the chest, stomach and head factors of the gear's `damagehitgroups/*`, 0 to 1 as -1 to 1, and 1 when unset. No armour gives factors of 1.
 
-Reload, rack and pump or bolt cycle times are interim, because the theater does not hold them. A weapon with its own measurement in `guns.MEASURED` uses it. For each field that it lacks, a weapon takes the value of its stand-in. The stand-in is the weapon's entry in `kits.STAND_INS`. If the weapon has no entry, the stand-in is the measured weapon of its class in `weapon_stats.INTERIM_STAND_INS`. Rifles and launchers take `weapon_m4a1`, SMGs and pistols `weapon_ump45`, LMGs `weapon_m249`, sniper rifles `weapon_m40a1` and shotguns `weapon_m590`. If that stand-in loads the other way than the weapon, the stand-in is `weapon_m4a1` for a magazine weapon and `weapon_m590` for a round-by-round weapon (`weapon_stats.INTERIM_BY_FEED`). For example, the magazine-fed `weapon_saiga12auto` takes the reloads of `weapon_m4a1`. The 19 weapons of `guns.TUG_TIMES` have their own measured reloads and rack, and use no stand-in for them. The measured values replace these tables for the other weapons once they are timed.
+Reload, rack and pump or bolt cycle times are interim, because the theater does not hold them. A weapon with its own measurement in `guns.MEASURED` uses it. For each field that it lacks, a weapon takes the value of its stand-in. The stand-in is the weapon's entry in `kits.STAND_INS`. If the weapon has no entry, the stand-in is the measured weapon of its class in `weapon_stats.INTERIM_STAND_INS`. Rifles and launchers take `weapon_m4a1`, SMGs and pistols `weapon_ump45`, LMGs `weapon_m249`, sniper rifles `weapon_m40a1` and shotguns `weapon_m590`. If that stand-in loads the other way than the weapon, the stand-in is `weapon_m4a1` for a magazine weapon and `weapon_m590` for a round-by-round weapon (`weapon_stats.INTERIM_BY_FEED`). For example, the magazine-fed `weapon_saiga12auto` takes the reloads of `weapon_m4a1`. The weapons of `guns.TUG_TIMES` (the 19 of the first TUG run and the 45 TUG-only ones) have their own measured reloads and rack, and use no stand-in for them. `weapon_mosin` and `weapon_toz` (round by round) are not timed yet, and the stand-in tables serve them and any weapon outside the gun table.
 
 ### Burst fire
 

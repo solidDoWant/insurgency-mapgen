@@ -2466,9 +2466,9 @@
       "lo": 1.0
     },
     "rack": {
-      "hi": 2.9687,
+      "hi": 3.1406,
       "kind": "log1p",
-      "lo": 0.6562
+      "lo": 0.5468
     },
     "recoil_additive_factor": {
       "hi": 1.0,
@@ -2543,12 +2543,12 @@
     "reload_empty": {
       "hi": 10.6709,
       "kind": "log1p",
-      "lo": 1.0855
+      "lo": 0.5855
     },
     "reload_tactical": {
       "hi": 10.6709,
       "kind": "log1p",
-      "lo": 1.0855
+      "lo": 0.5855
     },
     "spare_magazines": {
       "hi": 6.0,
