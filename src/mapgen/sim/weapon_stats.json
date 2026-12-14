@@ -1,6 +1,7 @@
 {
   "ammo": {
     "00buckshot": {
+      "bulletcount": 10.0,
       "damage/2000": 40.0,
       "damage/7000": 40.0,
       "damage/800": 40.0,
@@ -541,6 +542,7 @@
       "penetrationpower/8000": 135.0
     },
     "4buckshot": {
+      "bulletcount": 25.0,
       "damage/2000": 35.0,
       "damage/7000": 20.0,
       "damage/800": 35.0,
@@ -2289,6 +2291,7 @@
     "grenade_rifle": {},
     "no_carry": {},
     "saiga_4buckshot": {
+      "bulletcount": 25.0,
       "damage/2000": 35.0,
       "damage/7000": 20.0,
       "damage/800": 35.0,

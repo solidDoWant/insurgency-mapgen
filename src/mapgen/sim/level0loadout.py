@@ -38,8 +38,9 @@ NOT_SEEN: Final = -1
 # the first number (units), rises in a straight line to the last number at the second, and stays there. A wrong
 # reading is one of the two other classes, with equal chance.
 MISREAD_CURVE: Final = (300.0, 2000.0, 0.5)
-# The weapon classes (of the stat table) left out of the draw: the level-0 hit test fires one round a shot, so a
-# shotgun's pellets are not played, and a bolt rifle's cycle is not read from the theater.
+# The weapon classes (of the stat table) left out of the ammo draw: it changes only the damage curve of a single
+# bullet, so a shotgun (whose pellets the weapon draw plays) is out, and so is a bolt rifle, whose cycle is not read
+# from the theater.
 LEFT_OUT_CLASSES: Final = ("shotgun", "sniper_rifle")
 # What the stat vector of a drawn weapon describes: only its damage follows the draw (see the module docstring).
 WEAPON_DRAW: Final = "damage_only"
@@ -77,10 +78,10 @@ def ammo_types() -> list[str]:
 
 def played_columns(guns: str) -> tuple[str, ...]:
     """The stat-vector columns (sorted names of `weapon_stats.LAYOUT`) that an episode with `Level0Config.guns`
-    set to `guns` plays: the damage columns always, the cycle, spread and recoil from ``aim``, and the magazine,
-    spares, reloads, chamber and partial-magazine drop with ``full``."""
+    set to `guns` plays: the damage columns and the pellet count always, the cycle, spread and recoil from ``aim``,
+    and the magazine, spares, reloads, chamber and partial-magazine drop with ``full``."""
     damage = [n for n in weapon_stats.LAYOUT if n.startswith("damage_")]
-    return tuple(sorted((*damage, *_PLAYED_BY_MODE[guns])))
+    return tuple(sorted((*damage, "projectile_pellets", *_PLAYED_BY_MODE[guns])))
 
 
 def _scaled_damage(lost: Any) -> float:

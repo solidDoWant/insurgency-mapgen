@@ -304,6 +304,7 @@ WEAPON_FIELDS: Final = (
 )
 AMMO_FIELDS: Final = (
     "carry",
+    "bulletcount",
     "magsize",
     "suppressionincrement",
     "damage/*",
