@@ -1356,7 +1356,7 @@
   },
   "schema_version": 2,
   "theater_sha256": "20a058fcc09f7033589525757a34b98bfab0c15985c7161df79ee6dda6db2749",
-  "weapon_table_sha256": "543363504aa47c24023fb6e4d65ab98f93367ef760348e20e15be6a1cd269d9f",
+  "weapon_table_sha256": "e4d77eb7d4c14442ba04bcf9368982f5674c0c2e2b59189edb34f33c7babc43b",
   "weapons": {
     "weapon_akm": {
       "ammo_clip/ammo_type": {

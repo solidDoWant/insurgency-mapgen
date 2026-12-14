@@ -101,10 +101,15 @@ def current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.F
     # the columns of every mode, which follow from `weapon_draw` alone.
     modes: tuple[Literal["off", "aim", "full"], ...] = ("off", "aim", "full")
     guns: Literal["off", "aim", "full"] = next(
-        (m for m in modes if list(level0loadout.played_columns(m)) == played), "off"
+        (m for m in modes if list(level0loadout.played_columns(m)) == played),
+        "off",
     )
+    fire_mode = "fire_mode" in layout.get("action_heads", {})
     config = TrainConfig(
         guns=guns,
+        # The fire-mode column comes after the crouch and switch columns, so a run with the choice has crouch.
+        fire_mode=fire_mode,
+        crouch=fire_mode,
         senses=observation.get("senses", False),
         weapon_lowering=observation.get("weapon_lowering", False),
         episode_loadout=observation.get("episode_loadout", False),
