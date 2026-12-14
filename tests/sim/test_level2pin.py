@@ -286,3 +286,38 @@ def test_a_level1_checkpoint_trained_with_the_contract_columns_is_kept(tmp_path:
     fingerprint.write_sidecar(path, fingerprint.level1_fingerprint(Level1Config(contract=True), None, params))
     spec = Level0Spec(path, hashlib.sha256(path.read_bytes()).hexdigest())
     assert pin_level1(spec, examiner=_no_exams)["check"] == "ok"
+
+
+def _heads_level1(tmp_path: Path, edit: Any = None) -> Level0Spec:
+    path = tmp_path / "run1" / "checkpoints" / "level1-00001.msgpack"
+    path.parent.mkdir(parents=True)
+    params = _level1_params()
+    path.write_bytes(bytes(serialization.to_bytes(params)))
+    document = copy.deepcopy(fingerprint.level1_fingerprint(Level1Config(heads=True), None, params))
+    if edit is not None:
+        edit(document)
+    fingerprint.write_sidecar(path, document)
+    return Level0Spec(path, hashlib.sha256(path.read_bytes()).hexdigest())
+
+
+def _before_the_launcher_choice(document: dict[str, Any]) -> None:
+    heads = document["layout"]["action_heads"]
+    heads["heads"]["throw"] = 1 + 3 * 12
+    heads["throw_kinds"] = [0, 1, 3]
+
+
+def test_a_level1_checkpoint_with_the_throw_head_before_the_launcher_choice_is_refused(tmp_path: Path) -> None:
+    current = fingerprint.level1_fingerprint(Level1Config(heads=True), None, _level1_params())
+    assert current["layout"]["action_heads"]["throw_kinds"] == [0, 1, 3, 2]
+    assert current["layout"]["action_heads"]["heads"]["throw"] == 1 + 4 * 12
+    old = copy.deepcopy(current)
+    _before_the_launcher_choice(old)
+    assert old["layout"]["action_heads"] != current["layout"]["action_heads"]
+    assert fingerprint.compare(old, current).action != "ok"
+    # The kinds alone differ from the code: the fingerprint must hold them, not only the head size.
+    kinds_only = copy.deepcopy(current)
+    kinds_only["layout"]["action_heads"]["throw_kinds"] = [0, 1, 3]
+    assert fingerprint.compare(kinds_only, current).action != "ok"
+    spec = _heads_level1(tmp_path, _before_the_launcher_choice)
+    with pytest.raises(Level2PinError, match=r"action_heads.*retrain level 1"):
+        pin_level1(spec, examiner=_no_exams)

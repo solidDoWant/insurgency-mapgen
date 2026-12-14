@@ -326,6 +326,8 @@ The steps are:
 
 The scripted policy never throws, so the throw head learns "none" from the clones. Throws must come from training. The training keeps an entropy floor on the throw head for this reason. This design adds no scripted throw as a demonstration, because of the owner's rule.
 
+The throw head also holds the launcher shot, as its last kind after frag, smoke and flash. A launcher choice names a target (an enemy slot or a nearby area) and is a shot at that area, not a throw: it flies with the launcher's own spread and drop, so it needs no throw table. It is open only when the bot holds a round and the target exists and is known. Range, cover and the worth of a scarce round with a slow reload are not masked: the policy learns them from damage and kills, and nothing pays for the choice itself. The head has no launcher choices open when the stage's `launcher` switch is off, because no kit then holds a round.
+
 The warm start is good enough when its win rate against the scripted level-1 policy, on the training maps, is within 5 points of 50%. Then PPO training starts, with the trainer's loop.
 
 ## Exams

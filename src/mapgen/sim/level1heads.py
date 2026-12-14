@@ -28,7 +28,12 @@ from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 
 SLOTS: Final = 4  # the enemy slots the aim and throw heads can name
 NEARBY: Final = 8  # the nearby areas a throw can name: the first rows of the area set
-THROW_KINDS: Final = (0, 1, 3)  # frag, smoke, flash: indexes into `mapgen.sim.explosive_use.KINDS`
+# frag, smoke, flash, launcher: indexes into `mapgen.sim.explosive_use.KINDS`. The launcher is last so that the
+# choices of the hand throws keep their codes. A launcher choice is a shot, not a throw: it is aimed at the area of
+# the target and flies (`mapgen.sim.launcher_flight`), so it needs no throw table and it is masked only when the bot
+# holds no round or the target is not there.
+THROW_KINDS: Final = (0, 1, 3, 2)
+LAUNCHER_KIND_INDEX: Final = THROW_KINDS.index(2)
 THROW_TARGETS: Final = SLOTS + NEARBY
 PRIMITIVES: Final = 1 + 3 * 2  # none, then pie / peek / strafe each to the left or the right
 
@@ -108,12 +113,18 @@ def _target_rows(obs: Observation) -> Any:
     return jnp.concatenate([slot_rows(obs), jnp.minimum(near, max(rows - 1, 0))], axis=-1)
 
 
-def _target_possible(obs: Observation) -> Any:
-    """R x L x THROW_TARGETS: the target exists and the throw table reaches its area."""
+def _target_reached(obs: Observation) -> Any:
+    """R x L x THROW_TARGETS: the throw table reaches the area of the target."""
+    rows = _target_rows(obs)
+    features = jnp.asarray(obs.area_features)
+    return jnp.take_along_axis(features[..., _REACH], rows, axis=-1) > 0.5
+
+
+def _target_exists(obs: Observation) -> Any:
+    """R x L x THROW_TARGETS: the target is a real area, known when it is an enemy slot."""
     rows = _target_rows(obs)
     features = jnp.asarray(obs.area_features)
     real = jnp.take_along_axis(jnp.asarray(obs.area_mask), rows, axis=-1)
-    reach = jnp.take_along_axis(features[..., _REACH], rows, axis=-1) > 0.5
     known = jnp.concatenate(
         [_slots(jnp.asarray(obs.enemy_known, jnp.bool_)), jnp.ones((*rows.shape[:-1], NEARBY), jnp.bool_)], axis=-1
     )
@@ -124,7 +135,7 @@ def _target_possible(obs: Observation) -> Any:
         ],
         axis=-1,
     )
-    return real & reach & known & near_exists
+    return real & known & near_exists
 
 
 def _fire_lasting(obs: Observation, shape: tuple[int, ...]) -> Any:
@@ -175,8 +186,13 @@ def head_masks(obs: Observation) -> dict[str, Any]:
     can_load = (jnp.asarray(obs.ammo) < jnp.asarray(obs.magazine_capacity)) & (jnp.asarray(obs.magazines) > 0)
     reload = jnp.stack([jnp.ones(shape, jnp.bool_), can_load], axis=-1)
     held = jnp.stack([jnp.asarray(obs.explosives_held)[..., k] > 0 for k in THROW_KINDS], axis=-1)  # R x L x kinds
-    possible = _target_possible(obs)  # R x L x targets
-    throw = (held[..., :, None] & possible[..., None, :]).reshape(*shape, -1)
+    exists = _target_exists(obs)  # R x L x targets
+    # A hand throw needs the throw table to reach the target; a launcher shot does not.
+    reached = jnp.stack(
+        [exists if k == LAUNCHER_KIND_INDEX else exists & _target_reached(obs) for k in range(len(THROW_KINDS))],
+        axis=-2,
+    )  # R x L x kinds x targets
+    throw = (held[..., :, None] & reached).reshape(*shape, -1)
     return {
         "speed": jnp.concatenate([true((*shape, SPRINT), jnp.bool_), jnp.zeros((*shape, 1), jnp.bool_)], axis=-1),
         "stance": full(HEAD_SIZES["stance"]),
