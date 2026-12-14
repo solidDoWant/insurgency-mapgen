@@ -330,6 +330,10 @@ class Level0Config:
     # that follows its stance, which its sight, its exposure and the target's sight of its head use. Off: its eye
     # is always the standing one.
     crouch: bool = False
+    # Let the learner choose its fire mode (`IntentArrays.burst`): burst for a weapon that has a burst mode, else the
+    # mode it fired in before. Off: a gun fires as it did, and only a burst-only weapon fires bursts. A stage with no
+    # gun ignores it.
+    fire_mode: bool = False
     # Put a low wall (`mapgen.sim.lowcover`) in a corner of every area of the stock-map regions, in the hull
     # field the moves, routes and sight lines read. Off: the maps are as they are. Micro-maps have no field.
     low_cover: bool = False
@@ -382,6 +386,14 @@ class Level0Config:
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
+
+    @property
+    def plays_bursts(self) -> bool:
+        """The episode's weapon can fire bursts: a drawn weapon (the pool holds a burst-only one) or the fire-mode
+        choice."""
+        return level0loadout.plays_bursts(
+            self.guns, weapon_draw=self.weapon_draw, launcher=self.launcher is not None, fire_mode=self.fire_mode
+        )
 
     @property
     def draws_weapon(self) -> bool:
@@ -554,6 +566,10 @@ class Observation(NamedTuple):
     # The bot knows both from its own hands, as it knows its ammunition.
     launcher_out: Any = None
     launcher_switching: Any = None
+    # With `Level0Config.fire_mode` (else None): the fire mode the bot asked for last step (burst set) and the share of
+    # its burst it has left to fire (`level0guns.observe_burst`). The bot knows both from its own trigger finger.
+    fire_burst: Any = None
+    burst_left: Any = None
 
 
 class Level0State(NamedTuple):
@@ -1518,8 +1534,15 @@ def _gun_observation(state: Level0State) -> dict[str, Any]:
     if "out" in state.gun:
         out, switching = level0guns.observe_launcher(state.gun)
         launcher = {"launcher_out": out, "launcher_switching": switching}
+    mode = {}
+    if state.history.burst is not None:
+        mode = {
+            "fire_burst": state.history.burst[0],
+            "burst_left": level0guns.observe_burst(_gun_table(state), state.gun),
+        }
     return {
         **launcher,
+        **mode,
         "ammo_estimate": estimate,
         "reloading": reloading,
         "magazines": magazines,
@@ -1624,7 +1647,9 @@ def _health_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> d
         "hit_model": model,
         "loadout_ammo": ammo,
         "loadout_armour": armour,
-        "loadout_weapon": jnp.asarray(level0loadout.weapon_vectors(config.weapon, config.gun, config.guns))[ammo],
+        "loadout_weapon": jnp.asarray(
+            level0loadout.weapon_vectors(config.weapon, config.gun, config.guns, config.plays_bursts)
+        )[ammo],
         "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32),
     }
 
@@ -1641,7 +1666,7 @@ def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any) -> di
         pellet_counts=jnp.asarray(cat.pellets),
         pellet_axis=jnp.arange(int(cat.pellets.max()), dtype=jnp.int32),
     )
-    played = level0loadout.played_columns(config.guns, drawn=True)
+    played = level0loadout.played_columns(config.guns, drawn=True, bursts=config.plays_bursts)
     vectors = jax.vmap(lambda i, f: level0weapons.own_vector(i, f, played, level0loadout.ARMOUR_ITEMS))(index, factors)
     return {
         "hit_model": model,
@@ -1740,6 +1765,11 @@ def _with_switch_history(past: IntentArrays, config: Level0Config) -> IntentArra
     return past if config.launcher is None else past._replace(switch=jnp.ones(past.fire.shape, jnp.bool_))
 
 
+def _with_burst_history(past: IntentArrays, config: Level0Config) -> IntentArrays:
+    """The intent history with a burst column when the learner chooses its fire mode, else without."""
+    return past._replace(burst=jnp.zeros(past.fire.shape, jnp.bool_)) if config.fire_mode else past
+
+
 def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[IntentArrays, IntentArrays, Any]:
     """The new intent history, the intent applied this step (held back by the decision noise) and its lag.
 
@@ -1750,6 +1780,10 @@ def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[
         action = action._replace(lean=None)
     elif action.lean is None:
         action = action._replace(lean=jnp.zeros(state.history.lean.shape[1:], jnp.int32))
+    if state.history.burst is None:
+        action = action._replace(burst=None)
+    elif action.burst is None:
+        action = action._replace(burst=jnp.zeros(state.history.burst.shape[1:], jnp.bool_))
     if state.history.switch is None:
         action = action._replace(switch=None)
     elif action.switch is None:
@@ -2151,6 +2185,7 @@ def _play_step(
             sees=visible & state.has_target,
             key=k_gun,
             switch=applied.switch,
+            burst=False if applied.burst is None else applied.burst,
         )
         recoil, kick = level0recoil.after_shots(
             _recoil_table_of(state),
@@ -2820,8 +2855,11 @@ def _draw(
         target_route=target_route,
         target_next=jnp.zeros(batch, jnp.int32),
         decision_noise=noise,
-        history=_with_switch_history(
-            past if not config.lean else past._replace(lean=jnp.zeros(past.fire.shape, jnp.int32)), config
+        history=_with_burst_history(
+            _with_switch_history(
+                past if not config.lean else past._replace(lean=jnp.zeros(past.fire.shape, jnp.int32)), config
+            ),
+            config,
         ),
         lag=jnp.zeros(batch, jnp.int32),
         centers=centers,

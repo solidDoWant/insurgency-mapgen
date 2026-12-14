@@ -1,12 +1,12 @@
 """The level-0 weapon draw: which gun an episode's learner and target carry, and how its numbers are perturbed.
 
 `pool` reads the stat table (``mapgen.sim.weapon_stats``) into the weapons that can be drawn and the chance of each.
-A weapon is drawable when it is an automatic or controlled rifle, an SMG, an LMG or a
-magazine-fed shotgun that has a full or semi mode
-(a semi-only rifle is drawn at the theater's rate; a burst mode among other modes is drawn and plays the others).
-Pistols, burst-only guns, bolt rifles, round-by-round shotguns and launchers are out, and so is every weapon
-of the config's held-out set. The class shares are `DrawConfig.shares`; the share of the bolt rifles goes to the rifles
-until bolt cycling is played, and a weapon takes an equal part of its class's share.
+A weapon is drawable when it is an automatic or controlled rifle, an SMG, an LMG or a magazine-fed shotgun that has a full or semi mode
+(a semi-only rifle is drawn at the theater's rate; a weapon with a burst mode plays bursts when the bot asks for
+them, and a burst-only weapon always does).
+Pistols, bolt rifles, round-by-round shotguns and launchers are out, and so is every weapon of the
+config's held-out set. The class shares are `DrawConfig.shares`; the share of the bolt rifles goes to the rifles until bolt
+cycling is played, and a weapon takes an equal part of its class's share.
 
 `draw` is a pure function of an episode key: the same key gives the same weapon and the same factors. It works under
 `jax.jit` and `jax.vmap`. `draw_pair` gives the learner and the target their own key streams.
@@ -33,7 +33,7 @@ from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.weapon_stats import CONTINUOUS
 
 # Whole-number values of the gun: the game plays a whole count, so the perturbed value is rounded.
-COUNTS: Final = frozenset({"magazine", "spare_magazines"})
+COUNTS: Final = frozenset({"magazine", "spare_magazines", "cycling_burst_count"})
 
 
 def factor_name(value: str) -> str:
@@ -87,7 +87,9 @@ class Pool:
 
 def drawable(doc: Mapping[str, Any], weapon: str) -> bool:
     entry = doc["weapons"][weapon]
-    if entry["class"] not in DRAWN_CLASSES or not any(mode in ("full", "semi") for mode in entry["fire_modes"]):
+    if entry["class"] not in DRAWN_CLASSES or not any(
+        mode in ("full", "semi", "burst") for mode in entry["fire_modes"]
+    ):
         return False
     # A shotgun that loads round by round needs the pump and the round-by-round reload, which are not played.
     return entry["class"] != "shotgun" or not weapon_stats.gun(doc, weapon_stats.configure(doc, weapon)).round_by_round

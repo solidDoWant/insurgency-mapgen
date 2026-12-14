@@ -226,6 +226,7 @@ SIM_7_TESTS += tests/sim/test_areafeatures.py
 SIM_7_TESTS += tests/sim/test_armour.py
 SIM_7_TESTS += tests/sim/test_background_replay_writes.py
 SIM_7_TESTS += tests/sim/test_batch_view_turn.py
+SIM_7_TESTS += tests/sim/test_burst_fire.py
 SIM_7_TESTS += tests/sim/test_class_limits.py
 SIM_7_TESTS += tests/sim/test_engagement.py
 SIM_7_TESTS += tests/sim/test_drawtime.py
