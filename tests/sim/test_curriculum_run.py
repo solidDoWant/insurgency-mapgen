@@ -283,5 +283,7 @@ def test_a_level0_run_with_the_weapon_draw_plays_the_drawn_gun_on_the_gun_stages
         assert sidecar["layout"]["observation"]["weapon_draw"] == "drawn_gun_racked", step
         # The rack is played in both gun modes, though the run's own config keeps `guns` off.
         played = sidecar["layout"]["observation"]["weapon_played_columns"]
-        assert "rack" in played["aim"] and "rack" in played["full"], step
-        assert "magazine" in played["full"] and "magazine" not in played["aim"], step
+        assert "rack" in played["aim"], step
+        assert "rack" in played["full"], step
+        assert "magazine" in played["full"], step
+        assert "magazine" not in played["aim"], step
