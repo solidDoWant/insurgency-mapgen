@@ -84,6 +84,7 @@ def _synthetic_games(  # noqa: PLR0917
     swapped: bool = False,
     concentrated: Any = None,
     blasts: Any = None,
+    level0: Any = None,
 ) -> Any:
     """Games that the stronger side wins 80% of the time, so the pass rules see a stronger policy."""
     rng = np.random.default_rng(seed)
@@ -361,7 +362,7 @@ def test_the_intent_limits_and_the_earlier_intent_error_reach_the_observations(m
 
     monkeypatch.setattr(level1exam, "observations", spy)
     monkeypatch.setattr(level1exam, "play_group", _synthetic_games)
-    limits = {"path_error": 50.0, "aim_error": 4.0}
+    limits = {s: {"path_error": 50.0 + i} for i, s in enumerate(level1exam.SETTINGS_SKILLS)}
     earlier = {
         s: {"intent_error": {"path_error": 10.0 + i, "aim_error": 1.0 + i}}
         for i, s in enumerate(level1exam.SETTINGS_SKILLS)
@@ -380,5 +381,6 @@ def test_the_intent_limits_and_the_earlier_intent_error_reach_the_observations(m
         previous_observations=earlier,
     )
     assert seen == [
-        (limits, {"path_error": 10.0 + i, "aim_error": 1.0 + i}) for i in range(len(level1exam.SETTINGS_SKILLS))
+        ({"path_error": 50.0 + i}, {"path_error": 10.0 + i, "aim_error": 1.0 + i})
+        for i in range(len(level1exam.SETTINGS_SKILLS))
     ]

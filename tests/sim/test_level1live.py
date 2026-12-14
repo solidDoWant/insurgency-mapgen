@@ -1,0 +1,117 @@
+"""The live level-1 exam with a level 0 behind the learners' seat: the recording and the observations."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pytest
+
+from mapgen.analyze.output import dumps
+from mapgen.sim import level1exam
+from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.hullfield import HullField
+from mapgen.sim.level0hook import scripted_level0
+from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env
+from mapgen.sim.level1exam import LiveLevel0
+from mapgen.sim.level1observations import Counts, Recorder, observations
+from mapgen.sim.settings import GameSettings
+from tests.sim.test_level0hook import _fixture_field
+from tests.sim.test_level1env import _region_map, _tables, no_action_batch
+
+pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
+
+CONFIG = Level1Config(
+    stage=LEVEL1[1].stage, learners=2, opponents_count=2, rounds=2, episode_seconds=3.0, bullet_damage=True
+)
+MEASURED = ("exposure", "misses", "grenade_landing", "intent_error")
+
+
+def _field(_map: Any) -> HullField:
+    return _fixture_field()
+
+
+def _live() -> LiveLevel0:
+    return LiveLevel0(Level0Plug(scripted_level0), _field)
+
+
+def _cell(live: bool, *, limits: Any = None, previous: Any = None) -> dict[str, Any]:
+    """The observations of the policy's rounds of one cell: what `level1exam.run` reports for a skill setting."""
+    counts = Counts()
+    level1exam.play_cell(
+        [_region_map()],
+        CONFIG,
+        level1exam.scripted_benchmark,
+        level1exam.scripted_benchmark,
+        skill="mid",
+        settings=GameSettings(),
+        games=4,
+        seed=level1exam.EXAM_SEED,
+        tables_for=lambda _m: _tables(),
+        observed=counts,
+        level0=_live() if live else None,
+    )
+    return observations(counts, limits, previous)
+
+
+def test_a_live_exam_with_a_level0_measures_every_new_observation() -> None:
+    entries = _cell(True)
+    for name in MEASURED:
+        assert "not_measured" not in entries[name], name
+    assert entries["intent_error"]["path_steps"] > 0
+    assert entries["misses"]["rounds_fired"] >= entries["misses"]["rounds_hit"]
+
+
+def test_a_live_exam_without_a_level0_leaves_the_new_observations_not_measured() -> None:
+    entries = _cell(False)
+    for name in ("misses", "grenade_landing", "intent_error"):
+        assert "not_measured" in entries[name]
+    assert "not_measured" not in entries["exposure"]
+
+
+def test_the_live_observations_are_the_same_on_two_runs() -> None:
+    assert dumps(_cell(True)) == dumps(_cell(True))
+
+
+def _recorded() -> Any:
+    env = Level1Env(
+        _region_map(),
+        CONFIG,
+        3,
+        explosive_tables=_tables(),
+        level0=Level0Plug(scripted_level0),
+        hull_field=_fixture_field(),
+    )
+    recorder = Recorder(env, 0, "take", env.sim_map.areas[0].id)
+    for _ in range(12):
+        env.step(no_action_batch(env))
+        recorder.step()
+    return recorder.recordings()
+
+
+def test_the_recording_holds_the_rounds_the_throws_and_the_intent_trace() -> None:
+    for rec in _recorded():
+        assert rec.rounds is not None
+        assert rec.hits is not None
+        assert rec.throw_share is not None
+        assert rec.throw_dwell is not None
+        assert rec.intent is not None
+        assert rec.rounds.shape == rec.alive.shape
+        assert (rec.hits <= rec.rounds).all()
+        assert np.isfinite(rec.intent.position).all()
+
+
+def test_the_intent_alert_fires_in_a_live_exam_when_the_error_grows_by_more_than_a_quarter() -> None:
+    path = _cell(True)["intent_error"]["path_error"]
+    slight = {"path_error": path / 1.2, "aim_error": None}
+    large = {"path_error": path / 1.3, "aim_error": None}
+    assert _cell(True, previous=slight)["intent_error"]["grown"] == []
+    grown = _cell(True, previous=large)["intent_error"]
+    assert grown["grown"] == ["path_error"]
+    assert grown["alert"]
+
+
+def test_the_intent_alert_fires_in_a_live_exam_when_the_error_is_over_the_limit() -> None:
+    entry = _cell(True, limits={"path_error": 0.0})["intent_error"]
+    assert entry["over_limit"] == ["path_error"]
+    assert entry["alert"]

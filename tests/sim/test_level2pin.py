@@ -17,9 +17,11 @@ from mapgen.sim.level2pin import (
     Level2PinError,
     LowerLevels,
     _current_level1,
+    intent_limits,
     parse_lower_levels,
     pin_level1,
     pin_lower_levels,
+    previous_observations,
     record_lower_levels,
 )
 from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
@@ -240,3 +242,31 @@ def test_a_level0_with_a_throw_head_under_the_level1_checkpoint_is_rebuilt() -> 
     stored = fingerprint.level1_fingerprint(Level1Config(), below, _level1_params())
     current = _current_level1(stored)
     assert fingerprint.compare(stored, current).action == "ok"
+
+
+def _level0_exam(tmp_path: Path, benchmark: dict[str, Any]) -> Path:
+    run0 = tmp_path / "run0"
+    (run0 / "checkpoints").mkdir(parents=True)
+    (run0 / "level0_exam.json").write_text(json.dumps({"results": {"benchmark": benchmark}}), encoding="utf-8")
+    run1 = tmp_path / "run1"
+    run1.mkdir()
+    (run1 / "run.json").write_text(json.dumps({"level0": {"path": str(run0 / "checkpoints" / "step-3.msgpack")}}))
+    return run1
+
+
+def test_the_intent_limit_of_each_skill_setting_is_the_scripted_benchmarks_path_error(tmp_path: Path) -> None:
+    run = _level0_exam(tmp_path, {"low": {"path_error": 41.5, "hit_rate": 0.1}, "mid": {"path_error": 30.25}})
+    assert intent_limits(run) == {"low": {"path_error": 41.5}, "mid": {"path_error": 30.25}}
+
+
+def test_a_run_with_no_level0_exam_results_has_no_intent_limit(tmp_path: Path) -> None:
+    assert intent_limits(tmp_path) == {}
+    run = _level0_exam(tmp_path, {"low": {"hit_rate": 0.1}})
+    assert intent_limits(run) == {}
+
+
+def test_the_earlier_observations_are_those_of_the_runs_last_level1_exam(tmp_path: Path) -> None:
+    assert previous_observations(tmp_path) is None
+    (tmp_path / "exams").mkdir()
+    (tmp_path / "exams" / "level1_exam.json").write_text(json.dumps({"observations": {"mid": {"x": 1}}}))
+    assert previous_observations(tmp_path) == {"mid": {"x": 1}}

@@ -116,6 +116,34 @@ def _current_level1(stored: Mapping[str, Any]) -> fingerprint.Fingerprint:
     return current
 
 
+def intent_limits(run_dir: Path) -> dict[str, dict[str, float]]:
+    """The limits of the intent error by skill setting for the level-1 run in `run_dir`: the scripted benchmark's
+    own `path_error` of each setting, from the exam results of the level-0 checkpoint that run pins. A setting with
+    no result (no level-0 checkpoint, no results file) has no limit, and `aim_error` has none anywhere, because no
+    level-0 exam measures that angle."""
+    from mapgen.sim import level0exam  # noqa: PLC0415
+
+    try:
+        record = json.loads((run_dir / RUN_INFO_NAME).read_text(encoding="utf-8"))["level0"]["path"]
+        results = json.loads((Path(record).parent.parent / level0exam.RESULTS_NAME).read_text(encoding="utf-8"))
+        benchmark = results["results"]["benchmark"]
+        return {s: {"path_error": float(v["path_error"])} for s, v in sorted(benchmark.items()) if "path_error" in v}
+    except (OSError, KeyError, TypeError, ValueError):
+        return {}
+
+
+def previous_observations(run_dir: Path) -> dict[str, Any] | None:
+    """The `observations` of the last level-1 exam of the run (`exams/level1_exam.json`), or None without one."""
+    from mapgen.sim import level1exam  # noqa: PLC0415
+
+    try:
+        report = json.loads((run_dir / "exams" / level1exam.RESULTS_NAME).read_text(encoding="utf-8"))
+        observations = report["observations"]
+    except (OSError, KeyError, ValueError):
+        return None
+    return observations if isinstance(observations, dict) else None
+
+
 def examine_level1(checkpoint: Path) -> list[str]:
     """The level-1 exam, run on `checkpoint` (`RUN/checkpoints/level1-N.msgpack`) over the hold-out regions that the
     config of its run folder names. Returns the rules that fail, as text. The inference benchmark is not run here, so
@@ -149,6 +177,8 @@ def examine_level1(checkpoint: Path) -> list[str]:
             inference_p99_ms=0.0,
             config=level1,
             tables_for=explosive_tables_for(level1, regions),
+            intent_limits=intent_limits(run_dir),
+            previous_observations=previous_observations(run_dir),
         )
     except (OSError, ValueError, TrainerError) as error:
         raise Level2PinError(
@@ -223,8 +253,10 @@ __all__ = [
     "Level2PinError",
     "LowerLevels",
     "examine_level1",
+    "intent_limits",
     "parse_lower_levels",
     "pin_level1",
     "pin_lower_levels",
+    "previous_observations",
     "record_lower_levels",
 ]

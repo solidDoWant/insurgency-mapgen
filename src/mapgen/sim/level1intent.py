@@ -7,8 +7,8 @@ things for the learner's living bots, from the order and the bot's state at each
   (`level0env`), so a bot that goes round a corner along the route has no error;
 - the aim error: the angle between the bot's view and the bearing to the ordered aim point.
 
-`alert` says whether a measure is over the level-0 exam's limit, or grew by more than `MAX_GROWTH` since the
-earlier checkpoint.
+`alert` says whether a measure is over its limit (the scripted benchmark's value in the pinned level-0
+checkpoint's exam), or grew by more than `MAX_GROWTH` since the earlier checkpoint.
 """
 
 from __future__ import annotations
@@ -53,8 +53,9 @@ def alert(
     limits: Mapping[str, float] | None,
     previous: Mapping[str, float | None] | None,
 ) -> dict[str, Any]:
-    """Which measures raise the alert. `limits` are the level-0 exam's own, `previous` the errors of the earlier
-    checkpoint; a missing limit, a missing earlier value or an unmeasured error cannot raise it."""
+    """Which measures raise the alert. `limits` are the scripted benchmark's values in the pinned level-0
+    checkpoint's exam, `previous` the errors of the earlier checkpoint; a missing limit, a missing earlier value or
+    an unmeasured error cannot raise it."""
     over: list[str] = []
     grown: list[str] = []
     for name in MEASURES:
