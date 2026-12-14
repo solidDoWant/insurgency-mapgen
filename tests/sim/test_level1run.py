@@ -17,7 +17,8 @@ import pytest
 from mapgen.cli import main
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.report import dashboard, site
-from mapgen.sim import explosives, heartbeat, level1run, level1trainer
+from mapgen.sim import explosives, heartbeat, level1exam, level1run, level1trainer, level2pin
+from mapgen.sim import regions as regions_module
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.explosive_use import ExplosiveFeatures
 from mapgen.sim.league import LeagueConfig
@@ -410,3 +411,35 @@ def test_the_lives_and_team_count_settings_of_the_level1_mapping_reach_the_envir
     assert environment.respawn_lives is True
     assert environment.team_counts is True
     assert train_settings == Level1TrainConfig()
+
+
+def _small_exam(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real exam with fewer games, so a test finishes."""
+    real = level1exam.run
+    monkeypatch.setattr(level1exam, "run", lambda *a, **k: real(*a, **{**k, "episodes": 2, "elo_games": 2}))
+    # The one fixture map is a training map; the exam plays its regions as hold-out ones.
+    sampler = regions_module.sample_regions
+    monkeypatch.setattr(regions_module, "sample_regions", lambda *a, **k: sampler(*a, **{**k, "holdout": False}))
+
+
+def _trained_run(folder: Path) -> Path:
+    config = _config(folder)
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["level1"]["bullet_damage"] = True
+    config.write_text(json.dumps(document), encoding="utf-8")
+    assert main(["sim", "train", "--config", str(config)]) == 0
+    return sorted((folder / "checkpoints").glob("level1-*.msgpack"))[-1]
+
+
+def test_the_exam_of_a_checkpoint_plays_the_scripted_level0_and_writes_its_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _small_exam(monkeypatch)
+    checkpoint = _trained_run(tmp_path)
+    level2pin.examine_level1(checkpoint)
+    report = json.loads((tmp_path / "exams" / level1exam.RESULTS_NAME).read_text(encoding="utf-8"))
+    for skill, entries in report["observations"].items():
+        for name in ("misses", "grenade_landing", "intent_error"):
+            assert "not_measured" not in entries[name], (skill, name)
+    # The next checkpoint's exam reads this report as the earlier one.
+    assert level2pin.previous_observations(tmp_path) == report["observations"]

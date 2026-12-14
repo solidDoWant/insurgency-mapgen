@@ -42,7 +42,7 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 import numpy as np
 
@@ -50,6 +50,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.elo import BENCHMARK_NAME, EloPool
 from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.hullfield import HullField
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
 from mapgen.sim.level1blast import NOT_MEASURED, BlastTally
 from mapgen.sim.level1concentration import NOT_APPLICABLE, Concentration
@@ -59,6 +60,7 @@ from mapgen.sim.level1env import (
     LEARNER_TEAM,
     OPPONENT_TEAM,
     Action,
+    Level0Plug,
     Level1Config,
     Level1Env,
     Level1EnvError,
@@ -292,6 +294,7 @@ def play_group(  # noqa: PLR0917
     swapped: bool = False,
     concentrated: Concentration | None = None,
     blasts: BlastTally | None = None,
+    level0: LiveLevel0 | None = None,
 ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
     """One group of rounds: the learner's score, kills and deaths of each round. With `observed`, the rounds
     are also counted into it for the exam observations; with `concentrated`, their damage is added to it. Both
@@ -312,6 +315,7 @@ def play_group(  # noqa: PLR0917
         swapped,
         concentrated=concentrated,
         blasts=blasts,
+        level0=level0,
     )
     score, kills, deaths = outcome.scores()
     if swapped:
@@ -338,6 +342,16 @@ def play_setup(  # noqa: PLR0917
     return outcome.scores(tasks)[0], outcome.scores((tasks[1], tasks[0]))[0]
 
 
+class LiveLevel0(NamedTuple):
+    """A level 0 that plays the learners' seat through the motor (`mapgen.sim.level0hook.Level0Hook`) in the exam's
+    rounds: the plug, the hull field of each region and the size of the ray ring. Without one the learners walk the
+    batch's way, and the exam reports the observations that need level 0's output as not measured."""
+
+    plug: Level0Plug
+    hull_field_for: Callable[[SimMap], HullField | None]
+    rays: int = 0
+
+
 def _simulate(  # noqa: PLR0917
     sim_map: SimMap,
     config: Level1Config,
@@ -352,6 +366,7 @@ def _simulate(  # noqa: PLR0917
     play_seed: int | None = None,
     concentrated: Concentration | None = None,
     blasts: BlastTally | None = None,
+    level0: LiveLevel0 | None = None,
 ) -> Outcome:
     """Play the rounds of one group and return what happened, ready to be scored. With `play_seed` the starts stay
     those of `seed` and the rest of the randomness of the rounds comes from `play_seed` (`Level1Env`)."""
@@ -364,6 +379,9 @@ def _simulate(  # noqa: PLR0917
         explosive_tables=tables,
         play_seed=play_seed,
         record_blast_damage=blasts is not None,
+        level0=None if level0 is None else level0.plug,
+        hull_field=None if level0 is None else level0.hull_field_for(sim_map),
+        rays=0 if level0 is None else level0.rays,
     )
     give_orders(env, tasks, seed)
     first, second = (other, learner) if swapped else (learner, other)
@@ -373,7 +391,8 @@ def _simulate(  # noqa: PLR0917
         env.blast_watch = blasts.watch(env, OPPONENT_TEAM if swapped else LEARNER_TEAM)
     mine = tasks[1] if swapped else tasks[0]
     recorder = None
-    if observed is not None:
+    # The level 0 plays the first seat only, so a swapped game has no level-0 output of the policy to record.
+    if observed is not None and not (level0 is not None and swapped):
         recorder = Recorder(env, OPPONENT_TEAM if swapped else LEARNER_TEAM, mine.kind, mine.area)
     watch = None if concentrated is None else concentrated.watch(env, OPPONENT_TEAM if swapped else LEARNER_TEAM)
     while not env.done:
@@ -421,6 +440,7 @@ def play_cell(
     observed: Counts | None = None,
     concentrated: Concentration | None = None,
     blasts: BlastTally | None = None,
+    level0: LiveLevel0 | None = None,
 ) -> dict[str, float]:
     """At least `games` games of `learner` against `other` at a skill setting: win points, games, kills and deaths.
     Each setup is played as a pair, once with each seating, so the games come in twos of `rounds` rounds.
@@ -438,6 +458,8 @@ def play_cell(
             extra["concentrated"] = concentrated
         if blasts is not None:
             extra["blasts"] = blasts
+        if level0 is not None:
+            extra["level0"] = level0
         for swapped in (False, True):
             # The knobs are those of the seats in order; the skill setting is the learner's, whichever seat it has.
             mine, theirs = (
@@ -610,13 +632,19 @@ def run(
     seed: int = EXAM_SEED,
     budget_ms: float = DEFAULT_BUDGET_MS,
     tables_for: TablesFor = _no_tables,
-    intent_limits: Mapping[str, float] | None = None,
+    intent_limits: Mapping[str, Mapping[str, float]] | None = None,
     previous_observations: Mapping[str, Any] | None = None,
+    level0: LiveLevel0 | None = None,
 ) -> dict[str, Any]:
     """Sit `policy` on the exam in the hold-out `regions` (maps of regions) against the benchmark.
 
-    `intent_limits` (`path_error`, `aim_error`) are the level-0 exam's own limits and `previous_observations` the
-    `observations` of the earlier checkpoint's report: the alert of the intent error reads them, and no pass rule.
+    `intent_limits` are the limits of the intent error by skill setting (`path_error`, `aim_error`): the scripted
+    benchmark's value of the pinned level-0 checkpoint's exam (`mapgen.sim.level2pin.intent_limits`); a setting or
+    a measure with no limit cannot raise the alert. `previous_observations` are the `observations` of the earlier
+    checkpoint's report: the alert of the intent error reads both, and no pass rule does.
+
+    `level0` plays the policy's seat through a level 0 (`LiveLevel0`) in the games of the cells and sweep points
+    (not in the Elo games or the setup balance), and only the games where the policy has that seat are recorded.
 
     `warm_start` and `earlier` (the last checkpoints of the stage, by name) are the frozen pool the Elo is fitted
     against, with the benchmark. `inference_p99_ms` is p99 per tick from the inference benchmark of the checkpoint.
@@ -654,6 +682,7 @@ def run(
                     observed=counted[s] if name == "policy" else None,
                     concentrated=damage.get(s) if name == "policy" else None,
                     blasts=blasted[s] if name == "policy" and config.live_grenades else None,
+                    level0=level0,
                 )
                 for s in SETTINGS_SKILLS
             }
@@ -670,6 +699,7 @@ def run(
                 games=episodes,
                 seed=seed,
                 tables_for=tables_for,
+                level0=level0,
             )
             for name, s in sweep_points(config.settings, swept).items()
         }
@@ -713,7 +743,9 @@ def run(
         "observations": {
             s: {
                 **observations(
-                    counted[s], intent_limits, ((previous_observations or {}).get(s) or {}).get("intent_error")
+                    counted[s],
+                    (intent_limits or {}).get(s),
+                    ((previous_observations or {}).get(s) or {}).get("intent_error"),
                 ),
                 "blast_damage": blasted[s].report() if config.live_grenades else {"not_measured": NOT_MEASURED},
             }
@@ -754,6 +786,7 @@ __all__ = [
     "SCHEMA_NAME",
     "SCHEMA_VERSION",
     "ExamError",
+    "LiveLevel0",
     "PolicyFactory",
     "Task",
     "card_lines",

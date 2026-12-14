@@ -1,0 +1,208 @@
+"""The live level-1 exam with a level 0 behind the learners' seat: the recording and the observations."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.analyze.output import dumps
+from mapgen.sim import level1exam
+from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.hullfield import HullField
+from mapgen.sim.level0hook import scripted_level0
+from mapgen.sim.level0order import to_intents
+from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1EnvError
+from mapgen.sim.level1exam import LiveLevel0
+from mapgen.sim.level1observations import Counts, Recorder, observations
+from mapgen.sim.settings import GameSettings
+from tests.sim.test_level0hook import _fixture_field
+from tests.sim.test_level1env import _config, _region_map, _tables, no_action_batch
+
+pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
+
+CONFIG = Level1Config(
+    stage=LEVEL1[1].stage, learners=2, opponents_count=2, rounds=2, episode_seconds=3.0, bullet_damage=True
+)
+MEASURED = ("exposure", "misses", "grenade_landing", "intent_error")
+
+
+def _field(_map: Any) -> HullField:
+    return _fixture_field()
+
+
+def _live() -> LiveLevel0:
+    return LiveLevel0(Level0Plug(scripted_level0), _field)
+
+
+def _cell(live: bool, *, limits: Any = None, previous: Any = None, config: Level1Config = CONFIG) -> dict[str, Any]:
+    """The observations of the policy's rounds of one cell: what `level1exam.run` reports for a skill setting."""
+    counts = Counts()
+    level1exam.play_cell(
+        [_region_map()],
+        CONFIG,
+        level1exam.scripted_benchmark,
+        level1exam.scripted_benchmark,
+        skill="mid",
+        settings=GameSettings(),
+        games=4,
+        seed=level1exam.EXAM_SEED,
+        tables_for=lambda _m: _tables(),
+        observed=counts,
+        level0=_live() if live else None,
+    )
+    return observations(counts, limits, previous)
+
+
+def test_a_live_exam_with_a_level0_measures_every_new_observation() -> None:
+    entries = _cell(True)
+    for name in MEASURED:
+        assert "not_measured" not in entries[name], name
+    assert entries["intent_error"]["path_steps"] > 0
+    assert entries["misses"]["rounds_fired"] >= entries["misses"]["rounds_hit"]
+
+
+def test_a_live_exam_without_a_level0_leaves_the_new_observations_not_measured() -> None:
+    entries = _cell(False)
+    for name in ("misses", "grenade_landing", "intent_error"):
+        assert "not_measured" in entries[name]
+    assert "not_measured" not in entries["exposure"]
+
+
+def test_the_live_observations_are_the_same_on_two_runs() -> None:
+    assert dumps(_cell(True)) == dumps(_cell(True))
+
+
+def _recorded() -> Any:
+    env = Level1Env(
+        _region_map(),
+        CONFIG,
+        3,
+        explosive_tables=_tables(),
+        level0=Level0Plug(scripted_level0),
+        hull_field=_fixture_field(),
+    )
+    recorder = Recorder(env, 0, "take", env.sim_map.areas[0].id)
+    for _ in range(12):
+        env.step(no_action_batch(env))
+        recorder.step()
+    return recorder.recordings()
+
+
+def test_the_recording_holds_the_rounds_the_throws_and_the_intent_trace() -> None:
+    for rec in _recorded():
+        assert rec.rounds is not None
+        assert rec.hits is not None
+        assert rec.throw_share is not None
+        assert rec.throw_dwell is not None
+        assert rec.intent is not None
+        assert rec.rounds.shape == rec.alive.shape
+        assert (rec.hits <= rec.rounds).all()
+        assert np.isfinite(rec.intent.position).all()
+
+
+def test_the_intent_alert_fires_in_a_live_exam_when_the_error_grows_by_more_than_a_quarter() -> None:
+    path = _cell(True)["intent_error"]["path_error"]
+    slight = {"path_error": path / 1.2, "aim_error": None}
+    large = {"path_error": path / 1.3, "aim_error": None}
+    assert _cell(True, previous=slight)["intent_error"]["grown"] == []
+    grown = _cell(True, previous=large)["intent_error"]
+    assert grown["grown"] == ["path_error"]
+    assert grown["alert"]
+
+
+def test_the_intent_alert_fires_in_a_live_exam_when_the_error_is_over_the_limit() -> None:
+    entry = _cell(True, limits={"path_error": 0.0})["intent_error"]
+    assert entry["over_limit"] == ["path_error"]
+    assert entry["alert"]
+
+
+def _fires_and_throws(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+    """A level 0 that holds the trigger and throws a grenade at the area with id 9 (index 4), whatever the order."""
+    del params, own
+    return to_intents(order)._replace(fire=jnp.bool_(True), throw_kind=jnp.int32(0), throw_area=jnp.int32(9)), carry
+
+
+def _fought(plug: Level0Plug) -> list[Any]:
+    env = Level1Env(
+        _region_map(),
+        _config(1, opponents="shooting", bullet_damage=True),
+        3,
+        explosive_tables=_tables(),
+        level0=plug,
+        hull_field=_fixture_field(),
+    )
+    recorder = Recorder(env, 0, "take", env.sim_map.areas[0].id)
+    for _ in range(80):
+        env.step(no_action_batch(env))
+        recorder.step()
+    return recorder.recordings()
+
+
+def test_the_recording_counts_the_rounds_fired_and_the_rounds_that_hit() -> None:
+    rounds = [(int(r.rounds.sum()), int(r.hits.sum())) for r in _fought(Level0Plug(_fires_and_throws))]
+    assert rounds == [(11, 4), (6, 3)]
+
+
+def test_a_grenade_that_goes_off_at_the_ordered_area_scores_one_and_has_a_dwell() -> None:
+    for rec in _fought(Level0Plug(_fires_and_throws)):
+        assert rec.throw_share is not None
+        assert rec.throw_dwell is not None
+        throws = int((rec.throw_share > 0).sum())
+        assert throws >= 1
+        assert float(rec.throw_share.sum()) == throws
+        assert float(rec.throw_dwell.sum()) == pytest.approx(4.0 * throws)
+
+
+def test_a_level0_that_throws_nothing_scores_no_throw() -> None:
+    for rec in _fought(Level0Plug(scripted_level0)):
+        assert rec.throw_share is not None
+        assert float(rec.throw_share.sum()) == 0.0
+
+
+def _scored_throw(drop_step: int, holder_area_index: int) -> float:
+    """Score one grenade ordered at area id 20 (index 1); a negative `drop_step` means it is never dropped."""
+    steps = 4
+    zeros = np.zeros((steps, 1, 1), dtype=np.int32)
+    slot_state = zeros.copy()
+    slot_state[1:] = 1
+    slot_drop = zeros - 1
+    if drop_step >= 0:
+        slot_drop[drop_step] = 0
+    stack = {
+        "slot_state": slot_state,
+        "slot_tick": zeros + 5,
+        "slot_agent": zeros,
+        "slot_target": zeros + 1,
+        "slot_drop": slot_drop,
+        "slot_release": zeros + 5,
+        "slot_blast": zeros + 9,
+        "area_index": zeros + holder_area_index,
+    }
+    recorder = object.__new__(Recorder)
+    recorder._hook = SimpleNamespace(policies=SimpleNamespace(_ids=np.array([10, 20, 30])))
+    share = np.zeros((steps, 1, 1))
+    dwell = np.zeros((steps, 1, 1))
+    recorder._thrown(stack, share, dwell)
+    return float(share.sum())
+
+
+def test_a_grenade_dropped_at_its_holders_death_scores_by_the_area_the_holder_fell_in() -> None:
+    assert _scored_throw(drop_step=2, holder_area_index=0) == 0.0
+    assert _scored_throw(drop_step=2, holder_area_index=1) == 1.0
+    assert _scored_throw(drop_step=-1, holder_area_index=0) == 1.0
+
+
+def test_a_level0_without_bullet_damage_is_refused_so_no_round_count_can_read_zero() -> None:
+    with pytest.raises(Level1EnvError, match="bullet_damage"):
+        Level1Env(
+            _region_map(),
+            _config(1, opponents="shooting", bullet_damage=False),
+            3,
+            explosive_tables=_tables(),
+            level0=Level0Plug(scripted_level0),
+            hull_field=_fixture_field(),
+        )

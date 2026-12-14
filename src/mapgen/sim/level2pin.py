@@ -21,7 +21,7 @@ not build. A network with a wrong input width fails when it first plays.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -117,6 +117,59 @@ def _current_level1(stored: Mapping[str, Any]) -> fingerprint.Fingerprint:
     return current
 
 
+def intent_limits(run_dir: Path) -> dict[str, dict[str, float]]:
+    """The limits of the intent error for the level-1 run in `run_dir`: the scripted controller's `path_error` on the
+    hold-out maps in the last exam of the level-0 run that holds the pinned checkpoint (its `exams.json`), the same
+    value for every skill setting because that exam has one. That error is the distance to the route point that
+    level 0 is graded against, the quantity the intent trace measures. A run with no level-0 checkpoint or no such
+    exam has no limit, and `aim_error` has none anywhere, because no level-0 exam measures that angle."""
+    from mapgen.sim.curriculum_trainer import EXAMS_NAME, read_exams_file  # noqa: PLC0415
+    from mapgen.sim.level1exam import SETTINGS_SKILLS  # noqa: PLC0415
+
+    try:
+        record = json.loads((run_dir / RUN_INFO_NAME).read_text(encoding="utf-8"))["level0"]["path"]
+        exams = read_exams_file(Path(record).parent.parent / EXAMS_NAME)["exams"]
+        errors = [
+            float(e["holdout"]["scripted"]["path_error"])
+            for e in sorted(exams, key=lambda e: int(e["step"]))
+            if "path_error" in e.get("holdout", {}).get("scripted", {})
+        ]
+    except (OSError, KeyError, TypeError, ValueError):
+        return {}
+    return {s: {"path_error": errors[-1]} for s in SETTINGS_SKILLS} if errors else {}
+
+
+def previous_observations(run_dir: Path) -> dict[str, Any] | None:
+    """The `observations` of the last level-1 exam of the run (`exams/level1_exam.json`), or None without one."""
+    from mapgen.sim import level1exam  # noqa: PLC0415
+
+    try:
+        report = json.loads((run_dir / "exams" / level1exam.RESULTS_NAME).read_text(encoding="utf-8"))
+        observations = report["observations"]
+    except (OSError, KeyError, ValueError):
+        return None
+    return observations if isinstance(observations, dict) else None
+
+
+def _live_level0(run_dir: Path, drawn: Sequence[Any], regions: Sequence[tuple[Any, Any]]) -> Any:
+    """The level 0 that plays the policy's seat in the exam: the scripted one, with the hull field of each region, when
+    the run's level 0 is scripted. A learned level 0 cannot be played in the level-1 environment yet, so the exam runs
+    without one and reports what needs it as not measured."""
+    from mapgen.sim.level0hook import scripted_level0  # noqa: PLC0415
+    from mapgen.sim.level0tables import region_hull_field  # noqa: PLC0415
+    from mapgen.sim.level1env import Level0Plug  # noqa: PLC0415
+    from mapgen.sim.level1exam import LiveLevel0  # noqa: PLC0415
+
+    try:
+        record = json.loads((run_dir / RUN_INFO_NAME).read_text(encoding="utf-8")).get("level0", {})
+    except (OSError, ValueError):
+        record = {}
+    if record.get("path"):
+        return None
+    fields = {id(sim): region_hull_field(region, source) for region, (sim, source) in zip(drawn, regions, strict=True)}
+    return LiveLevel0(Level0Plug(scripted_level0), lambda sim: fields.get(id(sim)))
+
+
 def examine_level1(checkpoint: Path) -> list[str]:
     """The level-1 exam, run on `checkpoint` (`RUN/checkpoints/level1-N.msgpack`) over the hold-out regions that the
     config of its run folder names. Returns the rules that fail, as text. The inference benchmark is not run here, so
@@ -150,7 +203,11 @@ def examine_level1(checkpoint: Path) -> list[str]:
             inference_p99_ms=0.0,
             config=level1,
             tables_for=explosive_tables_for(level1, regions),
+            intent_limits=intent_limits(run_dir),
+            previous_observations=previous_observations(run_dir),
+            level0=_live_level0(run_dir, drawn, regions),
         )
+        level1exam.write(report, run_dir)
     except (OSError, ValueError, TrainerError) as error:
         raise Level2PinError(
             f"the level-1 exam cannot run on {checkpoint}: its run folder needs config.yaml and the warm start "
@@ -224,8 +281,10 @@ __all__ = [
     "Level2PinError",
     "LowerLevels",
     "examine_level1",
+    "intent_limits",
     "parse_lower_levels",
     "pin_level1",
     "pin_lower_levels",
+    "previous_observations",
     "record_lower_levels",
 ]

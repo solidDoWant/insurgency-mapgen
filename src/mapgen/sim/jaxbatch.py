@@ -1884,6 +1884,7 @@ class JaxEngagement:
         theater: str = "stock",
         suppression: bool = False,
         team_kill_credit: bool = False,
+        count_rounds: bool = False,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
@@ -1905,6 +1906,9 @@ class JaxEngagement:
         # With it, the hook state counts the teammates each agent's stray rounds killed (``team_kills``). Off, the
         # state and the step function are those without the count.
         self.team_kill_credit = team_kill_credit
+        # With it, the hook state holds ``rounds_fired`` and ``rounds_hit`` (A, running totals of the rounds each agent
+        # fired and of those that hit), for the exam recordings. Off, the state and the step function are unchanged.
+        self.count_rounds = count_rounds
         self.weapons = tuple(weapons)
         self.params = params
         self.reactions = None if reactions is None else tuple(float(v) for v in reactions)
@@ -1971,6 +1975,9 @@ class JaxEngagement:
         }
         if self.team_kill_credit:
             own["team_kills"] = np.zeros((rounds, count), dtype=np.int32)
+        if self.count_rounds:
+            own["rounds_fired"] = np.zeros((rounds, count), dtype=np.int32)
+            own["rounds_hit"] = np.zeros((rounds, count), dtype=np.int32)
         if self.guns is not None and self._guns is not None:
             own.update({_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds, racking=self.racking).items()})
         if self._bullets is not None:
@@ -2030,7 +2037,7 @@ class JaxEngagement:
         }
         return {**core, "health_estimate": belief}, reading
 
-    def _fight(
+    def _fight(  # noqa: PLR0915
         self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any
     ) -> tuple[State, State]:
         visible_for = jnp.where(sight, own["visible_for"] + TICK, 0.0)
@@ -2095,8 +2102,9 @@ class JaxEngagement:
         hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)
         direct = shot[:, None] & (jnp.arange(count)[None, :] == nearest[:, None])
         core = {**core, "fired_at": jnp.where(has & ~core["round_over"], nearest, -1).astype(jnp.int32)}
+        landed = shot.astype(jnp.int32)
         if self._bullets is not None:
-            core, hits, direct, gained = self._bullet_hits(
+            core, hits, direct, gained, landed = self._bullet_hits(
                 core, own, key=key, guns=guns, tables=tables, has=has, target=nearest, distance=d, blind=blind
             )
             after["aim_group"] = own["aim_group"]
@@ -2110,6 +2118,9 @@ class JaxEngagement:
                     TICK,
                 )
                 core = {**core, "suppression": level}
+        if self.count_rounds:
+            fired_now = jnp.where(has & ~core["round_over"], guns["shots"], 0) if self._guns is not None else landed
+            after.update(self._round_totals(own, fired_now, landed))
         if self._guns is None:
             alive = core["alive"] & ~hits
             after.update(
@@ -2149,6 +2160,14 @@ class JaxEngagement:
             "reached": direct | strays,
         }, after
 
+    @staticmethod
+    def _round_totals(own: State, fired: Any, landed: Any) -> State:
+        """The running totals of the rounds each agent fired and of those that hit."""
+        return {
+            "rounds_fired": own["rounds_fired"] + fired.astype(jnp.int32),
+            "rounds_hit": own["rounds_hit"] + landed.astype(jnp.int32),
+        }
+
     def _bullet_hits(
         self,
         core: State,
@@ -2161,9 +2180,10 @@ class JaxEngagement:
         target: Any,
         distance: Any,
         blind: Any = None,
-    ) -> tuple[State, Any, Any, Any]:
+    ) -> tuple[State, Any, Any, Any, Any]:
         """The switch's direct hits: each round fired at the nearest target takes read health; a target at 0
-        dies. Gives the core with the new health, who died (A) and which shooter reached which agent (A x A)."""
+        dies. Gives the core with the new health, who died (A), which shooter reached which agent (A x A), the
+        suppression gained and how many of each shooter's rounds hit (A)."""
         assert self._bullets is not None
         count = len(self.weapons)
         fired = has & ~core["round_over"]
@@ -2191,7 +2211,7 @@ class JaxEngagement:
             core = {**core, "wounded": health < core["health"]}
         died = core["alive"] & (health <= 0.0)
         direct = (fired & (landed > 0))[:, None] & (jnp.arange(count)[None, :] == target[:, None])
-        return {**core, "health": health}, died, direct, gained
+        return {**core, "health": health}, died, direct, gained, landed
 
     @staticmethod
     def _view_error(core: State, target: Any) -> Any:
