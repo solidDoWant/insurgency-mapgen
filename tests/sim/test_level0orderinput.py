@@ -15,6 +15,7 @@ from mapgen.sim import level0orderinput as oi
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER
 from mapgen.sim.level0env import Level0Config, reset
+from mapgen.sim.level0io import OWN_FEATURES
 from mapgen.sim.level0order import Order
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 from mapgen.sim.trainer import TrainConfig, feature_count, features
@@ -183,7 +184,7 @@ def test_a_reset_without_orders_has_none_and_the_old_width() -> None:
     _, obs = reset(jax.random.key(1), replace(SMALL, orders=False))
     assert obs.order is None
     assert features(obs, False).shape[-1] == feature_count() + obs.ray_dist.shape[-1] * 3
-    assert feature_count(orders=True) - feature_count() == oi.ORDER_FEATURES
+    assert feature_count(orders=True) == OWN_FEATURES + oi.ORDER_FEATURES
 
 
 def test_the_stage_changes_the_episodes_order() -> None:

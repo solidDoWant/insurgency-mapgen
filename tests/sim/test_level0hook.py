@@ -144,9 +144,9 @@ def _params(bias: list[float]) -> dict[str, jax.Array]:
     return {"w": jnp.zeros((LEARNED_ACTION, _width()), jnp.float32), "b": jnp.asarray(bias, jnp.float32)}
 
 
-# Move along +x and fire, or along -x and hold fire.
-EAST_FIRING = [1.0, 0.0, 0.0, 0.0, 1.0]
-WEST_HOLDING = [-1.0, 0.0, 0.0, 0.0, -1.0]
+# Move along +x and fire, or along -x and hold fire (the level-0 trainer's action: move, view, then the choices).
+EAST_FIRING = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+WEST_HOLDING = [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 
 @functools.cache

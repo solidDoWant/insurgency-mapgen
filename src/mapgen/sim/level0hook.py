@@ -22,8 +22,10 @@ batch's policy hook: after the policies decide, it reads each learner's order fr
 bots (``motor_driven`` in the core state), and their rounds leave only when level 0 fires (``fire_hold``). The other
 teams stay on the batch's own walk.
 
-`learned_level0` is a level 0 with parameters: the `LEARNED_ACTION` outputs of a network `apply(params, own, order)`
-(which reads `level0_features`) set the move point, the view change and the fire; the rest of the order passes through.
+`learned_level0` is a level 0 with parameters: a network `apply(params, own, order)` reads `level0_features` and
+gives the outputs of the level-0 trainer's network, decoded as the trainer decodes them (both from
+`mapgen.sim.level0io`, so the network reads and writes here what it trained on). The move, the view change and the
+choices come from it; the order's speed, aim, throw and pickup pass through.
 
 The functions of a level 0 work on one bot's arrays (no leading axis); `jax.vmap` plays them over bots.
 """
@@ -60,6 +62,7 @@ from mapgen.sim.level0env import (
     eye_height,
     leaned_points,
 )
+from mapgen.sim.level0io import ACTION, LEAN_CHOICES, Level0Input, action_intents, level0_features
 from mapgen.sim.level0order import (
     DRAW_SECONDS,
     KEPT,
@@ -72,36 +75,12 @@ from mapgen.sim.level0order import (
     same_primitive,
     to_intents,
 )
-from mapgen.sim.level0orderinput import order_features
-from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.policy import TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
-# The outputs of a learned level 0: the move as x and y offsets of the bot (`MOVE_SCALE` units each), the view
-# change in yaw and pitch (`VIEW_SCALE` degrees each) and the fire (above 0 fires).
-LEARNED_ACTION: Final = 5
-MOVE_SCALE: Final = 200.0
-VIEW_SCALE: Final = 30.0
-# The rounds of a full magazine of the commonest rifle, the scale of the ammunition estimate.
-AMMO_SCALE: Final = 30.0
-
-
-class Level0Input(NamedTuple):
-    """What one bot knows of itself for level 0: all of it the bot's own, nothing of an enemy."""
-
-    position: Any  # 3
-    view: Any  # 2: yaw and pitch, degrees
-    velocity: Any  # 3: units per second
-    crouched: Any
-    ammo_estimate: Any  # the bot's own estimate of the rounds in its gun
-    reloading: Any
-    weapon_ready: Any  # the weapon is raised and can fire
-    rays: Any  # the ray ring (`mapgen.sim.rays`), one row per ray
-    now: Any  # seconds since the round began
-    sprint_time: Any  # seconds sprinted without a break
-    round_by_round: Any  # the held weapon loads one round at a time
-    throw_point: Any  # 3: the point of the area the order throws at (the bot's position with no throw)
-    draw_seconds: Any = DRAW_SECONDS  # the held weapon's draw time
+# The outputs of a learned level 0: the level-0 trainer's action without the lean and crouch choices
+# (`mapgen.sim.level0io.ACTION`; a network trained with them gives those columns too).
+LEARNED_ACTION: Final = ACTION
 
 
 class Level0Carry(NamedTuple):
@@ -231,20 +210,6 @@ def delayed_order(queue: Any, order: Order) -> tuple[Order, Any]:
     return out, rest
 
 
-def level0_features(own: Level0Input, order: Order) -> jax.Array:
-    """The flat input of a learned level 0 for one bot: its own state, scaled to about 1, then the order in level
-    0's one order encoding (`mapgen.sim.level0orderinput.order_features`)."""
-    parts = [
-        jnp.asarray(own.velocity, jnp.float32) / MAX_SPEED,
-        jnp.asarray(own.view, jnp.float32) / 180.0,
-        jnp.stack([own.crouched, own.reloading, own.weapon_ready]).astype(jnp.float32),
-        jnp.asarray(own.ammo_estimate, jnp.float32)[None] / AMMO_SCALE,
-        jnp.ravel(jnp.asarray(own.rays, jnp.float32)),
-        jnp.asarray(order_features(order, own.position), jnp.float32),
-    ]
-    return jnp.concatenate(parts)
-
-
 def own_rays(field: HullField | None, position: Any, yaw: Any, count: int) -> jax.Array:
     """P x `count` x 3: the ray ring (`mapgen.sim.rays`: distance, floor and crouch gain of each ray, the first
     along the view) of bots at `position` (P x 3) looking along `yaw` (P, degrees) on `field`. Without a field the
@@ -258,30 +223,54 @@ def own_rays(field: HullField | None, position: Any, yaw: Any, count: int) -> ja
     return jnp.stack([dist, floor, low], axis=-1).astype(jnp.float32)
 
 
+def learned_intents(action: Any, own: Level0Input, order: Order) -> IntentArrays:
+    """One bot's intents from a network output `action` under `order`: the move, the view change, fire, the
+    primitive (a peek about the order's primitive point), its side, reload and, when the action has their columns,
+    slide, lean and crouch, decoded as the level-0 trainer decodes them (`mapgen.sim.level0io.action_intents`). The
+    order's speed, aim target, primitive hold, throw and pickup pass through."""
+    decoded = jax.tree.map(
+        lambda leaf: leaf[0],
+        action_intents(
+            jnp.asarray(own.position)[None], jnp.asarray(action)[None], lambda: jnp.asarray(order.primitive_point)[None]
+        ),
+    )
+    taken = {
+        name: getattr(decoded, name)
+        for name in (
+            "has_move_point",
+            "move_point",
+            "view_change",
+            "fire",
+            "primitive",
+            "primitive_point",
+            "primitive_side",
+            "reload",
+            "slide",
+            "lean",
+            "crouch",
+        )
+        # An action without the crouch column leaves the order's stance.
+        if getattr(decoded, name) is not None and (name != "crouch" or action.shape[-1] > ACTION + LEAN_CHOICES)
+    }
+    return to_intents(order)._replace(move_to=jnp.int32(-1), **taken)
+
+
 def learned_level0(apply: Callable[[Any, Level0Input, Order], jax.Array]) -> Level0:
-    """A level 0 whose network `apply(params, own, order)` gives the `LEARNED_ACTION` outputs (a network builds its
-    input with `level0_features`).
-    The move, view change and fire come from the network; the stance, speed, aim target, primitive, reload and throw
-    of the order pass through. Its carry is the last output, so a network may read what it chose before."""
+    """A level 0 whose network `apply(params, own, order)` gives the level-0 trainer's action (a network builds its
+    input with `level0_features`), decoded by `learned_intents`. Its carry is the last output, so a network may read
+    what it chose before."""
 
     def level0(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
         del carry
         action = apply(params, own, order)
-        intents = to_intents(order)._replace(
-            move_to=jnp.int32(-1),
-            has_move_point=jnp.bool_(True),
-            move_point=own.position + jnp.concatenate([action[:2] * MOVE_SCALE, jnp.zeros(1, jnp.float32)]),
-            view_change=(action[2:4] * VIEW_SCALE).astype(jnp.float32),
-            fire=action[4] > 0.0,
-        )
-        return intents, action
+        return learned_intents(action, own, order), action
 
     return level0
 
 
-def learned_carry() -> jax.Array:
-    """The carry of a learned level 0 before its first step: no output yet."""
-    return jnp.zeros(LEARNED_ACTION, jnp.float32)
+def learned_carry(width: int = LEARNED_ACTION) -> jax.Array:
+    """The carry of a learned level 0 with `width` outputs before its first step: no output yet."""
+    return jnp.zeros(width, jnp.float32)
 
 
 def _order_of(intents: IntentArrays) -> Order:
@@ -602,6 +591,7 @@ __all__ = [
     "frozen_level0",
     "latency_steps",
     "learned_carry",
+    "learned_intents",
     "learned_level0",
     "level0_carry",
     "level0_features",

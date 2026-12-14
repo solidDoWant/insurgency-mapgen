@@ -1,0 +1,128 @@
+"""Level 0 reads and writes the same under level 1 as in its own trainer with orders on."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim import fingerprint, level0env
+from mapgen.sim.level0env import Level0Config, Observation, reset, scripted_policy, step
+from mapgen.sim.level0hook import Level0Input, learned_intents, level0_features
+from mapgen.sim.level0io import ACTION, CROUCH_CHOICES, LEAN_CHOICES
+from mapgen.sim.trainer import TrainConfig, features, to_intent
+
+ORDERED = Level0Config(batch=4, episode_seconds=1.0, map_seeds=2, orders=True, rays=8, guns="full", crouch=True)
+PLAIN = Level0Config(batch=4, episode_seconds=1.0, map_seeds=2, rays=8)
+
+
+def _moving(config: Level0Config) -> tuple[level0env.Level0State, Observation]:
+    """Episodes a few steps in, so the bot has a velocity and a view of its own."""
+    state, obs = reset(jax.random.key(5), config)
+    for key in jax.random.split(jax.random.key(6), 6):
+        result = step(state, scripted_policy(obs, key))
+        state, obs = result.state, result.observation
+    return state, obs
+
+
+def _hook_input(state: level0env.Level0State, obs: Observation, bot: int) -> Level0Input:
+    """One bot's input as the level-1 hook fills it: its place, view, velocity, stance, gun and ray ring."""
+    learner = jax.tree.map(lambda a: a[bot, level0env.LEARNER], state.motors)
+    return Level0Input(
+        position=learner.position,
+        view=jnp.stack([learner.yaw, learner.pitch]),
+        velocity=state.velocity[bot],
+        crouched=level0env.is_crouched(learner),
+        ammo_estimate=obs.ammo_estimate[bot],
+        reloading=obs.reloading[bot],
+        weapon_ready=jnp.bool_(True),
+        rays=jnp.stack([obs.ray_dist[bot], obs.ray_floor[bot], obs.ray_low[bot]], axis=-1),
+        now=obs.time[bot],
+        sprint_time=jnp.float32(0.0),
+        round_by_round=jnp.bool_(False),
+        throw_point=learner.position,
+    )
+
+
+def _bot(tree: Any, bot: int) -> Any:
+    return jax.tree.map(lambda leaf: leaf[bot], tree)
+
+
+def test_with_orders_the_trainer_reads_the_input_the_hook_builds_from_the_same_state_and_order() -> None:
+    state, obs = _moving(ORDERED)
+    trained = np.asarray(features(obs, False))
+    assert float(np.abs(np.asarray(state.velocity)).max()) > 0.0
+    for bot in range(ORDERED.batch):
+        hooked = np.asarray(level0_features(_hook_input(state, obs, bot), _bot(obs.order, bot)))
+        assert trained[bot].tobytes() == hooked.tobytes(), bot
+
+
+def test_the_trainer_and_the_hook_decode_an_action_to_the_same_intents() -> None:
+    state, obs = _moving(ORDERED)
+    width = ACTION + LEAN_CHOICES + CROUCH_CHOICES
+    action = jax.random.uniform(jax.random.key(9), (ORDERED.batch, width), minval=-1.0, maxval=1.5)
+    trained = to_intent(obs, action)
+    for bot in range(ORDERED.batch):
+        hooked = learned_intents(action[bot], _hook_input(state, obs, bot), _bot(obs.order, bot))
+        for name in (
+            "move_point",
+            "view_change",
+            "fire",
+            "primitive",
+            "primitive_point",
+            "primitive_side",
+            "reload",
+            "slide",
+            "lean",
+            "crouch",
+        ):
+            expected = np.asarray(getattr(trained, name)[bot])
+            assert np.asarray(getattr(hooked, name)).tobytes() == expected.tobytes(), (bot, name)
+
+
+@pytest.mark.parametrize("switch", ["senses", "episode_loadout", "ladder_training"])
+def test_orders_refuse_a_switch_whose_input_level1_cannot_give(switch: str) -> None:
+    TrainConfig.model_validate({switch: True})
+    with pytest.raises(ValueError, match=switch):
+        TrainConfig.model_validate({"orders": True, switch: True})
+
+
+def test_orders_keep_the_switches_the_level1_hook_plays() -> None:
+    TrainConfig(orders=True, lean=True, crouch=True, weapon_lowering=True)
+
+
+def test_an_order_checkpoint_of_the_old_layout_reads_retrain(tmp_path: Path) -> None:
+    config = TrainConfig(orders=True)
+    old = fingerprint.level0_fingerprint(config)
+    old["layout"]["order_interface"] = 1
+    checkpoint = tmp_path / "step-00000001.msgpack"
+    fingerprint.write_sidecar(checkpoint, old)
+    assert fingerprint.order_interface_refusal(checkpoint, config) is not None
+    verdict = fingerprint.compare(old, fingerprint.level0_fingerprint(config))
+    assert verdict == fingerprint.Verdict("retrain", ("order_interface",))
+
+
+def _digest(*arrays: Any) -> str:
+    """Floats rounded to 4 places (they come from a separately compiled program), the rest as they are."""
+    hasher = hashlib.sha256()
+    for array in arrays:
+        value = np.asarray(array)
+        hasher.update(np.round(value, 4).tobytes() if value.dtype.kind == "f" else value.tobytes())
+    return hasher.hexdigest()
+
+
+# What the trainer read and decoded without orders before the order-mode input existed.
+PLAIN_DIGEST = "66f7f9fd415f3b8aa057d6e7d7f7b82084f503ad7caec66e3df7ab06e0baa71a"
+
+
+def test_without_orders_the_trainer_input_and_decode_are_unchanged() -> None:
+    _, obs = _moving(PLAIN)
+    action = jax.random.uniform(jax.random.key(9), (PLAIN.batch, ACTION), minval=-1.0, maxval=1.5)
+    intents = to_intent(obs, action)
+    leaves = [leaf for leaf in jax.tree.leaves(intents) if leaf is not None]
+    assert _digest(features(obs, True), *leaves) == PLAIN_DIGEST

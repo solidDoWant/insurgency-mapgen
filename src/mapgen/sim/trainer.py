@@ -87,6 +87,7 @@ from mapgen.sim import (
     episode_record,
     fingerprint,
     level0env,
+    level0io,
     level0orderinput,
     level0tables,
     movementexam,
@@ -119,15 +120,10 @@ from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.heartbeat import write_bytes_atomic
 from mapgen.sim.jaxcache import drain_compiles
 from mapgen.sim.jaxmotor import (
-    LEAN_LEFT,
-    LEAN_NONE,
-    LEAN_RIGHT,
-    NO_PRIMITIVE,
     PEEK,
     PIE_CORNER,
     RAISE_SECONDS,
     IntentArrays,
-    idle_intents,
 )
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy
 from mapgen.sim.level0exam import exam_config
@@ -190,6 +186,10 @@ URGENCY_FEATURES: Final = 1
 LADDER_FEATURES: Final = 4
 # The inputs of `orders`: the episode's order (`mapgen.sim.level0orderinput.order_features`).
 ORDER_FEATURES: Final = level0orderinput.ORDER_FEATURES
+# The switches whose inputs level 1 cannot give level 0, so a run with `orders` refuses them: `senses` reads the
+# target's share in sight and the gun's magazines and shot wait, `episode_loadout` the target's armour, and
+# `ladder_training` the route's next link. `urgency` is refused on its own.
+ORDER_REFUSED_SWITCHES: Final = ("senses", "episode_loadout", "ladder_training")
 # The gun inputs' scales: rounds, spare magazines and seconds of wait (a longer wait reads the same).
 AMMO_SCALE: Final = 30.0
 MAGAZINE_SCALE: Final = 8.0
@@ -214,7 +214,11 @@ def feature_count(
 ) -> int:
     """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`, the
     ammo and armour inputs when `episode_loadout`, the urgency input when `urgency` and the next link's inputs when
-    `ladders` and the order's inputs when `orders` and the launcher's when `launcher`."""
+    `ladders` and the order's inputs when `orders` and the launcher's when `launcher`. With `orders` the input is
+    level 0's own one (`level0io.level0_features`: the bot's own state, the launcher's inputs when `launcher`,
+    and the order) and the other switches add nothing."""
+    if orders:
+        return level0io.OWN_FEATURES + (LAUNCHER_FEATURES if launcher else 0) + ORDER_FEATURES
     return (
         FEATURES
         + (SENSE_FEATURES if senses else 0)
@@ -227,23 +231,24 @@ def feature_count(
     )
 
 
-MOVE: Final = 3
-VIEW: Final = 2  # the yaw and pitch change of the tick, in units of `episode_record.VIEW_SCALE` degrees
-GAUSSIAN: Final = MOVE + VIEW
-CHOICES: Final = 5  # fire, peek, pie corner, side (set: right, clear: left), reload
-ACTION: Final = GAUSSIAN + CHOICES
+# The action layout is level 0's one output (`mapgen.sim.level0io`), which the level-1 hook decodes the same way.
+MOVE: Final = level0io.MOVE
+VIEW: Final = level0io.VIEW  # the yaw and pitch change of the tick, in units of `episode_record.VIEW_SCALE` degrees
+GAUSSIAN: Final = level0io.GAUSSIAN
+CHOICES: Final = level0io.CHOICES  # fire, peek, pie corner, side (set: right, clear: left), reload
+ACTION: Final = level0io.ACTION
 # The choices after `ACTION` that a policy with `lean` on also makes: slide, lean left, lean right. The slide bit
 # comes first so the columns keep the place `to_intent` reads them from; the environment drops a slide unless the
 # stage's `slide` switch is on.
-LEAN_CHOICES: Final = 3
+LEAN_CHOICES: Final = level0io.LEAN_CHOICES
 # The crouch choice a policy with `crouch` on also makes, after the `LEAN_CHOICES` columns (which the environment
 # ignores unless its `lean` switch is on).
-CROUCH_CHOICES: Final = 1
+CROUCH_CHOICES: Final = level0io.CROUCH_CHOICES
 # The choice a policy with a `launcher` also makes, after the crouch column (the lean and crouch columns stay, so the
 # switch column has one place): put the launcher away (clear) or take it out (set).
-SWITCH_CHOICES: Final = 1
+SWITCH_CHOICES: Final = level0io.SWITCH_CHOICES
 # The extra inputs of `TrainConfig.launcher`: the launcher is out, and a switch is still under way.
-LAUNCHER_FEATURES: Final = 2
+LAUNCHER_FEATURES: Final = level0io.LAUNCHER_FEATURES
 LOG_2PI_E: Final = math.log(2 * math.pi * math.e)
 
 
@@ -621,13 +626,8 @@ class TrainConfig(BaseModel):
             raise ValueError("extra regions need ladder_training and a corpus or region_files")
         if set(self.extra_region_maps) & set(STOCK_MAPS):
             raise ValueError("extra_region_maps must name maps outside the stock maps")
-        # A saved config lists every key at its default, so only a changed value counts as asking for the term.
-        if self.orders and (
-            given := [k for k in TACTIC_CONFIG_KEYS if getattr(self, k) != self.model_fields[k].default]
-        ):
-            raise ValueError(f"orders is on and the reward has no tactic terms; remove {given} from the config")
-        if self.orders and self.urgency:
-            raise ValueError("orders and urgency cannot both be on: urgency stops at level 1, the order has no urgency")
+        if self.orders:
+            self._check_orders()
         if max(self.level2_attackers, self.level2_defenders) > self.max_team_bots:
             raise ValueError(f"level2_attackers and level2_defenders are at most max_team_bots ({self.max_team_bots})")
         if self.level2 and self.curriculum != "level2":
@@ -645,6 +645,18 @@ class TrainConfig(BaseModel):
         if self.rollout_episodes % self.ppo_minibatches:
             raise ValueError(f"ppo_minibatches ({self.ppo_minibatches}) must divide rollout_episodes")
         return self
+
+    def _check_orders(self) -> None:
+        """Refuse what a run with `orders` cannot have: tactic terms, urgency and the switches level 1 cannot feed."""
+        # A saved config lists every key at its default, so only a changed value counts as asking for the term.
+        if given := [k for k in TACTIC_CONFIG_KEYS if getattr(self, k) != self.model_fields[k].default]:
+            raise ValueError(f"orders is on and the reward has no tactic terms; remove {given} from the config")
+        if self.urgency:
+            raise ValueError("orders and urgency cannot both be on: urgency stops at level 1, the order has no urgency")
+        if named := [k for k in ORDER_REFUSED_SWITCHES if getattr(self, k)]:
+            raise ValueError(
+                f"orders is on and {named} read what level 1 cannot give level 0 (a target or a route); turn them off"
+            )
 
     @property
     def steps(self) -> int:
@@ -735,7 +747,12 @@ def _launcher_features(obs: Observation) -> list[Any]:
 def features(obs: Observation, senses: bool = False) -> Any:
     """The network input of each observation in a batch: `feature_count(senses)` numbers. The target is where the
     bot saw it `tracking_lag` seconds ago, never where it is now. With `senses` the input ends with the bot's own
-    speed (in run speeds), its on-ground flag, the share of the target in sight and its last choice bits."""
+    speed (in run speeds), its on-ground flag, the share of the target in sight and its last choice bits.
+
+    With an order in the observation (`orders` on) the input is what level 0 reads under level 1, built by the same
+    function (`level0io.level0_features`): the bot's own state and the order, nothing else."""
+    if obs.order is not None:
+        return level0io.level0_features(level0_input(obs), obs.order)
 
     def relative(point: Any) -> Any:
         return (point - obs.position) / SCALE
@@ -772,9 +789,32 @@ def features(obs: Observation, senses: bool = False) -> Any:
         parts.append(jnp.asarray(obs.urgency, jnp.float32)[..., None])
     if obs.next_link is not None:
         parts.append(obs.next_link)
-    if obs.order is not None:
-        parts.append(level0orderinput.order_features(obs.order, obs.position))
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
+
+
+def level0_input(obs: Observation) -> level0io.Level0Input:
+    """The `level0io.Level0Input` of each observation in a batch of a run with `orders`: the bot's own state as the
+    level-1 hook fills it. A stage with no gun reads no rounds and no reload; without the weapon-lowering switch the
+    weapon is always ready."""
+    batch = obs.time.shape
+    none = jnp.zeros(batch, jnp.float32)
+    rays = jnp.stack([obs.ray_dist, obs.ray_floor, obs.ray_low], axis=-1)
+    return level0io.Level0Input(
+        position=obs.position,
+        view=jnp.stack([obs.yaw, obs.pitch], axis=-1),
+        velocity=obs.velocity,
+        crouched=obs.crouched,
+        ammo_estimate=none if obs.ammo_estimate is None else obs.ammo_estimate,
+        reloading=jnp.zeros(batch, jnp.bool_) if obs.reloading is None else obs.reloading,
+        weapon_ready=jnp.ones(batch, jnp.bool_) if obs.weapon_wait is None else obs.weapon_wait <= 0.0,
+        rays=rays,
+        now=obs.time,
+        sprint_time=none,
+        round_by_round=jnp.zeros(batch, jnp.bool_),
+        throw_point=obs.position,
+        launcher_out=obs.launcher_out,
+        launcher_switching=obs.launcher_switching,
+    )
 
 
 def positional_bits(actions: IntentArrays) -> Any:
@@ -822,7 +862,8 @@ def teacher_rollout(
 
 
 def to_intent(obs: Observation, action: Any, *, crouch: bool = True) -> IntentArrays:
-    """The level-0 intents of a batch of actions: move to an offset of the bot, turn the view, fire.
+    """The level-0 intents of a batch of actions: move to an offset of the bot, turn the view, fire. The decode is
+    level 0's one decode (`level0io.action_intents`), which the level-1 hook uses too.
 
     The intent always names the target: the motor holds the view still for the reaction time after it first
     appears and fires only with the view on it. A peek (about where the target was seen) or a pie corner
@@ -835,32 +876,17 @@ def to_intent(obs: Observation, action: Any, *, crouch: bool = True) -> IntentAr
     switch is on. One more after those (`CROUCH_CHOICES`) asks to crouch (read only with `crouch` on: a policy with
     a launcher but no crouch has the column and the motor never sees it), and one more (`SWITCH_CHOICES`) asks for
     the launcher out (set) or away (clear). The usual `ACTION` columns decode as before.
+
+    A peek is about the line to where the target was seen; with an order (`orders` on) about the order's primitive
+    point, as under level 1, which gives level 0 no target.
     """
-    lean = None
-    if action.shape[1] >= ACTION + LEAN_CHOICES:
-        left, right = action[:, ACTION + 1] > 0.5, action[:, ACTION + 2] > 0.5
-        lean = jnp.where(left & ~right, LEAN_LEFT, jnp.where(right & ~left, LEAN_RIGHT, LEAN_NONE)).astype(jnp.int32)
-    asked_crouch = crouch and action.shape[1] > ACTION + LEAN_CHOICES
-    crouch_bit = action[:, ACTION + LEAN_CHOICES] > 0.5 if asked_crouch else None
-    switch_at = ACTION + LEAN_CHOICES + CROUCH_CHOICES
-    switch = action[:, switch_at] > 0.5 if action.shape[1] > switch_at else None
-    batch = action.shape[0]
-    point = obs.position + action[:, :MOVE] * SCALE
-    peek, pie = action[:, GAUSSIAN + 1] > 0.5, action[:, GAUSSIAN + 2] > 0.5
-    return idle_intents(batch)._replace(
-        has_move_point=jnp.ones(batch, jnp.bool_),
-        move_point=point,
-        aim_at=jnp.full(batch, TARGET, jnp.int32),
-        view_change=(action[:, MOVE:GAUSSIAN] * episode_record.VIEW_SCALE).astype(jnp.float32),
-        fire=action[:, GAUSSIAN] > 0.5,
-        primitive=jnp.where(pie, PIE_CORNER, jnp.where(peek, PEEK, NO_PRIMITIVE)).astype(jnp.int32),
-        primitive_point=jnp.where(pie[:, None], point, level0env.peek_line_point(obs)),
-        primitive_side=jnp.where(action[:, GAUSSIAN + 3] > 0.5, 1, -1).astype(jnp.int32),
-        reload=action[:, GAUSSIAN + 4] > 0.5,
-        slide=action[:, ACTION] > 0.5 if action.shape[1] > ACTION else jnp.zeros(batch, jnp.bool_),
-        lean=lean,
-        **({} if crouch_bit is None else {"crouch": crouch_bit}),
-        switch=switch,
+    order = obs.order
+    return level0io.action_intents(
+        obs.position,
+        action,
+        (lambda: level0env.peek_line_point(obs)) if order is None else (lambda: order.primitive_point),
+        lambda batch: jnp.full(batch, TARGET, jnp.int32),
+        crouch=crouch,
     )
 
 
@@ -1213,12 +1239,15 @@ def level0_net(c: TrainConfig) -> Level0Net:
         activation=c.activation,
         layer_norm=c.layer_norm,
         rays=c.rays,
-        after_rays=(SENSE_FEATURES if c.senses else 0)
-        + (WEAPON_FEATURES if c.weapon_lowering else 0)
-        + (LOADOUT_FEATURES if c.episode_loadout else 0)
-        + (URGENCY_FEATURES if c.urgency else 0)
-        + (LADDER_FEATURES if c.ladder_training else 0)
-        + (ORDER_FEATURES if c.orders else 0)
+        after_rays=(
+            ORDER_FEATURES
+            if c.orders
+            else (SENSE_FEATURES if c.senses else 0)
+            + (WEAPON_FEATURES if c.weapon_lowering else 0)
+            + (LOADOUT_FEATURES if c.episode_loadout else 0)
+            + (URGENCY_FEATURES if c.urgency else 0)
+            + (LADDER_FEATURES if c.ladder_training else 0)
+        )
         + (LAUNCHER_FEATURES if c.launcher is not None else 0),
         ring_encoder=c.ring_encoder,
         extra_choices=extra_choices(c),
