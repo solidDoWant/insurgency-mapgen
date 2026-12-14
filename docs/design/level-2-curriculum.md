@@ -92,7 +92,7 @@ The sources are in code, in `mapgen.sim.observation_sources`. `tests/sim/test_ob
 
 The commander sees only what its bots report (item 10, information knobs). One decision reads:
 
-- **Its own bots,** one token each: position, nav area, health, alive or dead, the time to respawn, the current group and order, the skill knobs of the bot (the level-0 knobs and the level-1 inputs), the kit, the ammo estimate and the number of magazines (the bot's own estimate, never the true count).
+- **Its own bots,** one token each: position, nav area, health, alive or dead, the time to respawn, the current group and order, the skill knobs of the bot (the level-0 knobs and the level-1 inputs), the kit block of its gun (only the columns the simulator plays; `Level2Config.kit_stats`), the ammo estimate and the number of magazines (the bot's own estimate, never the true count).
 - **Known enemies,** one token each: the last reported position and the time since that report. A report arrives after the `report_delay` knob, and is lost with the chance `report_drop`.
 - **The objective:** the active stage, its kind, the capture progress, whether a counterattack runs, the time left on the clock, and the stages left.
 - **Counts:** own bots alive, own waves left, and the number of enemies reported in the last 10 seconds. The true enemy count is not an input, because a player does not see it.
