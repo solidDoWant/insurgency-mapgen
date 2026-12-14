@@ -65,7 +65,7 @@ from mapgen.sim.level0order import (
     KEPT,
     PICKUP_NONE,
     Order,
-    OrderContext,
+    order_context,
     order_from_intents,
     resolve,
     row_one_hot,
@@ -158,18 +158,19 @@ def under_order_rules(level0: Level0) -> Level0:
 
     def ruled(params: Any, carry: Level0Carry, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
         now = jnp.asarray(own.now, jnp.float32)
-        ctx = OrderContext(
+        ctx = order_context(
             now=now,
             position=own.position,
             round_by_round=own.round_by_round,
-            weapon_lowered=~jnp.asarray(own.weapon_ready),
-            draw_ready_at=carry.draw_ready_at,
-            throw_point=jnp.where(carry.throwing, carry.throw_point, own.throw_point),
+            weapon_ready=own.weapon_ready,
             sprint_time=own.sprint_time,
+            reloading=own.reloading,
+            throw_point=own.throw_point,
+            draw_ready_at=carry.draw_ready_at,
             throwing=carry.throwing,
             throw_kind=carry.throw_kind,
             throw_area=carry.throw_area,
-            reloading=own.reloading,
+            carried_throw_point=carry.throw_point,
         )
         applied, flag, row = resolve(order, ctx)
         intents, net = level0(params, carry.net, own, applied)

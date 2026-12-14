@@ -31,7 +31,7 @@ SCHEMA_NAME: Final = "checkpoint-fingerprint"
 SCHEMA_VERSION: Final = 1
 SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # The order input of a level-0 network that takes orders (`TrainConfig.orders`); a network that does not records 0.
-ORDER_INTERFACE_VERSION: Final = 1
+ORDER_INTERFACE_VERSION: Final = 2
 
 if TYPE_CHECKING:
     from mapgen.sim.level1env import Level1Config
@@ -312,9 +312,10 @@ def order_interface_refusal(checkpoint: Path, config: TrainConfig) -> str | None
     found = None if stored is None else stored.get("layout", {}).get("order_interface")
     if found == ORDER_INTERFACE_VERSION:
         return None
+    what = "the observation without orders" if not found else f"order interface {found!r}"
     return (
-        f"{checkpoint} was trained on the observation without orders (order interface {found!r}, this run "
-        f"needs {ORDER_INTERFACE_VERSION}): train the level-0 stages again"
+        f"{checkpoint} was trained on {what}, this run needs order interface {ORDER_INTERFACE_VERSION}: "
+        "train the level-0 stages again"
     )
 
 

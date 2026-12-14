@@ -100,6 +100,39 @@ def ordered_speed(order: Order) -> Any:
     return jnp.where(order.crouch, crouch_gait, speed)
 
 
+def order_context(
+    *,
+    now: Any,
+    position: Any,
+    round_by_round: Any,
+    weapon_ready: Any,
+    sprint_time: Any,
+    reloading: Any,
+    throw_point: Any,
+    draw_ready_at: Any,
+    throwing: Any,
+    throw_kind: Any,
+    throw_area: Any,
+    carried_throw_point: Any,
+) -> OrderContext:
+    """The context the rows read, from what the bot knows (`throw_point`: the point of the area the order throws at,
+    the bot's position with no throw) and the carry (`throwing`, its kind and area, where it goes, and when the gun
+    is drawn again). The one place that builds it, for the hook and the level-0 environment."""
+    return OrderContext(
+        now=now,
+        position=position,
+        round_by_round=round_by_round,
+        weapon_lowered=~jnp.asarray(weapon_ready),
+        draw_ready_at=draw_ready_at,
+        throw_point=jnp.where(throwing, carried_throw_point, throw_point),
+        sprint_time=sprint_time,
+        throwing=throwing,
+        throw_kind=throw_kind,
+        throw_area=throw_area,
+        reloading=reloading,
+    )
+
+
 def order_from_intents(
     intents: IntentArrays, *, primitive_hold: Any, has_pickup: Any, pickup_point: Any, pickup_status: Any
 ) -> Order:
@@ -436,6 +469,7 @@ __all__ = [
     "ROW_WIDTH",
     "Order",
     "OrderContext",
+    "order_context",
     "order_from_intents",
     "resolve",
     "row_one_hot",

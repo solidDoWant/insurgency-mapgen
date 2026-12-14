@@ -517,6 +517,10 @@ class Observation(NamedTuple):
     # With `Level0Config.ladder_training` (else None): 4 numbers about the link the route takes next: 1 when it is a
     # ladder (else 0), then its horizontal direction (a unit vector) and +1 for a climb up or -1 down (0 off a ladder).
     next_link: Any = None
+    # With `Level0Config.orders` (else None): the flag (`level0order.KEPT`, `CHANGED` or `DROPPED`) and the
+    # `level0order.ROW_WIDTH` one-hot of the conflict rows that changed `order` this step.
+    conflict_flag: Any = None
+    conflict_rows: Any = None
 
 
 class Level0State(NamedTuple):
@@ -1290,6 +1294,8 @@ class MapKnowledge(NamedTuple):
     has_target: Any
     urgency: Any = None  # the command's weight of time against risk (None without `Level0Config.urgency`)
     order: Any = None  # the episode's order (None without `Level0Config.orders`)
+    conflict_flag: Any = None  # the flag of the rows applied to `order` (None without `orders`)
+    conflict_rows: Any = None  # the row one-hot of the rows applied to `order` (None without `orders`)
     next_link: Any = None  # 4: the route's next link is a ladder, its horizontal direction and up (+1) or down (-1)
 
 
@@ -1309,10 +1315,41 @@ class HostView(NamedTuple):
     target_visible: Any
 
 
+def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
+    """One episode's order after the conflict rows (`level0order.resolve`), its flag and its row one-hot: what the
+    net is shown and the motor plays. `state.order` stays the order as drawn. The bot's gun and motor give the state
+    the rows read; no throw is under way, as the environment has no throws. The sampler already resolved the order
+    once for a bot with nothing under way, so the rows that fire at the start of an episode show `KEPT` here: the
+    flag and rows report what the state of this step changes."""
+    learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
+    if state.gun is None:
+        reloading = by_round = jnp.bool_(False)
+    else:
+        reloading = level0guns.observe(state.gun_table, state.gun)[1]
+        by_round = state.gun_table.by_round[state.gun["kit"][0]]
+    ready = jnp.bool_(True) if learner.weapon_ready_at is None else learner.weapon_ready_at <= state.time
+    context = level0order.order_context(
+        now=jnp.asarray(state.time, jnp.float32),
+        position=learner.position,
+        round_by_round=by_round,
+        weapon_ready=ready,
+        sprint_time=learner.sprint_time,
+        reloading=reloading,
+        throw_point=learner.position,
+        draw_ready_at=jnp.float32(-1.0),
+        throwing=jnp.bool_(False),
+        throw_kind=jnp.int32(-1),
+        throw_area=jnp.int32(-1),
+        carried_throw_point=learner.position,
+    )
+    return level0order.resolve(state.order, context)
+
+
 def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
     """What the learner of `state` knows now: the one place that reads the world for its observation. With
     `exposed` false the exposure is left 0, for a caller that fills it in for the whole batch at once."""
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
+    order, flag, rows = (None, None, None) if state.order is None else resolved_order(state)
     return Knowledge(
         own=OwnState(
             position=learner.position,
@@ -1351,7 +1388,9 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             route_point=_route_point(state.route, state.route_arc, _pace(state) * state.time),
             has_target=state.has_target,
             urgency=state.urgency,
-            order=state.order,
+            order=order,
+            conflict_flag=flag,
+            conflict_rows=rows,
             next_link=None if state.climb_link is None else _next_link(state),
         ),
     )
@@ -1418,6 +1457,8 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         weapon_wait=own.weapon_wait,
         urgency=ground.urgency,
         order=ground.order,
+        conflict_flag=ground.conflict_flag,
+        conflict_rows=ground.conflict_rows,
         next_link=ground.next_link,
     )
 
@@ -1755,7 +1796,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         k_learner,
         hits=_episode_hits(state),
         # An ordered peek holds for the order's hold; without orders it holds for the motor's default.
-        peek_hold=None if state.order is None else state.order.primitive_hold,
+        peek_hold=None if state.order is None else resolved_order(state)[0].primitive_hold,
         **lowering,
     )._replace(tracking_lag=before.tracking_lag)
     target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
