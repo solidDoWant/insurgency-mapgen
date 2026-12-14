@@ -573,7 +573,7 @@ A cell gives the objective success (the share of the map's objectives the attack
 - At the ends of each range and with each switch either way, success stays at least half of the success at the centre.
 - `inference_p99_ms` is under 2 ms.
 
-Tactic style is not part of the pass. The dashboard reports it as information. The results are deterministic JSON (`level2_exam`, with a schema version). `write` puts them in the run folder as `exams/level2_exam.json`. A stage with no objective on a map cannot be scored and is refused.
+Tactic style is not part of the pass. The dashboard reports it as information. The results are deterministic JSON (`level2_exam`, with a schema version). `write` puts them in the run folder as `exams/level2_exam.json`. A stage with no objective on a map cannot be scored and is refused. With `level2_contract` on, the report also has a `deaths` key: the own deaths split by whether a sighting of the dead bot from the last 3 s reached the commander after the death, with the count of each and the chance of an objective within 60 s after it (95% bootstrap interval, seeded). It is a diagnostic and no pass rule reads it. A death is dated to the end of its one-second step; a death with no objective and a round that ended before its 60 s are over is counted as `censored` and left out of the chance.
 
 ## The level-2 stages
 
