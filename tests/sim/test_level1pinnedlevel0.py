@@ -23,7 +23,7 @@ from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1env import Level0Plug, Level1Env
 from mapgen.sim.level1exam import LiveLevel0
 from mapgen.sim.level1pin import Level0PinError, Level0Spec, pin_level0, pinned_plug
-from mapgen.sim.level1trainer import Level1TrainConfig, train
+from mapgen.sim.level1trainer import Level1InputError, Level1TrainConfig, checkpoint_level0, train
 from mapgen.sim.map import SimMap
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
@@ -197,3 +197,52 @@ def test_a_level1_training_run_plays_every_game_with_the_pinned_level0(tmp_path:
     assert result.episodes
     # Level 1 trained; the level-0 parameters it played over did not move.
     assert serialization.to_bytes(live.plug.params) == before
+
+
+def test_a_run_records_its_pinned_level0_and_does_not_resume_over_another(tmp_path: Path) -> None:
+    regions = _regions()
+    spec = _checkpoint(tmp_path / "east", 1.0, False)
+    assert spec.path is not None
+    east = level1run.live_level0(pinned_plug(pin_level0(spec)), regions)
+    west = level1run.live_level0(_pinned(tmp_path / "west", -1.0), regions)
+    level1 = _config(0, opponents="goals", bullet_damage=True, area_rows=6)
+    config = Level1TrainConfig(
+        seed=5,
+        bc_groups=1,
+        bc_epochs=1,
+        warm_games=2,
+        warm_band=1.0,
+        iterations=1,
+        episodes_per_iteration=2,
+        checkpoint_every=1,
+        league=LeagueConfig(pool_size=2),
+    )
+    tables = {id(sim): explosives.build_tables(sim, _mesh(source)) for _, sim, source in regions}
+    run = tmp_path / "run"
+
+    def resume(level0: LiveLevel0 | None) -> None:
+        train(
+            [sim for _, sim, _ in regions],
+            level1,
+            config,
+            run,
+            tables_for=lambda sim: tables[id(sim)],
+            level0=level0,
+            resume=True,
+        )
+
+    train([sim for _, sim, _ in regions], level1, config, run, tables_for=lambda sim: tables[id(sim)], level0=east)
+    recorded = {
+        "source": "checkpoint",
+        "path": str(spec.path),
+        "sha256": hashlib.sha256(spec.path.read_bytes()).hexdigest(),
+    }
+    checkpoints = sorted((run / "checkpoints").glob("*.msgpack"))
+    assert {p.name for p in checkpoints} >= {"warm_start.msgpack", "level1-00001.msgpack"}
+    for path in checkpoints:
+        assert checkpoint_level0(path) == recorded, path
+    with pytest.raises(Level1InputError, match=r"trained over level-0 checkpoint .*east.*, not level-0 checkpoint"):
+        resume(west)
+    with pytest.raises(Level1InputError, match="not the scripted level 0"):
+        resume(None)
+    resume(east)

@@ -344,12 +344,14 @@ def play_setup(  # noqa: PLR0917
 
 class LiveLevel0(NamedTuple):
     """A level 0 that plays the learners' seat through the motor (`mapgen.sim.level0hook.Level0Hook`) in the exam's
-    rounds: the plug, the hull field of each region and the size of the ray ring. Without one the learners walk the
-    batch's way, and the exam reports the observations that need level 0's output as not measured."""
+    rounds: the plug, the hull field of each region, the size of the ray ring and the `path` and `sha256` of the
+    pinned level-0 checkpoint it plays (None for the scripted level 0). Without one the learners walk the batch's
+    way, and the exam reports the observations that need level 0's output as not measured."""
 
     plug: Level0Plug
     hull_field_for: Callable[[SimMap], HullField | None]
     rays: int = 0
+    checkpoint: Mapping[str, str] | None = None
 
 
 def live_arguments(level0: LiveLevel0 | None, sim_map: SimMap) -> dict[str, Any]:

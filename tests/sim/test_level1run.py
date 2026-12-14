@@ -491,3 +491,18 @@ def test_the_exam_of_a_run_over_a_pinned_level0_raises_the_intent_alert_over_its
         assert "not_measured" not in intent, skill
         assert intent["over_limit"] == ["path_error"], (skill, intent)
         assert intent["alert"] is True
+
+
+def test_the_exam_refuses_a_checkpoint_trained_over_another_level0_than_the_run_now_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _small_exam(monkeypatch)
+    checkpoint = _trained_run(tmp_path)
+    spec = _checkpoint(tmp_path / "level0", 1.0, False)
+    # The run was trained over the scripted level 0; its run.json now names a learned one.
+    info = json.loads((tmp_path / "run.json").read_text(encoding="utf-8"))
+    info["level0"] = {"source": "checkpoint", "path": str(spec.path), "sha256": spec.sha256}
+    (tmp_path / "run.json").write_text(json.dumps(info), encoding="utf-8")
+    with pytest.raises(level2pin.Level2PinError, match="trained over the scripted level 0"):
+        level2pin.examine_level1(checkpoint)
+    assert not (tmp_path / "exams" / level1exam.RESULTS_NAME).exists()

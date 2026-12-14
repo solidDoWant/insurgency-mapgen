@@ -92,6 +92,8 @@ from mapgen.sim.settings import ROUND_SERVER, GameSettings
 SCHEMA_NAME: Final = "level1_train"
 SCHEMA_VERSION: Final = 2
 CHECKPOINT_DIR: Final = "checkpoints"
+# The key of the level 0 a checkpoint was trained over in its fingerprint file (`level0_identity`).
+LEVEL0_CHECKPOINT_KEY: Final = "level0_checkpoint"
 CHECKPOINT_SUFFIX: Final = ".msgpack"
 METRICS_FILE: Final = "metrics.jsonl"
 RESUME_FILE: Final = "resume.msgpack"
@@ -750,9 +752,49 @@ def param_bytes(params: Any) -> int:
     return int(sum(np.asarray(x).nbytes for x in jax.tree.leaves(params)))
 
 
+def level0_identity(level0: LiveLevel0 | None) -> dict[str, str]:
+    """Which level 0 a level-1 network plays over: the `path` and `sha256` of a pinned level-0 checkpoint, or the
+    scripted level 0. Each level-1 checkpoint's fingerprint file (under `LEVEL0_CHECKPOINT_KEY`) and the resume
+    file record it."""
+    if level0 is None or level0.checkpoint is None:
+        return {"source": "scripted"}
+    return {"source": "checkpoint", "path": level0.checkpoint["path"], "sha256": level0.checkpoint["sha256"]}
+
+
+def checkpoint_level0(path: Path) -> dict[str, str]:
+    """The level 0 that the level-1 checkpoint at `path` was trained over (`level0_identity`), read from its
+    fingerprint file. A checkpoint whose file records none was trained before a learned level 0 could play
+    under level 1, so over the scripted one."""
+    stored = fingerprint.read_sidecar(path) or {}
+    recorded = stored.get(LEVEL0_CHECKPOINT_KEY)
+    return dict(recorded) if isinstance(recorded, Mapping) else {"source": "scripted"}
+
+
+def level0_difference(saved: Mapping[str, Any], now: Mapping[str, Any]) -> str | None:
+    """Why the level 0 `saved` with a level-1 network is not the level 0 `now` (both `level0_identity`), or None
+    when it is the same: the same source and, for a checkpoint, the same sha256 (a moved file is the same level 0)."""
+    if saved.get("source") == now.get("source") and saved.get("sha256") == now.get("sha256"):
+        return None
+
+    def name(identity: Mapping[str, Any]) -> str:
+        if identity.get("source") != "checkpoint":
+            return "the scripted level 0"
+        return f"level-0 checkpoint {identity.get('path')} (sha256 {identity.get('sha256')})"
+
+    return f"it was trained over {name(saved)}, not {name(now)}"
+
+
 class _Trainer:
-    def __init__(self, config: Level1TrainConfig, level1: Level1Config, run_dir: Path | None, net: AreaNet) -> None:
+    def __init__(
+        self,
+        config: Level1TrainConfig,
+        level1: Level1Config,
+        run_dir: Path | None,
+        net: AreaNet,
+        level0: LiveLevel0 | None = None,
+    ) -> None:
         self.cfg, self.level1, self.run_dir, self.net = config, level1, run_dir, net
+        self.level0 = level0_identity(level0)
         self.params: Any = None
         self.optimizer = _optimizer(config, config.ppo_learning_rate)
         self.state: Any = None
@@ -812,6 +854,7 @@ class _Trainer:
             ),
             "pool": jax.tree.map(np.asarray, dict(self.pool)),
             "league": json.dumps(league.state(), sort_keys=True),
+            "level0": json.dumps(self.level0, sort_keys=True),
         }
         write_atomic(self.run_dir / RESUME_FILE, bytes(flax.serialization.msgpack_serialize(data)))
 
@@ -821,6 +864,12 @@ class _Trainer:
         if self.run_dir is None or not (self.run_dir / RESUME_FILE).is_file():
             raise Level1InputError("there is nothing to resume: the run folder has no resume file")
         state = flax.serialization.msgpack_restore((self.run_dir / RESUME_FILE).read_bytes())
+        # A resume file without the key was saved before a learned level 0 could play under level 1.
+        difference = level0_difference(json.loads(state.get("level0", '{"source": "scripted"}')), self.level0)
+        if difference is not None:
+            raise Level1InputError(
+                f"the run folder cannot resume: {difference}; pin the level 0 it was trained over, or start a new run"
+            )
         for switch in (
             "fire_rows",
             "kit_stats",
@@ -1045,8 +1094,13 @@ class _Trainer:
         if self.run_dir is not None:
             path = self.run_dir / CHECKPOINT_DIR / f"level1-{self.updates:05d}{CHECKPOINT_SUFFIX}"
             save_params(path, self.params)
-            # Level 0 is the scripted one here, so the fingerprint's level-0 model is `scripted`.
-            fingerprint.write_sidecar(path, fingerprint.level1_fingerprint(self.level1, params=self.params))
+            self.write_sidecar(path, self.params)
+
+    def write_sidecar(self, path: Path, params: Any) -> None:
+        """The fingerprint file of the level-1 checkpoint at `path`, with the level 0 it was trained over. The
+        fingerprint's level-0 model stays `scripted`: the layout check does not compare level-0 networks."""
+        stored = fingerprint.level1_fingerprint(self.level1, params=params)
+        fingerprint.write_sidecar(path, {**stored, LEVEL0_CHECKPOINT_KEY: self.level0})
 
 
 @dataclass(frozen=True)
@@ -1118,14 +1172,15 @@ def train(
     iteration's PPO update and checkpoint are done (the run's memory line is read there). `on_training(start)` is called
     once the warm start is over, before the PPO iterations, with the number of updates already done (non-zero when
     resuming). A `level0` plays the learners' team through the motor in the warm start, its checks and
-    every league game (none: the batch's own walk)."""
+    every league game (none: the batch's own walk). Each checkpoint's fingerprint file and the resume file record
+    which level 0 that is (`level0_identity`); a resume over another level 0 raises `Level1InputError`."""
     _check_inputs(regions, level1, run_dir, resume)
     net = net or AreaNet(urgency=level1.urgency, action_heads=level1.heads, critic_width=level1.critic_width())
     if level1.heads != net.action_heads or (level1.urgency and not net.urgency):
         raise Level1TrainError("Level1Config.heads and urgency must match the network's heads and urgency")
     if run_dir is not None:
         (run_dir / CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
-    trainer = _Trainer(config, level1, run_dir, net)
+    trainer = _Trainer(config, level1, run_dir, net, level0)
     league = League(config.league, seed=config.seed)
     start = 0
     if resume:
@@ -1139,7 +1194,7 @@ def train(
         if run_dir is not None:
             warm_path = run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}"
             save_params(warm_path, warm)
-            fingerprint.write_sidecar(warm_path, fingerprint.level1_fingerprint(level1, params=warm))
+            trainer.write_sidecar(warm_path, warm)
     else:
         assert run_dir is not None
         warm = load_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")
@@ -1184,13 +1239,17 @@ def train(
 
 
 __all__ = [
+    "LEVEL0_CHECKPOINT_KEY",
     "Level1InputError",
     "Level1TrainConfig",
     "Level1TrainError",
     "Rewards",
     "TrainResult",
     "bot_rewards",
+    "checkpoint_level0",
     "death_time_charge",
+    "level0_difference",
+    "level0_identity",
     "load_params",
     "param_bytes",
     "policy_factory",

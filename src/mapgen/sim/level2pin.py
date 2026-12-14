@@ -177,13 +177,17 @@ def _no_field(_sim: Any) -> None:
 def examine_level1(checkpoint: Path) -> list[str]:
     """The level-1 exam, run on `checkpoint` (`RUN/checkpoints/level1-N.msgpack`) over the hold-out regions that the
     config of its run folder names. Returns the rules that fail, as text. The inference benchmark is not run here, so
-    its rule reads 0 ms."""
+    its rule reads 0 ms. Raises `Level2PinError` when the level 0 the run now pins (`run.json`) is not the one the
+    checkpoint was trained over (its fingerprint file)."""
     from mapgen.sim import level1exam  # noqa: PLC0415
     from mapgen.sim.league import WARM_START_NAME  # noqa: PLC0415
     from mapgen.sim.level1areanet import AreaNet  # noqa: PLC0415
     from mapgen.sim.level1run import explosive_tables_for, settings_of, training_sources  # noqa: PLC0415
     from mapgen.sim.level1trainer import (  # noqa: PLC0415
         CHECKPOINT_SUFFIX,
+        checkpoint_level0,
+        level0_difference,
+        level0_identity,
         load_params,
         policy_factory,
     )
@@ -200,6 +204,10 @@ def examine_level1(checkpoint: Path) -> list[str]:
         regions = [(region_sim_map(sources[r.map_name].sim, r), sources[r.map_name]) for r in drawn]
         warm = checkpoint.with_name(f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")
         net = AreaNet(urgency=level1.urgency, action_heads=level1.heads, critic_width=level1.critic_width())
+        level0 = _live_level0(run_dir, drawn, regions)
+        difference = level0_difference(checkpoint_level0(checkpoint), level0_identity(level0))
+        if difference is not None:
+            raise Level2PinError(f"the level-1 exam cannot run on {checkpoint}: {difference}")
         report = level1exam.run(
             policy_factory(load_params(checkpoint), net),
             warm_start=policy_factory(load_params(warm), net),
@@ -209,9 +217,11 @@ def examine_level1(checkpoint: Path) -> list[str]:
             tables_for=explosive_tables_for(level1, regions),
             intent_limits=intent_limits(run_dir),
             previous_observations=previous_observations(run_dir),
-            level0=_live_level0(run_dir, drawn, regions),
+            level0=level0,
         )
         level1exam.write(report, run_dir)
+    except Level2PinError:
+        raise
     except (OSError, ValueError, TrainerError) as error:
         raise Level2PinError(
             f"the level-1 exam cannot run on {checkpoint}: its run folder needs config.yaml and the warm start "

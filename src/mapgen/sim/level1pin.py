@@ -316,7 +316,8 @@ def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
     )
     width = ACTION + extra_choices(config)
     plug = Level0Plug(learned_level0(greedy_order_policy(config)), params, learned_carry(width), switches)
-    return LiveLevel0(plug, _no_hull_field, rays=config.rays)
+    checkpoint = {"path": str(path), "sha256": str(pinned.record["sha256"])}
+    return LiveLevel0(plug, _no_hull_field, rays=config.rays, checkpoint=checkpoint)
 
 
 def played_level0(record: Mapping[str, Any]) -> LiveLevel0:
