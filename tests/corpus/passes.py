@@ -13,6 +13,7 @@ from pathlib import Path
 
 from mapgen.analyze import Registry, code_key, registered, write
 from mapgen.analyze.cache import default_cache_dir
+from mapgen.workerpool import kill_workers_on_failure
 
 FULL_PASS_ENV = "MAPGEN_FULL_DETERMINISM"
 RECORD_FILE = "determinism.json"
@@ -79,5 +80,5 @@ def run_per_map[T](function: Callable[[Path, str], T], corpus: Path, maps: Seque
     """`function(corpus, map)` for each map, in as many processes as the VM has CPUs.
     `function` must be defined at module level. Errors in a worker are raised here."""
     workers = max(1, min(len(maps), os.cpu_count() or 1))
-    with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
+    with kill_workers_on_failure(ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn"))) as pool:
         return dict(zip(maps, pool.map(function, [corpus] * len(maps), maps), strict=True))

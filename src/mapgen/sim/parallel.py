@@ -17,6 +17,8 @@ import os
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 
+from mapgen.workerpool import kill_workers_on_failure
+
 Document = dict[str, object]
 RoundsJob = Callable[[int, int], Sequence[Document]]
 
@@ -53,7 +55,9 @@ def play_split(job: RoundsJob, *, rounds: int, processes: int | None = None) -> 
         results = [list(job(0, rounds))]
     else:
         context = multiprocessing.get_context("fork")
-        with ProcessPoolExecutor(len(runs), mp_context=context, initializer=_install, initargs=(job,)) as pool:
+        with kill_workers_on_failure(
+            ProcessPoolExecutor(len(runs), mp_context=context, initializer=_install, initargs=(job,))
+        ) as pool:
             results = list(pool.map(_run, *zip(*runs, strict=True)))
     joined = []
     for d, first in enumerate(results[0]):
