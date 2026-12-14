@@ -222,6 +222,7 @@ SIM_7_TESTS += tests/sim/test_background_replay_writes.py
 SIM_7_TESTS += tests/sim/test_batch_view_turn.py
 SIM_7_TESTS += tests/sim/test_class_limits.py
 SIM_7_TESTS += tests/sim/test_engagement.py
+SIM_7_TESTS += tests/sim/test_drawtime.py
 SIM_7_TESTS += tests/sim/test_env_state_memory.py
 SIM_7_TESTS += tests/sim/test_exam_replays.py
 SIM_7_TESTS += tests/sim/test_examcache.py

@@ -1518,6 +1518,16 @@ The seventh rack run of the operator (builder `sha-b09c88812625`) measured racki
 - The draw starts the rack. When the player holds fire from the draw, the shot comes in the tick in which the rack ends, or one tick later. So the press of fire does not start the rack, and it does not make the rack shorter. The time from the press to the shot over a redraw (`rack_extra` `fire_seconds`) is the extra time of the rack, less one tick.
 - A give and a resupply give the same times for every weapon. A picked-up weapon has the times of a redraw: its extra time is 0.0.
 - The simulator plays the redraw time of each weapon as its draw time (`Gun.draw`): when the gun can fire again after a throw. A weapon with no measured redraw takes the time of its stand-in (`mapgen.sim.kits.STAND_INS`), and a weapon with neither takes the m4a1's. The measurement is a switch back from another weapon, not from a grenade. The operator expects both to be the same, so the throw uses this time too.
+- The redraw ready times that the simulator plays (s), from the engine runs of the operator in `/workspace/ops-logs/3143/` and `/workspace/ops-logs/2182/run1/`:
+
+  | Weapons | Draw time (s) |
+  | --- | --- |
+  | ak74, akm, fal, galil_sar, l1a1, m4a1, mk18, m16a4, m14, mini14, sks, aks74u, m40a1, m590 | 0.7187 |
+  | m1a1, sterling | 0.7343 |
+  | mp40 | 0.7031 |
+  | mp5, ump45 | 0.6562 |
+  | m249 | 0.9062 |
+  | rpk | 0.9375 |
 - The kit try bought a class kit that held two firearms, `weapon_mp5` and `weapon_model10`. After a respawn and after a resupply, the puppet drew each one in turn. The second one could fire 1.1875 s after the respawn or the resupply. These two weapons are not among the five weapons above, so the kit time does not show the rack time of the five.
 - The fire-cycle and reload values above contain no rack. Before its first shot, and before it presses reload, the plugin waits until the weapon can fire, and the rack ends before that time. The fire-cycle step taps its first shot because a bolt-action or pump-action weapon fires only when the trigger is let go. This tap is not a rack.
 
@@ -1652,7 +1662,7 @@ The theater has no field with these names. One fitted `engagement_correction` mu
 
 The gun table (`mapgen.sim.guns.GUNS`) is built by `weapon_stats.row` from the stat table of the TUG theater (`weapon_stats.json`): the time between shots, the magazine size, the spare magazines and the kind of reload. The engine-measured fields come from `guns.MEASURED`. The table holds the five measured weapons and the weapons of the engine-baseline kits. Against the stock theater, the TUG theater changes only the spare magazines: one more for each rifle and submachine gun (4, not 3), and two more for the `weapon_m249` and the `weapon_rpk` (3, not 1). The fire cycle and magazine size of every weapon of the table are the same in both theaters, so the measured fire cycles, magazines and reloads of "Measured weapon values" still hold. The kit rows of `kit_values.json` take the same values from the stat table (`python -m mapgen.sim.weapon_stats --kit-values`); only the ammunition of the `weapon_m590` and the `weapon_toz` differs (`4buckshot`, not `buckshot`).
 
-With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rack`) after a spawn, a respawn or a resupply. The rack time is the "ready" time after a give. The scripted agents of both sides stay where they are until that time ends. A policy sees the wait in its observation. The first shot marks the gun racked. The simulator gives each agent one gun, so it has no redraw time.
+With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rack`) after a spawn, a respawn or a resupply. The rack time is the "ready" time after a give. The scripted agents of both sides stay where they are until that time ends. A policy sees the wait in its observation. The first shot marks the gun racked. The simulator gives each agent one gun, so it has no redraw time, except the draw after a level-0 throw (`Gun.draw`).
 
 | Weapon | Rack time (s) | Source |
 |---|---|---|

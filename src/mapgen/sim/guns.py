@@ -208,7 +208,8 @@ MEASURED: Final[dict[str, Gun]] = {
 }
 
 # The measured draw time of each weapon: the ready time of a switch back from another weapon (``rack[]``, variant
-# ``redraw``, source ``give``, from the operator's measurement runs). A weapon not here has none measured.
+# ``redraw``, source ``give``) of the operator's engine runs in ``/workspace/ops-logs/3143/`` and
+# ``/workspace/ops-logs/2182/run1/``. A weapon not here has none measured.
 _DRAWS: Final[Mapping[str, float]] = {
     **dict.fromkeys(
         (
