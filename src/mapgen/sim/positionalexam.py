@@ -65,7 +65,7 @@ from mapgen.sim.level0orderinput import PRIMITIVE_HOLDS
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 
 SCHEMA_NAME: Final = "positional_exam"
-SCHEMA_VERSION: Final = 5
+SCHEMA_VERSION: Final = 6
 RESULTS_NAME: Final = "positional_exam.json"
 KINDS: Final = POSITIONAL_KINDS
 EXAM_SEED: Final = 20264
@@ -101,7 +101,7 @@ def kinds_for(config: Level0Config) -> tuple[str, ...]:
 def positional_config(training: Level0Config) -> Level0Config:
     """The training configuration with the reward of the positional stage (hits, the cost of each second in the
     target's sight and of each shot, as the training weights give them; with `Level0Config.urgency` also their
-    time weight) and primitives allowed."""
+    time weight, which orders refuse) and primitives allowed."""
     given = training.reward_weights
     weights = {
         "path_error": 0.0,
@@ -111,7 +111,8 @@ def positional_config(training: Level0Config) -> Level0Config:
     if not training.orders:
         weights["exposed"] = given.get("exposed", EXPOSED_WEIGHT)
     if training.urgency and "time" in given:
-        # With urgency the stage also pays for time, weighted by each episode's urgency.
+        # With urgency (never with orders, which refuse it) the stage also pays for time, weighted by each
+        # episode's urgency.
         weights["time"] = given["time"]
     return replace(training, reward_weights=weights, primitives=True)
 

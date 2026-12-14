@@ -89,6 +89,17 @@ class OrderContext(NamedTuple):
     reloading: Any  # a reload under way
 
 
+def ordered_speed(order: Order) -> Any:
+    """The ground speed the order asks for, in the ordered stance: the order's speed (a standing run when it names
+    none), and when crouched a crouch walk at or under the walk speed, else a crouch run. A sprint stays above
+    `RUN_SPEED`. It is the speed `time` is graded against, so it is the same for a resolved order (row 2 gives
+    the crouch gaits) as for the raw one."""
+    named = jnp.isfinite(order.speed)
+    speed = jnp.where(named, order.speed, RUN_SPEED)
+    crouch_gait = jnp.where(named & (order.speed <= WALK_SPEED), CROUCH_WALK_SPEED, CROUCH_RUN_SPEED)
+    return jnp.where(order.crouch, crouch_gait, speed)
+
+
 def order_from_intents(
     intents: IntentArrays, *, primitive_hold: Any, has_pickup: Any, pickup_point: Any, pickup_status: Any
 ) -> Order:

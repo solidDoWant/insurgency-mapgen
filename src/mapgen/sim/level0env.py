@@ -56,6 +56,7 @@ from mapgen.sim import (
     ladders,
     level0guns,
     level0loadout,
+    level0order,
     level0orderinput,
     level0recoil,
     rays,
@@ -157,7 +158,8 @@ FALL_DEPTH: Final = 96.0
 NEEDLESS_RELOAD_SHARE: Final = 0.25
 NEEDLESS_RELOAD_WEIGHT: Final = 4.0
 # Reward terms in the order of `Level0State.weights`. A term that lasts (path_error, time, fall, exposed, bad_reload)
-# is a weight per second, scaled by the step length once where the reward is summed; goal, hit and shot pay events.
+# is a weight per second, scaled by the step length once where the reward is summed (with `orders` `time` is instead
+# the step's share of `ideal_seconds`); goal, hit and shot pay events.
 # Only the first two are required; the rest default to 0.
 REWARD_TERMS: Final = ("path_error", "hit", "goal", "time", "fall", "exposed", "shot", "bad_reload", "miss_extra")
 # An episode is playable when the target is in sight from the scripted route for at least this share of the steps.
@@ -209,16 +211,18 @@ class Level0Config:
     turn_rate: float = DEFAULT_KNOBS.turn_rate
     # Reward per step: -path_error x (units from the route's point) + hit x (1 on a hit).
     # Optional terms (0 when absent): + goal x (1 on the step the bot first reaches the goal), - time x
-    # (seconds until it has), - fall x (1 for each step it is fallen).
+    # (seconds until it has; with `orders` the share of `ideal_seconds` taken), - fall x (1 for each step it is fallen).
     # `exposed`: - exposed x (seconds the target's eye has a clear line to the agent's eye). `shot`: - shot x
     # (each round fired that does not hit, whether the target is out of sight or in sight and missed; without a gun,
-    # each step the bot holds the trigger without a hit; a round that hits costs nothing). `bad_reload`:
+    # each step the bot holds the trigger without a hit; a round that hits costs nothing; with `orders` only while
+    # the order says fire = no). `bad_reload`:
     # - bad_reload x (the seconds of avoidable bad gun timing in sight, `StepInfo.bad_reload`; 0 without the full gun).
     # `miss_extra`: - miss_extra x (each round fired that does not hit, on top of `shot`). The trainer sets it each
     # iteration from the learner's measured skill (`trainer.skill_scaled_miss_cost`), so it is not a config weight.
     # With `orders` `exposed`, `bad_reload` and `miss_extra` (`curriculum.TACTIC_TERMS`) are refused, and each
-    # remaining term grades one part of the order: `path_error`, `goal`, `time` and `fall` the move point, `hit` the
-    # aim point and fire, `shot` fire (charged on every round that does not hit, whatever the order says).
+    # remaining term grades one part of the order: `path_error`, `goal` and `fall` the move point, `time` the move
+    # point with the ordered stance and gait (a share of `ideal_seconds`), `hit` the aim point and fire, `shot` fire
+    # = no only (a round that does not hit is charged only when the order says not to fire).
     reward_weights: Mapping[str, float] = field(default_factory=lambda: {"path_error": 0.1, "hit": 1.0})
     # Let the intents carry a primitive (pie corner or peek); the stages before the positional one take them out.
     primitives: bool = False
@@ -343,8 +347,9 @@ class Level0Config:
     aim_group: str = "chest"
     # Give each episode an urgency, the level-0 command's weight of time against risk: a number in [0, 1] (0: take
     # no risk, 1: time matters most) drawn uniformly from the episode's key. The observation holds it (`urgency`)
-    # and the `time` reward term is multiplied by it, so the choice between moving fast and pieing is learned, not
-    # set by a rule. Off: no episode has an urgency and the state, the steps and the observation are as before.
+    # and, without `orders`, the `time` reward term is multiplied by it, so the choice between moving fast and
+    # pieing is learned, not set by a rule. Off: no episode has an urgency and the state, the steps and the
+    # observation are as before.
     urgency: bool = False
     # With `urgency` on: give every episode this urgency instead of a drawn one (the exams judge a policy at fixed
     # urgencies). None draws it.
@@ -601,7 +606,8 @@ class Level0State(NamedTuple):
     ladder_ends: Any = None
     climb_link: Any = None
     climb_time: Any = None
-    # With `urgency` (else None): each episode's urgency in [0, 1], which weights its `time` reward term.
+    # With `urgency` (else None): each episode's urgency in [0, 1], which weights its `time` reward term (not with
+    # `orders`, which refuses it).
     urgency: Any = None
     # With `orders` (else None): each episode's order (a `mapgen.sim.level0order.Order`), fixed for the episode.
     order: Any = None
@@ -1342,7 +1348,7 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             time=state.time,
             dt=state.dt,
             waypoint=state.route[state.progress],
-            route_point=_route_point(state.route, state.route_arc, RUN_SPEED * state.time),
+            route_point=_route_point(state.route, state.route_arc, _pace(state) * state.time),
             has_target=state.has_target,
             urgency=state.urgency,
             order=state.order,
@@ -1631,7 +1637,7 @@ def teacher_view(state: Level0State, action: IntentArrays) -> jax.Array:
 def _followed_to_goal(state: Level0State, progress: jax.Array) -> jax.Array:
     """Whether the learner, whose route points are passed up to `progress` (`Level0State.followed`), has walked
     the route up to the goal: being near the goal point is not enough when the route comes back to its start."""
-    distance = RUN_SPEED * state.steps * state.dt * GOAL_FRACTION
+    distance = _path_length(state)
     last = state.route.shape[0] - 1
     needed = jnp.minimum(jnp.searchsorted(state.route_arc, distance - 1e-3, side="left", method="compare_all"), last)
     result: jax.Array = progress >= needed
@@ -1888,9 +1894,43 @@ def _after_hits(state: Level0State, hit: Any, landing: Any) -> tuple[Any, Any, A
     return health - taken, state.has_target & (health - taken > 0.0), jnp.minimum(taken, jnp.maximum(health, 0.0))
 
 
-def _time_weight(state: Level0State) -> Any:
-    """The factor of the `time` reward term: the episode's urgency, or 1 without one."""
-    return 1.0 if state.urgency is None else state.urgency
+def _pace(state: Level0State) -> Any:
+    """The speed the episode's goal is placed for: that of the order's stance and gait, else `RUN_SPEED`."""
+    return RUN_SPEED if state.order is None else level0order.ordered_speed(state.order)
+
+
+def _path_length(state: Level0State) -> Any:
+    """The route length from the start to the goal (the goal lies this far along the route): what the episode's
+    seconds cover at the goal's share of the pace, so an obedient bot can reach it."""
+    return _pace(state) * state.steps * state.dt * GOAL_FRACTION
+
+
+def ideal_seconds(state: Level0State) -> Any:
+    """The seconds a bot needs to walk the path to the goal at the speed of its order's stance and gait; None
+    without an order."""
+    if state.order is None:
+        return None
+    return _path_length(state) / _pace(state)
+
+
+def _time_paid(state: Level0State) -> Any:
+    """The `time` cost of a step before its weight's sign: with an order, the weight times the step as a share of
+    `ideal_seconds`, so a bot that takes exactly the ideal time pays the weight once (a ratio of 1). Without one,
+    the weight times the episode's urgency (when it has one) times the step's seconds, in that order."""
+    ideal = ideal_seconds(state)
+    if ideal is not None:
+        return state.weights[3] * state.dt / ideal
+    if state.urgency is None:
+        return state.weights[3] * state.dt
+    return (state.weights[3] * state.urgency) * state.dt
+
+
+def _shot_cost(state: Level0State, fired: Any) -> Any:
+    """The rounds the `shot` term charges: all of them, but with an order only those fired while it says fire = no
+    (under fire = yes accuracy is paid through `hit`)."""
+    if state.order is None:
+        return fired
+    return jnp.where(state.order.fire, 0.0, fired)
 
 
 def _play_step(
@@ -1910,7 +1950,7 @@ def _play_step(
     target_reached = waypoint_reached(state, target.position, target_wanted, state.target_route[state.target_next])
     target_next = jnp.where(target_reached, jnp.minimum(state.target_next + 1, last), state.target_next)
     time = now + state.dt
-    path_error = jnp.linalg.norm(learner.position - _route_point(state.route, state.route_arc, RUN_SPEED * time))
+    path_error = jnp.linalg.norm(learner.position - _route_point(state.route, state.route_arc, _pace(state) * time))
     # A leaning learner shoots from its leaned shot start and shows its leaned head.
     shot, head = leaned_points(learner)
     area = area_of(state, shot)
@@ -1966,7 +2006,7 @@ def _play_step(
     )
     near = within_reach(learner.position, state.goal) & _followed_to_goal(state, followed)
     reached_now = near & ~state.reached
-    route_now = _route_point(state.route, state.route_arc, RUN_SPEED * time)
+    route_now = _route_point(state.route, state.route_arc, _pace(state) * time)
     fell = learner.position[2] < route_now[2] - FALL_DEPTH
     exposed = state.has_target & seen_from(state, area_of(state, target.position), head)
     # The area table is coarser than the walls: the target's eye must also have a clear line to the learner's eye
@@ -1987,10 +2027,12 @@ def _play_step(
         -state.weights[0] * state.dt * path_error
         + state.weights[1] * paid
         + state.weights[2] * reached_now.astype(jnp.float32)
-        - state.weights[3] * _time_weight(state) * state.dt * (~state.reached).astype(jnp.float32)
+        - _time_paid(state) * (~state.reached).astype(jnp.float32)
         - state.weights[4] * state.dt * fell.astype(jnp.float32)
         - state.weights[5] * state.dt * exposed.astype(jnp.float32)
-        - state.weights[6] * (applied.fire if shots is None else shots).astype(jnp.float32) * (~hit).astype(jnp.float32)
+        - state.weights[6]
+        * _shot_cost(state, (applied.fire if shots is None else shots).astype(jnp.float32))
+        * (~hit).astype(jnp.float32)
         - state.weights[8] * (applied.fire if shots is None else shots).astype(jnp.float32) * (~hit).astype(jnp.float32)
     )
     if shots is not None:
@@ -2704,6 +2746,11 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
         return state
     keys = jax.random.split(jax.random.fold_in(key, ORDER_STREAM), state.step.shape[0])
     order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config), crouch=config.crouch)
+    # The goal lies where the ordered gait reaches in the episode (a walk's is nearer than a run's), and the order
+    # that moves to the goal is drawn again for it: the draws are the same, so the speed and stance do not change.
+    state = state._replace(order=order)
+    state = state._replace(goal=jax.vmap(_route_point)(state.route, state.route_arc, _path_length(state)))
+    order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config), crouch=config.crouch)
     return state._replace(order=order)
 
 
@@ -2910,7 +2957,7 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
     lengths, goal = state.steps, state.goal
     goal_tick = (
         lengths.astype(jnp.float32) * jnp.float32(GOAL_FRACTION)
-        if config.goal_ranges
+        if config.goal_ranges or config.orders  # with orders the goal lies 0.8 of the episode at the ordered pace
         else jnp.full(lengths.shape, _goal_distance(config) / (RUN_SPEED * config.dt), jnp.float32)
     )
     observations, actions, rewards, infos = [], [], [], []
