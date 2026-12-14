@@ -921,7 +921,7 @@ def test_a_round_by_round_gun_reads_the_time_it_takes_to_load_its_whole_tube(cha
     assert host["reload_tactical"] == pytest.approx(_played_scaled(scales["reload_tactical"], loads), abs=1e-6)
     assert host["reload_empty"] == pytest.approx(_played_scaled(scales["reload_empty"], loads + extra), abs=1e-6)
     assert host["spare_magazines"] == 0.0
-||||||| parent of d48d397a (feat(sim): build the gun rows and kit rows from the TUG stat table)
+
 
 def test_every_gun_row_is_the_stat_table_row_before_the_stand_ins_fill_it() -> None:
     from mapgen.sim.guns import GUNS, MEASURED  # noqa: PLC0415
