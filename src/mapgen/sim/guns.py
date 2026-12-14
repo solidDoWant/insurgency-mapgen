@@ -68,7 +68,9 @@ class Gun:
     empty; firing interrupts the loading, and the shot comes `interrupt` seconds after.
 
     `rack` is the seconds from the first draw after a spawn or a resupply until the weapon can fire: the
-    draw racks it. Only a run with racking on reads it.
+    draw racks it. Only a run with racking on reads it. `draw` is the seconds from drawing the weapon (back
+    from a throw) until it can fire; `None` is not measured, and a weapon with no stand-in plays with
+    `mapgen.sim.level0order.DRAW_SECONDS`.
 
     Each round fires `pellets` pellets in a cone of half-angle `spread` (radians). A round reaches no
     target beyond `cutoff` units (`None`: no cutoff). `friendly` scales the chance that a round hits a
@@ -95,6 +97,7 @@ class Gun:
     cutoff: float | None = None
     friendly: float = 0.0
     rack: float | None = None
+    draw: float | None = None
     drop_partial: bool = False
 
     def missing(self) -> tuple[str, ...]:
@@ -203,6 +206,35 @@ MEASURED: Final[dict[str, Gun]] = {
         )
     },
 }
+
+# The measured draw time of each weapon: the ready time of a switch back from another weapon (``rack[]``, variant
+# ``redraw``, source ``give``, from the operator's measurement runs). A weapon not here has none measured.
+_DRAWS: Final[Mapping[str, float]] = {
+    **dict.fromkeys(
+        (
+            "weapon_akm",
+            "weapon_fal",
+            "weapon_galil_sar",
+            "weapon_l1a1",
+            "weapon_m4a1",
+            "weapon_mk18",
+            "weapon_m16a4",
+            "weapon_m14",
+            "weapon_mini14",
+            "weapon_sks",
+            "weapon_aks74u",
+            "weapon_m40a1",
+            "weapon_m590",
+        ),
+        0.7187,
+    ),
+    **dict.fromkeys(("weapon_m1a1", "weapon_sterling"), 0.7343),
+    "weapon_mp40": 0.7031,
+    **dict.fromkeys(("weapon_mp5", "weapon_ump45"), 0.6562),
+    "weapon_m249": 0.9062,
+    "weapon_rpk": 0.9375,
+}
+MEASURED.update({weapon: replace(gun, draw=_DRAWS[weapon]) for weapon, gun in MEASURED.items() if weapon in _DRAWS})
 
 TABLE_FILE: Final = Path(__file__).with_name("weapon_stats.json")
 

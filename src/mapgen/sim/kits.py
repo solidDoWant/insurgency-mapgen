@@ -13,7 +13,8 @@ Calibration plays with the same weapons as the engine baselines, so the fit comp
 measured yet takes them from a measured weapon of the same class (`STAND_INS`); `stand_ins` lists the
 weapons that did, and `report_block` marks them ``stand-in`` in the calibration report. It also lists the
 stock class kit primaries too (`loadout.kit_primaries`). A weapon with no measured rack time takes the rack time of
-the same stand-in (`rack_stand_ins`), also marked ``stand-in`` in the report.
+the same stand-in (`rack_stand_ins`), also marked ``stand-in`` in the report. A weapon with no measured draw time
+takes the stand-in's in `kit_guns`.
 """
 
 from __future__ import annotations
@@ -149,6 +150,8 @@ def kit_guns(
             )
         if weapon in racks:
             gun = replace(gun, rack=table[racks[weapon]].rack)
+        if gun.draw is None and weapon in sources and table[sources[weapon]].draw is not None:
+            gun = replace(gun, draw=table[sources[weapon]].draw)
         rows.append(gun)
     return rows
 
