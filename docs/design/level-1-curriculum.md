@@ -303,6 +303,8 @@ In the respawn stage, each life is a part of the episode. A death ends the life'
 
 No reward term counts cover, stance, primitives, reloads, throws, shots fired or sight lines.
 
+With `Level1Config.team_critic` on, the value head may read `Observation.team_truth` in training: the true alive flag, health and position of both teams. The policy heads never get it, and `team_truth` is a host-only field. Play and the exams run the network with zeros in its place, so a saved policy plays without the input. This is a training aid for the value, not a reward term, and nothing in it reads the round result.
+
 ## Warm start
 
 The warm start is behaviour cloning of the scripted level-1 policy (`jaxskills.py`) in the same stage. Each goal of this page is played by one scripted goal, by a fixed table:

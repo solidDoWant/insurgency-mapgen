@@ -17,7 +17,7 @@ from mapgen.sim import level1contract
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.fire import MAX_FLAMES
 from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL
-from mapgen.sim.level1areanet import AreaNet
+from mapgen.sim.level1areanet import AreaNet, critic_width_of
 from mapgen.sim.level1env import KNOB_NAMES, KNOB_RANGES, ROUTE_WIDTH, URGENCIES, Action, Observation
 from mapgen.sim.level1heads import choose, orders_from_choices, urgency_values
 from mapgen.sim.level1hints import HINT_PERIOD
@@ -185,7 +185,7 @@ class LearnedLevel1Policy:
 
     def __init__(self, params: Any, net: AreaNet | None = None) -> None:
         self.params = params
-        self.net = net or AreaNet()
+        self.net = net or AreaNet(critic_width=critic_width_of(params))
 
     def init(self, obs: Observation, key: Any) -> Any:
         """Fresh weights of the right shape for observations like `obs`."""

@@ -29,6 +29,13 @@ MASKED: Final = -1e9
 URGENCY_CHOICES: Final = 3  # the length of `level1env.URGENCIES`
 
 
+def critic_width_of(params: Any) -> int:
+    """The width of the critic input that the saved `params` were trained with: the rows of the value kernel past the
+    hidden layer (0 for a net without the team critic)."""
+    layers = params.get("params", params)
+    return int(layers["value"]["kernel"].shape[0]) - HIDDEN
+
+
 class AreaNet(nn.Module):
     """Scores for the rows of the area set (R x L x rows) and a value (R x L)."""
 
@@ -73,4 +80,4 @@ class AreaNet(nn.Module):
         return scored, value
 
 
-__all__ = ["HEADS", "HIDDEN", "MASKED", "URGENCY_CHOICES", "WIDTH", "AreaNet"]
+__all__ = ["HEADS", "HIDDEN", "MASKED", "URGENCY_CHOICES", "WIDTH", "AreaNet", "critic_width_of"]

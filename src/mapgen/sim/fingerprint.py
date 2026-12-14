@@ -61,11 +61,14 @@ def level0_input_width(params: Any) -> int:
 def level1_input_widths(params: Any) -> dict[str, int]:
     """The widths of the level-1 network's two inputs as saved: the features of an area row, and the pooled areas
     followed by the flat input (the second is the width of `pooled + flat`)."""
+    from mapgen.sim.level1areanet import HIDDEN  # noqa: PLC0415
+
     layers = _network(params)
     widths = {"area_row": _rows(layers, "Dense_0"), "pooled_and_flat": _rows(layers, "Dense_2")}
-    if "value" in layers:
-        # The value head reads the last hidden layer and, with the team critic, the true team state.
-        widths["value"] = _rows(layers, "value")
+    value = _rows(layers, "value") if "value" in layers else HIDDEN
+    if value != HIDDEN:
+        # Only a value head that reads more than the hidden layer (the team critic) is recorded.
+        widths["value"] = value
     return widths
 
 
@@ -209,7 +212,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             "area_rows": config.area_rows,
             "enemy_uncertainty": config.position_noise is not None,
             "team_counts": config.team_counts,
-            "team_critic": config.team_critic,
+            # Only with the switch on, so the layout of a checkpoint without a team critic is unchanged.
+            **({"team_critic": True} if config.team_critic else {}),
             # The grenade rows keep their width with launcher rounds in them, so the layout is named.
             "launcher_rows": grenadeperception.ROUND_ROWS_LAYOUT
             if config.live_grenades and config.stage.features.explosives.launcher

@@ -214,6 +214,7 @@ SIM_6_TESTS += tests/sim/test_sight_memory_walls.py
 SIM_6_TESTS += tests/sim/test_stage_compare.py
 SIM_6_TESTS += tests/sim/test_sweep.py
 SIM_6_TESTS += tests/sim/test_sweep_stats.py
+SIM_6_TESTS += tests/sim/test_team_critic.py
 SIM_6_TESTS += tests/sim/test_turning.py
 SIM_6_TESTS += tests/sim/test_weapon_stats.py
 SIM_6_TESTS += tests/sim/test_weighted_pick.py

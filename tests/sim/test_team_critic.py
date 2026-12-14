@@ -14,10 +14,26 @@ import pytest
 
 from mapgen.sim import fingerprint
 from mapgen.sim.areafeatures import FEATURES
-from mapgen.sim.level1areanet import AreaNet
-from mapgen.sim.level1env import TEAM_TRUTH_COLUMNS, Level1Config
+from mapgen.sim.level1areanet import HIDDEN, AreaNet, critic_width_of
+from mapgen.sim.level1env import TEAM_TRUTH_COLUMNS, Action, Level1Config, Level1Episode
+from mapgen.sim.level1exam import Task, skill_knobs
 from mapgen.sim.level1learned import LearnedLevel1Policy, critic_input, flat_input
-from mapgen.sim.level1trainer import load_params, policy_factory, train
+from mapgen.sim.level1policy import ScriptedLevel1Policy
+from mapgen.sim.level1trainer import (
+    Batch,
+    Demonstrator,
+    Level1TrainConfig,
+    Rewards,
+    _bc_loss,
+    _forward,
+    _ppo_loss,
+    _stack,
+    load_params,
+    play_recorded,
+    policy_factory,
+    train,
+)
+from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.test_alive_counts import _kill
 from tests.sim.test_level1env import _env
 from tests.sim.test_level1trainer import CONFIG, LEVEL1, _sim, _tables
@@ -124,15 +140,97 @@ def test_the_critic_cuts_the_value_error_on_a_fixed_batch() -> None:
     assert with_input[1] < 0.5 * without[1]
 
 
+def test_the_fingerprint_of_a_net_without_a_team_critic_is_unchanged() -> None:
+    level1 = Level1Config(stage=LEVEL1.stage, rounds=2, episode_seconds=1.0, area_rows=6)
+    areas, mask, flat, _critic = _inputs()
+    plain = AreaNet().init(jax.random.PRNGKey(0), areas, mask, flat)
+    layout = fingerprint.level1_fingerprint(level1, params=plain)["layout"]
+    assert "team_critic" not in layout["observation"]
+    assert "value" not in layout["input_widths"]
+
+
 def test_the_checkpoint_fingerprint_reads_the_critic_and_the_value_shape() -> None:
     level1 = Level1Config(stage=LEVEL1.stage, rounds=2, episode_seconds=1.0, area_rows=6)
     on = replace(level1, team_critic=True)
     verdict = fingerprint.compare(fingerprint.level1_fingerprint(level1), fingerprint.level1_fingerprint(on))
     assert verdict == fingerprint.Verdict("retrain", ("observation",))
     areas, mask, flat, critic = _inputs()
-    plain = AreaNet().init(jax.random.PRNGKey(0), areas, mask, flat)
     wide = AreaNet(critic_width=WIDTH).init(jax.random.PRNGKey(0), areas, mask, flat, critic)
-    assert fingerprint.level1_input_widths(wide)["value"] == fingerprint.level1_input_widths(plain)["value"] + WIDTH
+    assert fingerprint.level1_input_widths(wide)["value"] == HIDDEN + WIDTH
+    plain = AreaNet().init(jax.random.PRNGKey(0), areas, mask, flat)
+    stored = fingerprint.level1_fingerprint(level1, params=plain)
+    changed = fingerprint.level1_fingerprint(on, params=wide)
+    assert fingerprint.compare(stored, changed).action == "retrain"
+
+
+def _truth_env() -> Any:
+    return _env(1, team_critic=True, area_rows=6)
+
+
+def _truth_batch() -> tuple[Any, Any, Any, Any]:
+    """A net with the critic, its parameters and a batch of two observations that differ only in the true state."""
+    env = _truth_env()
+    obs = env.observation()
+    other = obs._replace(team_truth=obs.team_truth._replace(health=obs.team_truth.health * 0.0))
+    net = AreaNet(critic_width=env.config.critic_width())
+    params = net.init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, flat_input(obs), critic_input(obs))
+    return net, params, obs, other
+
+
+def test_rollout_values_follow_the_true_team_state_and_the_scores_do_not() -> None:
+    net, params, obs, other = _truth_batch()
+    _, scores, value, _ = _forward(net, params, obs)
+    _, other_scores, other_value, _ = _forward(net, params, other)
+    np.testing.assert_array_equal(np.asarray(scores), np.asarray(other_scores))
+    assert not np.allclose(np.asarray(value), np.asarray(other_value))
+
+
+def _batch_of(obs: Any, rows: int = 2) -> Batch:
+    shape = np.asarray(obs.alive).shape
+    scores_row = np.zeros(shape, np.int32)
+    return Batch(
+        np.asarray(obs.area_features),
+        np.asarray(obs.area_mask),
+        np.asarray(flat_input(obs)),
+        scores_row,
+        np.full(shape, -1.8, np.float32),
+        np.ones(shape, np.float32),
+        np.full(shape, 3.0, np.float32),
+        np.ones(shape, np.bool_),
+        None,
+        None,
+        np.asarray(critic_input(obs)),
+    )
+
+
+@pytest.mark.parametrize("loss", [_ppo_loss, _bc_loss])
+def test_the_training_losses_pass_the_critic_input_to_the_value_only(loss: Any) -> None:
+    net, params, obs, other = _truth_batch()
+    cfg = Level1TrainConfig()
+    _, terms = loss(net, params, jax.tree.map(jnp.asarray, _batch_of(obs)), cfg)
+    _, changed = loss(net, params, jax.tree.map(jnp.asarray, _batch_of(other)), cfg)
+    assert float(terms["value_loss"]) != float(changed["value_loss"])
+    for name in terms:
+        if name != "value_loss":
+            assert float(terms[name]) == float(changed[name]), name
+
+
+def test_a_recorded_game_carries_the_critic_input_at_the_critic_width() -> None:
+    level1 = replace(LEVEL1, team_critic=True)
+    sim = _sim()
+    area = min(a.id for a in sim.areas)
+    tasks = (Task("take", area), Task("hold", area))
+    episode = Level1Episode(skill_knobs("mid", 1, 0) + skill_knobs("mid", 1, 1), ROUND_SERVER)
+
+    def other(env: Any, task: Task) -> Any:
+        return ScriptedLevel1Policy(env, task.area)
+
+    steps = play_recorded(sim, level1, Demonstrator, other, tasks, episode, 5, _tables(), Rewards())[3]
+    assert all(s.critic is not None and s.critic.shape[-1] == level1.critic_width() for s in steps)
+    zeros = np.zeros_like(np.stack([s.value for s in steps]))
+    batch = _stack(steps, zeros, zeros)
+    assert batch.critic is not None
+    assert batch.critic.shape[-1] == level1.critic_width()
 
 
 def test_a_run_with_the_critic_trains_resumes_and_plays_without_it(tmp_path: Path) -> None:
@@ -142,7 +240,22 @@ def test_a_run_with_the_critic_trains_resumes_and_plays_without_it(tmp_path: Pat
     assert params["params"]["value"]["kernel"].shape[0] == 128 + level1.critic_width()
     with pytest.raises(Exception, match="team_critic"):
         train([_sim()], LEVEL1, CONFIG, tmp_path, tables_for=lambda _m: _tables(), resume=True)
-    env = _env(0)
-    play = policy_factory(params, AreaNet(critic_width=level1.critic_width()))
-    assert play is not None
-    assert env.observation().team_truth is None
+    env = _env(0, area_rows=6)
+    obs = env.observation()
+    assert obs.team_truth is None
+    task = Task("take", min(a.id for a in env.sim_map.areas))
+    for factory in (policy_factory(params), policy_factory(params, AreaNet(critic_width=level1.critic_width()))):
+        action = factory(env, task)(obs)
+        assert isinstance(action, Action)
+        assert np.asarray(action.kind).shape == np.asarray(obs.alive).shape
+
+
+def test_a_policy_built_from_saved_weights_finds_the_critic_width_itself() -> None:
+    env = _truth_env()
+    obs = env.observation()
+    net = AreaNet(critic_width=env.config.critic_width())
+    params = net.init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, flat_input(obs), critic_input(obs))
+    assert critic_width_of(params) == env.config.critic_width()
+    assert critic_width_of(AreaNet().init(jax.random.PRNGKey(0), *_inputs()[:3])) == 0
+    action = LearnedLevel1Policy(params)(obs)
+    assert isinstance(action, Action)
