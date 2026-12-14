@@ -223,6 +223,7 @@ SIM_7_TESTS += tests/sim/test_exam_replays.py
 SIM_7_TESTS += tests/sim/test_examcache.py
 SIM_7_TESTS += tests/sim/test_features.py
 SIM_7_TESTS += tests/sim/test_fire.py
+SIM_7_TESTS += tests/sim/test_fire_burn.py
 SIM_7_TESTS += tests/sim/test_fire_perception.py
 SIM_7_TESTS += tests/sim/test_fire_rows.py
 SIM_7_TESTS += tests/sim/test_flash_blind.py

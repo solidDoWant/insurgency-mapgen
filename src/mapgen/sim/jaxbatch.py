@@ -994,6 +994,9 @@ class JaxBatch:
             floor = self._height_at(area_index, center[..., :2])
             spot = jnp.concatenate([center[..., :2], floor[..., None]], axis=-1)
             s = {**s, "positions": jnp.where(mask[..., None], spot, s["positions"])}
+        if "flame_until" in s:
+            # A player placed again starts a new life without its old flames.
+            s["flame_until"] = jnp.where(mask[:, None], -1, s["flame_until"])
         return self._place(s)
 
     # -- stepping --------------------------------------------------------

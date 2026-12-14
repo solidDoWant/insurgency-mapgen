@@ -22,8 +22,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Final
 
-from mapgen.sim import kit_values
-from mapgen.sim.guns import GUNS, Gun, measured_spreads
+from mapgen.sim import guns, kit_values
+from mapgen.sim.guns import Gun, measured_spreads
 
 # The puppets' weapons by slot, the same in every baseline run.
 ATTACKER_KITS: Final = (
@@ -100,9 +100,10 @@ def defender_weapons(count: int, kills: Sequence[tuple[str, int]] = DEFENDER_KIL
 
 
 def stand_ins(
-    weapons: Sequence[str], table: Mapping[str, Gun] = GUNS, sources: Mapping[str, str] = STAND_INS
+    weapons: Sequence[str], table: Mapping[str, Gun] | None = None, sources: Mapping[str, str] = STAND_INS
 ) -> dict[str, str]:
     """The weapons among `weapons` that take their reload times from a stand-in (`sources`), with that stand-in."""
+    table = guns.GUNS if table is None else table
     out: dict[str, str] = {}
     for weapon in sorted(set(weapons)):
         gun = table[weapon]
@@ -112,9 +113,10 @@ def stand_ins(
 
 
 def rack_stand_ins(
-    weapons: Sequence[str], table: Mapping[str, Gun] = GUNS, sources: Mapping[str, str] = STAND_INS
+    weapons: Sequence[str], table: Mapping[str, Gun] | None = None, sources: Mapping[str, str] = STAND_INS
 ) -> dict[str, str]:
     """The weapons among `weapons` that take their rack time from a stand-in (`sources`), with that stand-in."""
+    table = guns.GUNS if table is None else table
     return {
         weapon: sources[weapon]
         for weapon in sorted(set(weapons))
@@ -124,18 +126,19 @@ def rack_stand_ins(
 
 def kit_guns(
     weapons: Sequence[str],
-    table: Mapping[str, Gun] = GUNS,
+    table: Mapping[str, Gun] | None = None,
     weapon_spread: bool = False,
     sources: Mapping[str, str] = STAND_INS,
 ) -> list[Gun]:
     """One `Gun` per weapon name: the table's row, with a stand-in's (`sources`) reload times and rack time where
     its own are missing, field by field. `weapon_spread` gives the measured weapons their spread cone
     (`mapgen.sim.guns.measured_spreads`)."""
+    table = guns.GUNS if table is None else table
     if weapon_spread:
         table = measured_spreads(table)
     swaps = stand_ins(weapons, table, sources)
     racks = rack_stand_ins(weapons, table, sources)
-    guns = []
+    rows = []
     for weapon in weapons:
         gun = table[weapon]
         if weapon in swaps:
@@ -146,20 +149,22 @@ def kit_guns(
             )
         if weapon in racks:
             gun = replace(gun, rack=table[racks[weapon]].rack)
-        guns.append(gun)
-    return guns
+        rows.append(gun)
+    return rows
 
 
-def missing_racks(weapons: Sequence[str], table: Mapping[str, Gun] = GUNS) -> list[str]:
+def missing_racks(weapons: Sequence[str], table: Mapping[str, Gun] | None = None) -> list[str]:
     """The weapons among `weapons` with no rack time, measured or from a stand-in, sorted."""
+    table = guns.GUNS if table is None else table
     racks = rack_stand_ins(weapons, table)
     return sorted({weapon for weapon in weapons if table[weapon].rack is None and weapon not in racks})
 
 
-def report_block(table: Mapping[str, Gun] = GUNS) -> dict[str, object]:
+def report_block(table: Mapping[str, Gun] | None = None) -> dict[str, object]:
     """The kits for a calibration report: the attackers' weapons by slot, the defenders' kill counts, and each
     weapon that plays with a stand-in's reload times, marked ``stand-in``, with the fields taken from it, and
     each weapon that plays with a stand-in's rack time, marked ``stand-in`` with the weapon it comes from."""
+    table = guns.GUNS if table is None else table
     weapons = [*ATTACKER_KITS, *(name for name, _ in DEFENDER_KILLS), *(w for w in kit_primaries() if w in table)]
     return {
         "attackers": list(ATTACKER_KITS),

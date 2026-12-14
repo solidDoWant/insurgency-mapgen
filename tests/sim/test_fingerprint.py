@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import fingerprint
+from mapgen.sim import fingerprint, model_versions
 from mapgen.sim.curriculum import LEVEL1_MANY_V_MANY
 from mapgen.sim.fingerprint import Verdict, compare
 from mapgen.sim.grenadestage import ACTIONS, THROW_FEATURES
@@ -311,3 +311,11 @@ def test_the_order_latency_is_recorded_with_the_level1_models() -> None:
         fingerprint.level1_fingerprint(Level1Config()), fingerprint.level1_fingerprint(Level1Config(order_latency=0.25))
     )
     assert verdict == Verdict("reexamine", ("order_latency",))
+
+
+def test_the_level1_fingerprint_changes_with_the_gun_model_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = fingerprint.level1_fingerprint(Level1Config())
+    monkeypatch.setattr(model_versions, "GUN_VERSION", model_versions.GUN_VERSION + 1)
+    after = fingerprint.level1_fingerprint(Level1Config())
+    verdict = fingerprint.compare(before, after)
+    assert (verdict.action, verdict.fields) == ("reexamine", ("gun",))

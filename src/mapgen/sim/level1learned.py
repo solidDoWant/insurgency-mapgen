@@ -14,12 +14,15 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
+from mapgen.sim.fire import MAX_FLAMES
 from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import KNOB_NAMES, KNOB_RANGES, ROUTE_WIDTH, URGENCIES, Action, Observation
 from mapgen.sim.level1heads import choose, orders_from_choices, urgency_values
 
 UNITS: Final = 4096.0  # game units that scale a position or a distance to about 1
+# The flame count of the learner's own state is scaled by the flame places of the stock fires.
+FLAME_SCALE: Final = MAX_FLAMES
 KINDS: Final = 8  # width of the one-hot of a goal kind
 UNCERTAINTY_UNITS: Final = 400.0  # game units that scale a position error to about 1
 FIRE_AGE_SCALE: Final = 10.0  # seconds that scale the age of a fire to about 1
@@ -112,6 +115,7 @@ def flat_input(obs: Observation) -> Any:
         parts.append(own(jnp.asarray(obs.flame_heard_bearing, f) / 180.0))
         parts.append(own(jnp.asarray(obs.flame_heard_distance, f) / UNITS))
         parts.append(own(obs.flame_heard_known))
+        parts.append(own(jnp.asarray(obs.own_flames, f) / FLAME_SCALE))
     if obs.own_kit is not None:
         # Only with the kit-stats switch on, so the input keeps its width with it off. The blocks are already
         # scaled to about -1 to 1.

@@ -169,6 +169,8 @@ LEVEL1: Final[dict[str, Source]] = {
     "flame_heard_bearing": P,
     "flame_heard_distance": P,
     "flame_heard_known": P,
+    # How many flames burn on the learner itself: it feels them.
+    "own_flames": OWN,
     # The weapon stat blocks of the gun the bot plays, and of each enemy's gun it saw itself (a teammate's callout
     # gives a place, not a kit), from `weapon_stats.played_kit_vectors`.
     "own_kit": OWN,
