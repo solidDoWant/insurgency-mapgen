@@ -32,7 +32,8 @@ SCHEMA_VERSION: Final = 1
 SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # The order input of a level-0 network that takes orders (`TrainConfig.orders`); a network that does not records 0.
 # 2: level 0 reads the conflict flag and rows. 3: the order-mode input is level 0's own input and the order alone
-# (`mapgen.sim.level0io.level0_features`). 4: with `ladder_training` the input holds the order's next link. 5: the ray ring is no longer zeroed on a map with a hull field.
+# (`mapgen.sim.level0io.level0_features`). 4: with `ladder_training` the input holds the order's next link.
+# 5: the ray ring is no longer zeroed on a map with a hull field.
 ORDER_INTERFACE_VERSION: Final = 5
 
 if TYPE_CHECKING:

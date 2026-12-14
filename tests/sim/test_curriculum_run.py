@@ -15,7 +15,7 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.report import live
-from mapgen.sim import curriculum_run, fingerprint
+from mapgen.sim import curriculum_run
 from mapgen.sim.curriculum import (
     LEVEL0_AIM,
     LEVEL0_GRENADES,
