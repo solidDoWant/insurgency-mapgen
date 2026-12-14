@@ -804,3 +804,40 @@ def test_every_vector_of_the_committed_table_is_within_bounds() -> None:
     assert len(doc["weapons"]) == 110
     assert {w["class"] for w in doc["weapons"].values()} == set(ws.CLASSES)
     assert count > 2 * len(doc["weapons"])
+
+
+def test_a_kit_with_an_underbarrel_differs_from_the_same_host_without_one() -> None:
+    table = ws.load()
+    bare = ws.kit_vector(table, "weapon_m4a1")
+    under = ws.kit_vector(table, "weapon_m4a1", ["underbarrel_m203_he"])
+    width = len(ws.LAYOUT)
+    none_at = ws.KIT_LAYOUT.index("underbarrel_none")
+    assert ws.KIT_LAYOUT.index("kit_known") == 0
+    assert bare[0] == 1.0
+    assert under[0] == 1.0
+    assert np.array_equal(bare[1 : 1 + width], ws.vector(table, "weapon_m4a1"))
+    # No underbarrel: the none flag on and a zero block.
+    assert bare[none_at] == 1.0
+    assert not bare[none_at + 1 :].any()
+    # With one: the flag off, the launcher's own stats and its carriage value set.
+    assert under[none_at] == -1.0
+    block = under[none_at + 1 :]
+    launcher = ws.vector(table, "weapon_m203_he")
+    carriage = ws.LAYOUT.index("carriage_underbarrel")
+    assert block[carriage] == 1.0
+    assert launcher[carriage] == 0.0
+    assert np.array_equal(np.delete(block, carriage), np.delete(launcher, carriage))
+    assert not np.array_equal(bare, under)
+
+
+def test_an_unseen_kit_is_all_zero_with_the_not_known_flag() -> None:
+    unknown = ws.unknown_kit()
+    assert unknown.shape == (ws.KIT_WIDTH,)
+    assert unknown[ws.KIT_LAYOUT.index("kit_known")] == -1.0
+    assert np.count_nonzero(unknown) == 1
+
+
+def test_a_kit_block_holds_no_weapon_name_or_index() -> None:
+    names = " ".join(ws.KIT_LAYOUT)
+    assert "weapon_" not in names
+    assert not any(name.endswith(("_index", "_id")) for name in ws.KIT_LAYOUT)

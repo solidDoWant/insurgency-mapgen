@@ -143,6 +143,10 @@ LEVEL1: Final[dict[str, Source]] = {
     "flame_heard_bearing": P,
     "flame_heard_distance": P,
     "flame_heard_known": P,
+    # The weapon stat blocks of the bot's own kit, and of each enemy kit it saw itself (a teammate's callout gives
+    # a place, not a kit), from `weapon_stats.kit_vector`.
+    "own_kit": OWN,
+    "enemy_kit": M,
 }
 
 LEVEL2: Final[dict[str, Source]] = {
@@ -161,6 +165,8 @@ LEVEL2: Final[dict[str, Source]] = {
     "settings": K,
     "key": H,
     "recent_fire": P,
+    # The weapon stat block of each of the commander's own bots' kits (`weapon_stats.kit_vector`).
+    "kit": OWN,
 }
 
 REGISTRIES: Final[dict[str, tuple[type[NamedTuple], dict[str, Source]]]] = {

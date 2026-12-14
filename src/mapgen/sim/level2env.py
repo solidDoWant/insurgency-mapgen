@@ -50,6 +50,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
+from mapgen.sim import weapon_stats
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.explosives import ExplosiveTables
@@ -83,6 +84,7 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.jaxstock import stock_defenders, stock_params, stock_state, stock_tables
+from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP, TeamObservations
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
@@ -243,6 +245,10 @@ class Level2Config:
     # The commander also sees the recent fire its bots perceived, per area (`CommanderObs.recent_fire`). Off
     # leaves the observation and every output as they were.
     recent_fire: bool = False
+    # The commander also sees the kit block of each of its bots (`CommanderObs.kit`, from
+    # `mapgen.sim.weapon_stats.kit_vector`): the weapons of `mapgen.sim.kits.attacker_weapons` by agent, as level 1
+    # gives them. Off leaves the observation and every output as they were.
+    kit_stats: bool = False
 
     def __post_init__(self) -> None:
         if self.learner not in SIDES:
@@ -529,6 +535,9 @@ class CommanderObs(NamedTuple):
     # (heard, seen, or taken by a teammate in sight), fading over `fireperception.RECENT_SECONDS`; None when
     # the config's `recent_fire` is off. Fire that none of the bots perceived is not in it.
     recent_fire: Any = None
+    # R x P x `weapon_stats.KIT_WIDTH`: the kit block of each of the commander's bots; None when the config's
+    # `kit_stats` is off. Never a weapon name or index.
+    kit: Any = None
 
 
 class CommanderOwn(NamedTuple):
@@ -536,6 +545,7 @@ class CommanderOwn(NamedTuple):
 
     skill: Any
     knobs: Any
+    kit: Any = None
 
 
 class CommanderPerception(NamedTuple):
@@ -595,6 +605,7 @@ def observe(knowledge: CommanderKnowledge) -> CommanderObs:
         settings=known.settings,
         key=knowledge.key,
         recent_fire=seen.recent_fire,
+        kit=own.kit,
     )
 
 
@@ -753,6 +764,9 @@ class Level2Env:
         if self._throws and explosive_tables is None:
             raise Level2EnvError("a stage with explosives on needs the explosive tables of the map")
         self.policies = self._policies(len(agents))
+        self._kits = (
+            weapon_stats.kit_vectors(weapon_stats.load(), attacker_weapons(len(agents))) if config.kit_stats else None
+        )
         engage = JaxEngagement(["rifle"] * len(agents), reactions=[reaction_of(s) for s in self.episode.skill])
         self.batch = JaxBatch(
             self.sim_map,
@@ -924,6 +938,11 @@ class Level2Env:
                     skill=jnp.broadcast_to(skill[players], (rounds, len(players))),
                     knobs=jnp.broadcast_to(
                         jnp.asarray(self.episode.knobs.vector(), jnp.float32), (rounds, len(KNOB_NAMES))
+                    ),
+                    kit=None
+                    if self._kits is None
+                    else jnp.broadcast_to(
+                        jnp.asarray(self._kits[players]), (rounds, len(players), self._kits.shape[-1])
                     ),
                 ),
                 perception=CommanderPerception(recent_fire=self._recent_fire(side)),

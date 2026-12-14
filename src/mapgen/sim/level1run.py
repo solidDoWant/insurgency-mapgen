@@ -102,6 +102,7 @@ ENVIRONMENT_KEYS: Final = frozenset(
         "heads",
         "live_grenades",
         "fire_rows",
+        "kit_stats",
         "scripted_fire",
     }
 )

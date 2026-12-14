@@ -12,9 +12,11 @@ import networkx as nx
 import numpy as np
 import pytest
 
+from mapgen.sim import weapon_stats
 from mapgen.sim.features import FeaturesError
 from mapgen.sim.jaxbatch import clear_loop_cache, step_traces
 from mapgen.sim.jaxskills import CLEAR_ROOM, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO, NO_GOAL, Goals
+from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level2env import (
     HOLD_SPREAD,
     KNOB_NAMES,
@@ -36,6 +38,7 @@ from mapgen.sim.level2env import (
     sample_episode,
     scripted_commander,
 )
+from mapgen.sim.level2policy import TOKEN, features, token_width
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import SETTING_RANGES
@@ -521,3 +524,19 @@ def test_a_death_that_a_wave_undoes_in_the_same_tick_is_rewarded() -> None:
     assert np.asarray(env.batch.state["alive"])[:, victim].all()
     assert env._reward[0] - plain._reward[0] == pytest.approx([CONFIG.reward.life] * 2)
     clear_loop_cache()
+
+
+def test_the_commander_reads_the_kit_block_of_each_of_its_bots_and_none_when_off() -> None:
+    assert Level2Env(_sim(), CONFIG, 5).observation().kit is None
+    env = Level2Env(_sim(), replace(CONFIG, kit_stats=True), 5)
+    obs = env.observation()
+    kit = np.asarray(obs.kit)
+    weapons = attacker_weapons(CONFIG.attackers + CONFIG.defenders)
+    table = weapon_stats.load()
+    assert kit.shape == (CONFIG.rounds, CONFIG.attackers, weapon_stats.KIT_WIDTH)
+    for column, agent in enumerate(env._players("attack")):
+        expected = weapon_stats.kit_vector(table, weapons[int(agent)])
+        assert np.array_equal(kit[:, column], np.broadcast_to(expected, kit[:, column].shape))
+    tokens, _ = features(obs, 60.0)
+    assert tokens.shape[-1] == token_width(kit_stats=True)
+    assert np.array_equal(np.asarray(tokens)[..., TOKEN:], kit)

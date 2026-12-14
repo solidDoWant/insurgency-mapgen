@@ -175,6 +175,7 @@ def test_sidecar_sits_beside_the_checkpoint_and_is_byte_identical_across_runs(tm
     [
         ({"position_noise": PositionNoise()}, "observation"),
         ({"team_counts": True}, "observation"),
+        ({"kit_stats": True}, "observation"),
         ({"area_rows": 6}, "observation"),
         ({"heads": True}, "action_heads"),
         ({"urgency": True}, "action_heads"),

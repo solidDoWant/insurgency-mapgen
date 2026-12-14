@@ -63,7 +63,6 @@ from mapgen.sim.level2env import (
 )
 from mapgen.sim.level2policy import (
     CONTEXT,
-    TOKEN,
     Masks,
     Net,
     advantages,
@@ -76,6 +75,7 @@ from mapgen.sim.level2policy import (
     masks_of,
     ppo_loss,
     sample,
+    token_width,
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.trainer import TrainConfig, TrainerError
@@ -353,7 +353,7 @@ class Level2Environment:
         masks = Masks(jnp.ones((1, 9), bool), jnp.ones((1, 9), bool))
         return self.net.init(
             jax.random.key(self.config.seed),
-            jnp.zeros((1, 2, TOKEN)),
+            jnp.zeros((1, 2, token_width(self.env.kit_stats))),
             jnp.zeros((1, CONTEXT)),
             jnp.ones((1, 2), bool),
             masks,

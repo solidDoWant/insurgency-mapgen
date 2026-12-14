@@ -22,6 +22,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim import weapon_stats
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxscripted import AttackTables
 from mapgen.sim.level2env import (
@@ -93,6 +94,11 @@ _SETTING_SCALES: Final = np.array([_settings_scale(n) for n in SETTING_NAMES], n
 _KNOB_SCALES: Final = np.array([max(abs(KNOB_RANGES[n][1]), 1.0) for n in KNOB_NAMES], np.float32)
 
 
+def token_width(kit_stats: bool = False) -> int:
+    """The width of a bot token: `TOKEN`, plus the kit block with `Level2Config.kit_stats`."""
+    return TOKEN + (weapon_stats.KIT_WIDTH if kit_stats else 0)
+
+
 def features(obs: CommanderObs, limit: float) -> tuple[Any, Any]:
     """The network inputs of an observation: tokens (R x P x TOKEN) and the context (R x CONTEXT)."""
     tokens = jnp.concatenate(
@@ -102,6 +108,8 @@ def features(obs: CommanderObs, limit: float) -> tuple[Any, Any]:
             obs.position / 4096.0,
             obs.skill[..., None],
             (obs.area[..., None] >= 0).astype(jnp.float32),
+            # Only with the kit-stats switch on, so the token keeps its width with it off.
+            *([] if obs.kit is None else [jnp.asarray(obs.kit, jnp.float32)]),
         ],
         axis=-1,
     )
@@ -298,4 +306,5 @@ __all__ = [
     "masks_of",
     "ppo_loss",
     "sample",
+    "token_width",
 ]

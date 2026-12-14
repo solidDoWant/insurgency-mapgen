@@ -128,3 +128,10 @@ def test_a_run_saved_without_fire_rows_cannot_resume_with_them(tmp_path: Path) -
     _run(LEVEL1, quick, tmp_path)
     with pytest.raises(Level1InputError, match="fire_rows"):
         train([_sim()], replace(LEVEL1, fire_rows=True), quick, tmp_path, tables_for=lambda _m: _tables(), resume=True)
+
+
+def test_a_run_trains_with_the_kit_blocks_and_cannot_resume_without_them(tmp_path: Path) -> None:
+    quick = replace(CONFIG, bc_epochs=1, bc_max_epochs=1)
+    _run(replace(LEVEL1, kit_stats=True), quick, tmp_path)
+    with pytest.raises(Level1InputError, match="kit_stats"):
+        train([_sim()], LEVEL1, quick, tmp_path, tables_for=lambda _m: _tables(), resume=True)

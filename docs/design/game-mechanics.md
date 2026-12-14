@@ -1742,3 +1742,14 @@ The order is `weapon_stats.LAYOUT`. It has 84 values.
 The armour vector has 3 values: the chest, stomach and head factors of the gear's `damagehitgroups/*`, 0 to 1 as -1 to 1, and 1 when unset. No armour gives factors of 1.
 
 Reload, rack and pump or bolt cycle times are interim, because the theater does not hold them. A weapon with its own measurement in `guns.GUNS` uses it. For each field that it lacks, a weapon takes the value of its stand-in. The stand-in is the weapon's entry in `kits.STAND_INS`. If the weapon has no entry, the stand-in is the measured weapon of its class in `weapon_stats.INTERIM_STAND_INS`. Rifles and launchers take `weapon_m4a1`, SMGs and pistols `weapon_ump45`, LMGs `weapon_m249`, sniper rifles `weapon_m40a1` and shotguns `weapon_m590`. If that stand-in loads the other way than the weapon, the stand-in is `weapon_m4a1` for a magazine weapon and `weapon_m590` for a round-by-round weapon (`weapon_stats.INTERIM_BY_FEED`). For example, the magazine-fed `weapon_saiga12auto` takes the reloads of `weapon_m4a1`. The measured values replace these tables.
+
+### Kit block
+
+Level 1 and level 2 read a kit as one block (`weapon_stats.kit_vector`, layout `KIT_LAYOUT`, width `KIT_WIDTH`):
+
+1. `kit_known`: 1 for a known kit, -1 for a kit that the bot did not see.
+2. The stat vector of the host weapon, with the upgrades of the kit.
+3. `underbarrel_none`: 1 when the kit has no underbarrel, else -1.
+4. The stat vector of the underbarrel weapon (the `attach_weapon` of an upgrade), with `carriage_underbarrel` at 1. Without an underbarrel, this part is all 0.
+
+A kit that the bot did not see is all 0, with `kit_known` at -1 (`weapon_stats.unknown_kit`). `weapon_stats.kit_fingerprint` hashes the kit layout and the table fingerprint. The level-1 fingerprint holds it when `kit_stats` is on.

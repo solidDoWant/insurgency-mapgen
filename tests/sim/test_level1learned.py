@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim import weapon_stats
 from mapgen.sim.core import TICK
 from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL
 from mapgen.sim.level1areanet import AreaNet
@@ -83,3 +84,14 @@ def test_the_enemy_uncertainty_is_in_the_observation_only_with_the_switch_and_wi
     assert (sd[~known] == 0.0).all()
     slots = known.shape[-1]
     assert np.asarray(flat_input(on)).shape[-1] == np.asarray(flat_input(off)).shape[-1] + slots
+
+
+def test_the_kit_blocks_widen_the_flat_input_only_with_the_kit_switch() -> None:
+    off = _env(MANY).observation()
+    on = _env(MANY, kit_stats=True).observation()
+    slots = np.asarray(on.enemy_known).shape[-1]
+    flat_on, flat_off = np.asarray(flat_input(on)), np.asarray(flat_input(off))
+    assert flat_on.shape[-1] == flat_off.shape[-1] + weapon_stats.KIT_WIDTH * (1 + slots)
+    own = np.asarray(on.own_kit)
+    enemy = np.asarray(on.enemy_kit).reshape(*own.shape[:2], -1)
+    assert np.array_equal(flat_on[..., flat_off.shape[-1] :], np.concatenate([own, enemy], axis=-1))

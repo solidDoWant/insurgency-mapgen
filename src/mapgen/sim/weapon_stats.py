@@ -667,6 +667,50 @@ def armour_vector(doc: Mapping[str, Any], item: str | None) -> np.ndarray:
     return np.asarray([min(max(f, 0.0), 1.0) * 2 - 1 for f in factors], dtype=np.float32)
 
 
+# The kit block that level 1 and level 2 read for a kit in their view: a known flag, the host weapon's vector, a
+# flag for no underbarrel and the underbarrel weapon's vector. A kit nobody saw is all 0 with the known flag at -1.
+KIT_LAYOUT: Final[tuple[str, ...]] = (
+    "kit_known",
+    *(f"host_{name}" for name in LAYOUT),
+    "underbarrel_none",
+    *(f"underbarrel_{name}" for name in LAYOUT),
+)
+KIT_WIDTH: Final = len(KIT_LAYOUT)
+
+
+def kit_vector(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) -> np.ndarray:
+    """The kit block of `weapon` with `upgrades`, in `KIT_LAYOUT` order, as float32. An upgrade that attaches an
+    underbarrel (``attach_weapon``) fills the underbarrel part with that weapon's vector, its
+    ``carriage_underbarrel`` value set to 1; without one, the underbarrel part is 0 and ``underbarrel_none`` is 1."""
+    configured = configure(doc, weapon, upgrades)
+    host = vector(doc, weapon, upgrades)
+    if configured.underbarrel is None:
+        under = np.zeros(len(LAYOUT), np.float32)
+    else:
+        under = vector(doc, configured.underbarrel)
+        under[LAYOUT.index("carriage_underbarrel")] = 1.0
+    flags = np.asarray([1.0, _flag(configured.underbarrel is None)], np.float32)
+    return np.concatenate([flags[:1], host, flags[1:], under]).astype(np.float32)
+
+
+def unknown_kit() -> np.ndarray:
+    """The kit block of a kit not seen: all 0, with ``kit_known`` at -1."""
+    out = np.zeros(KIT_WIDTH, np.float32)
+    out[0] = -1.0
+    return out
+
+
+def kit_vectors(doc: Mapping[str, Any], weapons: Sequence[str]) -> np.ndarray:
+    """len(weapons) x `KIT_WIDTH`: the kit block of each bare weapon, in order."""
+    blocks = {name: kit_vector(doc, name) for name in sorted(set(weapons))}
+    return np.stack([blocks[name] for name in weapons]) if weapons else np.zeros((0, KIT_WIDTH), np.float32)
+
+
+def kit_fingerprint(doc: Mapping[str, Any]) -> str:
+    """The sha256 of `KIT_LAYOUT` and the table's `fingerprint`: what a network reading kit blocks depends on."""
+    return hashlib.sha256(dumps({"kit_layout": list(KIT_LAYOUT), "table": fingerprint(doc)})).hexdigest()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if len(args) not in (1, 2):
@@ -698,6 +742,8 @@ __all__ = [
     "HIT_GROUPS",
     "INTERIM_BY_FEED",
     "INTERIM_STAND_INS",
+    "KIT_LAYOUT",
+    "KIT_WIDTH",
     "LAYOUT",
     "LAYOUT_VERSION",
     "RECOIL_WEIGHTS",
@@ -711,6 +757,9 @@ __all__ = [
     "constant_scales",
     "fingerprint",
     "gun",
+    "kit_fingerprint",
+    "kit_vector",
+    "kit_vectors",
     "load",
     "raw_values",
     "scales",
@@ -718,5 +767,6 @@ __all__ = [
     "stand_in",
     "table",
     "table_json",
+    "unknown_kit",
     "vector",
 ]
