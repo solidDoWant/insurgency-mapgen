@@ -120,12 +120,12 @@ def with_launcher(g: dict[str, Any], row: str) -> dict[str, Any]:
     }
 
 
-def partial_start(tables: GunTables, g: dict[str, Any], share: float, key: Any) -> dict[str, Any]:
-    """`g` with the clip of a `share` of the episodes drawn uniformly from 1 to the magazine size; the bot's
-    estimate starts at the true count."""
+def partial_start(tables: GunTables, g: dict[str, Any], share: float, key: Any, full: Any = None) -> dict[str, Any]:
+    """`g` with the clip of a `share` of the episodes drawn uniformly from 1 to the magazine size (`full`, one per
+    episode and agent, when each episode has its own table); the bot's estimate starts at the true count."""
     k_pick, k_clip = jax.random.split(key)
     batch = g["clip"].shape[0]
-    full = tables.magazine[g["kit"]]
+    full = tables.magazine[g["kit"]] if full is None else full
     picked = jax.random.uniform(k_pick, (batch,)) < share
     drawn = jax.random.randint(k_clip, g["clip"].shape, 1, full + 1)
     clip = jnp.where(picked[:, None], drawn, g["clip"])

@@ -1,0 +1,257 @@
+"""The drawn, perturbed gun a level-0 episode plays, and the stat vector the learner reads of it.
+
+With `Level0Config.weapon_draw`, each episode draws its learner's weapon and its target's weapon from the pool of
+`mapgen.sim.level0draw` (the shares and the held-out set), each on its own stream of the episode key, together
+with a factor in U(0.9, 1.1) for each continuous stat (`level0draw.FACTOR_NAMES`).
+
+The tables have this layout. `catalogue()` holds one row for each weapon of the pool, built from the stat table
+(`weapon_stats.gun` for the gun, `level0recoil.table_of` over the table's values for the recoil, the ammo's damage
+curve and hit-group factors for the hit model). They are host constants. Each episode then gets its own one-row
+gun table (`episode_guns`) and its own recoil table (`episode_recoil`): the catalogue row of its weapon with the
+factors applied. These are per-episode leaves of `Level0State` (a leading batch axis), so the step reads them
+exactly as it reads the one shared row without a draw. The hit model stays shared, with a row for each pool weapon;
+the episode picks its row by index and scales the uncapped damage of a hit by its damage factor
+(`level0draw.scale_damage`, before the cap at full health).
+
+The stat vector (`own_vector`) is computed from the same catalogue row and the same factors, in the same order and
+with the same rounding (`jnp.round`, halves to even, as Python's `round` in `level0draw.apply_factors`), so the
+simulator and the input see the same perturbed stats.
+"""
+
+from __future__ import annotations
+
+from functools import cache
+from typing import Any, Final, NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim import armour as armour_values
+from mapgen.sim import bullet_damage, level0draw, level0recoil, weapon_stats
+from mapgen.sim.jaxguns import GunTables, gun_tables
+
+# What the stat vector of an episode's weapon describes with the draw on: the drawn, perturbed gun.
+WEAPON_DRAW: Final = "drawn_gun"
+# The continuous columns the episode's gun plays: each is scaled by its factor in the simulator.
+_COUNT_NAMES: Final = tuple(sorted(level0draw.COUNTS))
+_CONTINUOUS_NAMES: Final = tuple(name for name, _ in weapon_stats.CONTINUOUS)
+
+
+class Catalogue(NamedTuple):
+    """The pool's weapons as host tables, one row each, in `level0draw.Pool.weapons` order."""
+
+    guns: GunTables
+    spares: Any  # K: the spare magazines each weapon starts with
+    recoil: level0recoil.RecoilTable  # each field with a leading K axis; no carried-weight curves
+    raw: Any  # K x C: the continuous values (`weapon_stats.CONTINUOUS` order) before scaling
+    base: Any  # K x L: the unperturbed stat vector (`weapon_stats.vector`), for the flags and the class
+    distances: Any  # K x P: the ammo's damage curve
+    damages: Any  # K x P
+    factors: Any  # K x G: the ammo's and the player's hit-group factors, multiplied
+
+
+@cache
+def pool() -> level0draw.Pool:
+    """The weapons an episode may draw, with the chance of each."""
+    return level0draw.pool(weapon_stats.load())
+
+
+def _curve(doc: dict[str, Any], weapon: str) -> tuple[list[tuple[float, float]], list[float]]:
+    ammo = doc["ammo"][doc["weapons"][weapon]["ammo"]]
+    points = sorted((float(k[len("damage/") :]), float(v)) for k, v in ammo.items() if k[len("damage/") :].isdigit())
+    if not points:
+        raise ValueError(f"the stat table holds no damage curve for {weapon}")
+    groups = [
+        float(ammo[f"damagehitgroups/hitgroup_{g}"]) * float(doc["player"][f"damage/damagehitgroups/hitgroup_{g}"])
+        for g in bullet_damage.HIT_GROUPS
+    ]
+    return points, groups
+
+
+@cache
+def catalogue() -> Catalogue:
+    """The tables of every pool weapon, built once from the stat table."""
+    # The first call may come while a reset is traced; the tables are constants, so build them as plain numbers.
+    with jax.ensure_compile_time_eval():
+        return _catalogue()
+
+
+def _catalogue() -> Catalogue:
+    doc = weapon_stats.load()
+    weapons = pool().weapons
+    guns = [weapon_stats.gun(doc, weapon_stats.configure(doc, w)) for w in weapons]
+    if any(g.round_by_round for g in guns):
+        raise ValueError("a round-by-round weapon is in the draw; its reload is not perturbed")
+    tables = gun_tables(guns)
+    # Room for the most spare magazines a factor can give.
+    high = level0draw.DrawConfig().perturbation[1]
+    slots = max(int(np.ceil(int(g.spares or 0) * high)) for g in guns) + 1
+    mags = np.zeros((len(guns), slots), np.int32)
+    mags[:, : tables.start_mags.shape[1]] = np.asarray(tables.start_mags)
+    tables = tables._replace(start_mags=jnp.asarray(mags))
+    recoils = [
+        level0recoil.table_of(
+            w,
+            {"weapons": {w: {k: {"value": v} for k, v in doc["weapons"][w]["values"].items()}}},
+            cycle=g.cycle,
+        )
+        for w, g in zip(weapons, guns, strict=True)
+    ]
+    recoil = jax.tree.map(lambda *xs: jnp.stack([jnp.asarray(x, jnp.float32) for x in xs]), *recoils)
+    curves = [_curve(doc, w) for w in weapons]
+    longest = max(len(points) for points, _ in curves)
+    padded = [points + [points[-1]] * (longest - len(points)) for points, _ in curves]
+    return Catalogue(
+        guns=tables,
+        spares=np.asarray([int(g.spares or 0) for g in guns], np.int32),
+        recoil=recoil,
+        raw=np.asarray(
+            [
+                [weapon_stats.raw_values(doc, weapon_stats.configure(doc, w))[n] for n in _CONTINUOUS_NAMES]
+                for w in weapons
+            ],
+            np.float32,
+        ),
+        base=np.stack([weapon_stats.vector(doc, w) for w in weapons]),
+        distances=np.asarray([[d for d, _ in c] for c in padded], np.float32),
+        damages=np.asarray([[v for _, v in c] for c in padded], np.float32),
+        factors=np.asarray([groups for _, groups in curves], np.float32),
+    )
+
+
+def _factor(factors: Any, name: str) -> Any:
+    return factors[level0draw.FACTOR_NAMES.index(level0draw.factor_name(name))]
+
+
+def perturbed_raw(index: Any, factors: Any) -> Any:
+    """The perturbed continuous values (C, `weapon_stats.CONTINUOUS` order) of pool weapon `index`: each raw
+    value times its factor, the counts rounded half to even and kept at 1 or more when they were above 0."""
+    raw = jnp.asarray(catalogue().raw)[index]
+    picks = jnp.asarray([level0draw.FACTOR_NAMES.index(level0draw.factor_name(n)) for n in _CONTINUOUS_NAMES])
+    scaled = raw * factors[picks]
+    is_count = jnp.asarray([n in level0draw.COUNTS for n in _CONTINUOUS_NAMES])
+    counted = jnp.where(raw > 0, jnp.maximum(1.0, jnp.round(scaled)), 0.0)
+    return jnp.where(is_count, counted, scaled)
+
+
+def _raw(values: Any, name: str) -> Any:
+    return values[_CONTINUOUS_NAMES.index(name)]
+
+
+def episode_guns(index: Any, factors: Any) -> GunTables:
+    """The one-row gun table of an episode that drew pool weapon `index` with `factors`: the fire cycle, the
+    magazine, the spare magazines, the two reloads and the rack time scaled, the counts as `perturbed_raw`
+    rounds them."""
+    cat = catalogue()
+    row: GunTables = jax.tree.map(lambda a: jnp.asarray(a)[index][None], cat.guns)
+    values = perturbed_raw(index, factors)
+    magazine = _raw(values, "magazine").astype(jnp.int32)
+    spares = _raw(values, "spare_magazines").astype(jnp.int32)
+    slots = row.start_mags.shape[1]
+    mags = jnp.where(jnp.arange(slots) < spares, magazine, 0).astype(jnp.int32)
+    return row._replace(
+        cycle=_raw(values, "fire_cycle")[None],
+        magazine=magazine[None],
+        empty=_raw(values, "reload_empty")[None],
+        tactical=_raw(values, "reload_tactical")[None],
+        rack=_raw(values, "rack")[None],
+        start_mags=mags[None],
+    )
+
+
+# The replaced-kick turn depends only on the whole ticks of the fire cycle; from 7 ticks on it is the full kick.
+_REPLACED_BY_TICKS: Final = tuple(level0recoil.replaced_turn(t / level0recoil.TICK_RATE) for t in range(1, 9))
+
+
+def episode_recoil(index: Any, factors: Any) -> level0recoil.RecoilTable:
+    """The recoil table of an episode that drew pool weapon `index` with `factors`: each recoil value and the
+    spread times its factor (a range's two ends share one), and the replaced kick of the perturbed fire cycle."""
+    row: level0recoil.RecoilTable = jax.tree.map(lambda a: a[index], catalogue().recoil)
+    values = perturbed_raw(index, factors)
+    cycle = _raw(values, "fire_cycle")
+    ticks = jnp.clip(jnp.ceil(cycle * level0recoil.TICK_RATE - 1e-6), 1, len(_REPLACED_BY_TICKS)).astype(jnp.int32)
+    f = jnp.float32
+    return row._replace(
+        vertical=jnp.stack([_raw(values, "recoil_vertical_lo"), _raw(values, "recoil_vertical_hi")]).astype(f),
+        lateral=jnp.stack([_raw(values, "recoil_lateral_lo"), _raw(values, "recoil_lateral_hi")]).astype(f),
+        aim_punch=jnp.stack([_raw(values, "recoil_aim_punch_lo"), _raw(values, "recoil_aim_punch_hi")]).astype(f),
+        additive_factor=_raw(values, "recoil_additive_factor").astype(f),
+        rest_rate=_raw(values, "recoil_rest_rate").astype(f),
+        rest_add=_raw(values, "recoil_rest_per_shot").astype(f),
+        rest_delay=_raw(values, "recoil_rest_delay").astype(f),
+        reset_time=_raw(values, "recoil_reset_time").astype(f),
+        spread=_raw(values, "spread").astype(f),
+        replaced=jnp.asarray(_REPLACED_BY_TICKS, f)[ticks - 1],
+    )
+
+
+def armour_factors(items: tuple[str, ...]) -> np.ndarray:
+    """The hit-group damage factors (N x G) of each armour item of `items` ("none": no armour)."""
+    return np.asarray([[armour_values.group_factor(a, g) for g in bullet_damage.HIT_GROUPS] for a in items], np.float32)
+
+
+def hit_lost(index: Any, damage_factor: Any, group: str, distance: Any, armour: Any) -> Any:
+    """Health one round of pool weapon `index` takes in hit group `group` at `distance`, as the hit model lands
+    it: the curve times the hit-group factors, scaled by the damage factor before the cap at full health, rounded,
+    then times the armour's factor (`armour`: G factors)."""
+    cat = catalogue()
+    g = bullet_damage.HIT_GROUPS.index(group)
+    curve = jnp.interp(distance, jnp.asarray(cat.distances)[index], jnp.asarray(cat.damages)[index])
+    uncapped = curve * jnp.asarray(cat.factors)[index, g]
+    return jnp.floor(level0draw.scale_damage(uncapped, damage_factor) + 0.5) * armour[g]
+
+
+def own_vector(index: Any, factors: Any, played: tuple[str, ...], armours: tuple[str, ...]) -> Any:
+    """The stat vector (`weapon_stats.LAYOUT`) the learner reads of its drawn weapon: the class and flags of pool
+    weapon `index`, its continuous values perturbed by `factors` and scaled, and the damage the hit model lands for
+    it against each armour class of `armours` (none, light, heavy). Columns not in `played` read 0."""
+    doc = weapon_stats.load()
+    layout = list(weapon_stats.LAYOUT)
+    vec = jnp.asarray(catalogue().base)[index]
+    values = perturbed_raw(index, factors)
+    for i, (name, kind) in enumerate(weapon_stats.CONTINUOUS):
+        scale = doc["scales"][name]
+        lo, hi, x = float(scale["lo"]), float(scale["hi"]), values[i]
+        if kind == "log1p":
+            lo, hi, x = float(np.log1p(max(lo, 0.0))), float(np.log1p(max(hi, 0.0))), jnp.log1p(jnp.maximum(x, 0.0))
+        vec = vec.at[layout.index(name)].set(2.0 * (x - lo) / (hi - lo) - 1.0 if hi > lo else 0.0)
+    table = armour_factors(armours)
+    damage = _factor(factors, "damage")
+    for a, (name, _) in enumerate(weapon_stats.ARMOUR_ITEMS):
+        for distance in weapon_stats.DAMAGE_RANGES:
+            lost = hit_lost(index, damage, "chest", float(distance), jnp.asarray(table[a]))
+            vec = vec.at[layout.index(f"damage_chest_{name}_{distance}")].set(_scaled_damage(lost))
+    for distance in weapon_stats.HEAD_RANGES:
+        lost = hit_lost(index, damage, "head", float(distance), jnp.asarray(table[0]))
+        vec = vec.at[layout.index(f"damage_head_{distance}")].set(_scaled_damage(lost))
+    mask = jnp.asarray(np.isin(np.asarray(layout), played))
+    return jnp.where(mask, vec, 0.0).astype(jnp.float32)
+
+
+def _scaled_damage(lost: Any) -> Any:
+    return jnp.minimum(lost, bullet_damage.FULL_HEALTH) / bullet_damage.FULL_HEALTH * 2 - 1
+
+
+def draws(key: jax.Array, batch: int) -> tuple[tuple[Any, Any], tuple[Any, Any]]:
+    """Each episode's (weapon index, factors) for the learner and for the target, from `batch` keys of `key`."""
+    return jax.vmap(lambda k: level0draw.draw_pair(k, pool()))(jax.random.split(key, batch))
+
+
+def gun_start(tables: GunTables) -> dict[str, Any]:
+    """The gun state (one agent) of an episode at the start: a full, racked gun and its spare magazines."""
+    return {
+        "clip": tables.magazine,
+        "mags": tables.start_mags,
+        "wait": jnp.zeros(1, jnp.float32),
+        "kind": jnp.zeros(1, jnp.int32),
+        "reload": jnp.zeros(1, jnp.float32),
+        "shots": jnp.zeros(1, jnp.int32),
+        "shot_at": jnp.full(1, -1.0, jnp.float32),
+        "alive": jnp.ones(1, bool),
+        "estimate": tables.magazine.astype(jnp.float32),
+        "burst": jnp.zeros(1, jnp.int32),
+        "kit": jnp.zeros(1, jnp.int32),
+        "pending": jnp.full(1, -1, jnp.int32),
+        "racked": jnp.ones(1, bool),
+    }

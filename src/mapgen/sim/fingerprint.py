@@ -83,8 +83,10 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
     from mapgen.sim import (  # noqa: PLC0415
         grenadestage,
         human_limits,
+        level0draw,
         level0exam,
         level0loadout,
+        level0weapons,
         rays,
         settings,
         trainer,
@@ -133,7 +135,16 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
         layout["observation"]["weapon_stats"] = weapon_stats.fingerprint(weapon_stats.load())
         # Which values of the vector follow the episode's draw: a checkpoint that learnt that only the damage
         # changes cannot read a vector whose gun values change too.
-        layout["observation"]["weapon_draw"] = level0loadout.WEAPON_DRAW
+        # The run switch, not the gun mode: the curriculum's stages fingerprint the run's config, whose `guns` is not
+        # the stage's, and every gun stage of a run with the switch plays the drawn gun.
+        drawn_gun = config.weapon_draw
+        layout["observation"]["weapon_draw"] = level0weapons.WEAPON_DRAW if drawn_gun else level0loadout.WEAPON_DRAW
+        if drawn_gun:
+            # The weapons the run draws and those held out of it: another pool is another training distribution.
+            drawn = level0weapons.pool()
+            layout["observation"]["weapon_pool"] = list(drawn.weapons)
+            layout["observation"]["weapon_held_out"] = sorted(level0draw.DrawConfig().held_out)
+            layout["observation"]["weapon_perturbation"] = list(drawn.perturbation)
         # The columns the run's gun mode fills: a checkpoint that read 0 in a column cannot read it filled.
         layout["observation"]["weapon_played_columns"] = list(level0loadout.played_columns(config.guns))
     if throw_head:

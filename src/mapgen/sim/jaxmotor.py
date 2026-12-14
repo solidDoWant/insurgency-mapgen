@@ -327,6 +327,9 @@ class HitModel(NamedTuple):
     # shooter fires, as an int, and the armour factors of every armour the episode may draw (N x G).
     shooter: Any = None
     armours: Any = None
+    # With a drawn weapon (else None): the episode's damage factor, applied to a hit's damage before the cap at full
+    # health (`mapgen.sim.level0draw.scale_damage`).
+    damage_factor: Any = None
 
 
 def hit_model(
@@ -386,6 +389,7 @@ def landing_damage(model: HitModel, yaw_offset: Any, pitch_offset: Any, distance
         aim_height=model.aim_height[None],
         yaw_error=jnp.radians(jnp.asarray(yaw_offset, jnp.float32))[None],
         pitch_error=jnp.radians(jnp.asarray(pitch_offset, jnp.float32))[None],
+        damage_factor=None if model.damage_factor is None else model.damage_factor[None],
     )
     return jnp.stack([group[0].astype(jnp.float32), lost[0] * model.armour[jnp.maximum(group[0], 0)]])
 

@@ -44,7 +44,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
-from mapgen.sim import kit_values, kits, level0recoil, theater_values
+from mapgen.sim import bullet_damage, kit_values, kits, level0recoil, theater_values
 from mapgen.sim.aimed_zoom import DEFAULT_FOV, aimed_fov
 from mapgen.sim.bullet_damage import FULL_HEALTH, health_lost, health_lost_cells
 from mapgen.sim.guns import MEASURED, RELOAD_UPGRADES, TABLE_FILE, TABLE_SHA256, Gun, table_row, with_upgrade
@@ -77,6 +77,9 @@ ARMOUR_ITEMS: Final[tuple[tuple[str, str | None], ...]] = (
 )
 # The hit groups the damage samples and the armour vector read.
 HIT_GROUPS: Final = ("chest", "stomach", "head")
+# The hit groups whose ammo and player factors the table keeps: every group a round can land in, as the simulator's
+# hit model (`mapgen.sim.jaxmotor.HitModel`) reads them.
+BULLET_HIT_GROUPS: Final = bullet_damage.HIT_GROUPS
 # The carried weights at which the `Recoil*FracByWeight` curves are sampled: the simulator reads them at the
 # weight of the kit (`mapgen.sim.kit_values.weapon_kit_weight`), and the stock kits weigh about 200 to 640.
 RECOIL_WEIGHTS: Final = (200, 400, 640)
@@ -117,10 +120,10 @@ _AMMO_KEYS: Final = (
     "damage/",
     "penetrationpower/",
     "penetrationdamage/",
-    *(f"damagehitgroups/hitgroup_{g}" for g in HIT_GROUPS),
+    *(f"damagehitgroups/hitgroup_{g}" for g in BULLET_HIT_GROUPS),
 )
 _GEAR_KEYS: Final = ("penetration_power_loss", *(f"damagehitgroups/hitgroup_{g}" for g in HIT_GROUPS))
-_PLAYER_KEYS: Final = tuple(f"damage/damagehitgroups/hitgroup_{g}" for g in HIT_GROUPS)
+_PLAYER_KEYS: Final = tuple(f"damage/damagehitgroups/hitgroup_{g}" for g in BULLET_HIT_GROUPS)
 _UPGRADE_KEYS: Final = ("magsize_override", "reload_speed", "optics_fov_override/fov_wpn_scope")
 _UPGRADE_NAMES: Final = ("ammo_type_override", "attach_weapon", "upgrade_slot", "lock_slot")
 
