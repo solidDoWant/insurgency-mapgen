@@ -88,6 +88,7 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.kits import attacker_weapons, kit_guns
+from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
 from mapgen.sim.limits import SHARE_DELAY
@@ -844,6 +845,7 @@ class Level1Env:
                 record_victims=True,
                 record_damage=record_blast_damage,
                 view_turns=config.position_noise is not None,
+                launcher_spread=INTERIM_LAUNCHER_SPREAD if self.explosives.launcher else None,
             )
             hooks.append(self._explosives)
         # An exam passes the episode it wants; training lets the seed draw one.

@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Hashable
 from typing import TYPE_CHECKING, Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -38,7 +39,11 @@ from mapgen.sim.explosive_use import (
 )
 from mapgen.sim.fire import FIRE_RING
 from mapgen.sim.grenadeenv import FUSE_START, RELEASE
-from mapgen.sim.jaxmotor import allowed_throws, idle_intents
+from mapgen.sim.jaxmotor import aim_noise, allowed_throws, idle_intents
+from mapgen.sim.launcher_flight import DIRECT_HIT_HEIGHT, DIRECT_HIT_RADIUS, flight_times
+
+# The random stream of the launcher aim and spread draws (`jax.random.fold_in` of the tick's key).
+LAUNCH_STREAM = 23
 
 # A simulation tick in whole milliseconds.
 TICK_MS = round(TICK * 1000)
@@ -91,6 +96,9 @@ class JaxExplosives(ExplosiveSettings):
             self.view_turns,
             self.record_victims,
             self.record_damage,
+            self.launcher_spread,
+            self.aim_spread,
+            self.round,
         )
 
     def setup(self, batch: JaxBatch) -> State:  # noqa: PLR0915
@@ -169,6 +177,15 @@ class JaxExplosives(ExplosiveSettings):
         batch.state["blast_hit_tick"] = np.full((rounds, agents), -1, dtype=np.int32)
         if self.features.launcher:
             batch.state["cache_hit"] = np.full(rounds, -1, dtype=np.int32)
+            # Padded areas get no rectangle (NaN), so no round is ever over one.
+            self._flight = (
+                jnp.asarray(batch.padded(g.rects, np.nan, (0,)), f),
+                jnp.asarray(batch.padded(g.heights, 0, (0,)), f),
+                self._sight,
+                jnp.asarray(flight_times(), f),
+            )
+            assert self.round is not None
+            self._impact = (jnp.asarray(self.round.impact_speeds, f), jnp.asarray(self.round.impact_damage, f))
         # What each agent holds, for the observation: a resupply sets it back to the starting counts.
         self._start = jnp.asarray(table["count"][0], jnp.int32)
         batch.state["explosive_count"] = np.array(table["count"], dtype=np.int32)
@@ -206,6 +223,9 @@ class JaxExplosives(ExplosiveSettings):
             "command_cook": np.zeros((rounds, agents), dtype=np.int32),
             "command_under": np.zeros((rounds, agents), dtype=np.int32),
             "command_cancel": np.zeros((rounds, agents), dtype=np.int32),
+            "launch_point": np.zeros((rounds, agents, 3), dtype=np.float32),
+            "launch_armed": np.zeros((rounds, agents), dtype=bool),
+            "launch_speed": np.zeros((rounds, agents), dtype=np.float32),
         }
         return {k: np.concatenate([table[k], extra[k]], axis=1) if k in extra else table[k] for k in table}
 
@@ -278,6 +298,24 @@ class JaxExplosives(ExplosiveSettings):
         out["command_state"] = own["command_state"].at[slot].set(jnp.where(take, WAITING, own["command_state"][slot]))
         return out
 
+    def _dud(  # noqa: PLR0917
+        self, dud: Any, point: Any, speed: Any, positions: Any, health: Any, alive: Any, kills: Any
+    ) -> tuple[Any, Any, Any]:
+        """A round that stopped before it was armed: no blast, and its impact damage to a player it hits."""
+        speeds, curve = self._impact
+        gap = positions - point
+        hit = (
+            dud
+            & (jnp.linalg.norm(gap[:, :2], axis=-1) <= DIRECT_HIT_RADIUS)
+            & (gap[:, 2] <= 0)
+            & (gap[:, 2] >= -DIRECT_HIT_HEIGHT)
+            & alive
+        )
+        damage = jnp.interp(speed, speeds, curve)
+        health = jnp.where(hit, jnp.maximum(health - damage, 0.0), health)
+        killed = hit & (health <= 0.0)
+        return health, alive & ~killed, kills + killed.sum().astype(jnp.int32)
+
     def tick(  # noqa: PLR0912, PLR0915
         self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any
     ) -> tuple[State, State]:
@@ -328,6 +366,16 @@ class JaxExplosives(ExplosiveSettings):
         local, release = own.get("local"), own.get("release")
         drop_tick = own.get("drop_tick")
         targets = own["command_target"]
+        launcher = self.features.launcher
+        if launcher:
+            launch_point, launch_armed, launch_speed = own["launch_point"], own["launch_armed"], own["launch_speed"]
+            stream = jax.random.fold_in(key, LAUNCH_STREAM)
+            slots = state.shape[0]
+            draws = jnp.concatenate(
+                [aim_noise(stream, (slots, 2)), jax.random.normal(jax.random.fold_in(stream, 1), (slots, 2))], axis=1
+            )
+            last = own["last_position"]
+            moving = jnp.isfinite(last).all(axis=-1) & (jnp.linalg.norm(positions - last, axis=-1) > 0)
         for i in range(state.shape[0]):
             kind, agent, target = own["command_kind"][i], own["command_agent"][i], targets[i]
             due = live & (own["command_tick"][i] == tick) & (state[i] < 0)
@@ -369,7 +417,8 @@ class JaxExplosives(ExplosiveSettings):
                 count_used = used & ~kept
             count = count.at[agent, kind].add(-count_used.astype(jnp.int32))
             distance = jnp.linalg.norm(self._centers[target] - positions[agent])
-            in_reach = self._sight[area[agent], target] & (distance <= self._range)
+            # A launcher fires only at a target within its range; the round then flies and stops where it hits.
+            in_reach = distance <= self._range
             lands = count_used & jnp.where(thrown, True, in_reach)
             state = state.at[i].set(jnp.where(due, jnp.where(lands, PENDING, NOTHING), state[i]))
             if timing and local is not None and release is not None:
@@ -378,6 +427,23 @@ class JaxExplosives(ExplosiveSettings):
                 fuse_at = jnp.where(thrown, detonation, tick + self._fuse[kind])
             else:
                 fuse_at = tick + self._fuse[kind]
+            if launcher:
+                fires = lands & ~thrown
+                stop, point, where, armed, speed = self.launch(
+                    jnp,
+                    positions[agent],
+                    moving[agent],
+                    self._centers[target],
+                    draws[i],
+                    area[agent],
+                    self._flight,
+                )
+                fuse_at = jnp.where(fires, tick + stop, fuse_at)
+                target = jnp.where(fires, where, target)
+                targets = targets.at[i].set(target)
+                launch_point = launch_point.at[i].set(jnp.where(fires, point, launch_point[i]))
+                launch_armed = launch_armed.at[i].set(jnp.where(fires, armed, launch_armed[i]))
+                launch_speed = launch_speed.at[i].set(jnp.where(fires, speed, launch_speed[i]))
             blast_tick = blast_tick.at[i].set(jnp.where(lands, fuse_at, blast_tick[i]))
 
             off = live & (state[i] == PENDING) & (blast_tick[i] == tick)
@@ -385,6 +451,13 @@ class JaxExplosives(ExplosiveSettings):
             at_holder = off & local[i] if local is not None else jnp.zeros_like(off)
             centre = jnp.where(at_holder, positions[agent], self._centers[target])
             blasts = off & blasting(jnp, kind, self._radius)
+            if launcher:
+                rocket = kind == LAUNCHER
+                centre = jnp.where(rocket, launch_point[i], centre)
+                dud = off & rocket & ~launch_armed[i]
+                blasts = blasts & ~dud
+                off = off & ~dud
+                health, alive, kills = self._dud(dud, launch_point[i], launch_speed[i], positions, health, alive, kills)
             falloff = jnp.linalg.norm(positions - centre, axis=-1) / jnp.maximum(self._radius[kind], 1.0)
             strength = jnp.maximum(self._damage[kind] * (1.0 - falloff), 0.0)
             reach = self._blast[kind, jnp.where(at_holder, area[agent], target)]
@@ -444,6 +517,15 @@ class JaxExplosives(ExplosiveSettings):
                 core[name] = value
         if hit is not None:
             core["cache_hit"] = hit
+        if launcher:
+            own_launch = {
+                "launch_point": launch_point,
+                "launch_armed": launch_armed,
+                "launch_speed": launch_speed,
+                "last_position": positions,
+            }
+        else:
+            own_launch = {}
         if smoke_center is not None and smoke_until is not None:
             core["smoke_center"], core["smoke_until"] = smoke_center, smoke_until
         own = {
@@ -453,6 +535,7 @@ class JaxExplosives(ExplosiveSettings):
             "command_state": state,
             "blast_tick": blast_tick,
             "blast_kills": kills,
+            **own_launch,
         }
         if local is not None and release is not None:
             own["local"], own["release"] = local, release

@@ -83,6 +83,7 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.jaxstock import stock_defenders, stock_params, stock_state, stock_tables
+from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP, TeamObservations
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
@@ -851,7 +852,15 @@ class Level2Env:
         if not self._throws or tables is None:
             return ()
         kit = dict(self.config.kit)
-        return (JaxExplosives(tables, [kit] * agents, features=self.explosives, policy_throws=True),)
+        return (
+            JaxExplosives(
+                tables,
+                [kit] * agents,
+                features=self.explosives,
+                policy_throws=True,
+                launcher_spread=INTERIM_LAUNCHER_SPREAD if self.explosives.launcher else None,
+            ),
+        )
 
     def _policies(self, agents: int) -> JaxPolicies:
         sim, config = self.sim_map, self.config
