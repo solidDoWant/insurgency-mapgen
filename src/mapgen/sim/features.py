@@ -35,7 +35,8 @@ run has none of that feature:
   `mapgen.sim.jaxplay.prepare` plays with it lengthen each agent's half distance by the zoom of its weapon's
   sights, or of its magnified optic (`mapgen.sim.aimed_zoom`). Like `racking`, it is not part of the scenario: the
   engagement hook reads the switch.
-- `slide`: off, a level-0 bot cannot slide. On, the level-0 environment lets the policy choose a slide, which a
+- `slide`: off, a level-0 bot cannot slide (neither a chosen slide nor a crouch from a sprint). On, the
+  level-0 environment lets the policy choose a slide, which a
   bot that has sprinted long enough starts with the measured profile (`mapgen.sim.jaxmotor`). Like `racking`,
   it is not part of the scenario: the environment reads the switch.
 - `doors` and `climbs`: the door and glass switches of `mapgen.sim.doors` and the

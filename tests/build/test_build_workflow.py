@@ -454,7 +454,7 @@ def test_the_baseline_summary_holds_the_aim_knobs_the_puppets_used() -> None:
         turn_rate=360.0,
         decision_noise=0.1,
         turn_limits={"stand": 180.0, "sprint": 153.0},
-        sprint_speed=168.3,
+        sprint_speed=170.17,
     )
     played = PlaytestResult(status="ok", rounds=[OK_ROUND], files=["server.log"], puppet_aim=aim)
 
@@ -469,7 +469,7 @@ def test_the_baseline_summary_holds_the_aim_knobs_the_puppets_used() -> None:
         "turn_rate": 360.0,
         "decision_noise": 0.1,
         "turn_limits": {"sprint": 153.0, "stand": 180.0},
-        "sprint_speed": 168.3,
+        "sprint_speed": 170.17,
     }
     stock, _ = run_baseline(Fakes())
     assert stock.puppet_aim is None

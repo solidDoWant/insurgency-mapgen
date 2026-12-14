@@ -33,7 +33,7 @@ def _stands_still(obs: Observation, key: jax.Array) -> IntentArrays:
 
 def _stands_still_firing_half_the_time(obs: Observation, key: jax.Array) -> IntentArrays:
     # Fires on every other step only: weaker than a bot that walks its route and fires every step, even though a
-    # walking bot turns no faster than the sprint limit.
+    # walking bot turns at the stand limit.
     fire = jnp.round(obs.time / STEP).astype(jnp.int32) % 2 == 0
     return _stands_still(obs, key)._replace(fire=fire)
 

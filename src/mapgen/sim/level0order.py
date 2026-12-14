@@ -27,6 +27,7 @@ import jax.numpy as jnp
 
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, SLACK, SLIDE_MIN_SPRINT, IntentArrays
+from mapgen.sim.limits import SPRINT_ABOVE
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 
 KEPT, CHANGED, DROPPED = 0, 1, 2
@@ -167,7 +168,7 @@ def _pick(applies: Any, new: Any, old: Any) -> Any:
 
 
 def _sprint(order: Order) -> Any:
-    return jnp.isfinite(order.speed) & (order.speed > RUN_SPEED)
+    return jnp.isfinite(order.speed) & (order.speed > SPRINT_ABOVE)
 
 
 def _throws(order: Order) -> Any:

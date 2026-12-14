@@ -19,6 +19,7 @@ from mapgen.sim.jaxmotor import (
     motor_step,
 )
 from mapgen.sim.level0env import Level0Config, _with_weapon_lowering, reset
+from mapgen.sim.limits import MAX_SPEED, RUN_SPEED
 from mapgen.sim.settings import DEFAULT_KNOBS
 
 DT = 1 / 64
@@ -32,13 +33,22 @@ def _bot(lowering: bool) -> MotorState:
     return _with_weapon_lowering(state._replace(), lowering) if lowering else state
 
 
-def _step(state: MotorState, now: float, *, move: bool, wall: bool = False, sprint_shoot: bool = False) -> MotorState:
+def _step(
+    state: MotorState,
+    now: float,
+    *,
+    move: bool,
+    wall: bool = False,
+    sprint_shoot: bool = False,
+    speed: float = MAX_SPEED,
+) -> MotorState:
     intent = jax.tree.map(lambda a: a[0], idle_intents(1))._replace(
         has_move_point=jnp.bool_(move),
         move_point=jnp.array([FAR, 0.0, 0.0], jnp.float32),
         has_aim_point=jnp.bool_(True),
         aim_point=AHEAD,
         fire=jnp.bool_(True),
+        speed=jnp.float32(speed),
     )
     nowhere = jnp.zeros((1, 3), jnp.float32)
     return motor_step(
@@ -123,3 +133,15 @@ def test_a_level0_rollout_with_the_switch_on_hits_no_more_than_without_it() -> N
     free = rollout(jax.random.key(7), config, _fire_always)
     lowered = rollout(jax.random.key(7), replace(config, weapon_lowering=True, weapon_reach=12.0), _fire_always)
     assert int(lowered.info.hit.sum()) <= int(free.info.hit.sum())
+
+
+def test_a_run_order_does_not_lower_the_weapon() -> None:
+    state, now = _warm(_bot(True), 30, move=True, speed=RUN_SPEED)
+    assert bool(_step(state, now, move=True, speed=RUN_SPEED).fired)
+
+
+def test_a_run_order_is_capped_at_the_run_speed_and_a_sprint_order_goes_faster() -> None:
+    run, _ = _warm(_bot(False), 30, move=True, speed=RUN_SPEED)
+    sprint, _ = _warm(_bot(False), 30, move=True, speed=MAX_SPEED)
+    assert float(run.position[0]) == pytest.approx(RUN_SPEED * 30 * DT, rel=1e-3)
+    assert float(sprint.position[0]) == pytest.approx(MAX_SPEED * 30 * DT, rel=1e-3)

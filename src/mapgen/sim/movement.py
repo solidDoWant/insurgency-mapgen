@@ -1,8 +1,8 @@
 """The simulator's movement speeds, read from the stock theater values (`mapgen.sim.theater_values`).
 
 Simulated players move as the engine baselines' puppets do: at ``speed_run`` standing and at
-``speed_crouch_run`` crouched, never sprinting and never walking, so a nav area's WALK attribute does not slow
-them. A crouch-only area (attribute CROUCH) is crossed crouched. The stock defenders use ``speed_run`` as well.
+``speed_crouch_run`` crouched, sprinting only when ordered and never walking, so a nav area's WALK attribute does not
+slow them. A crouch-only area (attribute CROUCH) is crossed crouched. The stock defenders use ``speed_run`` as well.
 The layout analyzers keep their own speeds (`mapgen.model.navgraph`); these are for the simulator only.
 """
 

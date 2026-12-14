@@ -4,8 +4,8 @@ Each episode puts one learning agent (id 0) and one passive target (id 1) on a m
 `mapgen.sim.micromaps`, or on a region of a stock map (`mapgen.sim.regions`) when the configuration
 has `region_sources`: the areas have their own heights, so routes climb stairs and ladders. The agent
 has a route, a seeded walk over the map's areas, and is scored on how close it stays to where the route
-says it should be at each moment (the route walked at `MAX_SPEED`). The target walks its own seeded
-walk with no reversals at `MAX_SPEED` and never shoots. The agent is also scored on hits: a step where
+says it should be at each moment (the route walked at `RUN_SPEED`). The target walks its own seeded
+walk with no reversals at `RUN_SPEED` and never shoots. The agent is also scored on hits: a step where
 it fires and its view is on the target while the target is in sight. On a micro-map the target is
 always in sight; on a region the sight matrix of the region decides. Both bots move and aim through
 `mapgen.sim.jaxmotor.motor_step`, so the speed limits and the
@@ -83,7 +83,7 @@ from mapgen.sim.level0tables import (
     MapTables,
     map_tables,
 )
-from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import EYE_HEIGHT, LADDER_REACH
 from mapgen.sim.micromaps import JITTER, LADDER_SIZES, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES
@@ -655,9 +655,9 @@ class StepResult(NamedTuple):
 
 
 def _route_points(config: Level0Config) -> int:
-    """Route points enough for an episode at `MAX_SPEED` on the shortest possible area spacing."""
+    """Route points enough for an episode at `RUN_SPEED` on the shortest possible area spacing."""
     spacing = SPACING - 2 * JITTER if config.region_sources is None and config.fixed_maps is None else MIN_ROUTE_SPACING
-    return max(math.ceil(MAX_SPEED * config.episode_seconds / spacing) + 2, config.min_route_points or 0)
+    return max(math.ceil(RUN_SPEED * config.episode_seconds / spacing) + 2, config.min_route_points or 0)
 
 
 def route_points(config: Level0Config) -> int:
@@ -666,7 +666,7 @@ def route_points(config: Level0Config) -> int:
 
 
 def _goal_distance(config: Level0Config) -> float:
-    return MAX_SPEED * config.episode_seconds * GOAL_FRACTION
+    return RUN_SPEED * config.episode_seconds * GOAL_FRACTION
 
 
 def _buffer_high(config: Level0Config, name: str) -> float:
@@ -877,7 +877,7 @@ def _arc(points: jax.Array) -> jax.Array:
 def _timed_arc(points: jax.Array, centers: jax.Array, links: jax.Array, ends: jax.Array) -> jax.Array:
     """`_arc` of the route `points` (the centres of areas of one map) where a ladder link counts the distance
     the bot walks at full speed in the time the climb takes: the ground it walks to and from the ladder, plus the
-    mount, the climb and the dismount at `MAX_SPEED`. Without it a route over a ladder is too short for the
+    mount, the climb and the dismount at `RUN_SPEED`. Without it a route over a ladder is too short for the
     episode that is meant to cover it. `links` is the map's A x D neighbour table and `ends` its A x D x 2 x 3
     ladder ends (NaN off ladders)."""
     area = jnp.argmin(jnp.linalg.norm(centers[None] - points[:, None], axis=-1), axis=-1)
@@ -888,7 +888,7 @@ def _timed_arc(points: jax.Array, centers: jax.Array, links: jax.Array, ends: ja
     mount, climb, dismount = ladder_seconds(bottom, top)
     ground = jnp.linalg.norm(points[1:, :2] - points[:-1, :2], axis=-1)
     walked = jnp.linalg.norm(points[1:] - points[:-1], axis=-1)
-    lengths = jnp.where(jnp.any(slots, axis=-1), ground + MAX_SPEED * (mount + climb + dismount), walked)
+    lengths = jnp.where(jnp.any(slots, axis=-1), ground + RUN_SPEED * (mount + climb + dismount), walked)
     return jnp.concatenate([jnp.zeros(1, points.dtype), jnp.cumsum(lengths)])
 
 
@@ -1296,7 +1296,7 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             time=state.time,
             dt=state.dt,
             waypoint=state.route[state.progress],
-            route_point=_route_point(state.route, state.route_arc, MAX_SPEED * state.time),
+            route_point=_route_point(state.route, state.route_arc, RUN_SPEED * state.time),
             has_target=state.has_target,
             urgency=state.urgency,
             next_link=None if state.climb_link is None else _next_link(state),
@@ -1446,6 +1446,7 @@ def _taught(intent: IntentArrays, primitives: jax.Array, slides: jax.Array) -> I
     unless allowed."""
     return intent._replace(
         slide=intent.slide & slides,
+        slide_off=jnp.broadcast_to(~slides, jnp.shape(intent.slide)),
         primitive=jnp.where(primitives, intent.primitive, jnp.int32(NO_PRIMITIVE)),
         move_to=jnp.int32(-1),
         primitive_side=jnp.where(primitives, intent.primitive_side, jnp.int32(1)),
@@ -1564,7 +1565,7 @@ def teacher_view(state: Level0State, action: IntentArrays) -> jax.Array:
 def _followed_to_goal(state: Level0State, progress: jax.Array) -> jax.Array:
     """Whether the learner, whose route points are passed up to `progress` (`Level0State.followed`), has walked
     the route up to the goal: being near the goal point is not enough when the route comes back to its start."""
-    distance = MAX_SPEED * state.steps * state.dt * GOAL_FRACTION
+    distance = RUN_SPEED * state.steps * state.dt * GOAL_FRACTION
     last = state.route.shape[0] - 1
     needed = jnp.minimum(jnp.searchsorted(state.route_arc, distance - 1e-3, side="left", method="compare_all"), last)
     result: jax.Array = progress >= needed
@@ -1837,7 +1838,7 @@ def _play_step(
     target_reached = waypoint_reached(state, target.position, target_wanted, state.target_route[state.target_next])
     target_next = jnp.where(target_reached, jnp.minimum(state.target_next + 1, last), state.target_next)
     time = now + state.dt
-    path_error = jnp.linalg.norm(learner.position - _route_point(state.route, state.route_arc, MAX_SPEED * time))
+    path_error = jnp.linalg.norm(learner.position - _route_point(state.route, state.route_arc, RUN_SPEED * time))
     # A leaning learner shoots from its leaned shot start and shows its leaned head.
     shot, head = leaned_points(learner)
     area = area_of(state, shot)
@@ -1892,7 +1893,7 @@ def _play_step(
     )
     near = within_reach(learner.position, state.goal) & _followed_to_goal(state, followed)
     reached_now = near & ~state.reached
-    route_now = _route_point(state.route, state.route_arc, MAX_SPEED * time)
+    route_now = _route_point(state.route, state.route_arc, RUN_SPEED * time)
     fell = learner.position[2] < route_now[2] - FALL_DEPTH
     exposed = state.has_target & seen_from(state, area_of(state, target.position), head)
     # The area table is coarser than the walls: the target's eye must also have a clear line to the learner's eye
@@ -2243,15 +2244,15 @@ def setup_totals(setups: Setups) -> dict[str, float]:
 
 
 def sight_share(state: Level0State, steps: int | None = None) -> jax.Array:
-    """For each episode, the share of its steps in which the target (walking its route at `MAX_SPEED`, or
-    standing) is in sight of the agent walking its route at `MAX_SPEED`: the setup's chance to score a hit."""
+    """For each episode, the share of its steps in which the target (walking its route at `RUN_SPEED`, or
+    standing) is in sight of the agent walking its route at `RUN_SPEED`: the setup's chance to score a hit."""
 
     steps = int(state.steps[0]) if steps is None else steps
     moments = jnp.arange(steps, dtype=jnp.float32) * state.dt[0]
 
     def seen(s: Level0State, target_arc: jax.Array, t: jax.Array) -> jax.Array:
-        me = _route_point(s.route, s.route_arc, MAX_SPEED * t)
-        target = _route_point(s.target_route, target_arc, MAX_SPEED * t)
+        me = _route_point(s.route, s.route_arc, RUN_SPEED * t)
+        target = _route_point(s.target_route, target_arc, RUN_SPEED * t)
         return seen_from(s, area_of(s, me), target)
 
     def share(s: Level0State) -> jax.Array:
@@ -2472,7 +2473,7 @@ def _draw(
         shares,
         t.edge_table,
         t.edge_counts,
-        jnp.float32(MAX_SPEED * config.dt * GOAL_ROUTE_SHARE),
+        jnp.float32(RUN_SPEED * config.dt * GOAL_ROUTE_SHARE),
         jnp.int32(config.steps),
         GOAL_CANDIDATES if config.goal_ranges else 1,
         t.ladder_ends,
@@ -2498,7 +2499,7 @@ def _draw(
         goal=jax.vmap(_route_point)(
             route,
             arc,
-            episode_steps.astype(jnp.float32) * jnp.float32(MAX_SPEED * config.dt * GOAL_FRACTION)
+            episode_steps.astype(jnp.float32) * jnp.float32(RUN_SPEED * config.dt * GOAL_FRACTION)
             if config.goal_ranges
             else jnp.full(batch, _goal_distance(config), jnp.float32),
         ),
@@ -2772,7 +2773,7 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
     goal_tick = (
         lengths.astype(jnp.float32) * jnp.float32(GOAL_FRACTION)
         if config.goal_ranges
-        else jnp.full(lengths.shape, _goal_distance(config) / (MAX_SPEED * config.dt), jnp.float32)
+        else jnp.full(lengths.shape, _goal_distance(config) / (RUN_SPEED * config.dt), jnp.float32)
     )
     observations, actions, rewards, infos = [], [], [], []
     for k in jax.random.split(k_policy, config.steps):

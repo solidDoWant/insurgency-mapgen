@@ -61,7 +61,7 @@ from mapgen.sim.level0env import (
     step,
 )
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
-from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.settings import HUMAN_LIMITS_VERSION_OFFSET
 from mapgen.sim.target_styles import STYLES
 
@@ -116,7 +116,7 @@ def stop_and_aim_policy(obs: Observation, key: jax.Array) -> IntentArrays:
     yaw_error = (wanted_yaw - obs.yaw + 180.0) % 360.0 - 180.0
     error = jnp.hypot(yaw_error * jnp.cos(jnp.radians(wanted_pitch)), wanted_pitch - obs.pitch)
     cone = jnp.degrees(jnp.arctan2(HIT_BOX_RADIUS, jnp.maximum(jnp.hypot(flat, delta[:, 2]), 1.0)))
-    stop = seen & (behind <= MAX_SPEED * STOP_SLACK)
+    stop = seen & (behind <= RUN_SPEED * STOP_SLACK)
     # With the gun's recoil, it also waits for its aim punch to settle, as the scripted controller does.
     settled = jnp.ones_like(seen) if obs.recoil_settled is None else obs.recoil_settled
     return base._replace(has_move_point=~stop, fire=seen & (error <= cone) & settled)
