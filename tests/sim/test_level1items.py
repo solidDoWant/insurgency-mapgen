@@ -234,3 +234,17 @@ def test_a_world_index_seen_far_from_its_remembered_place_starts_a_fresh_belief(
     assert m.rows(HERE, 2.0)["item_fill"][0, 0, 0] == np.float32(5 / 20)
     m.see_items(world([{"kind": FIREARM, "pos": (500.0, 0, 0), "gun": 1}]), seen(0), HERE, 3.0)
     assert m.rows(HERE, 3.0)["item_fill"][0, 0, 0] == np.float32(0.5)
+
+
+def test_a_not_found_for_an_item_whose_world_index_was_reused_leaves_the_new_item() -> None:
+    m = memory()
+    m.see_items(world([{"kind": FIREARM, "pos": (100.0, 0, 0)}]), seen(0), HERE, 1.0)
+    m.decide()
+    ordered = m.ordered_item(0, 0, 0)
+    m.see_items(world([{"kind": GRENADE, "pos": (900.0, 0, 0)}]), seen(0), HERE, 2.0)
+    m.mark_not_found(0, 0, ordered)
+    m.decide()
+    rows = m.rows(HERE, 3.0)
+    assert m.pickup_mask()[0, 0].tolist() == [True, False, False, False]
+    assert rows["item_not_found"][0, 0, 0] == 0.0
+    np.testing.assert_allclose(rows["item_position"][0, 0, 0], [900.0 / 128, 0, 0])

@@ -22,7 +22,9 @@ What a slot holds is what the bot saw, never the world's item:
 
 A world index that a later item reuses is not the same item: when the bot sees the index of a slot farther than
 `REUSE_DISTANCE` from where it remembered it, or holding another kind or gun, the slot's fill and count start again
-from what a fresh sighting gives.
+from what a fresh sighting gives. Each slot carries a generation, new whenever a slot is made or starts again, and
+the handle is the world index with that generation: a `not found` for a handle whose generation is gone (the index
+now holds another item) marks nothing.
 
 The slots in the observation are newest sighting first, then nearest, padded with empty slots. With more than
 `SLOTS` items known, the oldest (then the farthest) is forgotten. The world's item index is the host's handle to
@@ -94,6 +96,7 @@ class _Slot:
     fill: float
     grenade_kind: int  # an index into `GRENADE_KINDS`, -1 for none
     count: int
+    gen: int  # new each time the slot is made or its belief starts again; part of the handle
     not_found: bool = False
 
 
@@ -113,8 +116,9 @@ class KnownItems:
     grenade_columns: tuple[str | None, ...]
     fill_prior: float
     slots: list[list[list[_Slot]]] = field(init=False)
-    # The item handle in each observation slot when the last decision was made, R x L lists.
-    decided: list[list[list[int]]] = field(init=False)
+    # The item handle (world index, generation) in each observation slot when the last decision was made, R x L lists.
+    decided: list[list[list[tuple[int, int]]]] = field(init=False)
+    _gens: int = field(init=False, default=0)
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.fill_prior <= 1.0:
@@ -123,6 +127,10 @@ class KnownItems:
             raise ValueError(f"grenade columns {self.grenade_columns} name a kind not in {GRENADE_KINDS}")
         self.slots = [[[] for _ in range(self.learners)] for _ in range(self.rounds)]
         self.decided = [[[] for _ in range(self.learners)] for _ in range(self.rounds)]
+
+    def _new_gen(self) -> int:
+        self._gens += 1
+        return self._gens
 
     @property
     def class_width(self) -> int:
@@ -162,13 +170,15 @@ class KnownItems:
             nade = self._grenade_kind(int(grenade[r, n])) if k == GRENADE else -1
             slot = self._find(r, i, n)
             if slot is None:
-                fresh = _Slot(n, pos[r, n].copy(), now, k, g, self.fill_prior if k == FIREARM else 0.0, nade, 1)
+                fill = self.fill_prior if k == FIREARM else 0.0
+                fresh = _Slot(n, pos[r, n].copy(), now, k, g, fill, nade, 1, self._new_gen())
                 self._keep(r, i, fresh, np.asarray(positions[r, i], np.float64))
                 continue
             moved = float(np.linalg.norm(pos[r, n] - slot.position)) > REUSE_DISTANCE
             if slot.kind != k or slot.gun != g or moved:
                 # The index holds another item than the one remembered: the belief starts again.
                 slot.fill, slot.count = (self.fill_prior if k == FIREARM else 0.0), 1
+                slot.gen = self._new_gen()
             slot.position, slot.seen_at, slot.kind, slot.gun, slot.grenade_kind = pos[r, n].copy(), now, k, g, nade
             slot.not_found = False
             self._order(r, i, np.asarray(positions[r, i], np.float64))
@@ -210,20 +220,21 @@ class KnownItems:
             old = self._find(r, i, n)
             if old is not None:
                 self.slots[r][i].remove(old)
-            slot = _Slot(n, np.asarray(where, np.float64).copy(), now, k, g, fill, nade, count)
+            slot = _Slot(n, np.asarray(where, np.float64).copy(), now, k, g, fill, nade, count, self._new_gen())
             self._keep(r, i, slot, np.asarray(here, np.float64))
 
-    def ordered_item(self, r: int, i: int, slot: int) -> int | None:
-        """The handle of the item in observation slot `slot` of bot `i` in round `r` as the last decision saw it
-        (None: an empty slot). A pickup order keeps this handle, not the slot number."""
+    def ordered_item(self, r: int, i: int, slot: int) -> tuple[int, int] | None:
+        """The handle `(item, gen)` of the item in observation slot `slot` of bot `i` in round `r` as the last
+        decision saw it (None: an empty slot). A pickup order keeps this handle, not the slot number."""
         handles = self.decided[r][i]
         return handles[slot] if 0 <= slot < len(handles) else None
 
-    def mark_not_found(self, r: int, i: int, item: int | None) -> None:
-        """Level 0 reports "not found" for the item `item` (a handle from `ordered_item`) of bot `i` in round `r`. An
-        item the bot no longer remembers is not marked."""
-        slot = None if item is None else self._find(r, i, item)
-        if slot is not None:
+    def mark_not_found(self, r: int, i: int, handle: tuple[int, int] | None) -> None:
+        """Level 0 reports "not found" for the item with `handle` (from `ordered_item`) of bot `i` in round `r`. An
+        item the bot no longer remembers, or whose world index now holds another item (another generation), is not
+        marked."""
+        slot = None if handle is None else self._find(r, i, handle[0])
+        if slot is not None and handle is not None and slot.gen == handle[1]:
             slot.not_found = True
 
     def decide(self) -> None:
@@ -231,7 +242,7 @@ class KnownItems:
         `not found` (the item was not seen again since the mark) is removed."""
         for r, row in enumerate(self.slots):
             for i, mine in enumerate(row):
-                self.decided[r][i] = [s.item for s in mine]
+                self.decided[r][i] = [(s.item, s.gen) for s in mine]
                 row[i] = [s for s in mine if not s.not_found]
 
     def pickup_mask(self) -> np.ndarray[Any, Any]:
