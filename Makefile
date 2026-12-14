@@ -379,6 +379,7 @@ SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=
 # Files split off `sim` and `sim-10` run in `sim-11`. Files in no group stay in `sim`;
 # tests/ci/test_sim_catch_all.py caps how many may.
 SIM_11_TESTS :=
+SIM_11_TESTS += tests/sim/test_bolt_pump.py
 SIM_11_TESTS += tests/sim/test_level0_order_time.py
 SIM_11_TESTS += tests/sim/test_hull_fall_corpus.py
 SIM_11_TESTS += tests/sim/test_hullfall.py
