@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim import level0env, rays
-from mapgen.sim.grenadestage import GrenadeEnvironment
+from mapgen.sim.grenadestage import THROW_FEATURES, GrenadeEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.trainer import TrainConfig, Trainer, feature_count, features
 
@@ -39,4 +39,4 @@ def test_positional_cloning_reshapes_to_the_input_width_with_ladder_training() -
 def test_the_grenade_head_pads_to_the_input_width_with_ladder_training() -> None:
     env = GrenadeEnvironment(_config())
     params = env.trainer._initial().params
-    assert env._trunk(params, jnp.zeros((2, 5))).shape == (2, 8)  # a wrong width fails the first layer
+    assert env._trunk(params, jnp.zeros((2, THROW_FEATURES))).shape == (2, 8)  # a wrong width fails the first layer

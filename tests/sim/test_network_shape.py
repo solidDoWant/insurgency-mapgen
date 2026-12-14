@@ -10,7 +10,7 @@ import pytest
 from flax import linen
 
 from mapgen.sim import trainer
-from mapgen.sim.grenadestage import GrenadeEnvironment
+from mapgen.sim.grenadestage import THROW_FEATURES, GrenadeEnvironment
 from mapgen.sim.sweep import checkpoint_shape
 
 
@@ -109,6 +109,6 @@ def test_the_grenade_stage_reads_a_deeper_normalised_silu_trunk() -> None:
     config = _config(depth=3, activation="silu", layer_norm=True)
     env = GrenadeEnvironment(config)
     level0 = env.trainer._initial().params
-    x = jnp.zeros((2, 3))
+    x = jnp.zeros((2, THROW_FEATURES))
     trunk = env._trunk({"params": level0["params"]}, x)
     assert trunk.shape == (2, 8)
