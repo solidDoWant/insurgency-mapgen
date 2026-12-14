@@ -7,7 +7,10 @@ transfer guard raises on any implicit upload, so this check needs no GPU or time
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import jax
+import jax.numpy as jnp
 import pytest
 
 from mapgen.sim import aimstage
@@ -62,6 +65,25 @@ def test_the_curriculum_aim_step_charges_no_miss_cost_with_orders_but_still_trac
     assert float(first.aim_skill) == pytest.approx(
         float(env.logged["aim_paid"]) / float(env.logged["aim_missed"]), rel=1e-5
     )
+
+
+@pytest.mark.parametrize("orders", [False, True])
+def test_a_measured_skill_sets_the_miss_cost_without_orders_and_leaves_it_at_zero_with_them(orders: bool) -> None:
+    config = CONFIG.model_copy(update={"exam_rewards": True, "bc_steps": 0, "episode_seconds": 3.0, "orders": orders})
+    env = aimstage.AimEnvironment(config)
+    state = replace(env.start(None), aim_skill=jnp.float32(0.3))
+    env.step(state, 0)
+    cost = float(env.logged["aim_miss_cost"])
+    if orders:
+        assert cost == 0.0
+    else:
+        expected = float(
+            skill_scaled_miss_cost(
+                0.3, config.reward_aim_miss_share, config.reward_aim_miss_cap, config.reward_aim_shot
+            )
+        )
+        assert expected > 0.0
+        assert cost == pytest.approx(expected, rel=1e-5)
 
 
 def test_the_aim_skill_estimate_survives_a_checkpoint() -> None:
