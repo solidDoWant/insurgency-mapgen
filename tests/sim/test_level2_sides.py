@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -51,7 +52,8 @@ def _holder(env: Level2Env) -> Any:
         rounds, players = obs.alive.shape
         base = no_orders(players)
         one = base._replace(area=jnp.full(players, zone, jnp.int32), posture=jnp.full(players, POSTURE_HOLD, jnp.int32))
-        return Orders(*(jnp.broadcast_to(x, (rounds, *x.shape)) for x in one))
+        orders: Orders = jax.tree.map(lambda x: jnp.broadcast_to(x, (rounds, *x.shape)), one)
+        return orders
 
     return policy
 
@@ -175,7 +177,8 @@ def test_team_spirit_blends_the_team_reward_with_the_groups_own_credit() -> None
 def _orders_in_groups(groups: list[int]) -> Orders:
     base = no_orders(3)
     one = base._replace(group=jnp.asarray(groups, jnp.int32), posture=jnp.full(3, POSTURE_AGGRESSIVE, jnp.int32))
-    return Orders(*(jnp.broadcast_to(x, (2, *x.shape)) for x in one))
+    orders: Orders = jax.tree.map(lambda x: jnp.broadcast_to(x, (2, *x.shape)), one)
+    return orders
 
 
 def _saved(seed: int, at: float) -> RoundState:

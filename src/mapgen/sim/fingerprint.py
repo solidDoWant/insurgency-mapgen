@@ -61,8 +61,15 @@ def level0_input_width(params: Any) -> int:
 def level1_input_widths(params: Any) -> dict[str, int]:
     """The widths of the level-1 network's two inputs as saved: the features of an area row, and the pooled areas
     followed by the flat input (the second is the width of `pooled + flat`)."""
+    from mapgen.sim.level1areanet import HIDDEN  # noqa: PLC0415
+
     layers = _network(params)
-    return {"area_row": _rows(layers, "Dense_0"), "pooled_and_flat": _rows(layers, "Dense_2")}
+    widths = {"area_row": _rows(layers, "Dense_0"), "pooled_and_flat": _rows(layers, "Dense_2")}
+    value = _rows(layers, "value") if "value" in layers else HIDDEN
+    if value != HIDDEN:
+        # Only a value head that reads more than the hidden layer (the team critic) is recorded.
+        widths["value"] = value
+    return widths
 
 
 @dataclass(frozen=True)
@@ -85,6 +92,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
         human_limits,
         level0draw,
         level0exam,
+        level0guns,
         level0loadout,
         level0weapons,
         rays,
@@ -150,8 +158,14 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             layout["observation"]["weapon_pool"] = list(drawn.weapons)
             layout["observation"]["weapon_held_out"] = sorted(level0draw.DrawConfig().held_out)
             layout["observation"]["weapon_perturbation"] = list(drawn.perturbation)
-        # The columns the run's gun mode fills: a checkpoint that read 0 in a column cannot read it filled.
-        layout["observation"]["weapon_played_columns"] = list(level0loadout.played_columns(config.guns))
+        # The columns the run fills: a checkpoint that read 0 in a column cannot read it filled. Without the draw,
+        # those of the run's gun mode. With it, those of each gun mode, because a curriculum run's stages play the
+        # drawn gun in their own modes while the run's config keeps `guns` off.
+        layout["observation"]["weapon_played_columns"] = (
+            {mode: list(level0loadout.played_columns(mode, drawn=True)) for mode in level0guns.GUN_MODES}
+            if drawn_gun
+            else list(level0loadout.played_columns(config.guns))
+        )
     if throw_head:
         layout["action_heads"]["throw"] = {"outputs": grenadestage.ACTIONS, "features": grenadestage.THROW_FEATURES}
     if params is not None:
@@ -189,6 +203,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         level1hints,
         level1learned,
         level1observations,
+        level1order,
         weapon_stats,
     )
     from mapgen.sim.level1env import KNOB_NAMES, ROUTE_WIDTH, SETTING_NAMES, URGENCIES  # noqa: PLC0415
@@ -205,6 +220,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             "area_rows": config.area_rows,
             "enemy_uncertainty": config.position_noise is not None,
             "team_counts": config.team_counts,
+            # Only with the switch on, so the layout of a checkpoint without a team critic is unchanged.
+            **({"team_critic": True} if config.team_critic else {}),
             # The grenade rows keep their width with launcher rounds in them, so the layout is named.
             "launcher_rows": grenadeperception.ROUND_ROWS_LAYOUT
             if config.live_grenades and config.stage.features.explosives.launcher
@@ -263,6 +280,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         observation: dict[str, Any] = layout["observation"]  # type: ignore[assignment]
         observation["contract"] = level1contract.FIELDS_LAYOUT
         observation["area_features"] = [*areafeatures.FEATURES, *level1contract.AREA_COLUMNS]
+        observation["order"] = level1order.LAYOUT
     if params is not None:
         layout["input_widths"] = level1_input_widths(params)
     # How late level 1's orders reach level 0 changes what an order does, not the network's shape. The gun rows:
@@ -298,6 +316,10 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
             "kit_stats": kit,
         },
     }
+    # The contract's heads replace the posture head, so a checkpoint of the other encoding reads `retrain`. The key
+    # is absent with the switch off, so the fingerprints of posture checkpoints do not change.
+    if config.contract:
+        layout["heads"] = list(level2policy.CONTRACT_HEAD_NAMES)
     if params is not None:
         layout["input_width"] = _rows(_network(params), "Dense_1")
     # With guns on, the bots fire the gun rows, so a new gun model means re-examining the checkpoint.

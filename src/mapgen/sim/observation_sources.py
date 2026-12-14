@@ -133,6 +133,7 @@ LEVEL1: Final[dict[str, Source]] = {
     "area_offset": OWN,
     "skill_intent": H,  # a cloning label: agent ids and world points
     "skill_aim_slot": H,
+    "team_truth": H,  # the training critic's true team state: the value head reads it, no policy head does
     # The bot's own level-0 state: it knows its speed, stance, weapon, reload, primitive, throw and pickup, and what
     # level 0 did to its last order (the flag and the row of the conflict table are the bot's own order's).
     "own_speed": OWN,
@@ -204,6 +205,18 @@ LEVEL1: Final[dict[str, Source]] = {
     "supply_budget": OWN,
     "kit_change_pending": OWN,
     "allowed_items": OWN,
+    # The order from above (contract switch): the bot's own order, as the goal of `goal_kind` is. The waypoints come
+    # from the order's route or the nav mesh, relative to the bot's own position; the watch point is the order's.
+    "order_kind": OWN,
+    "order_center": OWN,
+    "order_urgency": OWN,
+    "order_waypoints": OWN,
+    "watch_point": OWN,
+    "has_watch": OWN,
+    "order_age": OWN,
+    "utility_kind": OWN,
+    "utility_center": OWN,
+    "utility_age": OWN,
 }
 
 LEVEL2: Final[dict[str, Source]] = {

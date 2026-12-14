@@ -11,7 +11,7 @@ import jax
 import numpy as np
 import pytest
 
-from mapgen.sim import loadout
+from mapgen.sim import loadout, weapon_stats
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.features import Features
 from mapgen.sim.guns import GUNS, Gun
@@ -149,40 +149,77 @@ def test_every_played_weapon_has_a_rack_time_measured_or_from_its_class_stand_in
 
 
 def test_a_weapon_with_no_measured_rack_time_takes_its_class_stand_ins() -> None:
+    table = {
+        **GUNS,
+        "weapon_aks74u": replace(GUNS["weapon_aks74u"], rack=None),
+        "weapon_mp40": replace(GUNS["weapon_mp40"], rack=None),
+    }
     expected = {"weapon_aks74u": "weapon_m4a1", "weapon_mp40": "weapon_ump45"}
-    for weapon in expected:
-        assert GUNS[weapon].rack is None
-    assert rack_stand_ins([*expected, "weapon_m14", "weapon_mosin"]) == expected
-    guns = kit_guns([*expected, "weapon_m14"])
-    assert [g.rack for g in guns] == [GUNS[s].rack for s in expected.values()] + [GUNS["weapon_m14"].rack]
+    assert rack_stand_ins([*expected, "weapon_m14", "weapon_mosin"], table) == expected
+    played = kit_guns([*expected, "weapon_m14"], table)
+    assert [g.rack for g in played] == [GUNS[s].rack for s in expected.values()] + [GUNS["weapon_m14"].rack]
 
 
 def test_the_report_marks_each_stand_in_rack_time() -> None:
     racks = report_block()["racks"]
     assert isinstance(racks, dict)
-    assert racks["weapon_aks74u"] == {"from": "weapon_m4a1", "status": "stand-in"}
+    assert "weapon_aks74u" not in racks
     assert "weapon_m14" not in racks
     assert "weapon_m4a1" not in racks
 
 
-# The ready times after a give in the operator's rack run of the Insurgent kit weapons.
-INSURGENT_RACKS = {"weapon_akm": 2.0468, "weapon_rpk": 2.1875, "weapon_sterling": 2.6718}
+# The empty reload, tactical reload and rack (ready after a give) of the weapons in the operator's TUG theater
+# run. Under TUG the SMGs do not rack: their rack is their redraw.
+TUG_MEASURED = {
+    "weapon_ak74": (2.281, 2.281, 2.1875),
+    "weapon_akm": (2.171, 2.171, 2.0468),
+    "weapon_fal": (2.281, 2.281, 1.8125),
+    "weapon_galil_sar": (2.187, 2.187, 2.6093),
+    "weapon_l1a1": (2.281, 2.281, 1.8125),
+    "weapon_m4a1": (2.843, 2.843, 2.25),
+    "weapon_mk18": (2.843, 2.843, 2.25),
+    "weapon_m16a4": (2.843, 2.843, 2.25),
+    "weapon_m14": (3.015, 3.015, 1.5),
+    "weapon_m1a1": (2.468, 2.468, 1.5),
+    "weapon_mini14": (2.171, 2.171, 1.5),
+    "weapon_sks": (2.406, 2.406, 1.5),
+    "weapon_m249": (9.281, 7.187, 2.6093),
+    "weapon_rpk": (3.546, 3.546, 2.1875),
+    "weapon_aks74u": (2.281, 2.281, 0.7187),
+    "weapon_mp40": (3.234, 2.203, 0.7031),
+    "weapon_mp5": (2.343, 2.343, 0.6562),
+    "weapon_sterling": (3.218, 2.453, 0.7343),
+    "weapon_ump45": (2.546, 2.546, 0.6562),
+}
 
 
-def test_the_insurgent_kit_weapons_play_with_their_measured_rack_times() -> None:
-    weapons = sorted(INSURGENT_RACKS)
+def test_the_measured_tug_weapons_play_with_their_measured_reloads_and_racks() -> None:
+    weapons = sorted(TUG_MEASURED)
+    assert len(weapons) == 19
     assert rack_stand_ins(weapons) == {}
-    assert [g.rack for g in kit_guns(weapons)] == [INSURGENT_RACKS[w] for w in weapons]
+    played = kit_guns(weapons)
+    assert [(g.empty, g.tactical, g.rack) for g in played] == [TUG_MEASURED[w] for w in weapons]
     racks = report_block()["racks"]
     assert isinstance(racks, dict)
     assert not set(weapons) & set(racks)
+
+
+def test_a_tug_only_weapon_keeps_its_class_stand_in_times() -> None:
+    doc = weapon_stats.load()
+    weapon = "weapon_acr"
+    assert weapon not in TUG_MEASURED
+    played = weapon_stats.gun(doc, weapon_stats.configure(doc, weapon))
+    source = GUNS["weapon_m4a1"]
+    assert (played.empty, played.tactical, played.rack) == (source.empty, source.tactical, source.rack)
 
 
 def test_the_rack_times_of_the_golden_weapons_are_their_measured_ready_times_after_a_give_and_a_resupply() -> None:
     values = {v["name"]: v.get("expected") for v in json.loads(GOLDEN.read_text())["values"]}
     weapons = sorted({name.split(".")[1] for name in values if name.startswith("rack.")})
     assert weapons == ["weapon_m249", "weapon_m40a1", "weapon_m4a1", "weapon_m590", "weapon_ump45"]
-    for weapon in weapons:
+    # The golden values are the stock theater's. Under TUG the ump45 does not rack: its rack is its redraw.
+    assert GUNS["weapon_ump45"].rack == values["rack.weapon_ump45.pickup.wait.ready"]
+    for weapon in [w for w in weapons if w != "weapon_ump45"]:
         assert GUNS[weapon].rack == values[f"rack.{weapon}.give.wait.ready"]
         assert GUNS[weapon].rack == values[f"rack.{weapon}.resupply.wait.ready"]
 

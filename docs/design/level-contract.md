@@ -1,6 +1,6 @@
 # The level-2 to level-1 contract
 
-**Status: approved design (2026-12-13). Nothing is built yet.** Each part is added behind the switches below, in the order of the split. The test file in section 7 is planned.
+**Status: approved design (2026-12-13). Built so far: the level-2 order (section 1: goal kind, urgency, route, watch and utility heads, and the warm start), behind `Level2Config.contract`, the order input of level 1 (section 1, the goal row and the utility row in the observation of level 1), and the reserved columns.** Each part is added behind the switches below, in the order of the split. The test file in section 7 is planned.
 
 This page lists the fields that pass between level 2 (the team commander) and level 1 (the bot policy). It also lists the loadout and dropped-item fields of level 1. The other design pages cite it: [`level-2-curriculum.md`](level-2-curriculum.md) and [`level-1-curriculum.md`](level-1-curriculum.md). `SPEC.md` does not change.
 
