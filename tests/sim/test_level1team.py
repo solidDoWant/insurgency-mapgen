@@ -13,7 +13,7 @@ import pytest
 from mapgen.sim import level1fights, level1team
 from mapgen.sim.curriculum import LEVEL1_MANY_V_MANY, LEVEL1_RESPAWNS, StageDeclaration
 from mapgen.sim.jaxbatch import JaxEngagement
-from mapgen.sim.level1env import OPPONENT_TEAM, Action, Level1Config, Level1Env, Observation, no_action
+from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Action, Level1Config, Level1Env, Observation, no_action
 from mapgen.sim.level1exam import ExamError, Task, scripted_benchmark
 from mapgen.sim.level1team import TeamCounts, TeamRound, hang_back, trades
 from mapgen.sim.screen import load_sim_map
@@ -185,6 +185,9 @@ def test_a_policy_that_stands_still_loses_and_its_own_team_is_measured() -> None
     assert measures["win_rate"] < 0.5
     assert measures["deaths"] > 0
     assert measures["traded"] < measures["deaths"]
+    # Only the standing team is shot at: the benchmark team of the same games loses fewer players.
+    assert measures["deaths"] > report["benchmark_measures"]["deaths"]
+    assert report["benchmark_measures"]["win_rate"] > 0.5
 
 
 def test_a_living_agent_has_no_killer_so_a_respawned_one_does_not_keep_the_old_one() -> None:
@@ -198,3 +201,48 @@ def test_a_living_agent_has_no_killer_so_a_respawned_one_does_not_keep_the_old_o
     # Agent 0 dies of something else this tick (no enemy rounds reached it): -1, not its old killer.
     killer = JaxEngagement._killer_of(engagement, jnp.zeros((4, 4), bool), before, after.at[0].set(False), previous)
     assert killer.tolist() == [-1, -1, -1, -1]
+
+
+def test_the_recorder_sight_is_the_sight_the_environment_reports() -> None:
+    config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=4, episode_seconds=20.0)
+    sim = load_sim_map(BSP)
+    env = Level1Env(sim, replace(config, opponents="goals"), 5, explosive_tables=level1fights._tables(sim))
+    task = Task("take", int(sorted(a.id for a in sim.areas)[0]))
+    own, enemy = scripted_benchmark(env, task), scripted_benchmark(env, task)
+    recorder = level1team.TeamRecorder(env, LEARNER_TEAM)
+    team = np.asarray(env.batch.team)
+    players, foes = np.flatnonzero(team == LEARNER_TEAM), np.flatnonzero(team != LEARNER_TEAM)
+    seen = 0
+    while not env.done:
+        info = env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
+        recorder.step()
+        alive = np.asarray(env.batch.state["alive"])
+        expected = np.asarray(info.sees_enemy) & alive[:, players][:, :, None] & alive[:, foes][:, None, :]
+        recorded = recorder.frames[-1][2][:, players][:, :, foes]
+        assert (recorded == expected).all()
+        seen += int(expected.sum())
+    assert seen > 0
+
+
+def test_sight_hidden_from_the_environment_is_not_contact_even_when_the_areas_see_each_other() -> None:
+    """The area visibility says everyone sees everyone; the sight memory says only agent 0 sees agent 2 now."""
+    memory = object()
+    last_tick = np.full((1, 4, 4), -(10**6), np.int32)
+    last_tick[0, 0, 2] = 7
+    batch = SimpleNamespace(
+        team=np.array([0, 0, 1, 1]),
+        state={
+            "alive": np.ones((1, 4), bool),
+            "area_index": np.zeros((1, 4), np.int64),
+            "positions": np.zeros((1, 4, 3)),
+        },
+        _vis=np.ones((1, 1), bool),
+        hooks=[memory],
+        hook_state=[{"last_tick": last_tick}],
+        tick=7,
+    )
+    env: Any = SimpleNamespace(batch=batch, _memory=memory, killers=np.full((1, 4), -1, np.int32))
+    sight = level1team.TeamRecorder(env, 0).frames[-1][2]
+    expected = np.zeros((1, 4, 4), bool)
+    expected[0, 0, 2] = True
+    assert (sight == expected).all()

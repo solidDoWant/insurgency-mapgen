@@ -180,8 +180,9 @@ class TeamRecorder:
             )
         )
 
-    def rounds(self) -> list[TeamRound]:
-        mine = np.asarray(self.env.batch.team) == self.team
+    def rounds(self, team: int | None = None) -> list[TeamRound]:
+        """The rounds seen from the team `team` (default: the recorder's own)."""
+        mine = np.asarray(self.env.batch.team) == (self.team if team is None else team)
         stack = [np.stack([f[i] for f in self.frames]) for i in range(4)]  # T x R x ...
         return [
             TeamRound(DECISION_STEP, mine, stack[0][:, r], stack[1][:, r], stack[2][:, r], stack[3][:, r])
@@ -202,9 +203,11 @@ def play_team_group(  # noqa: PLR0917
     swapped: bool,
     counts: TeamCounts,
     window_seconds: float,
+    benchmark_counts: TeamCounts | None = None,
 ) -> None:
     """Play one group of rounds as `level1exam.play_group` does and add each round of the learner's team to
-    `counts`. With `swapped` the learner has the second seat's goal and team."""
+    `counts` and, with `benchmark_counts`, each round of the other team to it. With `swapped` the learner has the
+    second seat's goal and team."""
     config = replace(config, opponents="goals")
     env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
     first, second = (other, learner) if swapped else (learner, other)
@@ -223,6 +226,10 @@ def play_team_group(  # noqa: PLR0917
         score = 1.0 - score
     for rnd, points in zip(recorder.rounds(), score, strict=True):
         add_round(counts, rnd, float(points), window_seconds)
+    if benchmark_counts is not None:
+        other_team = LEARNER_TEAM if swapped else OPPONENT_TEAM
+        for rnd, points in zip(recorder.rounds(other_team), score, strict=True):
+            add_round(benchmark_counts, rnd, 1.0 - float(points), window_seconds)
 
 
 def run(
@@ -247,7 +254,7 @@ def run(
     if not window_seconds >= 0.0:
         raise ExamError(f"window_seconds must be 0 or more, got {window_seconds}")
     settings = settings or config.settings
-    counts = TeamCounts()
+    counts, baseline = TeamCounts(), TeamCounts()
     learners, opponents = config.team_sizes()
     for group in range(math.ceil(games / (2 * config.rounds))):
         sim_map, tasks, group_seed = level1exam.group_inputs(regions, config, group, seed)
@@ -266,6 +273,7 @@ def run(
                 tables_for(sim_map),
                 swapped=swapped,
                 counts=counts,
+                benchmark_counts=baseline,
                 window_seconds=window_seconds,
             )
     return {
@@ -276,6 +284,8 @@ def run(
         "window_seconds": window_seconds,
         "seed": seed,
         "measures": team_measures(counts),
+        # The benchmark team of the same games, as a baseline for the policy's trades and hang-back.
+        "benchmark_measures": team_measures(baseline),
     }
 
 
