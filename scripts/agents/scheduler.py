@@ -147,7 +147,7 @@ DEFAULT_CONFIG = {
     # status:in-progress/in-review) per lock. Roles listed take the lock
     # for special jobs.
     # A lock may also name issues by title ({"title_regex": ...}) or number
-    # ({"issues": [...]}).
+    # ({"issues": [...]}). Every `files:<area>` label on an issue is a lock too, so two issues that edit the same hot files never run at once.
     "locks": {
         "release": {"roles": ["release-manager"]},
     },
@@ -969,6 +969,8 @@ def issue_locks(issue: Issue, cfg: dict) -> tuple:
             out.append(name)
         elif issue.number in rule.get("issues", []):
             out.append(name)
+    # One lock per `files:` label: issues that edit the same hot files run one at a time.
+    out.extend(sorted(label for label in issue.labels if label.startswith("files:")))
     return tuple(out)
 
 
@@ -1187,7 +1189,9 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
 
         fixer_key = f"fixer:pr-{pr.number}"
         fixer_trigger = (f"PR #{pr.number} conflicts with master. Resolve it if it is mechanical (disarm auto-merge before "
-                         "you push, if it is armed, and never arm it); otherwise send it back to its worker (your playbook).")
+                         "you push, if it is armed, and never arm it); otherwise send it back to its worker (your playbook). If the "
+                         "operator already passed the review and the conflict was the only problem, comment on the PR when "
+                         "you finish so the operator re-checks it.")
         if pr.auto_merge:
             if pr.mergeable == "CONFLICTING" and not cfg["reviews"]:
                 add(Job(fixer_key, "merge-fixer", 1, sort, "armed PR conflicts with master", fixer_trigger,
@@ -1455,8 +1459,11 @@ def in_flight_locks(snap: Snapshot, state: dict, cfg: dict) -> dict:
         locks = issue_locks(issue, cfg)
         if not locks:
             continue
-        busy = (issue.status in ("status:in-progress", "status:in-review") or issue.number in pr_issues
-                or f"worker:{issue.number}" in running_keys)
+        # A blocked or operator-owned issue is parked, so its open PR must not hold the lock forever.
+        parked = issue.status == "status:blocked" or "needs-human" in issue.labels
+        busy = f"worker:{issue.number}" in running_keys or (
+            not parked and (issue.status in ("status:in-progress", "status:in-review") or issue.number in pr_issues)
+        )
         if busy:
             for name in locks:
                 held.setdefault(name, f"#{issue.number}")

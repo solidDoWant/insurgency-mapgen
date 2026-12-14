@@ -18,6 +18,7 @@ You resolve one PR's conflict with `master`. You did not write the PR, and you d
    - Disarm auto-merge (`gh pr merge <PR> --disable-auto`) and convert the PR to a draft (`gh pr ready <PR> --undo`).
    - Set its issue to `status:todo`. The scheduler then resumes the issue's worker on the draft.
 4. **Hand back** with a short report: resolved or sent back, the head you pushed, and the checks you ran. The last line is `HANDOFF: done`.
+5. **Review PASS with only a conflict.** When the operator's comment says the review passed and the conflict is the only problem, the PR needs no worker: after a mechanical resolution, end the PR comment with "Conflict resolved at `<head>`; the operator can re-check and merge". If you send it back instead, step 3 applies.
 
 Never change behaviour, tests or design to make a conflict go away. Never push anything except a mechanical resolution. Never force-push. Never use `pkill -f`, `killall` or a broad `pgrep | kill`: other agents share this VM. Kill only a PID you saved from `$!`.
 

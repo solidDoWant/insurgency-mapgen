@@ -93,6 +93,7 @@ from mapgen.sim.jaxskills import (
     skill_state,
     skills,
 )
+from mapgen.sim.kitreport import ALLIES, KitReports, kit_stats
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_under
 from mapgen.sim.level0env import MIN_START_SEPARATION
@@ -107,19 +108,29 @@ from mapgen.sim.level0hook import (
     scripted_level0,
     under_order_rules,
 )
+from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1hints import EnemyHints
 from mapgen.sim.level1items import CLASS_WIDTH, FILL_PRIOR, KnownItems
 from mapgen.sim.level1items import FIELDS as ITEM_FIELDS
 from mapgen.sim.level1order import FIELDS as ORDER_FIELDS
-from mapgen.sim.level1order import GoalOrder, HeldOrder, OrderError, hold_order, order_rows
+from mapgen.sim.level1order import (
+    GoalOrder,
+    HeldOrder,
+    OrderError,
+    hold_order,
+    next_waypoints,
+    order_rows,
+    shortest_path,
+)
 from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
 from mapgen.sim.limits import SHARE_DELAY
+from mapgen.sim.loadout import ENGAGEMENT_CLASS
 from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.ordercontract import URGENCIES
-from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
+from mapgen.sim.policy import DECISION_STEP, ENGAGEMENT_CLASSES, TeamObservations, TeamOrders
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
 from mapgen.sim.settings import (
@@ -256,6 +267,9 @@ class Level1Config:
     # task (`mapgen.sim.level1order`, given by `Level1Env.set_order`), and the observation gets its goal and utility
     # rows. The urgency is then the order's, an input of level 1 only, so the urgency switch must be off.
     contract: bool = False
+    # With the contract on: the chance that a teammate's `kit` report is lost on the team channel
+    # (`mapgen.sim.kitreport`). The draw is the one a level-2 environment of the same seed makes for the same side.
+    report_drop: float = 0.0
     # The urgency of every task a stage of this config builds (`level1exam.group_inputs`), in [0, 1]. None: each
     # task's urgency is drawn from its own stream. Only the order reads it, so it changes nothing without the contract.
     task_urgency: float | None = None
@@ -279,6 +293,8 @@ class Level1Config:
             raise Level1EnvError(f"task_urgency {self.task_urgency} is outside [0, 1]")
         if self.contract and self.urgency:
             raise Level1EnvError("with the contract on, the order sets the urgency: level 1 has no urgency head")
+        if not 0.0 <= self.report_drop <= 1.0:
+            raise Level1EnvError(f"report_drop {self.report_drop} is outside [0, 1]")
         if self.opponents not in ("passive", "shooting", "goals"):
             raise Level1EnvError(f"opponents must be 'passive', 'shooting' or 'goals', not {self.opponents!r}")
 
@@ -442,8 +458,9 @@ class Observation(NamedTuple):
     health: Any
     health_age: Any
     # R x L x `Level1Config.area_rows` (x `areafeatures.FEATURES`): the areas each learner reads, nearest by path
-    # length first, with the goal area always in. `area_ids` turns a row back into an area for the host and is -1
-    # in an empty row; it is not a policy input.
+    # length first, with the goal area always in. With `Level1Config.contract` and an order held, the goal is the
+    # order's area X and the order's next waypoints join too (`areafeatures.AreaFeatures.view`). `area_ids` turns a
+    # row back into an area for the host and is -1 in an empty row; it is not a policy input.
     area_ids: Any
     area_features: Any
     area_mask: Any
@@ -1108,6 +1125,7 @@ class Level1Env:
             )
             hooks.append(self._explosives)
         weapons = attacker_weapons(len(agents))
+        self._weapons = weapons
         guns = kit_guns(weapons, weapon_spread=config.weapon_spread) if config.combat else None
         self._kits = (
             weapon_stats.played_kit_vectors(
@@ -1190,6 +1208,13 @@ class Level1Env:
         self.death_counts = np.zeros(np.asarray(self.batch.state["alive"]).shape, np.int32)
         # R x P: who killed each player that died in the last step, -1 for none (set by `step`).
         self.killers = np.full(self.death_counts.shape, -1, np.int32)
+        # With the contract on: each team's `kit` report events and the respawns they were last sent against.
+        self._kit_reports: dict[int, KitReports] = {}
+        self._kit_respawns = np.asarray(self.batch.state["respawns"]).copy()
+        if config.contract:
+            for side, team in enumerate((LEARNER_TEAM, OPPONENT_TEAM)):
+                size = len(self._team_players(team))
+                self._kit_reports[team] = KitReports(seed, side, config.rounds, size, readers=(ALLIES,))
         self._record()
         # The events each team's players notice of the other team's.
         self._events = {
@@ -1339,6 +1364,8 @@ class Level1Env:
         reserved = (
             {n: jnp.asarray(v) for n, v in reserved_columns(rounds, count).items()} if self.config.contract else {}
         )
+        if self.config.contract:
+            reserved.update(self._ally_kit_reading(team, alive))
         fire = self._fire_reading(team, players, alive, position) if self.config.fire_rows else {}
         items = self._item_reading(team, position) if self.config.contract else {}
         item_sight = {"item_in_sight": items.pop("item_in_sight")} if items else {}
@@ -1416,6 +1443,42 @@ class Level1Env:
             jnp.asarray(np.asarray(state["positions"])[:, order].astype(np.float32)),
         )
 
+    def _send_kit_reports(self) -> None:
+        """Queue the `kit` report events of this tick: each spawn, each resupply and each pickup that changed a kit.
+        The stage has no resupply, so a kit changes by a spawn or a throw."""
+        state = self.batch.state
+        respawns = np.asarray(state["respawns"])
+        spawned = respawns > self._kit_respawns
+        self._kit_respawns = respawns.copy()
+        resupplied = np.asarray(state.get("resupplied", np.zeros_like(spawned)), bool)
+        counts = np.zeros((self.config.rounds, len(self._weapons), len(EXPLOSIVE_KINDS)), np.int32)
+        if "explosive_count" in state:
+            counts = np.asarray(state["explosive_count"])[..., : len(EXPLOSIVE_KINDS)].astype(np.int32)
+        for team, reports in self._kit_reports.items():
+            p = self._team_players(team)
+            stats = kit_stats(
+                counts[:, p],
+                [ENGAGEMENT_CLASSES.index(ENGAGEMENT_CLASS[self._weapons[i]]) for i in p],
+                [ARMOUR_CLASSES.index("none")] * len(p),
+            )
+            reports.send(self.time, stats, spawned[:, p], resupplied[:, p], self.config.report_drop)
+
+    def _ally_kit_reading(self, team: int, alive: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """The ally kit columns of `team`'s players (R x L x L rows): each teammate's last `kit` report that reached
+        the team `SHARE_DELAY` after it was sent, its known flag and its age. A bot's own row stays unknown."""
+        reports = self._kit_reports[team]
+        rounds, count = alive.shape
+        stats = reports.deliver(ALLIES, self.time, SHARE_DELAY)
+        mates = np.broadcast_to(~np.eye(count, dtype=bool), (rounds, count, count))
+        known = np.broadcast_to(reports.known(ALLIES)[:, None, :], mates.shape) & mates
+        age = np.broadcast_to(reports.report_age(ALLIES, self.time)[:, None, :], mates.shape)
+        kit = np.broadcast_to(stats[:, None, :, :], (*mates.shape, stats.shape[-1]))
+        return {
+            "ally_known": jnp.asarray(known.astype(np.float32)),
+            "ally_report_age": jnp.asarray((age * known).astype(np.float32)),
+            "ally_kit": jnp.asarray((kit * known[..., None]).astype(np.float32)),
+        }
+
     def _record(self) -> None:
         """Keep what the world looked like now, so a team channel can report it later. Old snapshots are dropped
         once no channel can ask for them."""
@@ -1427,6 +1490,8 @@ class Level1Env:
         grenade = None
         if self.config.live_grenades:
             grenade = self._grenade_sight()[1].any(axis=-1)
+        if self._kit_reports:
+            self._send_kit_reports()
         self._history.append(
             _Snapshot(
                 tick,
@@ -1901,8 +1966,10 @@ class Level1Env:
             where = standing[:, :, None, :] + np.asarray(remembered["enemy_position"])
             known = np.asarray(remembered["enemy_known"])
             area = self.batch.area_ids[:, players]
-            goal = np.asarray(self.batch.hook_state[0][f"state.{self._team_of(players)}.1"])
+            team = self._team_of(players)
+            goal = np.asarray(self.batch.hook_state[0][f"state.{team}.1"])
             known_ids = set(cache.ids)
+            held = self._held.get(team) if self.config.contract else None
             for r in range(rounds):
                 mates_at = {int(area[r, i]) for i in range(count) if alive[r, i]}
                 for i in range(count):
@@ -1913,14 +1980,31 @@ class Level1Env:
                         for e in np.flatnonzero(known[r, i])
                     }
                     target = int(goal[r, i]) if int(goal[r, i]) in known_ids else int(area[r, i])
+                    ordered = self._order_waypoints(held[r][i] if held else None, standing[r, i], int(area[r, i]))
                     situation = Situation(
                         enemy_last_seen=frozenset(seen),
                         mates=frozenset(mates_at - {int(area[r, i])}),
                         throw_reach=self._throw_reach(int(area[r, i])),
                     )
-                    view = cache.view(int(area[r, i]), target, rows, situation)
+                    if ordered:
+                        # With an order, its goal area X and its next waypoints join the nearest areas.
+                        view = cache.view(int(area[r, i]), ordered[0], rows, situation, waypoints=ordered[1:])
+                    else:
+                        view = cache.view(int(area[r, i]), target, rows, situation)
                     ids[r, i], features[r, i, :, : len(FEATURES)], mask[r, i] = view.ids, view.features, view.mask
         return {"area_ids": jnp.asarray(ids), "area_features": jnp.asarray(features), "area_mask": jnp.asarray(mask)}
+
+    def _order_waypoints(self, held: HeldOrder | None, position: Any, bot_area: int) -> tuple[int, ...]:
+        """The goal area X followed by the next waypoints of a held order with a goal; empty with none."""
+        if held is None or held.order.kind is None:
+            return ()
+        graph = self._nav_graph
+
+        def path(source: int, target: int) -> tuple[int, ...]:
+            return shortest_path(graph, source, target)
+
+        ahead = next_waypoints(held, np.asarray(position, np.float64), bot_area, self._area_centers, path)
+        return (held.order.area, *ahead)
 
     def _throw_reach(self, area: int) -> frozenset[int]:
         """The ids of the areas a throw from `area` reaches, by the throw table of the map (none without one)."""

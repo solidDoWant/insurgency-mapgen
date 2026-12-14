@@ -225,6 +225,11 @@ class PlanTest(unittest.TestCase):
         moved = snap([issue(2, status="status:in-review")], [pr(10, 2, head="n" * 40, mergeable="CONFLICTING")])
         self.assertEqual(keys(plan_for(moved, state={"fixer_noop": noop, "master_sha": "m1"})), ["fixer:pr-10"])
 
+    def test_reviewed_conflicting_pr_goes_to_the_fixer_not_a_worker(self):
+        sn = snap([issue(2, status="status:in-review")],
+                  [pr(10, 2, mergeable="CONFLICTING", reviews=[review("merge", "h" * 40)])])
+        self.assertEqual(keys(plan_for(sn)), ["fixer:pr-10"])
+
     def test_armed_conflicting_pr_obeys_the_fixer_record_too(self):
         sn = snap([issue(2, status="status:in-review")], [pr(10, 2, mergeable="CONFLICTING", auto=True)])
         noop = {"fixer:pr-10": {"head": "h" * 40, "master": "m1", "count": 1}}
@@ -684,6 +689,28 @@ class SelectTest(unittest.TestCase):
         chosen, _ = s.select_jobs(plan_for(sn, cfg=LOCKED_REVIEWED), {"running": {}}, LOCKED_REVIEWED, 5, locks, NOW)
         # The holder's own PR is reviewed; the next locked step waits.
         self.assertEqual([j.key for j in chosen], ["reviewer:pr-10"])
+
+    def test_issues_with_the_same_files_label_never_run_together(self):
+        sn = snap([issue(1, labels=["files:level2env"]), issue(2, labels=["files:level2env"]),
+                   issue(3, labels=["files:trainer"]), issue(4)])
+        plan = plan_for(sn)
+        chosen, queue = s.select_jobs(plan, {"running": {}}, CFG, 5, {}, NOW)
+        self.assertEqual([j.key for j in chosen], ["worker:1", "worker:3", "worker:4"])
+        self.assertEqual(dict((j.key, st) for j, st in queue)["worker:2"], "lock files:level2env held by #1")
+
+    def test_files_label_lock_is_held_by_an_in_progress_issue(self):
+        sn = snap([issue(1, status="status:in-progress", labels=["files:trainer"]), issue(2, labels=["files:trainer"])])
+        locks = s.in_flight_locks(sn, {"running": {}}, CFG)
+        self.assertEqual(locks, {"files:trainer": "#1"})
+        chosen, _ = s.select_jobs(plan_for(sn), {"running": {}}, CFG, 5, locks, NOW)
+        self.assertNotIn("worker:2", [j.key for j in chosen])
+
+    def test_blocked_or_needs_human_issue_with_a_pr_does_not_hold_its_files_lock(self):
+        for parked in (dict(status="status:blocked"), dict(status="status:in-review")):
+            extra = ["needs-human"] if parked["status"] == "status:in-review" else []
+            sn = snap([issue(1, labels=["files:trainer", *extra], **parked), issue(2, labels=["files:trainer"])],
+                      [pr(10, 1, check="failure")])
+            self.assertEqual(s.in_flight_locks(sn, {"running": {}}, CFG), {})
 
     def test_new_work_cap_keeps_slots_for_reviews(self):
         sn = snap([issue(n) for n in range(1, 6)], [])

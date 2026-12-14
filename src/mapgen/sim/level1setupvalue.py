@@ -52,7 +52,7 @@ from mapgen.sim.level1exam import (
     group_inputs,
     skill_knobs,
 )
-from mapgen.sim.level1learned import critic_input, flat_input
+from mapgen.sim.level1learned import critic_input, network_input
 from mapgen.sim.level1policy import Level1Policy
 
 SCHEMA_NAME: Final = "level1_setup_value"
@@ -104,7 +104,7 @@ class Pair:
 
 def step_zero_value(net: AreaNet, params: Any, obs: Observation) -> float:
     """The mean value of the live learners over the rounds of `obs`; 0 when none is alive."""
-    _, value, *_ = net.apply(params, obs.area_features, obs.area_mask, flat_input(obs), critic_input(obs))
+    _, value, *_ = net.apply(params, obs.area_features, obs.area_mask, network_input(obs), critic_input(obs))
     alive = np.asarray(obs.alive, dtype=bool)
     values = np.asarray(jnp.asarray(value), dtype=np.float64)
     return float(values[alive].mean()) if alive.any() else 0.0

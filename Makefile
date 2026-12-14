@@ -40,6 +40,14 @@ help: ## Display this help.
 sync: ## Create or update .venv from uv.lock (every target below does this on demand).
 	uv sync --locked
 
+.PHONY: precheck
+precheck: ## Checks a worker runs before handing back a PR: sim test groups, model hashes, ruff, changed tests.
+	./scripts/agents/precheck.py
+
+.PHONY: model-hashes
+model-hashes: ## Rewrite tests/sim/model_source_hashes.json from the current model versions and sources.
+	./scripts/agents/run-capped.sh uv run --locked python scripts/agents/model-hashes.py
+
 .PHONY: fmt
 fmt: ## Format Python code and sort imports (ruff).
 	ruff format
@@ -91,6 +99,7 @@ SIM_2_TESTS += tests/sim/test_jax_cache.py
 SIM_2_TESTS += tests/sim/test_jax_layered.py
 SIM_2_TESTS += tests/sim/test_jax_scripted.py
 SIM_2_TESTS += tests/sim/test_jaxcore.py
+SIM_2_TESTS += tests/sim/test_level1network_input.py
 SIM_2_TESTS += tests/sim/test_level1pin.py
 SIM_2_TESTS += tests/sim/test_level2pin.py
 SIM_2_TESTS += tests/sim/test_model_versions.py
@@ -205,6 +214,7 @@ SIM_6_TESTS += tests/sim/test_level0_target_health.py
 SIM_6_TESTS += tests/sim/test_level1_urgency.py
 SIM_6_TESTS += tests/sim/test_level1learned.py
 SIM_6_TESTS += tests/sim/test_level1contract.py
+SIM_6_TESTS += tests/sim/test_level1_ally_kit.py
 SIM_6_TESTS += tests/sim/test_level1order.py
 SIM_6_TESTS += tests/sim/test_level1setupvalue.py
 SIM_6_TESTS += tests/sim/test_micromap_ladders.py
