@@ -60,6 +60,8 @@ SECTIONS_BEFORE = {
     "cache",
     "pickup_aim",
     "pickup_aim_cone",
+    "launcher",
+    "launcher_spread",
     "cache_health",
     "suppression",
     "suppression_decay",
@@ -222,7 +224,7 @@ def test_a_reload_while_sprinting_reads_whether_it_started_and_the_speeds() -> N
 def test_a_run_without_the_new_steps_gives_the_document_it_gave_before() -> None:
     document = read_measurements(OTHER_LINES, CLASSES)
     assert set(document) == SECTIONS_BEFORE
-    assert document["schema_version"] == 31
+    assert document["schema_version"] == 32
 
 
 def test_the_new_lines_add_only_their_own_sections() -> None:

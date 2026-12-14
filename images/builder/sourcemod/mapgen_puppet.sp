@@ -468,6 +468,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_hitgroup.inc"
 #include "mapgen_ladder.inc"
 #include "mapgen_pickup.inc"
+#include "mapgen_launcher.inc"
 #include "mapgen_fire_control.inc"
 #include "mapgen_door_state.inc"
 
@@ -942,6 +943,7 @@ public void Event_PlayerHurt(Event event, const char[] name, bool dontBroadcast)
     int attacker = GetClientOfUserId(event.GetInt("attacker"));
     GrenadeHurt(victim, event.GetInt("dmg_health"));
     DamageHurt(victim, attacker, event.GetInt("hitgroup"), event.GetInt("dmg_health"));
+    LauncherHurt(victim, event.GetInt("dmg_health"));
     if (g_roundLive && victim != 0 && attacker != 0 && attacker != victim && IsPuppet(attacker))
     {
         // Every hit a puppet lands, so a check can count hits per shot against the weapon_fire lines.
@@ -1017,6 +1019,7 @@ public void Event_GrenadeDetonate(Event event, const char[] name, bool dontBroad
     GrenadeDetonated(GetClientOfUserId(event.GetInt("userid")), event.GetFloat("x"), event.GetFloat("y"), event.GetFloat("z"));
     FlashDetonated();
     CacheDetonated(event.GetInt("entityid"));
+    LauncherDetonated(event.GetInt("entityid"), event.GetFloat("x"), event.GetFloat("y"), event.GetFloat("z"));
 }
 
 public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)

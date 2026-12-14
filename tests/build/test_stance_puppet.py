@@ -43,7 +43,7 @@ def test_the_plugin_s_stance_line_reads_as_the_reader_s_rows() -> None:
         line % ("fixture_measure", 7, "weapon_m4a1", "stand", "crouch", 23, 64.0, 46.5, 1),
     ]
     document = read_measurements(lines, CLASSES)
-    assert document["schema_version"] == SCHEMA_VERSION == 31
+    assert document["schema_version"] == SCHEMA_VERSION == 32
     assert document["stance_ticks"] == [
         {
             "weapon": "weapon_m4a1",
