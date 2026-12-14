@@ -86,9 +86,12 @@ STOCK_MAPS: Final = (
     "tell_coop",
     "verticality_coop",
 )
-# The maps the calibration holds out of its fit, pinned by name. Adding a map to the corpus never changes this
-# set, so runs and fits made before and after the addition stay comparable.
-HELD_OUT_MAPS: Final = frozenset({"contact_coop", "ministry_coop", "siege_coop", "sinjar_coop"})
+# Two held-out sets, each pinned by name so that adding a map to the corpus never changes them. Runs and fits made
+# before and after an addition stay comparable. The first is the bot training regions' (the seeded split of the
+# thirteen stock maps); the second is the calibration fit's and level 2's (the seeded split of the twelve stock maps
+# without buhriz_coop).
+REGION_HELD_OUT_MAPS: Final = frozenset({"contact_coop", "ministry_coop", "siege_coop", "sinjar_coop"})
+CALIBRATION_HELD_OUT_MAPS: Final = frozenset({"heights_coop", "revolt_coop", "siege_coop", "verticality_coop"})
 # The workshop ladder maps. They are a training-only role: they never join the calibration's fit or its held-out
 # set, and the generator does not learn from them. Their game modes and scale differ from the stock coop maps.
 WORKSHOP_MAPS: Final = (
@@ -348,10 +351,10 @@ class RegionSource:
 
 
 def held_out_maps(names: Collection[str] | None = None) -> frozenset[str]:
-    """The maps the calibration holds out of its fit: the pinned set, or, for an explicit list of `names`, the
-    pinned maps among them (the calibration's split of that list)."""
+    """The maps the bot training regions hold out: the pinned set, or, for an explicit list of `names`, the
+    seeded split of that list."""
     if names is None:
-        return HELD_OUT_MAPS
+        return REGION_HELD_OUT_MAPS
     from mapgen.sim.calibrate import HELD_OUT, SPLIT_SEED, split  # noqa: PLC0415 - heavy import, needed only here
 
     return frozenset(split(sorted(names), SPLIT_SEED, HELD_OUT)[1])
@@ -1060,13 +1063,14 @@ def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> 
 
 
 __all__ = [
+    "CALIBRATION_HELD_OUT_MAPS",
     "CHECK_SUFFIX",
-    "HELD_OUT_MAPS",
     "LONG_MAX_AREAS",
     "LONG_RADIUS",
     "MAX_AREAS",
     "MIN_AREAS",
     "RADIUS",
+    "REGION_HELD_OUT_MAPS",
     "STOCK_MAPS",
     "WORKSHOP_MAPS",
     "Region",

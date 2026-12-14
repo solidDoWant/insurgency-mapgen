@@ -217,10 +217,10 @@ def _load(paths: tuple[str, ...]) -> dict[str, SimMap]:
 def _stock_paths(corpus: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The training and the hold-out map files of the calibration's split of the stock maps."""
     from mapgen.sim.calibrate import LEFT_OUT_MAPS  # noqa: PLC0415
-    from mapgen.sim.regions import STOCK_MAPS, held_out_maps  # noqa: PLC0415
+    from mapgen.sim.regions import CALIBRATION_HELD_OUT_MAPS, STOCK_MAPS  # noqa: PLC0415
 
     names = [n for n in sorted(STOCK_MAPS) if n not in LEFT_OUT_MAPS]
-    held = held_out_maps(names)
+    held = CALIBRATION_HELD_OUT_MAPS
     return (
         tuple(str(corpus / n / f"{n}.bsp") for n in names if n not in held),
         tuple(str(corpus / n / f"{n}.bsp") for n in names if n in held),

@@ -40,7 +40,7 @@ from mapgen.sim.calibrate import (
 )
 from mapgen.sim.jaxbatch import clear_loop_cache, loop_bytes, loop_traces
 from mapgen.sim.jaxplay import play_together
-from mapgen.sim.regions import HELD_OUT_MAPS
+from mapgen.sim.regions import CALIBRATION_HELD_OUT_MAPS
 from mapgen_trace.record import RoundRecord
 from tests.sim.support import OPEN_AIR
 from tests.sim.test_scripted import two_route_map
@@ -871,9 +871,9 @@ def test_team_sizes_fall_back_to_the_telemetry_when_the_summary_has_no_usable_co
 
 
 def test_the_default_split_holds_out_the_pinned_maps_whatever_other_maps_exist() -> None:
-    stock = sorted([*HELD_OUT_MAPS, "heights_coop", "market_coop", "tell_coop", "revolt_coop"])
+    stock = sorted([*CALIBRATION_HELD_OUT_MAPS, "market_coop", "tell_coop", "contact_coop"])
     grown = sorted([*stock, "hard_rain", "the_sacrifice", "crash_course"])
-    assert split(stock, SPLIT_SEED, HELD_OUT)[1] == sorted(HELD_OUT_MAPS)
+    assert split(stock, SPLIT_SEED, HELD_OUT)[1] == sorted(CALIBRATION_HELD_OUT_MAPS)
     fit, held = split(grown, SPLIT_SEED, HELD_OUT)
-    assert held == sorted(HELD_OUT_MAPS)
-    assert fit == sorted(set(grown) - HELD_OUT_MAPS)
+    assert held == sorted(CALIBRATION_HELD_OUT_MAPS)
+    assert fit == sorted(set(grown) - CALIBRATION_HELD_OUT_MAPS)
