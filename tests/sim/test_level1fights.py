@@ -1,4 +1,4 @@
-"""Fight lengths: the seconds from first contact to the end of the engagement, and the discount sized from them."""
+"""Fight lengths: the seconds from first contact to the end of the engagement."""
 
 from __future__ import annotations
 
@@ -7,11 +7,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mapgen.sim import level1fights
+from mapgen.sim import level1exam, level1fights
 from mapgen.sim.curriculum import LEVEL1_1V1
-from mapgen.sim.level1env import Level1Config
+from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
 from mapgen.sim.level1fights import contact_to_end_seconds, fight_seconds, percentile
-from mapgen.sim.level1observations import Recording
+from mapgen.sim.level1observations import Recorder, Recording
+from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.level1trainer import Level1InputError, Level1TrainConfig, discount_for, gae_lambda_for
 from mapgen.sim.screen import load_sim_map
 
@@ -82,8 +83,8 @@ def test_contact_to_end_runs_to_the_last_step_of_the_round() -> None:
 
 def test_the_default_horizons_give_the_discount_and_lambda_of_the_decision_step() -> None:
     cfg = Level1TrainConfig()
-    assert cfg.gamma == pytest.approx(0.99)
-    assert cfg.gae_lambda == pytest.approx(0.95)
+    assert cfg.gamma == 0.99
+    assert cfg.gae_lambda == 0.95
 
 
 @pytest.mark.parametrize("horizon", [2.0, 10.0, 20.0])
@@ -109,3 +110,32 @@ def test_the_measurement_is_the_same_bytes_twice() -> None:
 def test_a_horizon_not_longer_than_the_decision_step_is_refused() -> None:
     with pytest.raises(Level1InputError):
         discount_for(0.1)
+
+
+def test_the_recorder_marks_each_rounds_own_end() -> None:
+    config = Level1Config(stage=LEVEL1_1V1.stage, rounds=4, episode_seconds=3.0, opponents="goals")
+    sim = load_sim_map(BSP)
+    sim_map, tasks, seed = level1exam.group_inputs([sim], config, 0, level1exam.EXAM_SEED)
+    knobs = (*level1exam.skill_knobs("mid", 1, seed), *level1exam.skill_knobs("mid", 1, seed + 1))
+    env = Level1Env(
+        sim_map,
+        config,
+        seed,
+        episode=Level1Episode(knobs, config.settings),
+        explosive_tables=level1fights._tables(sim_map),
+    )
+    own, enemy = ScriptedLevel1Policy(env, tasks[0].area), ScriptedLevel1Policy(env, tasks[1].area)
+    recorder = Recorder(env, LEARNER_TEAM, tasks[0].kind, tasks[0].area)
+    truth = [np.asarray(env.batch.round_over).copy()]
+    while not env.done:
+        env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
+        recorder.step()
+        truth.append(np.asarray(env.batch.round_over).copy())
+    expected = np.stack(truth)  # T x R
+    for r, rec in enumerate(recorder.recordings()):
+        assert rec.round_over is not None
+        np.testing.assert_array_equal(rec.round_over, expected[:, r])
+        assert not rec.round_over[0]
+        assert not (rec.round_over[:-1] & ~rec.round_over[1:]).any()
+        first = int(np.argmax(rec.round_over))
+        assert first == int(np.argmax(expected[:, r]))

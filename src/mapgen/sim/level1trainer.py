@@ -107,7 +107,7 @@ def discount_for(horizon_seconds: float, step_seconds: float = DECISION_STEP) ->
     the length of the decision step."""
     if not horizon_seconds > DECISION_STEP:
         raise Level1InputError(f"a horizon must be longer than the decision step ({DECISION_STEP} s)")
-    return (1.0 - DECISION_STEP / horizon_seconds) ** (step_seconds / DECISION_STEP)
+    return float((1.0 - DECISION_STEP / horizon_seconds) ** (step_seconds / DECISION_STEP))
 
 
 def gae_lambda_for(horizon_seconds: float, step_seconds: float = DECISION_STEP) -> float:
