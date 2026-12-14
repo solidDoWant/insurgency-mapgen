@@ -1057,7 +1057,6 @@ class Level2Env:
                 if config.contract and commanded
                 else None,
             )
-        self._order_names = order_fields(no_orders(1, contract=config.contract))
         self._start_kit_reports()
         agents_total = len(agents)
         # What each agent's own actions did, over the last step; the kill counts the engagement hook has seen.
@@ -1750,6 +1749,11 @@ class Level2Env:
             ]
         self._reward[:] = 0.0
         self._credit[:] = 0.0
+
+    @functools.cached_property
+    def _order_names(self) -> tuple[str, ...]:
+        """The names of the order fields of this environment, in the order of the level-1 hook's state."""
+        return tuple(order_fields(no_orders(1, contract=self.config.contract)))
 
     @property
     def _report_fields(self) -> tuple[str, ...]:
