@@ -2,6 +2,8 @@
 
 **Status: approved by the owner on 2026-12-06** (review #1570, /pm 7453179659), with the changes listed under "Decisions from the owner's review" at the end. The source is `docs/design/phase-4.md`: Part 9 (the policy hierarchy), Part 10 items 5 (the curriculum table), 6 (exams), 10 (skill and commander knobs) and 11 (server settings), and items A, B and D. This page adds the details that Part 10 leaves open. It changes no `SPEC.md` principle and no scenario of the acceptance checklist. The cases that the review decided are listed at the end.
 
+The fields that pass between level 2 and level 1 are on [`level-contract.md`](level-contract.md).
+
 ## The owner rule
 
 Tactics are learned, not programmed. Only primitives are programmed: the level-0 controllers, the level-1 skills, the order vocabulary below and the game rules. The commander learns how to combine them. Rewards, scenarios and exams reward outcomes only: objectives, the round result, lives taken and lives kept. Nothing rewards, scores or names a manoeuvre. Scripted behaviour stays only as the warm-start source and as an opponent for training and exams. This design adds no scripted tactic.
@@ -55,24 +57,16 @@ The commander gives orders to groups. It never picks a named tactic (item 10). O
 3. **Per group:**
    - **Goal area *X*.** One area from a candidate list (below).
    - **Route *R*.** One of the stage's approaches (Phase 1 `approaches`), up to the `routes_considered` knob, or the shortest walk.
-   - **Posture *P*.** `aggressive`, `cautious`, `hold` or `overwatch`. Push or hold is this choice.
+   - **Goal kind and urgency.** One of move, take, hold or leave, and an urgency of 0, 0.5 or 1. Push or hold is this choice.
+   - **Watch (optional).** None, a group, or an area of the candidate list. There is no default.
    - **Start time *T*.** Now, or after 5, 10, 20 or 40 game seconds.
    - **Sync with group *G*** (optional, only when the `sync` knob allows it). The group leaves so that it arrives at its area when group *G* arrives at its own. The arrival times come from the walk table of the simulator map. The `coordination_jitter` knob adds a random offset to each synced start.
-4. **Utility (optional).** One group uses smoke or an explosive at a candidate area. This head is masked off when the stage's explosives switch is off, or when no member of the group carries one.
+4. **Utility (optional).** One group uses smoke or an explosive at a candidate area. This head is masked off when the stage's explosives switch is off, or when no member of the group carries one. With the contract on, the mask reads the last delivered `kit` report of each member.
 5. **Class mix (L2-f only).** At each respawn wave, the class of each bot that respawns, within the game's class and squad slot limits. The change applies at the respawn, as in the game (item D). This head is masked off in every other stage, and when loadout variety is off.
 
 **Candidate areas.** The goal and utility areas are picked from a list of at most 64 nav areas, made fresh at each decision by a fixed rule: the areas of the active objective, the hold candidates of the stock-defender rule (within `HOLD_MAX` of the objective, the 24 nearest), the waypoints of each considered route, the last known positions of enemies, and the team's spawn areas. The list is sorted by area id. The model points at one entry. The list is a primitive: it names places, not plans.
 
-**What a posture means to level 1.** Each posture maps to one level-1 goal by a fixed table. This table is a primitive, like the goals themselves:
-
-| Posture | Level-1 goal |
-|---|---|
-| `aggressive` | Walk the route to *X* and engage every known enemy on the way. |
-| `cautious` | Walk the route to *X* and clear each room on it before going on. |
-| `hold` | Hold *X*. The members spread over distinct areas within 600 units of *X*, nearest first, each watching the direction of the last known enemy, or of the team's objective. |
-| `overwatch` | Hold *X* and watch the goal area of the group named by *G*, or of the nearest other group. |
-
-The goals are those of the level-1 design. If the review of that design names them differently, this table follows it.
+**What level 2 tells level 1.** Level 2 gives each bot an order with these fields: a goal kind (none, move, take, hold or leave), a goal area, an urgency (0, 0.5 or 1), a route and an optional watch. The field tables are in [`level-contract.md`](level-contract.md). The old posture names map onto them: aggressive is urgency 1, cautious is urgency 0, hold is the goal "hold *X*", and overwatch is "hold *X*" with the watch set. No order names a room-clearing tactic, and no watch default exists. Level 1 reports a goal status and sighting events back to level 2 (see the contract page).
 
 **Masks.** The knobs limit what the commander can say. A commander with `max_groups` 1 and no `sync` cannot split the team, so it cannot flank. "Fewer tactics" at a low tier follows from these limits, as item 10 says.
 
@@ -134,8 +128,8 @@ The mid tier pins each numeric knob at the middle of its range, `adapts` and `sy
 
 Before stage L2-a, the model learns to copy today's scripted commanders (`mapgen.sim.commander`), with their orders written in the vocabulary above:
 
-- **`AttackCommander`.** Each group of `group_size` bots, by rank, becomes one group. Its route is the route of the `spread` rule. Its posture is `aggressive`. Its start time is the nearest step to the group's departure. The stagger of `spacing_seconds` inside a group stays a level-1 matter.
-- **`DefendCommander`.** All defenders form one group with posture `hold` on the area of the objective. In a counterattack, the group gets posture `aggressive` with the objective as its area.
+- **`AttackCommander`.** Each group of `group_size` bots, by rank, becomes one group. Its route is the route of the `spread` rule. Its order is take *X* with urgency 1. Its start time is the nearest step to the group's departure. The stagger of `spacing_seconds` inside a group stays a level-1 matter.
+- **`DefendCommander`.** All defenders form one group with the order hold *X* at urgency 0.5, with *X* the area of the objective. In a counterattack, the group gets take *X* at urgency 1 with the objective as its area.
 
 The data comes from scripted rounds on the training maps, both sides, with knobs and settings sampled as in training. Cloning stops when the loss on a held-back tenth of the data stops falling. The warm start must reach at least 90% of the scripted attack commander's objectives per round on the training maps, against the scripted defenders. Its exam result is the "warm start" row of every later exam.
 
@@ -198,7 +192,7 @@ Each stage writes these fields. The dashboard page (`docs/dev/sim-dashboard.md`)
 
 **`exams/<checkpoint>.json`:** `checkpoint`, `stage`, `summary` (the progress card line), `scores` and `elo`. `scores` holds the measure of every cell, named `<side>.<benchmark>.<tier>.<skill>` and `sweep.<setting>.<value>`, and one `pass.<rule>` entry per pass rule (1 for pass, 0 for fail). The progress card line is plain words, for example "attack: takes 1.8 objectives per round against the stock defenders, the scripted commander takes 1.4".
 
-**Replays:** for each exam at the mid tier, the best, worst, median and one random round by the measure (decision 76). Each replay draws the commander's orders over the map: each group's goal area, route and posture, and the time of each order.
+**Replays:** for each exam at the mid tier, the best, worst, median and one random round by the measure (decision 76). Each replay draws the commander's orders over the map: each group's goal area, route, urgency and watch, and the time of each order.
 
 ## What the simulator lacks
 
@@ -206,9 +200,10 @@ These are the inputs that the stages need and that are not in the simulator or t
 
 - `Features` switches for explosives (by type), smoke and flash, and loadout variety. Item A names them. `Features` has only respawns, counterattacks, objectives, teammates, doors and climbs.
 - A stage limit in `Features`, so that L2-b keeps only the first capture stage.
-- A batched (JAX) commander interface that takes group orders, the posture table that feeds level 1, and the class-mix order of L2-f.
+- A batched (JAX) commander interface that takes group orders, the order fields that feed level 1 (goal kind, urgency, route, watch and utility; the field tables are in [`level-contract.md`](level-contract.md)), and the class-mix order of L2-f.
 - The information knobs in the simulator: report delay and loss, and the order latency.
 - Saved round states, to start episodes in the middle of a round.
+- The reports up from level 1 (goal status, utility status, sighting events and the kit report), and the switch `Level2Config.contract`. See [`level-contract.md`](level-contract.md).
 - The tactic classifier of item 10.
 - The level-2 exam runner, and `infer-bench` on a trained checkpoint instead of the scripted stack.
 
@@ -221,7 +216,7 @@ The owner approved this design on 2026-12-06 (#1570). The cases that were open:
 3. **The class mix.** It is a sixth stage, L2-f, after the counterattacks.
 4. **Team size.** Training uses at most 16 bots per team. Raising it to 25 is #1591.
 5. **Doors and climbs.** Off for now. On in the last stage once the simulator models them fully.
-6. **Postures.** The posture table follows the review of the level-1 design.
+6. **Postures.** Replaced by the order fields of [`level-contract.md`](level-contract.md): goal kind, urgency and watch.
 7. **Tactic style.** Changed from the proposal: style is information on the dashboard, not a pass rule. No stage waits for the tactic classifier.
 8. **Settings the simulator does not model.** The sweeps leave them out until the simulator models them.
 9. **Hold-out maps.** The 4 held-out maps of calibration, with generated maps joining later.
