@@ -391,6 +391,7 @@ class StageDeclaration:
         ]
         # An exam judged at fixed urgencies ranks by its worst urgency too.
         found += [m for m in self.urgency_margins(exam, warm).values() if m is not None]
+        found += [m for m in self.weapon_margins(exam, warm).values() if m is not None]
         if not found:
             return None
         lowest = min(found)
@@ -459,9 +460,10 @@ class StageDeclaration:
         return sign * (got - start) > band + PASS_TOLERANCE
 
     def meets_rules(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
-        """Whether the exam meets every pass rule, at each urgency it was judged at, with none required unmeasured."""
+        """Whether the exam meets every pass rule, at each urgency and on each held-out weapon it was judged at, with
+        none required unmeasured."""
         margin = self.margin(exam, warm)
-        at_each = all(m is not None and m >= -PASS_TOLERANCE for m in self.urgency_margins(exam, warm).values())
+        at_each = self.met_everywhere(exam, warm)
         return margin is not None and margin >= -PASS_TOLERANCE and at_each and not self.unmeasured_required(exam)
 
     def warm_start_met_rules(self, warm: Mapping[str, Any] | None) -> bool:
@@ -505,12 +507,43 @@ class StageDeclaration:
         started: Mapping[str, Mapping[str, Any]] = (warm or {}).get("urgencies") or {}
         return {name: self.margin(sub, started.get(name, warm)) for name, sub in sorted(judged.items())}
 
+    def weapon_margins(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> dict[str, float | None]:
+        """The `margin` of the exam on each held-out weapon it was judged on (`mapgen.sim.weaponexam`), by weapon."""
+        judged: Mapping[str, Mapping[str, Any]] = exam.get("weapons") or {}
+        started: Mapping[str, Mapping[str, Any]] = (warm or {}).get("weapons") or {}
+        return {name: self.margin(sub, started.get(name, warm)) for name, sub in sorted(judged.items())}
+
+    def met_everywhere(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
+        """Whether the pass rules hold at every urgency and on every held-out weapon the exam was judged at."""
+        margins = [*self.urgency_margins(exam, warm).values(), *self.weapon_margins(exam, warm).values()]
+        return all(m is not None and m >= -PASS_TOLERANCE for m in margins)
+
+    def weapon_rows(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+        """The report of the held-out weapon exams: one row per weapon, sorted by name, with the learner's and the
+        benchmark's score on the stage's main metric (its first rule's when it has none) and the verdict of the
+        stage's pass rules on that weapon."""
+        metric = self.main_metric or (self.rules[0].metric if self.rules else None)
+        rows = []
+        for name, margin in self.weapon_margins(exam, warm).items():
+            sub = exam["weapons"][name]
+            rows.append(
+                {
+                    "weapon": name,
+                    "metric": metric,
+                    "learner": None if metric is None else exam_score(sub, "holdout", "policy", metric),
+                    "benchmark": None if metric is None else exam_score(sub, "holdout", "scripted", metric),
+                    "passed": margin is not None and margin >= -PASS_TOLERANCE,
+                }
+            )
+        return rows
+
     def passes(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
         """Whether the exam meets every pass rule and learned something (a stage with no rule never passes).
 
-        An exam that was judged at fixed urgencies must also meet every pass rule at each of them."""
+        An exam that was judged at fixed urgencies, or on held-out weapons, must also meet every pass rule at each of
+        them."""
         margin = self.margin(exam, warm)
-        at_each = all(m is not None and m >= -PASS_TOLERANCE for m in self.urgency_margins(exam, warm).values())
+        at_each = self.met_everywhere(exam, warm)
         return (
             margin is not None
             and margin >= -PASS_TOLERANCE

@@ -317,8 +317,14 @@ def test_a_drawn_episode_is_longer_by_the_mean_rack_time_of_the_draw() -> None:
 
 # The stats the drawn gun plays besides the damage, by gun mode: the fire cycle, the spread and the recoil (without
 # the crouch curve, which no training run plays) from ``aim``, the magazine and reload stats with ``full``, and the
-# rack in both. Never the aimed zoom, the fire modes, the class or the crouch curve.
+# rack in both, and the burst values with the modes a weapon offers (the pool holds a burst-only weapon). Never the
+# aimed zoom, the class or the crouch curve.
 _AIM_PLAYED = {
+    "cycling_burst",
+    "cycling_burst_count",
+    "cycling_burst_delay",
+    "fire_semi",
+    "fire_full",
     "fire_cycle",
     "spread",
     "rack",

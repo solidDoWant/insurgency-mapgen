@@ -227,7 +227,7 @@ def own_rays(field: HullField | None, position: Any, yaw: Any, count: int) -> ja
 def learned_intents(action: Any, own: Level0Input, order: Order) -> IntentArrays:
     """One bot's intents from a network output `action` under `order`: the move, the view change, fire, the
     primitive (a peek about the order's primitive point), its side, reload and, when the action has their columns,
-    slide, lean and crouch, decoded as the level-0 trainer decodes them (`mapgen.sim.level0io.action_intents`). The
+    slide, lean, crouch, the launcher switch and burst fire, decoded as the level-0 trainer decodes them (`mapgen.sim.level0io.action_intents`). The
     order's speed, aim target, primitive hold, throw and pickup pass through."""
     decoded = jax.tree.map(
         lambda leaf: leaf[0],
@@ -249,8 +249,11 @@ def learned_intents(action: Any, own: Level0Input, order: Order) -> IntentArrays
             "slide",
             "lean",
             "crouch",
+            "switch",
+            "burst",
         )
-        # An action without the crouch column leaves the order's stance.
+        # An action without the crouch column leaves the order's stance; one without the switch or the fire-mode
+        # column decodes them as None, and the order's stay.
         if getattr(decoded, name) is not None and (name != "crouch" or action.shape[-1] > ACTION + LEAN_CHOICES)
     }
     return to_intents(order)._replace(move_to=jnp.int32(-1), **taken)

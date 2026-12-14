@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 from pathlib import Path
 from typing import Any
@@ -11,11 +12,19 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import fingerprint, level0env
+from mapgen.sim import fingerprint, level0env, rays
 from mapgen.sim.level0env import Level0Config, Observation, reset, scripted_policy, step
 from mapgen.sim.level0hook import Level0Input, learned_intents, learner_input, level0_features
-from mapgen.sim.level0io import ACTION, CROUCH_CHOICES, GAUSSIAN, LEAN_CHOICES
-from mapgen.sim.trainer import TrainConfig, features, teacher_actions, to_intent
+from mapgen.sim.level0io import (
+    ACTION,
+    CROUCH_CHOICES,
+    FIRE_MODE_CHOICES,
+    FIRE_MODE_FEATURES,
+    GAUSSIAN,
+    LEAN_CHOICES,
+    SWITCH_CHOICES,
+)
+from mapgen.sim.trainer import TrainConfig, feature_count, features, teacher_actions, to_intent
 
 ORDERED = Level0Config(batch=4, episode_seconds=1.0, map_seeds=2, orders=True, rays=8, guns="full", crouch=True)
 PLAIN = Level0Config(batch=4, episode_seconds=1.0, map_seeds=2, rays=8)
@@ -110,6 +119,27 @@ def test_the_trainer_and_the_hook_decode_an_action_to_the_same_intents() -> None
         ):
             expected = np.asarray(getattr(trained, name)[bot])
             assert np.asarray(getattr(hooked, name)).tobytes() == expected.tobytes(), (bot, name)
+
+
+def test_with_orders_and_the_fire_mode_the_input_carries_the_mode_and_both_decode_the_burst() -> None:
+    config = dataclasses.replace(ORDERED, fire_mode=True)
+    state, obs = _moving(config)
+    trained = np.asarray(features(obs, False))
+    plain = np.asarray(features(_moving(ORDERED)[1], False))
+    assert trained.shape[-1] == plain.shape[-1] + FIRE_MODE_FEATURES
+    assert trained.shape[-1] == feature_count(orders=True, fire_mode=True) + rays.ray_features(config.rays)
+    own = _hook_input(state, obs)._replace(fire_burst=obs.fire_burst, burst_left=obs.burst_left)
+    for bot in range(config.batch):
+        hooked = np.asarray(level0_features(_bot(own, bot), _bot(obs.order, bot)))
+        assert trained[bot].tobytes() == hooked.tobytes(), bot
+    width = ACTION + LEAN_CHOICES + CROUCH_CHOICES + SWITCH_CHOICES + FIRE_MODE_CHOICES
+    action = jax.random.uniform(jax.random.key(12), (config.batch, width), minval=-1.0, maxval=1.5)
+    decoded = to_intent(obs, action)
+    assert decoded.burst is not None
+    np.testing.assert_array_equal(np.asarray(decoded.burst), np.asarray(action[:, -1] > 0.5))
+    for bot in range(config.batch):
+        hooked_intents = learned_intents(action[bot], _bot(own, bot), _bot(obs.order, bot))
+        assert np.asarray(hooked_intents.burst).tobytes() == np.asarray(decoded.burst[bot]).tobytes(), bot
 
 
 @pytest.mark.parametrize("switch", ["senses", "episode_loadout", "ladder_training"])

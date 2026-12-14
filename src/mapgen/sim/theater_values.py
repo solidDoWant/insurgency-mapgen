@@ -22,6 +22,10 @@ unset, found by static analysis of the dedicated server's game library (`ENGINE_
 the library's sha256, so a game update that changes the library shows which defaults to check again. An
 unset key with no entry is written as unknown, with the reason.
 
+The rows of `weapon_ak74` were added without a new report: its ammunition rows are the `weapon_aks74u` rows (both fire
+``545x39``), and its weapon rows come from the reports of the last full run, with ``spread_frac_lean`` as that run's
+`weapon_aks74u` row reads it. Regenerate the file from fresh reports to replace them.
+
 ``python -m mapgen.sim.theater_values <page>`` rewrites the table in ``<page>`` from the committed
 `VALUES_FILE`; ``make docs-check`` runs it and fails when the page changes.
 """
@@ -69,6 +73,7 @@ class KeySet:
 # engine baselines' puppets and bots carry. The gun table reads its theater values from this file, so the
 # list lives here.
 GUN_WEAPONS: Final = (
+    "weapon_ak74",
     "weapon_aks74u",
     "weapon_akm",
     "weapon_fal",

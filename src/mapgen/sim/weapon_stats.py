@@ -14,7 +14,8 @@ and spread through `mapgen.sim.level0recoil.table_of`. The upgrades apply in ord
 underbarrel weapon (`Configured.underbarrel`). An upgrade's other keys (``recoil_*_frac``, ``spread_frac``,
 ``bolt_speed``, ...) are not in the vector: the simulator does not play them. An upgrade with none of these keys
 is a no-op. A value is in the vector only when the simulator uses it. The mechanic-descriptor blocks
-(`DESCRIPTOR_BLOCKS`) hold a place in the layout and stay 0 until the simulator plays their mechanic.
+(`DESCRIPTOR_BLOCKS`) hold a place in the layout and stay 0 until the simulator plays their mechanic. Burst fire is
+played: ``cycling_burst`` is a flag, and the rounds of a burst and its delay are continuous values.
 
 Each value has a fixed scale to about [-1, 1]: one-hots and flags are -1 or 1, damage is health / 100 * 2 - 1,
 and every other value is affine on its own range (``linear``) or on the range of log(1 + x) (``log1p``). The
@@ -60,7 +61,7 @@ from mapgen.sim.guns import (
 
 SCHEMA_VERSION: Final = 2
 # The version of `LAYOUT` and `ARMOUR_LAYOUT`: a change of the names or their order raises it.
-LAYOUT_VERSION: Final = 3
+LAYOUT_VERSION: Final = 4
 
 # The firearm classes: the table holds only weapons of these classes (grenades, melee, explosives, the
 # healthkit and the defibrillator are not guns the simulator plays), and the class one-hot names each.
@@ -114,6 +115,8 @@ INTERIM_BY_FEED: Final[Mapping[bool, str]] = {False: "weapon_m4a1", True: "weapo
 # The keys kept from each section. A key ending in "/" keeps every key under it.
 _WEAPON_KEYS: Final = (
     "rounds_per_minute",
+    "bursts",
+    "burst_delay",
     "ballistics/singlereload",
     "ammo_clip/clip_max_rounds",
     "ammo_clip/clip_default",
@@ -162,6 +165,9 @@ CONTINUOUS: Final[tuple[tuple[str, str], ...]] = (
     *((f"recoil_{curve}_at_{weight}", "linear") for weight in RECOIL_WEIGHTS for curve, _ in _RECOIL_CURVES),
     ("aimed_zoom", "log1p"),
     ("rack", "log1p"),
+    # The rounds of a burst and the seconds after its last round (0 for a weapon with no burst mode).
+    ("cycling_burst_count", "linear"),
+    ("cycling_burst_delay", "linear"),
 )
 _FLAGS: Final = ("fire_semi", "fire_full", "chamber", "drop_partial")
 # The mechanic descriptors: in the layout, 0 until the simulator plays the mechanic.
@@ -188,7 +194,7 @@ DESCRIPTOR_BLOCKS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     ),
     (
         "cycling",
-        ("automatic", "semi", "burst", "burst_count", "burst_delay", "bolt", "pump", "round_by_round", "closed_bolt"),
+        ("automatic", "semi", "burst", "bolt", "pump", "round_by_round", "closed_bolt"),
     ),
 )
 # The TUG gear sets no ``penetration_power_loss``, so it has no slot; the damage samples still read it.
@@ -570,6 +576,8 @@ def _gun_values(played: Gun) -> dict[str, float]:
         "reload_empty": empty,
         "reload_tactical": tactical,
         "rack": float(played.rack or 0.0),
+        "cycling_burst_count": float(played.burst_rounds),
+        "cycling_burst_delay": float(played.burst_delay),
     }
 
 
@@ -674,6 +682,7 @@ def vector(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) ->
     out["fire_full"] = _flag("full" in modes)
     out["chamber"] = _flag(played.chamber is True)
     out["drop_partial"] = _flag(played.drop_partial)
+    out["cycling_burst"] = _flag("burst" in modes)
     return np.asarray([out.get(name, 0.0) for name in LAYOUT], dtype=np.float32)
 
 

@@ -2,8 +2,9 @@
 
 `pool` reads the stat table (``mapgen.sim.weapon_stats``) into the weapons that can be drawn and the chance of each.
 A weapon is drawable when it is an automatic or controlled rifle, an SMG or an LMG that has a full or semi mode
-(a semi-only rifle is drawn at the theater's rate; a burst mode among other modes is drawn and plays the others).
-Pistols, burst-only guns, bolt rifles, shotguns and launchers are out, and so is every weapon of the config's
+(a semi-only rifle is drawn at the theater's rate; a weapon with a burst mode plays bursts when the bot asks for
+them, and a burst-only weapon always does).
+Pistols, bolt rifles, shotguns and launchers are out, and so is every weapon of the config's
 held-out set. The class shares are `DrawConfig.shares`; the share of the bolt rifles goes to the rifles until bolt
 cycling is played, and a weapon takes an equal part of its class's share.
 
@@ -31,7 +32,7 @@ from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.weapon_stats import CONTINUOUS
 
 # Whole-number values of the gun: the game plays a whole count, so the perturbed value is rounded.
-COUNTS: Final = frozenset({"magazine", "spare_magazines"})
+COUNTS: Final = frozenset({"magazine", "spare_magazines", "cycling_burst_count"})
 
 
 def factor_name(value: str) -> str:
@@ -79,7 +80,7 @@ class Pool:
 
 def drawable(doc: Mapping[str, Any], weapon: str) -> bool:
     entry = doc["weapons"][weapon]
-    return entry["class"] in DRAWN_CLASSES and any(mode in ("full", "semi") for mode in entry["fire_modes"])
+    return entry["class"] in DRAWN_CLASSES and any(mode in ("full", "semi", "burst") for mode in entry["fire_modes"])
 
 
 def pool(doc: Mapping[str, Any], config: DrawConfig | None = None) -> Pool:
