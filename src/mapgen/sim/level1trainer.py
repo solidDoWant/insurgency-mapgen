@@ -1,7 +1,8 @@
 """The level-1 trainer: a behaviour-cloning warm start from the scripted policy, then PPO against the league.
 
 The policy is `AreaNet` (`mapgen.sim.level1areanet`): each learner scores the rows of its area set and moves to the
-area of the chosen row. Level 0 is the scripted one and stays frozen: no gradient reaches it.
+area of the chosen row. Level 0 is the scripted one, or a pinned level-0 network (`train`'s `level0`), and it stays
+frozen: no gradient reaches it.
 
 1. **Warm start.** Rounds are played with the scripted level-1 policy on both sides (`Demonstrator`). Each step of
    a learner gives one example: its observation, and the row of the area the scripted policy sends it to. The score
@@ -55,6 +56,7 @@ from mapgen.sim.level1env import (
     Observation,
 )
 from mapgen.sim.level1exam import (
+    LiveLevel0,
     Outcome,
     PolicyFactory,
     TablesFor,
@@ -63,6 +65,7 @@ from mapgen.sim.level1exam import (
     give_orders,
     goal_done,
     group_inputs,
+    live_arguments,
     play_cell,
     scripted_benchmark,
     skill_knobs,
@@ -89,6 +92,8 @@ from mapgen.sim.settings import ROUND_SERVER, GameSettings
 SCHEMA_NAME: Final = "level1_train"
 SCHEMA_VERSION: Final = 2
 CHECKPOINT_DIR: Final = "checkpoints"
+# The key of the level 0 a checkpoint was trained over in its fingerprint file (`level0_identity`).
+LEVEL0_CHECKPOINT_KEY: Final = "level0_checkpoint"
 CHECKPOINT_SUFFIX: Final = ".msgpack"
 METRICS_FILE: Final = "metrics.jsonl"
 RESUME_FILE: Final = "resume.msgpack"
@@ -458,6 +463,7 @@ def play_recorded(  # noqa: PLR0917
     concentrated: Concentration | None = None,
     *,
     gamma: float = 1.0,
+    level0: LiveLevel0 | None = None,
 ) -> tuple[
     np.ndarray[Any, Any],
     np.ndarray[Any, Any],
@@ -474,7 +480,7 @@ def play_recorded(  # noqa: PLR0917
     With `Level1Config.contract`, each bot pays the time weight of its order's urgency, and a death with the goal
     undone adds the death time charge (`death_time_charge`, discounted by `gamma`)."""
     config = replace(config, opponents="goals")
-    env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
+    env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables, **live_arguments(level0, sim_map))
     give_orders(env, tasks, seed)
     seat = OPPONENT_TEAM if swapped else LEARNER_TEAM
     if swapped:
@@ -746,9 +752,49 @@ def param_bytes(params: Any) -> int:
     return int(sum(np.asarray(x).nbytes for x in jax.tree.leaves(params)))
 
 
+def level0_identity(level0: LiveLevel0 | None) -> dict[str, str]:
+    """Which level 0 a level-1 network plays over: the `path` and `sha256` of a pinned level-0 checkpoint, or the
+    scripted level 0. Each level-1 checkpoint's fingerprint file (under `LEVEL0_CHECKPOINT_KEY`) and the resume
+    file record it."""
+    if level0 is None or level0.checkpoint is None:
+        return {"source": "scripted"}
+    return {"source": "checkpoint", "path": level0.checkpoint["path"], "sha256": level0.checkpoint["sha256"]}
+
+
+def checkpoint_level0(path: Path) -> dict[str, str]:
+    """The level 0 that the level-1 checkpoint at `path` was trained over (`level0_identity`), read from its
+    fingerprint file. A checkpoint whose file records none was trained before a learned level 0 could play
+    under level 1, so over the scripted one."""
+    stored = fingerprint.read_sidecar(path) or {}
+    recorded = stored.get(LEVEL0_CHECKPOINT_KEY)
+    return dict(recorded) if isinstance(recorded, Mapping) else {"source": "scripted"}
+
+
+def level0_difference(saved: Mapping[str, Any], now: Mapping[str, Any]) -> str | None:
+    """Why the level 0 `saved` with a level-1 network is not the level 0 `now` (both `level0_identity`), or None
+    when it is the same: the same source and, for a checkpoint, the same sha256 (a moved file is the same level 0)."""
+    if saved.get("source") == now.get("source") and saved.get("sha256") == now.get("sha256"):
+        return None
+
+    def name(identity: Mapping[str, Any]) -> str:
+        if identity.get("source") != "checkpoint":
+            return "the scripted level 0"
+        return f"level-0 checkpoint {identity.get('path')} (sha256 {identity.get('sha256')})"
+
+    return f"it was trained over {name(saved)}, not {name(now)}"
+
+
 class _Trainer:
-    def __init__(self, config: Level1TrainConfig, level1: Level1Config, run_dir: Path | None, net: AreaNet) -> None:
+    def __init__(
+        self,
+        config: Level1TrainConfig,
+        level1: Level1Config,
+        run_dir: Path | None,
+        net: AreaNet,
+        level0: LiveLevel0 | None = None,
+    ) -> None:
         self.cfg, self.level1, self.run_dir, self.net = config, level1, run_dir, net
+        self.level0 = level0_identity(level0)
         self.params: Any = None
         self.optimizer = _optimizer(config, config.ppo_learning_rate)
         self.state: Any = None
@@ -808,6 +854,7 @@ class _Trainer:
             ),
             "pool": jax.tree.map(np.asarray, dict(self.pool)),
             "league": json.dumps(league.state(), sort_keys=True),
+            "level0": json.dumps(self.level0, sort_keys=True),
         }
         write_atomic(self.run_dir / RESUME_FILE, bytes(flax.serialization.msgpack_serialize(data)))
 
@@ -817,6 +864,12 @@ class _Trainer:
         if self.run_dir is None or not (self.run_dir / RESUME_FILE).is_file():
             raise Level1InputError("there is nothing to resume: the run folder has no resume file")
         state = flax.serialization.msgpack_restore((self.run_dir / RESUME_FILE).read_bytes())
+        # A resume file without the key was saved before a learned level 0 could play under level 1.
+        difference = level0_difference(json.loads(state.get("level0", '{"source": "scripted"}')), self.level0)
+        if difference is not None:
+            raise Level1InputError(
+                f"the run folder cannot resume: {difference}; pin the level 0 it was trained over, or start a new run"
+            )
         for switch in (
             "fire_rows",
             "kit_stats",
@@ -874,6 +927,8 @@ class _Trainer:
         settings: GameSettings,
         league: League,
         stop: threading.Event | None = None,
+        *,
+        level0: LiveLevel0 | None = None,
     ) -> bool:
         """Play the scripted rounds and clone them. A restart plays the same rounds again (they are seeded) and
         goes on from the epoch it saved. Returns False when `stop` ended it: the state is saved."""
@@ -892,6 +947,7 @@ class _Trainer:
                 tables_for(sim_map),
                 cfg.rewards,
                 gamma=cfg.gamma,
+                level0=level0,
             )
             batches.append(
                 _stack(
@@ -924,7 +980,7 @@ class _Trainer:
                 self.params, state, logged = _update(self.net, _bc_loss, optimizer, cfg, self.params, state, jb)
                 self.record({"phase": "bc", "step": epoch, **{k: float(v) for k, v in logged.items()}})
             begin = epoch = (begin // cfg.bc_epochs + 1) * cfg.bc_epochs
-            rate, games = self.warm_win_rate(regions, tables_for, settings)
+            rate, games = self.warm_win_rate(regions, tables_for, settings, level0)
             ready = warm_start_ready(rate, cfg.warm_target, cfg.warm_band)
             self.record({"phase": "warm_check", "step": epoch, "win_rate": rate, "games": games, "ready": ready})
             if ready:
@@ -939,7 +995,11 @@ class _Trainer:
         return True
 
     def warm_win_rate(
-        self, regions: Sequence[SimMap], tables_for: TablesFor, settings: GameSettings
+        self,
+        regions: Sequence[SimMap],
+        tables_for: TablesFor,
+        settings: GameSettings,
+        level0: LiveLevel0 | None = None,
     ) -> tuple[float, int]:
         """The win rate of the warm start against the scripted policy on the training regions, and the games
         played (whole groups of rounds, so possibly more than `warm_games`)."""
@@ -953,6 +1013,7 @@ class _Trainer:
             games=self.cfg.warm_games,
             seed=self.cfg.seed + 4,
             tables_for=tables_for,
+            level0=level0,
         )
         return float(cell["win_rate"]), int(cell["games"])
 
@@ -977,6 +1038,7 @@ class _Trainer:
         seed: int,
         tables: ExplosiveTables | None,
         swapped: bool = False,
+        level0: LiveLevel0 | None = None,
     ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         self.setups.add((id(sim_map), seed, *tasks))
         key = jax.random.fold_in(jax.random.fold_in(jax.random.PRNGKey(self.cfg.seed + 2), seed), int(swapped))
@@ -998,6 +1060,7 @@ class _Trainer:
             swapped,
             self.damage if config.bullet_damage else None,
             gamma=self.cfg.gamma,
+            level0=level0,
         )
         adv, target = _advantages(steps, reward, self.cfg, ends)
         self.pending.append(_stack(steps, adv, target))
@@ -1031,8 +1094,13 @@ class _Trainer:
         if self.run_dir is not None:
             path = self.run_dir / CHECKPOINT_DIR / f"level1-{self.updates:05d}{CHECKPOINT_SUFFIX}"
             save_params(path, self.params)
-            # Level 0 is the scripted one here, so the fingerprint's level-0 model is `scripted`.
-            fingerprint.write_sidecar(path, fingerprint.level1_fingerprint(self.level1, params=self.params))
+            self.write_sidecar(path, self.params)
+
+    def write_sidecar(self, path: Path, params: Any) -> None:
+        """The fingerprint file of the level-1 checkpoint at `path`, with the level 0 it was trained over. The
+        fingerprint's level-0 model stays `scripted`: the layout check does not compare level-0 networks."""
+        stored = fingerprint.level1_fingerprint(self.level1, params=params)
+        fingerprint.write_sidecar(path, {**stored, LEVEL0_CHECKPOINT_KEY: self.level0})
 
 
 @dataclass(frozen=True)
@@ -1087,6 +1155,7 @@ def train(
     stop: threading.Event | None = None,
     after_update: Callable[[int], None] | None = None,
     on_training: Callable[[int], None] | None = None,
+    level0: LiveLevel0 | None = None,
 ) -> TrainResult:
     """Warm-start from the scripted policy, then train with PPO against the league, on `regions`.
 
@@ -1102,14 +1171,16 @@ def train(
     Without `resume` the run starts fresh and empties `metrics.jsonl`. `after_update(iteration)` is called when an
     iteration's PPO update and checkpoint are done (the run's memory line is read there). `on_training(start)` is called
     once the warm start is over, before the PPO iterations, with the number of updates already done (non-zero when
-    resuming)."""
+    resuming). A `level0` plays the learners' team through the motor in the warm start, its checks and
+    every league game (none: the batch's own walk). Each checkpoint's fingerprint file and the resume file record
+    which level 0 that is (`level0_identity`); a resume over another level 0 raises `Level1InputError`."""
     _check_inputs(regions, level1, run_dir, resume)
     net = net or AreaNet(urgency=level1.urgency, action_heads=level1.heads, critic_width=level1.critic_width())
     if level1.heads != net.action_heads or (level1.urgency and not net.urgency):
         raise Level1TrainError("Level1Config.heads and urgency must match the network's heads and urgency")
     if run_dir is not None:
         (run_dir / CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
-    trainer = _Trainer(config, level1, run_dir, net)
+    trainer = _Trainer(config, level1, run_dir, net, level0)
     league = League(config.league, seed=config.seed)
     start = 0
     if resume:
@@ -1117,13 +1188,13 @@ def train(
     else:
         trainer.start_metrics()
     if not trainer.warm_started:
-        if not trainer.warm_start(regions, tables_for, settings, league, stop):
+        if not trainer.warm_start(regions, tables_for, settings, league, stop, level0=level0):
             return TrainResult(trainer.params, trainer.params, [], trainer.log, stopped=True)
         warm = jax.tree.map(jnp.copy, trainer.params)
         if run_dir is not None:
             warm_path = run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}"
             save_params(warm_path, warm)
-            fingerprint.write_sidecar(warm_path, fingerprint.level1_fingerprint(level1, params=warm))
+            trainer.write_sidecar(warm_path, warm)
     else:
         assert run_dir is not None
         warm = load_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")
@@ -1144,6 +1215,7 @@ def train(
         run_dir=run_dir,
         settings=settings,
         tables_for=tables_for,
+        level0=level0,
         play=trainer.play,
         start=start,
         checkpoint_params=trainer.pool,
@@ -1167,13 +1239,17 @@ def train(
 
 
 __all__ = [
+    "LEVEL0_CHECKPOINT_KEY",
     "Level1InputError",
     "Level1TrainConfig",
     "Level1TrainError",
     "Rewards",
     "TrainResult",
     "bot_rewards",
+    "checkpoint_level0",
     "death_time_charge",
+    "level0_difference",
+    "level0_identity",
     "load_params",
     "param_bytes",
     "policy_factory",

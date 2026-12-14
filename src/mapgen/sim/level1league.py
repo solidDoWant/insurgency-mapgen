@@ -28,16 +28,25 @@ from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.league import SELF_PLAY, WARM_START_NAME, League, LeagueError, write_league
 from mapgen.sim.level1env import Level1Config, Level1Episode
-from mapgen.sim.level1exam import PolicyFactory, TablesFor, Task, _no_tables, group_inputs, play_group, skill_knobs
+from mapgen.sim.level1exam import (
+    LiveLevel0,
+    PolicyFactory,
+    TablesFor,
+    Task,
+    _no_tables,
+    group_inputs,
+    play_group,
+    skill_knobs,
+)
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
 
 LEAGUE_FILE: Final = Path("exams") / "league.json"
 
 
-# Plays one group of rounds: (map, config, learner, opponent, tasks, episode, seed, tables, swapped=False) to the
-# learner's score, kills and deaths of each round. `play_group` is the default; a trainer passes one that also records
-# the rounds.
+# Plays one group of rounds: (map, config, learner, opponent, tasks, episode, seed, tables, swapped=False,
+# level0=None) to the learner's score, kills and deaths of each round. `play_group` is the default; a trainer passes
+# one that also records the rounds.
 class PlayGroup(Protocol):
     def __call__(  # noqa: PLR0917
         self,
@@ -52,6 +61,7 @@ class PlayGroup(Protocol):
         /,
         *,
         swapped: bool = False,
+        level0: LiveLevel0 | None = None,
     ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]: ...
 
 
@@ -83,6 +93,7 @@ def run_league_training(  # noqa: PLR0917
     run_dir: Path | None = None,
     settings: GameSettings = ROUND_SERVER,
     tables_for: TablesFor = _no_tables,
+    level0: LiveLevel0 | None = None,
     play: PlayGroup = play_group,
     start: int = 0,
     checkpoint_params: Mapping[str, Any] | None = None,
@@ -95,7 +106,8 @@ def run_league_training(  # noqa: PLR0917
     checkpoint added every `checkpoint_every` iterations is named `ckpt-<iteration>`. `learner(iteration)` gives the
     parameters of the current policy and `build(params)` the factory that plays them. A checkpoint is built from a copy
     of the parameters, so a trainer that updates them in place does not move it. `play` replaces `play_group` for a
-    caller that also records the rounds (the trainer's rollouts).
+    caller that also records the rounds (the trainer's rollouts). A `level0` plays the learners' team through the
+    motor in every game (none: the batch's own walk).
 
     A run that restarts passes the `league` it saved, the first iteration still to play (`start`) and the parameters of
     the checkpoints in its pool (`checkpoint_params`). `after_iteration(iteration, checkpoint_params)` runs at the end
@@ -127,9 +139,9 @@ def run_league_training(  # noqa: PLR0917
             learners, opponents = config.team_sizes()
             knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
             setup = (sim_map, config, current, other, tasks, Level1Episode(knobs, settings), group_seed)
-            score, kills, deaths = play(*setup, tables_for(sim_map))
+            score, kills, deaths = play(*setup, tables_for(sim_map), level0=level0)
             # The same setup again with the two policies in each other's seats, so its built-in advantage cancels.
-            score_b, kills_b, deaths_b = play(*setup, tables_for(sim_map), swapped=True)
+            score_b, kills_b, deaths_b = play(*setup, tables_for(sim_map), swapped=True, level0=level0)
             score = np.concatenate([score, score_b])
             kills, deaths = np.concatenate([kills, kills_b]), np.concatenate([deaths, deaths_b])
             rounds = int(np.asarray(score).shape[0])

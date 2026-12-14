@@ -23,7 +23,7 @@ import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import numpy as np
 from flax import serialization
@@ -31,6 +31,11 @@ from flax import serialization
 from mapgen.analyze.output import dumps
 from mapgen.sim import fingerprint, level0loadout, level0weapons
 from mapgen.sim.trainer import RUN_INFO_NAME, TrainConfig, TrainerError, initial_params, level0_net
+
+if TYPE_CHECKING:
+    from mapgen.sim.hullfield import HullField
+    from mapgen.sim.level1exam import LiveLevel0
+    from mapgen.sim.map import SimMap
 
 SCRIPTED: Final = "scripted"
 RETRAIN: Final = "retrain level 0"
@@ -270,6 +275,80 @@ def pin_level0(spec: Level0Spec, *, examiner: Examiner = examine_checkpoint) -> 
     )
 
 
+def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
+    """The level 0 that plays a pinned level-0 checkpoint under level 1 (with the checkpoint's ray ring and no hull
+    field yet: the caller gives each region's), or None for the scripted level 0. The network is the one of
+    the checkpoint's run (`RUN/config.yaml` beside `RUN/checkpoints/`): its greedy action from the bot's own input
+    and the order (`trainer.greedy_order_policy`), decoded by `level0hook.learned_level0`, with the motor switches
+    it was trained with. A grenade-stage checkpoint plays its level-0 network; the throw head is not read. Raises
+    `Level0PinError` when the run's config is missing or gives a network of other shapes than the checkpoint's."""
+    from mapgen.sim.level0env import Level0Config  # noqa: PLC0415 - the environment is heavy to import
+    from mapgen.sim.level0hook import Level0Switches, learned_carry, learned_level0  # noqa: PLC0415
+    from mapgen.sim.level1env import Level0Plug  # noqa: PLC0415
+    from mapgen.sim.level1exam import LiveLevel0  # noqa: PLC0415
+    from mapgen.sim.trainer import ACTION, extra_choices, greedy_order_policy, read_config  # noqa: PLC0415
+
+    if pinned.params is None:
+        return None
+    path = Path(pinned.record["path"])
+    try:
+        config = read_config(path.parent.parent / "config.yaml")
+    except TrainerError as error:
+        raise Level0PinError(
+            f"level0 checkpoint {path} cannot be played: its run folder needs the config.yaml it was trained with "
+            f"({error})",
+            pinned.record,
+        ) from error
+    stored = pinned.params
+    params = stored["level0"] if isinstance(stored, Mapping) and "level0" in stored else stored
+    expected = initial_params(level0_net(config), config) if config.orders else None
+    if expected is None or _shapes(expected) != _shapes(params):
+        raise Level0PinError(
+            f"level0 checkpoint {path} cannot be played: the network its run's config.yaml builds has other "
+            "shapes than the checkpoint's",
+            pinned.record,
+        )
+    switches = Level0Switches(
+        lean=config.lean,
+        crouch=config.crouch,
+        weapon_lowering=config.weapon_lowering,
+        weapon_reach=Level0Config().weapon_reach,
+    )
+    width = ACTION + extra_choices(config)
+    plug = Level0Plug(learned_level0(greedy_order_policy(config)), params, learned_carry(width), switches)
+    checkpoint = {"path": str(path), "sha256": str(pinned.record["sha256"])}
+    return LiveLevel0(plug, _no_hull_field, rays=config.rays, checkpoint=checkpoint)
+
+
+def played_level0(record: Mapping[str, Any]) -> LiveLevel0:
+    """The level 0 of a level-1 run's `run.json` record of a pinned checkpoint (`path` and `sha256`), as
+    `pinned_plug` builds it. The file must still have the recorded sha256; otherwise `Level0PinError`."""
+    path = Path(str(record.get("path")))
+    try:
+        data = path.read_bytes()
+    except OSError as problem:
+        raise Level0PinError(f"level0 checkpoint {path} cannot be read: {problem}", dict(record)) from problem
+    if hashlib.sha256(data).hexdigest() != record.get("sha256"):
+        raise Level0PinError(
+            f"level0 checkpoint {path} differs from the sha256 the run recorded; the run played another level 0",
+            dict(record),
+        )
+    played = pinned_plug(PinnedLevel0(dict(record), serialization.msgpack_restore(data)["params"]))
+    assert played is not None
+    return played
+
+
+def _no_hull_field(_map: SimMap) -> HullField | None:
+    return None
+
+
+def _shapes(params: Any) -> Any:
+    """The tree of parameter names and array shapes."""
+    if isinstance(params, Mapping):
+        return {str(k): _shapes(v) for k, v in params.items()}
+    return tuple(np.shape(params))
+
+
 def record_level0(run_dir: Path, pinned: PinnedLevel0) -> None:
     """Merge the level-0 record into the run's `run.json`."""
     path = run_dir / RUN_INFO_NAME
@@ -289,5 +368,7 @@ __all__ = [
     "parse_spec",
     "pin_checkpoint",
     "pin_level0",
+    "pinned_plug",
+    "played_level0",
     "record_level0",
 ]

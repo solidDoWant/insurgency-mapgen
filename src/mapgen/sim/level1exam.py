@@ -298,7 +298,7 @@ def play_group(  # noqa: PLR0917
 ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
     """One group of rounds: the learner's score, kills and deaths of each round. With `observed`, the rounds
     are also counted into it for the exam observations; with `concentrated`, their damage is added to it. Both
-    only read the rounds.
+    only read the rounds. A `level0` plays the learners' team through the motor.
 
     `tasks` are the goals of the first and the second seat. The learner sits in the first seat; with `swapped` the
     two policies change seats, so the learner has the second seat's goal and team."""
@@ -344,12 +344,21 @@ def play_setup(  # noqa: PLR0917
 
 class LiveLevel0(NamedTuple):
     """A level 0 that plays the learners' seat through the motor (`mapgen.sim.level0hook.Level0Hook`) in the exam's
-    rounds: the plug, the hull field of each region and the size of the ray ring. Without one the learners walk the
-    batch's way, and the exam reports the observations that need level 0's output as not measured."""
+    rounds: the plug, the hull field of each region, the size of the ray ring and the `path` and `sha256` of the
+    pinned level-0 checkpoint it plays (None for the scripted level 0). Without one the learners walk the batch's
+    way, and the exam reports the observations that need level 0's output as not measured."""
 
     plug: Level0Plug
     hull_field_for: Callable[[SimMap], HullField | None]
     rays: int = 0
+    checkpoint: Mapping[str, str] | None = None
+
+
+def live_arguments(level0: LiveLevel0 | None, sim_map: SimMap) -> dict[str, Any]:
+    """The `Level1Env` keyword arguments that play the learners through `level0` on `sim_map`; none without one."""
+    if level0 is None:
+        return {}
+    return {"level0": level0.plug, "hull_field": level0.hull_field_for(sim_map), "rays": level0.rays}
 
 
 def _simulate(  # noqa: PLR0917
@@ -379,9 +388,7 @@ def _simulate(  # noqa: PLR0917
         explosive_tables=tables,
         play_seed=play_seed,
         record_blast_damage=blasts is not None,
-        level0=None if level0 is None else level0.plug,
-        hull_field=None if level0 is None else level0.hull_field_for(sim_map),
-        rays=0 if level0 is None else level0.rays,
+        **live_arguments(level0, sim_map),
     )
     give_orders(env, tasks, seed)
     first, second = (other, learner) if swapped else (learner, other)
@@ -791,6 +798,7 @@ __all__ = [
     "Task",
     "card_lines",
     "goal_done",
+    "live_arguments",
     "pass_rules",
     "report_bytes",
     "run",
