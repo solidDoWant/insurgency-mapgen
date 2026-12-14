@@ -51,10 +51,11 @@ from mapgen.sim.guns import GUNS, RELOAD_UPGRADES, Gun, with_upgrade
 
 SCHEMA_VERSION: Final = 2
 # The version of `LAYOUT` and `ARMOUR_LAYOUT`: a change of the names or their order raises it.
-LAYOUT_VERSION: Final = 2
+LAYOUT_VERSION: Final = 3
 TABLE_FILE: Final = Path(__file__).with_name("weapon_stats.json")
 
-# The weapon classes of the class one-hot; any other class takes the "other" slot.
+# The firearm classes: the table holds only weapons of these classes (grenades, melee, explosives, the
+# healthkit and the defibrillator are not guns the simulator plays), and the class one-hot names each.
 CLASSES: Final = (
     "rifle_automatic_fire",
     "rifle_controlled_fire",
@@ -95,10 +96,14 @@ INTERIM_STAND_INS: Final[Mapping[str, str]] = {
     "launcher": "weapon_m4a1",
 }
 INTERIM_DEFAULT: Final = "weapon_m4a1"
+# Interim: the stand-in of a weapon whose class stand-in loads the other way (a magazine-fed shotgun, a
+# round-by-round rifle), by ``ballistics/singlereload``.
+INTERIM_BY_FEED: Final[Mapping[bool, str]] = {False: "weapon_m4a1", True: "weapon_m590"}
 
 # The keys kept from each section. A key ending in "/" keeps every key under it.
 _WEAPON_KEYS: Final = (
     "rounds_per_minute",
+    "ballistics/singlereload",
     "ammo_clip/clip_max_rounds",
     "ammo_clip/clip_default",
     "ballistics/spread",
@@ -107,11 +112,7 @@ _WEAPON_KEYS: Final = (
     "recoil/recoil_lateral_range",
     "recoil/recoil_aim_punch",
     *level0recoil.NUMBER_DEFAULTS,
-    "recoil/recoilbasefracbyweight/",
-    "recoil/recoilmovefracbyweight/",
-    "recoil/recoilstandfracbyweight/",
     "recoil/recoilcrouchfracbyweight/",
-    "recoil/recoilmaxfracbyweight/",
 )
 _AMMO_KEYS: Final = (
     "damage/",
@@ -124,19 +125,18 @@ _PLAYER_KEYS: Final = tuple(f"damage/damagehitgroups/hitgroup_{g}" for g in HIT_
 _UPGRADE_KEYS: Final = ("magsize_override", "reload_speed", "optics_fov_override/fov_wpn_scope")
 _UPGRADE_NAMES: Final = ("ammo_type_override", "attach_weapon", "upgrade_slot", "lock_slot")
 
-# The recoil values of `mapgen.sim.level0recoil.RecoilTable` in the vector, by vector name and field. The TUG
-# theater sets no ``recoil_punch_additive_max`` and no ``RecoilStandFracByWeight`` other than 1, so those two
-# have no slot (it would always read 0).
+# The recoil values of `mapgen.sim.level0recoil.RecoilTable` in the vector, by vector name and field. Over the
+# TUG firearms, ``recoil_punch_additive_max``, ``recoil_rest_max_shots`` and the base, move, stand and max
+# ``Recoil*FracByWeight`` curves have one value (or nearly, `CONSTANT_SPREAD`), so they have no slot.
 _RECOIL_RANGES: Final = (("vertical", "vertical"), ("lateral", "lateral"), ("aim_punch", "aim_punch"))
 _RECOIL_NUMBERS: Final = (
     ("recoil_additive_factor", "additive_factor"),
     ("recoil_rest_rate", "rest_rate"),
     ("recoil_rest_per_shot", "rest_add"),
-    ("recoil_rest_max_shots", "rest_max_shots"),
     ("recoil_rest_delay", "rest_delay"),
     ("recoil_reset_time", "reset_time"),
 )
-_RECOIL_CURVES: Final = (("base", "base"), ("move", "move"), ("crouch", "crouch"), ("max", "cap"))
+_RECOIL_CURVES: Final = (("crouch", "crouch"),)
 
 # Every continuous value of the vector and its scale kind; the order is the layout order.
 CONTINUOUS: Final[tuple[tuple[str, str], ...]] = (
@@ -194,7 +194,6 @@ def _damage_names() -> Iterator[str]:
 
 LAYOUT: Final[tuple[str, ...]] = (
     *(f"class_{c}" for c in CLASSES),
-    "class_other",
     *_damage_names(),
     *(name for name, _ in CONTINUOUS),
     *_FLAGS,
@@ -304,8 +303,11 @@ def table(theater: theater_files.Theater) -> dict[str, Any]:
     """The stat table of `theater`: numbers and names only, see the module docstring."""
     weapons = {}
     for d in _section(theater, "weapons"):
+        weapon_class = _name(d, "weapon_class")
+        if weapon_class not in CLASSES:
+            continue
         weapons[d.name.lower()] = {
-            "class": _name(d, "weapon_class"),
+            "class": weapon_class,
             "type": _name(d, "weapon_type"),
             "ammo": _name(d, "ammo_clip/ammo_type"),
             "fire_modes": _fire_modes(d),
@@ -401,13 +403,14 @@ def _check_legal(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str]) -
 
 def configure(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) -> Configured:
     """`weapon` of the table with `upgrades` applied in order. Raises `WeaponStatsError` for an unknown weapon
-    or upgrade, an upgrade whose ``allowed_weapons`` leaves the weapon out (an empty list fits no weapon), two
-    upgrades in one ``upgrade_slot``, an upgrade in a slot another one locks (``lock_slot``) or names in its
-    ``excluded_upgrades``, and a ``reload_speed`` upgrade the simulator does not play
-    (`mapgen.sim.guns.RELOAD_UPGRADES`)."""
+    or upgrade (the table holds only the firearms of `CLASSES`), an upgrade whose ``allowed_weapons`` leaves the weapon
+    out (an empty list fits no weapon), two upgrades in one ``upgrade_slot``, and an upgrade in a slot another
+    one locks (``lock_slot``) or names in its ``excluded_upgrades``. A ``reload_speed`` that the simulator does
+    not play (an upgrade outside `mapgen.sim.guns.RELOAD_UPGRADES`: the weapon skins that load faster) changes
+    nothing."""
     row = doc["weapons"].get(weapon)
     if row is None:
-        raise WeaponStatsError(f"the table has no weapon {weapon!r}")
+        raise WeaponStatsError(f"the table has no firearm {weapon!r}")
     if len(set(upgrades)) != len(upgrades):
         raise WeaponStatsError(f"{weapon}: an upgrade is named twice in {list(upgrades)}")
     _check_legal(doc, weapon, upgrades)
@@ -421,9 +424,7 @@ def configure(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ())
         ammo = upgrade["ammo_type_override"] or ammo
         if "magsize_override" in own:
             magazine = int(own["magsize_override"])
-        if "reload_speed" in own:
-            if name not in RELOAD_UPGRADES:
-                raise WeaponStatsError(f"the simulator plays no reload upgrade {name!r}")
+        if "reload_speed" in own and name in RELOAD_UPGRADES:
             reloads.append(name)
         scope = float(upgrade["scope_by_weapon"].get(weapon, own.get("optics_fov_override/fov_wpn_scope", scope)))
         underbarrel = upgrade["attach_weapon"] or underbarrel
@@ -432,12 +433,20 @@ def configure(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ())
     )
 
 
+def single_reload(doc: Mapping[str, Any], weapon: str) -> bool:
+    """The weapon loads round by round (``ballistics/singlereload``), not by magazine."""
+    return bool(doc["weapons"][weapon]["values"].get("ballistics/singlereload", 0.0))
+
+
 def stand_in(doc: Mapping[str, Any], weapon: str) -> str:
     """The measured weapon that `weapon` takes the reload and rack times it lacks from: its
-    `mapgen.sim.kits.STAND_INS` entry, else the interim one of its class (`INTERIM_STAND_INS`)."""
+    `mapgen.sim.kits.STAND_INS` entry, else the interim one of its class (`INTERIM_STAND_INS`), else, when that
+    one loads the other way, the interim one of its feed (`INTERIM_BY_FEED`)."""
     if weapon in kits.STAND_INS:
         return kits.STAND_INS[weapon]
-    return INTERIM_STAND_INS.get(doc["weapons"][weapon]["class"] or "", INTERIM_DEFAULT)
+    feed = single_reload(doc, weapon)
+    source = INTERIM_STAND_INS.get(doc["weapons"][weapon]["class"] or "", INTERIM_DEFAULT)
+    return source if GUNS[source].round_by_round == feed else INTERIM_BY_FEED[feed]
 
 
 def _count(values: Mapping[str, Any], key: str) -> int | None:
@@ -446,23 +455,26 @@ def _count(values: Mapping[str, Any], key: str) -> int | None:
 
 
 def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
-    """The `Gun` the simulator plays for the configured weapon: its `mapgen.sim.guns.GUNS` row (for a weapon
-    without one, the theater's fire cycle, magazine and spares, and the stand-in's kind of reload), filled by
-    `mapgen.sim.kits.kit_guns` from `stand_in`, with the upgrades' magazine and reload upgrades
-    (`mapgen.sim.guns.with_upgrade`)."""
+    """The `Gun` the simulator plays for the configured weapon. The fire cycle, magazine, spares and kind of
+    reload (``ballistics/singlereload``) come from the table's theater for every weapon; the measured fields
+    come from the weapon's `mapgen.sim.guns.GUNS` row, and `mapgen.sim.kits.kit_guns` fills the ones it lacks
+    from `stand_in`. Then the upgrades' magazine and reload upgrades (`mapgen.sim.guns.with_upgrade`) apply."""
     weapon = configured.weapon
     source = stand_in(doc, weapon)
     measured = GUNS[source]
-    base = GUNS.get(weapon)
-    if base is None:
-        values = doc["weapons"][weapon]["values"]
-        rpm = float(values.get("rounds_per_minute", 0.0))
-        base = Gun(
-            cycle=60.0 / rpm if rpm > 0 else None,
-            magazine=_count(values, "ammo_clip/clip_max_rounds"),
-            spares=_count(values, "ammo_clip/clip_default"),
-            round_by_round=measured.round_by_round,
-        )
+    values = doc["weapons"][weapon]["values"]
+    rpm = float(values.get("rounds_per_minute", 0.0))
+    own = GUNS.get(weapon, Gun(cycle=None, magazine=None, spares=None))
+    feed = single_reload(doc, weapon)
+    if own.round_by_round != feed and weapon in GUNS:
+        raise WeaponStatsError(f"{weapon}: the theater and the measured row load it in different ways")
+    base = replace(
+        own,
+        cycle=60.0 / rpm if rpm > 0 else own.cycle,
+        magazine=_count(values, "ammo_clip/clip_max_rounds"),
+        spares=_count(values, "ammo_clip/clip_default"),
+        round_by_round=feed,
+    )
     if base.cycle is None:
         # Interim, as the reloads: a pump or bolt weapon's time between shots is measured, not in the theater.
         base = replace(base, cycle=measured.cycle)
@@ -542,11 +554,10 @@ def raw_values(
 
 
 def _changes_stats(name: str, upgrade: Mapping[str, Any]) -> bool:
-    """The upgrade changes a value of the vector and the simulator plays it: a ``reload_speed`` upgrade outside
-    `mapgen.sim.guns.RELOAD_UPGRADES` (the weapon skins that load faster) is not played."""
-    if "reload_speed" in upgrade["values"] and name not in RELOAD_UPGRADES:
-        return False
-    return bool(upgrade["values"] or upgrade["ammo_type_override"] or upgrade["scope_by_weapon"])
+    """The upgrade changes a value of the vector: a ``reload_speed`` outside `mapgen.sim.guns.RELOAD_UPGRADES`
+    (the weapon skins that load faster) is not played, so it changes nothing."""
+    played = {k: v for k, v in upgrade["values"].items() if k != "reload_speed" or name in RELOAD_UPGRADES}
+    return bool(played or upgrade["ammo_type_override"] or upgrade["scope_by_weapon"])
 
 
 def configurations(doc: Mapping[str, Any]) -> Iterator[Configured]:
@@ -582,9 +593,20 @@ def scales(doc: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
+# A range narrower than this share of its size counts as one number: the scale would stretch a rounding
+# difference over [-1, 1].
+CONSTANT_SPREAD: Final = 1e-3
+
+
 def constant_scales(doc: Mapping[str, Any]) -> list[str]:
-    """The values whose range is one number over the whole table: their slot would always read 0."""
-    return sorted(name for name, scale in doc["scales"].items() if float(scale["hi"]) <= float(scale["lo"]))
+    """The values whose range is one number over the whole table, or nearly (`CONSTANT_SPREAD`): their slot
+    would always read 0, or turn a rounding difference into a full -1 to 1."""
+    out = []
+    for name, scale in doc["scales"].items():
+        lo, hi = float(scale["lo"]), float(scale["hi"])
+        if hi - lo <= CONSTANT_SPREAD * max(abs(lo), abs(hi)):
+            out.append(name)
+    return sorted(out)
 
 
 def _scaled(scale: Mapping[str, Any], value: float) -> float:
@@ -618,7 +640,6 @@ def vector(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) ->
     played = gun(doc, configured)
     raw = raw_values(doc, configured)
     out: dict[str, float] = {f"class_{c}": _flag(configured.weapon_class == c) for c in CLASSES}
-    out["class_other"] = _flag(configured.weapon_class not in CLASSES)
     for armour, item in ARMOUR_ITEMS:
         for distance in DAMAGE_RANGES:
             lost = _damage(doc, configured.ammo, "chest", distance, item)
@@ -669,11 +690,13 @@ __all__ = [
     "ARMOUR_ITEMS",
     "ARMOUR_LAYOUT",
     "CLASSES",
+    "CONSTANT_SPREAD",
     "CONTINUOUS",
     "DAMAGE_RANGES",
     "DESCRIPTOR_BLOCKS",
     "HEAD_RANGES",
     "HIT_GROUPS",
+    "INTERIM_BY_FEED",
     "INTERIM_STAND_INS",
     "LAYOUT",
     "LAYOUT_VERSION",
@@ -691,6 +714,7 @@ __all__ = [
     "load",
     "raw_values",
     "scales",
+    "single_reload",
     "stand_in",
     "table",
     "table_json",

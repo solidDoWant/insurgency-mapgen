@@ -1724,25 +1724,13 @@
       "penetrationpower/10": 150.0,
       "penetrationpower/8000": 75.0
     },
-    "grenade_anm14": {},
-    "grenade_c4": {},
-    "grenade_f1": {},
-    "grenade_geballteladung": {},
-    "grenade_m18": {},
-    "grenade_m18_ins": {},
-    "grenade_m18_us": {},
     "grenade_m203_he": {},
     "grenade_m203_incid": {},
     "grenade_m203_smoke": {},
-    "grenade_m26a2": {},
-    "grenade_m67": {},
     "grenade_m79": {},
     "grenade_m79_napalm": {},
     "grenade_m79_smoke": {},
-    "grenade_m84": {},
-    "grenade_molotov": {},
     "grenade_rifle": {},
-    "healthkit": {},
     "no_carry": {},
     "saiga_4buckshot": {
       "damage/2000": 35.0,
@@ -1791,7 +1779,7 @@
       "armour_stomach",
       "armour_head"
     ],
-    "version": 2,
+    "version": 3,
     "weapon": [
       "class_rifle_automatic_fire",
       "class_rifle_controlled_fire",
@@ -1801,7 +1789,6 @@
       "class_shotgun",
       "class_pistol",
       "class_launcher",
-      "class_other",
       "damage_chest_none_10",
       "damage_chest_none_500",
       "damage_chest_none_1000",
@@ -1837,21 +1824,11 @@
       "recoil_additive_factor",
       "recoil_rest_rate",
       "recoil_rest_per_shot",
-      "recoil_rest_max_shots",
       "recoil_rest_delay",
       "recoil_reset_time",
-      "recoil_base_at_200",
-      "recoil_move_at_200",
       "recoil_crouch_at_200",
-      "recoil_max_at_200",
-      "recoil_base_at_400",
-      "recoil_move_at_400",
       "recoil_crouch_at_400",
-      "recoil_max_at_400",
-      "recoil_base_at_640",
-      "recoil_move_at_640",
       "recoil_crouch_at_640",
-      "recoil_max_at_640",
       "aimed_zoom",
       "rack",
       "fire_semi",
@@ -1899,7 +1876,7 @@
     "aimed_zoom": {
       "hi": 11.430052,
       "kind": "log1p",
-      "lo": 1.0
+      "lo": 1.091309
     },
     "fire_cycle": {
       "hi": 1.7677,
@@ -1909,7 +1886,7 @@
     "magazine": {
       "hi": 200.0,
       "kind": "log1p",
-      "lo": -1.0
+      "lo": 1.0
     },
     "rack": {
       "hi": 2.9687,
@@ -1924,127 +1901,77 @@
     "recoil_aim_punch_hi": {
       "hi": 3.2,
       "kind": "linear",
-      "lo": 0.0
+      "lo": 0.4
     },
     "recoil_aim_punch_lo": {
       "hi": 2.8,
       "kind": "linear",
-      "lo": 0.0
-    },
-    "recoil_base_at_200": {
-      "hi": 1.000345,
-      "kind": "linear",
-      "lo": 1.0
-    },
-    "recoil_base_at_400": {
-      "hi": 1.0,
-      "kind": "linear",
-      "lo": 0.986552
-    },
-    "recoil_base_at_640": {
-      "hi": 1.0,
-      "kind": "linear",
-      "lo": 0.97
+      "lo": 0.2
     },
     "recoil_crouch_at_200": {
-      "hi": 1.0,
+      "hi": 0.9,
       "kind": "linear",
       "lo": 0.25
     },
     "recoil_crouch_at_400": {
-      "hi": 1.0,
+      "hi": 0.9,
       "kind": "linear",
       "lo": 0.25
     },
     "recoil_crouch_at_640": {
-      "hi": 1.0,
+      "hi": 0.9,
       "kind": "linear",
       "lo": 0.25
     },
     "recoil_lateral_hi": {
       "hi": 5.2,
       "kind": "linear",
-      "lo": 0.0
+      "lo": 0.3
     },
     "recoil_lateral_lo": {
-      "hi": 0.0,
+      "hi": -0.2,
       "kind": "linear",
       "lo": -4.0
-    },
-    "recoil_max_at_200": {
-      "hi": 2.0,
-      "kind": "linear",
-      "lo": 1.0
-    },
-    "recoil_max_at_400": {
-      "hi": 2.0,
-      "kind": "linear",
-      "lo": 1.0
-    },
-    "recoil_max_at_640": {
-      "hi": 2.0,
-      "kind": "linear",
-      "lo": 1.0
-    },
-    "recoil_move_at_200": {
-      "hi": 1.551724,
-      "kind": "linear",
-      "lo": 1.0
-    },
-    "recoil_move_at_400": {
-      "hi": 1.482759,
-      "kind": "linear",
-      "lo": 1.0
-    },
-    "recoil_move_at_640": {
-      "hi": 1.4,
-      "kind": "linear",
-      "lo": 1.0
     },
     "recoil_reset_time": {
       "hi": 1.45,
       "kind": "linear",
-      "lo": 0.2
+      "lo": 0.3
     },
     "recoil_rest_delay": {
       "hi": 0.2,
       "kind": "linear",
       "lo": 0.0
     },
-    "recoil_rest_max_shots": {
-      "hi": 5.0,
-      "kind": "linear",
-      "lo": -1.0
-    },
     "recoil_rest_per_shot": {
       "hi": 2.5,
       "kind": "linear",
-      "lo": 0.0
+      "lo": 0.5
     },
     "recoil_rest_rate": {
       "hi": 24.0,
       "kind": "linear",
-      "lo": 3.0
+      "lo": 4.0
     },
     "recoil_vertical_hi": {
       "hi": 10.75,
       "kind": "linear",
-      "lo": 0.0
+      "lo": 1.25
     },
     "recoil_vertical_lo": {
       "hi": 10.0,
       "kind": "linear",
-      "lo": 0.0
+      "lo": 0.975
     },
     "reload_empty": {
-      "hi": 15.0767,
+      "hi": 10.6709,
       "kind": "log1p",
       "lo": 1.1715
     },
     "reload_tactical": {
-      "hi": 15.0767,
+      "hi": 10.6709,
       "kind": "log1p",
-      "lo": 1.25
+      "lo": 1.273
     },
     "spare_magazines": {
       "hi": 6.0,
@@ -6576,14 +6503,7 @@
           1.55,
           2.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -6622,14 +6542,7 @@
           1.2,
           1.5
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 800.0
       }
     },
@@ -6668,14 +6581,7 @@
           1.5,
           1.8
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 680.0
       }
     },
@@ -6714,14 +6620,7 @@
           2.2,
           2.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 650.0
       }
     },
@@ -6760,14 +6659,7 @@
           2.775,
           3.225
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -6806,37 +6698,8 @@
           1.875,
           2.325
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 700.0
-      }
-    },
-    "weapon_anm14": {
-      "ammo": "grenade_anm14",
-      "class": "grenade_incendiary",
-      "fire_modes": [],
-      "type": "grenade",
-      "values": {
-        "ammo_clip/clip_default": 1.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_asval": {
@@ -6874,14 +6737,7 @@
           2.0,
           2.2
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 900.0
       }
     },
@@ -6911,14 +6767,7 @@
           4.0,
           6.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_beretta93r": {
@@ -6955,59 +6804,8 @@
           1.275,
           1.875
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1100.0
-      }
-    },
-    "weapon_c4_clicker": {
-      "ammo": "grenade_c4",
-      "class": "other_explosive",
-      "fire_modes": [],
-      "type": "grenade",
-      "values": {
-        "ammo_clip/clip_default": 1.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
-      }
-    },
-    "weapon_c4_ied": {
-      "ammo": "grenade_c4",
-      "class": "other_explosive",
-      "fire_modes": [],
-      "type": "grenade",
-      "values": {
-        "ammo_clip/clip_default": 1.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_c96carbine": {
@@ -7045,14 +6843,7 @@
           1.8,
           2.4
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1000.0
       }
     },
@@ -7091,14 +6882,7 @@
           2.325,
           2.625
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 750.0
       }
     },
@@ -7137,14 +6921,7 @@
           2.55,
           2.85
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 665.0
       }
     },
@@ -7158,6 +6935,7 @@
       "values": {
         "ammo_clip/clip_default": 6.0,
         "ammo_clip/clip_max_rounds": 6.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           0.5,
           0.5,
@@ -7182,14 +6960,7 @@
           1.2,
           2.8
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 380.0
       }
     },
@@ -7229,14 +7000,7 @@
           1.0,
           1.25
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 900.0
       }
     },
@@ -7274,14 +7038,7 @@
           2.0,
           3.8
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 800.0
       }
     },
@@ -7319,37 +7076,8 @@
           3.25,
           4.75
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
-      }
-    },
-    "weapon_defib": {
-      "ammo": "invalid",
-      "class": "melee",
-      "fire_modes": [],
-      "type": "melee",
-      "values": {
-        "ammo_clip/clip_default": 0.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_doi2ins_m1897": {
@@ -7362,6 +7090,7 @@
       "values": {
         "ammo_clip/clip_default": 25.0,
         "ammo_clip/clip_max_rounds": 5.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           2.5,
           2.5,
@@ -7386,14 +7115,7 @@
           8.75,
           9.5
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_dragunovsvu": {
@@ -7430,14 +7152,7 @@
           2.325,
           2.625
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -7451,6 +7166,7 @@
       "values": {
         "ammo_clip/clip_default": 30.0,
         "ammo_clip/clip_max_rounds": 5.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           0.04,
           0.04,
@@ -7474,36 +7190,7 @@
           5.5,
           6.4
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
-      }
-    },
-    "weapon_f1": {
-      "ammo": "grenade_f1",
-      "class": "grenade_frag",
-      "fire_modes": [],
-      "type": "grenade",
-      "values": {
-        "ammo_clip/clip_default": 1.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_f2000": {
@@ -7541,14 +7228,7 @@
           2.0,
           2.3
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 850.0
       }
     },
@@ -7587,14 +7267,7 @@
           3.225,
           3.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 620.0
       }
     },
@@ -7634,14 +7307,7 @@
           2.7,
           2.9
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1000.0
       }
     },
@@ -7679,14 +7345,7 @@
           2.0,
           3.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -7725,14 +7384,7 @@
           3.225,
           3.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -7772,14 +7424,7 @@
           2.55,
           2.85
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 750.0
       }
     },
@@ -7818,25 +7463,8 @@
           2.5,
           3.2
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 650.0
-      }
-    },
-    "weapon_geballteladung": {
-      "ammo": "grenade_geballteladung",
-      "class": "grenade_frag",
-      "fire_modes": [],
-      "type": "grenade",
-      "values": {
-        "ammo_clip/clip_default": 1.0,
-        "ammo_clip/clip_max_rounds": -1.0
       }
     },
     "weapon_glock17": {
@@ -7873,14 +7501,7 @@
           2.55,
           3.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -7919,14 +7540,7 @@
           2.55,
           3.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1200.0
       }
     },
@@ -7964,14 +7578,7 @@
           2.55,
           3.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -7985,6 +7592,7 @@
       "values": {
         "ammo_clip/clip_default": 15.0,
         "ammo_clip/clip_max_rounds": 10.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           0.05,
           0.05,
@@ -8008,14 +7616,7 @@
           3.0,
           4.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_gp25_he": {
@@ -8044,14 +7645,7 @@
           4.0,
           6.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_gp25_smoke": {
@@ -8080,60 +7674,7 @@
           4.0,
           6.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
-      }
-    },
-    "weapon_gurkha": {
-      "ammo": "invalid",
-      "class": "melee",
-      "fire_modes": [],
-      "type": "melee",
-      "values": {
-        "ammo_clip/clip_default": 0.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_delay": 0.1,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_rest_rate": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
-      }
-    },
-    "weapon_healthkit": {
-      "ammo": "healthkit",
-      "class": "other_explosive",
-      "fire_modes": [],
-      "type": "grenade",
-      "values": {
-        "ammo_clip/clip_default": 1.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_hk417": {
@@ -8171,14 +7712,7 @@
           1.5,
           1.8
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -8216,14 +7750,7 @@
           2.55,
           3.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -8262,39 +7789,8 @@
           1.8,
           1.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 800.0
-      }
-    },
-    "weapon_kabar": {
-      "ammo": "invalid",
-      "class": "melee",
-      "fire_modes": [],
-      "type": "melee",
-      "values": {
-        "ammo_clip/clip_default": 0.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_delay": 0.1,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_rest_rate": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_kar98": {
@@ -8307,6 +7803,7 @@
       "values": {
         "ammo_clip/clip_default": 15.0,
         "ammo_clip/clip_max_rounds": 5.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           0.02,
           0.02,
@@ -8330,14 +7827,7 @@
           3.5,
           4.4
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_krissvector": {
@@ -8376,14 +7866,7 @@
           1.225,
           1.45
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1200.0
       }
     },
@@ -8397,6 +7880,7 @@
       "values": {
         "ammo_clip/clip_default": 0.0,
         "ammo_clip/clip_max_rounds": 14.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           1.5,
           4.2,
@@ -8421,14 +7905,7 @@
           10.0,
           10.75
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_l1a1": {
@@ -8465,14 +7942,7 @@
           3.225,
           3.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 620.0
       }
     },
@@ -8511,14 +7981,7 @@
           1.6,
           2.2
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.9,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 675.0
       }
     },
@@ -8548,14 +8011,7 @@
           4.0,
           6.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_m1014": {
@@ -8568,6 +8024,7 @@
       "values": {
         "ammo_clip/clip_default": 18.0,
         "ammo_clip/clip_max_rounds": 4.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           1.84,
           1.84,
@@ -8592,14 +8049,7 @@
           9.75,
           10.5
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 280.0
       }
     },
@@ -8637,14 +8087,7 @@
           8.5,
           9.4
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 450.0
       }
     },
@@ -8683,14 +8126,7 @@
           3.6,
           4.4
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 710.0
       }
     },
@@ -8729,14 +8165,7 @@
           2.0,
           2.3
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 700.0
       }
     },
@@ -8775,81 +8204,8 @@
           1.875,
           2.175
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 780.0
-      }
-    },
-    "weapon_m18": {
-      "ammo": "grenade_m18",
-      "class": "grenade_smoke",
-      "fire_modes": [],
-      "type": "grenade",
-      "values": {
-        "ammo_clip/clip_default": 1.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
-      }
-    },
-    "weapon_m18_ins": {
-      "ammo": "grenade_m18_ins",
-      "class": "grenade_smoke",
-      "fire_modes": [],
-      "type": "grenade",
-      "values": {
-        "ammo_clip/clip_default": 1.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
-      }
-    },
-    "weapon_m18_us": {
-      "ammo": "grenade_m18_us",
-      "class": "grenade_smoke",
-      "fire_modes": [],
-      "type": "grenade",
-      "values": {
-        "ammo_clip/clip_default": 1.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_m1911seriespistol": {
@@ -8886,14 +8242,7 @@
           1.5,
           2.5
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -8931,14 +8280,7 @@
           1.6,
           1.9
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.7,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 650.0
       }
     },
@@ -8976,14 +8318,7 @@
           2.325,
           2.625
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -9021,14 +8356,7 @@
           1.8,
           2.3
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 800.0
       }
     },
@@ -9066,14 +8394,7 @@
           2.0,
           2.2
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 500.0
       }
     },
@@ -9103,14 +8424,7 @@
           4.0,
           6.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_m203_incid": {
@@ -9139,14 +8453,7 @@
           4.0,
           6.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_m203_smoke": {
@@ -9175,14 +8482,7 @@
           4.0,
           6.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_m240": {
@@ -9219,14 +8519,7 @@
           2.6,
           4.2
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.9,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 650.0
       }
     },
@@ -9264,37 +8557,8 @@
           2.6,
           4.2
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.9,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 775.0
-      }
-    },
-    "weapon_m26a2": {
-      "ammo": "grenade_m26a2",
-      "class": "grenade_frag",
-      "fire_modes": [],
-      "type": "grenade",
-      "values": {
-        "ammo_clip/clip_default": 1.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_m40a1": {
@@ -9307,6 +8571,7 @@
       "values": {
         "ammo_clip/clip_default": 15.0,
         "ammo_clip/clip_max_rounds": 5.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           0.08,
           0.08,
@@ -9330,14 +8595,7 @@
           5.5,
           6.4
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_m45seriespistol": {
@@ -9374,14 +8632,7 @@
           1.5,
           2.5
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -9420,14 +8671,7 @@
           2.55,
           2.85
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 740.0
       }
     },
@@ -9466,14 +8710,7 @@
           1.55,
           1.85
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 840.0
       }
     },
@@ -9487,6 +8724,7 @@
       "values": {
         "ammo_clip/clip_default": 24.0,
         "ammo_clip/clip_max_rounds": 8.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           5.0,
           5.0,
@@ -9511,14 +8749,7 @@
           6.75,
           8.5
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_m590": {
@@ -9531,6 +8762,7 @@
       "values": {
         "ammo_clip/clip_default": 24.0,
         "ammo_clip/clip_max_rounds": 8.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           2.0,
           2.0,
@@ -9555,14 +8787,7 @@
           9.75,
           10.5
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_m60": {
@@ -9599,37 +8824,8 @@
           3.0,
           3.8
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.9,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 550.0
-      }
-    },
-    "weapon_m67": {
-      "ammo": "grenade_m67",
-      "class": "grenade_frag",
-      "fire_modes": [],
-      "type": "grenade",
-      "values": {
-        "ammo_clip/clip_default": 1.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_m79": {
@@ -9659,14 +8855,7 @@
           4.0,
           6.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 780.0
       }
     },
@@ -9697,14 +8886,7 @@
           4.0,
           6.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 780.0
       }
     },
@@ -9735,37 +8917,8 @@
           4.0,
           6.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 780.0
-      }
-    },
-    "weapon_m84": {
-      "ammo": "grenade_m84",
-      "class": "grenade_flash",
-      "fire_modes": [],
-      "type": "grenade",
-      "values": {
-        "ammo_clip/clip_default": 1.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_m9": {
@@ -9802,14 +8955,7 @@
           2.55,
           3.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -9847,14 +8993,7 @@
           1.675,
           2.275
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1250.0
       }
     },
@@ -9892,14 +9031,7 @@
           1.8,
           2.5
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 700.0
       }
     },
@@ -9937,14 +9069,7 @@
           2.2,
           2.7
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.25,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1200.0
       }
     },
@@ -9984,14 +9109,7 @@
           2.7,
           2.9
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 720.0
       }
     },
@@ -10030,14 +9148,7 @@
           2.55,
           2.85
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 740.0
       }
     },
@@ -10076,14 +9187,7 @@
           1.3,
           1.7
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 800.0
       }
     },
@@ -10121,37 +9225,8 @@
           2.0,
           3.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.6,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 730.0
-      }
-    },
-    "weapon_molotov": {
-      "ammo": "grenade_molotov",
-      "class": "grenade_incendiary",
-      "fire_modes": [],
-      "type": "grenade",
-      "values": {
-        "ammo_clip/clip_default": 1.0,
-        "ammo_clip/clip_max_rounds": -1.0,
-        "fov/fov_plr_ironsight": -25.0,
-        "recoil/recoil_additional_rest_per_shot": 2.5,
-        "recoil/recoil_rest_max_shots": 5.0,
-        "recoil/recoil_shot_reset_time": 0.3,
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
       }
     },
     "weapon_mosin": {
@@ -10164,6 +9239,7 @@
       "values": {
         "ammo_clip/clip_default": 15.0,
         "ammo_clip/clip_max_rounds": 5.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           0.08,
           0.08,
@@ -10187,14 +9263,7 @@
           5.5,
           6.4
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_mp40": {
@@ -10231,14 +9300,7 @@
           1.675,
           2.275
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 500.0
       }
     },
@@ -10276,14 +9338,7 @@
           1.3,
           2.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 700.0
       }
     },
@@ -10323,14 +9378,7 @@
           1.725,
           1.95
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 900.0
       }
     },
@@ -10370,14 +9418,7 @@
           1.725,
           1.95
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 800.0
       }
     },
@@ -10417,14 +9458,7 @@
           1.725,
           1.95
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 950.0
       }
     },
@@ -10438,6 +9472,7 @@
       "values": {
         "ammo_clip/clip_default": 24.0,
         "ammo_clip/clip_max_rounds": 8.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           1.0,
           1.0,
@@ -10462,14 +9497,7 @@
           9.75,
           10.5
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_ots33": {
@@ -10506,14 +9534,7 @@
           1.2,
           1.8
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 800.0
       }
     },
@@ -10552,14 +9573,7 @@
           1.525,
           1.75
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 900.0
       }
     },
@@ -10597,14 +9611,7 @@
           2.6,
           4.2
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.9,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -10643,14 +9650,7 @@
           1.95,
           2.99
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 1000.0
       }
     },
@@ -10664,6 +9664,7 @@
       "values": {
         "ammo_clip/clip_default": 15.0,
         "ammo_clip/clip_max_rounds": 10.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           0.05,
           0.05,
@@ -10687,14 +9688,7 @@
           3.0,
           4.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_rifle_grenade": {
@@ -10723,14 +9717,7 @@
           4.0,
           6.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_rpg7": {
@@ -10759,14 +9746,7 @@
           4.0,
           6.0
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_rpk": {
@@ -10804,14 +9784,7 @@
           2.925,
           3.375
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.8,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -10826,6 +9799,7 @@
       "values": {
         "ammo_clip/clip_default": 4.0,
         "ammo_clip/clip_max_rounds": 8.0,
+        "ballistics/singlereload": 0.0,
         "ballistics/spread": [
           3.0,
           3.0,
@@ -10850,14 +9824,7 @@
           7.75,
           8.5
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 350.0
       }
     },
@@ -10895,14 +9862,7 @@
           3.6,
           4.4
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 730.0
       }
     },
@@ -10941,14 +9901,7 @@
           2.55,
           2.85
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 855.0
       }
     },
@@ -10987,14 +9940,7 @@
           3.0,
           3.8
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 625.0
       }
     },
@@ -11033,14 +9979,7 @@
           1.2,
           1.55
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -11080,14 +10019,7 @@
           2.55,
           2.85
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 700.0
       }
     },
@@ -11125,14 +10057,7 @@
           1.55,
           2.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -11170,14 +10095,7 @@
           1.55,
           2.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -11215,14 +10133,7 @@
           3.15,
           3.45
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -11236,6 +10147,7 @@
       "values": {
         "ammo_clip/clip_default": 24.0,
         "ammo_clip/clip_max_rounds": 8.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           4.0,
           4.0,
@@ -11260,14 +10172,7 @@
           9.75,
           10.5
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_spectre": {
@@ -11305,14 +10210,7 @@
           1.225,
           1.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 850.0
       }
     },
@@ -11350,14 +10248,7 @@
           2.6,
           3.4
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 710.0
       }
     },
@@ -11396,14 +10287,7 @@
           1.8,
           2.3
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 550.0
       }
     },
@@ -11441,14 +10325,7 @@
           1.875,
           2.475
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -11487,14 +10364,7 @@
           1.2,
           1.4
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 750.0
       }
     },
@@ -11533,14 +10403,7 @@
           3.225,
           3.6
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 550.0
       }
     },
@@ -11578,14 +10441,7 @@
           3.15,
           3.45
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -11624,14 +10480,7 @@
           2.0,
           2.5
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 700.0
       }
     },
@@ -11645,6 +10494,7 @@
       "values": {
         "ammo_clip/clip_default": 18.0,
         "ammo_clip/clip_max_rounds": 6.0,
+        "ballistics/singlereload": 1.0,
         "ballistics/spread": [
           1.84,
           1.84,
@@ -11669,14 +10519,7 @@
           9.75,
           10.5
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
-        "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0
+        "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
     "weapon_ump45": {
@@ -11715,14 +10558,7 @@
           1.725,
           2.175
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     },
@@ -11761,14 +10597,7 @@
           0.975,
           1.475
         ],
-        "recoil/recoilbasefracbyweight/60": 1.01,
-        "recoil/recoilbasefracbyweight/640": 0.97,
         "recoil/recoilcrouchfracbyweight/0": 0.75,
-        "recoil/recoilmaxfracbyweight/60": 2.0,
-        "recoil/recoilmaxfracbyweight/640": 2.0,
-        "recoil/recoilmovefracbyweight/60": 1.6,
-        "recoil/recoilmovefracbyweight/640": 1.4,
-        "recoil/recoilstandfracbyweight/0": 1.0,
         "rounds_per_minute": 600.0
       }
     }
