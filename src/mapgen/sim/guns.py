@@ -23,7 +23,9 @@ Sources of the filled values:
   take it from ``tests/fixtures/engine_golden.json`` (``rack.<weapon>.give.wait.ready``);
   ``weapon_m14``, ``weapon_m16a4``, ``weapon_mk18`` and ``weapon_mp5`` from the operator's measurement run
   ``/workspace/ops-logs/1452/run1/measure.json`` (builder ``sha-b031433df843``), which the regular engine
-  check does not repeat. A weapon with no measured rack keeps ``None`` and plays with a stand-in's
+  check does not repeat; ``weapon_akm``, ``weapon_rpk`` and ``weapon_sterling`` from the operator's
+  measurement run ``/workspace/ops-logs/2182/run1/measure.json`` (builder ``sha-89ad7d94ea7f``), where a
+  Security puppet was given each weapon. A weapon with no measured rack keeps ``None`` and plays with a stand-in's
   (`mapgen.sim.kits.rack_stand_ins`); with racking on, a weapon with neither refuses the run
   (`mapgen.sim.kits.missing_racks`).
 
@@ -180,14 +182,16 @@ MEASURED: Final[dict[str, Gun]] = {
     "weapon_mk18": _measured(empty=2.843, rack=2.25),
     "weapon_m14": _measured(empty=3.015, rack=1.5),
     "weapon_mp5": _measured(empty=2.343, rack=1.1718),
+    # The Insurgent kit weapons: measured rack times (see the module docstring); their reloads are not measured
+    # yet and come from a stand-in (`mapgen.sim.kits.STAND_INS`).
+    "weapon_akm": _measured(rack=2.0468),
+    "weapon_rpk": _measured(rack=2.1875),
+    "weapon_sterling": _measured(rack=2.6718),
     # The puppet has not measured the reloads of these weapons yet; they play with a stand-in's
     # (`mapgen.sim.kits.STAND_INS`).
     **{
         w: _measured()
         for w in (
-            "weapon_akm",
-            "weapon_rpk",
-            "weapon_sterling",
             "weapon_aks74u",
             "weapon_fal",
             "weapon_galil_sar",

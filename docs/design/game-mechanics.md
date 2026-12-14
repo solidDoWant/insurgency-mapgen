@@ -1664,8 +1664,11 @@ With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rac
 | `weapon_m16a4` | 2.25 | the same run |
 | `weapon_mk18` | 2.25 | the same run |
 | `weapon_mp5` | 1.1718 | the same run |
+| `weapon_akm` | 2.0468 | `/workspace/ops-logs/2182/run1/measure.json`, builder `sha-89ad7d94ea7f` |
+| `weapon_rpk` | 2.1875 | the same run |
+| `weapon_sterling` | 2.6718 | the same run |
 
-The other weapons have no measured rack time. The operator decided that they take the rack time of a measured weapon of the same class, the same stand-in that gives their missing reload times (`mapgen.sim.kits.STAND_INS`). For example, `weapon_akm` takes the time of `weapon_m4a1`, `weapon_rpk` the time of `weapon_m249`, and `weapon_sterling` the time of `weapon_ump45`. The calibration report marks each of these weapons as `stand-in` in `kits.racks`. If the switch is on and a weapon has no measured rack time and no stand-in (for example `weapon_mosin`), the run stops with an error that names the weapon.
+The other weapons have no measured rack time. The operator decided that they take the rack time of a measured weapon of the same class, the same stand-in that gives their missing reload times (`mapgen.sim.kits.STAND_INS`). For example, `weapon_aks74u` takes the time of `weapon_m4a1`, and `weapon_mp40` the time of `weapon_ump45`. The calibration report marks each of these weapons as `stand-in` in `kits.racks`. If the switch is on and a weapon has no measured rack time and no stand-in (for example `weapon_mosin`), the run stops with an error that names the weapon.
 
 Movement (`mapgen.sim.movement`) reads its speeds from the values file. Simulated players move as the puppets of the engine baselines do. They run, and sprint only when the order asks for a speed above the run speed (`limits.SPRINT_ABOVE`). A sprint is a standing step above that, and it turns at the theater's sprint limit:
 
