@@ -1,6 +1,7 @@
 """The dropped items each level-1 bot knows of: up to `SLOTS` slots made only from what the bot itself saw.
 
-With `Level1Config.contract` on, each bot keeps its own `KnownItems` memory. A slot is made only when the bot sees an
+With `Level1Config.contract` on, each team has one `KnownItems` memory that holds R x L slot lists: one list for each
+bot of each round, and no list is shared between bots. A slot is made only when the bot sees an
 item (`KnownItems.see_items`), or sees an agent die or swap a weapon (`KnownItems.see_drop`). Teammates do not share
 item sightings: no game channel carries them, so each bot's memory is fed by its own sight alone.
 
@@ -15,7 +16,13 @@ What a slot holds is what the bot saw, never the world's item:
   gets the prior;
 - the grenade count: exact for its own drop, else 1;
 - the `not found` mark that level 0's pickup sets. A marked slot is removed at the next decision
-  (`KnownItems.decide`) unless the bot saw the item again before it, which clears the mark.
+  (`KnownItems.decide`) unless the bot saw the item again before it, which clears the mark. Slots re-sort on every
+  sighting, so a pickup names its item by the handle of the slot it chose (`KnownItems.ordered_item`, from the slot
+  order the decision saw), and the mark goes to that item wherever its slot is by then.
+
+A world index that a later item reuses is not the same item: when the bot sees the index of a slot farther than
+`REUSE_DISTANCE` from where it remembered it, or holding another kind or gun, the slot's fill and count start again
+from what a fresh sighting gives.
 
 The slots in the observation are newest sighting first, then nearest, padded with empty slots. With more than
 `SLOTS` items known, the oldest (then the farthest) is forgotten. The world's item index is the host's handle to
@@ -29,7 +36,7 @@ from typing import Any, Final
 
 import numpy as np
 
-from mapgen.sim.jaxdrops import FIREARM, FREE, GRENADE
+from mapgen.sim.jaxdrops import FIREARM, FREE, GRENADE, PICKUP_RANGE
 from mapgen.sim.ordercontract import UTILITY_FRAG, UTILITY_NAMES
 from mapgen.sim.policy import ENGAGEMENT_CLASSES
 from mapgen.sim.weapon_stats import KIT_WIDTH
@@ -44,6 +51,9 @@ GRENADE_KINDS: Final = UTILITY_NAMES[UTILITY_FRAG:]
 # A firearm's class row: its engagement class (one-hot over `policy.ENGAGEMENT_CLASSES`), then its kit block
 # (`weapon_stats.KIT_LAYOUT`).
 CLASS_WIDTH: Final = len(ENGAGEMENT_CLASSES) + KIT_WIDTH
+# Units between the remembered and the seen place of a world index beyond which it is taken for another item. An item
+# moves only when an agent swaps a gun into its index at the swapper's place, within the pickup range of the old one.
+REUSE_DISTANCE: Final = PICKUP_RANGE
 # The share of its magazine a gun dropped by another agent is believed to hold before any shot is counted. A starting
 # value, not measured: the mean fill at death is to come from played rounds.
 FILL_PRIOR: Final = 0.5
@@ -103,6 +113,8 @@ class KnownItems:
     grenade_columns: tuple[str | None, ...]
     fill_prior: float
     slots: list[list[list[_Slot]]] = field(init=False)
+    # The item handle in each observation slot when the last decision was made, R x L lists.
+    decided: list[list[list[int]]] = field(init=False)
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.fill_prior <= 1.0:
@@ -110,6 +122,7 @@ class KnownItems:
         if any(k is not None and k not in GRENADE_KINDS for k in self.grenade_columns):
             raise ValueError(f"grenade columns {self.grenade_columns} name a kind not in {GRENADE_KINDS}")
         self.slots = [[[] for _ in range(self.learners)] for _ in range(self.rounds)]
+        self.decided = [[[] for _ in range(self.learners)] for _ in range(self.rounds)]
 
     @property
     def class_width(self) -> int:
@@ -152,8 +165,9 @@ class KnownItems:
                 fresh = _Slot(n, pos[r, n].copy(), now, k, g, self.fill_prior if k == FIREARM else 0.0, nade, 1)
                 self._keep(r, i, fresh, np.asarray(positions[r, i], np.float64))
                 continue
-            if slot.kind != k or slot.gun != g:
-                # The bot sees another item where it remembered this one: its belief starts again.
+            moved = float(np.linalg.norm(pos[r, n] - slot.position)) > REUSE_DISTANCE
+            if slot.kind != k or slot.gun != g or moved:
+                # The index holds another item than the one remembered: the belief starts again.
                 slot.fill, slot.count = (self.fill_prior if k == FIREARM else 0.0), 1
             slot.position, slot.seen_at, slot.kind, slot.gun, slot.grenade_kind = pos[r, n].copy(), now, k, g, nade
             slot.not_found = False
@@ -199,17 +213,25 @@ class KnownItems:
             slot = _Slot(n, np.asarray(where, np.float64).copy(), now, k, g, fill, nade, count)
             self._keep(r, i, slot, np.asarray(here, np.float64))
 
-    def mark_not_found(self, r: int, i: int, slot: int) -> None:
-        """Level 0 reports "not found" for observation slot `slot` of bot `i` in round `r`."""
-        mine = self.slots[r][i]
-        if 0 <= slot < len(mine):
-            mine[slot].not_found = True
+    def ordered_item(self, r: int, i: int, slot: int) -> int | None:
+        """The handle of the item in observation slot `slot` of bot `i` in round `r` as the last decision saw it
+        (None: an empty slot). A pickup order keeps this handle, not the slot number."""
+        handles = self.decided[r][i]
+        return handles[slot] if 0 <= slot < len(handles) else None
+
+    def mark_not_found(self, r: int, i: int, item: int | None) -> None:
+        """Level 0 reports "not found" for the item `item` (a handle from `ordered_item`) of bot `i` in round `r`. An
+        item the bot no longer remembers is not marked."""
+        slot = None if item is None else self._find(r, i, item)
+        if slot is not None:
+            slot.not_found = True
 
     def decide(self) -> None:
-        """A decision: every slot still marked `not found` (the item was not seen again since the mark) is
-        removed."""
-        for row in self.slots:
+        """A decision: the slot order that the decision saw is kept for `ordered_item`, then every slot still marked
+        `not found` (the item was not seen again since the mark) is removed."""
+        for r, row in enumerate(self.slots):
             for i, mine in enumerate(row):
+                self.decided[r][i] = [s.item for s in mine]
                 row[i] = [s for s in mine if not s.not_found]
 
     def pickup_mask(self) -> np.ndarray[Any, Any]:
@@ -270,6 +292,7 @@ __all__ = [
     "ITEM_KINDS",
     "LAYOUT",
     "POSITION_SCALE",
+    "REUSE_DISTANCE",
     "SLOTS",
     "KnownItems",
 ]

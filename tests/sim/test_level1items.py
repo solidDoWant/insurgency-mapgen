@@ -131,7 +131,8 @@ def test_not_found_marks_the_slot_and_a_sighting_before_the_decision_keeps_it() 
     items = world([{"kind": FIREARM, "pos": (100.0, 0, 0)}])
     m = memory()
     m.see_items(items, seen(0), HERE, 1.0)
-    m.mark_not_found(0, 0, 0)
+    m.decide()
+    m.mark_not_found(0, 0, m.ordered_item(0, 0, 0))
     assert m.rows(HERE, 2.0)["item_not_found"][0, 0, 0] == 1.0
     m.see_items(world([{"kind": FIREARM, "pos": (140.0, 0, 0)}]), seen(0), HERE, 3.0)
     m.decide()
@@ -147,7 +148,8 @@ def test_after_not_found_with_no_new_sighting_the_slot_is_gone_and_the_pickup_ma
     m.see_items(items, seen(0), HERE, 1.0)
     m.see_items(items, seen(1), HERE, 2.0)
     empty_spot = np.argmax(m.rows(HERE, 2.0)["item_kind"][0, 0, :, 0])
-    m.mark_not_found(0, 0, int(empty_spot))
+    m.decide()
+    m.mark_not_found(0, 0, m.ordered_item(0, 0, int(empty_spot)))
     m.decide()
     rows = m.rows(HERE, 3.0)
     assert m.pickup_mask()[0, 0].tolist() == [True, False, False, False]
@@ -178,9 +180,57 @@ def test_a_decision_in_the_environment_removes_a_slot_marked_not_found() -> None
     visible[:, :, 0] = True
     known.see_items(items, visible, np.zeros((rounds, learners, 3)), env.time)
     assert np.asarray(env.observation().item_known)[:, :, 0].all()
-    known.mark_not_found(0, 0, 0)
     target = max(a.id for a in env.sim_map.areas)
+    env.set_action(_goto(env, target))
+    known.mark_not_found(0, 0, known.ordered_item(0, 0, 0))
     env.set_action(_goto(env, target))
     after = np.asarray(env.observation().item_known)
     assert after[0, 0, 0] == 0.0
     assert after.sum() == rounds * learners - 1
+
+
+def test_an_item_that_moves_out_of_sight_keeps_its_remembered_place_until_seen_again() -> None:
+    m = memory()
+    m.see_items(world([{"kind": FIREARM, "pos": (100.0, 0, 0)}]), seen(0), HERE, 1.0)
+    moved = world([{"kind": FIREARM, "pos": (400.0, 0, 0)}])
+    m.see_items(moved, seen(), HERE, 5.0)
+    rows = m.rows(HERE, 5.0)
+    np.testing.assert_allclose(rows["item_position"][0, 0, 0], [100.0 / 128, 0, 0])
+    assert rows["item_seen_ago"][0, 0, 0] == 4.0
+    assert m.rows(HERE, 7.0)["item_seen_ago"][0, 0, 0] == 6.0
+    m.see_items(moved, seen(0), HERE, 7.0)
+    rows = m.rows(HERE, 7.0)
+    np.testing.assert_allclose(rows["item_position"][0, 0, 0], [400.0 / 128, 0, 0])
+    assert rows["item_seen_ago"][0, 0, 0] == 0.0
+
+
+def test_not_found_goes_to_the_ordered_item_after_a_new_sighting_reorders_the_slots() -> None:
+    items = world(
+        [
+            {"kind": FIREARM, "pos": (100.0, 0, 0)},
+            {"kind": FIREARM, "pos": (200.0, 0, 0)},
+            {"kind": FIREARM, "pos": (300.0, 0, 0)},
+        ]
+    )
+    m = memory()
+    m.see_items(items, seen(0), HERE, 1.0)
+    m.see_items(items, seen(1), HERE, 2.0)
+    m.decide()
+    ordered = m.ordered_item(0, 0, 1)
+    np.testing.assert_allclose(m.rows(HERE, 2.0)["item_position"][0, 0, 1], [100.0 / 128, 0, 0])
+    m.see_items(items, seen(2), HERE, 3.0)
+    m.mark_not_found(0, 0, ordered)
+    m.decide()
+    left = m.rows(HERE, 3.0)["item_position"][0, 0, :2, 0] * 128
+    np.testing.assert_allclose(left, [300.0, 200.0])
+    assert m.pickup_mask()[0, 0].tolist() == [True, True, False, False]
+
+
+def test_a_world_index_seen_far_from_its_remembered_place_starts_a_fresh_belief() -> None:
+    m = memory()
+    own = world([{"kind": FIREARM, "pos": (0.0, 0, 0), "gun": 1, "rounds": 5}])
+    m.see_drop(0, 0, [0], items=own, where=np.zeros(3), now=1.0, here=HERE[0, 0], own=True)
+    m.see_items(world([{"kind": FIREARM, "pos": (30.0, 0, 0), "gun": 1}]), seen(0), HERE, 2.0)
+    assert m.rows(HERE, 2.0)["item_fill"][0, 0, 0] == np.float32(5 / 20)
+    m.see_items(world([{"kind": FIREARM, "pos": (500.0, 0, 0), "gun": 1}]), seen(0), HERE, 3.0)
+    assert m.rows(HERE, 3.0)["item_fill"][0, 0, 0] == np.float32(0.5)
