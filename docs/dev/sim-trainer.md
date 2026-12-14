@@ -284,6 +284,8 @@ Each limit is twice the worst share among the thirteen stock maps, and at least 
 | verticality_coop | 4467 | 0.07 % | 9.04 % | 0.07 % | 0.07 % |
 | Limit | | 1 % | 18 % | none | 1 % |
 
+The check leaves displacements out of `in_solid`: they are open sheets wound either way, so they cannot say which side is inside. An area under terrain with nothing else around it is still caught, by `no_floor` (or `off_by_step`), never by `in_solid`. The `in_solid` column of the table below was measured with displacements counted, so these shares can only go down now.
+
 The `in_solid` count is too high. In a sample of verticality_coop, each area that the check counted stands in the open, with no surface over it. `CollisionMesh.inside_solid` needs a closed mesh, but the region mesh is not closed (for example, the exporter leaves out the sky sides of brushes). Because of this, the limit catches only large faults.
 
 ## The level-0 exam
