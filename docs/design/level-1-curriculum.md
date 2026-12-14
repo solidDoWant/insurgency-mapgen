@@ -294,7 +294,7 @@ Each bot gets a reward at each decision step. Every term is an outcome.
 
 The weights are values in the run configuration. A change of weight is logged with the run. Friendly fire is a cost in the reward, the same as other damage. It is not a zero target, and no exam sets a limit on it.
 
-In the many-v-many stages, each bot gets its own terms plus a share of its team's damage terms. The share is a fixed configuration value, 0.5 at the start. It is the mean of the damage terms of the bot's living teammates (not the bot itself, not dead teammates). The time term and the goal bonus are each bot's own and are not shared. The OpenAI Five "team spirit" ramp of Part 10 is for level 2, so level 1 does not ramp it.
+In the many-v-many stages, each bot gets its own terms plus a share of its team's damage terms. The share is a fixed configuration value, 0.5 at the start. It is the mean of the damage terms of the bot's living teammates (not the bot itself, not dead teammates). `Rewards.share_mode` can limit it to teammates in the bot's own fight (`local`): a living teammate within `share_radius` (1500 units at the start), or one that sees or is seen by the bot, or one that sees an enemy the bot sees, from the simulator's true positions and sight. `none` shares nothing. The default stays `team` until a measurement picks one. The time term and the goal bonus are each bot's own and are not shared. The OpenAI Five "team spirit" ramp of Part 10 is for level 2, so level 1 does not ramp it.
 
 These are starting values. Section 5 of [`level-contract.md`](level-contract.md) gives the reasons for the time term and the death charge.
 

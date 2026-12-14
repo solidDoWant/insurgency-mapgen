@@ -751,6 +751,10 @@ class StepInfo(NamedTuple):
     to_teammates: Any = None
     died: Any = None
     alive: Any = None  # R x L: whether each learner was alive when the step began
+    # What the reward side reads to tell which teammates fight together, all at the step's end:
+    positions: Any = None  # R x L x 3: where each learner is
+    sees_mate: Any = None  # R x L x L: learner i sees teammate j now
+    sees_enemy: Any = None  # R x L x E: learner i sees enemy e now
 
 
 def scripted_commands(intents: IntentArrays) -> TeamOrders:
@@ -2041,7 +2045,13 @@ class Level1Env:
         learner_died = died[:, players]
         # A death takes the health the bot had left, so a bot hit for 60 and then killed loses 100 in all.
         drop = np.maximum(health - np.asarray(self.batch.state["health"]), 0.0)[:, players]
+        memory = self.batch.hook_state[self.batch.hooks.index(self._memory)]
+        seen = np.asarray(memory["last_tick"]) == int(self.batch.tick)  # R x P x P: player i sees player j now
+        foes = np.flatnonzero(~mine)
         return StepInfo(
+            positions=np.asarray(self.batch.state["positions"])[:, players].astype(np.float32),
+            sees_mate=seen[:, players][:, :, players],
+            sees_enemy=seen[:, players][:, :, foes],
             dealt=(credit[0][:, players] * FULL_HEALTH).astype(np.float32),
             taken=np.where(learner_died, health[:, players], drop).astype(np.float32),
             to_teammates=(credit[1][:, players] * FULL_HEALTH).astype(np.float32),

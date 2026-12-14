@@ -250,3 +250,78 @@ def test_two_frags_in_one_tick_each_credit_their_own_thrower_with_the_real_recor
     credit = _blast_round(env, [(0, FRAG, 2), (2, FRAG, 0)])
     assert credit[1, 0].tolist() == [1, 0, 2, 0, 0, 0]
     assert credit[0, 0].sum() == 0
+
+
+def _fight(positions: Any, mates: Any = None, foes: Any = None, alive: Any = None) -> Any:
+    count = len(positions)
+    info = _info([[100.0] + [0.0] * (count - 1)], np.zeros((1, count)), np.zeros((1, count)), alive=alive)
+    pos = np.zeros((1, count, 3), np.float32)
+    pos[0, :, 0] = positions
+    info.positions = pos
+    info.sees_mate = np.zeros((1, count, count), bool) if mates is None else np.asarray(mates, bool)[None]
+    info.sees_enemy = np.zeros((1, count, 2), bool) if foes is None else np.asarray(foes, bool)[None]
+    return info
+
+
+def _local(info: Any, radius: float = 1500.0) -> Any:
+    return bot_rewards(info, Rewards(time=0.0, share_mode="local", share_radius=radius), many=True)[0]
+
+
+def test_local_share_pays_nothing_for_a_far_blind_teammate_and_the_mean_of_those_that_qualify() -> None:
+    # Bot 0 deals 1.0. Bot 1 is at the radius, bot 2 one unit past it, bot 3 is far but dead.
+    info = _fight([0.0, 1500.0, -1501.0, 5000.0], alive=[[True, True, True, False]])
+    got = _local(info)
+    assert got[1] == pytest.approx(0.5 * 1.0)  # its only qualifying mate is bot 0
+    assert got[2] == 0.0
+    assert got[3] == 0.0
+    # Bot 0's qualifying mates: bot 1 only (0.0), so its own 1.0 stays.
+    assert got[0] == pytest.approx(1.0)
+
+
+def test_local_share_counts_a_teammate_in_sight_either_way() -> None:
+    far = [0.0, 9000.0, 18000.0]
+    sees = [[0, 1, 0], [0, 0, 0], [0, 0, 0]]
+    got = _local(_fight(far, mates=sees))
+    assert got[1] == pytest.approx(0.5)
+    assert got[2] == 0.0
+    mutual = _local(_fight(far, mates=np.asarray(sees).T))
+    assert mutual[1] == pytest.approx(0.5)
+
+
+def test_local_share_counts_a_common_enemy_but_not_two_different_ones() -> None:
+    far = [0.0, 9000.0]
+    assert _local(_fight(far, foes=[[1, 0], [1, 0]]))[1] == pytest.approx(0.5)
+    assert _local(_fight(far, foes=[[1, 0], [0, 1]]))[1] == 0.0
+
+
+def test_team_mode_is_the_whole_team_mean_wherever_the_bots_are() -> None:
+    info = _fight([0.0, 9000.0, 18000.0])
+    got = bot_rewards(info, Rewards(time=0.0, share_mode="team"), many=True)[0]
+    np.testing.assert_allclose(got, [1.0, 0.25, 0.25])
+    assert Rewards().share_mode == "team"
+
+
+def test_none_mode_pays_only_the_own_terms() -> None:
+    info = _fight([0.0, 1.0, 2.0])
+    got = bot_rewards(info, Rewards(time=0.0, share_mode="none"), many=True)[0]
+    np.testing.assert_allclose(got, [1.0, 0.0, 0.0])
+
+
+def test_the_rewards_read_no_round_result() -> None:
+    info = _fight([0.0, 9000.0])
+    base = bot_rewards(info, Rewards(share_mode="local"), many=True)
+    info.kills, info.deaths, info.done = np.array([5]), np.array([0]), np.array([True])
+    np.testing.assert_array_equal(bot_rewards(info, Rewards(share_mode="local"), many=True), base)
+
+
+def test_the_step_reports_where_the_learners_are_and_who_sees_whom() -> None:
+    env = _env()
+    info = env.step(None)
+    expected = np.asarray(env.batch.state["positions"])[:, env._players]
+    np.testing.assert_allclose(info.positions, expected)
+    assert info.sees_mate.shape == (3, 4, 4)
+    assert info.sees_enemy.shape == (3, 4, 2)
+    # Sight is seen from the step's end tick, so a bot that sees a mate is the one the memory marks as seeing it.
+    memory = env.batch.hook_state[env.batch.hooks.index(env._memory)]
+    seen = np.asarray(memory["last_tick"]) == int(env.batch.tick)
+    np.testing.assert_array_equal(info.sees_mate, seen[:, env._players][:, :, env._players])
