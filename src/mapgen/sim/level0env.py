@@ -1913,14 +1913,16 @@ def ideal_seconds(state: Level0State) -> Any:
     return _path_length(state) / _pace(state)
 
 
-def _time_cost(state: Level0State) -> Any:
-    """The `time` cost factor of a step: with an order, the step as a share of `ideal_seconds`, so a bot that takes
-    exactly the ideal time pays the weight once (a ratio of 1). Without one, the step's seconds, times the
-    episode's urgency when it has one."""
+def _time_paid(state: Level0State) -> Any:
+    """The `time` cost of a step before its weight's sign: with an order, the weight times the step as a share of
+    `ideal_seconds`, so a bot that takes exactly the ideal time pays the weight once (a ratio of 1). Without one,
+    the weight times the episode's urgency (when it has one) times the step's seconds, in that order."""
     ideal = ideal_seconds(state)
     if ideal is not None:
-        return state.dt / ideal
-    return state.dt if state.urgency is None else state.urgency * state.dt
+        return state.weights[3] * state.dt / ideal
+    if state.urgency is None:
+        return state.weights[3] * state.dt
+    return (state.weights[3] * state.urgency) * state.dt
 
 
 def _shot_cost(state: Level0State, fired: Any) -> Any:
@@ -2025,7 +2027,7 @@ def _play_step(
         -state.weights[0] * state.dt * path_error
         + state.weights[1] * paid
         + state.weights[2] * reached_now.astype(jnp.float32)
-        - state.weights[3] * _time_cost(state) * (~state.reached).astype(jnp.float32)
+        - _time_paid(state) * (~state.reached).astype(jnp.float32)
         - state.weights[4] * state.dt * fell.astype(jnp.float32)
         - state.weights[5] * state.dt * exposed.astype(jnp.float32)
         - state.weights[6]
