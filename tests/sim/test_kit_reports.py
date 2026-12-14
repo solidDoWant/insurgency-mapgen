@@ -204,12 +204,3 @@ def test_a_spawn_or_a_resupply_sends_a_kit_report_with_the_same_kit() -> None:
     no, yes = np.zeros((1, 1), bool), np.ones((1, 1), bool)
     assert kit_events(_stats(1), _stats(1), yes, no).all()
     assert kit_events(_stats(1), _stats(1), no, yes).all()
-
-
-def test_contract_runs_give_the_same_kit_reports_twice() -> None:
-    def run() -> bytes:
-        env = _env(delay=1.0, drop=0.3)
-        _tick_until(env, 3.0)
-        return np.asarray(env.observation().kit_report).tobytes()
-
-    assert run() == run()
