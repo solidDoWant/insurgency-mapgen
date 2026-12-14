@@ -66,10 +66,18 @@ FAMILIES: Final[tuple[Family, ...]] = (
         ", {kind} orders only",
     ),
     Family(
+        "ordered_reach_rate",
+        "Reach rate under orders",
+        "Share of the episodes with an order where the bot reached its goal, the episodes the time ratio is taken"
+        " over{scope}",
+        "higher",
+        ", {kind} orders only",
+    ),
+    Family(
         "time_ratio",
         "Time over the ordered path time",
-        "Mean of the time the bot took to reach its goal over the time the ordered speed takes to walk the shortest nav"
-        " path to it; 1 is as ordered, under 1 is faster{scope}",
+        "Mean, over the episodes that reached the goal, of the time taken over the time the ordered stance and gait"
+        " take to walk the path to it; 1 is as ordered, under 1 is faster{scope}",
         "lower",
         ", {kind} orders only",
     ),

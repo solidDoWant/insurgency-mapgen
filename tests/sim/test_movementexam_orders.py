@@ -10,11 +10,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import movementexam
+from mapgen.sim import level0env, movementexam
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Observation, scripted_policy, walking_policy
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
-from tests.sim.test_movementexam import SEED, _maps
+from tests.sim.test_movementexam import SEED, _maps, _stands_still
 
 pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
@@ -54,10 +54,11 @@ def test_a_policy_that_ignores_the_ordered_speed_and_stance_is_graded_down() -> 
     assert ignored["speed_held"] < followed["speed_held"] - 0.3
 
 
-def test_the_time_ratio_is_the_time_over_the_time_of_the_ordered_gait_along_the_path() -> None:
+def test_the_time_ratio_is_the_time_over_the_ideal_seconds_of_the_episodes_that_arrived() -> None:
     scores = _sit(_follows_the_order)
-    # A bot that goes as ordered takes about the time the path needs at the ordered speed.
-    assert 0.8 <= scores["time_ratio"] <= 1.6
+    # A bot that goes as ordered takes the time the path needs at the ordered speed, less the part of it inside the
+    # reach radius of the goal: never more than the ideal, and not far under it.
+    assert 0.6 <= scores["time_ratio"] <= 1.05
     # A walk order met with a run takes under the walk's time.
     assert _sit(_ignores_the_order)["time_ratio_stand_walk"] < 0.75 * scores["time_ratio_stand_walk"]
 
@@ -84,3 +85,31 @@ def test_the_order_scores_are_the_same_bytes_for_a_seed() -> None:
     first = movementexam.sit(_follows_the_order, TRAINING, SEED, _maps())
     assert movementexam.sit(_follows_the_order, TRAINING, SEED, _maps()) == first
     assert np.isfinite(first["speed_held"])
+
+
+def test_episodes_that_never_arrive_are_left_out_of_the_time_ratio_and_counted_in_the_reach_rate() -> None:
+    config = movementexam.exam_config(replace(TRAINING, batch=64), _maps(), 64)
+    episodes = movementexam.play(_stands_still, config, SEED)
+    arrived = [e for e in episodes if e["reached"]]
+    missed = [e for e in episodes if not e["reached"]]
+    assert missed  # a bot that stands still misses most goals; the whole episode is the time of each miss
+    scores = movementexam.scores(episodes)
+    assert scores["ordered_reach_rate"] == round(len(arrived) / len(episodes), 4)
+    assert scores["ordered_reach_rate"] < 0.2
+    expected = sum(e["time"] / e["ideal_seconds"] for e in arrived) / len(arrived)
+    assert scores["time_ratio"] == round(expected, 4)
+
+
+def test_an_order_that_names_no_speed_is_still_graded_on_its_stance() -> None:
+    def no_speed_crouched(state: level0env.Level0State) -> level0env.Level0State:
+        order = state.order
+        return state._replace(
+            order=order._replace(speed=jnp.full_like(order.speed, jnp.nan), crouch=jnp.ones_like(order.crouch))
+        )
+
+    config = movementexam.exam_config(replace(TRAINING, batch=32), _maps(), 32)
+    episodes = movementexam.play(_ignores_the_order, config, SEED, no_speed_crouched)
+    scores = movementexam.scores(episodes)
+    # The policy stands, and the order asks for a crouch run: its stance is never held.
+    assert scores["stance_held"] == 0.0
+    assert scores["episodes"] == 32.0

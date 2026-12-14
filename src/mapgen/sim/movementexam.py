@@ -2,7 +2,7 @@
 
 Episodes are those of `mapgen.sim.level0env` on regions of the held-out stock maps (or on maps the caller
 gives). Each episode has a goal: the point of the route the scripted mover would reach after
-`GOAL_FRACTION` of the episode at full speed. The episode reaches its goal when the bot comes within
+`GOAL_FRACTION` of the episode at the pace of its order (full speed without one). The episode reaches its goal when the bot comes within
 `REACH_RADIUS` of it; its time is the first such moment, or the whole episode if it never does. A fall is
 a step where the bot is more than `FALL_DEPTH` below the route's point of that moment.
 
@@ -25,10 +25,9 @@ from dataclasses import replace
 from typing import Any, Final
 
 import jax
-import networkx as nx
 import numpy as np
 
-from mapgen.sim import level0env, ranges
+from mapgen.sim import level0env, level0order, ranges
 from mapgen.sim.curriculum import (
     FALL_MARGIN,
     LADDER_MIN_EPISODES,
@@ -55,9 +54,9 @@ SCHEMA_VERSION: Final = 6
 SPEED_TOLERANCE: Final = 0.15
 # The eye height halfway between standing and crouched: a lower eye is a crouched bot.
 CROUCH_EYE_MID: Final = (STAND_EYE_HEIGHT + CROUCH_EYE_HEIGHT) / 2.0
-# The ordered gaits of the episodes, as the exam labels them.
 # The terrain kinds on which the ground speed is the bot's own gait.
 WALKED_KINDS: Final = ("flat", "slope", "stairs")
+# The ordered gaits of the episodes, as the exam labels them.
 GAITS: Final = ("stand_walk", "stand_run", "crouch_walk", "crouch_run")
 
 
@@ -146,7 +145,8 @@ def play(
     if arrange is not None:
         state = arrange(state)
     lengths = np.asarray(state.steps)
-    goal_distances = RUN_SPEED * lengths * config.dt * GOAL_FRACTION
+    # The goal lies where the ordered gait reaches in the episode (`level0env.ideal_seconds` is the time that takes).
+    goal_distances = _pace(state) * lengths * config.dt * GOAL_FRACTION
     route = np.asarray(state.route)
     arc = np.asarray(state.route_arc)
     batch = route.shape[0]
@@ -167,7 +167,7 @@ def play(
     fell = np.zeros(batch, bool)
     blocked_steps = np.zeros(batch, int)
     gaps = np.full(batch, np.inf)
-    before = start_positions = np.asarray(state.motors.position)[:, LEARNER]
+    before = np.asarray(state.motors.position)[:, LEARNER]
     # With orders: per episode the steps counted, those that held the ordered speed and those in the ordered stance.
     tally = np.zeros((3, batch), int) if state.order is not None else None
     # A ladder episode counts a fall only below the start and both ends of its ladders (a bot still at the foot while
@@ -207,7 +207,7 @@ def play(
             & playing
         )
     final, closest = stopping_distances(np.stack(distances))
-    order_notes = None if tally is None else _order_notes(state, maps, start_positions, tally)
+    order_notes = None if tally is None else _order_notes(state, tally)
     return [
         {
             "kind": kinds[i],
@@ -234,6 +234,11 @@ def play(
     ]
 
 
+def _pace(state: level0env.Level0State) -> np.ndarray | float:
+    """The speed the episode's goal is placed for: the ordered stance and gait, else the run speed."""
+    return RUN_SPEED if state.order is None else np.asarray(level0order.ordered_speed(state.order))
+
+
 def _count_order_steps(
     tally: np.ndarray | None,
     state: level0env.Level0State,
@@ -256,12 +261,12 @@ def _held_steps(
     state: level0env.Level0State, before: np.ndarray, after: np.ndarray, dt: float
 ) -> tuple[np.ndarray, np.ndarray]:
     """For each episode, whether the step from `before` to `after` held the ordered speed (the ground speed within
-    `SPEED_TOLERANCE` of it) and whether the bot ended it in the ordered stance. An order with no speed holds any."""
+    `SPEED_TOLERANCE` of it) and whether the bot ended it in the ordered stance. The ordered speed is
+    `level0order.ordered_speed`: an order that names no speed asks for a run, so it is still graded on its stance."""
     order = state.order
-    ordered_speed = np.asarray(order.speed, float)
+    ordered_speed = np.asarray(level0order.ordered_speed(order), float)
     ground = np.linalg.norm((after - before)[:, :2], axis=-1) / dt
-    asked = np.isfinite(ordered_speed)
-    speed_ok = ~asked | (np.abs(ground - ordered_speed) <= SPEED_TOLERANCE * np.where(asked, ordered_speed, 1.0))
+    speed_ok = np.abs(ground - ordered_speed) <= SPEED_TOLERANCE * ordered_speed
     eye = state.motors.eye
     if eye is None:
         # Without the crouch switch the bot always stands, so only a standing order is held.
@@ -271,53 +276,23 @@ def _held_steps(
     return speed_ok, stance_ok
 
 
-def path_length(region: Any, start: np.ndarray, goal: np.ndarray) -> float:
-    """The shortest way on the nav from `start` to `goal`, in units: the shortest walk between the centres of the two
-    points' areas, and at least the straight distance. The route an episode plays can wind, and a bot is not asked to
-    follow it, only to reach the goal."""
-    straight = float(np.linalg.norm(goal - start))
-    here, there = _area_walk(region, np.stack([start, goal]))
-    if here == there:
-        return straight
-    centers = np.asarray(region.centers, float)
-    graph: nx.Graph[int] = nx.Graph()
-    for a, near in enumerate(region.neighbors):
-        for b in near:
-            graph.add_edge(a, b, weight=float(np.linalg.norm(centers[a] - centers[b])))
-    if here not in graph or there not in graph or not nx.has_path(graph, here, there):
-        return straight
-    return max(straight, float(nx.shortest_path_length(graph, here, there, weight="weight")))
-
-
-def _order_notes(
-    state: level0env.Level0State,
-    maps: tuple[Any, ...],
-    starts: np.ndarray,
-    tally: np.ndarray,
-) -> list[dict[str, Any]]:
+def _order_notes(state: level0env.Level0State, tally: np.ndarray) -> list[dict[str, Any]]:
     """Per episode with an order: its `gait`, the steps it counted (`order_steps`, from row 0 of `tally`), the steps
-    that held the ordered speed (row 1) and stance (row 2), and `path_seconds`, the time the ordered gait takes to walk
-    the nav path to the goal."""
-    speeds = np.asarray(state.order.speed, float)
+    that held the ordered speed (row 1) and stance (row 2), and `ideal_seconds`, the time the ordered gait takes to
+    walk the path to the goal (`level0env.ideal_seconds`, the quantity the `time` reward term is graded against)."""
+    speeds = np.asarray(level0order.ordered_speed(state.order), float)
     crouch = np.asarray(state.order.crouch, bool)
-    map_ids = np.asarray(state.map_id)
-    goals = np.asarray(state.goal)
-    notes: list[dict[str, Any]] = []
-    for i in range(len(speeds)):
-        if not np.isfinite(speeds[i]):
-            notes.append({})
-            continue
-        length = path_length(maps[int(map_ids[i])], starts[i], goals[i])
-        notes.append(
-            {
-                "gait": gait_label(float(speeds[i]), bool(crouch[i])),
-                "order_steps": int(tally[0, i]),
-                "speed_steps": int(tally[1, i]),
-                "stance_steps": int(tally[2, i]),
-                "path_seconds": length / float(speeds[i]),
-            }
-        )
-    return notes
+    ideal = np.asarray(level0env.ideal_seconds(state), float)
+    return [
+        {
+            "gait": gait_label(float(speeds[i]), bool(crouch[i])),
+            "order_steps": int(tally[0, i]),
+            "speed_steps": int(tally[1, i]),
+            "stance_steps": int(tally[2, i]),
+            "ideal_seconds": float(ideal[i]),
+        }
+        for i in range(len(speeds))
+    ]
 
 
 def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
@@ -374,9 +349,10 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
 
 
 def _order_scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
-    """For the episodes with a speed order: `speed_held` (the share of their steps at the ordered speed), `stance_held`
-    and `time_ratio` (the time to the goal over the time the ordered gait takes to walk the route to it, 1 for a bot
-    that goes exactly as ordered), over all of them and for each ordered gait (`GAITS`) as `<name>_<gait>`."""
+    """For the episodes with an order: `speed_held` (the share of their steps at the ordered speed), `stance_held`,
+    `time_ratio` (the time to the goal over `ideal_seconds`, 1 for a bot that goes exactly as ordered, of the
+    episodes that arrived) and `ordered_reach_rate` (the share that arrived), over all of them and for each ordered
+    gait (`GAITS`) as `<name>_<gait>`."""
     out: dict[str, float] = {}
     for name, chosen in [("", [e for e in episodes if "gait" in e])] + [
         (f"_{g}", [e for e in episodes if e.get("gait") == g]) for g in GAITS
@@ -391,9 +367,11 @@ def _order_scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
                 sum(e["speed_steps"] for e in walked) / max(sum(e["order_steps"] for e in walked), 1), 4
             )
         out[f"stance_held{name}"] = round(sum(e["stance_steps"] for e in chosen) / max(steps, 1), 4)
-        usable = [e for e in chosen if e["path_seconds"] > 0.0]
-        if usable:
-            out[f"time_ratio{name}"] = round(sum(e["time"] / e["path_seconds"] for e in usable) / len(usable), 4)
+        # Only an episode that arrived has a time to compare: one that did not has the whole episode as its time.
+        arrived = [e for e in chosen if e["reached"]]
+        out[f"ordered_reach_rate{name}"] = round(len(arrived) / len(chosen), 4)
+        if arrived:
+            out[f"time_ratio{name}"] = round(sum(e["time"] / e["ideal_seconds"] for e in arrived) / len(arrived), 4)
     return out
 
 
