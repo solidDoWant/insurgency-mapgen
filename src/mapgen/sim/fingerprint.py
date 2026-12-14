@@ -196,6 +196,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         level1hints,
         level1learned,
         level1observations,
+        level1order,
         weapon_stats,
     )
     from mapgen.sim.level1env import KNOB_NAMES, ROUTE_WIDTH, SETTING_NAMES, URGENCIES  # noqa: PLC0415
@@ -270,6 +271,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         observation: dict[str, Any] = layout["observation"]  # type: ignore[assignment]
         observation["contract"] = level1contract.FIELDS_LAYOUT
         observation["area_features"] = [*areafeatures.FEATURES, *level1contract.AREA_COLUMNS]
+        observation["order"] = level1order.LAYOUT
     if params is not None:
         layout["input_widths"] = level1_input_widths(params)
     # How late level 1's orders reach level 0 changes what an order does, not the network's shape. The gun rows:

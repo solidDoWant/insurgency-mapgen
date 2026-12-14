@@ -60,6 +60,7 @@ from mapgen.sim.level1exam import (
     TablesFor,
     Task,
     _no_tables,
+    give_orders,
     group_inputs,
     play_cell,
     scripted_benchmark,
@@ -419,6 +420,7 @@ def play_recorded(  # noqa: PLR0917
     second seat's goal and team, and its score, kills and deaths are its own."""
     config = replace(config, opponents="goals")
     env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
+    give_orders(env, tasks, seed)
     seat = OPPONENT_TEAM if swapped else LEARNER_TEAM
     if swapped:
         enemy, own = other(env, tasks[0]), learner(env, tasks[1])
