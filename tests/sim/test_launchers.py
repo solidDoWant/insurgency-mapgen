@@ -218,6 +218,22 @@ def test_a_rocket_has_no_gravity_and_no_arming_and_a_grenade_has_server_gravity(
     assert rows()["weapon_standalone+magazine_b"]["arming"]["distance"]["value"] == 0
 
 
+def test_the_settled_launcher_facts_cite_the_static_read_and_no_gap_is_closed_by_a_guess() -> None:
+    table = load_table()
+    for name in ("weapon_rpg7", "weapon_at4"):
+        gravity, touch = table[name]["projectile"]["gravity"], table[name]["arming"]["on_touch"]
+        assert (gravity["value"], touch["value"]) == (0, True)
+        for fact in (gravity, touch):
+            assert "interim" not in fact
+            assert "7681618175" in fact["source"]
+    grenade = table["weapon_m203_he+underbarrel_gp25_he"]
+    assert grenade["projectile"]["gravity"]["value"] == 800
+    assert "interim" not in grenade["projectile"]["gravity"]
+    assert "7681618175" in grenade["projectile"]["gravity"]["source"]
+    for gap in ("arming_from_launch", "grenade_drag", "inside_arming_distance", "switch_time", "reload_time"):
+        assert grenade["gaps"][gap]["ops_issue"] == 3114
+
+
 def test_a_value_not_known_yet_is_a_named_gap_with_its_operator_issue() -> None:
     for row in rows().values():
         assert {"switch_time", "reload_time", "spread_angle"} <= set(row["gaps"])

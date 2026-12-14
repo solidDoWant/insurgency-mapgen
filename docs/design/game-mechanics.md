@@ -1185,7 +1185,7 @@ All numbers are in the theater explosives block, key `<entity>/<key>`. Keys: `De
 | Enfield rifle grenade (`grenade_rifle_enfield`) | 120 | 750 | 0 (impact) | Start speed 2500, no arming delay, carried 5. Underbarrel on the Enfield. |
 | Friendly fire | Explosives hurt teammates (`mp_friendlyfire_explosives 1`). | server cfg | | |
 
-Sources of the launcher rows: the server's own TUG theater (`merged_sha256` in `src/mapgen/sim/launcher_table.json`). The arming distance is `ArmDelay` times `RocketStartSpeed`. The rocket and grenade gravity are the operator's static read of the server library (interim until a live run confirms them). The full per-launcher table is `src/mapgen/sim/launcher_table.json` (`mapgen.sim.launchers`).
+Sources of the launcher rows: the server's own TUG theater (`merged_sha256` in `src/mapgen/sim/launcher_table.json`). The arming distance is `ArmDelay` times `RocketStartSpeed`. The rocket and grenade gravity are the operator's static read of the server library (a source is written beside each). The full per-launcher table is `src/mapgen/sim/launcher_table.json` (`mapgen.sim.launchers`).
 
 What the map changes: whether a blast reaches around a corner, and where a thrown grenade can land. Map evaluation is **yes**. Decision: **in** (decision 72). Frags, launchers, C4 and IEDs, smoke, flash and fire are all modelled. The radius and damage above are fixed facts. Calibration fits only the usage parameters. The bomber-class IED bot (below) is **later**.
 
