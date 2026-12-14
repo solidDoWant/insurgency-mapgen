@@ -243,10 +243,15 @@ class Level2Config:
     # The commander also sees the recent fire its bots perceived, per area (`CommanderObs.recent_fire`). Off
     # leaves the observation and every output as they were.
     recent_fire: bool = False
+    # The kit blocks of the commander's bots (`mapgen.sim.weapon_stats`). Refused: every bot here plays the same
+    # generic rifle with no gun of its own, so a block would describe a weapon the simulator does not play.
+    kit_stats: bool = False
 
     def __post_init__(self) -> None:
         if self.learner not in SIDES:
             raise Level2EnvError(f"learner must be one of {list(SIDES)}")
+        if self.kit_stats:
+            raise Level2EnvError("kit_stats is not played: level-2 bots carry no per-bot gun yet")
         if self.stock_defenders and (self.learner != "attack" or self.opponent_commanded):
             raise Level2EnvError("stock defenders are an uncommanded opponent of the attack learner")
         if self.attackers < 1 or self.defenders < 1 or self.rounds < 1:

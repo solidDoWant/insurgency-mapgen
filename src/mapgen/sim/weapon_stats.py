@@ -44,9 +44,9 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
-from mapgen.sim import kits, level0recoil
+from mapgen.sim import kits, level0recoil, theater_values
 from mapgen.sim.aimed_zoom import DEFAULT_FOV, aimed_fov
-from mapgen.sim.bullet_damage import FULL_HEALTH, health_lost_cells
+from mapgen.sim.bullet_damage import FULL_HEALTH, health_lost, health_lost_cells
 from mapgen.sim.guns import GUNS, RELOAD_UPGRADES, Gun, with_upgrade
 
 SCHEMA_VERSION: Final = 2
@@ -669,7 +669,7 @@ def vector(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) ->
     return np.asarray([out.get(name, 0.0) for name in LAYOUT], dtype=np.float32)
 
 
-def played_vector(doc: Mapping[str, Any], weapon: str, played: Gun, kit: Mapping[str, Any]) -> np.ndarray:
+def gun_vector(doc: Mapping[str, Any], weapon: str, played: Gun, kit: Mapping[str, Any]) -> np.ndarray:
     """The stat vector of `weapon` (bare) as a simulator that plays another gun model for it sees it: the gun
     values (`_gun_values`, ``chamber``, ``drop_partial``) from `played`, and the recoil and spread from `kit`, the
     kit values it reads them from. The other values are `vector`'s."""
@@ -689,6 +689,144 @@ def armour_vector(doc: Mapping[str, Any], item: str | None) -> np.ndarray:
         raise WeaponStatsError(f"the table has no armour item {item!r}")
     factors = [float(gear.get(f"damagehitgroups/hitgroup_{g}", 1.0)) for g in HIT_GROUPS]
     return np.asarray([min(max(f, 0.0), 1.0) * 2 - 1 for f in factors], dtype=np.float32)
+
+
+# The kit block that level 1 and level 2 read for a kit in their view: a known flag, the host weapon's vector, a
+# flag for no underbarrel and the underbarrel weapon's vector. A kit nobody saw is all 0 with the known flag at -1.
+KIT_LAYOUT: Final[tuple[str, ...]] = (
+    "kit_known",
+    *(f"host_{name}" for name in LAYOUT),
+    "underbarrel_none",
+    *(f"underbarrel_{name}" for name in LAYOUT),
+)
+KIT_WIDTH: Final = len(KIT_LAYOUT)
+
+
+def _kit_block(host: np.ndarray, under: np.ndarray | None) -> np.ndarray:
+    """A kit block from the host's vector and the underbarrel's (``None``: no underbarrel)."""
+    flags = np.asarray([1.0, _flag(under is None)], np.float32)
+    if under is None:
+        under = np.zeros(len(LAYOUT), np.float32)
+    else:
+        under = under.copy()
+        under[LAYOUT.index("carriage_underbarrel")] = 1.0
+    return np.concatenate([flags[:1], host, flags[1:], under]).astype(np.float32)
+
+
+def kit_vector(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) -> np.ndarray:
+    """The kit block of `weapon` with `upgrades`, in `KIT_LAYOUT` order, as float32. An upgrade that attaches an
+    underbarrel (``attach_weapon``) fills the underbarrel part with that weapon's vector, its
+    ``carriage_underbarrel`` value set to 1; without one, the underbarrel part is 0 and ``underbarrel_none`` is 1."""
+    configured = configure(doc, weapon, upgrades)
+    under = None if configured.underbarrel is None else vector(doc, configured.underbarrel)
+    return _kit_block(vector(doc, weapon, upgrades), under)
+
+
+def unknown_kit() -> np.ndarray:
+    """The kit block of a kit not seen: all 0, with ``kit_known`` at -1."""
+    out = np.zeros(KIT_WIDTH, np.float32)
+    out[0] = -1.0
+    return out
+
+
+# The columns of `LAYOUT` that `played_vector` fills from what the simulator plays, by the switch that plays them.
+# The engagement model plays the fire cycle, the magazine, the spare magazines, the reloads, the chambered round
+# and whether a reload drops the old magazine for every gun; the bullet-damage switch plays the unarmoured damage
+# curve (no armour is worn); the weapon-spread switch plays the spread cone. Recoil, the aimed zoom, the fire modes,
+# the class, the armoured damage, the rack (no racking) and the mechanic descriptors are not played.
+PLAYED_ALWAYS: Final = (
+    "fire_cycle",
+    "magazine",
+    "spare_magazines",
+    "reload_empty",
+    "reload_tactical",
+    "chamber",
+    "drop_partial",
+)
+PLAYED_DAMAGE: Final = (*(f"damage_chest_none_{d}" for d in DAMAGE_RANGES), *(f"damage_head_{d}" for d in HEAD_RANGES))
+PLAYED_SPREAD: Final = ("spread",)
+# The class whose damage and spread stay 0: the simulator plays one bullet where a shotgun fires pellets.
+_PELLET_CLASSES: Final = frozenset({"shotgun"})
+
+
+def played_columns(*, bullet_damage: bool, weapon_spread: bool) -> tuple[str, ...]:
+    """The `LAYOUT` names that `played_vector` fills under these switches, in layout order."""
+    chosen = set(PLAYED_ALWAYS)
+    if bullet_damage:
+        chosen.update(PLAYED_DAMAGE)
+    if weapon_spread:
+        chosen.update(PLAYED_SPREAD)
+    return tuple(name for name in LAYOUT if name in chosen)
+
+
+def played_vector(
+    doc: Mapping[str, Any],
+    weapon: str,
+    played: Gun,
+    *,
+    bullet_damage: bool,
+    weapon_spread: bool,
+    theater: str = "stock",
+) -> np.ndarray:
+    """The stat vector of the gun the simulator plays for `weapon`, in `LAYOUT` order, as float32: the
+    `played_columns` from `played` (its `mapgen.sim.kits.kit_guns` row), scaled as `vector` scales them, the damage
+    from the hit model of the bullet-damage switch (`mapgen.sim.bullet_damage.health_lost` of `theater`), and every
+    other column 0. A shotgun's damage and spread stay 0. A round-by-round gun's spares are loose rounds, not
+    magazines, so its ``spare_magazines`` stays 0."""
+    if weapon not in doc["weapons"]:
+        raise WeaponStatsError(f"the table has no weapon {weapon!r}")
+    pellets = doc["weapons"][weapon]["class"] in _PELLET_CLASSES
+    empty, tactical = _reloads(played)
+    raw = {
+        "fire_cycle": float(played.cycle or 0.0),
+        "magazine": float(played.magazine or 0),
+        "reload_empty": empty,
+        "reload_tactical": tactical,
+    }
+    if not played.round_by_round:
+        raw["spare_magazines"] = float(played.spares or 0)
+    if weapon_spread and not pellets:
+        raw["spread"] = math.degrees(played.spread)
+    out = {name: _scaled(doc["scales"][name], value) for name, value in raw.items()}
+    out["chamber"] = _flag(played.chamber is True)
+    out["drop_partial"] = _flag(played.drop_partial)
+    if bullet_damage and not pellets:
+        values = theater_values.load()
+        for distance in DAMAGE_RANGES:
+            lost = health_lost(values, weapon, "chest", distance, theater)
+            out[f"damage_chest_none_{distance}"] = min(lost, FULL_HEALTH) / FULL_HEALTH * 2 - 1
+        for distance in HEAD_RANGES:
+            lost = health_lost(values, weapon, "head", distance, theater)
+            out[f"damage_head_{distance}"] = min(lost, FULL_HEALTH) / FULL_HEALTH * 2 - 1
+    return np.asarray([out.get(name, 0.0) for name in LAYOUT], dtype=np.float32)
+
+
+def played_kit_vectors(
+    doc: Mapping[str, Any],
+    weapons: Sequence[str],
+    guns: Sequence[Gun],
+    *,
+    bullet_damage: bool,
+    weapon_spread: bool,
+    theater: str = "stock",
+) -> np.ndarray:
+    """len(weapons) x `KIT_WIDTH`: the kit block of each weapon with the gun the simulator plays for it (`guns`,
+    one per weapon) and no underbarrel, the host part from `played_vector`."""
+    if len(weapons) != len(guns):
+        raise WeaponStatsError("need one played gun per weapon")
+    blocks = [
+        _kit_block(
+            played_vector(doc, weapon, gun, bullet_damage=bullet_damage, weapon_spread=weapon_spread, theater=theater),
+            None,
+        )
+        for weapon, gun in zip(weapons, guns, strict=True)
+    ]
+    return np.stack(blocks) if blocks else np.zeros((0, KIT_WIDTH), np.float32)
+
+
+def kit_fingerprint(doc: Mapping[str, Any]) -> str:
+    """The sha256 of `KIT_LAYOUT` and the table's `fingerprint`: what a network reading kit blocks depends on."""
+    return hashlib.sha256(dumps({"kit_layout": list(KIT_LAYOUT), "table": fingerprint(doc)})).hexdigest()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -722,8 +860,13 @@ __all__ = [
     "HIT_GROUPS",
     "INTERIM_BY_FEED",
     "INTERIM_STAND_INS",
+    "KIT_LAYOUT",
+    "KIT_WIDTH",
     "LAYOUT",
     "LAYOUT_VERSION",
+    "PLAYED_ALWAYS",
+    "PLAYED_DAMAGE",
+    "PLAYED_SPREAD",
     "RECOIL_WEIGHTS",
     "SCHEMA_VERSION",
     "TABLE_FILE",
@@ -735,7 +878,12 @@ __all__ = [
     "constant_scales",
     "fingerprint",
     "gun",
+    "gun_vector",
+    "kit_fingerprint",
+    "kit_vector",
     "load",
+    "played_columns",
+    "played_kit_vectors",
     "played_vector",
     "raw_values",
     "scales",
@@ -743,5 +891,6 @@ __all__ = [
     "stand_in",
     "table",
     "table_json",
+    "unknown_kit",
     "vector",
 ]

@@ -395,7 +395,7 @@ def test_the_columns_the_gun_mode_does_not_play_read_zero(guns: str, played: set
     np.testing.assert_allclose(own[:, _column("fire_cycle")], _expected_scaled("fire_cycle", 0.1), atol=1e-6)
     kit = kit_values.load()["weapons"]
     assert isinstance(kit, dict)
-    whole = weapon_stats.played_vector(_stats_table(), config.weapon, GUN, kit[config.weapon])
+    whole = weapon_stats.gun_vector(_stats_table(), config.weapon, GUN, kit[config.weapon])
     for name in sorted(played):
         np.testing.assert_allclose(own[:, _column(name)], whole[_column(name)], atol=1e-6, err_msg=name)
     if guns == "full":

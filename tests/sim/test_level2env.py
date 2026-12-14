@@ -29,6 +29,7 @@ from mapgen.sim.level2env import (
     CommanderObs,
     Level2Config,
     Level2Env,
+    Level2EnvError,
     Orders,
     area_centers,
     depart_times,
@@ -521,3 +522,8 @@ def test_a_death_that_a_wave_undoes_in_the_same_tick_is_rewarded() -> None:
     assert np.asarray(env.batch.state["alive"])[:, victim].all()
     assert env._reward[0] - plain._reward[0] == pytest.approx([CONFIG.reward.life] * 2)
     clear_loop_cache()
+
+
+def test_the_kit_blocks_are_refused_while_level_two_bots_play_no_gun_of_their_own() -> None:
+    with pytest.raises(Level2EnvError, match="kit_stats"):
+        replace(CONFIG, kit_stats=True)

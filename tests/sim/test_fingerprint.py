@@ -176,6 +176,7 @@ def test_sidecar_sits_beside_the_checkpoint_and_is_byte_identical_across_runs(tm
     [
         ({"position_noise": PositionNoise()}, "observation"),
         ({"team_counts": True}, "observation"),
+        ({"kit_stats": True}, "observation"),
         ({"area_rows": 6}, "observation"),
         ({"heads": True}, "action_heads"),
         ({"urgency": True}, "action_heads"),
@@ -285,3 +286,13 @@ def test_the_loadout_layout_records_the_weapon_stat_vector_layout(monkeypatch: p
     assert compare(stored, fingerprint.level0_fingerprint(config)) == Verdict("retrain", ("observation",))
     # Without the loadout the layout does not depend on the stat table.
     assert "weapon_stats" not in fingerprint.level0_fingerprint(TrainConfig())["layout"]["observation"]
+
+
+def test_the_level1_kit_fingerprint_names_the_played_columns() -> None:
+    plain = fingerprint.level1_fingerprint(Level1Config(kit_stats=True))
+    damage = fingerprint.level1_fingerprint(Level1Config(kit_stats=True, bullet_damage=True))
+    played = plain["layout"]["observation"]["kit_stats"]["played"]
+    assert "fire_cycle" in played
+    assert "damage_chest_none_10" not in played
+    assert "damage_chest_none_10" in damage["layout"]["observation"]["kit_stats"]["played"]
+    assert compare(plain, damage) == Verdict("retrain", ("observation",))

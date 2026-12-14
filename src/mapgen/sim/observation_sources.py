@@ -71,7 +71,7 @@ LEVEL0: Final[dict[str, Source]] = {
     "magazines": OWN,
     "weapon_wait": OWN,
     # The stat vector of its own weapon (`level0loadout.weapon_vectors`): the TUG table's values of the played
-    # weapon (`weapon_stats.played_vector`), its gun row and kit recoil values, and the damage the hit model lands
+    # weapon (`weapon_stats.gun_vector`), its gun row and kit recoil values, and the damage the hit model lands
     # for the drawn ammo, with 0 in the columns the episode does not play. What a player knows of the gun in hand.
     "own_weapon": OWN,
     # A glance at the target's model: the armour vector (`weapon_stats.armour_vector`, the theater's gear hit-group
@@ -149,6 +149,10 @@ LEVEL1: Final[dict[str, Source]] = {
     "flame_heard_bearing": P,
     "flame_heard_distance": P,
     "flame_heard_known": P,
+    # The weapon stat blocks of the gun the bot plays, and of each enemy's gun it saw itself (a teammate's callout
+    # gives a place, not a kit), from `weapon_stats.played_kit_vectors`.
+    "own_kit": OWN,
+    "enemy_kit": M,
 }
 
 LEVEL2: Final[dict[str, Source]] = {

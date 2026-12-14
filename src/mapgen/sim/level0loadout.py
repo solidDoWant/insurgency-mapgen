@@ -87,7 +87,7 @@ def _scaled_damage(lost: Any) -> float:
 def weapon_vectors(weapon: str, gun: Gun | None, guns: str) -> np.ndarray:
     """The stat vector the learner reads for each ammo of `ammo_types()` (one row each, `weapon_stats.LAYOUT`
     order) while it plays `weapon` (with the gun row `gun` in place of its own, as `Level0Config.gun`): the
-    played gun's values (`weapon_stats.played_vector`), and the damage columns of the drawn ammo from the hit model
+    played gun's values (`weapon_stats.gun_vector`), and the damage columns of the drawn ammo from the hit model
     (`mapgen.sim.jaxmotor.hit_model`) that lands its rounds, against a standing target aimed at the chest and at
     the head. Only the columns of `played_columns(guns)` are filled; the others read 0."""
     from mapgen.sim.jaxmotor import hit_model, landing_damage  # noqa: PLC0415
@@ -99,7 +99,7 @@ def weapon_vectors(weapon: str, gun: Gun | None, guns: str) -> np.ndarray:
     assert isinstance(kit, dict)
     # The first call may come while a step is traced; the tables are constant, so compute them as plain numbers.
     with jax.ensure_compile_time_eval():
-        base = weapon_stats.played_vector(doc, weapon, played, kit[weapon])
+        base = weapon_stats.gun_vector(doc, weapon, played, kit[weapon])
         layout = list(weapon_stats.LAYOUT)
         models = {
             g: hit_model(weapons[0], aim_group=g, weapons=weapons, armours=ARMOUR_ITEMS) for g in ("chest", "head")

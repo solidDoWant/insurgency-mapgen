@@ -107,6 +107,11 @@ def flat_input(obs: Observation) -> Any:
         parts.append(own(jnp.asarray(obs.flame_heard_bearing, f) / 180.0))
         parts.append(own(jnp.asarray(obs.flame_heard_distance, f) / UNITS))
         parts.append(own(obs.flame_heard_known))
+    if obs.own_kit is not None:
+        # Only with the kit-stats switch on, so the input keeps its width with it off. The blocks are already
+        # scaled to about -1 to 1.
+        parts.append(own(obs.own_kit))
+        parts.append(own(obs.enemy_kit))
     return jnp.concatenate(parts, axis=-1)
 
 
