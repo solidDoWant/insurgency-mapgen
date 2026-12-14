@@ -85,11 +85,14 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.jaxstock import stock_defenders, stock_params, stock_state, stock_tables
+from mapgen.sim.kitreport import KitReports, kit_stats, reported_counts
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
+from mapgen.sim.level0loadout import ARMOUR_CLASSES
+from mapgen.sim.loadout import ENGAGEMENT_CLASS
 from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_KINDS, GOAL_LEAVE, GOAL_MOVE, GOAL_NONE, GOAL_TAKE, URGENCIES
-from mapgen.sim.policy import DECISION_STEP, TeamObservations
+from mapgen.sim.policy import DECISION_STEP, ENGAGEMENT_CLASSES, TeamObservations
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import ROUND_SERVER, GameSettings, sample_settings
 from mapgen.sim.skill_params import SkillParams
@@ -667,6 +670,9 @@ class CommanderObs(NamedTuple):
     # R x P x `weapon_stats.KIT_WIDTH`: the kit block of each of the commander's bots, the played columns only;
     # None when the config's `kit_stats` is off.
     kit: Any = None
+    # R x P x `kitreport.KIT_REPORT_WIDTH`: each bot's last delivered `kit` report (`mapgen.sim.kitreport`), zeros
+    # before the first; None without the level contract.
+    kit_report: Any = None
 
 
 class CommanderOwn(NamedTuple):
@@ -695,6 +701,7 @@ class CommanderChannels(NamedTuple):
     counterattack: Any
     area: Any
     position: Any
+    kit_report: Any = None
 
 
 class CommanderMap(NamedTuple):
@@ -736,6 +743,7 @@ def observe(knowledge: CommanderKnowledge) -> CommanderObs:
         key=knowledge.key,
         recent_fire=seen.recent_fire,
         kit=own.kit,
+        kit_report=team.kit_report,
     )
 
 
@@ -867,6 +875,8 @@ class _SideState:
     # What the bots' reports said at each tick, and what the commander last got.
     snapshots: list[tuple[float, Report]] = field(default_factory=list)
     reported: Report | None = None
+    # The bots' `kit` report events and what the commander got of them; None without the level contract.
+    kit_reports: KitReports | None = None
 
 
 class Level2Env:
@@ -956,6 +966,7 @@ class Level2Env:
                 commanded,
                 np.full(config.rounds, -1, np.int32),
             )
+        self._start_kit_reports()
         agents_total = len(agents)
         # What each agent's own actions did, over the last step; the kill counts the engagement hook has seen.
         self._credit = np.zeros((3, config.rounds, agents_total), np.float64)
@@ -986,6 +997,44 @@ class Level2Env:
             horizon = self.time - max(KNOB_RANGES["report_delay"][1], self.episode.knobs.report_delay) - 1.0
             while len(side.snapshots) > 2 and side.snapshots[1][0] <= horizon:
                 side.snapshots.pop(0)
+        if self.config.contract:
+            self._send_kit_reports()
+
+    def _start_kit_reports(self) -> None:
+        """With the level contract, each commanded side's `kit` reports, and each bot's engagement and armour class
+        for them. The environment plays no armour."""
+        config = self.config
+        for name, side in self._sides.items():
+            if config.contract and side.commanded:
+                side.kit_reports = KitReports(self.seed, int(name == "defend"), config.rounds, len(side.players))
+        self._engagement = [ENGAGEMENT_CLASSES.index(ENGAGEMENT_CLASS[w]) for w in self.weapons]
+        self._armour = [ARMOUR_CLASSES.index("none")] * len(self.weapons)
+        self._kit_respawns = np.asarray(self.batch.state["respawns"]).copy()
+
+    def _send_kit_reports(self) -> None:
+        """Queue the `kit` report events of this tick: each spawn, each resupply and each pickup that changed a kit."""
+        state = self.batch.state
+        respawns = np.asarray(state["respawns"])
+        spawned = respawns > self._kit_respawns
+        self._kit_respawns = respawns.copy()
+        resupplied = np.asarray(state.get("resupplied", np.zeros_like(spawned)), bool)
+        rounds = self.config.rounds
+        if self._throws:
+            counts = np.asarray(self.batch.hook_state[1]["count"])
+        else:
+            counts = np.zeros((rounds, len(self.weapons), len(KINDS)), np.int32)
+        for side in self._sides.values():
+            if side.kit_reports is None:
+                continue
+            p = side.players
+            stats = kit_stats(counts[:, p], [self._engagement[i] for i in p], [self._armour[i] for i in p])
+            side.kit_reports.send(self.time, stats, spawned[:, p], resupplied[:, p], self.episode.knobs.report_drop)
+
+    def _kit_view(self, side: Side) -> Any:
+        """R x P: the commander's view of its bots' kits, from the `kit` reports delivered by now."""
+        reports = self._sides[side].kit_reports
+        assert reports is not None
+        return reports.deliver(self.time, self.episode.knobs.report_delay)
 
     def _reports(self, side: Side = "attack") -> Report:
         """The commander's picture of its bots (R x P each): losses, sightings, nav area and position, as they were
@@ -1120,6 +1169,7 @@ class Level2Env:
                     # The bots' places as their last reports gave them (`_reports`).
                     area=jnp.asarray(area),
                     position=jnp.asarray(position),
+                    kit_report=jnp.asarray(self._kit_view(side)) if self.config.contract else None,
                 ),
                 map=CommanderMap(
                     time=jnp.full(rounds, self.time, jnp.float32),
@@ -1179,7 +1229,7 @@ class Level2Env:
             row = Orders(**{name: value[r] for name, value in zip(names, new, strict=True)})
             leave = depart_times(row, travel, self.time, jitter)
             depart[r] = np.where(changed[r], leave, depart[r])
-        allowed = self._allowed_utility(new[names.index("utility")], new[names.index("utility_area")], players)
+        allowed = self._allowed_utility(new[names.index("utility")], new[names.index("utility_area")], players, side)
         new[names.index("utility")] = np.where(allowed, new[names.index("utility")], UTILITY_NONE)
         new[names.index("utility_area")] = np.where(allowed, new[names.index("utility_area")], -1)
         for k, value in enumerate(new):
@@ -1187,16 +1237,24 @@ class Level2Env:
         own[f"state.{team}.{len(names)}"] = depart.astype(np.float32)
 
     def _allowed_utility(
-        self, utility: np.ndarray[Any, Any], area: np.ndarray[Any, Any], players: np.ndarray[Any, Any]
+        self,
+        utility: np.ndarray[Any, Any],
+        area: np.ndarray[Any, Any],
+        players: np.ndarray[Any, Any],
+        side: Side = "attack",
     ) -> np.ndarray[Any, Any]:
         """R x P: whether each bot's utility order stands. It stands when the stage has that kind of
-        explosive on, the bot still carries one and the order names an area of the map."""
+        explosive on, the bot still carries one and the order names an area of the map. With the level contract,
+        "carries one" is what the bot's last delivered `kit` report says, never its true count."""
         allowed = np.zeros(np.shape(utility), dtype=bool)
         if not self._throws:
             return allowed
         on = np.asarray(self.explosives.enabled())
         kind = np.clip(utility.astype(np.int64) - 1, 0, len(KINDS) - 1)
-        carried = np.asarray(self.batch.hook_state[1]["count"])[:, players, :]
+        if self.config.contract:
+            carried = reported_counts(self._kit_view(side))
+        else:
+            carried = np.asarray(self.batch.hook_state[1]["count"])[:, players, :]
         held = np.take_along_axis(carried, kind[..., None], axis=2)[..., 0] > 0
         known = np.isin(area, np.asarray(sorted(self._area_index)))
         stands: np.ndarray[Any, Any] = (utility > UTILITY_NONE) & (utility <= len(KINDS)) & on[kind] & held & known
@@ -1381,6 +1439,8 @@ class Level2Env:
         arrays["env.kills_seen"] = self._kills_seen.copy()
         arrays["env.before_area"], arrays["env.before_stage"] = (a.copy() for a in self._before)
         arrays["env.last_stage"], arrays["env.stage_began"] = self._last_stage.copy(), self._stage_began.copy()
+        if self.config.contract:
+            arrays["env.kit_respawns"] = self._kit_respawns.copy()
         sides: dict[str, Any] = {}
         for name, side in self._sides.items():
             arrays[f"side.{name}.ordered_stage"] = side.ordered_stage.copy()
@@ -1398,6 +1458,8 @@ class Level2Env:
                 "pending": [[due, decision] for due, _, decision in side.pending],
                 "reported": side.reported is not None,
             }
+            if side.kit_reports is not None:
+                sides[name]["kit_reports"] = self._save_kit_reports(arrays, f"side.{name}.kit", side.kit_reports)
         meta = {
             "map": self.sim_map.map_name,
             "stage": self.config.stage.name,
@@ -1441,6 +1503,8 @@ class Level2Env:
         self._kills_seen = arrays["env.kills_seen"].copy()
         self._before = (arrays["env.before_area"].copy(), arrays["env.before_stage"].copy())
         self._last_stage, self._stage_began = arrays["env.last_stage"].copy(), arrays["env.stage_began"].copy()
+        if self.config.contract:
+            self._kit_respawns = arrays["env.kit_respawns"].copy()
         for name, side in self._sides.items():
             info = meta["sides"][name]
             side.ordered_stage = arrays[f"side.{name}.ordered_stage"].copy()
@@ -1450,6 +1514,8 @@ class Level2Env:
                 for i, t in enumerate(info["snapshot_times"])
             ]
             side.reported = self._load_report(arrays, f"side.{name}.reported") if info["reported"] else None
+            if side.kit_reports is not None:
+                self._load_kit_reports(arrays, f"side.{name}.kit", info["kit_reports"], side.kit_reports)
             side.pending = [
                 (
                     float(due),
@@ -1466,6 +1532,27 @@ class Level2Env:
             ]
         self._reward[:] = 0.0
         self._credit[:] = 0.0
+
+    @staticmethod
+    def _save_kit_reports(arrays: dict[str, np.ndarray[Any, Any]], prefix: str, reports: KitReports) -> dict[str, Any]:
+        arrays[f"{prefix}.delivered"] = reports.delivered.copy()
+        if reports.kit is not None:
+            arrays[f"{prefix}.kit"] = reports.kit.copy()
+        for i, (_, kept, stats) in enumerate(reports.queue):
+            arrays[f"{prefix}.queue.{i}.kept"], arrays[f"{prefix}.queue.{i}.stats"] = kept.copy(), stats.copy()
+        return {"batches": reports.batches, "times": [t for t, _, _ in reports.queue], "kit": reports.kit is not None}
+
+    @staticmethod
+    def _load_kit_reports(
+        arrays: dict[str, np.ndarray[Any, Any]], prefix: str, info: dict[str, Any], reports: KitReports
+    ) -> None:
+        reports.delivered = arrays[f"{prefix}.delivered"].copy()
+        reports.kit = arrays[f"{prefix}.kit"].copy() if info["kit"] else None
+        reports.batches = int(info["batches"])
+        reports.queue = [
+            (float(t), arrays[f"{prefix}.queue.{i}.kept"].copy(), arrays[f"{prefix}.queue.{i}.stats"].copy())
+            for i, t in enumerate(info["times"])
+        ]
 
     @staticmethod
     def _load_report(arrays: dict[str, np.ndarray[Any, Any]], prefix: str) -> Report:

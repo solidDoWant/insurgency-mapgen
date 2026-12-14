@@ -240,6 +240,8 @@ LEVEL2: Final[dict[str, Source]] = {
     "recent_fire": P,
     # The kit block of each of the commander's own bots, from `weapon_stats.played_kit_vectors`.
     "kit": OWN,
+    # Each bot's last delivered `kit` report: the team channel, after `report_delay`.
+    "kit_report": T,
 }
 
 REGISTRIES: Final[dict[str, tuple[type[NamedTuple], dict[str, Source]]]] = {
