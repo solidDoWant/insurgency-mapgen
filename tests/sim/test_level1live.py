@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import jax.numpy as jnp
@@ -158,3 +159,36 @@ def test_a_level0_that_throws_nothing_scores_no_throw() -> None:
     for rec in _fought(Level0Plug(scripted_level0)):
         assert rec.throw_share is not None
         assert float(rec.throw_share.sum()) == 0.0
+
+
+def _scored_throw(drop_step: int, holder_area_index: int) -> float:
+    """Score one grenade ordered at area id 20 (index 1); a negative `drop_step` means it is never dropped."""
+    steps = 4
+    zeros = np.zeros((steps, 1, 1), dtype=np.int32)
+    slot_state = zeros.copy()
+    slot_state[1:] = 1
+    slot_drop = zeros - 1
+    if drop_step >= 0:
+        slot_drop[drop_step] = 0
+    stack = {
+        "slot_state": slot_state,
+        "slot_tick": zeros + 5,
+        "slot_agent": zeros,
+        "slot_target": zeros + 1,
+        "slot_drop": slot_drop,
+        "slot_release": zeros + 5,
+        "slot_blast": zeros + 9,
+        "area_index": zeros + holder_area_index,
+    }
+    recorder = object.__new__(Recorder)
+    recorder._hook = SimpleNamespace(policies=SimpleNamespace(_ids=np.array([10, 20, 30])))
+    share = np.zeros((steps, 1, 1))
+    dwell = np.zeros((steps, 1, 1))
+    recorder._thrown(stack, share, dwell)
+    return float(share.sum())
+
+
+def test_a_grenade_dropped_at_its_holders_death_scores_by_the_area_the_holder_fell_in() -> None:
+    assert _scored_throw(drop_step=2, holder_area_index=0) == 0.0
+    assert _scored_throw(drop_step=2, holder_area_index=1) == 1.0
+    assert _scored_throw(drop_step=-1, holder_area_index=0) == 1.0
