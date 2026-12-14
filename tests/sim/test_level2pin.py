@@ -16,6 +16,7 @@ from mapgen.sim.level1pin import Level0Spec
 from mapgen.sim.level2pin import (
     Level2PinError,
     LowerLevels,
+    _current_level1,
     parse_lower_levels,
     pin_level1,
     pin_lower_levels,
@@ -147,8 +148,8 @@ def test_the_level2_keys_are_scripted_or_a_path_and_a_hash() -> None:
     for bad in ({"level1": {"path": "a"}}, {"level0": 3}, {"level2": "scripted"}):
         with pytest.raises(Level2PinError):
             parse_lower_levels(bad)
-    with pytest.raises(ValueError, match="level2"):
-        TrainConfig(level2={"level1": 3})
+    with pytest.raises(Level2PinError, match="must be `scripted`"):
+        TrainConfig(curriculum="level2", level2={"level1": 3})
     with pytest.raises(ValueError, match="curriculum: level2"):
         TrainConfig(level2={"level1": "scripted"})
 
@@ -157,12 +158,15 @@ def test_a_level2_run_refuses_a_wrong_hash_before_it_plays(tmp_path: Path) -> No
     spec = _level1(tmp_path)
     config = tmp_path / "config.yaml"
     config.write_text(
-        f"curriculum: level2\nlevel2:\n  level1:\n    path: {spec.path}\n    sha256: {'0' * 64}\n", encoding="utf-8"
+        f"curriculum: level2\nlevel2:\n  level1:\n    path: {spec.path}\n    sha256: '{'f' * 64}'\n", encoding="utf-8"
     )
     run = tmp_path / "run"
-    with pytest.raises(Level2PinError, match="sha256"):
+    with pytest.raises(Level2PinError, match=r"has sha256 \w+, but the config pins"):
         curriculum_run.train_curriculum(run, config=config)
     assert not (run / "train.pid").exists()
+    refused = json.loads((run / "run.json").read_text())
+    assert refused["level1"]["check"] == "retrain"
+    assert refused["level1"]["reason"] == "the file differs from the pinned sha256"
 
 
 def test_a_level2_run_records_a_checked_checkpoint_and_stops_because_no_network_is_read_yet(tmp_path: Path) -> None:
@@ -175,3 +179,64 @@ def test_a_level2_run_records_a_checked_checkpoint_and_stops_because_no_network_
     with pytest.raises(Level2PinError, match="no function reads"):
         curriculum_run.train_curriculum(run, config=config)
     assert json.loads((run / "run.json").read_text())["level1"]["sha256"] == spec.sha256
+
+
+def test_each_refusal_carries_its_record_for_run_json(tmp_path: Path) -> None:
+    layout = _level1(tmp_path / "a", lambda d: d["layout"]["action_heads"].update(slots=99))
+    with pytest.raises(Level2PinError) as refused:
+        pin_lower_levels(LowerLevels(level1=layout), level1_examiner=_no_exams)
+    assert refused.value.records["level1"]["check"] == "retrain"
+    assert refused.value.records["level1"]["fields"] == ["action_heads"]
+    assert refused.value.records["level0"] == {"source": "scripted"}
+    missing = _level1(tmp_path / "b")
+    assert missing.path is not None
+    fingerprint.sidecar_path(missing.path).unlink()
+    with pytest.raises(Level2PinError) as refused:
+        pin_lower_levels(LowerLevels(level1=missing), level1_examiner=_no_exams)
+    assert refused.value.records["level1"]["reason"] == "no fingerprint file"
+    stale = _level1(tmp_path / "c", lambda d: d["models"].update(exam=d["models"]["exam"] + 1))
+    with pytest.raises(Level2PinError) as refused:
+        pin_lower_levels(LowerLevels(level1=stale), level1_examiner=lambda path: ["win_rate"])
+    assert refused.value.records["level1"]["check"] == "reexamine-failed"
+    assert refused.value.records["level1"]["failing"] == ["win_rate"]
+    no_orders = TrainConfig(hidden=8)
+    path = tmp_path / "d" / "step-00000001.msgpack"
+    path.parent.mkdir()
+    params: Any = initial_params(level0_net(no_orders), no_orders)
+    path.write_bytes(bytes(serialization.to_bytes({"params": params, "step": 1})))
+    fingerprint.write_sidecar(path, fingerprint.level0_fingerprint(no_orders, params))
+    spec = Level0Spec(path, hashlib.sha256(path.read_bytes()).hexdigest())
+    with pytest.raises(Level2PinError) as refused:
+        pin_lower_levels(LowerLevels(level0=spec), level0_examiner=_no_exams)
+    assert refused.value.records["level0"]["check"] == "retrain"
+    assert "order" in refused.value.records["level0"]["reason"]
+
+
+def test_a_level1_checkpoint_trained_over_another_level0_is_refused(tmp_path: Path) -> None:
+    pinned, below = _level0(tmp_path / "a")
+    over_scripted = _level1(tmp_path / "b")
+    with pytest.raises(Level2PinError, match="different level 0") as refused:
+        pin_lower_levels(
+            LowerLevels(level1=over_scripted, level0=pinned), level1_examiner=_no_exams, level0_examiner=_no_exams
+        )
+    assert refused.value.records["level1"]["reason"] == "trained over another level 0"
+    over_pinned = _level1(tmp_path / "c", level0=below)
+    records = pin_lower_levels(
+        LowerLevels(level1=over_pinned, level0=pinned), level1_examiner=_no_exams, level0_examiner=_no_exams
+    )
+    assert records["level1"]["check"] == "ok"
+    with pytest.raises(Level2PinError, match="different level 0"):
+        pin_lower_levels(LowerLevels(level1=over_pinned), level1_examiner=_no_exams)
+
+
+def test_a_level0_with_a_throw_head_under_the_level1_checkpoint_is_rebuilt() -> None:
+    config = TrainConfig(hidden=8, orders=True)
+    params: Any = initial_params(level0_net(config), config)
+    below = fingerprint.level0_fingerprint(
+        config,
+        {"level0": params, "throw": {"params": {"Dense_0": _kernel(17), "Dense_1": _kernel(4)}}},
+        throw_head=True,
+    )
+    stored = fingerprint.level1_fingerprint(Level1Config(), below, _level1_params())
+    current = _current_level1(stored)
+    assert fingerprint.compare(stored, current).action == "ok"

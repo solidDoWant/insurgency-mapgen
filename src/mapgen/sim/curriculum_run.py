@@ -91,7 +91,12 @@ def train_curriculum(
         raise TrainerError("the config does not name a curriculum")
     if settings.curriculum == "level2":
         # The lower levels are checked before anything plays; both records go to `run.json`.
-        records = level2pin.pin_lower_levels(level2pin.parse_lower_levels(settings.level2))
+        try:
+            records = level2pin.pin_lower_levels(level2pin.parse_lower_levels(settings.level2))
+        except level2pin.Level2PinError as error:
+            # A refused checkpoint is recorded before the run stops, so the dashboard can show it as stale.
+            level2pin.record_lower_levels(run_dir, error.records)
+            raise
         level2pin.record_lower_levels(run_dir, records)
         if any(r["source"] != "scripted" for r in records.values()):
             raise level2pin.Level2PinError(
