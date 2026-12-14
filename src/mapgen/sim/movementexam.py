@@ -49,7 +49,11 @@ from mapgen.sim.terrain import edge_terrain
 # 5: a ladder link adds its time in whole steps to the route's allowance, so ladder episodes have other lengths
 # and goals.
 # 6: with orders, the exam adds how well the ordered speed and stance are held and the time over the path.
-SCHEMA_VERSION: Final = 6
+# 7: with ladder episodes, the exam adds the number of distinct ladders behind them (`ladders_distinct`, and
+# `ladders_<map>` for each map) and `ladder_small_sample`.
+SCHEMA_VERSION: Final = 7
+# A ladder rule judged on fewer distinct ladders than this (over all maps of the exam side) is a too small sample.
+LADDER_MIN_DISTINCT: Final = 2
 # A step holds the ordered speed when the bot's ground speed is within this share of it.
 SPEED_TOLERANCE: Final = 0.15
 # The eye height halfway between standing and crouched: a lower eye is a crouched bot.
@@ -99,6 +103,23 @@ def route_terrain(region: Any, areas: list[int]) -> str:
         delta = np.asarray(region.centers[b], float) - np.asarray(region.centers[a], float)
         found.add(edge_terrain(kinds.get((a, b), "walk"), float(delta[2]), float(np.hypot(delta[0], delta[1]))))
     return max(found, key=TERRAIN_KINDS.index)
+
+
+def map_label(region: Any) -> str:
+    """The name a map's ladders are counted under: a region's stock map, or `micro` for a micro-map."""
+    return str(region.map_name) if isinstance(region, Region) else "micro"
+
+
+def ladder_keys(region: Any, areas: list[int]) -> list[str]:
+    """The ladders (the ladder edges, both directions as one) between consecutive `areas`, as `<map>:<x>,<y>,<z>/...`
+    from the whole-unit centres of the two areas, so the same ladder has one key in every region around it."""
+    kinds = getattr(region, "edge_kinds", {})
+    keys: set[str] = set()
+    for a, b in itertools.pairwise(areas):
+        if a != b and kinds.get((a, b)) == "ladder":
+            ends = sorted(",".join(str(round(float(v))) for v in region.centers[i]) for i in (a, b))
+            keys.add(f"{map_label(region)}:{ends[0]}/{ends[1]}")
+    return sorted(keys)
 
 
 def _area_walk(region: Any, points: np.ndarray) -> list[int]:
@@ -211,6 +232,15 @@ def play(
     return [
         {
             "kind": kinds[i],
+            **(
+                {
+                    "ladders": ladder_keys(
+                        maps[int(map_ids[i])], _area_walk(maps[int(map_ids[i])], route[i, : goal_index[i] + 1])
+                    )
+                }
+                if kinds[i] == "ladder"
+                else {}
+            ),
             # Only a ladder episode on a region says which side of the real/micro line it is on.
             **({"real_map": True} if kinds[i] == "ladder" and isinstance(maps[int(map_ids[i])], Region) else {}),
             "start_distance": float(start_distance[i]),
@@ -330,9 +360,10 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
             if chosen:
                 out[f"episodes_{suffix}"] = float(len(chosen))
                 out[f"reach_rate_{suffix}"] = round(sum(e["reached"] for e in chosen) / len(chosen), 4)
+    out.update(_ladder_counts(episodes))
     out.update(_order_scores(episodes))
     out["reach_radius"] = REACH_RADIUS
-    if with_blocks or any("gait" in e for e in episodes):
+    if with_blocks or any("gait" in e or "ladders" in e for e in episodes):
         out["schema_version"] = float(SCHEMA_VERSION)
     ranged = ranges.summarise(
         [ranges.RangeEpisode(e["start_distance"], reached=e["reached"]) for e in episodes if "start_distance" in e],
@@ -342,6 +373,19 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
     )
     out.update({k: v for k, v in ranged.items() if v is not None})
     return dict(sorted(out.items()))
+
+
+def _ladder_counts(episodes: list[dict[str, Any]]) -> dict[str, float]:
+    """With ladder episodes: `ladders_distinct`, the number of different ladders they cross over all maps,
+    `ladders_<map>` for each map (`map_label`), and `ladder_small_sample`, 1 when there are fewer than
+    `LADDER_MIN_DISTINCT` of them: a ladder rule is then judged on too few ladders. Nothing without ladder episodes."""
+    keys = {k for e in episodes for k in e.get("ladders", ())}
+    if not any(e["kind"] == "ladder" for e in episodes):
+        return {}
+    out = {"ladders_distinct": float(len(keys)), "ladder_small_sample": float(len(keys) < LADDER_MIN_DISTINCT)}
+    for label in sorted({k.split(":", 1)[0] for k in keys}):
+        out[f"ladders_{label}"] = float(sum(k.startswith(f"{label}:") for k in keys))
+    return out
 
 
 def _order_scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
@@ -404,6 +448,7 @@ def sit(
 __all__ = [
     "FALL_MARGIN",
     "LADDER_EXAM_SHARE",
+    "LADDER_MIN_DISTINCT",
     "LADDER_MIN_EPISODES",
     "REACH_MARGIN",
     "SCHEMA_VERSION",

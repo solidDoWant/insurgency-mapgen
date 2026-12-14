@@ -114,6 +114,9 @@ class ExamRule:
     min_count: int = 1
     # True: a rule with too few episodes keeps the stage from passing (it is still reported as not measured).
     required: bool = False
+    # An exam key that is 1 when the rule is judged on too small a sample (too few distinct ladders, say). The
+    # verdict stays what the rule gives; the result only carries the mark.
+    sample_key: str | None = None
 
     def measured(self, exam: Mapping[str, Any]) -> bool:
         """False when the rule has a `count_key` and the exam's policy entry has too few such episodes."""
@@ -587,6 +590,8 @@ class StageDeclaration:
                     "reference": rule.reference_used(by_key, exam, warm),
                     "band": exam_score(exam, rule.split, "spread", rule.metric),
                 }
+                if rule.sample_key and exam_score(exam, rule.split, "policy", rule.sample_key) == 1.0:
+                    entry["small_sample"] = True
             results.append(entry)
         return results
 
@@ -714,6 +719,7 @@ def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
             unused=unused(kind),
             min_count=LADDER_MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS and ladder_training else 1,
             required=kind in UNUSED_TERRAIN_KINDS and ladder_training,
+            sample_key="ladder_small_sample" if kind in UNUSED_TERRAIN_KINDS else None,
         )
         for kind in TERRAIN_KINDS
         for name, margin in (("reach_rate", -REACH_MARGIN), ("time", -TIME_MARGIN), ("fall_rate", -FALL_MARGIN))
