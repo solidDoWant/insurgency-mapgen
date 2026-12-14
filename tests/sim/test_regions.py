@@ -13,11 +13,15 @@ import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import regions as regions_module
+from mapgen.sim.calibrate import HELD_OUT, SPLIT_SEED, split
 from mapgen.sim.level0env import Level0Config, reset, rollout, scores, scripted_policy
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regions import (
+    CALIBRATION_HELD_OUT_MAPS,
+    REGION_HELD_OUT_MAPS,
     STOCK_MAPS,
+    WORKSHOP_MAPS,
     RegionError,
     RegionSource,
     held_out_maps,
@@ -78,7 +82,28 @@ def test_the_calibration_held_out_maps_are_four_of_the_stock_maps() -> None:
     held = held_out_maps()
     assert len(held) == 4
     assert held < set(STOCK_MAPS)
-    assert held == held_out_maps(list(reversed(STOCK_MAPS)))
+    assert held_out_maps(list(STOCK_MAPS)) == held_out_maps(list(reversed(STOCK_MAPS)))
+
+
+def _seeded_four(names: list[str]) -> set[str]:
+    # The seeded split the pinned sets replace: seed 1, four held out.
+    return {str(n) for n in np.random.default_rng(1).permutation(sorted(names))[:4]}
+
+
+def test_each_pinned_held_out_set_equals_the_seeded_split_it_replaces() -> None:
+    twelve = [n for n in STOCK_MAPS if n != "buhriz_coop"]
+    assert _seeded_four(list(STOCK_MAPS)) == REGION_HELD_OUT_MAPS
+    assert _seeded_four(twelve) == CALIBRATION_HELD_OUT_MAPS
+    assert held_out_maps() == REGION_HELD_OUT_MAPS
+
+
+def test_adding_a_corpus_map_does_not_change_the_held_out_maps() -> None:
+    grown = [*STOCK_MAPS, *WORKSHOP_MAPS]
+    assert held_out_maps(grown) == held_out_maps(list(STOCK_MAPS)) == REGION_HELD_OUT_MAPS
+    assert held_out_maps() == REGION_HELD_OUT_MAPS
+    twelve = [n for n in STOCK_MAPS if n != "buhriz_coop"]
+    assert split([*twelve, *WORKSHOP_MAPS], SPLIT_SEED, HELD_OUT)[1] == sorted(CALIBRATION_HELD_OUT_MAPS)
+    assert not set(WORKSHOP_MAPS) & (set(STOCK_MAPS) | REGION_HELD_OUT_MAPS | CALIBRATION_HELD_OUT_MAPS)
 
 
 def test_a_region_has_height_differences_and_stairs() -> None:
@@ -311,3 +336,11 @@ def test_sources_of_the_same_folder_are_read_once_per_process(tmp_path: Path, mo
         assert len(reads) == 2
     finally:
         regions_module.clear_memory()
+
+
+def test_level_two_holds_out_the_calibration_maps(tmp_path: Path) -> None:
+    from mapgen.sim.level2stage import _stock_paths  # noqa: PLC0415
+
+    training, held = _stock_paths(tmp_path)
+    assert {Path(p).stem for p in held} == CALIBRATION_HELD_OUT_MAPS
+    assert {Path(p).stem for p in training} == set(STOCK_MAPS) - CALIBRATION_HELD_OUT_MAPS - {"buhriz_coop"}

@@ -86,6 +86,22 @@ STOCK_MAPS: Final = (
     "tell_coop",
     "verticality_coop",
 )
+# Two held-out sets, each pinned by name so that adding a map to the corpus never changes them. Runs and fits made
+# before and after an addition stay comparable. The first is the bot training regions' (the seeded split of the
+# thirteen stock maps); the second is the calibration fit's and level 2's (the seeded split of the twelve stock maps
+# without buhriz_coop).
+REGION_HELD_OUT_MAPS: Final = frozenset({"contact_coop", "ministry_coop", "siege_coop", "sinjar_coop"})
+CALIBRATION_HELD_OUT_MAPS: Final = frozenset({"heights_coop", "revolt_coop", "siege_coop", "verticality_coop"})
+# The workshop ladder maps. They are a training-only role: they never join the calibration's fit or its held-out
+# set, and the generator does not learn from them. Their game modes and scale differ from the stock coop maps.
+WORKSHOP_MAPS: Final = (
+    "crash_course",
+    "cs_assault",
+    "hard_rain",
+    "iron_express",
+    "karkar_b11",
+    "the_sacrifice",
+)
 # Walking distance, in units, from the anchor area to the farthest area of a region.
 RADIUS: Final = 600.0
 # The most areas of a region, nearest to the anchor first, and the fewest a region may have.
@@ -334,11 +350,18 @@ class RegionSource:
         return [bool(bits[index[a], index[b]] or bits[index[b], index[a]]) for a, b in pairs]
 
 
-def held_out_maps(names: Collection[str] = STOCK_MAPS) -> frozenset[str]:
-    """The maps of `names` the calibration holds out of its fit."""
-    from mapgen.sim.calibrate import HELD_OUT, SPLIT_SEED, split  # noqa: PLC0415 - heavy import, needed only here
+def held_out_maps(names: Collection[str] | None = None) -> frozenset[str]:
+    """The maps the bot training regions hold out: the pinned set, or, for an explicit list of `names`, the
+    pinned maps among them (the seeded split of the list when it holds none of them, or only them)."""
+    if names is None:
+        return REGION_HELD_OUT_MAPS
+    pinned = REGION_HELD_OUT_MAPS & set(names)
+    if pinned and set(names) - pinned:
+        return frozenset(pinned)
+    from mapgen.sim.calibrate import HELD_OUT, SPLIT_SEED  # noqa: PLC0415 - heavy import, needed only here
 
-    return frozenset(split(sorted(names), SPLIT_SEED, HELD_OUT)[1])
+    order = [str(n) for n in np.random.default_rng(SPLIT_SEED).permutation(sorted(names))]
+    return frozenset(order[: min(HELD_OUT, max(len(order) - 1, 0))])
 
 
 def _region(
@@ -1044,13 +1067,16 @@ def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> 
 
 
 __all__ = [
+    "CALIBRATION_HELD_OUT_MAPS",
     "CHECK_SUFFIX",
     "LONG_MAX_AREAS",
     "LONG_RADIUS",
     "MAX_AREAS",
     "MIN_AREAS",
     "RADIUS",
+    "REGION_HELD_OUT_MAPS",
     "STOCK_MAPS",
+    "WORKSHOP_MAPS",
     "Region",
     "RegionError",
     "RegionSource",
