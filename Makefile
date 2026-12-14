@@ -199,6 +199,7 @@ SIM_6_TESTS += tests/sim/test_level1setupvalue.py
 SIM_6_TESTS += tests/sim/test_micromap_ladders.py
 SIM_6_TESTS += tests/sim/test_movement_extra_regions.py
 SIM_6_TESTS += tests/sim/test_movement_stop_distance.py
+SIM_6_TESTS += tests/sim/test_level0draw.py
 SIM_6_TESTS += tests/sim/test_play_loop.py
 SIM_6_TESTS += tests/sim/test_positional_routes.py
 SIM_6_TESTS += tests/sim/test_program_constants.py
