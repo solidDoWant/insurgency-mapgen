@@ -170,7 +170,7 @@ After each exam of a stage that fires (its exam reports a fire rate for the scri
 
 ## The level-2 training environment
 
-The urgency head is retired by the layering rule (`SPEC.md`, principle 6): level 0 will take no urgency, and the switch will not reach it. The text below is the current behaviour.
+The urgency head is retired by the layering rule (`SPEC.md`, principle 6): level 0 will take no urgency, and urgency from level 2 will sit behind `Level1Config.contract`, not in this head. The text below is the current behaviour.
 
 With `Level1Config.urgency` on (off by default), `Action.urgency` (R x L, one of `URGENCIES`: 0, 0.5, 1) is the urgency of each order. It is kept with the goal and reaches level 0 in `IntentArrays.urgency`; only the scripted level 0 gets it for now, and its controllers ignore it. A learned level 0 does not read it yet: the level-0 function of the level-1 environment takes intents, and nothing builds the learned bot's `obs.urgency` from them. `set_action` clips each urgency to [0, 1] and refuses NaN. Off, `Action.urgency` and `IntentArrays.urgency` are None and nothing changes. `AreaNet(urgency=True)` adds the Urgency head (three logits, no mask) as a third output, and `LearnedLevel1Policy` takes its argmax. `ScriptedLevel1Policy` sends 0.5 for every order. Level 1 has no reward term for urgency.
 
