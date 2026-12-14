@@ -35,3 +35,13 @@ def test_the_page_shows_the_intent_error_and_its_alert(tmp_path: Path) -> None:
     assert "Intent error" in html
     assert "path error: 12.5" in html
     assert "alert: True" in html
+
+
+def test_the_page_labels_every_removed_tactic_row(tmp_path: Path) -> None:
+    path = tmp_path / RESULTS
+    path.parent.mkdir(parents=True)
+    keys = ("exposure", "misses", "grenade_landing", "intent_error")
+    path.write_text(json.dumps({"observations": {"mid": {k: {"not_measured": k} for k in keys}}}), encoding="utf-8")
+    html = observations_section(tmp_path)
+    for label in ("Exposure", "Missed rounds", "Grenade landing", "Intent error"):
+        assert f"<td>{label}</td>" in html

@@ -3,8 +3,8 @@
 It is information only. No level-1 reward and no pass rule reads it (`SPEC.md`, layering rule). It measures two
 things for the learner's living bots, from the order and the bot's state at each step:
 
-- the path error: the distance in the ground plane from the bot to the straight line between where it stood when
-  the move point was ordered and the move point;
+- the path error: the distance from the bot to the route point that level 0 itself is graded against
+  (`level0env`), so a bot that goes round a corner along the route has no error;
 - the aim error: the angle between the bot's view and the bearing to the ordered aim point.
 
 `alert` says whether a measure is over the level-0 exam's limit, or grew by more than `MAX_GROWTH` since the
@@ -25,27 +25,20 @@ MEASURES: Final = ("path_error", "aim_error")
 
 @dataclass(frozen=True)
 class IntentTrace:
-    """T steps of A agents. `ordered_point` and `aim_point` are NaN where the order has none; `order_origin` is
-    where the bot stood when the move point was ordered. Positions and points are (T, A, 3), `view_yaw` is in
-    degrees (T, A)."""
+    """T steps of A agents. `route_point` and `aim_point` are NaN where the order has none. Positions and points are
+    (T, A, 3), `view_yaw` is in degrees (T, A)."""
 
     position: np.ndarray[Any, Any]
-    order_origin: np.ndarray[Any, Any]
-    ordered_point: np.ndarray[Any, Any]
+    route_point: np.ndarray[Any, Any]
     aim_point: np.ndarray[Any, Any]
     view_yaw: np.ndarray[Any, Any]
 
 
 def path_errors(trace: IntentTrace, live: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
-    """The path error in units of each (step, agent) where `live` holds and a move point is ordered."""
-    start, end, here = (
-        np.asarray(x, float)[..., :2] for x in (trace.order_origin, trace.ordered_point, trace.position)
+    """The path error in units of each (step, agent) where `live` holds and a route point is given."""
+    error = np.linalg.norm(
+        np.asarray(trace.position, float)[..., :2] - np.asarray(trace.route_point, float)[..., :2], axis=-1
     )
-    line = end - start
-    length2 = (line * line).sum(axis=-1)
-    along = np.where(length2 > 0.0, ((here - start) * line).sum(axis=-1) / np.where(length2 > 0.0, length2, 1.0), 0.0)
-    nearest = start + np.clip(along, 0.0, 1.0)[..., None] * line
-    error = np.linalg.norm(here - nearest, axis=-1)
     return np.asarray(error[np.asarray(live, bool) & ~np.isnan(error)])
 
 

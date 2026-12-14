@@ -432,6 +432,10 @@ The exam observations put names on what the bots did. They are information only.
 | Clear a room | For take goals: enemies killed in X before X was taken, and damage taken on the way. |
 | Hold an angle | For hold goals: the share of enemies that entered the bot's sight that it saw before they saw it. |
 | Peeks | The peek rate per minute, and the time in enemy sight per episode. |
+| Exposure | Seconds in enemy sight per episode, and their share of the bot's living seconds. |
+| Misses | Rounds fired (from the shot counter) and rounds that hit; the share that missed. |
+| Grenade landing | Per throw: the share of the blast at the target and the seconds the grenade lay before the blast. |
+| Intent error | The distance of the bot from level 0's route point and the angle of its view from the ordered aim point, with an alert (over the level-0 exam limits, or more than 25% over the earlier checkpoint). |
 | Progress under fire (contract switch, reserved) | A take or move route crosses the sight line of one shooting opponent, at u = 0 and u = 1. The path progress in the first 10 s, the goal-done rate and the damage taken. Rule 8 grades the first two. |
 | Utility orders (contract switch, reserved) | The share of utility orders done, and the time to done. |
 | Explosive share (contract switch, reserved) | The share of kits with explosives, for each class. |

@@ -49,8 +49,10 @@ class Recording:
     damage_taken: np.ndarray[Any, Any] | None = None
     suppressed: np.ndarray[Any, Any] | None = None
     round_over: np.ndarray[Any, Any] | None = None
-    # Rounds that hit (T x A, bool); the share of a thrown grenade's blast at its target and the seconds it lay on
-    # the ground before the blast (T x A, read at the steps of a throw); level 0's output against the order.
+    # Rounds fired and rounds that hit in each step (T x A, counts; a step may fire several rounds); the share
+    # of a thrown grenade's blast at its target and the seconds it lay on the ground before the blast (T x A, read
+    # at the steps of a throw); level 0's output against the order.
+    rounds: np.ndarray[Any, Any] | None = None
     hits: np.ndarray[Any, Any] | None = None
     throw_share: np.ndarray[Any, Any] | None = None
     throw_dwell: np.ndarray[Any, Any] | None = None
@@ -84,16 +86,19 @@ class Counts:
     has_suppression: bool = False
     rounds_fired: int = 0
     rounds_hit: int = 0
-    has_hits: bool = False
     thrown_measured: int = 0
     throw_share_sum: float = 0.0
     throw_dwell_sum: float = 0.0
-    has_throw_detail: bool = False
+    # How many rounds of play were counted, and how many of them had each optional field: an entry is measured
+    # only when every round had its fields.
+    played: int = 0
+    with_hits: int = 0
+    with_throw_detail: int = 0
+    with_intent: int = 0
     path_error_sum: float = 0.0
     path_error_n: int = 0
     aim_error_sum: float = 0.0
     aim_error_n: int = 0
-    has_intent: bool = False
 
 
 def _window(seconds: float, step: float) -> int:
@@ -110,7 +115,6 @@ def count_round(counts: Counts, rec: Recording) -> None:
     counts.has_damage = rec.damage_taken is not None
     counts.has_suppression = rec.suppressed is not None
     counts.throws += int(rec.throws[:, mine].sum())
-    counts.rounds_fired += int(rec.fired[:, mine].sum())
     _count_removed_tactics(counts, rec, mine)
     for a in mine:
         counts.bot_seconds += float(rec.alive[:, a].sum()) * rec.step_seconds
@@ -150,17 +154,19 @@ def count_round(counts: Counts, rec: Recording) -> None:
 
 def _count_removed_tactics(counts: Counts, rec: Recording, mine: list[int]) -> None:
     """The measures of what level 0 is no longer graded on, and the intent error, for the learner's agents."""
-    counts.has_hits = rec.hits is not None
-    if rec.hits is not None:
+    counts.played += 1
+    if rec.hits is not None and rec.rounds is not None:
+        counts.with_hits += 1
+        counts.rounds_fired += int(rec.rounds[:, mine].sum())
         counts.rounds_hit += int(rec.hits[:, mine].sum())
-    counts.has_throw_detail = rec.throw_share is not None and rec.throw_dwell is not None
     if rec.throw_share is not None and rec.throw_dwell is not None:
-        thrown = rec.throws[:, mine] > 0
+        counts.with_throw_detail += 1
+        thrown = rec.throws[:, mine]
         counts.thrown_measured += int(thrown.sum())
-        counts.throw_share_sum += float(np.asarray(rec.throw_share)[:, mine][thrown].sum())
-        counts.throw_dwell_sum += float(np.asarray(rec.throw_dwell)[:, mine][thrown].sum())
-    counts.has_intent = rec.intent is not None
+        counts.throw_share_sum += float((np.asarray(rec.throw_share)[:, mine] * thrown).sum())
+        counts.throw_dwell_sum += float((np.asarray(rec.throw_dwell)[:, mine] * thrown).sum())
     if rec.intent is not None:
+        counts.with_intent += 1
         live = np.zeros_like(rec.alive)
         live[:, mine] = rec.alive[:, mine]
         path, aim = path_errors(rec.intent, live), aim_errors(rec.intent, live)
@@ -274,14 +280,14 @@ def observations(
             "rounds_hit": counts.rounds_hit,
             "share_missed": _per(counts.rounds_fired - counts.rounds_hit, counts.rounds_fired),
         }
-        if counts.has_hits
+        if counts.played and counts.with_hits == counts.played
         else {"not_measured": MISSING_HITS},
         "grenade_landing": {
             "throws": counts.thrown_measured,
             "share_at_target": _per(counts.throw_share_sum, counts.thrown_measured),
             "dwell_seconds_per_throw": _per(counts.throw_dwell_sum, counts.thrown_measured),
         }
-        if counts.has_throw_detail
+        if counts.played and counts.with_throw_detail == counts.played
         else {"not_measured": MISSING_THROW_DETAIL},
         "intent_error": _intent_error(counts, intent_limits, previous_intent),
         "window_seconds": WINDOW_SECONDS,
@@ -292,7 +298,7 @@ def _intent_error(
     counts: Counts, limits: Mapping[str, float] | None, previous: Mapping[str, float | None] | None
 ) -> dict[str, Any]:
     """The intent error: a diagnostic with an alert; never a reward or a pass rule."""
-    if not counts.has_intent:
+    if not counts.played or counts.with_intent != counts.played:
         return {"not_measured": MISSING_INTENT}
     errors = {
         "path_error": _per(counts.path_error_sum, counts.path_error_n),
