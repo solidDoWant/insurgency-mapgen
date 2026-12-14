@@ -122,7 +122,7 @@ The later stages add teammates, respawns and kit choices.
 | loadout variety | off: one fixed kit per side | on | on |
 | doors and climbs | off | off | off |
 
-Launchers, C4 and IEDs belong with caches, which are level-2 stages. Fire (molotov and incendiary, both kinds) is in the simulator behind `ExplosiveFeatures.fire`, off in the first three stages and on in the fire stage (`mapgen.sim.fire`). The lifetime, spread, damage per second and sound level are interim values until the server theater's `areadamage*` values are read. Counterattacks are a level-2 stage of the table. Objectives stay `none` because a level-1 goal is an area, and the objective rules belong to level 2.
+Launchers, C4 and IEDs belong with caches, which are level-2 stages. Fire (molotov and incendiary, both kinds) is in the simulator behind `ExplosiveFeatures.fire`, off in the first three stages and on in the fire stage (`mapgen.sim.fire`). The lifetime, spread, damage per tick and tick spacing are the server theater's `areadamage*` values; the sound level is 75 dB. The distance a player sees a fire from is still an interim value. Counterattacks are a level-2 stage of the table. Objectives stay `none` because a level-1 goal is an area, and the objective rules belong to level 2.
 
 ### Maps: regions of the stock maps
 
