@@ -804,6 +804,10 @@ class _Trainer:
     ) -> None:
         self.cfg, self.level1, self.run_dir, self.net = config, level1, run_dir, net
         self.level0 = level0_identity(level0)
+        # The pinned file was hashed before the run, so its fingerprint file is the one the pin checked.
+        self.level0_fingerprint = (
+            fingerprint.read_sidecar(Path(self.level0["path"])) if self.level0["source"] == "checkpoint" else None
+        )
         self.params: Any = None
         self.optimizer = _optimizer(config, config.ppo_learning_rate)
         self.state: Any = None
@@ -1106,9 +1110,9 @@ class _Trainer:
             self.write_sidecar(path, self.params)
 
     def write_sidecar(self, path: Path, params: Any) -> None:
-        """The fingerprint file of the level-1 checkpoint at `path`, with the level 0 it was trained over. The
-        fingerprint's level-0 model stays `scripted`: the layout check does not compare level-0 networks."""
-        stored = fingerprint.level1_fingerprint(self.level1, params=params)
+        """The fingerprint file of the level-1 checkpoint at `path`, with the level 0 it was trained over. Over a
+        pinned level-0 checkpoint, the fingerprint's level-0 model is that checkpoint's own fingerprint."""
+        stored = fingerprint.level1_fingerprint(self.level1, self.level0_fingerprint, params)
         fingerprint.write_sidecar(path, {**stored, LEVEL0_CHECKPOINT_KEY: self.level0})
 
 
