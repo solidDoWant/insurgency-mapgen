@@ -267,7 +267,6 @@ def test_a_target_out_of_sight_reads_as_not_seen() -> None:
 
 
 def test_the_network_input_grows_by_the_loadout_features_only_with_the_switch_on() -> None:
-
     from mapgen.sim import trainer  # noqa: PLC0415
     from mapgen.sim.level0env import _observe as observe_one  # noqa: PLC0415
     from mapgen.sim.level0env import map_episodes  # noqa: PLC0415
@@ -285,7 +284,6 @@ def test_the_network_input_grows_by_the_loadout_features_only_with_the_switch_on
 
 
 def _open_corridor_config() -> Level0Config:
-
     from tests.sim.test_sight_episodes import _region  # noqa: PLC0415
 
     return replace(_config(), batch=32, fixed_maps=(_region("open", True),))
@@ -361,9 +359,6 @@ AIM_PLAYED = (
         "recoil_rest_per_shot",
         "recoil_rest_delay",
         "recoil_reset_time",
-        "recoil_crouch_at_200",
-        "recoil_crouch_at_400",
-        "recoil_crouch_at_640",
     }
 )
 FULL_PLAYED = AIM_PLAYED | {

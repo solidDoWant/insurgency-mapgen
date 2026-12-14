@@ -45,8 +45,13 @@ LEFT_OUT_CLASSES: Final = ("shotgun", "sniper_rifle")
 WEAPON_DRAW: Final = "damage_only"
 # The stat-vector columns each `Level0Config.guns` mode plays on top of the damage columns, which every mode plays.
 # Level 0 never racks its gun (`level0guns.initial` starts it racked), so ``rack`` is never played; nor are the
-# aimed zoom, the fire modes and the weapon class, which level 0 does not model.
-_AIM_COLUMNS: Final = ("fire_cycle", "spread", *(n for n in weapon_stats.LAYOUT if n.startswith("recoil_")))
+# aimed zoom, the fire modes and the weapon class, which level 0 does not model. The crouch curve of the recoil is
+# played only with `Level0Config.recoil_by_weight`, which no training run turns on, so it is left out too.
+_AIM_COLUMNS: Final = (
+    "fire_cycle",
+    "spread",
+    *(n for n in weapon_stats.LAYOUT if n.startswith("recoil_") and not n.startswith("recoil_crouch_at_")),
+)
 _FULL_COLUMNS: Final = (
     "magazine",
     "spare_magazines",
