@@ -71,12 +71,14 @@ class Fact:
     key: str
 
 
-def _fact(values: Mapping[str, object], section: str, definition: str, key: str) -> Fact | None:
+def read_fact(
+    values: Mapping[str, object], section: str, definition: str, key: str, theater: str = "stock"
+) -> Fact | None:
     rows = values["rows"]
     assert isinstance(rows, list)
     for row in rows:
         if (row["section"], row["definition"], row["key"]) == (section, definition, key):
-            cell = row["stock"]
+            cell = row[theater]
             if cell.get("state") != "set":
                 return None
             return Fact(float(cell["value"]), str(cell["file"]), str(cell["key"]))
@@ -91,7 +93,7 @@ def explosive_facts(values: Mapping[str, object] | None = None) -> dict[str, dic
         found = {
             name: fact
             for name, key in FACT_KEYS.items()
-            if (fact := _fact(document, "explosives", definition, key)) is not None
+            if (fact := read_fact(document, "explosives", definition, key)) is not None
         }
         result[definition] = found
     return result
@@ -100,7 +102,7 @@ def explosive_facts(values: Mapping[str, object] | None = None) -> dict[str, dic
 def throw_speed(values: Mapping[str, object] | None = None) -> Fact:
     """The overhand throw speed of a grenade."""
     document = theater_values.load() if values is None else values
-    fact = _fact(document, *THROW_SPEED_KEY)
+    fact = read_fact(document, *THROW_SPEED_KEY)
     if fact is None:
         raise SimMapError("the theater values hold no grenade throw speed")
     return fact

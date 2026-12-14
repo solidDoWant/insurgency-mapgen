@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.explosive_use import ExplosiveFeatures, ticks
+from mapgen.sim.explosive_use import FIRE_KINDS, ExplosiveFeatures, ticks
 from mapgen.sim.fire import FireValues
 from mapgen.sim.level1env import Level1Config, Level1Env, Level1EnvError
 from mapgen.sim.level1learned import flat_input
@@ -57,7 +57,16 @@ def _env(
     for _ in range(8):
         env.step(None)
     assert env._explosives is not None
-    env._explosives.fire_values = FireValues(radius=240.0, lifetime=lifetime, sound_db=sound_db)
+    values = FireValues(
+        radius=240.0,
+        start_radius=240.0,
+        spread_seconds=1.0,
+        lifetime=lifetime,
+        tick_seconds=0.5,
+        damage=10.0,
+        sound_db=sound_db,
+    )
+    env._explosives.fire_values = dict.fromkeys(FIRE_KINDS, values)
     return env
 
 

@@ -60,6 +60,12 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | ammo | `grenade_m84` | `carry` | 3 | 4 |  |
 | ammo | `grenade_molotov` | `carry` | 3 | 2 |  |
 | ammo | `rocket_rpg7` | `carry` | 1 | 1 |  |
+| explosives | `grenade_anm14` | `areadamageamount` | not read | 76 |  |
+| explosives | `grenade_anm14` | `areadamagefrequency` | not read | 0.38 |  |
+| explosives | `grenade_anm14` | `areadamagegrowspeed` | not read | 20 |  |
+| explosives | `grenade_anm14` | `areadamagemaxradius` | not read | 160 |  |
+| explosives | `grenade_anm14` | `areadamageminradius` | not read | 120 |  |
+| explosives | `grenade_anm14` | `areadamagetime` | not read | 15 |  |
 | explosives | `grenade_anm14` | `cookable` | 1 | 1 |  |
 | explosives | `grenade_anm14` | `detonatedamage` | 100 | 100 |  |
 | explosives | `grenade_anm14` | `detonatedamageradius` | 240 | 240 |  |
@@ -86,14 +92,32 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | explosives | `grenade_m203_he` | `detonatepenetrationradius` | 40 | 40 |  |
 | explosives | `grenade_m203_he` | `fusetime` | 0 | 0 |  |
 | explosives | `grenade_m203_he` | `rocketstartspeed` | 3000 | 3000 |  |
+| explosives | `grenade_m203_incid` | `areadamageamount` | not read | 76 |  |
+| explosives | `grenade_m203_incid` | `areadamagefrequency` | not read | 0.38 |  |
+| explosives | `grenade_m203_incid` | `areadamagegrowspeed` | not read | 20 |  |
+| explosives | `grenade_m203_incid` | `areadamagemaxradius` | not read | 160 |  |
+| explosives | `grenade_m203_incid` | `areadamageminradius` | not read | 120 |  |
+| explosives | `grenade_m203_incid` | `areadamagetime` | not read | 15 |  |
 | explosives | `grenade_m67` | `cookable` | unset | unset | 1 (`explosiveDefinition_t::Clear()` at `0x2c1f5e`) |
 | explosives | `grenade_m67` | `detonatedamage` | 160 | 160 |  |
 | explosives | `grenade_m67` | `detonatedamageradius` | 750 | 750 |  |
 | explosives | `grenade_m67` | `detonatepenetrationradius` | 40 | 40 |  |
 | explosives | `grenade_m67` | `fusetime` | 4 | 4 |  |
+| explosives | `grenade_m79_napalm` | `areadamageamount` | not read | 17 |  |
+| explosives | `grenade_m79_napalm` | `areadamagefrequency` | not read | 0.44 |  |
+| explosives | `grenade_m79_napalm` | `areadamagegrowspeed` | not read | 5 |  |
+| explosives | `grenade_m79_napalm` | `areadamagemaxradius` | not read | 260 |  |
+| explosives | `grenade_m79_napalm` | `areadamageminradius` | not read | 240 |  |
+| explosives | `grenade_m79_napalm` | `areadamagetime` | not read | 15 |  |
 | explosives | `grenade_m84` | `detonatedamage` | 6 | 6 |  |
 | explosives | `grenade_m84` | `detonatedamageradius` | 1500 | 1500 |  |
 | explosives | `grenade_m84` | `fusetime` | 1.8 | 1.8 |  |
+| explosives | `grenade_molotov` | `areadamageamount` | not read | 18 |  |
+| explosives | `grenade_molotov` | `areadamagefrequency` | not read | 0.44 |  |
+| explosives | `grenade_molotov` | `areadamagegrowspeed` | not read | 9 |  |
+| explosives | `grenade_molotov` | `areadamagemaxradius` | not read | 260 |  |
+| explosives | `grenade_molotov` | `areadamageminradius` | not read | 240 |  |
+| explosives | `grenade_molotov` | `areadamagetime` | not read | 15 |  |
 | explosives | `grenade_molotov` | `cookable` | 0 | 0 |  |
 | explosives | `grenade_molotov` | `detonatedamage` | 100 | 100 |  |
 | explosives | `grenade_molotov` | `detonatedamageradius` | 240 | 240 |  |

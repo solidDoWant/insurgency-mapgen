@@ -319,6 +319,12 @@ EXPLOSIVE_FIELDS: Final = (
     "fusetime",
     "cookable",
     "rocketstartspeed",
+    "areadamagetime",
+    "areadamagefrequency",
+    "areadamageminradius",
+    "areadamagemaxradius",
+    "areadamagegrowspeed",
+    "areadamageamount",
 )
 UPGRADE_FIELDS: Final = (
     "upgrade_slot",

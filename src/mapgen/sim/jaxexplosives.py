@@ -40,6 +40,9 @@ from mapgen.sim.fire import FIRE_RING
 from mapgen.sim.grenadeenv import FUSE_START, RELEASE
 from mapgen.sim.jaxmotor import allowed_throws, idle_intents
 
+# A simulation tick in whole milliseconds.
+TICK_MS = round(TICK * 1000)
+
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch, State
 
@@ -76,7 +79,7 @@ class JaxExplosives(ExplosiveSettings):
     def trace_key(self) -> Hashable:
         return (
             self.features,
-            self.fire_values,
+            tuple(sorted(self.fire_values.items())),
             self.smoke_radius,
             self.policy_throws,
             self.view_turns,
@@ -125,14 +128,20 @@ class JaxExplosives(ExplosiveSettings):
             batch.state["smoke_until"] = np.full((rounds, width), -1, dtype=np.int32)
             batch.smoke_radius = self.smoke_radius
         if self.features.fire:
-            assert self.fire_values is not None
-            v = self.fire_values
-            self._fire_ticks = jnp.asarray(ticks(v.lifetime), jnp.int32)
-            self._fire_spread = jnp.asarray(max(ticks(v.spread_seconds), 1), jnp.int32)
-            self._fire_start_radius = jnp.asarray(v.start_radius, f)
-            self._fire_radius = jnp.asarray(v.radius, f)
-            self._fire_damage = jnp.asarray(v.damage_per_second * TICK, f)
-            self._fire_height = jnp.asarray(v.height, f)
+            # Each value as a table indexed by explosive kind; only the two fire kinds hold a fire.
+            by_kind = {FIRE: self.fire_values["fire"], INCENDIARY: self.fire_values["incendiary"]}
+
+            def column(read: Any, dtype: Any) -> Any:
+                return jnp.asarray([read(by_kind[k]) if k in by_kind else 0 for k in range(len(self.kinds))], dtype)
+
+            self._fire_ticks = column(lambda v: ticks(v.lifetime), jnp.int32)
+            self._fire_spread = column(lambda v: v.spread_seconds, f)
+            self._fire_start_radius = column(lambda v: v.start_radius, f)
+            self._fire_radius = column(lambda v: v.radius, f)
+            self._fire_damage = column(lambda v: v.damage, f)
+            # The seconds between ticks in whole milliseconds, so the count of ticks in a simulation tick is exact.
+            self._fire_every = column(lambda v: max(round(v.tick_seconds * 1000), 1), jnp.int32)
+            self._fire_height = column(lambda v: v.height, f)
             # Per command slot (the policy's slots included), a ring of `FIRE_RING` fires: where each burns, the area
             # and kind it started as and its first tick (-1: none), and which ring place the next one takes.
             slots = table["command_tick"].shape[1]
@@ -212,19 +221,29 @@ class JaxExplosives(ExplosiveSettings):
         for name, value in (("fire_center", centre), ("fire_area", source), ("fire_kind", kind), ("fire_start", tick)):
             fire[name] = fire[name].at[i, place].set(jnp.where(starts, value, fire[name][i, place]))
         fire["fire_next"] = fire["fire_next"].at[i].add(starts.astype(jnp.int32))
+        kinds = fire["fire_kind"][i]
         since = tick - fire["fire_start"][i]  # per ring place
-        burning = live & (fire["fire_start"][i] >= 0) & (since < self._fire_ticks)
-        grown = jnp.minimum(since.astype(jnp.float32) / self._fire_spread, 1.0)
-        end = jnp.where(fire["fire_kind"][i] == FIRE, self._fire_radius, self._radius[fire["fire_kind"][i]])
-        radius = self._fire_start_radius + (end - self._fire_start_radius) * grown
+        burning = live & (fire["fire_start"][i] >= 0) & (since < self._fire_ticks[kinds])
+        grown = jnp.minimum(since.astype(jnp.float32) * TICK / jnp.maximum(self._fire_spread[kinds], 1e-6), 1.0)
+        start_radius = self._fire_start_radius[kinds]
+        radius = start_radius + (self._fire_radius[kinds] - start_radius) * grown
         gap = positions[:, None, :] - fire["fire_center"][i][None]  # A x ring x 3
-        near = (jnp.linalg.norm(gap[..., :2], axis=-1) <= radius[None]) & (jnp.abs(gap[..., 2]) <= self._fire_height)
-        reach = self._blast[fire["fire_kind"][i], fire["fire_area"][i]][:, area].T  # A x ring
-        hits = burning[None] & near & reach & alive[:, None]
-        across = jnp.where(hits, jnp.linalg.norm(gap[..., :2], axis=-1), jnp.inf)
+        across = jnp.linalg.norm(gap[..., :2], axis=-1)
+        near = (across < radius[None]) & (jnp.abs(gap[..., 2]) <= self._fire_height[kinds][None])
+        reach = self._blast[kinds, fire["fire_area"][i]][:, area].T  # A x ring
+        # A fire deals damage every `_fire_every` milliseconds: the ticks that fall in this simulation tick.
+        every = self._fire_every[kinds]
+        due = ((since + 1) * TICK_MS // every - since * TICK_MS // every).astype(jnp.float32)  # per ring place
+        falloff = jnp.maximum(1.0 - across / jnp.maximum(radius[None], 1.0), 0.0)
+        damage = jnp.where(
+            burning[None] & near & reach & alive[:, None], self._fire_damage[kinds][None] * due[None] * falloff, 0.0
+        )
+        hits = damage > 0.0
+        # The nearest fire (by distance) among the ones that reached the agent gives the hit direction.
+        across = jnp.where(hits, across, jnp.inf)
         return (
-            hits.sum(axis=-1) > 0,
-            hits.sum(axis=-1).astype(jnp.float32) * self._fire_damage,
+            hits.any(axis=-1),
+            damage.sum(axis=-1),
             fire["fire_center"][i][jnp.argmin(across, axis=-1)],
         )
 

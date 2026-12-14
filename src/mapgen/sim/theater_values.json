@@ -176,6 +176,90 @@
     },
     {
       "definition": "grenade_anm14",
+      "key": "areadamageamount",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_anm14/areadamageamount",
+        "state": "set",
+        "value": 76
+      }
+    },
+    {
+      "definition": "grenade_anm14",
+      "key": "areadamagefrequency",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_anm14/areadamagefrequency",
+        "state": "set",
+        "value": 0.38
+      }
+    },
+    {
+      "definition": "grenade_anm14",
+      "key": "areadamagegrowspeed",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_anm14/areadamagegrowspeed",
+        "state": "set",
+        "value": 20
+      }
+    },
+    {
+      "definition": "grenade_anm14",
+      "key": "areadamagemaxradius",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_anm14/areadamagemaxradius",
+        "state": "set",
+        "value": 160
+      }
+    },
+    {
+      "definition": "grenade_anm14",
+      "key": "areadamageminradius",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_anm14/areadamageminradius",
+        "state": "set",
+        "value": 120
+      }
+    },
+    {
+      "definition": "grenade_anm14",
+      "key": "areadamagetime",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_anm14/areadamagetime",
+        "state": "set",
+        "value": 15
+      }
+    },
+    {
+      "definition": "grenade_anm14",
       "key": "cookable",
       "section": "explosives",
       "stock": {
@@ -621,6 +705,90 @@
       }
     },
     {
+      "definition": "grenade_m203_incid",
+      "key": "areadamageamount",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m203_incid/areadamageamount",
+        "state": "set",
+        "value": 76
+      }
+    },
+    {
+      "definition": "grenade_m203_incid",
+      "key": "areadamagefrequency",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m203_incid/areadamagefrequency",
+        "state": "set",
+        "value": 0.38
+      }
+    },
+    {
+      "definition": "grenade_m203_incid",
+      "key": "areadamagegrowspeed",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m203_incid/areadamagegrowspeed",
+        "state": "set",
+        "value": 20
+      }
+    },
+    {
+      "definition": "grenade_m203_incid",
+      "key": "areadamagemaxradius",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m203_incid/areadamagemaxradius",
+        "state": "set",
+        "value": 160
+      }
+    },
+    {
+      "definition": "grenade_m203_incid",
+      "key": "areadamageminradius",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m203_incid/areadamageminradius",
+        "state": "set",
+        "value": 120
+      }
+    },
+    {
+      "definition": "grenade_m203_incid",
+      "key": "areadamagetime",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m203_incid/areadamagetime",
+        "state": "set",
+        "value": 15
+      }
+    },
+    {
       "definition": "grenade_m67",
       "engine_default": {
         "known": true,
@@ -710,6 +878,90 @@
       }
     },
     {
+      "definition": "grenade_m79_napalm",
+      "key": "areadamageamount",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m79_napalm/areadamageamount",
+        "state": "set",
+        "value": 17
+      }
+    },
+    {
+      "definition": "grenade_m79_napalm",
+      "key": "areadamagefrequency",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m79_napalm/areadamagefrequency",
+        "state": "set",
+        "value": 0.44
+      }
+    },
+    {
+      "definition": "grenade_m79_napalm",
+      "key": "areadamagegrowspeed",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m79_napalm/areadamagegrowspeed",
+        "state": "set",
+        "value": 5
+      }
+    },
+    {
+      "definition": "grenade_m79_napalm",
+      "key": "areadamagemaxradius",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m79_napalm/areadamagemaxradius",
+        "state": "set",
+        "value": 260
+      }
+    },
+    {
+      "definition": "grenade_m79_napalm",
+      "key": "areadamageminradius",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m79_napalm/areadamageminradius",
+        "state": "set",
+        "value": 240
+      }
+    },
+    {
+      "definition": "grenade_m79_napalm",
+      "key": "areadamagetime",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_m79_napalm/areadamagetime",
+        "state": "set",
+        "value": 15
+      }
+    },
+    {
       "definition": "grenade_m84",
       "key": "detonatedamage",
       "section": "explosives",
@@ -758,6 +1010,90 @@
         "key": "explosives/grenade_m84/fusetime",
         "state": "set",
         "value": 1.8
+      }
+    },
+    {
+      "definition": "grenade_molotov",
+      "key": "areadamageamount",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_molotov/areadamageamount",
+        "state": "set",
+        "value": 18
+      }
+    },
+    {
+      "definition": "grenade_molotov",
+      "key": "areadamagefrequency",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_molotov/areadamagefrequency",
+        "state": "set",
+        "value": 0.44
+      }
+    },
+    {
+      "definition": "grenade_molotov",
+      "key": "areadamagegrowspeed",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_molotov/areadamagegrowspeed",
+        "state": "set",
+        "value": 9
+      }
+    },
+    {
+      "definition": "grenade_molotov",
+      "key": "areadamagemaxradius",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_molotov/areadamagemaxradius",
+        "state": "set",
+        "value": 260
+      }
+    },
+    {
+      "definition": "grenade_molotov",
+      "key": "areadamageminradius",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_molotov/areadamageminradius",
+        "state": "set",
+        "value": 240
+      }
+    },
+    {
+      "definition": "grenade_molotov",
+      "key": "areadamagetime",
+      "section": "explosives",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_default_weapon.theater",
+        "key": "explosives/grenade_molotov/areadamagetime",
+        "state": "set",
+        "value": 15
       }
     },
     {

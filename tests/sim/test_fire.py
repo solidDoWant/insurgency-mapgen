@@ -11,14 +11,14 @@ import pytest
 from mapgen.sim import explosives
 from mapgen.sim.core import TICK, SimCoreError
 from mapgen.sim.explosive_use import NEAREST_ENEMY, ExplosiveCommand, ExplosiveFeatures
-from mapgen.sim.fire import SOURCES, FireValues, fire_values
+from mapgen.sim.fire import AREA_DAMAGE_KEYS, SOURCES, FireValues, area_damage_facts, fire_values
 from tests.sim.jax_support import corridor_map
 from tests.sim.test_explosive_use import ALL_ON, FRAG_FUSE, _batch
 
 FIRE_ON = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True)
-# 30 health a second is 3 a tick; the fire is 240 units wide from the start, so only the lifetime and the
-# position decide what it burns.
-VALUES = FireValues(radius=240.0, damage_per_second=30.0, lifetime=1.0, start_radius=240.0, spread_seconds=0.1)
+# A tick of 3 health every 0.1 s (one simulation tick); the fire is 240 units wide from the start, so only the
+# lifetime and the position decide what it burns. An agent at the centre takes the whole 3.
+VALUES = FireValues(radius=240.0, start_radius=240.0, spread_seconds=0.1, lifetime=1.0, tick_seconds=0.1, damage=3.0)
 
 
 def _fire(places: tuple[int, int], values: FireValues = VALUES, target: int = 6) -> tuple[Any, Any]:
@@ -64,7 +64,7 @@ def test_the_fire_goes_out_after_its_lifetime() -> None:
 
 
 def test_the_fire_spreads_from_its_start_radius_to_its_radius() -> None:
-    values = FireValues(radius=240.0, damage_per_second=30.0, lifetime=5.0, start_radius=40.0, spread_seconds=2.0)
+    values = FireValues(radius=240.0, start_radius=40.0, spread_seconds=2.0, lifetime=5.0, tick_seconds=0.1, damage=3.0)
     batch, _ = _fire((1, 8), values)  # 200 units from the fire in area 6
     batch.step()
     assert _health(batch)[1] == 100.0, "the young fire has not reached it"
@@ -74,7 +74,9 @@ def test_the_fire_spreads_from_its_start_radius_to_its_radius() -> None:
 
 
 def test_a_burnt_agent_dies_and_the_kill_is_credited_to_the_thrower() -> None:
-    values = FireValues(radius=240.0, damage_per_second=1000.0, lifetime=1.0, start_radius=240.0)
+    values = FireValues(
+        radius=240.0, start_radius=240.0, spread_seconds=0.1, lifetime=1.0, tick_seconds=0.1, damage=1000.0
+    )
     batch, hook = _fire((1, 6), values)
     batch.step()
     assert [bool(v) for v in np.asarray(batch.alive)[0]] == [True, False]
@@ -83,7 +85,9 @@ def test_a_burnt_agent_dies_and_the_kill_is_credited_to_the_thrower() -> None:
 
 
 def test_fire_does_no_blast_damage_at_the_grenade() -> None:
-    values = FireValues(radius=240.0, damage_per_second=0.0, lifetime=1.0, start_radius=240.0)
+    values = FireValues(
+        radius=240.0, start_radius=240.0, spread_seconds=0.1, lifetime=1.0, tick_seconds=0.1, damage=0.0
+    )
     batch, _ = _fire((1, 6), values)
     for _ in range(3):
         batch.step()
@@ -129,17 +133,88 @@ def test_the_numpy_core_refuses_fire() -> None:
         batch.step()
 
 
-def test_every_fire_value_names_its_source_and_the_radius_is_the_theater_value() -> None:
+# The operator's read of the server theater: lifetime, damage a tick, seconds between ticks, radius at the start,
+# radius at full size, seconds to full size.
+EXPECTED = {
+    "grenade_molotov": (15.0, 18.0, 0.44, 240.0, 260.0, 9.0),
+    "grenade_anm14": (15.0, 76.0, 0.38, 120.0, 160.0, 20.0),
+}
+
+
+def _read(definition: str) -> FireValues:
+    return fire_values(area_damage_facts()[definition])
+
+
+@pytest.mark.parametrize("definition", sorted(EXPECTED))
+def test_the_fire_values_are_the_theaters_area_damage_values(definition: str) -> None:
+    values = _read(definition)
+    lifetime, damage, every, low, high, grow = EXPECTED[definition]
+    assert (values.lifetime, values.damage, values.tick_seconds) == (lifetime, damage, every)
+    assert (values.start_radius, values.radius, values.spread_seconds) == (low, high, grow)
+
+
+def test_every_fire_value_names_its_source_and_each_theater_value_its_file_and_key() -> None:
     assert {f.name for f in fields(FireValues)} == set(SOURCES)
     assert all(SOURCES.values())
-    facts = explosives.explosive_facts()["grenade_molotov"]
-    assert fire_values(facts).radius == facts["radius"].value == 240.0
+    facts = area_damage_facts()
+    assert set(facts) == {"grenade_anm14", "grenade_m203_incid", "grenade_m79_napalm", "grenade_molotov"}
+    molotov = facts["grenade_molotov"]
+    assert {name: (f.file, f.key) for name, f in molotov.items()} == {
+        name: ("theater_tug_39_default_weapon.theater", f"explosives/grenade_molotov/{key}")
+        for name, key in AREA_DAMAGE_KEYS.items()
+    }
+
+
+def test_the_radius_grows_in_a_straight_line_from_the_start_radius_over_the_grow_seconds() -> None:
+    values = _read("grenade_molotov")
+    assert values.radius_at(0.0) == 240.0
+    assert values.radius_at(4.5) == pytest.approx(250.0)
+    assert values.radius_at(9.0) == 260.0
+    assert values.radius_at(30.0) == 260.0
+
+
+def test_a_tick_deals_the_amount_less_the_share_of_the_radius_the_victim_is_away() -> None:
+    values = _read("grenade_molotov")
+    # Full size from 9 s on, radius 260.
+    assert values.tick_damage(0.0, 9.0) == pytest.approx(18.0)
+    assert values.tick_damage(130.0, 9.0) == pytest.approx(9.0)
+    assert values.tick_damage(260.0, 9.0) == 0.0
+    assert values.tick_damage(300.0, 9.0) == 0.0
+    # At ignition the radius is 240, so 120 units away is half way out.
+    assert values.tick_damage(120.0, 0.0) == pytest.approx(9.0)
+
+
+def test_the_core_burns_by_the_distance_from_the_centre_in_ticks_of_the_theater_spacing() -> None:
+    values = FireValues(
+        radius=200.0, start_radius=200.0, spread_seconds=1.0, lifetime=2.0, tick_seconds=0.5, damage=20.0
+    )
+    batch, _ = _fire((1, 6), values)
+    health = []
+    for _ in range(10):
+        batch.step()
+        health.append(_health(batch)[1])
+    # Ticks at 0.5, 1.0, 1.5 and 2.0 s: the victim stands at the centre of area 6, where the fire is lit.
+    drops = [round(100.0 - h, 3) for h in health]
+    assert drops == [0.0] * 4 + [20.0] * 5 + [40.0]
+
+
+def test_the_core_halves_a_tick_for_a_victim_half_the_radius_from_the_centre() -> None:
+    # Area 8 is 200 units from area 6, where the fire is lit: half of a 400 unit radius.
+    values = FireValues(
+        radius=400.0, start_radius=400.0, spread_seconds=1.0, lifetime=1.0, tick_seconds=0.5, damage=20.0
+    )
+    batch, _ = _fire((1, 8), values)
+    for _ in range(5):
+        batch.step()
+    assert _health(batch)[1] == pytest.approx(90.0)
 
 
 def test_two_fires_from_one_throw_slot_burn_at_once() -> None:
     from mapgen.sim.explosive_use import FIRE  # noqa: PLC0415
 
-    values = FireValues(radius=240.0, damage_per_second=30.0, lifetime=2.0, start_radius=240.0, spread_seconds=0.1)
+    values = FireValues(
+        radius=240.0, start_radius=240.0, spread_seconds=0.1, lifetime=2.0, tick_seconds=0.1, damage=3.0
+    )
     batch, hook = _fire((1, 6), values)
     hook_state = batch.hook_state[batch.hooks.index(hook)]
     assert hook_state is not None
@@ -214,7 +289,9 @@ def _light(batch: Any, place: int, centre: Any) -> None:
 
 
 def test_a_victim_burning_only_in_the_second_fire_of_a_slot_is_hit_from_that_fire() -> None:
-    values = FireValues(radius=240.0, damage_per_second=30.0, lifetime=2.0, start_radius=240.0, spread_seconds=0.1)
+    values = FireValues(
+        radius=240.0, start_radius=240.0, spread_seconds=0.1, lifetime=2.0, tick_seconds=0.1, damage=3.0
+    )
     # An incendiary is still in its fuse, so the only fires are the two lit by hand.
     command = ExplosiveCommand(0, 1, 0, "incendiary", 6)
     batch, _ = _batch(

@@ -1,18 +1,17 @@
-"""Fire of a thrown molotov or incendiary: a burning area with a lifetime, a spread and damage per second.
+"""Fire of a thrown molotov or incendiary: a burning area with a lifetime, a spread and damage in ticks.
 
 The simulator plays fire only behind `ExplosiveFeatures.fire` (off by default; `mapgen.sim.jaxexplosives`). A
-fire starts where its grenade goes off. It burns for `FireValues.lifetime` seconds. Its radius grows in a
-straight line from `start_radius` to `radius` over `spread_seconds`, and every living agent inside the radius
-(on the floor level, in the areas the blast table of that radius reaches from the fire's area) loses
-`damage_per_second` health a second. Fires of different grenades add up.
+fire starts where its grenade goes off and burns for `FireValues.lifetime` seconds. Its radius starts at
+`start_radius` and grows in a straight line to `radius` over `spread_seconds`. Every `tick_seconds` it deals
+`damage * (1 - d / r)` to each living agent at distance d inside the current radius r (nothing at r and beyond;
+armour does not reduce it), on the floor level, in the areas the blast table of the grenade reaches from the
+fire's area. Fires of different grenades add up. The detonation hit is separate and not played for fire.
 
-Where each value comes from, in `SOURCES`:
-
-* The radius is read from the stock theater (`detonatedamageradius` of the grenade's definition), and the
-  fuse is the grenade's own (`fusetime`; 0 for a molotov, which goes off on impact, and 1.8 for the incendiary).
-* The lifetime, the spread, the damage per second and the sound level are **interim**: the server's theater holds
-  them in its `areadamage*` keys (burn time 15 s here, not the stock theater's 24 s), and they replace the
-  estimates below once they are read from it.
+The values come from the TUG theater the server runs, through the committed values of
+`mapgen.sim.theater_values` (`area_damage_facts`: each value with its theater file and key). The rules come
+from the operator's reading of the server (the issue comment on the fire mechanics of the explosives: spread,
+damage, armour and hearing). The sound level and the height are not from the theater: `SOURCES` says what each
+one is.
 """
 
 from __future__ import annotations
@@ -21,44 +20,74 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
 
-from mapgen.sim.explosives import Fact
+from mapgen.sim import theater_values
+from mapgen.sim.explosives import Fact, read_fact
 
 # The fires one throw slot keeps burning at once; a new fire from a full slot replaces its oldest.
 FIRE_RING: Final = 4
-THEATER: Final = "the stock theater"
-INTERIM: Final = "interim estimate, pending the server theater's areadamage* values"
+# The explosives that leave a burning area, with the theater key of each value (`FireValues` field names).
+AREA_DAMAGE_KEYS: Final = {
+    "lifetime": "areadamagetime",
+    "tick_seconds": "areadamagefrequency",
+    "start_radius": "areadamageminradius",
+    "radius": "areadamagemaxradius",
+    "spread_seconds": "areadamagegrowspeed",
+    "damage": "areadamageamount",
+}
+THEATER: Final = "the TUG theater of the server"
+OPERATOR: Final = "the operator's reading of the server (the fire mechanics comment on the explosives issue)"
 SOURCES: Final = {
-    "radius": f"{THEATER}: explosives/<definition>/detonatedamageradius",
-    "lifetime": INTERIM,
-    "start_radius": INTERIM,
-    "spread_seconds": INTERIM,
-    "damage_per_second": (
-        f"{INTERIM}; the theater's detonatedamage of the molotov (100) is its impact damage and is not read here. "
-        "Armour does not reduce burn damage, which is interim too"
-    ),
-    "sound_db": INTERIM,
-    "height": INTERIM,
+    **{name: f"{THEATER}: explosives/<definition>/{key}" for name, key in AREA_DAMAGE_KEYS.items()},
+    "sound_db": f"{OPERATOR}: the fire loop is 75 dB, the level of its DetonateSound",
+    "height": "interim estimate: how far above or below the floor the fire started on an agent still burns",
 }
 
 
 @dataclass(frozen=True)
 class FireValues:
-    """The numbers of one fire. `radius` is read from the theater; the rest are interim (`SOURCES`)."""
+    """The numbers of one fire (`SOURCES` says where each one comes from)."""
 
+    # The radius it grows to, and the one it starts at, in units; the seconds the growth takes.
     radius: float
-    lifetime: float = 7.0
-    start_radius: float = 60.0
-    spread_seconds: float = 2.0
-    damage_per_second: float = 20.0
+    start_radius: float
+    spread_seconds: float
+    # The seconds it burns; the seconds between two ticks; the damage of a tick at the centre.
+    lifetime: float
+    tick_seconds: float
+    damage: float
     # The sound level of the burning, dB, which sets how far a player hears it.
-    sound_db: float = 70.0
+    sound_db: float = 75.0
     # An agent is burnt only within this many units of the floor the fire started on.
     height: float = 64.0
 
+    def radius_at(self, seconds: float) -> float:
+        """The radius `seconds` after ignition: the start radius at once, then a straight line to the full one."""
+        grown = 1.0 if self.spread_seconds <= 0 else min(1.0, seconds / self.spread_seconds)
+        return self.start_radius + grown * (self.radius - self.start_radius)
 
-def fire_values(facts: Mapping[str, Fact], **interim: float) -> FireValues:
-    """The fire values of a grenade definition's `explosive_facts` entry (its theater radius), with any interim
-    value replaced by a keyword."""
-    if "radius" not in facts:
-        raise ValueError("the theater holds no damage radius for this fire")
-    return FireValues(radius=facts["radius"].value, **interim)
+    def tick_damage(self, distance: float, seconds: float) -> float:
+        """What one tick deals at `distance` from the centre, `seconds` after ignition."""
+        radius = self.radius_at(seconds)
+        return max(0.0, self.damage * (1.0 - distance / radius)) if radius > 0 else 0.0
+
+
+def area_damage_facts(values: Mapping[str, object] | None = None) -> dict[str, dict[str, Fact]]:
+    """For each explosive that leaves a burning area, its area-damage facts by `AREA_DAMAGE_KEYS` name, read from
+    the TUG theater cell of the committed values; a key the theater leaves unset is absent."""
+    document = theater_values.load() if values is None else values
+    result: dict[str, dict[str, Fact]] = {}
+    for definition in theater_values.AREA_DAMAGE_DEFINITIONS:
+        result[definition] = {
+            name: fact
+            for name, key in AREA_DAMAGE_KEYS.items()
+            if (fact := read_fact(document, "explosives", definition, key, "tug")) is not None
+        }
+    return result
+
+
+def fire_values(facts: Mapping[str, Fact], **override: float) -> FireValues:
+    """The fire values of one definition's `area_damage_facts` entry, with any value replaced by a keyword."""
+    missing = sorted(set(AREA_DAMAGE_KEYS) - set(facts))
+    if missing:
+        raise ValueError(f"the theater holds no {', '.join(AREA_DAMAGE_KEYS[m] for m in missing)} for this fire")
+    return FireValues(**{**{name: facts[name].value for name in AREA_DAMAGE_KEYS}, **override})
