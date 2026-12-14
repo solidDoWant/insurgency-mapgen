@@ -207,7 +207,7 @@ def play(
             & playing
         )
     final, closest = stopping_distances(np.stack(distances))
-    order_notes = None if tally is None else _order_notes(state, tally)
+    order_notes = None if tally is None else _order_notes(state, tally, goal_distances)
     return [
         {
             "kind": kinds[i],
@@ -271,14 +271,13 @@ def _held_steps(
     return speed_ok, stance_ok
 
 
-def _order_notes(state: level0env.Level0State, tally: np.ndarray) -> list[dict[str, Any]]:
+def _order_notes(state: level0env.Level0State, tally: np.ndarray, goal_distances: np.ndarray) -> list[dict[str, Any]]:
     """Per episode with an order: its `gait`, the steps it counted (`order_steps`, from row 0 of `tally`), the steps
     that held the ordered speed (row 1) and stance (row 2), and `ideal_seconds`, the time the ordered gait takes to
     come within reach of the goal (`level0env.ideal_seconds`, the quantity the `time` reward term is graded against)."""
     speeds = np.asarray(level0order.ordered_speed(state.order), float)
     crouch = np.asarray(state.order.crouch, bool)
     ideal = np.asarray(level0env.ideal_seconds(state), float)
-    goal_distance = np.asarray(level0env.goal_distance(state), float)
     return [
         {
             "gait": gait_label(float(speeds[i]), bool(crouch[i])),
@@ -286,7 +285,7 @@ def _order_notes(state: level0env.Level0State, tally: np.ndarray) -> list[dict[s
             "speed_steps": int(tally[1, i]),
             "stance_steps": int(tally[2, i]),
             "ideal_seconds": float(ideal[i]),
-            "goal_distance": float(goal_distance[i]),
+            "goal_distance": float(goal_distances[i]),
         }
         for i in range(len(speeds))
     ]

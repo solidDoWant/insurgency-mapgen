@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level0env, movementexam
+from mapgen.sim import level0env, level0order, movementexam
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Observation, scripted_policy, walking_policy
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
@@ -116,24 +116,22 @@ def test_an_order_that_names_no_speed_is_still_graded_on_its_stance() -> None:
     assert scores["episodes"] == 32.0
 
 
-@pytest.mark.parametrize(("speed", "crouch"), [(WALK_SPEED, False), (CROUCH_WALK_SPEED, True)])
-def test_the_goal_lies_at_the_ordered_pace_along_the_route(speed: float, crouch: bool) -> None:
-    gait = CROUCH_WALK_SPEED if crouch else speed
+def test_the_goal_lies_at_the_ordered_pace_along_the_route() -> None:
     seen: list[level0env.Level0State] = []
 
     def note(state: level0env.Level0State) -> level0env.Level0State:
         seen.append(state)
-        return state._replace(
-            order=state.order._replace(
-                speed=jnp.full_like(state.order.speed, speed), crouch=jnp.full_like(state.order.crouch, crouch)
-            )
-        )
+        return state
 
-    config = movementexam.exam_config(replace(TRAINING, batch=16), _maps(), 16)
+    config = movementexam.exam_config(replace(TRAINING, batch=32), _maps(), 32)
     episodes = movementexam.play(_follows_the_order, config, SEED, note)
-    steps = np.asarray(seen[0].steps)
+    state = seen[0]
+    gait = np.asarray(level0order.ordered_speed(state.order))
+    assert gait.min() < RUN_SPEED  # the draw has slow orders
+    steps = np.asarray(state.steps)
     for i, episode in enumerate(episodes):
-        # The route the episode's seconds cover at the gait, at the goal's share of the episode.
-        expected = gait * steps[i] * config.dt * level0env.GOAL_FRACTION
+        # The route the episode's seconds cover at the ordered gait, at the goal's share of the episode.
+        expected = float(gait[i] * steps[i] * config.dt * level0env.GOAL_FRACTION)
         assert episode["goal_distance"] == pytest.approx(expected, rel=1e-4)
-        assert episode["ideal_seconds"] == pytest.approx((expected - level0env.REACH_RADIUS) / gait, rel=1e-4)
+        point = level0env._route_point(state.route[i], state.route_arc[i], jnp.float32(expected))
+        np.testing.assert_allclose(np.asarray(state.goal[i]), np.asarray(point), atol=1e-2)

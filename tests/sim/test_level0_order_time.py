@@ -80,6 +80,16 @@ def test_a_bot_that_takes_the_path_over_gait_speed_seconds_gets_a_time_ratio_of_
     np.testing.assert_allclose(per_step * ideal / np.asarray(state.dt), TIME_WEIGHT, rtol=1e-4)
 
 
+def test_a_goal_inside_the_reach_radius_has_an_ideal_of_one_step() -> None:
+    state, _ = _ordered(WALK_SPEED, True)
+    # Five steps of the crouch walk cover less than the reach radius.
+    state = state._replace(steps=jnp.full_like(state.steps, 5))
+    assert (np.asarray(level0env.goal_distance(state)) < level0env.REACH_RADIUS).all()
+    ideal = np.asarray(level0env.ideal_seconds(state))
+    assert ideal.min() > 0.0
+    np.testing.assert_allclose(ideal, np.asarray(state.dt), rtol=1e-5)
+
+
 def test_the_time_term_reads_the_order_and_not_the_urgency() -> None:
     walk, _ = _ordered(WALK_SPEED, False)
     run, _ = _ordered(RUN_SPEED, False)

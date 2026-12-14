@@ -77,7 +77,8 @@ FAMILIES: Final[tuple[Family, ...]] = (
         "time_ratio",
         "Time over the ordered path time",
         "Mean, over the episodes that reached the goal, of the time taken over the time the ordered stance and gait"
-        " take to walk the path to it; 1 is as ordered, under 1 is faster{scope}",
+        " take to come within the reach radius of it (the path less the radius, over the speed); 1 is as ordered,"
+        " under 1 is faster{scope}",
         "lower",
         ", {kind} orders only",
     ),
