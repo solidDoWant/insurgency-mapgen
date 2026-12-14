@@ -11,7 +11,7 @@ import pytest
 
 from mapgen.sim import bullet_hits, level0draw, level0recoil, level0weapons, weapon_stats
 from mapgen.sim.jaxmotor import MotorState, hit_model, idle_intents, motor_state, motor_step, pellet_sum
-from mapgen.sim.level0env import Level0Config, _episode_hits, map_episodes, reset
+from mapgen.sim.level0env import Level0Config, _episode_hits, map_episodes, reset, scripted_policy, step
 from mapgen.sim.settings import Level0Knobs
 
 DT = 1 / 16
@@ -137,3 +137,40 @@ def test_an_episode_fires_the_pellets_of_its_drawn_weapon() -> None:
         forced = state._replace(loadout_ammo=jnp.full(4, index, jnp.int32))
         mask = np.asarray(map_episodes(lambda one: _episode_hits(one).pellet_mask, forced))
         assert mask.sum(axis=1).tolist() == [count] * 4
+
+
+def test_a_drawn_shotgun_takes_far_more_health_per_round_than_a_rifle_through_the_episode_step() -> None:
+    """Stepped through the environment with the scripted bot on a target in front, so the pellet spread draws reach
+    the hit test; a rifle's round is one bullet, so its health loss stays at what single rounds take."""
+    config = Level0Config(
+        batch=4,
+        episode_seconds=2.0,
+        knob_ranges={
+            "reaction_time": (0.0, 0.0),
+            "aim_spread": (0.0, 0.0),
+            "tracking_lag": (0.0, 0.0),
+            "decision_noise": (0.0, 0.0),
+        },
+        guns="full",
+        map_seeds=1,
+        target_health=True,
+        episode_loadout=True,
+        weapon_draw=True,
+    )
+    state, obs = reset(jax.random.key(5), config)
+    weapons = level0weapons.pool().weapons
+
+    def lost(name: str) -> np.ndarray:
+        current, seen = state._replace(loadout_ammo=jnp.full(4, weapons.index(name), jnp.int32)), obs
+        before, steps = np.asarray(current.target_health), []
+        for i in range(12):
+            result = step(current, scripted_policy(seen, jax.random.key(i)))
+            current, seen = result.state, result.observation
+            after = np.asarray(current.target_health)
+            steps.append(before - after)
+            before = after
+        return np.asarray(steps)
+
+    shotgun, rifle = lost("weapon_saiga12auto"), lost(WEAPON)
+    assert rifle.max() <= 100.0
+    assert shotgun.sum() > 5 * rifle.sum()

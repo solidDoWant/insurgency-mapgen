@@ -1589,7 +1589,7 @@ The theater defines every weapon (decision of the owner). These numbers come fro
 How to read the table:
 
 - **Key.** Each value has a source key in the report. For a weapon `<w>`, the key is `theater/weapons/<w>/<field>`, with the fields named in the column heads: `rounds_per_minute`, `ammo_clip/clip_max_rounds`, `ammo_clip/clip_default`, `ammo_clip/clip_max`, `ballistics/bulletcount`, `ballistics/maxrange`, `ammo_clip/ammo_type`. The report names the file and the exact key of every value, so a value that a weapon inherits shows the key of its parent block. For the firearms below, every key is the one in the template.
-- **Ammo values.** The ammo type of a weapon gives its damage and penetration. The key is `theater/ammo/<block>/damage/<distance>` and `theater/ammo/<block>/penetrationpower/<distance>`. The reader merges an ammo type with its parent blocks, so the points of one curve can come from different blocks (for example `default`, `556x45` and `556x45_car`). The report gives the block of each point. A curve is written `distance:value`, in game units. Damage is per bullet before the hit group factor. A shotgun has no `bulletcount` in the report, so the pellet count is not in the theater values here.
+- **Ammo values.** The ammo type of a weapon gives its damage and penetration. The key is `theater/ammo/<block>/damage/<distance>` and `theater/ammo/<block>/penetrationpower/<distance>`. The reader merges an ammo type with its parent blocks, so the points of one curve can come from different blocks (for example `default`, `556x45` and `556x45_car`). The report gives the block of each point. A curve is written `distance:value`, in game units. Damage is per bullet before the hit group factor. The report carries the ammo's `bulletcount` (25 for `4buckshot`, 10 for `00buckshot`); a shotgun weapon has no `bulletcount` of its own, so its pellet count comes from its ammo.
 - **Mags carried** is `clip_default` / `clip_max`: the magazines a player starts with, and the most the ammo box fills.
 - **In kit** says whether the weapon is in the `allowed_items` of any stock player template (`theater/player_templates/*/allowed_items/weapon`).
 - **Spread.** The report holds no `ballistics/spread` for any of the 46 weapons, and no `ballistics/firemodes/*`. Spread is not set in the theater files that the reader reads. The aim of a shot comes from the recoil and sway keys (see Weapons above), which the report holds for every weapon (`recoil/*`) and the upgrades (`recoil/*`, `sway/*`).
@@ -1777,7 +1777,7 @@ Pellets in level 0: the stat table keeps the ammo's `bulletcount` (`weapon_stats
 | `fire_semi`, `fire_full` | `ballistics/firemodes` | flag |
 | `chamber` | the `Gun` `chamber`: a tactical reload gives magazine + 1 | flag |
 | `drop_partial` | the `Gun` `drop_partial`: the reload throws the old magazine away | flag |
-| `projectile_*` (4), `payload_*` (10), `carriage_*` (7), `cycling_*` (9) | mechanic descriptors | 0 until the simulator plays the mechanic |
+| `projectile_*` (4), `payload_*` (10), `carriage_*` (7), `cycling_*` (9) | mechanic descriptors | 0 until the simulator plays the mechanic. `projectile_pellets` is played in level 0 as `log1p(n - 1) / log1p(63)` (0 for one bullet), and a pellet weapon's damage columns are per pellet |
 
 The order is `weapon_stats.LAYOUT`. It has 84 values.
 
