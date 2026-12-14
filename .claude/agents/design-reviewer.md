@@ -17,6 +17,7 @@ Your prompt names the phase and the issue to post on. Read the design (`SPEC.md`
 4. **Contradictions** between the design, `SPEC.md` and the checklist, and checklist scenarios the design cannot satisfy, including those that need the operator (**(O)**) and how the operator's results come back.
 5. **Hand-written algorithms or formats** the design implies (`CLAUDE.md`: parsers, geometry, ray casts and graph algorithms come from libraries). Name the library the design should use.
 6. **Underspecified details** a worker would have to invent: JSON field names and schema versions, units and coordinate frames, thresholds and their source, edge costs, file names and directory layout.
+7. **Layering** (`SPEC.md` principle 6, Phase 4 on). Does each level-0 reward term, exam rule and pass rule name the order it grades? Does any of them grade a tactic (when to peek, reload or stay in sight, how long to wait), which belongs to level 1? Does any level-1 reward read the intent error or another measure of level-0 execution? Each of these is a finding.
 
 ## Output
 

@@ -15,6 +15,7 @@ Reviewers and workers enforce these.
 3. **Metrics are calibrated on the official corpus.** A metric is only useful once its spread across the 13 official maps is known. Analyzers are checked against facts about those maps that a person can confirm in game.
 4. **Use maintained libraries for formats and algorithms.** srctools for BSP, VMF, KeyValues and VPK; numpy for geometry; trimesh (with its Embree back end) for ray casts; networkx for graphs. Write a parser only when no library reads the format (the Insurgency nav mesh), and record that choice in the code.
 5. **Spec-ID provenance (from Phase 2).** Every brush and entity a generator writes carries the ID of the spec element that produced it, so every analyzer finding can point back at its cause.
+6. **Layering rule (Phase 4).** Each level-0 term names the order that it grades. Level 0 carries out the order of level 1 and is graded on how well it does that: a path error, a speed held, a stance held, a round fired against the fire order, a reload when ordered, a throw that lands, a pickup done. Level 0 is never graded on a tactic, such as when to peek, when to reload or how long to stay in sight. Level 1 chooses tactics and is scored on outcomes only: damage, deaths, time and the objective. No level-1 reward reads the intent error or any other measure of level 0's execution. That measure is a diagnostic.
 
 ## Environment
 

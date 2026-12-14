@@ -252,16 +252,17 @@ The action is factored into heads. Each head is a categorical choice. A mask rem
 | Head | Choices | Mask |
 |---|---|---|
 | Move | stop, follow the goal's path, one of the 8 nearby areas | areas not connected |
-| Speed | walk, run | |
+| Speed | walk, run, sprint | sprint, until stamina is modelled |
 | Stance | stand, crouch | |
 | Aim | none, one of the 4 enemy slots (the last known position if not seen), the goal point, the move direction | empty slots |
 | Fire | no, yes | |
 | Primitive | none, pie a corner, peek, strafe and shoot, each to the left or the right, at the aim point | no aim point |
 | Reload | no, yes | gun full, or no magazine with rounds |
 | Throw | none, frag, smoke, flash, each at an enemy slot's area or a nearby area | none held, throw table refuses, or switch off |
-| Urgency | 0, 0.5, 1 (the settings the level-0 exams judge) | none |
 
-**Urgency (owner rule).** Level 1's action includes an urgency for each order it gives. It goes into the level-0 observation with the order, so level 1 learns from round outcomes where speed beats safety, and level 0 stays frozen. The head has no mask and no reward term: level 1 already pays for time and for outcomes, which is how it judges the trade-off. No exam has a pass rule for it. The scripted level-1 policy sends 0.5 for every order, and that is the target of behaviour cloning for this head. The scripted level-0 controllers ignore urgency, so the scripted play does not change. The head is behind the switch `Level1Config.urgency` (the level-1 side of the level-0 urgency switch); with it off the action, the level-0 input and every output are as without the head.
+**Urgency stops at level 1 (owner decision).** Level 0 grades nothing on urgency: exposure is level 1's concern, and level 0's time term is graded against the speed that the order names. Level 1 sends no urgency to level 0. The urgency head is retired. The switch `Level1Config.urgency` stays, is off by default, and no longer reaches level 0. Level 1 judges the trade-off between speed and safety from round outcomes alone.
+
+**Level 0 carries out the order (layering rule, `SPEC.md` principle 6).** Level 0 gets the order of each head as its input: move point, speed, stance, aim, fire, primitive with its hold (0.4, 1, 2 or 4 seconds), reload, throw and pickup. Each level-0 term grades one of them, and level 1 is scored on outcomes only (damage, deaths, time, objective). Where two heads of the order conflict, or an action is still under way when a new order arrives, level 0 applies one fixed rule for each case. Level 1 sees the rule that was applied as a flag (kept, changed, dropped) and as a one-hot row id in its observation. Level 0's learned output reaches the game through the same motor as at level 0 (`jaxmotor`), so the frozen policy plays the same in training, under level 1 and in the engine. Level 0 steps every 0.1 s, and an order takes effect after the order latency (`Level1Config.order_latency`, 0.0625 s by default).
 
 Prone is not in `IntentArrays`, so it is not a choice. It can join later as a third stance.
 
