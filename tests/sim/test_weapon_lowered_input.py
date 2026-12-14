@@ -13,6 +13,7 @@ from mapgen.sim import trainer
 from mapgen.sim.jaxmotor import RAISE_SECONDS
 from mapgen.sim.level0env import Level0Config, Level0State, Observation, map_episodes, reset
 from mapgen.sim.level0env import _observe as _observe_one
+from mapgen.sim.limits import MAX_SPEED
 
 SMALL = Level0Config(batch=2, episode_seconds=1.0, map_seeds=2)
 
@@ -65,7 +66,8 @@ def test_a_sprint_lowers_the_weapon_the_policy_sees_and_it_is_ready_after() -> N
 
     def policy(obs: Any, key: jax.Array) -> Any:
         waits.append(obs.weapon_wait)
-        return scripted_policy(obs, key)
+        # No request means the run speed; only a request above it is a sprint.
+        return scripted_policy(obs, key)._replace(speed=jnp.full(obs.time.shape[0], MAX_SPEED, jnp.float32))
 
     config = replace(SMALL, episode_seconds=3.0, weapon_lowering=True)
     rollout(jax.random.key(7), config, policy)

@@ -561,6 +561,8 @@ class OwnState(NamedTuple):
     pickup_status: Any = None
     conflict_flag: Any = None
     conflict_rows: Any = None
+    # With `Level1Config.fire_rows` (else None): R x L, how many flames burn on the learner itself, which it feels.
+    own_flames: Any = None
 
 
 class Perception(NamedTuple):
@@ -588,7 +590,6 @@ class Perception(NamedTuple):
     flame_heard_bearing: Any = None
     flame_heard_distance: Any = None
     flame_heard_known: Any = None
-    own_flames: Any = None
 
 
 class Memory(NamedTuple):
@@ -693,7 +694,7 @@ def observe(knowledge: Knowledge) -> Observation:
         flame_heard_bearing=seen.flame_heard_bearing,
         flame_heard_distance=seen.flame_heard_distance,
         flame_heard_known=seen.flame_heard_known,
-        own_flames=seen.own_flames,
+        own_flames=own.own_flames,
         ally_mask=known.ally_mask,
         enemy_position=memory.enemy_position,
         enemy_seen_ago=memory.enemy_seen_ago,
@@ -1179,6 +1180,8 @@ class Level1Env:
             level0 = self._own_level0(players, position)
             heads.update({n: getattr(level0, n) for n in LEVEL0_OWN_FIELDS})
             mapped = {"round_in_play": level0.round_in_play, "in_weapon_lower_zone": level0.in_weapon_lower_zone}
+        fire = self._fire_reading(team, players, alive, position) if self.config.fire_rows else {}
+        own_flames = {"own_flames": fire.pop("own_flames")} if fire else {}
         return Knowledge(
             own=OwnState(
                 alive=jnp.asarray(alive),
@@ -1196,13 +1199,14 @@ class Level1Env:
                 **self._health_reading(players, alive),
                 **heads,
                 **self._own_kit(players, rounds),
+                **own_flames,
             ),
             perception=Perception(
                 enemy_in_sight=remembered["enemy_in_sight"],
                 **self._heard_fire(team),
                 **self._hit_reading(players),
                 **(self._grenade_reading(team, players) if self.config.live_grenades else {}),
-                **(self._fire_reading(team, players, alive, position) if self.config.fire_rows else {}),
+                **fire,
             ),
             memory=Memory(
                 enemy_position=remembered["enemy_position"],
