@@ -165,7 +165,10 @@ def region_hull_field(
     m, bounds = region, region.bounds
     if mesh is None or bounds is None:
         return None
-    key = (m.name, m.area_ids, honour_no_hull) if not low_cover else (m.name, m.area_ids, honour_no_hull, "cover")
+    assert source is not None
+    key: tuple[Any, ...] = (m.name, m.area_ids, honour_no_hull, source.digest)
+    if low_cover:
+        key += ("cover",)
     if key not in _FIELDS:
         box = np.concatenate([bounds[:, :2].min(axis=0), bounds[:, 2:].max(axis=0)]).astype(np.float64)
         box += np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
@@ -211,8 +214,18 @@ def _hull_arrays(
     return floors, free, origin, has
 
 
-# The nav links a standing hull passes on each region's field, by region name and its areas (area x neighbour slot).
-_PASSABLE: dict[tuple[str, tuple[int, ...], bool], np.ndarray] = {}
+# The nav links a standing hull passes on each region's field, by region name, its areas and a digest of the field
+# (area x neighbour slot). The same region on another mesh has another field, so another table.
+_PASSABLE: dict[tuple[str, tuple[int, ...], bool, str], np.ndarray] = {}
+
+
+def _field_digest(*field: np.ndarray) -> str:
+    digest = hashlib.sha256()
+    for part in field:
+        array = np.ascontiguousarray(np.asarray(part))
+        digest.update(f"{array.dtype}{array.shape}".encode())
+        digest.update(array.tobytes())
+    return digest.hexdigest()
 
 
 def route_links(
@@ -233,7 +246,9 @@ def route_links(
         if not has[i]:
             continue
         ladder = _ladder_slots(m, out.shape[2]) if ladders else None
-        key = (m.name, tuple(getattr(m, "area_ids", ())), low_cover)
+        with jax.ensure_compile_time_eval():
+            digest = _field_digest(floors[i], free[i], origin[i])
+        key = (m.name, tuple(getattr(m, "area_ids", ())), low_cover, digest)
         if key not in _PASSABLE:
             # The table depends only on the region and its field, so it is computed on the host even when
             # the caller is being traced.
@@ -364,7 +379,7 @@ def map_tables(config: Level0Config) -> MapTables:
     maps = tuple(config.maps())
     shape = table_shape(config)
     cache_key = (
-        _maps_fingerprint(maps),
+        _maps_fingerprint(maps, config.region_sources),
         shape,
         config.region_sources is None,
         config.honour_no_hull,
@@ -411,7 +426,7 @@ def map_tables(config: Level0Config) -> MapTables:
     return tables
 
 
-def _maps_fingerprint(maps: tuple[MicroMap | Region, ...]) -> bytes:
+def _maps_fingerprint(maps: tuple[MicroMap | Region, ...], sources: Mapping[str, RegionSource] | None = None) -> bytes:
     """A digest of the maps' contents: equal maps give equal bytes even when the objects are new."""
     digest = hashlib.sha256()
     for m in maps:
@@ -424,4 +439,6 @@ def _maps_fingerprint(maps: tuple[MicroMap | Region, ...]) -> bytes:
                 digest.update(np.ascontiguousarray(table).tobytes())
         digest.update(repr(getattr(m, "area_ids", None)).encode())
         digest.update(repr(getattr(m, "edge_kinds", None)).encode())
+        source = None if sources is None or not isinstance(m, Region) else sources.get(m.map_name)
+        digest.update(b"-" if source is None else source.digest.encode())
     return digest.digest()

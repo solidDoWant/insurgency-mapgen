@@ -293,7 +293,7 @@ def test_the_exam_reports_both_blast_numbers_for_the_policy_in_both_seatings(mon
         elo_games=4,
         tables_for=lambda _m: _tables(),
     )
-    assert report["schema_version"] == level1exam.SCHEMA_VERSION == 6
+    assert report["schema_version"] == level1exam.SCHEMA_VERSION == 7
     # Four skill settings, each played by the policy once in each seating.
     assert sorted(reached) == [(False, True)] * 4 + [(True, True)] * 4
     for entry in report["observations"].values():
