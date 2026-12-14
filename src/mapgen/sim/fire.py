@@ -7,6 +7,12 @@ fire starts where its grenade goes off and burns for `FireValues.lifetime` secon
 armour does not reduce it), on the floor level, in the areas the blast table of the grenade reaches from the
 fire's area. Fires of different grenades add up. The detonation hit is separate and not played for fire.
 
+A player the fire hurts also burns, by the rules of the server's `gg2_burn` plugin (the constants below): each hit
+adds a flame that lasts `FLAME_SECONDS`; every flame deals `FLAME_DAMAGE` each `FLAME_TICK_SECONDS`, also after
+the player has left the fire; going prone puts every flame out at once; and every `SPREAD_SECONDS` a burning
+player sets every other living player within `SPREAD_RADIUS` that is not prone alight (another flame each).
+Armour has no effect. Who gets a flame kill is not in the plugin, so it is credited to nobody.
+
 The values come from the TUG theater the server runs, through the committed values of
 `mapgen.sim.theater_values` (`area_damage_facts`: each value with its theater file and key). The rules come
 from the operator's reading of the server (the issue comment on the fire mechanics of the explosives: spread,
@@ -16,6 +22,7 @@ one is.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
@@ -47,6 +54,33 @@ SOURCES: Final = {
     **{name: f"{THEATER}: explosives/<definition>/{key}" for name, key in AREA_DAMAGE_KEYS.items()},
     "sound_db": f"{OPERATOR}: the fire loop is 75 dB, the level of its DetonateSound",
     "height": "interim estimate: how far above or below the floor the fire started on an agent still burns",
+}
+
+
+# The burn of a player, from the `gg2_burn` plugin (`/workspace/ref/tug2/plugins/sourcemod/scripting/gg2_burn.sp`,
+# read only, never committed) and the operator's reading of it (the comment on the fire mechanics of the explosives).
+# Seconds a flame lasts: `IgniteEntity(client, 7.0)` in `Event_PlayerHurt` (line 130) and `Timer_SpreadBurn` (line 185).
+FLAME_SECONDS: Final = 7.0
+# Health one flame takes per flame-damage tick: `damage = 0.5` in `OnTakeDamage` (line 152); flames stack.
+FLAME_DAMAGE: Final = 0.5
+# Seconds between two flame-damage ticks. Interim: not measured yet (the engine's burn tick, unknown here).
+FLAME_TICK_SECONDS: Final = 0.5
+# Seconds between spreads, and the distance a spread reaches: `CreateTimer(1.0, ...)` in `OnMapStart` (line 57) and
+# `fDistance > 95.0` in `Timer_SpreadBurn` (line 183). A prone target is skipped (`nStance == 2`, line 179).
+SPREAD_SECONDS: Final = 1.0
+SPREAD_RADIUS: Final = 95.0
+BURN_SOURCES: Final = {
+    "flame_seconds": f"gg2_burn.sp lines 130 and 185 (IgniteEntity 7.0); {OPERATOR}",
+    "flame_damage": f"gg2_burn.sp line 152 (damage = 0.5 per flame); {OPERATOR}",
+    "flame_tick_seconds": "interim: the flame-damage tick rate is not measured (issue 3110)",
+    "spread": f"gg2_burn.sp lines 57, 167-186 (every 1 s, 95 units, both teams, skip prone); {OPERATOR}",
+    "prone": f"gg2_burn.sp lines 74 and 81 (a prone player's flame lifetime is set to 0); {OPERATOR}",
+    "armour": f"gg2_burn.sp lines 44-46 and 173-175 (the fire-armour check is commented out); {OPERATOR}",
+    "death": "gg2_burn.sp lines 104-110 (a death sets the flame lifetime to 0)",
+    "flame_places": "a bound for the state's width (`flame_places`), not a game value",
+    "kill_credit": (
+        "GAP: the plugin does not say who gets the kill (`IgniteEntity` passes no attacker, lines 88-94, 130, 185)"
+    ),
 }
 
 
@@ -98,3 +132,21 @@ def fire_values(facts: Mapping[str, Fact], **override: float) -> FireValues:
     if missing:
         raise ValueError(f"the theater holds no {', '.join(AREA_DAMAGE_KEYS[m] for m in missing)} for this fire")
     return FireValues(**{**{name: facts[name].value for name in AREA_DAMAGE_KEYS}, **override})
+
+
+def flame_places(tick_seconds: float) -> int:
+    """How many flames one player can hold at once from a fire that hits every `tick_seconds`: the hits in
+    `FLAME_SECONDS`, one more for a hit that falls on the edge of a simulation tick."""
+    return math.ceil(FLAME_SECONDS / tick_seconds) + 1
+
+
+def _default_flame_places() -> int:
+    """The flame places of the theater's own fires: the most of any fire that has all its values."""
+    every = [
+        fire_values(facts).tick_seconds for facts in area_damage_facts().values() if set(AREA_DAMAGE_KEYS) <= set(facts)
+    ]
+    return max(flame_places(e) for e in every)
+
+
+# The flame places of the stock fires; the scale of the learner's own flame count.
+MAX_FLAMES: Final = _default_flame_places()
