@@ -130,13 +130,16 @@ def corpus_dir() -> Path:
 
 @pytest.fixture(scope="session")
 def corpus_maps(corpus_dir: Path) -> list[str]:
-    """The corpus maps to run on: those named in $MAPGEN_CORPUS_MAPS, else every map the manifest lists."""
+    """The corpus maps to run on: those named in $MAPGEN_CORPUS_MAPS (stock or workshop), else the stock maps the
+    manifest lists. The workshop maps are a training-only role; their numbers are not the stock maps' facts."""
+    from mapgen.sim.regions import STOCK_MAPS  # noqa: PLC0415 - heavy import, needed only here
+
     listed = sorted({item.map_name for item in read_manifest(corpus_dir)})
     wanted = os.environ.get(MAPS_ENV, "").split()
     unknown = sorted(set(wanted) - set(listed))
     if unknown:
         pytest.fail(f"{MAPS_ENV} names maps the corpus doesn't have: {', '.join(unknown)}")
-    return [name for name in listed if not wanted or name in wanted]
+    return [name for name in listed if (name in wanted if wanted else name in STOCK_MAPS)]
 
 
 @pytest.fixture(scope="session")
