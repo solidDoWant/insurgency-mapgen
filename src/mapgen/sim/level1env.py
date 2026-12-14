@@ -348,6 +348,8 @@ class HeadOrders(NamedTuple):
     throw_kind: Any  # an index into `mapgen.sim.explosive_use.KINDS` or -1
     throw_area: Any  # a nav area id or -1
     active: Any  # true: these orders replace the skills' intents; false: the skills' intents stay
+    # true: only the throw replaces the skills' throw intent (a one-shot throw order of the scripted stand-in)
+    throw_only: Any
 
 
 def no_orders(players: int) -> HeadOrders:
@@ -367,6 +369,7 @@ def no_orders(players: int) -> HeadOrders:
         jnp.zeros(players, jnp.bool_),
         jnp.full(players, -1, jnp.int32),
         jnp.full(players, -1, jnp.int32),
+        jnp.zeros(players, jnp.bool_),
         jnp.zeros(players, jnp.bool_),
     )
 
@@ -899,6 +902,9 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
         use = o.active.reshape(o.active.shape + (1,) * (jnp.ndim(order) - o.active.ndim))
         return jnp.where(use, order, own)
 
+    def pick_throw(order: Any, own: Any) -> Any:
+        return jnp.where(o.active | o.throw_only, order, own)
+
     return intents._replace(
         crouch=pick(o.crouch, intents.crouch),
         aim_at=pick(o.aim_agent, intents.aim_at),
@@ -910,8 +916,8 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
         primitive_point=pick(o.aim_point, intents.primitive_point),
         primitive_side=pick(o.primitive_side, intents.primitive_side),
         reload=pick(o.reload, intents.reload),
-        throw_kind=pick(o.throw_kind, intents.throw_kind),
-        throw_area=pick(o.throw_area, intents.throw_area),
+        throw_kind=pick_throw(o.throw_kind, intents.throw_kind),
+        throw_area=pick_throw(o.throw_area, intents.throw_area),
     )
 
 
