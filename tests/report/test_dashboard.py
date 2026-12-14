@@ -167,6 +167,7 @@ def test_page_of_a_level2_run_shows_both_pinned_levels(tmp_path: Path) -> None:
 
 def test_page_shows_the_reason_a_lower_checkpoint_without_a_fingerprint_file_was_refused(tmp_path: Path) -> None:
     spec = _checkpoint(tmp_path / "pinned")
+    assert spec.path is not None
     fingerprint.sidecar_path(spec.path).unlink()
     run = _run_folder(tmp_path)
     with pytest.raises(Level0PinError) as refused:
