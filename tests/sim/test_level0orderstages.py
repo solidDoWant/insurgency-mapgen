@@ -49,7 +49,17 @@ def test_a_positional_reset_orders_the_scenario_it_placed(kind: str) -> None:
     np.testing.assert_allclose(order.move_point, obs.waypoint, atol=1e-3)
     np.testing.assert_allclose(order.aim_point, _centres_of_targets(state), atol=1e-3)
     # The order's side is the side the exam drew for the placed start, not a guess from the start's position.
-    np.testing.assert_array_equal(np.asarray(order.primitive_side), np.asarray(state.placed_side).astype(np.int32))
+    # Measured from the placed start: a peek stands to one side of the line from the opening to the target, a pie
+    # corner a quarter turn the other way round.
+    line = np.asarray(state.motors.position[:, level0env.TARGET] - obs.waypoint)[:, :2]
+    line = line / np.linalg.norm(line, axis=-1, keepdims=True)
+    right = np.stack([line[:, 1], -line[:, 0]], axis=-1)
+    to_open = np.asarray(obs.waypoint - obs.position)[:, :2]
+    along_right = np.sign(np.sum(right * to_open, axis=-1)).astype(np.int32)
+    placed_side = along_right if kind == "peek" else -along_right
+    np.testing.assert_array_equal(np.asarray(order.primitive_side), placed_side)
+    assert -1 in placed_side
+    assert 1 in placed_side
     if kind == "corner":
         assert bool(np.all(order.primitive == PIE_CORNER))
         np.testing.assert_allclose(order.primitive_point, obs.waypoint, atol=1e-3)

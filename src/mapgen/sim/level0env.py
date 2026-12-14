@@ -2352,12 +2352,8 @@ def reset_counted(
         walks = route_whole(drawn) & ~within_reach(drawn.route[:, 0], drawn.goal)
         apart = _apart(drawn)
         walks = walks & apart
-        if config.orders:
-            drawn = drawn._replace(
-                placed_corner=jnp.zeros(config.batch, jnp.bool_), placed_side=jnp.ones(config.batch, jnp.float32)
-            )
         if setup is not None:
-            drawn = setup(drawn, jax.random.fold_in(k, 1))
+            drawn = setup(_with_placed_defaults(drawn, config), jax.random.fold_in(k, 1))
         drawn = with_orders(drawn, config, k)
         good = valid(drawn) & walks
         if carry is None:
@@ -2617,7 +2613,7 @@ def _placed(state: Level0State, config: Level0Config) -> level0orderinput.Placed
         corner, side = jnp.zeros(batch, jnp.bool_), jnp.ones(batch, jnp.float32)
     else:
         waypoint, line_point = obs.waypoint, peek_line_point(obs)
-        corner, side = state.placed_corner, state.placed_side
+        corner, side = state.placed_corner, state.placed_side  # drawn by the scenario setup
     if state.gun is None:
         loadable, by_round = jnp.zeros(batch, jnp.bool_), jnp.zeros(batch, jnp.bool_)
     else:
@@ -2636,6 +2632,15 @@ def _placed(state: Level0State, config: Level0Config) -> level0orderinput.Placed
         side=side,
         can_load=loadable,
         round_by_round=by_round,
+    )
+
+
+def _with_placed_defaults(state: Level0State, config: Level0Config) -> Level0State:
+    """With `orders`, `state` marked as a peek on side +1 until a scenario setup draws its own kind and side."""
+    if not config.orders:
+        return state
+    return state._replace(
+        placed_corner=jnp.zeros(config.batch, jnp.bool_), placed_side=jnp.ones(config.batch, jnp.float32)
     )
 
 
