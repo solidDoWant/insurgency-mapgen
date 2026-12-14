@@ -117,6 +117,8 @@ def with_launcher(g: dict[str, Any], row: str) -> dict[str, Any]:
         "wait": jnp.full_like(g["wait"], switch),
         "out": jnp.ones((batch, 1), jnp.bool_),
         "switch_seconds": jnp.full((batch, 1), switch, jnp.float32),
+        # Seconds of the switch still to run: the bot sees that a switch is under way, as it sees its own gun.
+        "switch_left": jnp.full((batch, 1), switch, jnp.float32),
     }
 
 
@@ -162,7 +164,7 @@ def tick(
     launcher = "out" in g
     if launcher:
         # The gun the state of `gun_tick` knows; the launcher keys ride along unchanged.
-        extra = {"out": g["out"], "switch_seconds": g["switch_seconds"]}
+        extra = {"out": g["out"], "switch_seconds": g["switch_seconds"], "switch_left": g["switch_left"]}
         g = {k: v for k, v in g.items() if k not in extra}
         was_out = extra["out"][0]
         wanted = was_out if switch is None else jnp.asarray(switch)
@@ -203,6 +205,7 @@ def tick(
             "wait": jnp.where(changed, jnp.maximum(frozen["wait"], switch_seconds), frozen["wait"]),
             "out": jnp.where(changed, ~extra["out"], extra["out"]),
             "switch_seconds": extra["switch_seconds"],
+            "switch_left": jnp.where(changed, switch_seconds, jnp.maximum(extra["switch_left"][0] - TICK, 0.0))[None],
         }
         shots = jnp.where(was_out, shots, 0)
     return kept, shots
@@ -212,6 +215,11 @@ def observe(tables: GunTables, g: dict[str, Any]) -> tuple[Any, Any, Any]:
     """What the bot knows of its gun: its estimate of the rounds in it, whether a reload is under way and the
     magazines it carries. Never the true count."""
     return g["estimate"][0], g["kind"][0] != 0, magazines_carried(tables, g)[0]
+
+
+def observe_launcher(g: dict[str, Any]) -> tuple[Any, Any]:
+    """What the bot knows of its launcher: whether it is out, and whether a switch is still under way."""
+    return g["out"][0], g["switch_left"][0] > 0.0
 
 
 def shot_wait(g: dict[str, Any]) -> Any:
@@ -230,6 +238,7 @@ __all__ = [
     "launcher_values",
     "learner_gun",
     "observe",
+    "observe_launcher",
     "partial_start",
     "run_dry_seconds",
     "shot_wait",

@@ -31,8 +31,12 @@ from mapgen.sim.limits import SPRINT_ABOVE
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 
 KEPT, CHANGED, DROPPED = 0, 1, 2
-# Rows 1 to 29 of the conflict table, and "no row" at index 0.
-ROWS: Final = 29
+# The conflict table's rows, and "no row" at index 0. The table is sized for the rows the launcher work will
+# need, so a network that reads the row vector keeps its width: the first 29 are the order's heads, the next is a
+# launcher switch with a fire or a reload, and the last five are held (a flag-less "-" row each) for the pairs a
+# launcher adds at level 1: a switch with a throw, a sprint, a pickup, a primitive, and a launcher shot with a
+# reload under way.
+ROWS: Final = 35
 ROW_WIDTH: Final = ROWS + 1
 # The pickup's state, as level 0 reports it.
 PICKUP_NONE, PICKUP_UNDER_WAY, PICKUP_DONE, PICKUP_NOT_FOUND = 0, 1, 2, 3
@@ -69,6 +73,8 @@ class Order(NamedTuple):
     view_change: Any = None
     lean: Any = None
     aim_group: Any = None
+    # The bot wants its launcher out (True) or put away (False); None (no leaves): no launcher in play.
+    switch: Any = None
 
 
 class OrderContext(NamedTuple):
@@ -87,6 +93,8 @@ class OrderContext(NamedTuple):
     throw_kind: Any  # the pressed throw's kind
     throw_area: Any  # the pressed throw's area
     reloading: Any  # a reload under way
+    # The launcher is out now (None: out); only read by `row_30`, and only for an order with a `switch`.
+    launcher_out: Any = None
 
 
 def ordered_speed(order: Order) -> Any:
@@ -161,6 +169,7 @@ def order_from_intents(
         view_change=intents.view_change,
         lean=intents.lean,
         aim_group=intents.aim_group,
+        switch=intents.switch,
     )
 
 
@@ -186,6 +195,7 @@ def to_intents(order: Order) -> IntentArrays:
         view_change=order.view_change,
         lean=order.lean,
         aim_group=order.aim_group,
+        switch=order.switch,
     )
 
 
@@ -425,16 +435,32 @@ def row_29(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
     return order._replace(reload=_pick(applies, True, order.reload)), _flag(applies, CHANGED)
 
 
+def row_30(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """Launcher switch + fire or reload: the switch wins. The gun cannot fire or reload in the step that puts the
+    launcher away or takes it out (`level0guns.tick`), so the fire and the reload are dropped."""
+    if order.switch is None:
+        return order, jnp.asarray(KEPT)
+    out = True if ctx.launcher_out is None else ctx.launcher_out
+    applies = (jnp.asarray(order.switch) != jnp.asarray(out)) & (order.fire | order.reload)
+    return order._replace(fire=_pick(applies, False, order.fire), reload=_pick(applies, False, order.reload)), _flag(
+        applies, CHANGED
+    )
+
+
+# Rows 31 to 35 are held for the launcher pairs of level 1 (see `ROWS`); until they are decided they change nothing.
+row_31 = row_32 = row_33 = row_34 = row_35 = _unchanged
+
 # The rows by number; index 0 ("no row") has none.
 ROW_RULES: Final[tuple[Row, ...]] = (
     row_1, row_2, row_3, row_4, row_5, row_6, row_7, row_8, row_9, row_10,
     row_11, row_12, row_13, row_14, row_15, row_16, row_17, row_18, row_19, row_20,
-    row_21, row_22, row_23, row_24, row_25, row_26, row_27, row_28, row_29,
+    row_21, row_22, row_23, row_24, row_25, row_26, row_27, row_28, row_29, row_30,
+    row_31, row_32, row_33, row_34, row_35,
 )  # fmt: skip
 # The order `resolve` applies them in: the actions under way first, as the rows after them read what they keep;
 # the rows that put a pickup off (23, 25) before the rows that act on the pickup; the crouch gait (`row_2`) last, as
 # it reads the speed the sprint rows leave.
-APPLY_ORDER: Final = (28, 29, 3, 4, 5, 6, 11, 15, 16, 17, 18, 19, 20, 23, 25, 21, 22, 24, 26, 2)
+APPLY_ORDER: Final = (30, 28, 29, 3, 4, 5, 6, 11, 15, 16, 17, 18, 19, 20, 23, 25, 21, 22, 24, 26, 2)
 
 
 def row_one_hot(row: Any) -> Any:
