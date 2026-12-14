@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+from typing import Any
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -9,7 +12,17 @@ import pytest
 
 from mapgen.sim import bullet_hits, level0draw, level0weapons, weapon_stats
 from mapgen.sim.jaxmotor import landing_damage
-from mapgen.sim.level0env import Level0Config, Level0EnvError, _episode_hits, _observe, map_episodes, reset
+from mapgen.sim.level0env import (
+    Level0Config,
+    Level0EnvError,
+    _episode_hits,
+    _observe,
+    _placed,
+    map_episodes,
+    reset,
+    scripted_policy,
+    step,
+)
 
 NO_ERROR = {
     "reaction_time": (0.0, 0.0),
@@ -20,10 +33,10 @@ NO_ERROR = {
 BATCH = 16
 
 
-def _config(draw: bool = True, guns: str = "full") -> Level0Config:
+def _config(draw: bool = True, guns: str = "full", seconds: float = 2.0) -> Level0Config:
     return Level0Config(
         batch=BATCH,
-        episode_seconds=2.0,
+        episode_seconds=seconds,
         knob_ranges=NO_ERROR,
         guns=guns,
         map_seeds=1,
@@ -161,3 +174,78 @@ def test_a_damage_only_checkpoint_reads_retrain_against_a_drawn_gun_run() -> Non
     assert drawn["layout"]["observation"]["weapon_pool"] == list(level0weapons.pool().weapons)
     assert compare(damage_only, drawn) == Verdict("retrain", ("observation",))
     assert compare(drawn, drawn) == Verdict("ok")
+
+
+def _held_fire(state: Any, obs: Any) -> Any:
+    """The scripted intent with the trigger held and no reload asked."""
+    batch = state.gun["clip"].shape[0]
+    return scripted_policy(obs, jax.random.key(0))._replace(
+        fire=jnp.ones(batch, jnp.bool_), reload=jnp.zeros(batch, jnp.bool_)
+    )
+
+
+def _steps_to_empty(magazine: int, cycle: float, dt: float) -> int:
+    """The step whose start sees an empty clip, with the trigger held from step 0: the first round leaves at once and
+    each next one a fire cycle later."""
+    return math.ceil((magazine - 1) * cycle / dt)
+
+
+def test_a_held_trigger_empties_the_drawn_magazine_at_the_drawn_fire_cycle() -> None:
+    config = _config(seconds=6.0)
+    state, obs = reset(jax.random.key(11), config)
+    drawn = state.drawn_gun_table
+    magazines = np.asarray(drawn.magazine[:, 0])
+    cycles = np.asarray(drawn.cycle[:, 0])
+    shared_magazine, shared_cycle = int(state.gun_table.magazine[0]), float(state.gun_table.cycle[0])
+    stepped = jax.jit(step)
+    clips = []
+    for _ in range(40):
+        clips.append(np.asarray(state.gun["clip"][:, 0]))
+        result = stepped(state, _held_fire(state, obs))
+        state, obs = result.state, result.observation
+    by_step = np.stack(clips)
+    assert by_step[0].tolist() == magazines.tolist()
+    checked = 0
+    for i in range(BATCH):
+        expected = _steps_to_empty(int(magazines[i]), float(cycles[i]), config.dt)
+        shared = _steps_to_empty(shared_magazine, shared_cycle, config.dt)
+        if expected >= len(clips) or abs(expected - shared) < 2:
+            continue  # the clip outlasts the steps, or the first pool weapon's gun would empty at the same step
+        assert int(state.loadout_ammo[i]) != 0
+        empty = int(np.argmax(by_step[:, i] == 0))
+        assert by_step[empty, i] == 0, i
+        # Rounds leave at the drawn cycle until the drawn magazine is spent: the clip is first empty at that step.
+        assert abs(empty - expected) <= 1, (i, empty, expected, shared)
+        checked += 1
+    assert checked >= 4
+
+
+def test_the_kick_follows_the_drawn_recoil_table() -> None:
+    state, obs = reset(jax.random.key(11), _config())
+    recoil = state.drawn_recoil_table
+    # The same episodes with every drawn vertical kick doubled: the first step's aim punch doubles with it.
+    doubled = state._replace(drawn_recoil_table=recoil._replace(vertical=recoil.vertical * 2.0))
+    stepped = jax.jit(step)
+    pitch = np.asarray(stepped(state, _held_fire(state, obs)).state.recoil.pitch)
+    pitch_doubled = np.asarray(stepped(doubled, _held_fire(doubled, obs)).state.recoil.pitch)
+    assert np.all(np.abs(pitch) > 0.0)
+    np.testing.assert_allclose(pitch_doubled, 2.0 * pitch, rtol=1e-5, atol=1e-6)
+
+
+def test_the_order_sampler_reads_the_drawn_magazine() -> None:
+    config = _config()
+    state, _ = reset(jax.random.key(11), config)
+    drawn = state.drawn_gun_table
+    magazines = drawn.magazine[:, 0]
+    assert len(set(np.asarray(magazines).tolist())) > 1
+
+    def with_estimate(rounds: Any) -> Any:
+        estimate = jnp.broadcast_to(rounds.astype(jnp.float32)[:, None], state.gun["estimate"].shape)
+        return state._replace(gun={**state.gun, "estimate": estimate})
+
+    # One round short of the drawn magazine, with spares: it can load; a full drawn magazine cannot.
+    short = _placed(with_estimate(magazines - 1), config)
+    full = _placed(with_estimate(magazines), config)
+    assert np.asarray(short.can_load).all()
+    assert not np.asarray(full.can_load).any()
+    assert np.asarray(full.round_by_round).tolist() == np.asarray(drawn.by_round[:, 0]).tolist()
