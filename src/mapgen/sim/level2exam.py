@@ -262,11 +262,12 @@ def run(
     seed: int = EXAM_SEED,
     budget_ms: float = DEFAULT_BUDGET_MS,
     config: Level2Config | None = None,
-    benchmark: Callable[[SimMap], CommanderPolicy] = scripted_commander,
+    benchmark: Callable[[SimMap], CommanderPolicy] | None = None,
 ) -> dict[str, Any]:
     """Sit `policy` on every cell of the hold-out `maps` and compare it with the benchmark commander.
 
-    The benchmark builds its commander for each map; by default it is the scripted commander.
+    The benchmark builds its commander for each map; by default it is the scripted commander, giving orders in
+    the config's encoding (`Level2Config.contract`).
 
     A policy that reads map tables (a learned commander) is given as `policy_for`, which builds it for each map.
 
@@ -280,6 +281,8 @@ def run(
     if not math.isfinite(inference_p99_ms) or inference_p99_ms < 0.0:
         raise ExamError("inference_p99_ms must be a finite time of at least 0")
     config = replace(config or Level2Config(stage=LEVEL2_STAGES[stage_index]), rounds=rounds, time_limit=seconds)
+    if benchmark is None:
+        benchmark = functools.partial(scripted_commander, contract=config.contract)
     results = {
         "policy": _results(build, maps, config, seed),
         "benchmark": _results(functools.cache(benchmark), maps, config, seed),

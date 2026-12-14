@@ -73,6 +73,7 @@ from mapgen.sim.jaxscripted import (
 )
 from mapgen.sim.jaxskills import (
     CLEAR_ROOM,
+    FALL_BACK,
     FOLLOW_ROUTE,
     HOLD_ANGLE,
     MOVE_TO,
@@ -95,6 +96,12 @@ from mapgen.sim.walks import walk_graph
 from mapgen.sim.weapon_stats import KIT_WIDTH
 
 POSTURE_NONE, POSTURE_AGGRESSIVE, POSTURE_CAUTIOUS, POSTURE_HOLD, POSTURE_OVERWATCH = range(5)
+# The goal kinds of the level contract (`docs/design/level-contract.md`). With `Level2Config.contract` on they
+# replace the postures: an order is a goal kind, an urgency and an optional watch.
+GOAL_NONE, GOAL_MOVE, GOAL_TAKE, GOAL_HOLD, GOAL_LEAVE = range(5)
+GOAL_KINDS: Final = 5
+# The urgencies an order can carry: the price of time against the bot's own safety, read by level 1 only.
+URGENCIES: Final = (0.0, 0.5, 1.0)
 # A utility order is `UTILITY_NONE`, or 1 + the index of an explosive kind (`mapgen.sim.explosive_use.KINDS`).
 UTILITY_NONE: Final = 0
 # What each agent carries in a stage with explosives: the one fixed kit.
@@ -254,6 +261,9 @@ class Level2Config:
     # The commander also reads the kit block of each of its bots (`CommanderObs.kit`, `mapgen.sim.weapon_stats`),
     # with only the columns the simulator plays filled. Needs `guns`: a block must describe the gun that is played.
     kit_stats: bool = False
+    # Orders follow the level contract (`docs/design/level-contract.md`): a goal kind, an urgency and an optional
+    # watch replace the posture, and the scripted level-1 stand-in plays them. Off leaves every output as it was.
+    contract: bool = False
 
     def __post_init__(self) -> None:
         if self.learner not in SIDES:
@@ -319,7 +329,12 @@ class Orders(NamedTuple):
     no order), `start_delay` (game seconds after the decision) and `sync_with` (a group the bot arrives with,
     -1 for none), `utility` (`UTILITY_NONE`, or 1 + an explosive kind: the bot throws one at `utility_area`, a
     nav area id) and `utility_area` (-1 for none). A utility order the stage or the bot's kit does not allow
-    is masked off when the orders are set."""
+    is masked off when the orders are set.
+
+    With the level contract (`Level2Config.contract`) four more fields are set and `posture` is not read:
+    `goal_kind` (`GOAL_*`; none is no order), `urgency` (one of `URGENCIES`), and the watch, `watch_group` (a
+    group whose goal area the bot watches, -1 for none) or else `watch_area` (a nav area id, -1 for none).
+    Without it they are None, so the orders hold the same arrays as before."""
 
     group: Any
     area: Any
@@ -329,9 +344,40 @@ class Orders(NamedTuple):
     sync_with: Any
     utility: Any
     utility_area: Any
+    goal_kind: Any = None
+    urgency: Any = None
+    watch_group: Any = None
+    watch_area: Any = None
 
 
-def no_orders(players: int) -> Orders:
+CONTRACT_FIELDS: Final = ("goal_kind", "urgency", "watch_group", "watch_area")
+
+
+def order_fields(orders: Orders) -> tuple[str, ...]:
+    """The names of the fields `orders` holds: the contract's fields only when they are set."""
+    return tuple(name for name in Orders._fields if getattr(orders, name) is not None)
+
+
+def ordered_of(orders: Orders) -> Any:
+    """Whether each bot has an order: a goal kind under the contract, else a posture."""
+    if orders.goal_kind is not None:
+        return orders.goal_kind != GOAL_NONE
+    return orders.posture != POSTURE_NONE
+
+
+def no_orders(players: int, *, contract: bool = False) -> Orders:
+    orders = _no_orders(players)
+    if not contract:
+        return orders
+    return orders._replace(
+        goal_kind=jnp.full(players, GOAL_NONE, jnp.int32),
+        urgency=jnp.zeros(players, jnp.float32),
+        watch_group=jnp.full(players, -1, jnp.int32),
+        watch_area=jnp.full(players, -1, jnp.int32),
+    )
+
+
+def _no_orders(players: int) -> Orders:
     return Orders(
         jnp.zeros(players, jnp.int32),
         jnp.full(players, -1, jnp.int32),
@@ -438,6 +484,86 @@ def goals_of(  # noqa: PLR0917
     )
 
 
+def watch_points(orders: Orders, where: AreaCenters) -> tuple[Any, Any]:
+    """What each bot of one round's contract orders watches (P x 3) and whether it watches anything (P).
+
+    A watch names a group (the centre of the goal area of that group's first ordered bot) or else an area (its
+    centre). There is no default: a bot whose watch names nothing, a group with no ordered bot that has a goal
+    area, or an area the map lacks, watches nothing and its point is zeros."""
+    goal_at = _center(where, orders.area)
+    has_goal = ordered_of(orders) & (orders.area >= 0) & ~jnp.isnan(goal_at).any(axis=-1)
+    named = (
+        has_goal[None, :] & (orders.group[None, :] == orders.watch_group[:, None]) & (orders.watch_group >= 0)[:, None]
+    )
+    by_group = goal_at[jnp.argmax(named, axis=1)]
+    by_area = _center(where, orders.watch_area)
+    area_known = (orders.watch_area >= 0) & ~jnp.isnan(by_area).any(axis=-1)
+    use_group = orders.watch_group >= 0
+    has_watch = jnp.where(use_group, named.any(axis=1), area_known)
+    point = jnp.where(use_group[:, None], by_group, by_area)
+    return jnp.where(has_watch[:, None], point, 0.0).astype(jnp.float32), has_watch
+
+
+def contract_goals_of(  # noqa: PLR0917
+    orders: Orders,
+    depart_at: Any,
+    tables: AttackTables,
+    looks: Any,
+    where: AreaCenters,
+    stage: Any,
+    width: int,
+) -> Goals:
+    """The level-1 goals of one round's contract orders, played by the scripted level-1 stand-in.
+
+    Move is `MOVE_TO` X. Take is `FOLLOW_ROUTE` on the order's route, or with no route the walk to X (the shortest
+    path). Hold is `HOLD_ANGLE` at X itself, looking at the watch point when the order has one, else at the
+    stage's default look. Leave is `FALL_BACK` to the area nearest X that is not X. No goal clears a room, no hold
+    spreads over nearby areas, and no watch is filled in when the order names none. The urgency is not read: the
+    stand-in ignores it."""
+    players = orders.goal_kind.shape[0]
+    routes = tables.waypoints.shape[1]
+    route = jnp.clip(orders.route, 0, routes - 1)
+    count = jnp.where((orders.route >= 0) & (orders.route < routes), tables.lengths[stage, route], 0)
+    has_route = count > 0
+    row = jnp.where(has_route[:, None], tables.waypoints[stage, route], -1)
+    goal_at = _center(where, orders.area)
+    has_area = (orders.area >= 0) & ~jnp.isnan(goal_at).any(axis=-1)
+    goal = orders.goal_kind
+    kind = jnp.select(
+        [
+            (goal == GOAL_TAKE) & has_route,
+            (goal == GOAL_TAKE) & has_area,
+            (goal == GOAL_MOVE) & has_area,
+            (goal == GOAL_HOLD) & has_area,
+            (goal == GOAL_LEAVE) & has_area,
+        ],
+        [FOLLOW_ROUTE, MOVE_TO, MOVE_TO, HOLD_ANGLE, FALL_BACK],
+        NO_GOAL,
+    ).astype(jnp.int32)
+    watched, has_watch = watch_points(orders, where)
+    default = jnp.broadcast_to(looks[stage], (players, 3))
+    default = jnp.where(jnp.isnan(default), 0.0, default)
+    point = jnp.where(has_watch[:, None], watched, default)
+    # The area a leave falls back to: the nearest other area of the map, by centre.
+    gap = jnp.linalg.norm(where.centers[None, :, :] - goal_at[:, None, :], axis=-1)
+    gap = jnp.where(jnp.isnan(gap) | (where.ids[None, :] == orders.area[:, None]), jnp.inf, gap)
+    outside = jnp.where(jnp.isfinite(gap).any(axis=1), where.ids[jnp.argmin(gap, axis=1)], -1)
+    kind = jnp.where((kind == FALL_BACK) & (outside < 0), NO_GOAL, kind).astype(jnp.int32)
+    area = jnp.select(
+        [(kind == MOVE_TO) | (kind == HOLD_ANGLE), kind == FALL_BACK],
+        [orders.area, outside],
+        -1,
+    )
+    return no_goals(players, width)._replace(
+        kind=kind,
+        area=area.astype(jnp.int32),
+        point=point.astype(jnp.float32),
+        waypoints=jnp.where((kind == FOLLOW_ROUTE)[:, None], row, -1).astype(jnp.int32),
+        count=jnp.where(kind == FOLLOW_ROUTE, count, 0).astype(jnp.int32),
+        depart_at=depart_at.astype(jnp.float32),
+    )
+
+
 def depart_times(
     orders: Orders,
     travel: np.ndarray[Any, Any],
@@ -451,7 +577,7 @@ def depart_times(
     `travel` (P) is how many seconds each bot walks to its goal area."""
     delay = np.asarray(orders.start_delay, np.float64)
     group, sync = np.asarray(orders.group), np.asarray(orders.sync_with)
-    ordered = np.asarray(orders.posture) != POSTURE_NONE
+    ordered = np.asarray(ordered_of(orders))
     walk = np.asarray(travel, np.float64)
     leave = now + delay
     arrive = leave + walk
@@ -486,7 +612,8 @@ def _commanded_attack(
 ) -> tuple[Any, CommandedState]:
     tables, looks, where, throws = bound
     width = tables.waypoints.shape[2]
-    goals = goals_of(state.orders, state.depart_at, tables, looks, where, _stage(obs), width)
+    to_goals = goals_of if state.orders.goal_kind is None else contract_goals_of
+    goals = to_goals(state.orders, state.depart_at, tables, looks, where, _stage(obs), width)
     live = obs.alive & obs.active
     goals = goals._replace(kind=jnp.where(live, goals.kind, NO_GOAL).astype(jnp.int32))
     intents, skill = skills(obs, goals, state.skills, params.skills, key)
@@ -620,8 +747,8 @@ def observe(knowledge: CommanderKnowledge) -> CommanderObs:
 CommanderPolicy = Callable[[CommanderObs], Orders]
 
 
-@functools.partial(jax.jit, static_argnames=("params",))
-def _scripted_orders(tables: AttackTables, obs: CommanderObs, params: ScriptedParams) -> Orders:
+@functools.partial(jax.jit, static_argnames=("params", "contract"))
+def _scripted_orders(tables: AttackTables, obs: CommanderObs, params: ScriptedParams, contract: bool = False) -> Orders:
     """The orders of `scripted_commander`: one compiled program for every map, as the tables are an argument."""
     group_size = max(params.group_size, 1)
     names = {name: i for i, name in enumerate(KNOB_NAMES)}
@@ -640,7 +767,7 @@ def _scripted_orders(tables: AttackTables, obs: CommanderObs, params: ScriptedPa
         picks = jax.vmap(lambda kk: pick_weighted(kk, weights, 1)[0])(keys)
         objective = jnp.where(tables.zone_counts[stage] > 0, tables.zone[stage, 0], -1)
         has = (routes > 0) | (objective >= 0)
-        return Orders(
+        orders = Orders(
             group.astype(jnp.int32),
             jnp.full(players, objective, jnp.int32),
             jnp.where(routes > 0, picks[group], -1).astype(jnp.int32),
@@ -649,6 +776,16 @@ def _scripted_orders(tables: AttackTables, obs: CommanderObs, params: ScriptedPa
             jnp.full(players, -1, jnp.int32),
             jnp.full(players, UTILITY_NONE, jnp.int32),
             jnp.full(players, -1, jnp.int32),
+        )
+        if not contract:
+            return orders
+        # The warm start's mapping: take X with urgency 1 on the `spread` route, and no watch.
+        return orders._replace(
+            posture=jnp.full(players, POSTURE_NONE, jnp.int32),
+            goal_kind=jnp.full(players, jnp.where(has, GOAL_TAKE, GOAL_NONE), jnp.int32),
+            urgency=jnp.ones(players, jnp.float32),
+            watch_group=jnp.full(players, -1, jnp.int32),
+            watch_area=jnp.full(players, -1, jnp.int32),
         )
 
     def policy(obs: CommanderObs) -> Orders:
@@ -659,15 +796,19 @@ def _scripted_orders(tables: AttackTables, obs: CommanderObs, params: ScriptedPa
 
 
 def scripted_commander(
-    sim_map: SimMap, params: ScriptedParams = DEFAULT_PARAMS, tables: AttackTables | None = None
+    sim_map: SimMap,
+    params: ScriptedParams = DEFAULT_PARAMS,
+    tables: AttackTables | None = None,
+    *,
+    contract: bool = False,
 ) -> CommanderPolicy:
     """The scripted attackers' commander as a policy.
 
     Bots go in groups of `params.group_size` by player index (at most `max_groups` groups, from the knobs),
     each group on one route picked by the `spread` rule among the first `routes_considered`, leaving
-    `spacing_seconds` apart."""
+    `spacing_seconds` apart. With `contract`, each order is "take X" with urgency 1 and no watch."""
     tables = tables or attack_tables(sim_map, RouteBook(params))
-    return lambda obs: _scripted_orders(tables, obs, params)
+    return lambda obs: _scripted_orders(tables, obs, params, contract)
 
 
 @dataclass(frozen=True)
@@ -904,7 +1045,9 @@ class Level2Env:
 
         def attack_init(players: int) -> CommandedState:
             return CommandedState(
-                no_orders(players), jnp.zeros(players, jnp.float32), skill_state(players, agents, width)
+                no_orders(players, contract=config.contract),
+                jnp.zeros(players, jnp.float32),
+                skill_state(players, agents, width),
             )
 
         def defend_init(players: int) -> LayeredState:
@@ -1014,9 +1157,11 @@ class Level2Env:
         own = self.batch.hook_state[0]
         mine = self._sides[side]
         team, rounds, players = mine.team, self.config.rounds, mine.players
-        names = Orders._fields
+        names = order_fields(no_orders(1, contract=self.config.contract))
+        if order_fields(orders) != names:
+            raise Level2EnvError(f"orders must hold exactly the fields {list(names)}")
         old = [own[f"state.{team}.{k}"] for k in range(len(names))]
-        new = [np.asarray(v) for v in orders]
+        new = [np.asarray(getattr(orders, name)) for name in names]
         for name, leaf, value in zip(names, old, new, strict=True):
             if value.shape != leaf.shape:
                 raise Level2EnvError(f"orders.{name} must have shape {leaf.shape}, not {value.shape}")
@@ -1024,8 +1169,8 @@ class Level2Env:
         fresh = stage != mine.ordered_stage
         mine.ordered_stage = stage
         # A spent or new utility order is no change of the walk.
-        walk = len(names) - 2
-        changed = fresh[:, None] | np.any([n != o for n, o in zip(new[:walk], old[:walk], strict=True)], axis=0)
+        walk = [k for k, name in enumerate(names) if name not in ("utility", "utility_area")]
+        changed = fresh[:, None] | np.any([new[k] != old[k] for k in walk], axis=0)
         depart = own[f"state.{team}.{len(names)}"].copy()
         areas = self.batch.area_ids[:, players]
         spread = self.episode.knobs.sync_jitter
@@ -1035,8 +1180,9 @@ class Level2Env:
             entropy = [self.seed, 3, (self._decisions if decision is None else decision), r]
             rng = np.random.default_rng(np.random.SeedSequence(entropy + ([1] if side == "defend" else [])))
             jitter = rng.uniform(-spread, spread, len(players))
-            travel = self._travel(new[1][r], areas[r])
-            leave = depart_times(Orders(*(n[r] for n in new)), travel, self.time, jitter)
+            travel = self._travel(new[names.index("area")][r], areas[r])
+            row = Orders(**{name: value[r] for name, value in zip(names, new, strict=True)})
+            leave = depart_times(row, travel, self.time, jitter)
             depart[r] = np.where(changed[r], leave, depart[r])
         allowed = self._allowed_utility(new[names.index("utility")], new[names.index("utility_area")], players)
         new[names.index("utility")] = np.where(allowed, new[names.index("utility")], UTILITY_NONE)
@@ -1229,7 +1375,7 @@ class Level2Env:
     # -- saved round states
 
     def _orders_arrays(self, prefix: str, orders: Orders) -> dict[str, np.ndarray[Any, Any]]:
-        return {f"{prefix}.{name}": np.asarray(v) for name, v in zip(Orders._fields, orders, strict=True)}
+        return {f"{prefix}.{name}": np.asarray(getattr(orders, name)) for name in order_fields(orders)}
 
     def save(self) -> RoundState:
         """The state of every round now, to start another environment from (`load`). Save between steps."""
@@ -1312,7 +1458,13 @@ class Level2Env:
             side.pending = [
                 (
                     float(due),
-                    Orders(*(jnp.asarray(arrays[f"side.{name}.pending.{i}.{f}"]) for f in Orders._fields)),
+                    Orders(
+                        **{
+                            f: jnp.asarray(arrays[f"side.{name}.pending.{i}.{f}"])
+                            for f in Orders._fields
+                            if f"side.{name}.pending.{i}.{f}" in arrays
+                        }
+                    ),
                     int(decision),
                 )
                 for i, (due, decision) in enumerate(info["pending"])
@@ -1370,12 +1522,19 @@ def saved_scripted_round(
         raise Level2EnvError(f"map {sim_map.map_name!r} is not a training map, so no round state is saved from it")
     scripted = replace(config, learner="attack", opponent_commanded=False)
     env = Level2Env(sim_map, scripted, seed, explosive_tables=explosive_tables)
-    env.play(scripted_commander(env.sim_map, scripted.scripted, env.tables), seconds=at)
+    env.play(scripted_commander(env.sim_map, scripted.scripted, env.tables, contract=config.contract), seconds=at)
     return env.save()
 
 
 __all__ = [
     "COMPOSITIONS",
+    "CONTRACT_FIELDS",
+    "GOAL_HOLD",
+    "GOAL_KINDS",
+    "GOAL_LEAVE",
+    "GOAL_MOVE",
+    "GOAL_NONE",
+    "GOAL_TAKE",
     "HOLD_SPREAD",
     "KNOB_NAMES",
     "LEVEL2_STAGES",
@@ -1387,6 +1546,7 @@ __all__ = [
     "POSTURE_OVERWATCH",
     "SETTING_NAMES",
     "SIDES",
+    "URGENCIES",
     "UTILITY_NONE",
     "CommanderChannels",
     "CommanderKnobs",
@@ -1407,13 +1567,17 @@ __all__ = [
     "Side",
     "StepReward",
     "area_centers",
+    "contract_goals_of",
     "depart_times",
     "goals_of",
     "no_orders",
     "observe",
+    "order_fields",
+    "ordered_of",
     "reaction_of",
     "sample_episode",
     "saved_scripted_round",
     "scripted_commander",
     "start_time",
+    "watch_points",
 ]

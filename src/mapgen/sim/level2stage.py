@@ -30,6 +30,7 @@ Every draw is a function of the seed and the step, so a run gives the same check
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import time
@@ -48,9 +49,13 @@ from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
 from mapgen.sim.jaxscripted import AttackTables
 from mapgen.sim.level2env import (
+    GOAL_HOLD,
+    GOAL_NONE,
+    GOAL_TAKE,
     LEVEL2_STAGES,
     POSTURE_AGGRESSIVE,
     POSTURE_HOLD,
+    POSTURE_NONE,
     SIDES,
     UTILITY_NONE,
     CommanderObs,
@@ -140,8 +145,8 @@ class _Rollout:
     outcomes: dict[str, float]
 
 
-@jax.jit
-def _defend_orders(tables: AttackTables, obs: CommanderObs) -> Orders:
+@functools.partial(jax.jit, static_argnames=("contract",))
+def _defend_orders(tables: AttackTables, obs: CommanderObs, contract: bool = False) -> Orders:
     """The orders of `scripted_defend_commander`: one compiled program for every map."""
     rounds, players = obs.alive.shape
 
@@ -150,7 +155,7 @@ def _defend_orders(tables: AttackTables, obs: CommanderObs) -> Orders:
 
     objective = jnp.where(tables.zone_counts[obs.stage] > 0, tables.zone[obs.stage, 0], -1)
     posture = jnp.where(obs.counterattack, POSTURE_AGGRESSIVE, POSTURE_HOLD)
-    return Orders(
+    orders = Orders(
         full(0, jnp.int32),
         jnp.broadcast_to(objective[:, None], (rounds, players)).astype(jnp.int32),
         full(-1, jnp.int32),
@@ -160,6 +165,18 @@ def _defend_orders(tables: AttackTables, obs: CommanderObs) -> Orders:
         full(UTILITY_NONE, jnp.int32),
         full(-1, jnp.int32),
     )
+    if not contract:
+        return orders
+    # The warm start's mapping: hold X with urgency 0.5; in a counterattack, take X with urgency 1. No watch.
+    counter = jnp.broadcast_to(obs.counterattack[:, None], (rounds, players))
+    has = jnp.broadcast_to((objective >= 0)[:, None], (rounds, players))
+    return orders._replace(
+        posture=full(POSTURE_NONE, jnp.int32),
+        goal_kind=jnp.where(has, jnp.where(counter, GOAL_TAKE, GOAL_HOLD), GOAL_NONE).astype(jnp.int32),
+        urgency=jnp.where(counter, 1.0, 0.5).astype(jnp.float32),
+        watch_group=full(-1, jnp.int32),
+        watch_area=full(-1, jnp.int32),
+    )
 
 
 def scripted_defend_commander(tables: AttackTables) -> Any:
@@ -168,9 +185,17 @@ def scripted_defend_commander(tables: AttackTables) -> Any:
     return lambda obs: _defend_orders(tables, obs)
 
 
-def scripted_of(side: Side, sim: SimMap, tables: AttackTables) -> Any:
+def contract_defend_commander(tables: AttackTables) -> Any:
+    """`scripted_defend_commander` in the contract's orders: "hold X" with urgency 0.5, and "take X" with urgency
+    1 in a counterattack, with no watch."""
+    return lambda obs: _defend_orders(tables, obs, True)
+
+
+def scripted_of(side: Side, sim: SimMap, tables: AttackTables, *, contract: bool = False) -> Any:
     """The scripted commander of `side`: the benchmark and the warm-start source."""
-    return scripted_commander(sim, tables=tables) if side == "attack" else scripted_defend_commander(tables)
+    if side == "attack":
+        return scripted_commander(sim, tables=tables, contract=contract)
+    return contract_defend_commander(tables) if contract else scripted_defend_commander(tables)
 
 
 def _load(paths: tuple[str, ...]) -> dict[str, SimMap]:
@@ -208,7 +233,15 @@ def _decide(  # noqa: PLR0917
     masks = masks_of(tables, obs.stage)
     logits, value = net.apply(params, tokens, context, obs.alive, masks)
     actions = sample(key, logits) if explore else greedy(logits)
-    return decode_orders(actions, tables, obs.stage), actions, log_prob(logits, actions), value, tokens, context, masks
+    return (
+        decode_orders(actions, tables, obs.stage, contract=net.contract),
+        actions,
+        log_prob(logits, actions),
+        value,
+        tokens,
+        context,
+        masks,
+    )
 
 
 _decide_jit = jax.jit(_decide, static_argnames=("net", "limit", "explore"))
@@ -327,7 +360,6 @@ class Level2Environment:
             raise TrainerError("one model plays both sides: level2_attackers and level2_defenders must be equal")
         self._paths = (train, hold)
         self._maps: tuple[dict[str, SimMap], dict[str, SimMap]] | None = None
-        self.net = Net(width=config.hidden)
         self.stage = LEVEL2_STAGES[index]
         self.env = Level2Config(
             stage=self.stage,
@@ -335,7 +367,9 @@ class Level2Environment:
             defenders=config.level2_defenders,
             rounds=config.level2_rounds,
             time_limit=config.level2_seconds,
+            contract=config.level2_contract,
         )
+        self.net = Net(width=config.hidden, contract=self.env.contract)
         self.base = jax.random.key(config.seed + 3)
         self.optimizer = optax.chain(
             optax.clip_by_global_norm(config.max_grad_norm), optax.adam(config.ppo_learning_rate)
@@ -375,7 +409,9 @@ class Level2Environment:
             config = replace(self.env, learner=side, opponent_commanded=True)
             env = Level2Env(sim, config, c.seed + i)
             tables = env.tables
-            scripted, opponent = scripted_of(side, sim, tables), scripted_of(other, sim, tables)
+            contract = self.env.contract
+            scripted = scripted_of(side, sim, tables, contract=contract)
+            opponent = scripted_of(other, sim, tables, contract=contract)
             seen: list[tuple[Any, ...]] = []
 
             def recording(
@@ -418,9 +454,8 @@ class Level2Environment:
             tables = Level2Env(sim, self.env, 0).tables
             net = commander_of(self.net, params, tables, limit)
             learned += level2exam.play_cell(sim, self.env, net, cell, seed)["measure"]
-            scripted += level2exam.play_cell(sim, self.env, scripted_commander(sim, tables=tables), cell, seed)[
-                "measure"
-            ]
+            benchmark = scripted_commander(sim, tables=tables, contract=self.env.contract)
+            scripted += level2exam.play_cell(sim, self.env, benchmark, cell, seed)["measure"]
         return learned / scripted if scripted > 0.0 else 1.0
 
     def _clone(self, params: Any) -> Any:
@@ -549,8 +584,8 @@ class Level2Environment:
         limit = float(self.env.time_limit or 0.0)
         env = probe
         if self._draw(step, i, 9) < MID_SHARE and limit > 2.0:
-            scripted = scripted_of(side, sim, probe.tables)
-            foe = None if stock else scripted_of(other, sim, probe.tables)
+            scripted = scripted_of(side, sim, probe.tables, contract=self.env.contract)
+            foe = None if stock else scripted_of(other, sim, probe.tables, contract=self.env.contract)
             while probe.time < min(start_time(seed, limit), limit) - 1e-6 and not probe.done:
                 probe.step(scripted, foe)
             env = Level2Env.from_state(sim, config, probe.save())
@@ -563,7 +598,7 @@ class Level2Environment:
                 np.random.default_rng(np.random.SeedSequence([self.config.seed, step, i, 8])).integers(len(state.hall))
             )
             return env, commander_of(self.net, state.hall[pick], env.tables, limit)
-        return env, scripted_of(other, sim, env.tables)
+        return env, scripted_of(other, sim, env.tables, contract=self.env.contract)
 
     def step(self, state: _State, step: int) -> _State:
         c = self.config
@@ -676,8 +711,8 @@ class Level2Environment:
 
         report = level2exam.run_defend(
             lambda sim: commander_of(self.net, params, tables(sim), limit),
-            lambda sim: scripted_defend_commander(tables(sim)),
-            lambda sim: scripted_commander(sim, tables=tables(sim)),
+            lambda sim: scripted_of("defend", sim, tables(sim), contract=self.env.contract),
+            lambda sim: scripted_commander(sim, tables=tables(sim), contract=self.env.contract),
             maps=hold,
             stage_index=self.index,
             rounds=c.level2_exam_rounds,
