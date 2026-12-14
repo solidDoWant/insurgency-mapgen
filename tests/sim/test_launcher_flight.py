@@ -262,3 +262,15 @@ def test_two_launcher_shots_due_in_one_tick_fly_one_tick_apart(backend: str) -> 
     own = _own(backend, batch, hook)
     assert int(own["count"][0][2]) == 0
     assert int(own["blast_tick"][1]) == int(own["blast_tick"][0]) + 1
+
+
+def test_level1_gives_each_bot_its_own_sampled_aim_knob() -> None:
+    from mapgen.sim.level1env import Level1Env  # noqa: PLC0415
+    from tests.sim.test_level1env import _config, _region_map, _tables  # noqa: PLC0415
+
+    env = Level1Env(_region_map(), _config(1, live_grenades=True), 3, explosive_tables=_tables())
+    knobs = [k.aim_spread for k in env.episode.knobs]
+    hook = env._explosives
+    assert hook is not None
+    assert hook.aim_spread == pytest.approx(knobs[: len(hook.aim_spread)])
+    assert len(set(hook.aim_spread)) > 1
