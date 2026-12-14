@@ -22,10 +22,15 @@ PLAIN = Level0Config(batch=4, episode_seconds=1.0, map_seeds=2, rays=8)
 
 
 def _moving(config: Level0Config) -> tuple[level0env.Level0State, Observation]:
-    """Episodes a few steps in, so the bot has a velocity and a view of its own."""
+    """Episodes a few steps in, so the bot has a velocity and a view of its own, and with the crouch switch the
+    even bots have crouched."""
     state, obs = reset(jax.random.key(5), config)
+    low = jnp.arange(config.batch) % 2 == 0
     for key in jax.random.split(jax.random.key(6), 6):
-        result = step(state, scripted_policy(obs, key))
+        intents = scripted_policy(obs, key)
+        if config.crouch:
+            intents = intents._replace(crouch=low)
+        result = step(state, intents)
         state, obs = result.state, result.observation
     return state, obs
 
@@ -54,6 +59,8 @@ def test_with_orders_the_trainer_reads_the_input_the_hook_builds_from_the_same_s
     state, obs = _moving(ORDERED)
     trained = np.asarray(features(obs, False))
     assert float(np.abs(np.asarray(state.velocity)).max()) > 0.0
+    assert np.asarray(obs.crouched).any()
+    assert not np.asarray(obs.crouched).all()
     own = _hook_input(state, obs)
     for bot in range(ORDERED.batch):
         hooked = np.asarray(level0_features(_bot(own, bot), _bot(obs.order, bot)))
