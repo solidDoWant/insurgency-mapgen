@@ -88,6 +88,7 @@ class GunTables(NamedTuple):
     cutoff: Any  # inf without a cutoff
     friendly: Any
     rack: Any
+    draw: Any  # 0 where not measured
     drop_partial: Any
 
 
@@ -127,6 +128,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         cutoff=jnp.asarray([np.inf if g.cutoff is None else g.cutoff for g in guns], jnp.float32),
         friendly=floats("friendly"),
         rack=floats("rack"),
+        draw=floats("draw"),
         drop_partial=jnp.asarray([g.drop_partial for g in guns]),
     )
 
