@@ -27,6 +27,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.record import ANGLE_STEPS, read_record
 from mapgen.sim.sanity import flag_names
 from mapgen.sim.workload import WorkloadError
+from mapgen.workerpool import kill_workers_on_failure
 
 MIN_SIZE: Final = 64
 MAX_SIZE: Final = 4096
@@ -278,7 +279,9 @@ def render_jobs(jobs: Sequence[RenderJob], sim_map: SimMap, *, size: int, step: 
     worker is raised here.
     """
     context = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(max_workers=max(1, min(workers, len(jobs))), mp_context=context) as pool:
+    with kill_workers_on_failure(
+        ProcessPoolExecutor(max_workers=max(1, min(workers, len(jobs))), mp_context=context)
+    ) as pool:
         futures = [pool.submit(_render_one, job, sim_map, size, step) for job in jobs]
         return [future.result() for future in futures]
 

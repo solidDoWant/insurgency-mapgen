@@ -27,6 +27,7 @@ from mapgen.corpus.manifest import read_manifest
 from mapgen.model.nav import load_nav
 from mapgen.report.html import INDEX_FILE, REPORT_FILE, render_index, render_report
 from mapgen.report.plan import render_plan, write_plans
+from mapgen.workerpool import kill_workers_on_failure
 
 ANALYZE_DIR = "analyze"
 METRICS_FILE = "metrics.json"
@@ -101,7 +102,7 @@ def run_corpus(
     analyzed = out / ANALYZE_DIR
     totals: dict[str, float] = {}
     plan_seconds = report_seconds = 0.0
-    with ProcessPoolExecutor(max_workers=jobs) as pool:
+    with kill_workers_on_failure(ProcessPoolExecutor(max_workers=jobs)) as pool:
         for seconds in pool.map(
             _analyze_map, [corpus] * len(names), names, [analyzed] * len(names), [cache] * len(names)
         ):
