@@ -133,6 +133,7 @@ LEVEL1: Final[dict[str, Source]] = {
     "area_offset": OWN,
     "skill_intent": H,  # a cloning label: agent ids and world points
     "skill_aim_slot": H,
+    "team_truth": H,  # the training critic's true team state: the value head reads it, no policy head does
     # The bot's own level-0 state: it knows its speed, stance, weapon, reload, primitive, throw and pickup, and what
     # level 0 did to its last order (the flag and the row of the conflict table are the bot's own order's).
     "own_speed": OWN,
