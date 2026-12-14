@@ -479,7 +479,7 @@ class Observation(NamedTuple):
     weapon_wait: Any = None
     # With `episode_loadout` (else None):
     # The stat vector of the learner's own weapon (`weapon_stats.LAYOUT`; `level0loadout.weapon_vectors`): the played
-    # gun, with the damage of the drawn ammo. Never a weapon name or index.
+    # gun, with the damage of the drawn ammo; the columns `guns` does not play read 0. Never a weapon name or index.
     own_weapon: Any = None
     # The armour vector (`weapon_stats.ARMOUR_LAYOUT`) of the class the learner reads off the target now, all 0 when
     # the target is not in sight. A wrong reading becomes likelier with range; the target's ammo is never given.
@@ -1456,7 +1456,7 @@ def _health_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
         "hit_model": model,
         "loadout_ammo": ammo,
         "loadout_armour": armour,
-        "loadout_weapon": jnp.asarray(level0loadout.weapon_vectors(config.weapon, config.gun))[ammo],
+        "loadout_weapon": jnp.asarray(level0loadout.weapon_vectors(config.weapon, config.gun, config.guns))[ammo],
         "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32),
     }
 

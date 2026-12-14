@@ -133,6 +133,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
         # Which values of the vector follow the episode's draw: a checkpoint that learnt that only the damage
         # changes cannot read a vector whose gun values change too.
         layout["observation"]["weapon_draw"] = level0loadout.WEAPON_DRAW
+        # The columns the run's gun mode fills: a checkpoint that read 0 in a column cannot read it filled.
+        layout["observation"]["weapon_played_columns"] = list(level0loadout.played_columns(config.guns))
     if throw_head:
         layout["action_heads"]["throw"] = {"outputs": grenadestage.ACTIONS, "features": grenadestage.THROW_FEATURES}
     if params is not None:

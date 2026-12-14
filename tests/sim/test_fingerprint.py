@@ -268,6 +268,16 @@ def test_the_loadout_layout_records_the_weapon_stat_vector_layout(monkeypatch: p
     with monkeypatch.context() as patched:
         patched.setattr(level0loadout, "WEAPON_DRAW", "full_gun")
         assert compare(stored, fingerprint.level0_fingerprint(config)) == Verdict("retrain", ("observation",))
+    # The played columns follow the gun mode: a checkpoint that read 0 in the reload columns cannot read them filled.
+    aim = fingerprint.level0_fingerprint(TrainConfig(episode_loadout=True, guns="aim"))
+    full = fingerprint.level0_fingerprint(TrainConfig(episode_loadout=True, guns="full"))
+    aim_columns = aim["layout"]["observation"]["weapon_played_columns"]
+    full_columns = full["layout"]["observation"]["weapon_played_columns"]
+    assert "fire_cycle" in aim_columns
+    assert "reload_empty" not in aim_columns
+    assert "reload_empty" in full_columns
+    assert full_columns == sorted(full_columns)
+    assert compare(aim, full) == Verdict("retrain", ("observation",))
     # A new vector layout or new scales mean retrain too.
     rescaled = copy.deepcopy(doc)
     rescaled["scales"]["fire_cycle"]["hi"] = float(rescaled["scales"]["fire_cycle"]["hi"]) * 2

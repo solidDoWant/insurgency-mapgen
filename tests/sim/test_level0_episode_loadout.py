@@ -346,3 +346,58 @@ def test_the_armour_read_does_not_change_over_one_sighting() -> None:
     # A new sighting after a gap is drawn anew: out of sight reads nothing.
     gone = state._replace(has_target=jnp.zeros_like(state.has_target))
     assert (np.asarray(_remembered(gone)) == level0loadout.NOT_SEEN).all()
+
+
+# The columns each gun mode plays, by name, on top of the damage columns.
+AIM_PLAYED = (
+    {"fire_cycle", "spread"}
+    | {
+        f"recoil_{n}"
+        for n in ("vertical_lo", "vertical_hi", "lateral_lo", "lateral_hi", "aim_punch_lo", "aim_punch_hi")
+    }
+    | {
+        "recoil_additive_factor",
+        "recoil_rest_rate",
+        "recoil_rest_per_shot",
+        "recoil_rest_delay",
+        "recoil_reset_time",
+        "recoil_crouch_at_200",
+        "recoil_crouch_at_400",
+        "recoil_crouch_at_640",
+    }
+)
+FULL_PLAYED = AIM_PLAYED | {
+    "magazine",
+    "spare_magazines",
+    "reload_empty",
+    "reload_tactical",
+    "chamber",
+    "drop_partial",
+}
+
+
+@pytest.mark.parametrize(("guns", "played"), [("off", set()), ("aim", AIM_PLAYED), ("full", FULL_PLAYED)])
+def test_the_columns_the_gun_mode_does_not_play_read_zero(guns: str, played: set[str]) -> None:
+    from mapgen.sim import kit_values, weapon_stats  # noqa: PLC0415
+
+    config = replace(_config(), guns=guns, gun=GUN if guns != "off" else None)
+    _, obs = reset(jax.random.key(1), config)
+    own = np.asarray(obs.own_weapon)
+    layout = list(weapon_stats.LAYOUT)
+    damage = {n for n in layout if n.startswith("damage_")}
+    assert len(damage) == 20
+    for name in layout:
+        column = own[:, layout.index(name)]
+        if name not in damage | played:
+            assert not column.any(), name
+    if guns == "off":
+        return
+    np.testing.assert_allclose(own[:, _column("fire_cycle")], _expected_scaled("fire_cycle", 0.1), atol=1e-6)
+    kit = kit_values.load()["weapons"]
+    assert isinstance(kit, dict)
+    whole = weapon_stats.played_vector(_stats_table(), config.weapon, GUN, kit[config.weapon])
+    for name in sorted(played):
+        np.testing.assert_allclose(own[:, _column(name)], whole[_column(name)], atol=1e-6, err_msg=name)
+    if guns == "full":
+        np.testing.assert_allclose(own[:, _column("magazine")], _expected_scaled("magazine", 30.0), atol=1e-6)
+        assert (own[:, _column("chamber")] == -1.0).all()  # GUN has no chambered round

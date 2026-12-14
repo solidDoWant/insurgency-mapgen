@@ -72,7 +72,7 @@ LEVEL0: Final[dict[str, Source]] = {
     "weapon_wait": OWN,
     # The stat vector of its own weapon (`level0loadout.weapon_vectors`): the TUG table's values of the played
     # weapon (`weapon_stats.played_vector`), its gun row and kit recoil values, and the damage the hit model lands
-    # for the drawn ammo. What a player knows of the gun in hand.
+    # for the drawn ammo, with 0 in the columns the episode does not play. What a player knows of the gun in hand.
     "own_weapon": OWN,
     # A glance at the target's model: the armour vector (`weapon_stats.armour_vector`, the theater's gear hit-group
     # factors) of the class read, misread more often with range, and never the target's ammo. The misread curve is

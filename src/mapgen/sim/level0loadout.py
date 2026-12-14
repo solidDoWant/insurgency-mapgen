@@ -9,9 +9,11 @@ observed.
 The learner never reads a weapon or armour name or index. It reads a stat vector in `weapon_stats.LAYOUT` order
 (`weapon_vectors`) that describes what it plays: the vector of the played weapon, with its gun and recoil values
 from the simulator's own gun row and kit values, and with the damage columns of the drawn ammo, read off the hit
-model that lands its rounds. It reads the armour vector of the class it reads (`weapon_stats.armour_vector`).
+model that lands its rounds. A column is filled only when the episode plays that stat (`played_columns`, from
+`Level0Config.guns`); every other column reads 0. It reads the armour vector of the class it reads
+(`weapon_stats.armour_vector`).
 `WEAPON_DRAW` names this mix in the checkpoint fingerprint, so a checkpoint trained on it is retrained once the
-episode plays the drawn weapon's gun.
+episode plays the drawn weapon's gun; the fingerprint also records the played columns.
 """
 
 from __future__ import annotations
@@ -41,6 +43,19 @@ MISREAD_CURVE: Final = (300.0, 2000.0, 0.5)
 LEFT_OUT_CLASSES: Final = ("shotgun", "sniper_rifle")
 # What the stat vector of a drawn weapon describes: only its damage follows the draw (see the module docstring).
 WEAPON_DRAW: Final = "damage_only"
+# The stat-vector columns each `Level0Config.guns` mode plays on top of the damage columns, which every mode plays.
+# Level 0 never racks its gun (`level0guns.initial` starts it racked), so ``rack`` is never played; nor are the
+# aimed zoom, the fire modes and the weapon class, which level 0 does not model.
+_AIM_COLUMNS: Final = ("fire_cycle", "spread", *(n for n in weapon_stats.LAYOUT if n.startswith("recoil_")))
+_FULL_COLUMNS: Final = (
+    "magazine",
+    "spare_magazines",
+    "reload_empty",
+    "reload_tactical",
+    "chamber",
+    "drop_partial",
+)
+_PLAYED_BY_MODE: Final = {"off": (), "aim": _AIM_COLUMNS, "full": (*_AIM_COLUMNS, *_FULL_COLUMNS)}
 # Streams of an episode's key.
 _AMMO_STREAM: Final = 1
 _ARMOUR_STREAM: Final = 2
@@ -55,18 +70,26 @@ def ammo_types() -> list[str]:
     return [w for w in kits.kit_primaries() if weapon_stats.configure(doc, w).weapon_class not in LEFT_OUT_CLASSES]
 
 
+def played_columns(guns: str) -> tuple[str, ...]:
+    """The stat-vector columns (sorted names of `weapon_stats.LAYOUT`) that an episode with `Level0Config.guns`
+    set to `guns` plays: the damage columns always, the cycle, spread and recoil from ``aim``, and the magazine,
+    spares, reloads, chamber and partial-magazine drop with ``full``."""
+    damage = [n for n in weapon_stats.LAYOUT if n.startswith("damage_")]
+    return tuple(sorted((*damage, *_PLAYED_BY_MODE[guns])))
+
+
 def _scaled_damage(lost: Any) -> float:
     """Health lost as the stat vector's damage columns hold it."""
     return float(min(float(lost), bullet_damage.FULL_HEALTH) / bullet_damage.FULL_HEALTH * 2 - 1)
 
 
 @cache
-def weapon_vectors(weapon: str, gun: Gun | None = None) -> np.ndarray:
+def weapon_vectors(weapon: str, gun: Gun | None, guns: str) -> np.ndarray:
     """The stat vector the learner reads for each ammo of `ammo_types()` (one row each, `weapon_stats.LAYOUT`
     order) while it plays `weapon` (with the gun row `gun` in place of its own, as `Level0Config.gun`): the
     played gun's values (`weapon_stats.played_vector`), and the damage columns of the drawn ammo from the hit model
     (`mapgen.sim.jaxmotor.hit_model`) that lands its rounds, against a standing target aimed at the chest and at
-    the head."""
+    the head. Only the columns of `played_columns(guns)` are filled; the others read 0."""
     from mapgen.sim.jaxmotor import hit_model, landing_damage  # noqa: PLC0415
 
     doc = weapon_stats.load()
@@ -96,7 +119,8 @@ def weapon_vectors(weapon: str, gun: Gun | None = None) -> np.ndarray:
             for distance in weapon_stats.HEAD_RANGES:
                 row[layout.index(f"damage_head_{distance}")] = lost("head", shooter, 0, distance)
             rows.append(row)
-    return np.stack(rows).astype(np.float32)
+    played_mask = np.isin(np.asarray(layout), played_columns(guns))
+    return np.where(played_mask, np.stack(rows), 0.0).astype(np.float32)
 
 
 @cache
