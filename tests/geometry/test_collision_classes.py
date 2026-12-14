@@ -62,6 +62,8 @@ def test_solid_brush_entities_are_kept_whatever_the_case_of_their_class(classnam
         ("func_illusionary", {}),
         ("func_detail_blocker", {}),
         ("FUNC_DETAIL_BLOCKER", {}),
+        ("fog_volume", {}),
+        ("func_precipitation_blocker", {}),
     ],
 )
 def test_brush_entities_a_player_passes_or_that_move_are_left_out(classname: str, keys: dict[str, str]) -> None:
@@ -86,6 +88,8 @@ def test_a_brush_class_the_exporter_does_not_know_is_named_with_its_count() -> N
         "trigger_hurt",
         "ins_spawnzone",
         "func_detail_blocker",
+        "fog_volume",
+        "func_precipitation_blocker",
     ],
 )
 def test_known_brush_classes_are_not_reported(classname: str) -> None:
