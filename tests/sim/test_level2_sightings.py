@@ -24,7 +24,7 @@ from mapgen.sim.level2env import (
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
-from mapgen.sim.sightings import KNOWN_ENEMY_SLOTS
+from mapgen.sim.sightings import KNOWN_ENEMY_MAX_AGE, KNOWN_ENEMY_SLOTS, SightingQueue
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level2Config(stage=LEVEL2_STAGES[1], attackers=6, defenders=1, rounds=1, contract=True)
@@ -203,3 +203,49 @@ def test_the_queue_survives_a_save_and_load() -> None:
                 np.asarray(getattr(a.observation(), name)).tobytes()
                 == np.asarray(getattr(b.observation(), name)).tobytes()
             )
+
+
+def _queue_of_twenty() -> SightingQueue:
+    """A queue of one bot that sees enemy k come into sight at second k, for 20 enemies at distinct places."""
+    queue = SightingQueue(rounds=1, players=1, seed=0, side=0)
+    enemies = 20
+    positions = np.arange(enemies * 3, dtype=np.float32).reshape(1, enemies, 3)
+    sight = np.zeros((1, 1, enemies), bool)
+    for k in range(enemies):
+        sight[0, 0, k] = True
+        queue.record(float(k), sight, positions, 0.0)
+    return queue
+
+
+def test_the_tokens_are_the_sixteen_newest_delivered_events_newest_first() -> None:
+    tokens = _queue_of_twenty().known_enemies(now=19.0, delay=0.0)
+    assert int(tokens.known.sum()) == KNOWN_ENEMY_SLOTS == 16
+    newest = list(range(19, 19 - KNOWN_ENEMY_SLOTS, -1))
+    assert tokens.position[0, :, 0].tolist() == [3.0 * k for k in newest]
+    assert tokens.age[0].tolist() == [19.0 - k for k in newest]
+
+
+def test_an_event_leaves_the_tokens_once_it_is_older_than_the_maximum_age() -> None:
+    queue = _queue_of_twenty()
+    assert KNOWN_ENEMY_MAX_AGE == 30.0
+    # At 49 s the event of second 19 is 30 s old and stays; at 49.5 s it is gone, and so is every other.
+    at_limit = queue.known_enemies(now=19.0 + KNOWN_ENEMY_MAX_AGE, delay=0.0)
+    assert int(at_limit.known.sum()) == 1
+    assert at_limit.position[0, 0, 0] == 3.0 * 19
+    assert not queue.known_enemies(now=19.5 + KNOWN_ENEMY_MAX_AGE, delay=0.0).known.any()
+
+
+def test_pruning_forgets_only_events_that_no_reader_needs() -> None:
+    queue = _queue_of_twenty()
+    delay = 2.0
+    now = 3.0 + KNOWN_ENEMY_MAX_AGE + delay + 0.5
+    # The events of seconds 0 to 3 are older than the maximum age plus the delay; those after 1 s were delivered
+    # after the last decision, so `sees_enemy` still needs them.
+    tokens = queue.known_enemies(now, delay)
+    sees = queue.sees_enemy(after=1.0 + delay, now=now, delay=delay)
+    queue.prune(now, delay, after=1.0 + delay)
+    assert [event[0] for event in queue.events[0]] == [float(k) for k in range(2, 20)]
+    assert queue.sees_enemy(after=1.0 + delay, now=now, delay=delay).tolist() == sees.tolist()
+    kept = queue.known_enemies(now, delay)
+    for name in ("known", "position", "age"):
+        assert getattr(kept, name).tobytes() == getattr(tokens, name).tobytes()

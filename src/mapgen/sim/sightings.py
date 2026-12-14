@@ -75,6 +75,16 @@ class SightingQueue:
             x, y, z = (float(v) for v in enemy_positions[r, e])
             self.events[r].append((time, int(p), x, y, z))
 
+    def prune(self, now: float, delay: float, after: float) -> None:
+        """Forget the events that no reader needs again: older than `KNOWN_ENEMY_MAX_AGE` plus `delay`, so out of
+        the tokens, and delivered by `after` (the side's last decision), so out of `sees_enemy` too."""
+        for r, events in enumerate(self.events):
+            self.events[r] = [
+                event
+                for event in events
+                if now - event[0] <= KNOWN_ENEMY_MAX_AGE + delay + 1e-6 or event[0] + delay > after + 1e-6
+            ]
+
     def sees_enemy(self, after: float, now: float, delay: float) -> np.ndarray[Any, Any]:
         """R x P: whether an event of each bot was delivered after `after` and by `now`."""
         out = np.zeros((self.rounds, self.players), bool)
@@ -93,7 +103,9 @@ class SightingQueue:
             slot = 0
             # The events are queued in time order, so the newest come last.
             for time, who, x, y, z in reversed(events):
-                if slot == KNOWN_ENEMY_SLOTS or now - time > KNOWN_ENEMY_MAX_AGE + 1e-6:
+                if slot == KNOWN_ENEMY_SLOTS:
+                    break
+                if now - time > KNOWN_ENEMY_MAX_AGE + 1e-6:
                     break
                 if time + delay > now + 1e-6:
                     continue

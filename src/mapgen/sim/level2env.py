@@ -1040,6 +1040,7 @@ class Level2Env:
                 sight = np.asarray(state["sight"])[:, side.players][:, :, foes]
                 where = np.asarray(state["positions"])[:, foes]
                 side.sightings.record(self.time, sight, where, self.episode.knobs.report_drop)
+                side.sightings.prune(self.time, self.episode.knobs.report_delay, side.decided_at)
             # Nothing older than the longest delay a report can have is read again.
             horizon = self.time - max(KNOB_RANGES["report_delay"][1], self.episode.knobs.report_delay) - 1.0
             while len(side.snapshots) > 2 and side.snapshots[1][0] <= horizon:
