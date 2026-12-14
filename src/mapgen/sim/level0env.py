@@ -56,6 +56,7 @@ from mapgen.sim import (
     ladders,
     level0guns,
     level0loadout,
+    level0orderinput,
     level0recoil,
     rays,
     target_styles,
@@ -98,6 +99,8 @@ STYLE_STREAM = 0x57
 RANGE_STREAM = 0x58
 # Folded into a reset key to draw each episode's urgency without moving any other draw.
 URGENCY_STREAM = 0x59
+# Folded into a reset key to draw each episode's order.
+ORDER_STREAM = 0x5A
 
 jaxcache.configure()
 
@@ -336,6 +339,10 @@ class Level0Config:
     # With `urgency` on: give every episode this urgency instead of a drawn one (the exams judge a policy at fixed
     # urgencies). None draws it.
     urgency_value: float | None = None
+    # Give each episode an order (`mapgen.sim.level0orderinput`) that the observation holds (`order`), drawn by the
+    # sampler of `order_stage`. Off: no episode has an order and the state, the steps and the observation are as before.
+    orders: bool = False
+    order_stage: str = "aim"
     # Let the learner and the target block each other as enemy players do (`hullfield.players_move`): neither ends a
     # step inside the other's hull. Off: they move as before, through each other, and the step is the same program.
     bot_collision: bool = False
@@ -476,6 +483,8 @@ class Observation(NamedTuple):
     armour_read: Any = None
     # With `Level0Config.urgency` (else None): the episode's urgency in [0, 1], the weight of time against risk.
     urgency: Any = None
+    # With `Level0Config.orders` (else None): the episode's order, a `mapgen.sim.level0order.Order`.
+    order: Any = None
     # With `Level0Config.ladder_training` (else None): 4 numbers about the link the route takes next: 1 when it is a
     # ladder (else 0), then its horizontal direction (a unit vector) and +1 for a climb up or -1 down (0 off a ladder).
     next_link: Any = None
@@ -568,6 +577,8 @@ class Level0State(NamedTuple):
     climb_time: Any = None
     # With `urgency` (else None): each episode's urgency in [0, 1], which weights its `time` reward term.
     urgency: Any = None
+    # With `orders` (else None): each episode's order (a `mapgen.sim.level0order.Order`), fixed for the episode.
+    order: Any = None
     # With `bot_collision` (else None): for each episode, whether its learner and target block each other.
     bot_collision: Any = None
     # With `falling` (else None): the downward speed of each bot (learner, target) in the air, units a second, and
@@ -1242,6 +1253,7 @@ class MapKnowledge(NamedTuple):
     route_point: Any
     has_target: Any
     urgency: Any = None  # the command's weight of time against risk (None without `Level0Config.urgency`)
+    order: Any = None  # the episode's order (None without `Level0Config.orders`)
     next_link: Any = None  # 4: the route's next link is a ladder, its horizontal direction and up (+1) or down (-1)
 
 
@@ -1303,6 +1315,7 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             route_point=_route_point(state.route, state.route_arc, RUN_SPEED * state.time),
             has_target=state.has_target,
             urgency=state.urgency,
+            order=state.order,
             next_link=None if state.climb_link is None else _next_link(state),
         ),
     )
@@ -1368,6 +1381,7 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         **own.gun,
         weapon_wait=own.weapon_wait,
         urgency=ground.urgency,
+        order=ground.order,
         next_link=ground.next_link,
     )
 
@@ -2562,6 +2576,7 @@ def _draw(
         **_health_fields(config, jax.random.fold_in(key, 10)),
         **_climb_fields(config, t),
         urgency=_episode_urgency(config, key, batch, fixed_urgency),
+        order=_episode_orders(config, key, batch, motors, goal, centers, map_id, episode_count),
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
         fall_speed=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
         fall_lost=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
@@ -2579,6 +2594,27 @@ def _episode_urgency(config: Level0Config, key: jax.Array, batch: int, fixed: An
     if config.urgency_value is not None:
         return jnp.full((batch,), config.urgency_value if fixed is None else fixed, jnp.float32)
     return jax.random.uniform(jax.random.fold_in(key, URGENCY_STREAM), (batch,), jnp.float32)
+
+
+def _episode_orders(  # noqa: PLR0917 - the draw's own locals
+    config: Level0Config,
+    key: jax.Array,
+    batch: int,
+    motors: MotorState,
+    goal: Any,
+    centers: Any,
+    map_id: Any,
+    count: Any,
+) -> Any:
+    """Each episode's order from the sampler of the config's stage: none without the switch."""
+    if not config.orders:
+        return None
+    position, target = motors.position[:, LEARNER], motors.position[:, TARGET]
+    area = jax.vmap(_area_of)(jnp.asarray(centers)[map_id], count, target)
+    keys = jax.random.split(jax.random.fold_in(key, ORDER_STREAM), batch)
+    return level0orderinput.sample_orders(
+        config.order_stage, keys, position=position, goal=goal, target=target, throw_area=area
+    )
 
 
 def _climb_fields(config: Level0Config, tables: MapTables) -> dict[str, Any]:

@@ -67,6 +67,7 @@ class MoveAndShootEnvironment(Rehearsing):
         self.train_config = replace(
             self.trainer.env,
             min_sight_share=level0env.MIN_SIGHT_SHARE,
+            order_stage="move-and-shoot",
             reward_weights=stage_reward_weights(config, LEVEL0_MOVE_AND_SHOOT.name),
         )
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.

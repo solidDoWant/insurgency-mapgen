@@ -109,7 +109,9 @@ class GrenadeEnvironment:
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
             self.trainer = Trainer(Path(folder), lr_decay=config.grenade_lr_decay_iterations)
-        self.train_config: Level0Config = replace(self.trainer.env, batch=config.rollout_episodes, holdout=False)
+        self.train_config: Level0Config = replace(
+            self.trainer.env, batch=config.rollout_episodes, holdout=False, order_stage="grenades"
+        )
         self.head = ThrowHead(config.hidden)
         self.optimizer = optax.chain(
             optax.clip_by_global_norm(config.max_grad_norm), optax.adam(config.ppo_learning_rate)
@@ -138,6 +140,7 @@ class GrenadeEnvironment:
                         self.config.episode_loadout,
                         self.config.urgency,
                         self.config.ladder_training,
+                        orders=self.config.orders,
                     )
                     + rays.ray_features(self.config.rays),
                 ),
