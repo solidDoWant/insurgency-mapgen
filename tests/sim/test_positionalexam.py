@@ -19,7 +19,7 @@ from mapgen.sim import level0env, positionalexam, positionalstage, trainer
 from mapgen.sim.jaxmotor import PEEK, IntentArrays
 from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_HOLD, PEEK_OFFSET
 from mapgen.sim.level0env import Level0Config, Observation, Policy
-from mapgen.sim.level0tables import map_tables
+from mapgen.sim.level0tables import _maps_fingerprint, map_tables
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.positionalexam import scripted_positional
 from mapgen.sim.regions import RegionSource
@@ -285,6 +285,19 @@ def test_one_region_on_two_meshes_gets_its_own_tables_through_map_tables() -> No
     assert np.array_equal(np.asarray(first.routes), np.asarray(map_tables(wide).routes))
 
 
+def test_the_tables_cache_key_names_the_mesh_of_each_region() -> None:
+    # Two meshes can give identical region tables (same areas, sight and floors, different walls): the key still
+    # tells them apart, so they never share hull heights or routes.
+    config = positionalexam.positional_config(_training(mesh=_ledge_mesh(), batch=32, holdout=True))
+    other = positionalexam.positional_config(_training(mesh=_ledge_mesh(near=80.0, far=20.0), batch=32, holdout=True))
+    maps = tuple(config.maps())
+    assert config.region_sources is not None
+    assert other.region_sources is not None
+    key = _maps_fingerprint(maps, config.region_sources)
+    assert key != _maps_fingerprint(maps, other.region_sources)
+    assert key == _maps_fingerprint(maps, config.region_sources)
+
+
 def test_a_start_over_a_ledge_is_not_standable_on_a_mesh_map_and_no_scenario_starts_there() -> None:
     config = positionalexam.positional_config(_training(mesh=_ledge_mesh(), batch=32, holdout=True))
     kinds = jnp.arange(32) % len(positionalexam.KINDS)
@@ -313,4 +326,4 @@ def test_a_start_beside_a_ledge_is_drawn_again_so_no_start_falls_on_the_first_st
     stepped = level0env.step(state, scripted_positional(obs, jax.random.key(0)))
     before = np.asarray(state.motors.position)[:, 0, 2]
     after = np.asarray(stepped.state.motors.position)[:, 0, 2]
-    assert np.abs((after - before)[standing]).max() <= 18.0
+    assert np.abs(after - before).max() <= 18.0
