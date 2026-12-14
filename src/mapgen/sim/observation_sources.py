@@ -82,6 +82,9 @@ LEVEL0: Final[dict[str, Source]] = {
     "urgency": K,
     # The level-0 order: level 1 gives it, as it gives the route.
     "order": K,
+    # What the conflict rows did to the order this step: the bot's own state decides them.
+    "conflict_flag": OWN,
+    "conflict_rows": OWN,
 }
 
 LEVEL1: Final[dict[str, Source]] = {

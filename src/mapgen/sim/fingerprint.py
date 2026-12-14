@@ -31,7 +31,7 @@ SCHEMA_NAME: Final = "checkpoint-fingerprint"
 SCHEMA_VERSION: Final = 1
 SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # The order input of a level-0 network that takes orders (`TrainConfig.orders`); a network that does not records 0.
-ORDER_INTERFACE_VERSION: Final = 1
+ORDER_INTERFACE_VERSION: Final = 2
 
 if TYPE_CHECKING:
     from mapgen.sim.level1env import Level1Config

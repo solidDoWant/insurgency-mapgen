@@ -1318,29 +1318,31 @@ class HostView(NamedTuple):
 def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
     """One episode's order after the conflict rows (`level0order.resolve`), its flag and its row one-hot: what the
     net is shown and the motor plays. `state.order` stays the order as drawn. The bot's gun and motor give the state
-    the rows read; no throw is under way, as the environment has no throws."""
-    order = state.order
+    the rows read; no throw is under way, as the environment has no throws. The sampler already resolved the order
+    once for a bot with nothing under way, so the rows that fire at the start of an episode show `KEPT` here: the
+    flag and rows report what the state of this step changes."""
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     if state.gun is None:
         reloading = by_round = jnp.bool_(False)
     else:
         reloading = level0guns.observe(state.gun_table, state.gun)[1]
         by_round = state.gun_table.by_round[state.gun["kit"][0]]
-    lowered = jnp.bool_(False) if learner.weapon_ready_at is None else state.time < learner.weapon_ready_at
-    context = level0order.OrderContext(
+    ready = jnp.bool_(True) if learner.weapon_ready_at is None else learner.weapon_ready_at <= state.time
+    context = level0order.order_context(
         now=jnp.asarray(state.time, jnp.float32),
         position=learner.position,
         round_by_round=by_round,
-        weapon_lowered=lowered,
-        draw_ready_at=jnp.float32(-1.0),
-        throw_point=order.aim_point,
+        weapon_ready=ready,
         sprint_time=learner.sprint_time,
+        reloading=reloading,
+        throw_point=learner.position,
+        draw_ready_at=jnp.float32(-1.0),
         throwing=jnp.bool_(False),
         throw_kind=jnp.int32(-1),
         throw_area=jnp.int32(-1),
-        reloading=reloading,
+        carried_throw_point=learner.position,
     )
-    return level0order.resolve(order, context)
+    return level0order.resolve(state.order, context)
 
 
 def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:

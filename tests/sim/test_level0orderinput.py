@@ -231,3 +231,7 @@ def test_the_fingerprint_records_the_order_input() -> None:
     assert plain["layout"]["order_interface"] == 0
     assert ordered["layout"]["order_interface"] == fingerprint.ORDER_INTERFACE_VERSION
     assert fingerprint.compare(plain, ordered) == fingerprint.Verdict("retrain", ("observation",))
+
+
+def test_a_run_with_orders_refuses_a_checkpoint_of_the_first_order_interface(tmp_path: Path) -> None:
+    assert fingerprint.order_interface_refusal(_sidecar(tmp_path, 1), TrainConfig(orders=True)) is not None
