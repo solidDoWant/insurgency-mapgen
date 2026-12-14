@@ -1745,11 +1745,21 @@ Reload, rack and pump or bolt cycle times are interim, because the theater does 
 
 ### Kit block
 
-Level 1 and level 2 read a kit as one block (`weapon_stats.kit_vector`, layout `KIT_LAYOUT`, width `KIT_WIDTH`):
+A kit is one block of numbers (layout `KIT_LAYOUT`, width `KIT_WIDTH`):
 
 1. `kit_known`: 1 for a known kit, -1 for a kit that the bot did not see.
 2. The stat vector of the host weapon, with the upgrades of the kit.
 3. `underbarrel_none`: 1 when the kit has no underbarrel, else -1.
 4. The stat vector of the underbarrel weapon (the `attach_weapon` of an upgrade), with `carriage_underbarrel` at 1. Without an underbarrel, this part is all 0.
 
-A kit that the bot did not see is all 0, with `kit_known` at -1 (`weapon_stats.unknown_kit`). `weapon_stats.kit_fingerprint` hashes the kit layout and the table fingerprint. The level-1 fingerprint holds it when `kit_stats` is on.
+A kit that the bot did not see is all 0, with `kit_known` at -1 (`weapon_stats.unknown_kit`). `weapon_stats.kit_vector` builds the block of a weapon from the stat table.
+
+A network reads only the columns that the simulator plays for that bot under the current configuration. Every other column is 0. Level 1 builds its blocks with `weapon_stats.played_kit_vectors` from the gun that each bot plays (`kits.kit_guns`). `weapon_stats.played_columns` lists the filled columns:
+
+- With combat on, always: `fire_cycle`, `magazine`, `spare_magazines`, `reload_empty`, `reload_tactical`, `chamber` and `drop_partial`. A round-by-round gun carries loose rounds, not magazines, so its `spare_magazines` is 0.
+- With `bullet_damage` on: the damage columns without armour (`damage_chest_none_*` and `damage_head_*`), from the hit model that level 1 plays (`bullet_damage.health_lost`, stock theater). No bot wears armour, so the armoured columns are 0.
+- With `weapon_spread` on: `spread`, from the spread cone of the played gun.
+
+Recoil, `aimed_zoom`, the class one-hot, the fire modes, `rack` (level 1 does not play racking) and the mechanic descriptors are 0. The shotgun (`weapon_m590`) keeps its damage and spread columns at 0, because the simulator plays one bullet where the gun fires pellets. Level 1 has no underbarrels, so the underbarrel part is 0.
+
+The level-1 fingerprint holds `observation.kit_stats` when the switch is on: `kit` (`weapon_stats.kit_fingerprint`, a hash of the kit layout and the stat table) and `played` (the filled columns). When a later change plays more columns, a checkpoint with the old list must be retrained. Level 2 refuses `kit_stats`, because its bots play no gun of their own yet.

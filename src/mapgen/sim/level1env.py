@@ -196,10 +196,11 @@ class Level1Config:
     # With fire on in the stage: the first opponent throws a molotov and later an incendiary at the nearest enemy,
     # because the heads of a learner do not throw fire. The kit gets both kinds.
     scripted_fire: bool = True
-    # The kit-stats switch: the observation gets each learner's own kit block (`Observation.own_kit`) and the kit
-    # block of each enemy slot (`enemy_kit`), from the weapon stat table (`mapgen.sim.weapon_stats.kit_vector`).
-    # An enemy's kit is known only once the learner itself saw that enemy; a teammate's callout does not tell it.
-    # Off: both are None and nothing changes.
+    # The kit-stats switch (needs `combat`): the observation gets each learner's own kit block
+    # (`Observation.own_kit`) and the kit block of each enemy slot (`enemy_kit`). A block describes the gun the bot
+    # plays (`mapgen.sim.weapon_stats.played_kit_vectors`): only the columns the simulator plays under this config
+    # are filled, the rest are 0. An enemy's kit is known only once the learner itself saw that enemy; a teammate's
+    # callout does not tell it. Off: both are None and nothing changes.
     kit_stats: bool = False
 
     def __post_init__(self) -> None:
@@ -207,6 +208,8 @@ class Level1Config:
             raise Level1EnvError("learners, opponents_count and rounds must each be at least 1")
         if self.bullet_damage and not self.combat:
             raise Level1EnvError("bullet damage needs combat")
+        if self.kit_stats and not self.combat:
+            raise Level1EnvError("the kit blocks need combat: without it no bot plays a gun")
         if self.area_rows < 0:
             raise Level1EnvError("area_rows must be at least 0")
         if not self.episode_seconds >= DECISION_STEP:
@@ -795,13 +798,24 @@ class Level1Env:
         # An exam passes the episode it wants; training lets the seed draw one.
         self.episode = episode or sample_episode(config, seed, len(agents))
         weapons = attacker_weapons(len(agents))
-        self._kits = weapon_stats.kit_vectors(weapon_stats.load(), weapons) if config.kit_stats else None
+        guns = kit_guns(weapons, weapon_spread=config.weapon_spread) if config.combat else None
+        self._kits = (
+            weapon_stats.played_kit_vectors(
+                weapon_stats.load(),
+                weapons,
+                guns,
+                bullet_damage=config.bullet_damage,
+                weapon_spread=config.weapon_spread,
+            )
+            if config.kit_stats and guns is not None
+            else None
+        )
         reactions = [k.reaction_time for k in self.episode.knobs[: self.learners]]
         reactions += [k.reaction_time for k in self.episode.knobs[self.learners : len(agents)]]
         self._engagement = JaxEngagement(
             ["rifle"] * len(agents),
             reactions=reactions,
-            guns=kit_guns(weapons, weapon_spread=config.weapon_spread) if config.combat else None,
+            guns=guns,
             health_noise=config.health_noise,
             bullet_weapons=weapons if config.bullet_damage else None,
             team_kill_credit=config.combat,

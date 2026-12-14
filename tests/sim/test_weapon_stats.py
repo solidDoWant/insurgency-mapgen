@@ -12,6 +12,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
+from mapgen.sim import bullet_damage, kits, theater_values
 from mapgen.sim import weapon_stats as ws
 
 # The base file holds the ball round; the entry file imports it into the AP round, whose damage curve has other
@@ -841,3 +842,62 @@ def test_a_kit_block_holds_no_weapon_name_or_index() -> None:
     names = " ".join(ws.KIT_LAYOUT)
     assert "weapon_" not in names
     assert not any(name.endswith(("_index", "_id")) for name in ws.KIT_LAYOUT)
+
+
+def _played_scaled(scale: dict[str, Any], value: float | None) -> float:
+    assert value is not None
+    lo, hi = math.log1p(scale["lo"]), math.log1p(scale["hi"])
+    return 2.0 * (math.log1p(value) - lo) / (hi - lo) - 1.0
+
+
+@pytest.mark.parametrize(("damage", "spread"), [(False, False), (True, False), (False, True), (True, True)])
+def test_a_played_kit_block_fills_only_the_columns_the_simulator_plays(damage: bool, spread: bool) -> None:
+    table = ws.load()
+    weapons = list(kits.ATTACKER_KITS)
+    guns = kits.kit_guns(weapons, weapon_spread=spread)
+    blocks = ws.played_kit_vectors(table, weapons, guns, bullet_damage=damage, weapon_spread=spread)
+    played = ws.played_columns(bullet_damage=damage, weapon_spread=spread)
+    assert ("damage_chest_none_10" in played) == damage
+    assert ("spread" in played) == spread
+    assert not set(played) & {"rack", "aimed_zoom", "recoil_vertical_lo", "class_smg", "damage_chest_light_10"}
+    width = len(ws.LAYOUT)
+    for weapon, gun, block in zip(weapons, guns, blocks, strict=True):
+        host = dict(zip(ws.LAYOUT, block[1 : 1 + width].tolist(), strict=True))
+        assert block[0] == 1.0
+        assert block[1 + width] == 1.0  # no underbarrel
+        assert not block[2 + width :].any()
+        assert all(value == 0.0 for name, value in host.items() if name not in played)
+        scales = table["scales"]
+        assert host["fire_cycle"] == pytest.approx(_played_scaled(scales["fire_cycle"], gun.cycle), abs=1e-6)
+        assert host["magazine"] == pytest.approx(_played_scaled(scales["magazine"], gun.magazine), abs=1e-6)
+        assert host["chamber"] == (1.0 if gun.chamber else -1.0)
+        assert host["drop_partial"] == -1.0
+        if gun.round_by_round:
+            assert host["spare_magazines"] == 0.0
+        else:
+            assert host["spare_magazines"] == pytest.approx(
+                _played_scaled(scales["spare_magazines"], gun.spares), abs=1e-6
+            )
+            assert host["reload_empty"] == pytest.approx(_played_scaled(scales["reload_empty"], gun.empty), abs=1e-6)
+            assert host["reload_tactical"] == pytest.approx(
+                _played_scaled(scales["reload_tactical"], gun.tactical), abs=1e-6
+            )
+        shotgun = weapon == "weapon_m590"
+        if damage and not shotgun:
+            lost = bullet_damage.health_lost(theater_values.load(), weapon, "chest", 10, "stock")
+            assert host["damage_chest_none_10"] == pytest.approx(lost / 50 - 1, abs=1e-6)
+            lost = bullet_damage.health_lost(theater_values.load(), weapon, "head", 4000, "stock")
+            assert host["damage_head_4000"] == pytest.approx(lost / 50 - 1, abs=1e-6)
+        if spread and not shotgun:
+            want = _played_scaled(scales["spread"], math.degrees(gun.spread))
+            assert host["spread"] == pytest.approx(want, abs=1e-6)
+        if shotgun:
+            assert all(host[name] == 0.0 for name in (*ws.PLAYED_DAMAGE, "spread", "projectile_pellets"))
+
+
+def test_the_played_spares_are_the_played_gun_not_the_table() -> None:
+    table = ws.load()
+    (gun,) = kits.kit_guns(["weapon_m16a4"])
+    block = ws.played_vector(table, "weapon_m16a4", gun, bullet_damage=False, weapon_spread=False)
+    spares = block[ws.LAYOUT.index("spare_magazines")]
+    assert spares == pytest.approx(_played_scaled(table["scales"]["spare_magazines"], gun.spares), abs=1e-6)

@@ -160,7 +160,15 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             "area_rows": config.area_rows,
             "enemy_uncertainty": config.position_noise is not None,
             "team_counts": config.team_counts,
-            "kit_stats": weapon_stats.kit_fingerprint(weapon_stats.load()) if config.kit_stats else None,
+            # Which kit-block columns the simulator plays: per-weapon work that plays more of them changes this.
+            "kit_stats": {
+                "kit": weapon_stats.kit_fingerprint(weapon_stats.load()),
+                "played": list(
+                    weapon_stats.played_columns(bullet_damage=config.bullet_damage, weapon_spread=config.weapon_spread)
+                ),
+            }
+            if config.kit_stats
+            else None,
             "team_sizes": list(config.team_sizes()),
             "window_seconds": level1observations.WINDOW_SECONDS,
             "units": areafeatures.UNITS,
