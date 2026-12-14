@@ -17,7 +17,9 @@ import pytest
 import mapgen.sim.calibrate as calibrate_module
 from mapgen.analyze.output import dumps
 from mapgen.sim.calibrate import (
+    HELD_OUT,
     PARAMETERS,
+    SPLIT_SEED,
     CalibrationError,
     MapInput,
     calibrate,
@@ -38,6 +40,7 @@ from mapgen.sim.calibrate import (
 )
 from mapgen.sim.jaxbatch import clear_loop_cache, loop_bytes, loop_traces
 from mapgen.sim.jaxplay import play_together
+from mapgen.sim.regions import HELD_OUT_MAPS
 from mapgen_trace.record import RoundRecord
 from tests.sim.support import OPEN_AIR
 from tests.sim.test_scripted import two_route_map
@@ -865,3 +868,12 @@ def test_team_sizes_fall_back_to_the_telemetry_when_the_summary_has_no_usable_co
     _summary_with_bots(tmp_path, security, insurgent)
     _, attackers, defenders = load_engine_runs(tmp_path, "m", 1)
     assert (attackers, defenders) == (2, 2)
+
+
+def test_the_default_split_holds_out_the_pinned_maps_whatever_other_maps_exist() -> None:
+    stock = sorted([*HELD_OUT_MAPS, "heights_coop", "market_coop", "tell_coop", "revolt_coop"])
+    grown = sorted([*stock, "hard_rain", "the_sacrifice", "crash_course"])
+    assert split(stock, SPLIT_SEED, HELD_OUT)[1] == sorted(HELD_OUT_MAPS)
+    fit, held = split(grown, SPLIT_SEED, HELD_OUT)
+    assert held == sorted(HELD_OUT_MAPS)
+    assert fit == sorted(set(grown) - HELD_OUT_MAPS)

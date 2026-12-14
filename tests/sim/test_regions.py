@@ -88,11 +88,10 @@ def test_the_held_out_maps_are_pinned_by_name() -> None:
 
 def test_adding_a_corpus_map_does_not_change_the_held_out_maps() -> None:
     before = held_out_maps()
-    # The seeded split of an explicit list still moves when a name joins it; the default must not.
-    grown = list(STOCK_MAPS) + list(WORKSHOP_MAPS)
-    assert held_out_maps(grown) != before
-    assert held_out_maps() == before
-    assert not set(WORKSHOP_MAPS) & (set(STOCK_MAPS) | held_out_maps())
+    grown = [*STOCK_MAPS, *WORKSHOP_MAPS]
+    assert held_out_maps(grown) == before
+    assert held_out_maps([n for n in STOCK_MAPS if n != "buhriz_coop"]) == before
+    assert not set(WORKSHOP_MAPS) & (set(STOCK_MAPS) | before)
 
 
 def test_a_region_has_height_differences_and_stairs() -> None:

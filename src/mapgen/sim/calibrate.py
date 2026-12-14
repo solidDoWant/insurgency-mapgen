@@ -1029,7 +1029,16 @@ def tau(a: Sequence[float | None], b: Sequence[float | None]) -> float | None:
 
 
 def split(names: Sequence[str], seed: int, held_out: int) -> tuple[list[str], list[str]]:
-    """The names to fit on and the names held out, picked once by the seed."""
+    """The names to fit on and the names held out. With the default seed and count the held-out names are the
+    pinned maps among `names` (`regions.HELD_OUT_MAPS`), so a new map never moves them; with no pinned map among
+    them, or with another seed or count, the seed picks them."""
+    if seed == SPLIT_SEED and held_out == HELD_OUT:
+        from mapgen.sim.regions import HELD_OUT_MAPS  # noqa: PLC0415 - regions imports this module's helpers lazily
+
+        pinned = sorted(n for n in names if n in HELD_OUT_MAPS)
+        fit = sorted(n for n in names if n not in HELD_OUT_MAPS)
+        if pinned and fit:
+            return fit, pinned
     order = list(np.random.default_rng(seed).permutation(sorted(names)))
     count = min(held_out, max(len(order) - 1, 0))
     return sorted(str(n) for n in order[count:]), sorted(str(n) for n in order[:count])

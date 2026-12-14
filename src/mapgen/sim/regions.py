@@ -349,7 +349,7 @@ class RegionSource:
 
 def held_out_maps(names: Collection[str] | None = None) -> frozenset[str]:
     """The maps the calibration holds out of its fit: the pinned set, or, for an explicit list of `names`, the
-    seeded split of that list."""
+    pinned maps among them (the calibration's split of that list)."""
     if names is None:
         return HELD_OUT_MAPS
     from mapgen.sim.calibrate import HELD_OUT, SPLIT_SEED, split  # noqa: PLC0415 - heavy import, needed only here
