@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from typing import Any
 
@@ -11,6 +12,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import load_collision_mesh
+from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.hullfield import PAD, HullField, build_field
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxmotor import LEAN_RIGHT, PEEK, IntentArrays, idle_intents
@@ -34,7 +36,7 @@ from mapgen.sim.level0hook import (
 )
 from mapgen.sim.level0order import CHANGED, DRAW_SECONDS, PICKUP_NONE, ROW_WIDTH, Order, order_from_intents, to_intents
 from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1EnvError, level1_envs
-from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
+from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 from mapgen.sim.rays import RANGE
 from mapgen.sim.regions import RegionSource
 from tests.sim.test_hullfield import _boxes
@@ -333,6 +335,19 @@ def test_level1_envs_casts_the_learners_ray_ring_on_the_region_hull_field() -> N
     assert (ring[..., 0] < 1.0).any()
 
 
+def test_the_own_level0_state_is_refused_with_a_plugged_level0() -> None:
+    config = _config(1, bullet_damage=True, heads=True, level0_state=True)
+    with pytest.raises(Level1EnvError, match="level0_state"):
+        Level1Env(
+            _region_map(),
+            config,
+            3,
+            explosive_tables=_tables(),
+            level0=Level0Plug(scripted_level0),
+            hull_field=_fixture_field(),
+        )
+
+
 def test_a_level0_without_the_bullet_switch_is_refused() -> None:
     with pytest.raises(Level1EnvError, match="bullet_damage"):
         Level1Env(_region_map(), _config(1), 3, explosive_tables=_tables(), level0=Level0Plug(scripted_level0))
@@ -494,6 +509,90 @@ def test_a_level0_lean_moves_the_learners_shot_start_and_the_rounds_that_land() 
     assert (np.linalg.norm(_shot_from(Level0Plug(_leans_right, switches=lean)), axis=-1) > 5.0).all()
     assert (_shot_from(Level0Plug(_leans_right)) == 0.0).all()
     assert (_shot_from(Level0Plug(scripted_level0, switches=lean)) == 0.0).all()
+
+
+def _motor(env: Level1Env) -> Any:
+    """The learners' motor states in the level-0 hook (R x L leaves)."""
+    hook = env._level0_hook
+    assert hook is not None
+    state = env.batch.hook_state[0]
+    return jax.tree_util.tree_unflatten(hook._tree, [state[n] for n in hook._names])["motor"]
+
+
+def _hits_taken(plug: Level0Plug, field: HullField, ticks: int = 20) -> float:
+    env = Level1Env(
+        _region_map(),
+        _config(1, opponents="shooting", bullet_damage=True),
+        3,
+        explosive_tables=_tables(),
+        level0=plug,
+        hull_field=field,
+    )
+    # The first learner of the first round, which spawns behind the pillar.
+    return float(sum(np.asarray(env.step(no_action_batch(env)).taken)[0, 0] for _ in range(ticks)))
+
+
+def test_a_leaning_learner_behind_a_pillar_takes_a_different_number_of_hits() -> None:
+    # A thin pillar on the line from the first learner (512.5, 0) to its opponent (262.5, 0): it hides the upright
+    # head, and a lean moves the head past it.
+    ground = (-800.0, -300.0, -20.0, 800.0, 300.0, 0.0)
+    pillar = (380.0, -4.0, 0.0, 400.0, 4.0, 200.0)
+    field = build_field(_boxes(ground, pillar), np.array([-780.0, -280.0, 780.0, 280.0]), (-100.0, 300.0))
+    lean = Level0Switches(lean=True)
+    upright = _hits_taken(Level0Plug(scripted_level0, switches=lean), field)
+    leaning = _hits_taken(Level0Plug(_leans_right, switches=lean), field)
+    assert leaning != upright, (leaning, upright)
+
+
+def _fires_looking_down(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
+    """Fires every step and keeps its view pitched down at the floor in front of it."""
+    del params, own
+    return to_intents(order)._replace(fire=jnp.bool_(True), view_change=jnp.asarray([0.0, -30.0], jnp.float32)), carry
+
+
+def test_a_learner_whose_weapon_meets_a_wall_fires_no_rounds_with_weapon_lowering() -> None:
+    # The view points 18 degrees down, so the floor is about 200 units from the eye along it. With a reach past
+    # that, the floor is the wall the weapon meets and the weapon lowers.
+    reach = Level0Switches(weapon_lowering=True, weapon_reach=300.0)
+    # `_rounds_fired` reads the ammunition left, so a learner that fired no round still has what it started with.
+    start = _rounds_fired(_play(Level0Plug(_fires_looking_down, switches=reach), ticks=0))
+    lowered = _rounds_fired(_play(Level0Plug(_fires_looking_down, switches=reach), ticks=15))
+    raised = _rounds_fired(_play(Level0Plug(_fires_looking_down), ticks=15))
+    assert (raised < start).all(), (start, raised)
+    assert (lowered == start).all(), (start, lowered)
+
+
+def _sprints_and_slides(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
+    """Sprints east and asks for a slide every step."""
+    del params, order
+    out = to_intents(_order())._replace(
+        move_to=jnp.int32(-1),
+        has_move_point=jnp.bool_(True),
+        move_point=own.position + jnp.asarray([2000.0, 0.0, 0.0]),
+        speed=jnp.float32(SPRINT_SPEED),
+        slide=jnp.bool_(True),
+    )
+    return out, carry
+
+
+def _slid(slide: bool) -> np.ndarray[Any, Any]:
+    stage = LEVEL1[1].stage
+    stage = dataclasses.replace(stage, features=dataclasses.replace(stage.features, slide=slide))
+    ground = (-3000.0, -300.0, -20.0, 3000.0, 300.0, 0.0)
+    field = build_field(_boxes(ground), np.array([-2980.0, -280.0, 2980.0, 280.0]), (-100.0, 300.0))
+    config = dataclasses.replace(_config(1, bullet_damage=True), stage=stage)
+    env = Level1Env(
+        _region_map(), config, 3, explosive_tables=_tables(), level0=Level0Plug(_sprints_and_slides), hull_field=field
+    )
+    for _ in range(25):
+        env.step(no_action_batch(env))
+    since: np.ndarray[Any, Any] = ~np.isnan(np.asarray(_motor(env).slide_since))
+    return since
+
+
+def test_a_slide_intent_slides_only_with_the_stage_slide_switch() -> None:
+    assert _slid(True).any()
+    assert not _slid(False).any()
 
 
 def _counts(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:

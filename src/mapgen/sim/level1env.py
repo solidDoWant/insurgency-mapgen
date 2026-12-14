@@ -818,6 +818,20 @@ def _opponents(
     return command(intents), state
 
 
+def _check_plugged_level0(config: Level1Config, hull_field: HullField | None) -> None:
+    """Refuse a configuration a plugged level 0 cannot run with."""
+    if not config.bullet_damage:
+        # A level 0's rounds leave along the motor's view, which only the bullet hook reads.
+        raise Level1EnvError("a level 0 needs bullet_damage on")
+    if config.level0_state:
+        # The own level-0 state plays level 0's timers from level 1's orders (`level1own.OwnTrack`), not from what
+        # the plugged level 0 and its motor did, so level 1 would read a copy that can differ.
+        raise Level1EnvError("level0_state cannot be used with a plugged level 0 yet")
+    if hull_field is None:
+        # The motor moves the learners against the region's collision mesh.
+        raise Level1EnvError("a level 0 needs the region's hull_field")
+
+
 class Level1Env:
     """A batch of level-1 rounds on one region: build one, then `step` it with goals."""
 
@@ -848,12 +862,8 @@ class Level1Env:
         features = config.stage.features
         if not sim_map.areas:
             raise Level1EnvError(f"map {sim_map.map_name!r} has no areas")
-        if level0 is not None and not config.bullet_damage:
-            # A level 0's rounds leave along the motor's view, which only the bullet hook reads.
-            raise Level1EnvError("a level 0 needs bullet_damage on")
-        if level0 is not None and hull_field is None:
-            # The motor moves the learners against the region's collision mesh.
-            raise Level1EnvError("a level 0 needs the region's hull_field")
+        if level0 is not None:
+            _check_plugged_level0(config, hull_field)
         self.config, self.seed = config, seed
         self.sim_map = features.play_map(sim_map)
         self.learners, opponents = config.team_sizes()

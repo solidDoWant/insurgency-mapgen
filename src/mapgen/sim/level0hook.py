@@ -42,7 +42,16 @@ from mapgen.sim import rays as ray_ring
 from mapgen.sim.core import TICK
 from mapgen.sim.hullfield import STANCE_HEIGHTS, HullField, hull_move_substeps, hull_sight
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State
-from mapgen.sim.jaxmotor import IntentArrays, MotorState, command, idle_intents, motor_state, motor_step
+from mapgen.sim.jaxmotor import (
+    CROUCH_EYE_HEIGHT,
+    STAND_EYE_HEIGHT,
+    IntentArrays,
+    MotorState,
+    command,
+    idle_intents,
+    motor_state,
+    motor_step,
+)
 from mapgen.sim.level0env import (
     WEAPON_HALF_WIDTH,
     _with_crouch,
@@ -361,6 +370,10 @@ class Level0Hook:
         ]
         # Where each agent's rounds start: its position, or a learner's leaned shot start.
         batch.state["shot_from"] = np.asarray(batch.state["positions"]).copy()
+        # Where each agent's head is (a leaning learner's leaned head), and the enemy pairs a wall of the hull field
+        # hides from each other: the line from the enemy's eye to the learner's head is not clear.
+        batch.state["head_from"] = np.asarray(batch.state["positions"]).copy()
+        batch.state["sight_hidden"] = np.zeros((*batch.alive.shape, batch.alive.shape[1]), bool)
         idle = _order_of(jax.tree.map(lambda leaf: leaf[0], idle_intents(1)))
         one_queue = order_queue(idle, self.latency)
         # What a respawned bot starts from again: a fresh motor (at its new place), carry and order queue.
@@ -427,14 +440,16 @@ class Level0Hook:
         )
         live = present[p]
         target = jnp.where(live[:, None], moved.position, positions[p])
-        new_position = self._hull_move(batch, positions[p], target, intents.crouch)
+        crouched = _crouched(moved, intents)
+        new_position = self._hull_move(batch, positions[p], target, crouched)
         moved = moved._replace(position=new_position)
         # A lowered weapon fires no round, as in level 0's own environment.
         lowered = jnp.zeros(p.shape[0], jnp.bool_)
         if moved.weapon_ready_at is not None:
             lowered = moved.weapon_ready_at > now + jnp.float32(TICK)
         hold = jnp.zeros(core["alive"].shape, jnp.bool_).at[p].set(~intents.fire | lowered)
-        shot, _ = jax.vmap(leaned_points)(moved)
+        shot, head = jax.vmap(leaned_points)(moved)
+        head_from = positions.at[p].set(head)
         view = core["view"].at[p].set(jnp.stack([moved.yaw, moved.pitch], axis=-1))
         core = {
             **core,
@@ -442,7 +457,9 @@ class Level0Hook:
             "shot_from": positions.at[p].set(shot),
             "fire_hold": hold,
             "view": view,
-            "crouched": core["crouched"].at[p].set(intents.crouch & live),
+            "crouched": core["crouched"].at[p].set(crouched & live),
+            "head_from": head_from,
+            "sight_hidden": self._hidden(batch, core, head_from, moved),
         }
         core, rest = self._requests(core, rest, intents, live, tick)
         velocity = jnp.where(live[:, None], (new_position - positions[p]) / TICK, 0.0)
@@ -465,6 +482,23 @@ class Level0Hook:
         grid = (jnp.asarray(self.field.floors), jnp.asarray(self.field.free), jnp.asarray(self.field.origin))
         height = jnp.where(crouched, STANCE_HEIGHTS[1], STANCE_HEIGHTS[0])
         return jax.vmap(lambda a, b, h: hull_move_substeps(grid, a, b, h))(start, target, height)
+
+    def _hidden(self, batch: JaxBatch, core: State, head_from: Any, moved: MotorState) -> Any:
+        """A x A: the pairs of a learner and an enemy that a wall of the hull field hides from each other, because
+        the line from the enemy's eye to the learner's head is not clear. Nothing is hidden without a hull field."""
+        count = core["alive"].shape[0]
+        hidden = jnp.zeros((count, count), jnp.bool_)
+        if self.field is None:
+            return hidden
+        p = self._players
+        grid = (jnp.asarray(self.field.floors), jnp.asarray(self.field.free), jnp.asarray(self.field.origin))
+        up = jnp.array([0.0, 0.0, 1.0], jnp.float32)
+        eyes = core["positions"] + up * jnp.float32(STAND_EYE_HEIGHT)
+        heads = head_from[p] + up * jax.vmap(eye_height)(moved)[:, None]
+        clear = jax.vmap(lambda head: jax.vmap(lambda eye: hull_sight(grid, eye, head))(eyes))(heads)
+        blocked = ~clear & batch._enemies[p]
+        hidden = hidden.at[p].set(blocked)
+        return hidden | hidden.T
 
     def _taught(self, intents: IntentArrays) -> IntentArrays:
         """Level 0's intents with what its switches leave out taken out, as its own environment does: no lean
@@ -539,6 +573,14 @@ class Level0Hook:
             if value is not None and f"{field}.{team}" in own:
                 own[f"{field}.{team}"] = value.astype(own[f"{field}.{team}"].dtype)
         return core, own
+
+
+def _crouched(moved: MotorState, intents: IntentArrays) -> Any:
+    """Whether each bot is crouched: the motor's stance, so a crouch takes its seconds and a slide counts (the eye
+    is low); without an eye state (the crouch switch off) the intent's."""
+    if moved.eye is None:
+        return intents.crouch
+    return moved.eye < jnp.float32((STAND_EYE_HEIGHT + CROUCH_EYE_HEIGHT) / 2)
 
 
 def _stack(tree: Any, rounds: int, players: int) -> Any:

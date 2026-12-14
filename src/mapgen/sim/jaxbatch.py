@@ -912,12 +912,19 @@ class JaxBatch:
     def _refine_sight(self, s: State, candidates: Any) -> Any:
         """The pairs that really see each other. Sight is the ray matrix alone; a check of each
         pair against the collision mesh would filter `candidates` here, from the eyes at the
-        positions' x and y and `eye_z` plus the area's eye height."""
+        positions' x and y and `eye_z` plus the area's eye height. The level-0 hook
+        (`mapgen.sim.level0hook.Level0Hook`) checks its learners against its hull field and publishes the pairs a
+        wall hides (``sight_hidden``)."""
+        if "sight_hidden" in s:
+            return candidates & ~s["sight_hidden"]
         return candidates
 
     def _lines_of_sight(self, s: State, tick: Any) -> Any:
         """A x A: the pairs of living agents, of any team, whose line of sight is open this tick."""
         area = s["area_index"]
+        if "head_from" in s:
+            # An agent its own motor moves is seen, and sees, from the area its head is in (a lean moves it).
+            area = jnp.where(s["motor_driven"], self.area_at(s["head_from"]), area)
         living = s["alive"][:, None] & s["alive"][None, :]
         candidates = self._vis[area[:, None], area[None, :]] & living & ~s["round_over"]
         if self.smoke_radius is not None:
