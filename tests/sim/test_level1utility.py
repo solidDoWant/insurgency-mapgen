@@ -243,12 +243,12 @@ def test_an_order_for_smoke_fails_at_once_for_a_bot_that_carries_none() -> None:
     start = int(np.asarray(env.observation().area)[0, 0])
     counts = np.asarray(env.batch.state["explosive_count"]).copy()
     first = int(env._players[0])
-    counts[:, first, SMOKE] = 0
+    assert (counts[:, first, SMOKE] > 0).all()
+    # Only the first round's bot loses its smoke; the second round's bot is the same bot with its smoke.
+    counts[0, first, SMOKE] = 0
     env.batch.state["explosive_count"] = counts
     env.set_order(GoalOrder("hold", start, utility_kind="smoke", utility_area=_two_away(env, start)))
-    failed = env.utility_failed()
-    assert failed[:, 0].tolist() == [UTILITY_NO_KIT] * config.rounds
-    assert (failed[:, 1:] == UTILITY_NOT_FAILED).all()
+    assert env.utility_failed()[:, 0].tolist() == [UTILITY_NO_KIT, UTILITY_NOT_FAILED]
 
 
 def test_an_order_for_a_kind_the_stage_has_off_fails_at_once() -> None:
