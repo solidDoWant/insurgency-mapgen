@@ -147,20 +147,25 @@ def test_move_take_leave_and_hold_report_their_status_and_none_before_an_order()
     assert _goal_status(env)[1, 0] == GOAL_STATUS_IN_PROGRESS
 
 
-def test_a_take_is_done_only_in_the_area_with_no_living_enemy_in_it() -> None:
+def test_a_take_is_done_only_in_the_area_with_no_enemy_the_bot_knows_of() -> None:
     env = _env(replace(CONTRACT, defenders=3))
     enemy_area = int(env.batch.area_ids[0, 3])
     env.set_orders(_orders([[GOAL_TAKE] * 3] * 2, [[enemy_area] * 3] * 2))
+    # Where bot 0 of each round last saw each defender alive, -1 for one it never saw or saw die.
+    known = np.full((2, 3), -1)
     contested = cleared = 0
     for _ in range(300):
         env.tick()
         status = _goal_status(env)
-        alive = np.asarray(env.batch.state["alive"])
+        seen = np.asarray(env.batch.sight)[:, 0, 3:]
+        alive = np.asarray(env.batch.state["alive"])[:, 3:]
         areas = env.batch.area_ids
+        known = np.where(seen, areas[:, 3:], known)
+        known = np.where(seen & ~alive, -1, known)
         for r in range(2):
             in_x = areas[r, 0] == enemy_area
-            enemy_in_x = bool((alive[r, 3:] & (areas[r, 3:] == enemy_area)).any())
-            if in_x and enemy_in_x:
+            knows_enemy_in_x = bool((known[r] == enemy_area).any())
+            if in_x and knows_enemy_in_x:
                 contested += 1
                 assert status[r, 0] == GOAL_STATUS_IN_PROGRESS
             elif in_x:
@@ -168,9 +173,48 @@ def test_a_take_is_done_only_in_the_area_with_no_living_enemy_in_it() -> None:
                 assert status[r, 0] == GOAL_STATUS_DONE
             else:
                 assert status[r, 0] == GOAL_STATUS_IN_PROGRESS
-    # The walk saw both cases: the take in the area while a defender lived there, and after.
+    # The walk saw both cases: the take in the area while the bot knew of a defender there, and after.
     assert contested > 0
     assert cleared > 0
+
+
+def test_a_take_is_done_with_a_living_enemy_in_the_area_that_the_bot_has_not_seen() -> None:
+    env = _env()
+    here = int(env.batch.area_ids[0, 0])
+    # The defender stands in the attackers' area in both rounds. The fixture's ray matrix gives no line of sight
+    # inside that area, so no attacker sees it.
+    mask = np.zeros((2, 4), bool)
+    mask[:, 3] = True
+    env.batch.place(mask, np.full((2, 4), here))
+    env.set_orders(_orders([[GOAL_TAKE] * 3] * 2, [[here] * 3] * 2))
+    for _ in range(5):
+        env.tick()
+        assert np.asarray(env.batch.state["alive"])[:, 3].all()
+        assert (env.batch.area_ids == here).all()
+        assert not np.asarray(env.batch.sight)[:, :3, 3].any()
+        assert (_goal_status(env)[:, 0] == GOAL_STATUS_DONE).all()
+
+
+def test_a_take_is_done_in_the_area_where_the_bot_saw_its_enemy_die() -> None:
+    env = _env()
+    # Play until bot 0 of a round sees the defender in the tick it dies.
+    for _ in range(300):
+        env.tick()
+        seen_dying = np.asarray(env.batch.sight)[:, 0, 3] & ~np.asarray(env.batch.state["alive"])[:, 3]
+        if seen_dying.any():
+            break
+    assert seen_dying.any()
+    r = int(np.flatnonzero(seen_dying)[0])
+    died_in = int(env.batch.area_ids[r, 3])
+    env.set_orders(_orders([[GOAL_TAKE] * 3] * 2, [[died_in] * 3] * 2))
+    for _ in range(300):
+        env.tick()
+        if env.batch.area_ids[r, 0] == died_in:
+            break
+    assert env.batch.area_ids[r, 0] == died_in
+    # No new life of the defender has been seen since.
+    assert not np.asarray(env.batch.sight)[r, 0, 3]
+    assert _goal_status(env)[r, 0] == GOAL_STATUS_DONE
 
 
 def test_the_goal_status_reaches_the_commander_after_exactly_the_report_delay() -> None:
@@ -193,10 +237,12 @@ def test_an_order_to_an_area_with_no_nav_path_reports_blocked_until_another_orde
     env = _env()
     here = int(env.batch.area_ids[0, 0])
     env.set_orders(_orders([[GOAL_MOVE] * 3, [GOAL_MOVE] * 3], [[NOWHERE] * 3, [here] * 3]))
-    env.tick()
-    status = _goal_status(env)
-    assert (status[0] == GOAL_STATUS_BLOCKED).all()
-    assert (status[1] == GOAL_STATUS_DONE).all()
+    # The mark stays on every tick until another order.
+    for _ in range(20):
+        env.tick()
+        status = _goal_status(env)
+        assert (status[0] == GOAL_STATUS_BLOCKED).all()
+        assert (status[1] == GOAL_STATUS_DONE).all()
     env.set_orders(_orders([[GOAL_HOLD] * 3, [GOAL_MOVE] * 3], [[here] * 3, [here] * 3]))
     env.tick()
     assert (_goal_status(env)[0] == GOAL_STATUS_IN_PROGRESS).all()

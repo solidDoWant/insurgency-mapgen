@@ -89,9 +89,13 @@ Level 1 reports these fields for each bot.
 How the code applies these rules (planner decisions on the issue, which can change):
 
 - Every bot knows the map before the round in full. So blocked means that the human walk graph has no path from the area of the bot to X. The check is made when the order arrives.
-- Until sighting events are built, the enemies that the bot knows of in X are the living enemies in X. The bot is in X itself, so they are in its own area.
 - An item lands where it goes off: the target area of the throw, or the area of the holder for a cooked grenade that goes off in the hand. The throw counts whoever asked for it. Until level 1 carries out utility orders, the commanded throw of level 2 stands in for level 1.
-- A utility order that the stage or the map does not allow (the kind is off, or Y is not an area of the map) is failed at once, like an order for an item that the bot does not hold.
+
+Operator decision: a bot knows of an enemy in X when it saw that enemy alive in X, and it has not seen that enemy die since. The sight is the sight that the simulator finds on each tick. A bot that sees an enemy die forgets it. The bot does not know of an enemy that it has not seen, even when that enemy is in X.
+
+Implementation choices:
+
+- A utility order that the stage or the map does not allow (the kind is off, or Y is not an area of the map) fails at once, like an order for an item that the bot does not hold.
 - A new order changes the status from the next tick. The commander gets that status `report_delay` seconds later.
 
 **Sighting events replace the latch** when the switch is on. The bot queues each event at the tick it happens, with the position that the bot saw. The event arrives at `time + report_delay`. `report_drop` can lose it, with one draw for each event, seeded by seed, side and event index. Delivery reads nothing of the later state of the reporter, so a death after the sighting does not cancel the event. A queue also keeps a sighting that starts and ends between two decisions. The tokens "sees an enemy now" and "known enemy" of level 2 come from this queue. With the switch off, the latch stays.

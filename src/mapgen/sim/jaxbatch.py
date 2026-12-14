@@ -370,6 +370,8 @@ class JaxBatch:
     # The radius of a smoke cloud when an explosives hook throws smoke (`mapgen.sim.jaxexplosives`); its
     # setup sets it and adds the clouds to the state, and `_sight` then lets no line through a cloud.
     smoke_radius: float | None = None
+    # R x A x A: who saw whom (viewer, then the seen agent) at the last `step`; None before the first.
+    sight: Any = None
 
     def __init__(
         self,
@@ -1010,6 +1012,7 @@ class JaxBatch:
         self.tick += 1
         keys = jnp.asarray(self.keys)
         state, sight, _ = self._jit_sense(self.state, self.tick)
+        self.sight = sight
         for i, hook in enumerate(self.hooks):
             if isinstance(hook, JaxHook):
                 state, own = self._jit_hooks[i](state, self.hook_state[i], sight, keys, self.tick)

@@ -880,13 +880,15 @@ CONTRACT_REPORT_FIELDS: Final = ("goal_status", "utility_status")
 # The arrays of `REPORT_FIELDS`, then those of `CONTRACT_REPORT_FIELDS` under the level contract.
 Report = tuple[np.ndarray[Any, Any], ...]
 # What a side keeps under the level contract to work out its bots' statuses (each R x P): whether the goal has no
-# nav path, and the utility order's status, kind, area and the tick it arrived.
-STATUS_FIELDS: Final = ("blocked", "utility_status", "utility_kind", "utility_area", "utility_since")
+# nav path, the utility order's status, kind, area and the tick it arrived, and (R x P x A) the area where each bot
+# last saw each agent alive, -1 for one it never saw or saw die.
+STATUS_FIELDS: Final = ("blocked", "utility_status", "utility_kind", "utility_area", "utility_since", "known_area")
 
 
-def _no_status(shape: tuple[int, int]) -> dict[str, np.ndarray[Any, Any]]:
-    """The `STATUS_FIELDS` of a side before any order: not blocked and no utility order."""
+def _no_status(shape: tuple[int, int], agents: int) -> dict[str, np.ndarray[Any, Any]]:
+    """The `STATUS_FIELDS` of a side before any order: not blocked, no utility order and no enemy seen."""
     return {
+        "known_area": np.full((*shape, agents), -1, np.int32),
         "blocked": np.zeros(shape, bool),
         "utility_status": np.full(shape, UTILITY_STATUS_NONE, np.int32),
         "utility_kind": np.full(shape, UTILITY_NONE, np.int32),
@@ -999,7 +1001,9 @@ class Level2Env:
                 np.flatnonzero(self.batch.team == team),
                 commanded,
                 np.full(config.rounds, -1, np.int32),
-                status=_no_status((config.rounds, int(np.sum(self.batch.team == team)))) if config.contract else {},
+                status=_no_status((config.rounds, int(np.sum(self.batch.team == team))), len(agents))
+                if config.contract
+                else {},
             )
         self._order_names = order_fields(no_orders(1, contract=config.contract))
         agents_total = len(agents)
@@ -1029,6 +1033,7 @@ class Level2Env:
             position = np.asarray(state["positions"])[:, side.players]
             report: Report = (alive.copy(), sees.copy(), area.copy(), position.copy())
             if self.config.contract:
+                self._update_known(side)
                 report = (*report, self._goal_status(side), self._utility_status(side))
             side.snapshots.append((self.time, report))
             # Nothing older than the longest delay a report can have is read again.
@@ -1036,18 +1041,29 @@ class Level2Env:
             while len(side.snapshots) > 2 and side.snapshots[1][0] <= horizon:
                 side.snapshots.pop(0)
 
+    def _update_known(self, side: _SideState) -> None:
+        """Update where each bot of the side knows enemies to be, from the sight of the tick just played: a bot
+        knows of an enemy in the area where it last saw it alive, and forgets it once it sees it die (seen this
+        tick and dead after it)."""
+        if self.batch.sight is None:
+            return
+        seen = np.asarray(self.batch.sight)[:, side.players] & (self.batch.team != side.team)[None, None, :]
+        alive = np.asarray(self.batch.state["alive"])[:, None, :]
+        areas = np.broadcast_to(self.batch.area_ids[:, None, :], seen.shape).astype(np.int32)
+        known = np.where(seen, areas, side.status["known_area"])
+        side.status["known_area"] = np.where(seen & ~alive, -1, known).astype(np.int32)
+
     def _goal_status(self, side: _SideState) -> np.ndarray[Any, Any]:
         """R x P: each bot's goal status now (`level-contract.md`, status up). It is the bot's callout: move is
-        done in X, take in X with no living enemy in X (an enemy in the bot's own area is one it knows of), leave
-        out of X; hold is never done; blocked (no nav path to X when the order came) stays until another order."""
-        own, state = self.batch.hook_state[0], self.batch.state
+        done in X, take in X when the bot knows of no living enemy in X (`_update_known`), leave out of X; hold is
+        never done; blocked (no nav path to X when the order came) stays until another order."""
+        own = self.batch.hook_state[0]
         kind = np.asarray(own[f"state.{side.team}.{self._order_names.index('goal_kind')}"])
         goal = np.asarray(own[f"state.{side.team}.{self._order_names.index('area')}"])
-        areas = self.batch.area_ids
-        here = areas[:, side.players]
+        here = self.batch.area_ids[:, side.players]
         in_x = here == goal
-        enemy = np.asarray(state["alive"]) & (self.batch.team != side.team)[None, :]
-        enemy_in_x = ((areas[:, None, :] == goal[:, :, None]) & enemy[:, None, :]).any(axis=2)
+        known = side.status["known_area"]
+        enemy_in_x = ((known == goal[:, :, None]) & (known >= 0)).any(axis=2)
         done = (
             ((kind == GOAL_MOVE) & in_x) | ((kind == GOAL_TAKE) & in_x & ~enemy_in_x) | ((kind == GOAL_LEAVE) & ~in_x)
         )
