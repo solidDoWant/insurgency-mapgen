@@ -197,7 +197,7 @@ def test_a_scripted_rollout_plays_on_a_held_out_weapon() -> None:
 def test_the_stage_page_has_a_row_for_each_weapon_with_both_scores_and_the_verdict() -> None:
     from mapgen.report.site import _weapon_table  # noqa: PLC0415
 
-    rows = _decl().weapon_rows(_exam(5.0, {**{w: 5.0 for w in HELD_OUT}, "weapon_sr25": 12.0}), _exam(9.0))
+    rows = _decl().weapon_rows(_exam(5.0, {**dict.fromkeys(HELD_OUT, 5.0), "weapon_sr25": 12.0}), _exam(9.0))
     table = _weapon_table(rows)
     assert table.count("<tr><td>weapon_") == len(HELD_OUT)
     assert '<tr><td>weapon_sr25</td><td class="num">12</td><td class="num">10</td><td>does not pass</td></tr>' in table

@@ -114,7 +114,8 @@ STAGES_SCHEMA: Final = 1
 EXAMS_NAME: Final = "exams.json"
 EXAMS_SCHEMA: Final = "trainer_exams"
 EXAMS_VERSION: Final = 10
-# The version of a run whose exams also judge each urgency (`mapgen.sim.urgencyexam`).
+# The version of a run whose exams also judge each urgency (`mapgen.sim.urgencyexam`) or each held-out weapon; a
+# reader tells them apart by the exam's keys (`URGENCIES_KEY`, `WEAPONS_KEY`).
 EXAMS_URGENCY_VERSION: Final = 11
 CHECKPOINT_DIR: Final = "checkpoints"
 END_STAGE_NAME: Final = "end_stage.json"

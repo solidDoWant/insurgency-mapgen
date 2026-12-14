@@ -821,7 +821,7 @@ def _urgency_sections(st: dict[str, Any]) -> list[str]:
 
 def _weapon_sections(st: dict[str, Any]) -> list[str]:
     rows = st.get("weapon_rows")
-    return [_section("03", "Does it pass on every held-out weapon?", _weapon_table(rows))] if rows else []
+    return [_section("03b", "Does it pass on every held-out weapon?", _weapon_table(rows))] if rows else []
 
 
 def _weapon_table(rows: list[dict[str, Any]]) -> str:
