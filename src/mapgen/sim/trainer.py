@@ -87,6 +87,7 @@ from mapgen.sim import (
     episode_record,
     fingerprint,
     level0env,
+    level0input,
     level0orderinput,
     level0tables,
     movementexam,
@@ -131,6 +132,7 @@ from mapgen.sim.jaxmotor import (
 )
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy
 from mapgen.sim.level0exam import exam_config
+from mapgen.sim.level0input import Level0Input, level0_features
 from mapgen.sim.limits import (
     AIM_ERROR_DEG,
     AIM_MAX_ERROR_DEG,
@@ -188,6 +190,9 @@ LOADOUT_FEATURES: Final = len(weapon_stats.LAYOUT) + len(weapon_stats.ARMOUR_LAY
 URGENCY_FEATURES: Final = 1
 # The inputs of `ladder_training`: the route's next link is a ladder, its horizontal direction and its way (up or down).
 LADDER_FEATURES: Final = 4
+# The switches `orders` refuses: each adds an input that level 1 cannot give level 0 (the target's exposure and the
+# gun's sense columns, the target's armour, the urgency, the route's next link).
+ORDER_REFUSED_SWITCHES: Final = ("senses", "episode_loadout", "urgency", "ladder_training")
 # The inputs of `orders`: the episode's order (`mapgen.sim.level0orderinput.order_features`).
 ORDER_FEATURES: Final = level0orderinput.ORDER_FEATURES
 # The gun inputs' scales: rounds, spare magazines and seconds of wait (a longer wait reads the same).
@@ -213,7 +218,10 @@ def feature_count(
 ) -> int:
     """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`, the
     ammo and armour inputs when `episode_loadout`, the urgency input when `urgency` and the next link's inputs when
-    `ladders` and the order's inputs when `orders`."""
+    `ladders` and the order's inputs when `orders`. With `orders` the input is level 0's own (`level0input`): the other
+    switches add nothing (`TrainConfig` refuses those that level 1 cannot supply)."""
+    if orders:
+        return level0input.INPUT_FEATURES
     return (
         FEATURES
         + (SENSE_FEATURES if senses else 0)
@@ -221,7 +229,6 @@ def feature_count(
         + (LOADOUT_FEATURES if episode_loadout else 0)
         + (URGENCY_FEATURES if urgency else 0)
         + (LADDER_FEATURES if ladders else 0)
-        + (ORDER_FEATURES if orders else 0)
     )
 
 
@@ -606,11 +613,16 @@ class TrainConfig(BaseModel):
             raise ValueError("extra_region_maps must name maps outside the stock maps")
         # A saved config lists every key at its default, so only a changed value counts as asking for the term.
         if self.orders and (
-            given := [k for k in TACTIC_CONFIG_KEYS if getattr(self, k) != self.model_fields[k].default]
+            given := [k for k in TACTIC_CONFIG_KEYS if getattr(self, k) != type(self).model_fields[k].default]
         ):
             raise ValueError(f"orders is on and the reward has no tactic terms; remove {given} from the config")
-        if self.orders and self.urgency:
-            raise ValueError("orders and urgency cannot both be on: urgency stops at level 1, the order has no urgency")
+        if self.orders and (
+            unsupported := [k for k in ORDER_REFUSED_SWITCHES if getattr(self, k) != type(self).model_fields[k].default]
+        ):
+            raise ValueError(
+                f"orders is on with {', '.join(unsupported)}: level 1 cannot supply what they add to level 0's "
+                f"input (the order replaces the route and the target); remove them from the config"
+            )
         if max(self.level2_attackers, self.level2_defenders) > self.max_team_bots:
             raise ValueError(f"level2_attackers and level2_defenders are at most max_team_bots ({self.max_team_bots})")
         if self.level2 and self.curriculum != "level2":
@@ -705,10 +717,44 @@ def _gun_features(obs: Observation) -> list[Any]:
     ]
 
 
+def own_input(obs: Observation) -> Level0Input:
+    """What level 0 knows of itself in `obs` (a batch), as `mapgen.sim.level0hook` fills it under level 1. The
+    fields the input does not read (`now`, `sprint_time`, `round_by_round`, `throw_point`) are filled neutrally."""
+    shape = obs.position.shape[:-1]
+    ready = jnp.ones(shape, jnp.bool_) if obs.weapon_wait is None else obs.weapon_wait <= 0.0
+    return Level0Input(
+        position=obs.position,
+        view=jnp.stack([obs.yaw, obs.pitch], axis=-1),
+        velocity=obs.velocity,
+        crouched=obs.crouched,
+        ammo_estimate=jnp.zeros(shape, jnp.float32) if obs.ammo_estimate is None else obs.ammo_estimate,
+        reloading=jnp.zeros(shape, jnp.bool_) if obs.reloading is None else obs.reloading,
+        weapon_ready=ready,
+        rays=jnp.stack([obs.ray_dist, obs.ray_floor, obs.ray_low], axis=-1),
+        now=obs.time,
+        sprint_time=jnp.zeros(shape, jnp.float32),
+        round_by_round=jnp.zeros(shape, jnp.bool_),
+        throw_point=obs.position,
+    )
+
+
+def _order_mode_features(obs: Observation) -> Any:
+    """The input with `orders` on: `level0input.level0_features` of each bot's own input and its order, the one
+    builder `mapgen.sim.level0hook` also calls."""
+    lead = obs.position.shape[:-1]
+    count = math.prod(lead)
+    own, order = own_input(obs), obs.order
+    flat = jax.tree.map(lambda leaf: jnp.reshape(leaf, (count, *jnp.shape(leaf)[len(lead) :])), (own, order))
+    return jax.vmap(level0_features)(*flat).reshape(*lead, -1)
+
+
 def features(obs: Observation, senses: bool = False) -> Any:
     """The network input of each observation in a batch: `feature_count(senses)` numbers. The target is where the
     bot saw it `tracking_lag` seconds ago, never where it is now. With `senses` the input ends with the bot's own
     speed (in run speeds), its on-ground flag, the share of the target in sight and its last choice bits."""
+
+    if obs.order is not None:
+        return _order_mode_features(obs)
 
     def relative(point: Any) -> Any:
         return (point - obs.position) / SCALE
@@ -744,8 +790,6 @@ def features(obs: Observation, senses: bool = False) -> Any:
         parts.append(jnp.asarray(obs.urgency, jnp.float32)[..., None])
     if obs.next_link is not None:
         parts.append(obs.next_link)
-    if obs.order is not None:
-        parts.append(level0orderinput.order_features(obs.order, obs.position))
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
 
@@ -799,20 +843,21 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
     for a lean left and a lean right (both or neither: upright); the environment drops a lean unless its `lean`
     switch is on. One more after those (`CROUCH_CHOICES`) asks to crouch. The usual `ACTION` columns decode as before.
     """
+    move_point, view_change, fire = level0input.decode_action(obs.position, action)
     lean = None
     if action.shape[1] >= ACTION + LEAN_CHOICES:
         left, right = action[:, ACTION + 1] > 0.5, action[:, ACTION + 2] > 0.5
         lean = jnp.where(left & ~right, LEAN_LEFT, jnp.where(right & ~left, LEAN_RIGHT, LEAN_NONE)).astype(jnp.int32)
     crouch = action[:, ACTION + LEAN_CHOICES] > 0.5 if action.shape[1] > ACTION + LEAN_CHOICES else None
     batch = action.shape[0]
-    point = obs.position + action[:, :MOVE] * SCALE
+    point = move_point
     peek, pie = action[:, GAUSSIAN + 1] > 0.5, action[:, GAUSSIAN + 2] > 0.5
     return idle_intents(batch)._replace(
         has_move_point=jnp.ones(batch, jnp.bool_),
         move_point=point,
         aim_at=jnp.full(batch, TARGET, jnp.int32),
-        view_change=(action[:, MOVE:GAUSSIAN] * episode_record.VIEW_SCALE).astype(jnp.float32),
-        fire=action[:, GAUSSIAN] > 0.5,
+        view_change=view_change,
+        fire=fire,
         primitive=jnp.where(pie, PIE_CORNER, jnp.where(peek, PEEK, NO_PRIMITIVE)).astype(jnp.int32),
         primitive_point=jnp.where(pie[:, None], point, level0env.peek_line_point(obs)),
         primitive_side=jnp.where(action[:, GAUSSIAN + 3] > 0.5, 1, -1).astype(jnp.int32),
@@ -1168,12 +1213,13 @@ def level0_net(c: TrainConfig) -> Level0Net:
         activation=c.activation,
         layer_norm=c.layer_norm,
         rays=c.rays,
-        after_rays=(SENSE_FEATURES if c.senses else 0)
+        after_rays=ORDER_FEATURES
+        if c.orders
+        else (SENSE_FEATURES if c.senses else 0)
         + (WEAPON_FEATURES if c.weapon_lowering else 0)
         + (LOADOUT_FEATURES if c.episode_loadout else 0)
         + (URGENCY_FEATURES if c.urgency else 0)
-        + (LADDER_FEATURES if c.ladder_training else 0)
-        + (ORDER_FEATURES if c.orders else 0),
+        + (LADDER_FEATURES if c.ladder_training else 0),
         ring_encoder=c.ring_encoder,
         extra_choices=extra_choices(c),
     )

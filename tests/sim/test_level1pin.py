@@ -17,16 +17,13 @@ from mapgen.sim.level1pin import Level0PinError, Level0Spec, examine_checkpoint,
 from mapgen.sim.level1run import settings_of
 from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
 
-# Every input switch is on except urgency, which cannot combine with orders, so the layout is read from the fingerprint.
+# Every input switch orders accepts is on, so the layout is read from the fingerprint.
 CONFIG = TrainConfig(
     hidden=8,
-    senses=True,
     rays=8,
     ring_encoder="conv",
     ray_crouch=True,
     weapon_lowering=True,
-    ladder_training=True,
-    episode_loadout=True,
     orders=True,
 )
 

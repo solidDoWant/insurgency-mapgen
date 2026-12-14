@@ -113,7 +113,7 @@ def test_a_run_with_orders_refuses_a_starting_checkpoint_without_them(tmp_path: 
 
 
 def test_orders_and_urgency_cannot_both_be_on() -> None:
-    with pytest.raises(ValueError, match="orders and urgency"):
+    with pytest.raises(ValueError, match="orders is on with urgency"):
         TrainConfig(orders=True, urgency=True)
 
 

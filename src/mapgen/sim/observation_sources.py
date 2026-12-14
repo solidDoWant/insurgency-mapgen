@@ -82,6 +82,8 @@ LEVEL0: Final[dict[str, Source]] = {
     "urgency": K,
     # The level-0 order: level 1 gives it, as it gives the route.
     "order": K,
+    "velocity": OWN,
+    "crouched": OWN,
 }
 
 LEVEL1: Final[dict[str, Source]] = {

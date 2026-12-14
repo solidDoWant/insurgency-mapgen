@@ -60,6 +60,7 @@ from mapgen.sim.level0env import (
     eye_height,
     leaned_points,
 )
+from mapgen.sim.level0input import FIRE, Level0Input, decode_action, level0_features
 from mapgen.sim.level0order import (
     DRAW_SECONDS,
     KEPT,
@@ -72,35 +73,10 @@ from mapgen.sim.level0order import (
     same_primitive,
     to_intents,
 )
-from mapgen.sim.level0orderinput import order_features
-from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.policy import TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
-# The outputs of a learned level 0: the move as x and y offsets of the bot (`MOVE_SCALE` units each), the view
-# change in yaw and pitch (`VIEW_SCALE` degrees each) and the fire (above 0 fires).
-LEARNED_ACTION: Final = 5
-MOVE_SCALE: Final = 200.0
-VIEW_SCALE: Final = 30.0
-# The rounds of a full magazine of the commonest rifle, the scale of the ammunition estimate.
-AMMO_SCALE: Final = 30.0
-
-
-class Level0Input(NamedTuple):
-    """What one bot knows of itself for level 0: all of it the bot's own, nothing of an enemy."""
-
-    position: Any  # 3
-    view: Any  # 2: yaw and pitch, degrees
-    velocity: Any  # 3: units per second
-    crouched: Any
-    ammo_estimate: Any  # the bot's own estimate of the rounds in its gun
-    reloading: Any
-    weapon_ready: Any  # the weapon is raised and can fire
-    rays: Any  # the ray ring (`mapgen.sim.rays`), one row per ray
-    now: Any  # seconds since the round began
-    sprint_time: Any  # seconds sprinted without a break
-    round_by_round: Any  # the held weapon loads one round at a time
-    throw_point: Any  # 3: the point of the area the order throws at (the bot's position with no throw)
+LEARNED_ACTION: Final = FIRE + 1
 
 
 class Level0Carry(NamedTuple):
@@ -229,20 +205,6 @@ def delayed_order(queue: Any, order: Order) -> tuple[Order, Any]:
     return out, rest
 
 
-def level0_features(own: Level0Input, order: Order) -> jax.Array:
-    """The flat input of a learned level 0 for one bot: its own state, scaled to about 1, then the order in level
-    0's one order encoding (`mapgen.sim.level0orderinput.order_features`)."""
-    parts = [
-        jnp.asarray(own.velocity, jnp.float32) / MAX_SPEED,
-        jnp.asarray(own.view, jnp.float32) / 180.0,
-        jnp.stack([own.crouched, own.reloading, own.weapon_ready]).astype(jnp.float32),
-        jnp.asarray(own.ammo_estimate, jnp.float32)[None] / AMMO_SCALE,
-        jnp.ravel(jnp.asarray(own.rays, jnp.float32)),
-        jnp.asarray(order_features(order, own.position), jnp.float32),
-    ]
-    return jnp.concatenate(parts)
-
-
 def own_rays(field: HullField | None, position: Any, yaw: Any, count: int) -> jax.Array:
     """P x `count` x 3: the ray ring (`mapgen.sim.rays`: distance, floor and crouch gain of each ray, the first
     along the view) of bots at `position` (P x 3) looking along `yaw` (P, degrees) on `field`. Without a field the
@@ -265,12 +227,13 @@ def learned_level0(apply: Callable[[Any, Level0Input, Order], jax.Array]) -> Lev
     def level0(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
         del carry
         action = apply(params, own, order)
+        move_point, view_change, fire = decode_action(own.position, action)
         intents = to_intents(order)._replace(
             move_to=jnp.int32(-1),
             has_move_point=jnp.bool_(True),
-            move_point=own.position + jnp.concatenate([action[:2] * MOVE_SCALE, jnp.zeros(1, jnp.float32)]),
-            view_change=(action[2:4] * VIEW_SCALE).astype(jnp.float32),
-            fire=action[4] > 0.0,
+            move_point=move_point,
+            view_change=view_change,
+            fire=fire,
         )
         return intents, action
 

@@ -156,8 +156,8 @@ class GrenadeEnvironment:
         padded = jnp.zeros((x.shape[0], width + rays.ray_features(self.config.rays)), jnp.float32)
         padded = padded.at[:, :THROW_FEATURES].set(x[:, :THROW_FEATURES])
         if self.config.orders:
-            # The order is the last block of the level-0 features.
-            padded = padded.at[:, width - ORDER_FEATURES : width].set(x[:, THROW_FEATURES:])
+            # The order is the last block of the level-0 input, after the rays.
+            padded = padded.at[:, -ORDER_FEATURES:].set(x[:, THROW_FEATURES:])
         layers = level0["params"]
         act = activation_function(self.config.activation)
         h: Any = padded

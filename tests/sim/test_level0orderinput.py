@@ -183,7 +183,7 @@ def test_a_reset_without_orders_has_none_and_the_old_width() -> None:
     _, obs = reset(jax.random.key(1), replace(SMALL, orders=False))
     assert obs.order is None
     assert features(obs, False).shape[-1] == feature_count() + obs.ray_dist.shape[-1] * 3
-    assert feature_count(orders=True) - feature_count() == oi.ORDER_FEATURES
+    assert feature_count(orders=True) == 3 + 2 + 3 + 1 + oi.ORDER_FEATURES
 
 
 def test_the_stage_changes_the_episodes_order() -> None:

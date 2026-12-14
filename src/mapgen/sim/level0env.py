@@ -514,6 +514,10 @@ class Observation(NamedTuple):
     urgency: Any = None
     # With `Level0Config.orders` (else None): the episode's order, a `mapgen.sim.level0order.Order`.
     order: Any = None
+    # With `Level0Config.orders` (else None): the bot's own velocity (3, units/s) and whether it asked to crouch last
+    # step, the inputs level 0 reads under level 1 (`mapgen.sim.level0input.Level0Input`).
+    velocity: Any = None
+    crouched: Any = None
     # With `Level0Config.ladder_training` (else None): 4 numbers about the link the route takes next: 1 when it is a
     # ladder (else 0), then its horizontal direction (a unit vector) and +1 for a climb up or -1 down (0 off a ladder).
     next_link: Any = None
@@ -1261,6 +1265,7 @@ class OwnState(NamedTuple):
     gun: dict[str, Any]
     weapon_wait: Any = None
     weapon: Any = None  # the stat vector of its own weapon (None without `episode_loadout`)
+    crouched: Any = None  # it asked to crouch last step (None without `Level0Config.orders`)
 
 
 class Perception(NamedTuple):
@@ -1335,6 +1340,7 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             if learner.weapon_ready_at is None
             else jnp.maximum(learner.weapon_ready_at - state.time, 0.0).astype(jnp.float32),
             weapon=state.loadout_weapon,
+            crouched=None if state.order is None else state.history.crouch[0],
         ),
         perception=Perception(
             ray_dist=state.ray_dist,
@@ -1418,6 +1424,8 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         weapon_wait=own.weapon_wait,
         urgency=ground.urgency,
         order=ground.order,
+        velocity=None if ground.order is None else own.velocity,
+        crouched=own.crouched,
         next_link=ground.next_link,
     )
 
