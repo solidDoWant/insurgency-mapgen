@@ -52,7 +52,7 @@ from mapgen.sim.level1exam import (
     group_inputs,
     skill_knobs,
 )
-from mapgen.sim.level1learned import flat_input
+from mapgen.sim.level1learned import critic_input, flat_input
 from mapgen.sim.level1policy import Level1Policy
 
 SCHEMA_NAME: Final = "level1_setup_value"
@@ -104,7 +104,7 @@ class Pair:
 
 def step_zero_value(net: AreaNet, params: Any, obs: Observation) -> float:
     """The mean value of the live learners over the rounds of `obs`; 0 when none is alive."""
-    _, value, *_ = net.apply(params, obs.area_features, obs.area_mask, flat_input(obs))
+    _, value, *_ = net.apply(params, obs.area_features, obs.area_mask, flat_input(obs), critic_input(obs))
     alive = np.asarray(obs.alive, dtype=bool)
     values = np.asarray(jnp.asarray(value), dtype=np.float64)
     return float(values[alive].mean()) if alive.any() else 0.0
@@ -130,11 +130,11 @@ def setup_inputs(
     regions: Sequence[Any], config: Level1Config, group: int, seed: int
 ) -> tuple[Any, tuple[Task, Task], int]:
     """Setup `group`: region `group` modulo the region count, and the goal order `group` divided by the region
-    count, modulo the goal orders, so each region plays every goal order in turn. The area and the seed are those
-    of `level1exam.group_inputs`."""
+    count, modulo the goal orders, so each region plays every goal order in turn. The area, the urgency and the seed
+    are those of `level1exam.group_inputs`."""
     sim_map, tasks, game_seed = group_inputs(regions, config, group, seed)
     first, second = GOALS[(group // len(regions)) % len(GOALS)]
-    return sim_map, (Task(first, tasks[0].area), Task(second, tasks[0].area)), game_seed
+    return sim_map, (replace(tasks[0], kind=first), replace(tasks[1], kind=second)), game_seed
 
 
 def play_pairs(  # noqa: PLR0917
@@ -384,7 +384,7 @@ def measure(
         raise ExamError(f"setups_per_region must be at least {MIN_PAIRS}, or a region has no correlation")
     if replicates < 1:
         raise ExamError("replicates must be at least 1")
-    net = net or AreaNet(urgency=config.urgency)
+    net = net or AreaNet(urgency=config.urgency, critic_width=config.critic_width())
     kits = list(kits) if kits else [config.kit]
     factory = policy_factory(params, net)
     pairs: list[Pair] = []
