@@ -87,6 +87,7 @@ SIM_2_TESTS += tests/sim/test_bench_explosives.py
 SIM_2_TESTS += tests/sim/test_checkpoint.py
 SIM_2_TESTS += tests/sim/test_checkpoint_lives.py
 SIM_2_TESTS += tests/sim/test_fingerprint.py
+SIM_2_TESTS += tests/sim/test_level1pin.py
 SIM_2_TESTS += tests/sim/test_jax_cache.py
 SIM_2_TESTS += tests/sim/test_jax_layered.py
 SIM_2_TESTS += tests/sim/test_jax_scripted.py
