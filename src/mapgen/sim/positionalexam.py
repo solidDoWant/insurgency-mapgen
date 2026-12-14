@@ -24,7 +24,9 @@ exposed seconds. The stage passes when all of these hold:
 - for every kind and setting, the hit rate is no more than `HIT_MARGIN` below the benchmark's;
 - for every kind and setting, the exposed seconds are at most `EXPOSURE_MARGIN` above the benchmark's;
 - for every kind, the mixed-setting hit rate beats the warm start's;
-- for every kind, the hit rate never falls from low to mid to high skill.
+- for every kind, the hit rate never falls from low to mid to high skill;
+- for every gait and ordered hold, the seconds the target sees the bot after the hold ends are at most `sight_limit`
+  (no comparison to a benchmark).
 """
 
 from __future__ import annotations
@@ -59,6 +61,8 @@ from mapgen.sim.level0env import (
 )
 from mapgen.sim.level0env import _observe as _observe_one
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
+from mapgen.sim.level0orderinput import PRIMITIVE_HOLDS
+from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 
 SCHEMA_NAME: Final = "positional_exam"
 SCHEMA_VERSION: Final = 4
@@ -514,6 +518,87 @@ def _scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> di
     return out
 
 
+# The speed and stance each gait of the hold exam orders: (name, speed in units a second, crouched).
+GAITS: Final = (
+    ("walk", WALK_SPEED, False),
+    ("run", RUN_SPEED, False),
+    ("crouch_walk", CROUCH_WALK_SPEED, True),
+    ("crouch_run", CROUCH_RUN_SPEED, True),
+)
+# The slack on the time in sight after a hold: one level-0 step.
+HOLD_STEP_SLACK: Final = 0.1
+HOLD_EPISODE_SECONDS: Final = 8.0
+
+
+def sight_limit(speed: float) -> float:
+    """The most seconds a peek may stay in the target's sight after its hold: the way back to cover (`PEEK_OFFSET`
+    units) at the speed of the ordered stance and gait, plus one level-0 step."""
+    return PEEK_OFFSET / speed + HOLD_STEP_SLACK
+
+
+def sight_after_hold(
+    policy: Policy, training: Level0Config, *, hold: float, speed: float, crouch: bool, batch: int, seed: int
+) -> dict[str, float]:
+    """Order `policy`'s bot a peek that holds `hold` seconds at `speed` and stance, and read how long the target's
+    eye sees the bot after the hold ends: the most and the mean over the episodes, in seconds. The hold ends when
+    the peek (as it last started) has been out for the way out plus `hold`. An episode whose peek has not
+    finished by its end is left out."""
+    config = replace(
+        positional_config(exam_config(training, "mixed", batch)),
+        orders=True,
+        order_stage="positional",
+        crouch=True,
+        episode_seconds=HOLD_EPISODE_SECONDS,
+    )
+    kinds = jnp.full(batch, KINDS.index("peek"), jnp.int32)
+    k_reset, k_policy = jax.random.split(jax.random.key(seed))
+    state, obs = reset_kinds(k_reset, config, kinds)
+    order = state.order._replace(primitive_hold=jnp.full(batch, hold, jnp.float32))
+    state = state._replace(order=order)
+    exposed = []
+    for k in jax.random.split(k_policy, config.steps):
+        action = policy(obs, k)._replace(
+            speed=jnp.full(batch, speed, jnp.float32), crouch=jnp.full(batch, crouch, jnp.bool_)
+        )
+        result = _play_step(state, action)
+        exposed.append(result.info.exposed)
+        state, obs = result.state, result.observation
+    seen = np.asarray(jnp.stack(exposed))  # steps x batch
+    times = (np.arange(config.steps) + 1) * config.dt
+    ends = np.asarray(state.motors.primitive_since[:, 0]) + PEEK_OFFSET / speed + hold
+    after = times[:, None] > ends[None, :] + 1e-6
+    finished = ends < config.steps * config.dt
+    seconds = (seen & after).sum(axis=0) * config.dt
+    kept = seconds[finished]
+    return {
+        "episodes": int(finished.sum()),
+        "max_seconds": float(kept.max()) if kept.size else 0.0,
+        "mean_seconds": float(kept.mean()) if kept.size else 0.0,
+        "total_seconds": float(seen.sum(axis=0).mean() * config.dt),
+        "limit_seconds": sight_limit(speed),
+    }
+
+
+def hold_scores(policy: Policy, training: Level0Config, batch: int, seed: int) -> dict[str, dict[str, Any]]:
+    """`sight_after_hold` at every ordered hold, in each gait of `GAITS`, with no benchmark to compare to."""
+    return {
+        name: {
+            f"{hold:g}": sight_after_hold(
+                policy, training, hold=hold, speed=speed, crouch=crouch, batch=batch, seed=seed
+            )
+            for hold in PRIMITIVE_HOLDS
+        }
+        for name, speed, crouch in GAITS
+    }
+
+
+def _within_limit(scores: dict[str, dict[str, Any]]) -> dict[str, bool]:
+    return {
+        name: all(row["max_seconds"] <= row["limit_seconds"] for row in holds.values())
+        for name, holds in scores.items()
+    }
+
+
 def _rules(results: dict[str, Any]) -> dict[str, Any]:
     policy, bench, warm = results["policy"], results["benchmark"], results["warm_start"]
     near_benchmark = {
@@ -553,6 +638,8 @@ def run(
         "warm_start": _scores(warm_start, training, batch, seed),
     }
     rules = _rules(results)
+    hold = hold_scores(policy, training, batch, seed)
+    rules["within_hold_limit"] = _within_limit(hold)
     return {
         "schema": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
@@ -563,6 +650,7 @@ def run(
         "settings": list(SETTINGS),
         "rules": {"hit_margin": HIT_MARGIN, "exposure_margin_seconds": EXPOSURE_MARGIN},
         "results": results,
+        "time_in_sight_after_hold": hold,
         **rules,
         "passed": all(all(v.values()) for v in rules.values()),
     }

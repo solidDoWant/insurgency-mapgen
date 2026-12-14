@@ -381,6 +381,9 @@ The full exam, `positionalexam.run(policy, benchmark=..., warm_start=...)`, play
 - For every kind and setting, the hit rate is no more than 0.05 below the scripted controller's, and the exposed seconds are no more than 0.25 above it.
 - For every kind, the hit rate at the mixed setting is higher than the warm start's.
 - For every kind, the hit rate does not fall from low to mid to high skill.
+- For every gait, the time in the target's sight after a peek's hold is within the limit (below).
+
+A peek holds its spot for the hold of its order (0.4, 1, 2 or 4 s, `level0orderinput.PRIMITIVE_HOLDS`); a run with no orders holds it for `kinematics.PEEK_HOLD`. The exam orders each hold at each gait (walk, run, crouch walk, crouch run) and reads how long the target's eye sees the bot after the hold ends. The limit is fixed: the way back to cover (`PEEK_OFFSET`, 40 units) divided by the speed of the gait and stance, plus one level-0 step (0.1 s). There is no weapon-raise term, and the scripted controller is not a benchmark for it. The report gives the most and the mean seconds with the limit for each gait and hold (`time_in_sight_after_hold`).
 
 The curriculum declares the same hit-rate and exposure rules for the trainer. The results are deterministic JSON (`positional_exam`, with a schema version).
 

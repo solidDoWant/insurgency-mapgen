@@ -520,7 +520,7 @@ def _toward(a: jax.Array, b: jax.Array, distance: jax.Array) -> jax.Array:
 
 
 def _primitive_position(  # noqa: PLR0917
-    kind: Any, point: Any, side: Any, origin: Any, speed: Any, t: Any, yaw_to_point: Any
+    kind: Any, point: Any, side: Any, origin: Any, speed: Any, t: Any, yaw_to_point: Any, hold: Any = PEEK_HOLD
 ) -> jax.Array:
     ox, oy, oz = origin[0], origin[1], origin[2]
     start = jnp.arctan2(oy - point[1], ox - point[0])
@@ -534,7 +534,7 @@ def _primitive_position(  # noqa: PLR0917
     peek = jnp.where(
         t < out,
         speed * t,
-        jnp.where(t < out + PEEK_HOLD, PEEK_OFFSET, jnp.maximum(0.0, PEEK_OFFSET - speed * (t - out - PEEK_HOLD))),
+        jnp.where(t < out + hold, PEEK_OFFSET, jnp.maximum(0.0, PEEK_OFFSET - speed * (t - out - hold))),
     )
     width = speed * STRAFE_SPEED_FACTOR * STRAFE_PERIOD
     phase = (t / STRAFE_PERIOD) % 2.0
@@ -613,8 +613,11 @@ def motor_step(  # noqa: PLR0915, PLR0917
     wall_ahead: Any = False,
     sprint_shoot: Any = False,
     hits: HitModel | None = None,
+    peek_hold: Any = None,
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
+
+    A peek holds its spot for `peek_hold` seconds (`PEEK_HOLD` when None).
 
     With a `hits` model, the state's `landing` holds the hit group and damage of the round of the step.
 
@@ -646,6 +649,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
         primitive_speed,
         now + dt - since,
         yaw_to_point,
+        PEEK_HOLD if peek_hold is None else peek_hold,
     )
     goal = jnp.where(intent.has_move_point, intent.move_point, walk_to)
     has_goal = intent.has_move_point | ((intent.move_to >= 0) & has_walk_to)
