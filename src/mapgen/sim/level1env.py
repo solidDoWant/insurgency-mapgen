@@ -42,17 +42,38 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim import grenadeperception as grenades
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.enemyevents import EnemyEvents
-from mapgen.sim.explosive_use import EYE_HEIGHT
+from mapgen.sim.explosive_use import (
+    EYE_HEIGHT,
+    FIRE,
+    FIRE_KINDS,
+    GONE_OFF,
+    NEAREST_ENEMY,
+    PENDING,
+    ExplosiveCommand,
+    blind_strength,
+    smoke_blocks,
+    ticks,
+)
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
-from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam, round_keys
+from mapgen.sim.fireperception import BEARING_NOISE, DISTANCE_NOISE, hearing_range
+from mapgen.sim.jaxbatch import (
+    DETECT_SEED,
+    JaxBatch,
+    JaxCheckpointRules,
+    JaxEngagement,
+    JaxPolicies,
+    JaxTeam,
+    round_keys,
+)
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
@@ -67,6 +88,7 @@ from mapgen.sim.jaxskills import (
 )
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level0env import MIN_START_SEPARATION
+from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
@@ -89,6 +111,10 @@ from mapgen.sim.teamchannels import CHANNELS
 LEARNER_TEAM, OPPONENT_TEAM = 2, 3
 # The most areas of a route or a room in one goal.
 ROUTE_WIDTH: Final = 4
+# The seconds into a round and the kind of each fire the scripted thrower of the fire stage throws.
+SCRIPTED_FIRE: Final = ((4.0, "fire"), (12.0, "incendiary"))
+# The fires of each kind a learner keeps in its observation.
+FIRE_SLOTS: Final = 2
 DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1))
 # The level-0 knobs a bot may have, as (lowest, highest) by field of `Level0Knobs`: the reaction time of
 # 150 to 600 ms is the owner's range; the others are interim until calibration fits them.
@@ -159,6 +185,16 @@ class Level1Config:
     # off the scoreboard, and `enemy_alive_count`, read off the kill feed, so `CHANNELS.kill_feed_delay` late).
     # Off: both are None and nothing changes.
     team_counts: bool = False
+    # The live-grenade switch: the observation gets the grenades the learner sees, the landings it hears and the
+    # teammates' "grenade!" callouts (`mapgen.sim.grenadeperception`). Needs a stage with explosives. Off: the
+    # fields are None and nothing changes.
+    live_grenades: bool = False
+    # The fire-rows switch: the observation gets the fires the learner sees and the ones it hears
+    # (`Observation.flame_seen_*`, `flame_heard_*`). It needs `Features.explosives.fire` on. Off: they are None.
+    fire_rows: bool = False
+    # With fire on in the stage: the first opponent throws a molotov and later an incendiary at the nearest enemy,
+    # because the heads of a learner do not throw fire. The kit gets both kinds.
+    scripted_fire: bool = True
 
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
@@ -351,6 +387,34 @@ class Observation(NamedTuple):
     # kill feed: a kill shows late and nothing shows a live enemy count).
     own_alive_count: Any = None
     enemy_alive_count: Any = None
+    # With `Level1Config.live_grenades` (else None), R x L x `grenadeperception.SLOTS`: the grenades the learner sees
+    # now, nearest first (`grenade_known` marks a used row): the position relative to the learner, the seconds since
+    # it landed and its kind (an `explosive_use.KINDS` index, -1 in an empty row). Never the fuse time left. And the
+    # landings it heard in the last `fireperception.RECENT_SECONDS`, newest first: seconds since, a noisy bearing
+    # (degrees, +x is 0, +y is 90) and a noisy distance, never the kind or the thrower. Empty rows hold 0.
+    grenade_known: Any = None
+    grenade_position: Any = None
+    grenade_landed_ago: Any = None
+    grenade_kind: Any = None
+    grenade_heard_ago: Any = None
+    grenade_heard_bearing: Any = None
+    grenade_heard_distance: Any = None
+    grenade_heard_known: Any = None
+    # With `Level1Config.live_grenades` (else None), R x L x L: teammate j shouted "grenade!" after seeing one,
+    # `CHANNELS.sighting_delay` ago. It says nothing of where, what kind or when it goes off.
+    ally_saw_grenade: Any = None
+    # With `Level1Config.fire_rows` (else None), R x L x `FIRE_SLOTS`, nearest fire first, an empty slot all 0 and
+    # false. The fires the learner sees (its area sees the fire's area, no smoke cloud is on the line from its eye
+    # and no flash blinds it) or a teammate told it of: where each burns relative to the learner (x 3) and the
+    # seconds since this learner first saw or was told of it; and the ones it hears within the hearing range of the
+    # burning (`FireValues.sound_db`): a noisy bearing in degrees (map frame) and a noisy distance. Never the time the
+    # fire has left, which a player cannot see, and never who threw it.
+    flame_seen_position: Any = None
+    flame_seen_ago: Any = None
+    flame_seen_known: Any = None
+    flame_heard_bearing: Any = None
+    flame_heard_distance: Any = None
+    flame_heard_known: Any = None
 
 
 class _Snapshot(NamedTuple):
@@ -360,6 +424,7 @@ class _Snapshot(NamedTuple):
     alive: Any
     positions: Any
     sees: Any
+    sees_grenade: Any = None  # R x P: the agent sees a live grenade
 
 
 class OwnState(NamedTuple):
@@ -393,6 +458,21 @@ class Perception(NamedTuple):
     heard_known: Any
     hit_direction: Any
     hit_ago: Any
+    # With `Level1Config.live_grenades` (else None): the `Observation.grenade_*` fields of the same names.
+    grenade_known: Any = None
+    grenade_position: Any = None
+    grenade_landed_ago: Any = None
+    grenade_kind: Any = None
+    grenade_heard_ago: Any = None
+    grenade_heard_bearing: Any = None
+    grenade_heard_distance: Any = None
+    grenade_heard_known: Any = None
+    flame_seen_position: Any = None
+    flame_seen_ago: Any = None
+    flame_seen_known: Any = None
+    flame_heard_bearing: Any = None
+    flame_heard_distance: Any = None
+    flame_heard_known: Any = None
 
 
 class Memory(NamedTuple):
@@ -418,6 +498,7 @@ class TeamChannels(NamedTuple):
     ally_sees_enemy: Any
     own_alive_count: Any = None
     enemy_alive_count: Any = None
+    ally_saw_grenade: Any = None
 
 
 class MapKnowledge(NamedTuple):
@@ -476,6 +557,12 @@ def observe(knowledge: Knowledge) -> Observation:
         ally_sees_enemy=team.ally_sees_enemy,
         own_alive_count=team.own_alive_count,
         enemy_alive_count=team.enemy_alive_count,
+        flame_seen_position=seen.flame_seen_position,
+        flame_seen_ago=seen.flame_seen_ago,
+        flame_seen_known=seen.flame_seen_known,
+        flame_heard_bearing=seen.flame_heard_bearing,
+        flame_heard_distance=seen.flame_heard_distance,
+        flame_heard_known=seen.flame_heard_known,
         ally_mask=known.ally_mask,
         enemy_position=memory.enemy_position,
         enemy_seen_ago=memory.enemy_seen_ago,
@@ -501,6 +588,15 @@ def observe(knowledge: Knowledge) -> Observation:
         enemy_event_ago=memory.enemy_event_ago,
         enemy_event_known=memory.enemy_event_known,
         enemy_shot_count=memory.enemy_shot_count,
+        ally_saw_grenade=team.ally_saw_grenade,
+        grenade_known=seen.grenade_known,
+        grenade_position=seen.grenade_position,
+        grenade_landed_ago=seen.grenade_landed_ago,
+        grenade_kind=seen.grenade_kind,
+        grenade_heard_ago=seen.grenade_heard_ago,
+        grenade_heard_bearing=seen.grenade_heard_bearing,
+        grenade_heard_distance=seen.grenade_heard_distance,
+        grenade_heard_known=seen.grenade_heard_known,
     )
 
 
@@ -617,7 +713,7 @@ def _opponents(
 class Level1Env:
     """A batch of level-1 rounds on one region: build one, then `step` it with goals."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0915
         self,
         sim_map: SimMap,
         config: Level1Config,
@@ -647,20 +743,36 @@ class Level1Env:
         throws = any(self.explosives.enabled())
         if throws and explosive_tables is None:
             raise Level1EnvError("a stage with explosives on needs the explosive tables of the map")
+        if config.live_grenades and not (throws and explosive_tables is not None):
+            raise Level1EnvError("live grenades need a stage with explosives on")
+        self._grenade_static: dict[str, Any] | None = None
         self._policy_hook = self._policies(len(agents), level0 or functools.partial(scripted_level0, None))
         hooks: list[Any] = [self._policy_hook]
+        self._explosives: JaxExplosives | None = None
+        self._flame_memory: dict[int, tuple[Any, Any]] = {}
+        if config.fire_rows and not features.explosives.fire:
+            raise Level1EnvError("the fire rows need the fire switch of the explosives")
         if throws and explosive_tables is not None:
             kit = dict(config.kit)
-            hooks.append(
-                JaxExplosives(
-                    explosive_tables,
-                    [kit] * len(agents),
-                    features=self.explosives,
-                    policy_throws=True,
-                    record_victims=True,
-                    view_turns=config.position_noise is not None,
-                )
+            commands: list[ExplosiveCommand] = []
+            if self.explosives.fire and config.scripted_fire:
+                kit.setdefault("fire", 1)
+                kit.setdefault("incendiary", 1)
+                commands = [
+                    ExplosiveCommand(r, ticks(seconds), self.learners, name, NEAREST_ENEMY)
+                    for r in range(config.rounds)
+                    for seconds, name in SCRIPTED_FIRE
+                ]
+            self._explosives = JaxExplosives(
+                explosive_tables,
+                [kit] * len(agents),
+                commands,
+                features=self.explosives,
+                policy_throws=True,
+                record_victims=True,
+                view_turns=config.position_noise is not None,
             )
+            hooks.append(self._explosives)
         # An exam passes the episode it wants; training lets the seed draw one.
         self.episode = episode or sample_episode(config, seed, len(agents))
         weapons = attacker_weapons(len(agents))
@@ -843,7 +955,11 @@ class Level1Env:
                 **heads,
             ),
             perception=Perception(
-                enemy_in_sight=remembered["enemy_in_sight"], **self._heard_fire(team), **self._hit_reading(players)
+                enemy_in_sight=remembered["enemy_in_sight"],
+                **self._heard_fire(team),
+                **self._hit_reading(players),
+                **(self._grenade_reading(team, players) if self.config.live_grenades else {}),
+                **(self._fire_reading(team, players, alive, position) if self.config.fire_rows else {}),
             ),
             memory=Memory(
                 enemy_position=remembered["enemy_position"],
@@ -859,6 +975,7 @@ class Level1Env:
                 ally_alive=jnp.asarray(np.broadcast_to(alive[:, None, :], ally.shape) & ally),
                 **self._team_reading(team, players, alive, position, ally),
                 **(self._count_reading(players, alive, opponents) if self.config.team_counts else {}),
+                **(self._grenade_callouts(players, ally) if self.config.live_grenades else {}),
             ),
             map=MapKnowledge(
                 time=jnp.full(rounds, self.time, jnp.float32),
@@ -879,8 +996,11 @@ class Level1Env:
         team = np.asarray(self.batch.team)
         seen = np.asarray(memory["last_tick"]) == tick  # R x P x P: player i sees player j now
         sees = (seen & (team[:, None] != team[None, :])[None]).any(axis=-1)
+        grenade = None
+        if self.config.live_grenades:
+            grenade = self._grenade_sight()[1].any(axis=-1)
         self._history.append(
-            _Snapshot(tick, np.asarray(state["alive"]).copy(), np.asarray(state["positions"]).copy(), sees)
+            _Snapshot(tick, np.asarray(state["alive"]).copy(), np.asarray(state["positions"]).copy(), sees, grenade)
         )
         reach = max(
             CHANNELS.position_period + CHANNELS.position_delay, CHANNELS.sighting_delay, CHANNELS.kill_feed_delay
@@ -922,6 +1042,149 @@ class Level1Env:
             "ally_sees_enemy": jnp.asarray(sees_enemy),
         }
 
+    def _grenade_hook(self) -> tuple[JaxExplosives, Any]:
+        for hook, own in zip(self.batch.hooks, self.batch.hook_state, strict=True):
+            if isinstance(hook, JaxExplosives):
+                return hook, own
+        raise Level1EnvError("live grenades need a stage with explosives on")
+
+    def _grenade_world(self) -> dict[str, Any]:
+        """The thrown grenades of every round (C commands), as numpy arrays: where each lies, whether it is live
+        (landed, not yet gone off), whether it has landed at all, when, its kind and its thrower. A grenade in the
+        hand (a cooked one) is neither: nobody sees or hears it."""
+        hook, own = self._grenade_hook()
+        static = self._grenade_tables(hook)
+        tick = int(self.batch.tick)
+        batch = self.batch.state
+        kind, state = np.asarray(own["command_kind"]), np.asarray(own["command_state"])
+        agent, command_tick = np.asarray(own["command_agent"]), np.asarray(own["command_tick"])
+        landed_tick = np.asarray(own["release"]) if "release" in own else command_tick
+        local = np.asarray(own["local"]) if "local" in own else np.zeros(kind.shape, bool)
+        rows = np.arange(kind.shape[0])[:, None]
+        # A grenade armed in a live hand is in the hand. One whose holder died while it was armed lies where the
+        # holder fell, from the tick the hook dropped it; a holder killed by the blast itself never dropped it.
+        drop_tick = np.asarray(own["drop_tick"]) if "drop_tick" in own else np.full(kind.shape, -1)
+        dropped = local & (drop_tick >= 0)
+        landed_tick = np.where(dropped, drop_tick, landed_tick)
+        thrown = (kind != EXPLOSIVE_KINDS.index("launcher")) & (~local | dropped)
+        landed = thrown & ((state == PENDING) | (state == GONE_OFF)) & (landed_tick <= tick)
+        target = np.where(dropped, np.asarray(batch["area_index"])[rows, agent], np.asarray(own["command_target"]))
+        where = np.where(dropped[..., None], np.asarray(batch["positions"])[rows, agent], static["centers"][target])
+        return {
+            "where": where,
+            "target": target,
+            "landed": landed,
+            "live": landed & (state == PENDING),
+            "landed_tick": landed_tick,
+            "kind": kind,
+            "thrower": agent,
+        }
+
+    def _grenade_tables(self, hook: JaxExplosives) -> dict[str, Any]:
+        """The fixed tables of the explosives hook, copied from the device once."""
+        if self._grenade_static is None:
+            self._grenade_static = {
+                "sight": np.asarray(hook._sight),
+                "centers": np.asarray(hook._centers),
+                "fuse": np.asarray(hook._fuse),
+            }
+        return self._grenade_static
+
+    def _grenade_sight(self) -> tuple[Any, Any]:
+        """The world of `_grenade_world` and R x A x C: which agent sees which live grenade now."""
+        world = self._grenade_world()
+        hook, _ = self._grenade_hook()
+        state = self.batch.state
+        area = np.asarray(state["area_index"])
+        sight = self._grenade_tables(hook)["sight"]
+        area_sees = sight[area[:, :, None], world["target"][:, None, :]] | (
+            area[:, :, None] == world["target"][:, None, :]
+        )
+        yaw = np.degrees(np.asarray(self.batch.hook_state[0]["perceived.view_yaw"], np.float64))
+        seen = grenades.visible(
+            world["where"],
+            world["live"],
+            np.asarray(state["positions"]),
+            np.asarray(state["alive"]),
+            yaw=yaw,
+            area_sees=area_sees,
+        )
+        return world, seen & self._clear_of_smoke_and_flash(world["where"])
+
+    def _clear_of_smoke_and_flash(self, where: Any) -> Any:
+        """R x A x C: the observer's eye can see the grenade through the smoke clouds up and its flash blindness, by
+        the rules of the core's lines of sight (a blinded agent detects with the chance `1 - strength`)."""
+        state, tick = self.batch.state, int(self.batch.tick)
+        agents = np.asarray(state["alive"]).shape[1]
+        clear = np.ones((*np.asarray(state["alive"]).shape, where.shape[1]), bool)
+        radius = self.batch.smoke_radius
+        if radius is not None and "smoke_center" in state:
+            eyes = np.concatenate(
+                [np.asarray(state["positions"])[..., :2], np.asarray(state["eye_z"])[..., None] + EYE_HEIGHT], axis=-1
+            )
+            for r in range(clear.shape[0]):
+                points = np.concatenate([eyes[r], where[r]], axis=0)
+                blocked = smoke_blocks(
+                    np,
+                    points,
+                    np.asarray(state["smoke_center"])[r],
+                    np.asarray(state["smoke_until"])[r],
+                    radius=radius,
+                    tick=tick,
+                )
+                clear[r] &= ~blocked[:agents, agents:]
+        if "blind_peak" in state:
+            strength = blind_strength(
+                np,
+                np.asarray(state["blind_peak"]),
+                np.asarray(state["blind_from"]),
+                np.asarray(state["blind_ticks"]),
+                tick,
+            )
+            draws = np.asarray(jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), (agents,)))
+            clear &= (draws[None, :] < 1.0 - strength)[..., None]
+        return clear
+
+    def _grenade_reading(self, team: int, players: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """The `Observation.grenade_*` fields of `team`'s players: grenades in sight now and landings heard."""
+        world, seen = self._grenade_sight()
+        tick = int(self.batch.tick)
+        state = self.batch.state
+        positions = np.asarray(state["positions"])
+        ago = np.maximum(tick - world["landed_tick"], 0) * TICK
+        rows = grenades.seen_rows(seen[:, players], world["where"], positions[:, players], ago, world["kind"])
+        key = jax.random.fold_in(jax.random.PRNGKey(self.seed), 5 + team)
+        noise = grenades.landing_noise(key, world["landed_tick"], players)
+        heard = grenades.heard_rows(
+            world["landed"],
+            world["where"],
+            world["landed_tick"],
+            world["thrower"],
+            tick=tick,
+            step_seconds=TICK,
+            players=players,
+            positions=positions,
+            alive=np.asarray(state["alive"]),
+            noise=noise,
+        )
+        return {
+            "grenade_known": jnp.asarray(rows.known),
+            "grenade_position": jnp.asarray(rows.position),
+            "grenade_landed_ago": jnp.asarray(rows.landed_ago),
+            "grenade_kind": jnp.asarray(rows.kind),
+            "grenade_heard_ago": jnp.asarray(heard.ago),
+            "grenade_heard_bearing": jnp.asarray(heard.bearing),
+            "grenade_heard_distance": jnp.asarray(heard.distance),
+            "grenade_heard_known": jnp.asarray(heard.known),
+        }
+
+    def _grenade_callouts(self, players: np.ndarray[Any, Any], ally: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """R x L x L: which teammates called "grenade!", as the snapshot `CHANNELS.sighting_delay` ago shows it."""
+        told = self._snapshot_at(int(self.batch.tick) - round(CHANNELS.sighting_delay / TICK)) or self._history[0]
+        assert told.sees_grenade is not None
+        called = told.sees_grenade[:, players] & told.alive[:, players]
+        return {"ally_saw_grenade": jnp.asarray(np.broadcast_to(called[:, None, :], ally.shape) & ally)}
+
     def _count_reading(
         self, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]
     ) -> dict[str, Any]:
@@ -945,6 +1208,107 @@ class Level1Env:
             "enemy_event_known": jnp.asarray(np.take_along_axis(known, slots, axis=2)),
             "enemy_shot_count": jnp.asarray(np.take_along_axis(count, order, axis=2).astype(np.float32)),
         }
+
+    def _fire_reading(
+        self, team: int, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any], position: np.ndarray[Any, Any]
+    ) -> dict[str, Any]:
+        """The burning fires `players` see (`_sees_points`) or are told of by a teammate who
+        has seen them for `SHARE_DELAY`, and the fires they hear (within the hearing range of the burning), the
+        `FIRE_SLOTS` nearest of each. The age is the time since this player first saw or was told of the fire:
+        never the time since it started, which would give the time it has left. What is heard gets a bearing and
+        distance error that grows toward the edge of the hearing range, drawn once for each fire and listener."""
+        hook, state = self._explosives, self.batch.state
+        assert hook is not None
+        assert hook.fire_values
+        values, tick = hook.fire_values, int(self.batch.tick)
+        rounds, count = alive.shape
+        start, fire_area = (np.asarray(state[k]).reshape(rounds, -1) for k in ("fire_start", "fire_area"))
+        centre = np.asarray(state["fire_center"]).reshape(rounds, -1, 3)
+        # The fire kinds (`FIRE_KINDS`) have their own lifetime and sound level: pick each fire's by its kind.
+        kind = np.asarray(state["fire_kind"]).reshape(rounds, -1)
+        lifetime = np.asarray([ticks(values[k].lifetime) for k in FIRE_KINDS])[kind - FIRE]
+        burning = (start >= 0) & (tick - start < lifetime)  # R x F
+        looking = alive[:, :, None] & burning[:, None, :] & self._sees_points(players, centre, fire_area)
+        first, told = self._fire_memory(team, looking, start, burning, tick)
+        gap = (centre[:, None, :, :] - position[:, :, None, :]).astype(np.float32)  # R x L x F x 3
+        distance = np.linalg.norm(gap, axis=-1)
+        reaches = np.asarray([float(hearing_range(values[k].sound_db)) for k in FIRE_KINDS])
+        reach_each = reaches[kind - FIRE]  # R x F
+        reach = reach_each[:, None, :]
+        live = burning[:, None, :] & alive[:, :, None]
+        seen, heard = live & told, live & (distance <= reach)
+        order_seen = np.argsort(np.where(seen, distance, np.inf), axis=-1, kind="stable")[..., :FIRE_SLOTS]
+        order_heard = np.argsort(np.where(heard, distance, np.inf), axis=-1, kind="stable")[..., :FIRE_SLOTS]
+
+        def pick(values_: np.ndarray[Any, Any], order: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+            index = order if values_.ndim == 3 else order[..., None]
+            return np.take_along_axis(values_, np.broadcast_to(index, (*order.shape, *values_.shape[3:])), axis=2)
+
+        seen_known, heard_known = pick(seen, order_seen), pick(heard, order_heard)
+        age = np.maximum(tick - first, 0) * TICK * np.ones_like(distance)
+        share = np.minimum(distance / np.maximum(reach, 1.0), 1.0)
+        bearing_sigma = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * share
+        distance_sigma = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * share
+        draws = self._fire_noise(team, start, (rounds, count, start.shape[1]))
+        bearing = np.degrees(np.arctan2(gap[..., 1], gap[..., 0])) + bearing_sigma * draws[..., 0]
+        heard_distance = np.maximum(distance * (1.0 + distance_sigma * draws[..., 1]), 0.0)
+
+        def zero(values_: np.ndarray[Any, Any], known: np.ndarray[Any, Any]) -> Any:
+            shape = known.shape + (1,) * (values_.ndim - known.ndim)
+            return jnp.asarray(np.where(known.reshape(shape), values_, 0.0).astype(np.float32))
+
+        return {
+            "flame_seen_position": zero(pick(gap, order_seen), seen_known),
+            "flame_seen_ago": zero(pick(age, order_seen), seen_known),
+            "flame_seen_known": jnp.asarray(seen_known),
+            "flame_heard_bearing": zero((pick(bearing, order_heard) + 180.0) % 360.0 - 180.0, heard_known),
+            "flame_heard_distance": zero(pick(heard_distance, order_heard), heard_known),
+            "flame_heard_known": jnp.asarray(heard_known),
+        }
+
+    def _sees_points(self, players: np.ndarray[Any, Any], points: Any, point_area: Any) -> Any:
+        """R x P x K: which of `players` see each of `points` (in the areas `point_area`) now: the area table of the
+        explosives hook, and the eye's line through the smoke up and past the flash blindness
+        (`_clear_of_smoke_and_flash`), the one rule grenades are seen by as well."""
+        hook, _ = self._grenade_hook()
+        sight = self._grenade_tables(hook)["sight"]
+        area = np.asarray(self.batch.state["area_index"])[:, players]
+        target = np.asarray(point_area)
+        area_sees = sight[area[:, :, None], target[:, None, :]] | (area[:, :, None] == target[:, None, :])
+        clear = self._clear_of_smoke_and_flash(np.asarray(points))[:, players]
+        return area_sees & clear
+
+    def _fire_memory(self, team: int, looking: Any, start: Any, burning: Any, tick: int) -> tuple[Any, Any]:
+        """R x P x F ticks and bools: when each player first saw or was told of each fire, and whether it knows it
+        now. A fire in the same place of a ring after an older one is a new fire (its start tick differs), so the
+        memory of the old one is dropped. A teammate who has seen a fire for `SHARE_DELAY` tells the others."""
+        memory = self._flame_memory.get(team)
+        if memory is None or memory[1].shape != looking.shape:
+            memory = (np.zeros(looking.shape, np.int64), np.full(looking.shape, -1, np.int64))
+        first, tag = memory
+        mine = start[:, None, :]
+        valid = (tag == mine) & (mine >= 0)
+        first = np.where(looking & ~valid, tick, first)
+        tag = np.where(valid | looking, mine, -1)
+        self._flame_memory[team] = (first, tag)
+        own = tag == start[:, None, :]
+        delay = ticks(SHARE_DELAY)
+        count = own.shape[1]
+        others = ~np.eye(count, dtype=bool)[None, :, :, None]
+        told_at = np.where(others & own[:, None, :, :], first[:, None, :, :] + delay, np.iinfo(np.int64).max)
+        told_first = told_at.min(axis=2)  # R x P x F: the earliest a teammate passes it on
+        told = (told_first <= tick) & burning[:, None, :]
+        known_first = np.where(own, np.minimum(first, told_first), told_first)
+        return known_first, (own | told) & burning[:, None, :]
+
+    def _fire_noise(self, team: int, start: Any, shape: tuple[int, int, int]) -> np.ndarray[Any, Any]:
+        """R x P x F x 2 standard normal draws for the noise of a heard fire: one stream for each fire start tick,
+        so the draws of a fire and a listener never change while it burns."""
+        draws = np.zeros((*shape, 2))
+        for value in np.unique(start[start >= 0]):
+            rng = np.random.default_rng(np.random.SeedSequence([self.seed, 4, team, int(value)]))
+            draws = np.where((start == value)[:, None, :, None], rng.standard_normal((*shape, 2)), draws)
+        return draws
 
     def _hit_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
         """Which side of its view the last blast that struck each of `players` came from, and how long ago."""
@@ -1237,11 +1601,11 @@ class Level1Env:
         return self._players if team == LEARNER_TEAM else np.flatnonzero(self.batch.team == OPPONENT_TEAM)
 
     def held_explosives(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
-        """R x L x len(`explosive_use.KINDS`): the explosives each player of `team` carries, 0 where the stage has
-        none."""
+        """R x L x the kinds of the stage's explosives (`ExplosiveFeatures.kinds`): the explosives each player of
+        `team` carries, 0 where the stage has none."""
         state, players = self.batch.state, self._team_players(team)
         if "explosive_count" not in state:
-            return np.zeros((self.config.rounds, len(players), len(EXPLOSIVE_KINDS)), np.int32)
+            return np.zeros((self.config.rounds, len(players), len(self.explosives.kinds())), np.int32)
         return np.asarray(state["explosive_count"])[:, players].astype(np.int32)
 
     def magazine_capacity(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:

@@ -676,3 +676,25 @@ def test_old_metric_key_in_run_files_reads_as_the_current_name(tmp_path: Path) -
     exam = read["exams"][0]
     assert exam["train"]["policy"] == {"bad_reload_seconds": 0.5}
     assert exam["rules"] == [{"metric": "bad_reload_seconds", "who": "scripted"}]
+
+
+def test_level1_stage_page_plots_the_damage_concentration_by_ratio_over_training(tmp_path: Path) -> None:
+    folder = tmp_path / "run"
+    shutil.copytree(FIXTURE, folder)
+    level1 = [d["name"] for d in _curriculum() if d.get("level") == 1]
+    rows = [
+        {"stage": level1[0], "step": 10, "concentration_learner_even": 0.25, "concentration_opponent_even": 0.5},
+        {"stage": level1[0], "step": 20, "concentration_learner_even": 0.75, "concentration_learner_outnumbered": 0.5},
+    ]
+    with (folder / "metrics.jsonl").open("a", encoding="utf-8") as handle:
+        handle.writelines(json.dumps(r) + "\n" for r in rows)
+    out = tmp_path / "site"
+    site.write_site(folder, out)
+    html = _text(out / f"stage-{site.slug(level1[0])}.html")
+    assert "Share of damage into enemies who died, at even numbers" in html
+    assert "Share of damage into enemies who died, when outnumbered" in html
+    assert "when outnumbering the enemy" not in html
+    assert "<tr><td>10</td><td>0.25</td><td>0.5</td></tr>" in html
+    assert "<tr><td>20</td><td>0.75</td><td></td></tr>" in html
+    level0 = [d["name"] for d in _curriculum() if d.get("level") == 0]
+    assert "enemies who died" not in _text(out / f"stage-{site.slug(level0[0])}.html")

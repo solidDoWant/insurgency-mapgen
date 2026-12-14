@@ -680,3 +680,47 @@ def test_recoil_curves_reach_a_weapon_through_base_files_and_imports() -> None:
         "recoil/recoilmovefracbyweight/40": 2,
         "recoil/recoilmovefracbyweight/80": 3,
     }
+
+
+FIRE_BASE = """
+"theater"
+{
+    "explosives"
+    {
+        "grenade_fire"
+        {
+            "AreaDamageTime" "15"
+            "AREADAMAGEFREQUENCY" "0.44"
+            "areadamageminradius" "240"
+            "AreaDamageMaxRadius" "260"
+            "AreaDamageGrowSpeed" "9"
+        }
+    }
+}
+"""
+
+FIRE_OVERRIDE = """
+"#base" "fire_base.theater"
+"theater"
+{
+    "explosives"
+    {
+        "grenade_fire" { "AreaDamageAmount" "18" "AreaDamageTime" "20" }
+    }
+}
+"""
+
+
+def test_the_area_damage_keys_are_read_in_any_case_through_a_base_with_their_source_file() -> None:
+    files = {"fire.theater": FIRE_OVERRIDE, "fire_base.theater": FIRE_BASE}
+    fire = by_name(th.records(th.load(reader(files), "fire.theater"))["explosives"], "grenade_fire")
+    seen = {k: (v.value, v.file) for k, v in fire.values.items() if k.startswith("areadamage")}
+    assert seen == {
+        "areadamagetime": (20, "fire.theater"),
+        "areadamagefrequency": (0.44, "fire_base.theater"),
+        "areadamageminradius": (240, "fire_base.theater"),
+        "areadamagemaxradius": (260, "fire_base.theater"),
+        "areadamagegrowspeed": (9, "fire_base.theater"),
+        "areadamageamount": (18, "fire.theater"),
+    }
+    assert fire.values["areadamageamount"].key == "theater/explosives/grenade_fire/areadamageamount"

@@ -19,6 +19,7 @@ Sources use short names. File names are relative to the tug2 reference repositor
 | bots cfg | `server config/main/opt/insurgency-server/insurgency/cfg/betterbots.cfg` |
 | respawn cfg | `server config/main/opt/insurgency-server/insurgency/cfg/sourcemod/plugin.respawn.cfg` |
 | bm2_respawn | `plugins/sourcemod/scripting/bm2_respawn.sp` (the cvar defaults in code) |
+| in-game check | The operator's in-game check of the bot respawns on the owner's server: each bot respawns alone about 1 s after it dies, with no waves (https://github.com/solidDoWant/insurgency-mapgen/issues/3083#issuecomment-7681813369). |
 
 The theater files are the TUG scripts that the owner's servers load. The page gives a number and its key only. It never copies theater text. Theater keys are written as `block/key`.
 
@@ -39,7 +40,7 @@ A cell gives the value, or one of these words:
 
 - `unset`: the theater does not set the key, so the engine default applies.
 - `no definition`: the theater does not define the weapon, ammo or explosive.
-- `not read`: the report of the theater is older than report schema 2, which reads the player block, the `sway` block and vectors such as `ballistics/spread`.
+- `not read`: the report of the theater does not read this key. An older report may lack the key because its schema is older (report schema 2 added the player block, the `sway` block and vectors such as `ballistics/spread`) or because the key was added to the list later (the `areadamage*` keys are not read in the stock report).
 
 For a `weapon_ammo` line, the cell also names the ammo type that the weapon uses in that theater.
 
@@ -59,6 +60,12 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | ammo | `grenade_m84` | `carry` | 3 | 4 |  |
 | ammo | `grenade_molotov` | `carry` | 3 | 2 |  |
 | ammo | `rocket_rpg7` | `carry` | 1 | 1 |  |
+| explosives | `grenade_anm14` | `areadamageamount` | not read | 76 |  |
+| explosives | `grenade_anm14` | `areadamagefrequency` | not read | 0.38 |  |
+| explosives | `grenade_anm14` | `areadamagegrowspeed` | not read | 20 |  |
+| explosives | `grenade_anm14` | `areadamagemaxradius` | not read | 160 |  |
+| explosives | `grenade_anm14` | `areadamageminradius` | not read | 120 |  |
+| explosives | `grenade_anm14` | `areadamagetime` | not read | 15 |  |
 | explosives | `grenade_anm14` | `cookable` | 1 | 1 |  |
 | explosives | `grenade_anm14` | `detonatedamage` | 100 | 100 |  |
 | explosives | `grenade_anm14` | `detonatedamageradius` | 240 | 240 |  |
@@ -85,14 +92,32 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | explosives | `grenade_m203_he` | `detonatepenetrationradius` | 40 | 40 |  |
 | explosives | `grenade_m203_he` | `fusetime` | 0 | 0 |  |
 | explosives | `grenade_m203_he` | `rocketstartspeed` | 3000 | 3000 |  |
+| explosives | `grenade_m203_incid` | `areadamageamount` | not read | 76 |  |
+| explosives | `grenade_m203_incid` | `areadamagefrequency` | not read | 0.38 |  |
+| explosives | `grenade_m203_incid` | `areadamagegrowspeed` | not read | 20 |  |
+| explosives | `grenade_m203_incid` | `areadamagemaxradius` | not read | 160 |  |
+| explosives | `grenade_m203_incid` | `areadamageminradius` | not read | 120 |  |
+| explosives | `grenade_m203_incid` | `areadamagetime` | not read | 15 |  |
 | explosives | `grenade_m67` | `cookable` | unset | unset | 1 (`explosiveDefinition_t::Clear()` at `0x2c1f5e`) |
 | explosives | `grenade_m67` | `detonatedamage` | 160 | 160 |  |
 | explosives | `grenade_m67` | `detonatedamageradius` | 750 | 750 |  |
 | explosives | `grenade_m67` | `detonatepenetrationradius` | 40 | 40 |  |
 | explosives | `grenade_m67` | `fusetime` | 4 | 4 |  |
+| explosives | `grenade_m79_napalm` | `areadamageamount` | not read | 17 |  |
+| explosives | `grenade_m79_napalm` | `areadamagefrequency` | not read | 0.44 |  |
+| explosives | `grenade_m79_napalm` | `areadamagegrowspeed` | not read | 5 |  |
+| explosives | `grenade_m79_napalm` | `areadamagemaxradius` | not read | 260 |  |
+| explosives | `grenade_m79_napalm` | `areadamageminradius` | not read | 240 |  |
+| explosives | `grenade_m79_napalm` | `areadamagetime` | not read | 15 |  |
 | explosives | `grenade_m84` | `detonatedamage` | 6 | 6 |  |
 | explosives | `grenade_m84` | `detonatedamageradius` | 1500 | 1500 |  |
 | explosives | `grenade_m84` | `fusetime` | 1.8 | 1.8 |  |
+| explosives | `grenade_molotov` | `areadamageamount` | not read | 18 |  |
+| explosives | `grenade_molotov` | `areadamagefrequency` | not read | 0.44 |  |
+| explosives | `grenade_molotov` | `areadamagegrowspeed` | not read | 9 |  |
+| explosives | `grenade_molotov` | `areadamagemaxradius` | not read | 260 |  |
+| explosives | `grenade_molotov` | `areadamageminradius` | not read | 240 |  |
+| explosives | `grenade_molotov` | `areadamagetime` | not read | 15 |  |
 | explosives | `grenade_molotov` | `cookable` | 0 | 0 |  |
 | explosives | `grenade_molotov` | `detonatedamage` | 100 | 100 |  |
 | explosives | `grenade_molotov` | `detonatedamageradius` | 240 | 240 |  |
@@ -1108,7 +1133,7 @@ The theater-values table above does not list `allow_sprint_shoot`, `allow_jump_s
 | Reload | A reload takes a fixed time per weapon and can be blocked in sprint, jump or crawl. | theater weapon: `player_restrictions/allow_reload_*`. The theaters carry only a multiplier, `reload_speed` (1.25 to 2.0 by weapon), on the length of the reload animation. Base seconds: **measured** for five weapons, see "Measured weapon values". | no | **In**, a fixed time per weapon class. |
 | Racking | A weapon racks (chambers a round) on its first draw after the game gives it, and on its first draw after a resupply. The rack makes that draw longer: the m4a1 can fire 2.25 s after the draw instead of 0.72 s. A press of fire does not start the rack and does not make it shorter. The first shot comes when the rack ends. A weapon that fired, then was dropped and picked up again, needs no rack. Measured values for five weapons: see "Racking" under "Measured weapon values". | The owner. Engine measurement by the measurement puppet (the `rack` and `rack_kit` lines, see `docs/dev/puppet-protocol.md`), values in `tests/fixtures/engine_golden.json`. tug2 has no rack, chamber or deploy code. | no | **In** for the simulator and the policies: a delay on the first shot of each weapon until it is racked, and a habit to rack all weapons after a spawn, which a policy can learn or a script can do. |
 | Weapon and grenade drops | When a player dies, the active weapon and the grenades drop to the ground as items that other players can pick up. A dropped item stays for more than 120 game seconds: the game did not remove a dropped `weapon_m4a1` or `weapon_m67` in a watch of 120 s. The game has no limit on dropped items up to 20 at once: after 20 drops of the `weapon_m4a1`, all 20 items were still there. Both are lower bounds, not exact values (see [Drops and pickups](#drops-and-pickups)). | The owner. Engine measurement by the measurement puppet (the `drop_life` and `drop_limit` lines, see `docs/dev/puppet-protocol.md`), values in `tests/fixtures/engine_golden.json`. | no | **In** for the simulator's ammo model and the policies. |
-| Pickup with use | A player picks up a dropped weapon or grenade with the use key. Picking up is fast and a reload is slow, so players pick up a gun in a fight instead of reloading. A press of use picks up an item 64 units away or nearer, and misses an item 96 units away or more. The pickup takes 2 ticks (0.0312 s), so it is almost instant. A picked-up firearm drops the held firearm in exchange and goes to slot 0. A picked-up grenade goes to slot 3, and the held weapon stays. A grenade pickup gives one grenade (see [Drops and pickups](#drops-and-pickups)). | The owner. Engine measurement (the `pickup` line). | no | **In** for the simulator and the policies, including picking up a weapon of another class. |
+| Pickup with use | A player picks up a dropped weapon or grenade with the use key. Picking up is fast and a reload is slow, so players pick up a gun in a fight instead of reloading. A press of use picks up an item 64 units away or nearer, and misses an item 96 units away or more. The pickup takes 2 ticks (0.0312 s), so it is almost instant. A picked-up firearm drops the held firearm in exchange and goes to slot 0. A picked-up grenade goes to slot 3, and the held weapon stays. A grenade pickup gives one grenade (see [Drops and pickups](#drops-and-pickups)). The owner reports that the player must also aim at the item: looking at it from far away or standing next to it while looking elsewhere does not pick it up. The simulator uses a placeholder cone; the off-aim limit is pending an engine measurement. | The owner. Engine measurement (the `pickup` line). | no | **In** for the simulator and the policies, including picking up a weapon of another class. |
 | Ammo of a picked-up weapon | A picked-up firearm comes only with the rounds loaded in it, and with no reserve ammo (measured for the `weapon_m4a1` and the `weapon_ump45`). The player can load magazines that they already carry into it when the magazines match. A magazine matches when it is of the same weapon. Carried `weapon_m4a1` magazines load into a picked-up `weapon_m4a1`. Carried `weapon_m249` magazines do not load into it, although the m249 has the same ammo type (`ammo_clip/ammo_type` in the theater weapon, read by `mapgen.build.theater`). Carried `weapon_ump45` magazines do not load either. So the same ammo type is not enough (see [Drops and pickups](#drops-and-pickups)). | The owner. Theater weapon: `ammo_clip/ammo_type`. Engine measurement (the `pickup_load` line). | no | **In** for the simulator's ammo model. |
 | Explosives carried | Frag 4, smoke grenade 3, M84 flash 4, molotov 2, incendiary 2, RPG 1, C4 1, 40 mm launcher rounds 3 to 5. | theater ammo: `grenade_*/carry`, `rocket_rpg7/carry`. | no | **In**, as a limited count (decision 72). |
 | Supply points | A player spends supply points on the kit. A class has a budget, and each item has a cost. The checkpoint cfg sets 120 for players and 120 for bots, so the plugin defaults (100 for players, 35 for bots) do not apply to the bot value. The class templates list the allowed items. | checkpoint cfg: `mp_supply_token_base`, `mp_supply_token_bot_base`. supply plugin: `plugins/sourcemod/scripting/gg2_supply.sp`, cvars `sm_supply_player_tokens`, `sm_supply_bot_tokens` (code defaults). Item cost: `weapon_cost` and `gear_cost` per item. The main config sets `mp_supply_token_base 120` (`server_checkpoint.cfg`; engine default 10). `sm_supply_player_tokens` is not set in any `.cfg`; the live value is 100 (rcon on the live main server). The live server has both values: the plugin cvar `sm_supply_player_tokens` (100, the player value) and the cfg cvar `mp_supply_token_base` (120, engine default 10). | no | **In** for the loadout stage (bot chooses the kit within the budget). |
@@ -1145,16 +1170,22 @@ All numbers are in the theater explosives block, key `<entity>/<key>`. Keys: `De
 | Item (entity) | Damage | Radius | Fuse | Notes |
 |---|---|---|---|---|
 | Frag (`grenade_m67`, `grenade_f1`) | 160 | 750 | 4 | Penetration radius 40. |
-| 40 mm HE (`grenade_m203_he`) | 170 | 600 | 0 (impact) | |
+| 40 mm HE (`grenade_m203_he`) | 170 | 600 | 0 (impact) | Arms after `ArmDelay` 0.12 s: see the launcher row below. |
 | RPG-7 (`rocket_rpg7`) | 230 | 1000 | impact | Top speed 2600. |
-| AT4 (`rocket_at4`) | 230 | 1000 | impact | Top speed 3500. |
+| AT4 (`rocket_at4`) | 230 | 1000 | impact | The LAW is not in the table: its template is base-only (`IsBase 1`) in the server's entry theater, so it is not selectable on our server. The RPG-7 and AT4 have no rocket upgrade in the loadout templates, so each carries no spare rockets. Start speed 200, acceleration 400 per second squared, top speed 3500. No gravity and no arming delay: a rocket explodes on touch. |
 | C4 and IED (`grenade_c4`, `grenade_ied`) | 380 | 1200 | 0.5 | Penetration radius 240. |
 | Flash (`grenade_m84`) | 6 | 1500 | 1.8 | Flash lasts 12 s (`DetonateFlashDuration`). |
 | Smoke (`grenade_m18`) | none | n/a | 3.5 | The theater has no cloud duration; it sets the fuse (3.5 s) and the particle system `smokegrenade`, and the cloud is that particle system (`particles/ins_smokegrenade.pcf`). The cloud is dense for about 20 s after detonation and gone by about 27 s, so about 30 s after the throw. The 40 mm smoke (`grenade_m203_smoke`; `grenade_gp25_smoke` imports it; fuse 0, detonates on impact, particle `m203_smokegrenade`) is full for 15 s and gone by 50 s. The `gg2_bot_smoke_suppress` default is 18 s (cvar `sm_bot_smoke_suppress_smoke_life`, not the game value). |
-| Molotov (`grenade_molotov`) | 100 | 240 | 0 | Fire area radius 240 to 260 (`AreaDamageMinRadius`, `AreaDamageMaxRadius`). |
-| Incendiary (`grenade_anm14`) | 100 | 240 | 1.8 | Fire area radius 120 to 160. |
-| 40 mm incendiary (`grenade_m203_incid`) | 100 | 300 | 0 | |
+| Molotov (`grenade_molotov`) | 100 | 240 | 0 | Burns 15 s (`AreaDamageTime`). The fire starts at radius 240 and grows to 260 over 9 s (`AreaDamageMinRadius`, `AreaDamageMaxRadius`, `AreaDamageGrowSpeed`), and every 0.44 s (`AreaDamageFrequency`) deals 18 (`AreaDamageAmount`) times one minus the distance over the radius; nothing at the radius. |
+| Incendiary (`grenade_anm14`) | 100 | 240 | 1.8 | Burns 15 s. Radius 120 to 160 over 20 s; 76 every 0.38 s. |
+| 40 mm incendiary (`grenade_m203_incid`) | 100 | 300 | 0 | Same fire values as the incendiary. |
+| 40 mm HE fired by the GP-25 and M203 (`grenade_m203_he`) and the M79 (`grenade_m79`) | 170 | 600 | 0 (impact) | `ArmDelay` 0.12 s (360 units at start speed 3000; whether the delay counts from the launch is unconfirmed). Carried 5 rounds. The GP-25 rows (`weapon_m203_he+underbarrel_gp25_he`) attach `weapon_m203_he` and fire `grenade_m203_he` with no `explosive_override`; the GP-25 sits on the AK-74 and AKM; the M79 is a standalone weapon (1-round clip, 6 clips at spawn, 9 at most). |
+| 40 mm smoke (`grenade_m203_smoke`, `grenade_m79_smoke`; `grenade_gp25_smoke` is defined but no table row fires it) | none | n/a | 0 (impact) | The server theater sets `ArmDelay` 0, which overrides the 0.06 in the TUG base theater, so the round arms at once. The GP-25 smoke rows attach `weapon_m203_smoke` and fire `grenade_m203_smoke`. Start speed 3000, carried 5. |
+| M79 napalm (`grenade_m79_napalm`) | 200 | 550 | 0 (impact) | Start speed 2000, arms at once, burns 15 s (`AreaDamage*` keys): radius 240 to 260 over 5 s, 17 every 0.44 s. The magazine upgrade gives 2 rounds. |
+| Enfield rifle grenade (`grenade_rifle_enfield`) | 120 | 750 | 0 (impact) | Start speed 2500, no arming delay, carried 5. Underbarrel on the Enfield. |
 | Friendly fire | Explosives hurt teammates (`mp_friendlyfire_explosives 1`). | server cfg | | |
+
+Sources of the launcher rows: the server's own TUG theater (`merged_sha256` in `src/mapgen/sim/launcher_table.json`). The arming distance is `ArmDelay` times `RocketStartSpeed`. The rocket and grenade gravity are the operator's static read of the server library (interim until a live run confirms them). The full per-launcher table is `src/mapgen/sim/launcher_table.json` (`mapgen.sim.launchers`).
 
 What the map changes: whether a blast reaches around a corner, and where a thrown grenade can land. Map evaluation is **yes**. Decision: **in** (decision 72). Frags, launchers, C4 and IEDs, smoke, flash and fire are all modelled. The radius and damage above are fixed facts. Calibration fits only the usage parameters. The bomber-class IED bot (below) is **later**.
 
@@ -1210,8 +1241,8 @@ Overhand distances after a 2.5 s cook: anm14 566 units, F1 1237, m18 1445, m67 1
 | Contested capture | Defenders inside the zone stop the capture. | Game rule. The simulator checkpoint rules. | yes | **In.** |
 | Cache rules | A cache is destroyed by an attacker who stays at it (5 s in the model). Caches are frozen during a counterattack. | Cache freeze: `plugins/sourcemod/scripting/gg2_cache_protect.sp`. The 5 s is a model choice, not a game value. | yes | **In.** Ranged destroy with a launcher is **in** with explosives. |
 | Counterattack | After a capture, the defenders push back for a limited time. The owner's servers allow it. The round server turns it off. Durations: 40 to 150 s on the owner's servers (`sm_respawn_min_counter_dur_sec`, `sm_respawn_max_counter_dur_sec`), final counterattack 180 s (code default `sm_respawn_final_counter_dur_sec`). | respawn cfg: `sm_respawn_counterattack_type`, `sm_respawn_min_counter_dur_sec`, `sm_respawn_max_counter_dur_sec`. | yes | **In** as a switch. Engine defaults on the round server: `mp_checkpoint_counterattack_duration` 65 and `_duration_finale` 120, `_delay` 12 and `_delay_finale` 20, `_capture_speedup` 2.0, `_wave_finale` 60. The simulator settings (durations 65 and 120, delays 12 and 20, speed-up 2.0) match. |
-| Reinforcement waves | The defenders get lives by player count (15 per player on the owner's servers). Below a threshold, a reinforcement timer starts (360 s first, 300 s later; code defaults). | respawn cfg: `sm_respawn_lives_team_ins_player_count_NN`. bm2_respawn: `sm_respawn_reinforce_time`, `sm_respawn_reinforce_time_subsequent`, `sm_respawn_reinforce_multiplier`, `sm_respawn_reinforce_multiplier_base`. | yes | **In.** |
-| Player lives and respawn | Security has 1 life (`sm_respawn_lives_team_sec`). A downed player waits 25 s for a respawn. Defenders respawn after 1 s. | respawn cfg: `sm_respawn_lives_team_sec`, `sm_respawn_delay_team_sec`, `sm_respawn_delay_team_ins`. Round setting: `mp_roundlives 2` in server cfg. | yes | **In.** |
+| Reinforcement waves | The defenders share a pool of lives: 15 for each player on the owner's servers. The pool is low when it holds at most pool size // 3 + 18 lives. While it is low, a reinforcement countdown runs: 360 s the first time, 300 s after that (code defaults). When the countdown ends and the pool is below that line, the pool gains a quarter of its size, and each dead bot gets one more life. A capture and the end of a counterattack fill the pool again and restart the countdown at 360 s. The plugin shows the countdown at 140 s, 70 s and from 10 s to 0 s, and shows "reinforcements arrived" only when the pool was empty. The simulator does not show these hints. | respawn cfg: `sm_respawn_lives_team_ins_player_count_NN`. bm2_respawn: `sm_respawn_reinforce_time`, `sm_respawn_reinforce_time_subsequent`, `sm_respawn_reinforce_multiplier`, `sm_respawn_reinforce_multiplier_base` (`Timer_EnemyReinforce`). in-game check. | yes | **In:** `respawn_mode="lives"` with `lives_per_player`, `reinforce_time`, `reinforce_time_subsequent`, `reinforce_multiplier` and `reinforce_multiplier_base`. The `owner-server` profile stays on waves for now. Not modelled: the counterattack's own pool (#3145). |
+| Player lives and respawn | Security has 1 life (`sm_respawn_lives_team_sec`). A downed player waits 25 s for a respawn. Each defender respawns alone, 1 s after it dies, while the pool has lives. The plugin adds a random 0 s to 1 s to each delay, and respawns at most one bot each second. | respawn cfg: `sm_respawn_lives_team_sec`, `sm_respawn_delay_team_sec`, `sm_respawn_delay_team_ins`. Round setting: `mp_roundlives 2` in server cfg. bm2_respawn: `CreateBotRespawnTimer`, `RespawnBot`. in-game check. | yes | **In:** `respawn_mode="lives"` with `respawn_delay` (1 s). Not modelled: the random part of the delay and the limit of one bot respawn each second. |
 | Round time | 900 s for each objective: the game resets the clock at each capture. | checkpoint cfg: `mp_roundtime`; the reset was confirmed by the operator. | no | **In.** |
 | Time added per capture | None found. | No cvar adds time per capture in the stock checkpoint cfg or in tug2 (the trace's cvar list holds `mp_roundtime` and `mp_timer_` only). The owner's servers are not yet confirmed. | no | **Out** until a cvar is found. |
 | Bot count | 10 to 24 bots, scaled by player count (live range). | checkpoint cfg: `ins_bot_count_checkpoint_min`, `_max`. | no | **In** as the defender counts. |
@@ -1363,7 +1394,7 @@ Facts the corpus does not decide, for the operator: which maps look dark in game
 | `bm2_respawn` placement | Reinforcements appear near the active objective, at least 800 from players and from the objective, not in the stage spawn zone. A retry step widens the search. | respawn cfg: `sm_botspawns_min_player_distance`, `sm_botspawns_min_objective_distance`. bm2_respawn: `sm_botspawn_objmax` 400, `sm_botspawn_next`, `sm_botspawn_capped` 500. | **yes** (nav layout around the objective) | **In** (the `bm2_respawn` setting, owner profile). |
 | Revive | A medic revives a downed player. Time 4 s (minor), 6 s (moderate), 8 s (critical). Revive health 70, 50, 35. A non-medic needs 10 s and a medpack, and gives 25 health. | respawn cfg: `sm_minor_revive_time`, `sm_moderate_revive_time`, `sm_critical_revive_time`, `sm_non_medic_revive_time`, `sm_non_medic_revive_hp`. bm2_respawn: `sm_medic_*_revive_hp`. | slightly | **Later.** Needed for the owner-server profile only. |
 | Heal | A medic heals 10 per 0.5 s with a medpack and 5 with paddles. A non-medic heals 3. Self-heal limit 80. | respawn cfg: `sm_heal_amount_medpack`, `sm_heal_amount_paddles`, `sm_non_medic_heal_amt`, `sm_non_medic_heal_self_max`. | no | **Later**, with revive. |
-| `sm_respawn_*` waves | See reinforcement waves above. | respawn cfg. | yes | **In.** |
+| `sm_respawn_*` waves | See reinforcement waves above. | respawn cfg. | yes | **In:** `respawn_mode="lives"`. The `owner-server` profile stays on waves for now. |
 | Smoke-suppress AI | Bots fire into a smoke cloud with a chance (0.25 per check, every 2 s, range 1500, radius 250). Shipped disabled. `sm_bot_smoke_suppress_enabled` does not exist on the live main server (rcon answers "Unknown command"; none of its 51 plugins defines it), so this AI is not active there. | `plugins/sourcemod/scripting/gg2_bot_smoke_suppress.sp` and `.md`. | slightly | **Later.** Add it with smoke, only if the live server enables it. |
 | Bomber bots | A bomber bot runs at players and blows an IED within 250 units. Fuse 1 s. | `plugins/sourcemod/scripting/gg2_bomber.sp`: `gg_bomber_trigger_range`, `gg_bomber_fuse`. | no | **Out** at first. |
 | Heavy ammo | Special M107 rounds add blast and fire (radius 260 and 180). | `plugins/sourcemod/scripting/gg2_heavy_ammo.md`. | no | **Out.** |
@@ -1385,7 +1416,7 @@ The simulator reads a profile of `GameSettings`. There are two.
 | Counterattacks | off | on | Our round servers turn them off. The owner's servers use `sm_respawn_counterattack_type 1`. |
 | `bm2_respawn` placement | off | on | Only the owner's servers run the plugin. |
 | Revive and heal | off | on, when the simulator models them | Same reason. |
-| Defender lives and waves | game defaults | respawn cfg values | The owner's servers set lives by player count. |
+| Defender lives and waves | waves (game defaults) | waves for now. `respawn_mode="lives"` gives the respawn cfg values | The owner's servers set lives by player count. The `owner-server` profile does not switch to lives yet. |
 
 All other mechanics are the same in both profiles.
 
@@ -1518,6 +1549,7 @@ The engine check of the operator (builder `sha-8d21b765e8f9`) measured drops and
 | Same values, magazine layout, `fullest` rule, `chambered_round` | `measure14` | `sha-807b311` | `measure.json`, `game.log` |
 | Racking | seventh rack run | `sha-b09c88812625` | `measure.json`, `engine-measure-1.log`, `engine-measure-2.log` in `/workspace/ops-logs/997/run7/` |
 | Drops and pickups | engine check `build-01M95CKTFXA9QDE78YC71W8QQ6` | `sha-8d21b765e8f9` | `measure.json`, `engine-pickup.log` in `/workspace/ops-logs/1018/run1/` |
+| Fire: 15 s, 18 per 0.44 s and 76 per 0.38 s, growth, linear falloff, no armour effect, 75 dB heard to 2500 units | the owner's in-game measurements on the explosives issue (#3110) | n/a | the issue comment |
 
 ## Pending values
 
@@ -1528,6 +1560,7 @@ Pending engine measurement:
 - Base reload seconds for the weapon classes that the measurement did not cover (the five weapons above are measured).
 - The exact shortest sprint that slides (more than 1.2 s, at most 1.5 s), and any pause between slides shorter than 1.5 s.
 - Throwables: the fuse, cooking, cancelling, the throw distances and a death while armed, for the six thrown grenades (see [Throwables](#throwables-cooking-cancelling-and-death-while-armed)).
+- Pickup aim: how far off-aim (yaw and pitch, at 32 and 64 units) a use still picks up an item, whether the game uses a line trace or a hull, and whether walls or other items block it.
 - Drops and pickups: the exact time that a dropped item stays (more than 120 s), and the exact limit on dropped items (more than 20), if the game has one.
 - Light: the time to the first shot of a stock bot in dark, medium and bright light (see [Lighting in the simulator](#lighting-in-the-simulator-decision)).
 - Flashbang: the flash duration and alpha by distance, view angle and line of sight (see [Lighting in the simulator](#lighting-in-the-simulator-decision)).

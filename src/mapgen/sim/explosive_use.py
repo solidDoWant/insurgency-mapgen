@@ -62,6 +62,8 @@ import numpy as np
 from mapgen.sim import turning
 from mapgen.sim.core import TICK, SimCoreError
 from mapgen.sim.explosives import ExplosiveTables, Fact, explosive_facts
+from mapgen.sim.fire import FireValues, area_damage_facts
+from mapgen.sim.fire import fire_values as fire_values_of
 from mapgen.sim.flash import flash_peaks
 from mapgen.sim.map import MAX_RANGE
 
@@ -70,11 +72,17 @@ if TYPE_CHECKING:
 
 KINDS: Final = ("frag", "smoke", "launcher", "flash")
 FRAG, SMOKE, LAUNCHER, FLASH = 0, 1, 2, 3
+# Fire adds two kinds after the four, a molotov and an incendiary, that exist only with `ExplosiveFeatures.fire`:
+# without it the counts, the tables and the observation keep their four columns.
+FIRE_KINDS: Final = ("fire", "incendiary")
+FIRE, INCENDIARY = 4, 5
 DEFAULT_DEFINITIONS: Final = {
     "frag": "grenade_m67",
     "smoke": "grenade_m18",
     "launcher": "rocket_rpg7",
     "flash": "grenade_m84",
+    "fire": "grenade_molotov",
+    "incendiary": "grenade_anm14",
 }
 DEFAULT_SMOKE_SECONDS: Final = 18.0
 DEFAULT_SMOKE_RADIUS: Final = 256.0
@@ -93,17 +101,32 @@ class ExplosiveFeatures:
     smoke: bool = False
     launcher: bool = False
     flash: bool = False
+    # A thrown molotov (`grenade_molotov`) or incendiary (`grenade_anm14`) starts a burning area (`mapgen.sim.fire`);
+    # JAX core only.
+    fire: bool = False
     # Off: a thrown grenade goes off its fuse after the command's tick. On, the command is the press of the throw
     # and the fuse starts where the game starts it (`JaxExplosives` only): see `mapgen.sim.jaxexplosives`.
     fuse_timing: bool = False
 
-    def enabled(self) -> tuple[bool, bool, bool, bool]:
-        return (self.frag, self.smoke, self.launcher, self.flash)
+    def enabled(self) -> tuple[bool, ...]:
+        """The switch of each kind: the four of `KINDS`, and fire as a fifth only when the fire switch is on."""
+        base = (self.frag, self.smoke, self.launcher, self.flash)
+        return (*base, True, True) if self.fire else base
+
+    def kinds(self) -> tuple[str, ...]:
+        """The kinds the counts and tables hold: `KINDS`, and the fire kinds after them when it is on."""
+        return (*KINDS, *FIRE_KINDS) if self.fire else KINDS
+
+
+# A command target that means the area of the nearest living agent of another team, found when the command is due
+# (JAX core only).
+NEAREST_ENEMY: Final = -1
 
 
 @dataclass(frozen=True)
 class ExplosiveCommand:
-    """At `tick` of round `round`, agent `agent` uses an explosive of `kind` on the nav area `target`."""
+    """At `tick` of round `round`, agent `agent` uses an explosive of `kind` on the nav area `target` (or on
+    `NEAREST_ENEMY`)."""
 
     round: int
     tick: int
@@ -239,30 +262,45 @@ class ExplosiveSettings:
         smoke_radius: float = DEFAULT_SMOKE_RADIUS,
         launcher_range: float = DEFAULT_LAUNCHER_RANGE,
         fuse_from_pin: Sequence[bool] = (True, True, False, True),
+        fire_values: FireValues | Mapping[str, FireValues] | None = None,
     ) -> None:
+        self.features = ExplosiveFeatures() if features is None else features
+        self.kinds = self.features.kinds()
         for command in commands:
-            if command.kind not in KINDS:
+            if command.kind not in self.kinds:
                 raise SimCoreError(f"unknown explosive kind {command.kind!r}")
         for count in counts:
-            if any(kind not in KINDS or n < 0 for kind, n in count.items()):
+            if any(kind not in self.kinds or n < 0 for kind, n in count.items()):
                 raise SimCoreError(f"explosive counts need known kinds and counts of 0 or more: {dict(count)}")
         known = explosive_facts() if facts is None else facts
         self.tables = tables
         self.counts = tuple(dict(c) for c in counts)
         self.commands = tuple(commands)
-        self.features = ExplosiveFeatures() if features is None else features
         self.smoke_seconds, self.smoke_radius, self.launcher_range = smoke_seconds, smoke_radius, launcher_range
         definitions = {**DEFAULT_DEFINITIONS, **definitions}
-        fact = [known[definitions[kind]] for kind in KINDS]
-        self.fuse_from_pin = tuple(bool(v) for v in fuse_from_pin)
+        fact = [known[definitions[kind]] for kind in self.kinds]
+        self.fuse_from_pin = (*(bool(v) for v in fuse_from_pin), *([True, True] if self.features.fire else []))
+        # The values of each fire kind: one `FireValues` given applies to both kinds, none is read from the theater.
+        self.fire_values: dict[str, FireValues] = {}
+        if self.features.fire:
+            if isinstance(fire_values, FireValues):
+                self.fire_values = dict.fromkeys(FIRE_KINDS, fire_values)
+            elif fire_values is not None:
+                self.fire_values = {kind: fire_values[kind] for kind in FIRE_KINDS}
+            else:
+                area = area_damage_facts()
+                self.fire_values = {kind: fire_values_of(area[definitions[kind]]) for kind in FIRE_KINDS}
         # The engine's default of `Cookable` is 1, so a grenade whose theater leaves it unset is cookable.
         self.cookable = tuple(f["cookable"].value != 0 if "cookable" in f else True for f in fact)
         self.fuse = tuple(f["fuse"].value if "fuse" in f else 0.0 for f in fact)
         self.radius = tuple(f["radius"].value if "radius" in f else 0.0 for f in fact)
         self.damage = tuple(f["damage"].value if "damage" in f else 0.0 for f in fact)
-        for kind in (FRAG, LAUNCHER, FLASH):
-            if self.radius[kind] > 0 and self.radius[kind] not in tables.radii:
-                raise SimCoreError(f"the blast tables hold no radius {self.radius[kind]} for {KINDS[kind]}")
+        wanted = {kind: self.radius[kind] for kind in (FRAG, LAUNCHER, FLASH)}
+        if self.features.fire:
+            wanted |= {FIRE: self.fire_values["fire"].radius, INCENDIARY: self.fire_values["incendiary"].radius}
+        for kind, radius in wanted.items():
+            if radius > 0 and radius not in tables.radii:
+                raise SimCoreError(f"the blast tables hold no radius {radius} for {self.kinds[kind]}")
 
     def command_table(self, rounds: int, agents: int, index: Mapping[int, int]) -> dict[str, np.ndarray[Any, Any]]:
         """The commands of each round as R x C arrays (tick -1 pads), in tick order; and each agent's counts."""
@@ -270,7 +308,11 @@ class ExplosiveSettings:
             raise SimCoreError(f"explosive counts for {len(self.counts)} agents, the batch has {agents}")
         per_round: list[list[ExplosiveCommand]] = [[] for _ in range(rounds)]
         for c in self.commands:
-            if not 0 <= c.round < rounds or not 0 <= c.agent < agents or c.target not in index:
+            if not 0 <= c.round < rounds or not 0 <= c.agent < agents:
+                raise SimCoreError(f"explosive command out of the batch: {c}")
+            if c.target == NEAREST_ENEMY and not self.features.fire:
+                raise SimCoreError(f"a throw at the nearest enemy needs the fire switch on: {c}")
+            if c.target != NEAREST_ENEMY and c.target not in index:
                 raise SimCoreError(f"explosive command out of the batch: {c}")
             per_round[c.round].append(c)
         width = max(1, *(len(r) for r in per_round))
@@ -291,25 +333,29 @@ class ExplosiveSettings:
             for i, c in enumerate(sorted(row, key=lambda c: c.tick)):
                 table["command_tick"][r, i] = c.tick
                 table["command_agent"][r, i] = c.agent
-                table["command_kind"][r, i] = KINDS.index(c.kind)
-                table["command_target"][r, i] = index[c.target]
+                table["command_kind"][r, i] = self.kinds.index(c.kind)
+                table["command_target"][r, i] = NEAREST_ENEMY if c.target == NEAREST_ENEMY else index[c.target]
                 table["command_cook"][r, i] = ticks(c.cook)
                 table["command_under"][r, i] = int(c.underhand)
                 table["command_cancel"][r, i] = int(c.cancel)
-        counts = np.array([[c.get(k, 0) for k in KINDS] for c in self.counts], dtype=np.int32).reshape(
-            agents, len(KINDS)
+        counts = np.array([[c.get(k, 0) for k in self.kinds] for c in self.counts], dtype=np.int32).reshape(
+            agents, len(self.kinds)
         )
         table["count"] = np.tile(counts, (rounds, 1, 1))
         return table
 
     def blast_matrices(self, areas: int) -> np.ndarray[Any, np.dtype[np.bool_]]:
-        """K x N x N: whether a blast of each kind's radius in area i reaches area j (none for smoke)."""
+        """K x N x N: whether a blast of each kind's radius in area i reaches area j (none for smoke). A fire kind
+        uses its full-size radius, the farthest its fire burns."""
+        radii = list(self.radius)
+        if self.features.fire:
+            radii[FIRE], radii[INCENDIARY] = (self.fire_values[k].radius for k in FIRE_KINDS)
         return np.stack(
             [
                 np.unpackbits(self.tables.blast[self.tables.radii.index(r)], axis=1, count=areas).astype(bool)
                 if r > 0
                 else np.zeros((areas, areas), dtype=bool)
-                for r in self.radius
+                for r in radii
             ]
         )
 
@@ -325,6 +371,8 @@ class Explosives(ExplosiveSettings):
         self.view_turns = view_turns
 
     def _start(self, batch: Batch) -> None:
+        if self.features.fire:
+            raise SimCoreError("fire is played by the JAX core only")
         if self.features.fuse_timing:
             raise SimCoreError("fuse timing is played by the JAX core only")
         g = batch.geometry

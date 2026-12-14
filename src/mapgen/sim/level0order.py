@@ -1,0 +1,431 @@
+"""The order level 1 gives level 0, and the conflict rules level 0 applies to it before its net sees it.
+
+An `Order` holds the fields of `mapgen.sim.jaxmotor.IntentArrays` (without the urgency, which stops at level 1),
+plus the primitive's hold and the pickup: `pickup_point`, `has_pickup` and `pickup_status`.
+
+Some heads of an order can ask for things the game cannot do together (fire in a sprint, a throw during a
+reload). The level-0 conflict table the planner logged for the design decides each pair (`docs/design/phase-4.md`
+does not hold it yet: its order-input bullet still says level 0 has no order input). Rows 1 to 27
+are pure functions of the order and the bot's state (`OrderContext`), and rows 28 and 29 keep actions already
+under way (a pressed throw, a reload), which the level-0 carry records. Each row gives a flag: `KEPT` (the row
+did not change the order), `CHANGED` or `DROPPED` (a part of the order was thrown away). A row whose table flag
+is "-" never sets a flag, but it keeps its index, so the row vector keeps its width when a rule changes.
+
+`resolve` applies every row and returns the order level 0 carries out, the flag (the most severe of the rows'
+flags) and a vector of `ROW_WIDTH` booleans: index 0 is "no row", index ``n`` is row ``n``. When one row sets a
+flag the vector is the row's one-hot; when several do, it marks each of them.
+
+Every function works on one bot's arrays (no leading axis); use `jax.vmap` to play it over bots.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any, Final, NamedTuple
+
+import jax.numpy as jnp
+
+from mapgen.sim.jaxdrops import PICKUP_RANGE
+from mapgen.sim.jaxmotor import NO_PRIMITIVE, SLACK, SLIDE_MIN_SPRINT, IntentArrays
+from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
+
+KEPT, CHANGED, DROPPED = 0, 1, 2
+# Rows 1 to 29 of the conflict table, and "no row" at index 0.
+ROWS: Final = 29
+ROW_WIDTH: Final = ROWS + 1
+# The pickup's state, as level 0 reports it.
+PICKUP_NONE, PICKUP_UNDER_WAY, PICKUP_DONE, PICKUP_NOT_FOUND = 0, 1, 2, 3
+# Interim: the m4a1's draw time, the only one measured ("Racking" in `docs/design/game-mechanics.md`: the m4a1
+# can fire 0.72 s after an unracked draw). Fire comes back this long after the grenade leaves the hand; the caller
+# sets `OrderContext.draw_ready_at` from it.
+DRAW_SECONDS: Final = 0.72
+
+
+class Order(NamedTuple):
+    """One bot's order (no leading axis; use `jax.vmap` for several). The fields named as in `IntentArrays`
+    mean what they mean there."""
+
+    move_to: Any
+    crouch: Any
+    aim_at: Any
+    fire: Any
+    has_move_point: Any
+    move_point: Any
+    has_aim_point: Any
+    aim_point: Any
+    speed: Any  # NaN for none; above `RUN_SPEED` is a sprint
+    primitive: Any
+    primitive_point: Any
+    primitive_side: Any
+    reload: Any
+    throw_kind: Any
+    throw_area: Any
+    slide: Any
+    primitive_hold: Any  # seconds the primitive holds its spot
+    has_pickup: Any
+    pickup_point: Any  # 3: where the item lies
+    pickup_status: Any  # PICKUP_NONE, PICKUP_UNDER_WAY, PICKUP_DONE or PICKUP_NOT_FOUND
+    view_change: Any = None
+    lean: Any = None
+    aim_group: Any = None
+
+
+class OrderContext(NamedTuple):
+    """What the rows read of one bot's state. `throwing`, `throw_kind`, `throw_area` and `reloading` are the
+    actions under way that the level-0 carry records."""
+
+    now: Any
+    position: Any  # 3
+    round_by_round: Any  # the held weapon loads one round at a time
+    weapon_lowered: Any  # lowered for a short cause (wall, slide, sprint ending), or in its fade-in after it
+    draw_ready_at: Any  # the time the gun is drawn again after the last throw
+    throw_point: Any  # 3: where the throw the bot carries out goes (the point of its area), for the view
+    sprint_time: Any  # seconds sprinted without a break
+    throwing: Any  # a pressed throw not yet released
+    throw_kind: Any  # the pressed throw's kind
+    throw_area: Any  # the pressed throw's area
+    reloading: Any  # a reload under way
+
+
+def order_from_intents(
+    intents: IntentArrays, *, primitive_hold: Any, has_pickup: Any, pickup_point: Any, pickup_status: Any
+) -> Order:
+    """The order with the fields of `intents` and the given hold and pickup."""
+    return Order(
+        move_to=intents.move_to,
+        crouch=intents.crouch,
+        aim_at=intents.aim_at,
+        fire=intents.fire,
+        has_move_point=intents.has_move_point,
+        move_point=intents.move_point,
+        has_aim_point=intents.has_aim_point,
+        aim_point=intents.aim_point,
+        speed=intents.speed,
+        primitive=intents.primitive,
+        primitive_point=intents.primitive_point,
+        primitive_side=intents.primitive_side,
+        reload=intents.reload,
+        throw_kind=intents.throw_kind,
+        throw_area=intents.throw_area,
+        slide=intents.slide,
+        primitive_hold=primitive_hold,
+        has_pickup=has_pickup,
+        pickup_point=pickup_point,
+        pickup_status=pickup_status,
+        view_change=intents.view_change,
+        lean=intents.lean,
+        aim_group=intents.aim_group,
+    )
+
+
+def to_intents(order: Order) -> IntentArrays:
+    """The order's `IntentArrays` fields; the hold and the pickup are not intents of the motor."""
+    return IntentArrays(
+        move_to=order.move_to,
+        crouch=order.crouch,
+        aim_at=order.aim_at,
+        fire=order.fire,
+        has_move_point=order.has_move_point,
+        move_point=order.move_point,
+        has_aim_point=order.has_aim_point,
+        aim_point=order.aim_point,
+        speed=order.speed,
+        primitive=order.primitive,
+        primitive_point=order.primitive_point,
+        primitive_side=order.primitive_side,
+        reload=order.reload,
+        throw_kind=order.throw_kind,
+        throw_area=order.throw_area,
+        slide=order.slide,
+        view_change=order.view_change,
+        lean=order.lean,
+        aim_group=order.aim_group,
+    )
+
+
+def same_primitive(order: Order, last: Order) -> Any:
+    """Whether `order` asks for the primitive `last` asked for, for one bot: the same kind, side, point and hold, or no
+    primitive in both. A primitive that is not the same restarts; a repeated one keeps its hold."""
+    same = (
+        (order.primitive == last.primitive)
+        & (order.primitive_side == last.primitive_side)
+        & jnp.all(order.primitive_point == last.primitive_point)
+        & (order.primitive_hold == last.primitive_hold)
+    )
+    return same | ((order.primitive == NO_PRIMITIVE) & (last.primitive == NO_PRIMITIVE))
+
+
+Row = Callable[[Order, OrderContext], tuple[Order, Any]]
+
+
+def _flag(applies: Any, flag: Any) -> Any:
+    return jnp.where(applies, flag, KEPT)
+
+
+def _pick(applies: Any, new: Any, old: Any) -> Any:
+    return jnp.where(applies, new, old)
+
+
+def _sprint(order: Order) -> Any:
+    return jnp.isfinite(order.speed) & (order.speed > RUN_SPEED)
+
+
+def _throws(order: Order) -> Any:
+    return order.throw_kind >= 0
+
+
+def _primitive(order: Order) -> Any:
+    return order.primitive != NO_PRIMITIVE
+
+
+def _moves(order: Order) -> Any:
+    return order.has_move_point | (order.move_to >= 0)
+
+
+def _aims(order: Order) -> Any:
+    return (order.aim_at >= 0) | order.has_aim_point
+
+
+def _in_pickup_range(order: Order, ctx: OrderContext) -> Any:
+    near = jnp.linalg.norm(jnp.asarray(order.pickup_point) - jnp.asarray(ctx.position)) <= PICKUP_RANGE
+    return order.has_pickup & near
+
+
+def _no_throw(order: Order, applies: Any) -> Order:
+    return order._replace(
+        throw_kind=_pick(applies, -1, order.throw_kind), throw_area=_pick(applies, -1, order.throw_area)
+    )
+
+
+def _unchanged(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
+    """A row with no conflict ("-"): the order goes on as given."""
+    return order, jnp.asarray(KEPT)
+
+
+# Row 1, fire + walk or run: fire at the ordered speed; the game's spread by speed applies.
+row_1 = _unchanged
+
+
+def row_2(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
+    """Stance + speed: crouched, a walk is a crouch walk and a run a crouch run. Never flagged."""
+    crouched = order.crouch & jnp.isfinite(order.speed)
+    gait = jnp.where(order.speed <= WALK_SPEED, CROUCH_WALK_SPEED, CROUCH_RUN_SPEED)
+    return order._replace(speed=_pick(crouched, gait, order.speed)), jnp.asarray(KEPT)
+
+
+def row_3(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """Fire + reload: a magazine reload wins and no round leaves; fire interrupts a round-by-round reload."""
+    both = order.fire & order.reload
+    return order._replace(
+        fire=_pick(both & ~ctx.round_by_round, False, order.fire),
+        reload=_pick(both & ctx.round_by_round, False, order.reload),
+    ), _flag(both, CHANGED)
+
+
+def row_4(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """Fire + throw: the throw wins, and fire comes back only once the gun is drawn after the throw."""
+    drawing = ctx.now < ctx.draw_ready_at - SLACK
+    applies = order.fire & (_throws(order) | drawing)
+    return order._replace(fire=_pick(applies, False, order.fire)), _flag(applies, CHANGED)
+
+
+def row_5(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """Reload + throw: the reload first; the throw waits. A throw already pressed stays (`row_28`)."""
+    applies = order.reload & _throws(order) & ~ctx.throwing
+    return _no_throw(order, applies), _flag(applies, CHANGED)
+
+
+def row_6(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
+    """Primitive + move point: the primitive replaces the move."""
+    applies = _primitive(order) & _moves(order)
+    return order._replace(
+        has_move_point=_pick(applies, False, order.has_move_point), move_to=_pick(applies, -1, order.move_to)
+    ), _flag(applies, CHANGED)
+
+
+# Row 7, primitive + speed: the primitive runs at the ordered speed (a sprint: `row_19`).
+row_7 = _unchanged
+# Row 8, primitive + stance: the primitive runs in the ordered stance.
+row_8 = _unchanged
+# Row 9, primitive + fire = no: the primitive is a look, with no round.
+row_9 = _unchanged
+# Row 10, primitive + reload: both run; staying in cover to reload is level 1's choice.
+row_10 = _unchanged
+
+
+def row_11(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """Primitive + throw: the throw takes the view (an aim point at `OrderContext.throw_point`, which the motor
+    prefers to a peek's own point) and the trigger; the primitive's movement goes on."""
+    applies = _primitive(order) & _throws(order)
+    return order._replace(
+        fire=_pick(applies, False, order.fire),
+        aim_at=_pick(applies, -1, order.aim_at),
+        has_aim_point=_pick(applies, True, order.has_aim_point),
+        aim_point=_pick(applies, jnp.asarray(ctx.throw_point, jnp.float32), order.aim_point),
+    ), _flag(applies, CHANGED)
+
+
+# Row 12, aim + move direction: the view and the move are independent under the turn limits.
+row_12 = _unchanged
+# Row 13, aim none + fire = yes: fire along the current view.
+row_13 = _unchanged
+# Row 14, throw + move or speed: keep moving at the ordered speed while throwing.
+row_14 = _unchanged
+
+
+def row_15(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """A weapon lowered for a short cause: the game wins, no round until the fade-in after the cause ends."""
+    applies = order.fire & ctx.weapon_lowered
+    return order._replace(fire=_pick(applies, False, order.fire)), _flag(applies, CHANGED)
+
+
+def row_16(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
+    """Sprint + fire: the fire is dropped (level 1 masks the pair; this covers an order that has both)."""
+    applies = _sprint(order) & order.fire
+    return order._replace(fire=_pick(applies, False, order.fire)), _flag(applies, DROPPED)
+
+
+def _run_instead(order: Order, applies: Any) -> tuple[Order, Any]:
+    return order._replace(speed=_pick(applies, RUN_SPEED, order.speed)), _flag(applies, CHANGED)
+
+
+def row_17(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
+    """Sprint + reload (interim): the reload runs and the speed drops to a run."""
+    return _run_instead(order, _sprint(order) & order.reload)
+
+
+def row_18(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """Sprint + crouch: after `SLIDE_MIN_SPRINT` seconds of sprint, the slide; before, the crouch wins at the
+    crouch run speed."""
+    applies = _sprint(order) & order.crouch
+    slides = applies & (ctx.sprint_time >= SLIDE_MIN_SPRINT - SLACK)
+    return order._replace(
+        slide=_pick(slides, True, order.slide), speed=_pick(applies & ~slides, CROUCH_RUN_SPEED, order.speed)
+    ), _flag(applies, CHANGED)
+
+
+def row_19(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
+    """Sprint + primitive: the primitive runs at the run speed, as a sprint lowers the weapon a peek needs."""
+    return _run_instead(order, _sprint(order) & _primitive(order))
+
+
+def row_20(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
+    """Sprint + throw (interim): the speed drops to a run for the throw."""
+    return _run_instead(order, _sprint(order) & _throws(order))
+
+
+def row_21(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """Pickup + fire: within reach of the item the pickup wins; no round leaves."""
+    applies = _in_pickup_range(order, ctx) & order.fire
+    return order._replace(fire=_pick(applies, False, order.fire)), _flag(applies, CHANGED)
+
+
+def row_22(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """Pickup + reload: the pickup stops the reload, as the game does."""
+    applies = _in_pickup_range(order, ctx) & order.reload
+    return order._replace(reload=_pick(applies, False, order.reload)), _flag(applies, CHANGED)
+
+
+def row_23(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
+    """Pickup + primitive: the primitive wins; the pickup waits until it ends."""
+    applies = order.has_pickup & _primitive(order)
+    return order._replace(has_pickup=_pick(applies, False, order.has_pickup)), _flag(applies, CHANGED)
+
+
+def row_24(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """Pickup + aim: within reach of the item the view goes to it. Flagged when the order aimed elsewhere."""
+    near = _in_pickup_range(order, ctx)
+    return order._replace(
+        aim_at=_pick(near, -1, order.aim_at),
+        has_aim_point=_pick(near, True, order.has_aim_point),
+        aim_point=_pick(near, order.pickup_point, order.aim_point),
+    ), _flag(near & _aims(order), CHANGED)
+
+
+def row_25(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
+    """Pickup + throw: the throw wins; the pickup waits until the grenade is released."""
+    applies = order.has_pickup & _throws(order)
+    return order._replace(has_pickup=_pick(applies, False, order.has_pickup)), _flag(applies, CHANGED)
+
+
+def row_26(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
+    """Pickup + move point: the bot goes to the item. Flagged when the order moved elsewhere."""
+    go = order.has_pickup
+    return order._replace(
+        move_to=_pick(go, -1, order.move_to),
+        has_move_point=_pick(go, True, order.has_move_point),
+        move_point=_pick(go, order.pickup_point, order.move_point),
+    ), _flag(go & _moves(order), CHANGED)
+
+
+# Row 27, pickup + speed or stance: approach at the ordered speed and stance.
+row_27 = _unchanged
+
+
+def row_28(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """A pressed throw is committed: an order without it keeps it (changed), and a new throw is dropped."""
+    other = (order.throw_kind != ctx.throw_kind) | (order.throw_area != ctx.throw_area)
+    applies = ctx.throwing & other
+    kept = order._replace(
+        throw_kind=_pick(applies, ctx.throw_kind, order.throw_kind),
+        throw_area=_pick(applies, ctx.throw_area, order.throw_area),
+    )
+    return kept, _flag(applies, jnp.where(_throws(order), DROPPED, CHANGED))
+
+
+def row_29(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
+    """A reload goes on under an order without one, unless fire interrupts a round-by-round reload (`row_3`)."""
+    applies = ctx.reloading & ~order.reload & ~(order.fire & ctx.round_by_round)
+    return order._replace(reload=_pick(applies, True, order.reload)), _flag(applies, CHANGED)
+
+
+# The rows by number; index 0 ("no row") has none.
+ROW_RULES: Final[tuple[Row, ...]] = (
+    row_1, row_2, row_3, row_4, row_5, row_6, row_7, row_8, row_9, row_10,
+    row_11, row_12, row_13, row_14, row_15, row_16, row_17, row_18, row_19, row_20,
+    row_21, row_22, row_23, row_24, row_25, row_26, row_27, row_28, row_29,
+)  # fmt: skip
+# The order `resolve` applies them in: the actions under way first, as the rows after them read what they keep;
+# the rows that put a pickup off (23, 25) before the rows that act on the pickup; the crouch gait (`row_2`) last, as
+# it reads the speed the sprint rows leave.
+APPLY_ORDER: Final = (28, 29, 3, 4, 5, 6, 11, 15, 16, 17, 18, 19, 20, 23, 25, 21, 22, 24, 26, 2)
+
+
+def row_one_hot(row: Any) -> Any:
+    """The `ROW_WIDTH` one-hot of `row` (0 for no row, else the row's number)."""
+    return jnp.arange(ROW_WIDTH) == row
+
+
+def resolve(order: Order, ctx: OrderContext) -> tuple[Order, Any, Any]:
+    """The order level 0 carries out, its flag (the most severe the rows set) and the `ROW_WIDTH` row vector, for
+    one bot; `jax.vmap` plays it over bots."""
+    flags = [jnp.asarray(KEPT)] * (ROWS + 1)
+    for number in APPLY_ORDER:
+        order, flags[number] = ROW_RULES[number - 1](order, ctx)
+    set_rows = jnp.stack([flags[n] != KEPT for n in range(1, ROWS + 1)])
+    rows = jnp.concatenate([~jnp.any(set_rows, keepdims=True), set_rows])
+    flag = jnp.max(jnp.stack(flags))
+    return order, flag, rows
+
+
+__all__ = [
+    "APPLY_ORDER",
+    "CHANGED",
+    "DRAW_SECONDS",
+    "DROPPED",
+    "KEPT",
+    "PICKUP_DONE",
+    "PICKUP_NONE",
+    "PICKUP_NOT_FOUND",
+    "PICKUP_UNDER_WAY",
+    "ROWS",
+    "ROW_RULES",
+    "ROW_WIDTH",
+    "Order",
+    "OrderContext",
+    "order_from_intents",
+    "resolve",
+    "row_one_hot",
+    "same_primitive",
+    "to_intents",
+]

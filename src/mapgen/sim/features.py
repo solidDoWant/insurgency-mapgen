@@ -12,7 +12,7 @@ run has none of that feature:
   kind, in their order and numbered again from 0.
 - `stages`: keep only the first this many stages (after `objectives` has chosen them); None keeps all.
 - `teammates`: off, each team keeps only its first agent.
-- `explosives`: the kinds of explosive in play (`ExplosiveFeatures`: `frag`, `smoke`, `launcher`, `flash`), all
+- `explosives`: the kinds of explosive in play (`ExplosiveFeatures`: `frag`, `smoke`, `launcher`, `flash`, `fire`), all
   off by default. They are not part of the scenario: the environment that plays it adds the explosives hook with
   these kinds, and a commander can order a throw only of a kind that is on.
 - `flash`: the switch of flashbangs. The level-1 and level-2 environments set `ExplosiveFeatures.flash` from it,
@@ -105,6 +105,7 @@ class Features:
                 wave_count_defenders=0,
                 wave_count_defenders_per_obj=0,
                 wave_capture_increment=0,
+                respawn_mode="waves",
             )
         if not self.counterattacks:
             settings = replace(settings, counterattack_disable=True)

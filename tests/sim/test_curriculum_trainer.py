@@ -1469,3 +1469,31 @@ def test_a_collapse_after_a_passing_best_checkpoint_records_the_stage_as_passed(
     entry = _status(tmp_path)["one"]
     assert entry["collapsed"] is True
     assert entry["state"] == "passed"
+
+
+@dataclass
+class Fingerprinted(Synthetic):
+    """A stage that says what its checkpoints were trained against."""
+
+    def fingerprint(self, state: Any) -> dict[str, Any]:
+        return {"schema": {"name": "checkpoint-fingerprint", "version": 1}, "layout": {"steps": state["steps"]}}
+
+
+@dataclass
+class WithLevel0Config(Synthetic):
+    """A stage of another level that holds a level-0 config, as the level-2 environment does, but no fingerprint."""
+
+    config: TrainConfig = field(default_factory=TrainConfig)
+
+
+def test_only_a_stage_that_gives_a_fingerprint_gets_a_sidecar(tmp_path: Path) -> None:
+    stages = (_stage("one", cap=4), _stage("two", "one", cap=4))
+    CurriculumTrainer(
+        tmp_path,
+        {"one": Fingerprinted([0.9] * 3), "two": WithLevel0Config([0.9] * 3)},
+        stages=stages,
+        checkpoint_every=EVERY,
+    ).run()
+    names = sorted(p.name for p in (tmp_path / "checkpoints").glob("*.fingerprint.json"))
+    assert names == ["step-00000002.fingerprint.json", "step-00000004.fingerprint.json"]
+    assert json.loads((tmp_path / "checkpoints" / names[0]).read_text())["layout"] == {"steps": 2}

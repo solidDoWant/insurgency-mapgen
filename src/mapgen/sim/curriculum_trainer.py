@@ -52,6 +52,7 @@ The run folder (`mapgen sim dashboard` reads it):
                            rule_results (each rule's verdict on the best checkpoint)
     exams.json             every exam, with its stage
     checkpoints/step-N.msgpack   the bytes the stage environment saves
+    checkpoints/step-N.fingerprint.json   the layout and model versions beside it (level-0 stages)
     metrics.jsonl, timing.jsonl  one line per logged step, tagged with the stage (when `log_every` is set)
     run.json               the commit, the device and the resume command
 
@@ -69,11 +70,11 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final, Protocol
+from typing import Any, Final, Protocol, runtime_checkable
 
 from mapgen.analyze.output import dumps
 from mapgen.memory import device_memory_stats, process_memory_bytes
-from mapgen.sim import aimexam, level0env, positionalexam, setuptiming
+from mapgen.sim import aimexam, fingerprint, level0env, positionalexam, setuptiming
 from mapgen.sim.curriculum import (
     CURRICULUM,
     FIRE_RATE_ALERT_SHARE,
@@ -142,6 +143,14 @@ class StageEnvironment(Protocol):
 
     def exam(self, state: Any) -> dict[str, Any]:
         """The exam: `{split: {"policy": {...}, "scripted": {...}, "spread": {...}}}` for both splits."""
+
+
+@runtime_checkable
+class FingerprintedEnvironment(StageEnvironment, Protocol):
+    """A stage environment whose checkpoint has a fingerprint (`mapgen.sim.fingerprint`)."""
+
+    def fingerprint(self, state: Any) -> dict[str, Any]:
+        """What the checkpoint of `state` was trained against, written beside the checkpoint."""
 
 
 class RecordingEnvironment(StageEnvironment, Protocol):
@@ -664,6 +673,10 @@ class CurriculumTrainer:
         temporary = path.with_suffix(".tmp")
         temporary.write_bytes(env.save(state))
         temporary.replace(path)
+        # Only an environment that says what its checkpoint was trained against gets a sidecar: a stage of another
+        # level has no level-0 layout to record.
+        if isinstance(env, FingerprintedEnvironment):
+            fingerprint.write_sidecar(path, env.fingerprint(state))
 
     def _advance(
         self, decl: StageDeclaration, env: StageEnvironment, state: Any, step: int, local: int

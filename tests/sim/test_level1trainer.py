@@ -95,7 +95,13 @@ def test_the_same_seed_writes_the_same_bytes(runs: tuple[Path, Path]) -> None:
     a, b = runs
     names = sorted(p.relative_to(a).as_posix() for p in a.rglob("*") if p.is_file())
     assert names == sorted(p.relative_to(b).as_posix() for p in b.rglob("*") if p.is_file())
-    for written in ("checkpoints/warm_start.msgpack", "checkpoints/level1-00002.msgpack", "exams/league.json"):
+    for written in (
+        "checkpoints/warm_start.msgpack",
+        "checkpoints/warm_start.fingerprint.json",
+        "checkpoints/level1-00002.msgpack",
+        "checkpoints/level1-00002.fingerprint.json",
+        "exams/league.json",
+    ):
         assert written in names
     assert "level1_train.json" in names
     for name in names:
@@ -538,3 +544,34 @@ def test_the_learner_traces_its_network_once_across_steps_and_policy_objects(run
         for _ in range(4):
             env.step(policy(env.observation()))
     assert len(_CountingNet.calls) == 1
+
+
+def test_a_recorded_game_adds_its_damage_to_the_concentration_of_the_learner_in_either_seat() -> None:
+    from dataclasses import replace  # noqa: PLC0415
+
+    from mapgen.sim.level1concentration import Concentration  # noqa: PLC0415
+
+    config = replace(LEVEL1, rounds=4, episode_seconds=3.0, bullet_damage=True)
+    sim = _sim()
+    area = min(a.id for a in sim.areas)
+    tasks = (Task("take", area), Task("hold", area))
+    episode = Level1Episode(skill_knobs("mid", 1, 0) + skill_knobs("mid", 1, 1), ROUND_SERVER)
+    totals = {}
+    for swapped in (False, True):
+        total = Concentration()
+        play_recorded(
+            sim,
+            config,
+            Demonstrator,
+            lambda env, task: ScriptedLevel1Policy(env, task.area),
+            tasks,
+            episode,
+            5,
+            _tables(),
+            Rewards(),
+            swapped,
+            total,
+        )
+        totals[swapped] = total.totals
+    assert totals[False].sum() > 0.0
+    assert totals[True].sum() > 0.0
