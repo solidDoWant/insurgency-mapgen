@@ -34,6 +34,37 @@ class IntentTrace:
     view_yaw: np.ndarray[Any, Any]
 
 
+class RoutePoint:
+    """The point that level 0 is graded against, for the bots of every round: it moves from where the bot stood when
+    its ordered end point last changed towards that end point at the ordered pace, the way level 0's own route point
+    moves along its route (the point `pace` times the seconds since the start). Arrays are (rounds, agents[, 3]); an
+    end point of NaN (no order) gives NaN."""
+
+    def __init__(self) -> None:
+        self._start: np.ndarray[Any, Any] | None = None
+        self._since = np.zeros(0)
+        self._end = np.zeros(0)
+
+    def at(
+        self, end: np.ndarray[Any, Any], pace: np.ndarray[Any, Any], position: np.ndarray[Any, Any], now: float
+    ) -> np.ndarray[Any, Any]:
+        """The route point at second `now` for bots at `position` ordered to `end` at `pace` units per second."""
+        end, position = np.asarray(end, float), np.asarray(position, float)
+        if self._start is None:
+            self._start = position.copy()
+            self._since = np.full(end.shape[:-1], now)
+            self._end = np.full_like(end, np.nan)
+        changed = ~np.isclose(end, self._end, equal_nan=True).all(axis=-1)
+        self._start[changed] = position[changed]
+        self._since[changed] = now
+        self._end[changed] = end[changed]
+        span = end - self._start
+        length = np.linalg.norm(span, axis=-1)
+        walked = np.asarray(pace, float) * (now - self._since)
+        share = np.where(length > 0, np.minimum(walked / np.where(length > 0, length, 1.0), 1.0), 1.0)
+        return np.asarray(self._start + span * share[..., None])
+
+
 def path_errors(trace: IntentTrace, live: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
     """The path error in units of each (step, agent) where `live` holds and a route point is given."""
     error = np.linalg.norm(np.asarray(trace.position, float) - np.asarray(trace.route_point, float), axis=-1)

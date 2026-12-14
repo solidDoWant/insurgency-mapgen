@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -12,12 +13,13 @@ from mapgen.sim import level1exam
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.level0hook import scripted_level0
+from mapgen.sim.level0order import to_intents
 from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env
 from mapgen.sim.level1exam import LiveLevel0
 from mapgen.sim.level1observations import Counts, Recorder, observations
 from mapgen.sim.settings import GameSettings
 from tests.sim.test_level0hook import _fixture_field
-from tests.sim.test_level1env import _region_map, _tables, no_action_batch
+from tests.sim.test_level1env import _config, _region_map, _tables, no_action_batch
 
 pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
@@ -115,3 +117,44 @@ def test_the_intent_alert_fires_in_a_live_exam_when_the_error_is_over_the_limit(
     entry = _cell(True, limits={"path_error": 0.0})["intent_error"]
     assert entry["over_limit"] == ["path_error"]
     assert entry["alert"]
+
+
+def _fires_and_throws(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+    """A level 0 that holds the trigger and throws a grenade at the area with id 2, whatever the order."""
+    del params, own
+    return to_intents(order)._replace(fire=jnp.bool_(True), throw_kind=jnp.int32(0), throw_area=jnp.int32(2)), carry
+
+
+def _fought(plug: Level0Plug) -> list[Any]:
+    env = Level1Env(
+        _region_map(),
+        _config(1, opponents="shooting", bullet_damage=True),
+        3,
+        explosive_tables=_tables(),
+        level0=plug,
+        hull_field=_fixture_field(),
+    )
+    recorder = Recorder(env, 0, "take", env.sim_map.areas[0].id)
+    for _ in range(80):
+        env.step(no_action_batch(env))
+        recorder.step()
+    return recorder.recordings()
+
+
+def test_the_recording_counts_the_rounds_fired_and_the_rounds_that_hit() -> None:
+    rounds = [(int(r.rounds.sum()), int(r.hits.sum())) for r in _fought(Level0Plug(_fires_and_throws))]
+    assert rounds == [(11, 4), (6, 3)]
+
+
+def test_a_grenade_that_goes_off_at_the_ordered_area_scores_one_and_has_a_dwell() -> None:
+    for rec in _fought(Level0Plug(_fires_and_throws)):
+        assert rec.throw_share is not None
+        assert rec.throw_dwell is not None
+        assert float(rec.throw_share.sum()) == 1.0
+        assert float(rec.throw_dwell.sum()) == pytest.approx(4.0)
+
+
+def test_a_level0_that_throws_nothing_scores_no_throw() -> None:
+    for rec in _fought(Level0Plug(scripted_level0)):
+        assert rec.throw_share is not None
+        assert float(rec.throw_share.sum()) == 0.0

@@ -244,24 +244,30 @@ def test_a_level0_with_a_throw_head_under_the_level1_checkpoint_is_rebuilt() -> 
     assert fingerprint.compare(stored, current).action == "ok"
 
 
-def _level0_exam(tmp_path: Path, benchmark: dict[str, Any]) -> Path:
+def _level0_exam(tmp_path: Path, scripted: list[dict[str, Any]]) -> Path:
+    """A level-1 run folder whose pinned level-0 checkpoint is in a run with `exams.json` of the given hold-out
+    scripted scores (one exam each, at steps 1, 2, ...)."""
     run0 = tmp_path / "run0"
     (run0 / "checkpoints").mkdir(parents=True)
-    (run0 / "level0_exam.json").write_text(json.dumps({"results": {"benchmark": benchmark}}), encoding="utf-8")
+    exams = [
+        {"stage": "movement", "step": i + 1, "holdout": {"policy": {"path_error": 99.0}, "scripted": s}}
+        for i, s in enumerate(scripted)
+    ]
+    (run0 / "exams.json").write_text(json.dumps({"exams": exams}), encoding="utf-8")
     run1 = tmp_path / "run1"
     run1.mkdir()
     (run1 / "run.json").write_text(json.dumps({"level0": {"path": str(run0 / "checkpoints" / "step-3.msgpack")}}))
     return run1
 
 
-def test_the_intent_limit_of_each_skill_setting_is_the_scripted_benchmarks_path_error(tmp_path: Path) -> None:
-    run = _level0_exam(tmp_path, {"low": {"path_error": 41.5, "hit_rate": 0.1}, "mid": {"path_error": 30.25}})
-    assert intent_limits(run) == {"low": {"path_error": 41.5}, "mid": {"path_error": 30.25}}
+def test_the_intent_limit_is_the_scripted_path_error_of_the_last_level0_exam(tmp_path: Path) -> None:
+    run = _level0_exam(tmp_path, [{"path_error": 41.5}, {"path_error": 30.25, "hit_rate": 0.1}])
+    assert intent_limits(run) == {s: {"path_error": 30.25} for s in ("low", "mid", "high", "mixed")}
 
 
 def test_a_run_with_no_level0_exam_results_has_no_intent_limit(tmp_path: Path) -> None:
     assert intent_limits(tmp_path) == {}
-    run = _level0_exam(tmp_path, {"low": {"hit_rate": 0.1}})
+    run = _level0_exam(tmp_path, [{"hit_rate": 0.1}])
     assert intent_limits(run) == {}
 
 
