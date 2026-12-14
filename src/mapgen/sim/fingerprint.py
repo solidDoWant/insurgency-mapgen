@@ -165,6 +165,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
     records the input widths the network really has."""
     from mapgen.sim import (  # noqa: PLC0415
         areafeatures,
+        grenadeperception,
         level1exam,
         level1heads,
         level1hints,
@@ -186,6 +187,10 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             "area_rows": config.area_rows,
             "enemy_uncertainty": config.position_noise is not None,
             "team_counts": config.team_counts,
+            # The grenade rows keep their width with launcher rounds in them, so the layout is named.
+            "launcher_rows": grenadeperception.ROUND_ROWS_LAYOUT
+            if config.live_grenades and config.stage.features.explosives.launcher
+            else None,
             "respawn_lives": config.respawn_lives,
             # Which kit-block columns the simulator plays: per-weapon work that plays more of them changes this.
             "kit_stats": {

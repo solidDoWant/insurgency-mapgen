@@ -154,6 +154,33 @@ def turned(xp: Any, direction: Any, yaw: Any, pitch: Any) -> Any:
     return xp.stack([xp.cos(rise) * xp.cos(heading), xp.cos(rise) * xp.sin(heading), xp.sin(rise)])
 
 
+def area_under(xp: Any, points: Any, rects: Any, heights: Any, grid: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
+    """The nav area under each of `points` (N x 3): inside its rectangle, the nearest floor by height, among the areas
+    of the point's grid cell. Returns each point's area index, whether any area is under it, and that floor's height."""
+    corner, size, cells = grid
+    gx0, gy0, nx, ny = corner[0], corner[1], size[0], size[1]
+    x, y = points[:, 0:1], points[:, 1:2]
+    ix, iy = xp.floor((x[:, 0] - gx0) / GRID_CELL), xp.floor((y[:, 0] - gy0) / GRID_CELL)
+    on_grid = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
+    cell = xp.clip(ix, 0, nx - 1).astype(xp.int32) * ny + xp.clip(iy, 0, ny - 1).astype(xp.int32)
+    candidates = cells[cell]
+    known = (candidates >= 0) & on_grid[:, None]
+    picked = xp.maximum(candidates, 0)
+    r, h = rects[picked], heights[picked]
+    inside = known & (x >= r[..., 0]) & (x <= r[..., 2]) & (y >= r[..., 1]) & (y <= r[..., 3])
+    width = r[..., 2] - r[..., 0]
+    depth = r[..., 3] - r[..., 1]
+    u = xp.clip(xp.where(width > 0, (x - r[..., 0]) / xp.where(width > 0, width, 1.0), 0.0), 0.0, 1.0)
+    v = xp.clip(xp.where(depth > 0, (y - r[..., 1]) / xp.where(depth > 0, depth, 1.0), 0.0), 0.0, 1.0)
+    floor = h[..., 0] * (1 - u) * (1 - v) + h[..., 1] * u * (1 - v) + h[..., 2] * u * v + h[..., 3] * (1 - u) * v
+    gap = xp.where(inside, xp.abs(points[:, 2:3] - floor), xp.inf)
+    nearest = xp.argmin(gap, axis=1)
+    area = xp.take_along_axis(picked, nearest[:, None], axis=1)[:, 0]
+    covered = inside.any(axis=1)
+    under = xp.take_along_axis(floor, nearest[:, None], axis=1)[:, 0]
+    return area, covered, under
+
+
 def fly(  # noqa: PLR0917
     xp: Any,
     origin: Any,
@@ -180,28 +207,7 @@ def fly(  # noqa: PLR0917
     speed = xp.where(climbing, start + accel * times, top)
     points = origin[None, :] + along[:, None] * direction[None, :]
     points = points - xp.stack([0.0 * times, 0.0 * times, 0.5 * gravity * times**2], axis=-1)
-    # The area under each sample: inside its rectangle, the nearest floor by height, among the areas of its cell.
-    corner, size, cells = grid
-    gx0, gy0, nx, ny = corner[0], corner[1], size[0], size[1]
-    x, y = points[:, 0:1], points[:, 1:2]
-    ix, iy = xp.floor((x[:, 0] - gx0) / GRID_CELL), xp.floor((y[:, 0] - gy0) / GRID_CELL)
-    on_grid = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
-    cell = xp.clip(ix, 0, nx - 1).astype(xp.int32) * ny + xp.clip(iy, 0, ny - 1).astype(xp.int32)
-    candidates = cells[cell]
-    known = (candidates >= 0) & on_grid[:, None]
-    picked = xp.maximum(candidates, 0)
-    r, h = rects[picked], heights[picked]
-    inside = known & (x >= r[..., 0]) & (x <= r[..., 2]) & (y >= r[..., 1]) & (y <= r[..., 3])
-    width = r[..., 2] - r[..., 0]
-    depth = r[..., 3] - r[..., 1]
-    u = xp.clip(xp.where(width > 0, (x - r[..., 0]) / xp.where(width > 0, width, 1.0), 0.0), 0.0, 1.0)
-    v = xp.clip(xp.where(depth > 0, (y - r[..., 1]) / xp.where(depth > 0, depth, 1.0), 0.0), 0.0, 1.0)
-    floor = h[..., 0] * (1 - u) * (1 - v) + h[..., 1] * u * (1 - v) + h[..., 2] * u * v + h[..., 3] * (1 - u) * v
-    gap = xp.where(inside, xp.abs(points[:, 2:3] - floor), xp.inf)
-    nearest = xp.argmin(gap, axis=1)
-    area = xp.take_along_axis(picked, nearest[:, None], axis=1)[:, 0]
-    covered = inside.any(axis=1)
-    under = xp.take_along_axis(floor, nearest[:, None], axis=1)[:, 0]
+    area, covered, under = area_under(xp, points, rects, heights, grid)
     seen = sight[launch_area][area] | (area == launch_area)
     wall = ~covered | ~seen
     landed = covered & seen & (points[:, 2] <= under)
@@ -238,6 +244,7 @@ __all__ = [
     "SUBSTEPS",
     "RoundValues",
     "area_grid",
+    "area_under",
     "flight_times",
     "fly",
     "impact_damage",
