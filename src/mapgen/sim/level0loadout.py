@@ -91,8 +91,8 @@ def played_columns(guns: str, *, drawn: bool = False, bursts: bool = False) -> t
     """The stat-vector columns (sorted names of `weapon_stats.LAYOUT`) that an episode with `Level0Config.guns`
     set to `guns` plays: the damage columns always, the cycle, spread and recoil from ``aim``, and the magazine,
     spares, reloads, chamber and partial-magazine drop with ``full``. A `drawn` gun (`Level0Config.weapon_draw`)
-    also plays its rack time and its pellet count in both gun modes. With `bursts` (the episode's weapon can fire bursts) and a gun, the
-    burst flag, rounds and delay and the modes the weapon offers too."""
+    also plays its rack time and its pellet count in both gun modes. With `bursts` (the episode's weapon can fire
+    bursts) and a gun, the burst flag, rounds and delay and the modes the weapon offers too."""
     damage = [n for n in weapon_stats.LAYOUT if n.startswith("damage_")]
     drawn_columns = ("rack", "projectile_pellets") if drawn and guns != "off" else ()
     burst = _BURST_COLUMNS if bursts and guns != "off" else ()

@@ -1,12 +1,12 @@
 """The level-0 weapon draw: which gun an episode's learner and target carry, and how its numbers are perturbed.
 
 `pool` reads the stat table (``mapgen.sim.weapon_stats``) into the weapons that can be drawn and the chance of each.
-A weapon is drawable when it is an automatic or controlled rifle, an SMG, an LMG or a magazine-fed shotgun that has a full or semi mode
-(a semi-only rifle is drawn at the theater's rate; a weapon with a burst mode plays bursts when the bot asks for
-them, and a burst-only weapon always does).
+A weapon is drawable when it is an automatic or controlled rifle, an SMG, an LMG or a magazine-fed
+shotgun that has a full or semi mode (a semi-only rifle is drawn at the theater's rate; a weapon with a burst
+mode plays bursts when the bot asks for them, and a burst-only weapon always does).
 Pistols, bolt rifles, round-by-round shotguns and launchers are out, and so is every weapon of the
-config's held-out set. The class shares are `DrawConfig.shares`; the share of the bolt rifles goes to the rifles until bolt
-cycling is played, and a weapon takes an equal part of its class's share.
+config's held-out set. The class shares are `DrawConfig.shares`; the share of the bolt rifles goes to the rifles
+until bolt cycling is played, and a weapon takes an equal part of its class's share.
 
 `draw` is a pure function of an episode key: the same key gives the same weapon and the same factors. It works under
 `jax.jit` and `jax.vmap`. `draw_pair` gives the learner and the target their own key streams.
