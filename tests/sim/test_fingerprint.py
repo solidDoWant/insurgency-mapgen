@@ -296,3 +296,11 @@ def test_the_level1_kit_fingerprint_names_the_played_columns() -> None:
     assert "damage_chest_none_10" not in played
     assert "damage_chest_none_10" in damage["layout"]["observation"]["kit_stats"]["played"]
     assert compare(plain, damage) == Verdict("retrain", ("observation",))
+
+
+def test_the_level0_state_switch_changes_the_level1_layout() -> None:
+    verdict = compare(
+        fingerprint.level1_fingerprint(Level1Config(heads=True)),
+        fingerprint.level1_fingerprint(Level1Config(heads=True, level0_state=True)),
+    )
+    assert verdict == Verdict("retrain", ("observation",))

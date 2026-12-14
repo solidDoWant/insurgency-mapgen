@@ -20,7 +20,10 @@ from mapgen.sim.level1heads import (
     AIM_GOAL,
     AIM_MOVE,
     AIM_NONE,
+    CHOICE_ORDER,
     HEAD_SIZES,
+    HOLD_SECONDS,
+    MASKED_LOGIT,
     NEARBY,
     PRIMITIVES,
     RUN,
@@ -29,8 +32,15 @@ from mapgen.sim.level1heads import (
     THROW_TARGETS,
     Choices,
     choose,
+    fire_mask,
+    head_logits,
     head_masks,
+    heads_terms,
+    hold_mask,
     orders_from_choices,
+    pack_choices,
+    pack_masks,
+    pickup_mask,
     primitive_mask,
     row_points,
     scripted_choices,
@@ -76,6 +86,7 @@ def test_head_sizes_match_the_design_table() -> None:
         "aim": 7,
         "fire": 2,
         "primitive": 7,
+        "primitive_hold": 4,
         "reload": 2,
         "throw": 1 + 3 * 12,
         "urgency": 3,
@@ -208,6 +219,32 @@ def test_sampled_choices_never_fall_on_a_masked_choice() -> None:
             assert np.take_along_axis(np.asarray(mask), picked[..., None], axis=-1).all()
         allowed = np.asarray(primitive_mask(c.aim))
         assert np.take_along_axis(allowed, np.asarray(c.primitive)[..., None], axis=-1).all()
+        held = np.asarray(hold_mask(c.primitive))
+        assert np.take_along_axis(held, np.asarray(c.primitive_hold)[..., None], axis=-1).all()
+        fired = np.asarray(fire_mask(masks["fire"], c.speed))
+        assert np.take_along_axis(fired, np.asarray(c.fire)[..., None], axis=-1).all()
+
+
+def test_a_sampled_sprint_never_fires(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen.sim import level1heads  # noqa: PLC0415
+
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    real = level1heads.head_masks
+
+    def open_sprint(o: Observation) -> dict[str, Any]:
+        masks = real(o)
+        return {**masks, "speed": jnp.ones_like(masks["speed"])}
+
+    monkeypatch.setattr(level1heads, "head_masks", open_sprint)
+    logits = _zero_logits(shape)
+    sprints = 0
+    for seed in range(30):
+        c = choose(obs, logits, jax.random.PRNGKey(seed))
+        sprint = np.asarray(c.speed) == SPRINT
+        sprints += int(sprint.sum())
+        assert not np.asarray(c.fire)[sprint].any()
+    assert sprints > 0
 
 
 def test_the_net_has_a_head_for_each_choice_and_none_with_the_switch_off() -> None:
@@ -354,3 +391,80 @@ def test_the_area_rows_and_the_enemy_slots_share_the_bot_as_their_origin() -> No
     centre = np.asarray(row_points(obs))[..., 0, :]  # the bot's own area, from the bot
     np.testing.assert_allclose(centre, -np.asarray(obs.area_offset), atol=1e-3)
     assert (np.abs(np.asarray(obs.area_offset)).max(axis=-1) > 1.0).any()  # a bot off its area's centre
+
+
+def _zero_logits(shape: tuple[int, ...]) -> dict[str, Any]:
+    return {n: jnp.zeros((*shape, k), jnp.float32) for n, k in HEAD_SIZES.items()}
+
+
+def test_fire_is_masked_when_the_speed_head_chose_sprint() -> None:
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    logits = _zero_logits(shape)
+    sprint = np.asarray(head_logits(obs, logits, {"speed": jnp.full(shape, SPRINT)})["fire"])
+    run = np.asarray(head_logits(obs, logits, {"speed": jnp.full(shape, RUN)})["fire"])
+    assert (sprint[..., 1] == MASKED_LOGIT).all()
+    assert (sprint[..., 0] == 0).all()
+    assert (run == 0).all()
+
+
+def test_the_loss_scores_fire_under_a_sprint_as_impossible_and_the_hold_by_its_primitive() -> None:
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    logits = _zero_logits(shape)
+    mask = pack_masks(head_masks(obs))
+    fires = heads_terms(logits, pack_choices(_choices(shape, speed=SPRINT, fire=1)), mask).nll["fire"]
+    quiet = heads_terms(logits, pack_choices(_choices(shape, speed=SPRINT, fire=0)), mask).nll["fire"]
+    assert (np.asarray(fires) > 1e6).all()
+    assert np.allclose(np.asarray(quiet), 0.0)
+    held = heads_terms(logits, pack_choices(_choices(shape, aim=AIM_MOVE, primitive=1, primitive_hold=3)), mask)
+    assert np.allclose(np.asarray(held.nll["primitive_hold"]), np.log(len(HOLD_SECONDS)), atol=1e-4)
+    none = heads_terms(logits, pack_choices(_choices(shape, primitive=0, primitive_hold=3)), mask)
+    assert (np.asarray(none.nll["primitive_hold"]) > 1e6).all()
+
+
+def test_the_hold_head_is_free_only_with_a_primitive_and_gives_the_hold_seconds() -> None:
+    primitive = jnp.asarray([[0, 1, 6]])
+    allowed = np.asarray(hold_mask(primitive))
+    assert allowed[0, 0].tolist() == [True, False, False, False]
+    assert allowed[0, 1].all()
+    assert allowed[0, 2].all()
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    for k, seconds in enumerate((0.4, 1.0, 2.0, 4.0)):
+        orders = orders_from_choices(obs, _choices(shape, primitive_hold=k), jnp.zeros(shape, jnp.int32))
+        assert (np.asarray(orders.primitive_hold) == np.float32(seconds)).all()
+
+
+def test_the_fire_mask_keeps_the_hold_fire_choice_under_every_speed() -> None:
+    both = jnp.ones((1, 1, 2), jnp.bool_)
+    assert np.asarray(fire_mask(both, jnp.asarray([[RUN]]))).all()
+    assert np.asarray(fire_mask(both, jnp.asarray([[SPRINT]]))).tolist() == [[[True, False]]]
+
+
+def test_fire_is_masked_for_a_round_not_in_play_and_a_weapon_lower_zone_and_for_nothing_shorter() -> None:
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    ones, zeros = jnp.ones(shape, jnp.bool_), jnp.zeros(shape, jnp.bool_)
+    base = obs._replace(round_in_play=ones, in_weapon_lower_zone=zeros, weapon_lowered=ones)
+    assert np.asarray(head_masks(base)["fire"]).all()
+    assert not np.asarray(head_masks(base._replace(round_in_play=zeros))["fire"])[..., 1].any()
+    assert not np.asarray(head_masks(base._replace(in_weapon_lower_zone=ones))["fire"])[..., 1].any()
+
+
+def test_a_pickup_choice_needs_a_known_item() -> None:
+    known = jnp.asarray([[[True, False, True]]])
+    assert np.asarray(pickup_mask(known)).tolist() == [[[True, True, False, True]]]
+
+
+def test_the_heads_are_chosen_in_the_order_the_masks_need() -> None:
+    assert CHOICE_ORDER[:8] == ("speed", "stance", "aim", "fire", "primitive", "primitive_hold", "reload", "throw")
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    logits = _zero_logits(shape)
+    for name in ("primitive", "primitive_hold"):
+        logits[name] = jnp.zeros_like(logits[name]).at[..., -1].set(5.0)
+    logits["aim"] = jnp.zeros_like(logits["aim"]).at[..., AIM_NONE].set(5.0)
+    c = choose(obs, logits)
+    assert (np.asarray(c.primitive) == 0).all()
+    assert (np.asarray(c.primitive_hold) == 0).all()

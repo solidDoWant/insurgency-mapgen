@@ -53,7 +53,7 @@ def _tables() -> explosives.ExplosiveTables:
 HEADS = replace(LEVEL1, heads=True, urgency=True)
 # The one-v-one stage holds no explosives, so its throw mask leaves only "none" and its loss is 0 from the start.
 # The skills start no primitive there, and the primitive mask leaves only "none" while the aim is none.
-TRAINED = [n for n in HEAD_NAMES if n not in ("throw", "primitive")]
+TRAINED = [n for n in HEAD_NAMES if n not in ("throw", "primitive", "primitive_hold")]  # the scripted skills never hold
 
 
 def _run(level1: Level1Config, config: Level1TrainConfig, run: Path) -> list[dict[str, Any]]:
@@ -135,3 +135,12 @@ def test_a_run_trains_with_the_kit_blocks_and_cannot_resume_without_them(tmp_pat
     _run(replace(LEVEL1, kit_stats=True), quick, tmp_path)
     with pytest.raises(Level1InputError, match="kit_stats"):
         train([_sim()], LEVEL1, quick, tmp_path, tables_for=lambda _m: _tables(), resume=True)
+
+
+def test_a_run_saved_without_the_level_0_state_cannot_resume_with_it(tmp_path: Path) -> None:
+    quick = replace(CONFIG, bc_epochs=1, bc_max_epochs=1)
+    _run(HEADS, quick, tmp_path)
+    with pytest.raises(Level1InputError, match="level0_state"):
+        train(
+            [_sim()], replace(HEADS, level0_state=True), quick, tmp_path, tables_for=lambda _m: _tables(), resume=True
+        )

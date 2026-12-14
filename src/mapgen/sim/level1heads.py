@@ -3,8 +3,12 @@
 Each head is a categorical choice (`HEAD_SIZES`). A mask removes only the choices that are impossible, never the
 poor ones: an empty enemy slot, an aim that has no point for a primitive, a reload of a full gun or with no magazine
 to load, and a throw the bot cannot make. `head_masks` builds the masks of the heads that depend only on the
-observation. The primitive head is masked by the aim chosen first (`primitive_mask`), so a sampler draws the aim,
-then the primitive. `orders_from_choices` turns choices into `mapgen.sim.level1env.HeadOrders`.
+observation. Some masks depend on a head chosen before: the primitive on the aim (`primitive_mask`), the hold on the
+primitive (`hold_mask`) and fire on the speed (`fire_mask`). A sampler therefore draws the heads in `CHOICE_ORDER`
+(`choose`, and `heads_terms` for the loss). A mask names a lasting cause only: a round not in play and a weapon-lower
+zone for fire, a sprint for fire. A lowered weapon that clears within 0.2 s (a wall, a slide, a sprint ending) is not
+masked: level 0 drops the round (`mapgen.sim.level0order`). `orders_from_choices` turns choices into
+`mapgen.sim.level1env.HeadOrders`.
 
 `scripted_choices` is what the scripted skills' last intents (`Observation.skill_intent`) are, written in these
 heads: it is the target of behaviour cloning, and it adds no tactic of its own. The scripted policy itself sends
@@ -28,6 +32,9 @@ THROW_KINDS: Final = (0, 1, 3)  # frag, smoke, flash: indexes into `mapgen.sim.e
 THROW_TARGETS: Final = SLOTS + NEARBY
 PRIMITIVES: Final = 1 + 3 * 2  # none, then pie / peek / strafe each to the left or the right
 
+HOLD_SECONDS: Final = (0.4, 1.0, 2.0, 4.0)  # how long a primitive holds its spot
+# The order the heads are chosen in: a mask may read the heads before it, and none reads one after it.
+CHOICE_ORDER: Final = ("speed", "stance", "aim", "fire", "primitive", "primitive_hold", "reload", "throw", "urgency")
 AIM_NONE, AIM_GOAL, AIM_MOVE = 0, 1 + SLOTS, 2 + SLOTS  # the slots are choices 1 to SLOTS
 HEAD_SIZES: Final = {
     "speed": 3,  # walk, run, sprint (reserved: always masked)
@@ -35,6 +42,7 @@ HEAD_SIZES: Final = {
     "aim": 3 + SLOTS,
     "fire": 2,
     "primitive": PRIMITIVES,
+    "primitive_hold": len(HOLD_SECONDS),
     "reload": 2,
     "throw": 1 + len(THROW_KINDS) * THROW_TARGETS,
     "urgency": len(URGENCIES),
@@ -55,6 +63,7 @@ class Choices(NamedTuple):
     aim: Any
     fire: Any
     primitive: Any
+    primitive_hold: Any
     reload: Any
     throw: Any
     urgency: Any
@@ -118,6 +127,37 @@ def _target_possible(obs: Observation) -> Any:
     return real & reach & known & near_exists
 
 
+def _fire_lasting(obs: Observation, shape: tuple[int, ...]) -> Any:
+    """R x L x 2: fire is impossible for a lasting cause: the round is not in play, or the bot stands in a weapon-lower
+    zone. Each reads the observation's own-state fields and is not a cause when they are absent."""
+    ok = jnp.ones(shape, jnp.bool_)
+    if obs.round_in_play is not None:
+        ok = ok & jnp.asarray(obs.round_in_play, jnp.bool_)
+    if obs.in_weapon_lower_zone is not None:
+        ok = ok & ~jnp.asarray(obs.in_weapon_lower_zone, jnp.bool_)
+    return jnp.stack([jnp.ones(shape, jnp.bool_), ok], axis=-1)
+
+
+def fire_mask(mask: Any, speed: Any) -> Any:
+    """`mask` (R x L x 2, the fire head's) with the choice to fire removed when the speed chosen is a sprint: a
+    sprinting weapon is lowered (`allow_sprint_shoot` is 0)."""
+    return mask & ~((jnp.asarray(speed) == SPRINT)[..., None] & (jnp.arange(2) == 1))
+
+
+def hold_mask(primitive: Any) -> Any:
+    """R x L x holds: a hold needs a primitive, so only the first hold is possible when the primitive is none."""
+    on = jnp.asarray(primitive) > 0
+    first = jnp.arange(len(HOLD_SECONDS)) == 0
+    return jnp.where(on[..., None], True, first)
+
+
+def pickup_mask(item_known: Any) -> Any:
+    """R x L x (1 + items): a pickup head's choices, "none" then each item slot, with an empty slot (`item_known`
+    false, R x L x items) removed."""
+    known = jnp.asarray(item_known, jnp.bool_)
+    return jnp.concatenate([jnp.ones((*known.shape[:-1], 1), jnp.bool_), known], axis=-1)
+
+
 def head_masks(obs: Observation) -> dict[str, Any]:
     """The masks (R x L x choices, true for a possible choice) of every head but the primitive's.
 
@@ -141,7 +181,8 @@ def head_masks(obs: Observation) -> dict[str, Any]:
         "speed": jnp.concatenate([true((*shape, SPRINT), jnp.bool_), jnp.zeros((*shape, 1), jnp.bool_)], axis=-1),
         "stance": full(HEAD_SIZES["stance"]),
         "aim": aim,
-        "fire": full(HEAD_SIZES["fire"]),
+        "fire": _fire_lasting(obs, shape),
+        "primitive_hold": full(HEAD_SIZES["primitive_hold"]),
         "reload": reload,
         "throw": jnp.concatenate([yes, throw], axis=-1),
         "urgency": full(HEAD_SIZES["urgency"]),
@@ -197,8 +238,9 @@ def scripted_choices(obs: Observation) -> Choices:
         speed=jnp.where(run, RUN, 0).astype(jnp.int32),
         stance=jnp.asarray(intent.crouch, jnp.int32),
         aim=aim.astype(jnp.int32),
-        fire=jnp.asarray(intent.fire, jnp.int32),
+        fire=(jnp.asarray(intent.fire, bool) & _fire_lasting(obs, shape)[..., 1]).astype(jnp.int32),
         primitive=primitive_choice.astype(jnp.int32),
+        primitive_hold=zero,
         reload=jnp.asarray(intent.reload, jnp.int32),
         throw=jnp.where(thrown, 1 + kind_index * THROW_TARGETS + target, 0).astype(jnp.int32),
         urgency=zero + URGENCIES.index(SCRIPTED_URGENCY),
@@ -250,6 +292,7 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
         has_aim_point=has_point,
         aim_point=jnp.where(has_point[..., None], position + relative, 0.0).astype(jnp.float32),
         fire=(jnp.asarray(choices.fire) == 1) & (speed_choice != SPRINT),
+        primitive_hold=jnp.asarray(HOLD_SECONDS, jnp.float32)[jnp.asarray(choices.primitive_hold)],
         primitive=jnp.where(has_point, kind, NO_PRIMITIVE).astype(jnp.int32),
         primitive_side=side.astype(jnp.int32),
         reload=jnp.asarray(choices.reload) == 1,
@@ -267,18 +310,27 @@ def masked(logits: Any, mask: Any) -> Any:
     return jnp.where(mask, logits, MASKED_LOGIT)
 
 
-def head_logits(obs: Observation, logits: dict[str, Any], aim: Any = None) -> dict[str, Any]:
-    """The logits of every head, masked. The primitive's mask follows `aim` (the aim choice, or the aim of the
-    greedy choice when not given)."""
-    out = {name: masked(logits[name], mask) for name, mask in head_masks(obs).items() if name in logits}
-    chosen = jnp.argmax(out["aim"], axis=-1) if aim is None else aim
-    out["primitive"] = masked(logits["primitive"], primitive_mask(chosen))
+def head_logits(obs: Observation, logits: dict[str, Any], chosen: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The logits of every head, masked. The masks that follow another head (the primitive's after the aim, the hold's
+    after the primitive, fire's after the speed) use `chosen`, the choices already made by head name; a head not in it
+    is taken as its greedy choice under its own mask."""
+    masks = head_masks(obs)
+    out = {name: masked(logits[name], mask) for name, mask in masks.items() if name in logits}
+    chosen = dict(chosen or {})
+    for name in ("speed", "aim"):
+        chosen.setdefault(name, jnp.argmax(out[name], axis=-1))
+    if "fire" in logits:
+        out["fire"] = masked(logits["fire"], fire_mask(masks["fire"], chosen["speed"]))
+    out["primitive"] = masked(logits["primitive"], primitive_mask(chosen["aim"]))
+    primitive = chosen.get("primitive", jnp.argmax(out["primitive"], axis=-1))
+    if "primitive_hold" in logits:
+        out["primitive_hold"] = masked(logits["primitive_hold"], hold_mask(primitive))
     return out
 
 
 def choose(obs: Observation, logits: dict[str, Any], key: Any = None) -> Choices:
-    """One choice of each head: the best-scoring one, or a sample when `key` is given. The aim is chosen first,
-    because the primitive's mask depends on it."""
+    """One choice of each head: the best-scoring one, or a sample when `key` is given. The heads are chosen in
+    `CHOICE_ORDER`, because a later head's mask depends on an earlier one's choice."""
     import jax  # noqa: PLC0415
 
     def pick(scores: Any, k: int) -> Any:
@@ -286,13 +338,16 @@ def choose(obs: Observation, logits: dict[str, Any], key: Any = None) -> Choices
             return jnp.argmax(scores, axis=-1)
         return jax.random.categorical(jax.random.fold_in(key, k), scores, axis=-1)
 
-    first = head_logits(obs, logits)
-    aim = pick(first["aim"], 2)
-    scores = head_logits(obs, logits, aim)
-    picked = {name: pick(scores[name], k) for k, name in enumerate(HEAD_SIZES) if name in scores and name != "aim"}
+    picked: dict[str, Any] = {}
+    for name in CHOICE_ORDER:
+        if name not in logits:
+            continue
+        scores = head_logits(obs, logits, picked)
+        picked[name] = pick(scores[name], HEAD_NAMES.index(name)).astype(jnp.int32)
     shape = jnp.asarray(obs.alive).shape
-    picked.setdefault("urgency", jnp.full(shape, URGENCIES.index(SCRIPTED_URGENCY)))
-    return Choices(aim=aim, **{n: picked[n].astype(jnp.int32) for n in picked})
+    picked.setdefault("urgency", jnp.full(shape, URGENCIES.index(SCRIPTED_URGENCY), jnp.int32))
+    picked.setdefault("primitive_hold", jnp.zeros(shape, jnp.int32))
+    return Choices(**picked)
 
 
 HEAD_NAMES: Final = tuple(HEAD_SIZES)
@@ -306,7 +361,7 @@ def pack_choices(c: Choices) -> Any:
 
 def pack_masks(masks: dict[str, Any]) -> Any:
     """R x L x sum(HEAD_SIZES): the masks of `head_masks` side by side, with the primitive's all true (its real mask
-    follows the aim, see `heads_terms`)."""
+    follows the aim, see `heads_terms`; so do the hold's and the fire mask's under a sprint)."""
     shape = masks["aim"].shape[:-1]
     full = {**masks, "primitive": jnp.ones((*shape, PRIMITIVES), jnp.bool_)}
     return jnp.concatenate([full[n] for n in HEAD_NAMES], axis=-1)
@@ -327,6 +382,8 @@ def heads_terms(logits: dict[str, Any], choice: Any, mask: Any) -> HeadTerms:
     import jax  # noqa: PLC0415
 
     aim = choice[..., HEAD_NAMES.index("aim")]
+    speed = choice[..., HEAD_NAMES.index("speed")]
+    primitive = choice[..., HEAD_NAMES.index("primitive")]
     log_prob = jnp.zeros(aim.shape, jnp.float32)
     entropy = jnp.zeros(aim.shape, jnp.float32)
     throw_entropy = jnp.zeros(aim.shape, jnp.float32)
@@ -337,6 +394,10 @@ def heads_terms(logits: dict[str, Any], choice: Any, mask: Any) -> HeadTerms:
         allowed = mask[..., _OFFSETS[name] : _OFFSETS[name] + HEAD_SIZES[name]]
         if name == "primitive":
             allowed = allowed & primitive_mask(aim)
+        elif name == "primitive_hold":
+            allowed = allowed & hold_mask(primitive)
+        elif name == "fire":
+            allowed = fire_mask(allowed, speed)
         scores = masked(logits[name], allowed)
         logp_all = jax.nn.log_softmax(scores, axis=-1)
         taken = jnp.take_along_axis(logp_all, choice[..., HEAD_NAMES.index(name), None], axis=-1)[..., 0]
@@ -358,8 +419,10 @@ __all__ = [
     "AIM_GOAL",
     "AIM_MOVE",
     "AIM_NONE",
+    "CHOICE_ORDER",
     "HEAD_NAMES",
     "HEAD_SIZES",
+    "HOLD_SECONDS",
     "MASKED_LOGIT",
     "NEARBY",
     "PRIMITIVES",
@@ -371,13 +434,16 @@ __all__ = [
     "Choices",
     "HeadTerms",
     "choose",
+    "fire_mask",
     "head_logits",
     "head_masks",
     "heads_terms",
+    "hold_mask",
     "masked",
     "orders_from_choices",
     "pack_choices",
     "pack_masks",
+    "pickup_mask",
     "primitive_mask",
     "row_points",
     "scripted_choices",
