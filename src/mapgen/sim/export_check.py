@@ -38,8 +38,9 @@ CROUCH_MIDDLE: Final = 18.0
 STEP_HEIGHT: Final = 18.0
 # The most share of a map's nav areas each check may count before the export fails: twice the worst of the thirteen
 # stock maps, and at least 1 %. The worst are 0.16 % for no_floor and off_by_reach and 9.04 % for in_solid, which
-# over-counts: `CollisionMesh.inside_solid` takes an area in the open for one inside geometry where the mesh is not
-# closed (sky sides are left out). The table is in `docs/dev/sim-trainer.md`, Region export check.
+# was measured with displacements counted and over-counts: `CollisionMesh.inside_solid` takes an area in the open
+# for one inside geometry where the mesh is not closed (sky sides are left out). It now leaves displacements out, so
+# the real shares are lower. The table is in `docs/dev/sim-trainer.md`, Region export check.
 LIMITS: Final = {"in_solid": 0.18, "no_floor": 0.01, "off_by_reach": 0.01}
 CHECKS: Final = ("no_floor", "in_solid", "off_by_step", "off_by_reach")
 

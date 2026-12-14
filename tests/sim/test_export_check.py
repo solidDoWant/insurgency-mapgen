@@ -106,6 +106,15 @@ def test_open_displacement_sheets_wound_the_wrong_way_do_not_make_an_area_solid(
     assert report["checks"]["in_solid"]["count"] == 0
 
 
+def test_an_area_under_a_lone_displacement_sheet_is_caught_by_the_floor_checks_not_in_solid() -> None:
+    vertices, faces = _sheet(100.0, up=True)
+    mesh = CollisionMesh(vertices, faces, sheet_faces=[True] * len(faces))
+    report = check_export(_sim((0, 0)), mesh, {})
+    assert report["checks"]["no_floor"]["count"] == 1
+    assert report["checks"]["off_by_reach"]["count"] == 0
+    assert report["checks"]["in_solid"]["count"] == 0
+
+
 def test_a_mesh_without_source_names_counts_every_point_as_unattributed() -> None:
     report = check_export(_sim((100, 0)), _box(0, 200, -10, 30), {})
     assert report["checks"]["in_solid"]["count"] == 1
