@@ -114,6 +114,9 @@ from mapgen.sim.jaxguns import (
     racking_now,
     stray_chances,
 )
+from mapgen.sim.jaxguns import (
+    NONE as NO_RELOAD,
+)
 from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.movement import GAIT_SPEEDS
 from mapgen.sim.policy import (
@@ -489,6 +492,10 @@ class JaxBatch:
             "magazines": np.zeros((rounds, count), dtype=np.int32),
             # Published by the engagement model with racking on: who waits for its gun's rack.
             "racking": np.zeros((rounds, count), dtype=bool),
+            # Published by the engagement model: who has a reload under way, and whose gun loads one round at a
+            # time.
+            "reloading": np.zeros((rounds, count), dtype=bool),
+            "round_by_round": np.zeros((rounds, count), dtype=bool),
             # Published by the engagement model for the policies' fire perception: the agent each agent fired
             # at this tick, or -1.
             "fired_at": np.full((rounds, count), -1, dtype=np.int32),
@@ -623,6 +630,7 @@ class JaxBatch:
         self._centers, self._rects, self._heights = (
             jnp.asarray(self.padded(x, 0, (0,)), f) for x in (g.centers, g.rects, g.heights)
         )
+        self._real_areas = len(g.centers)
         self._edge_seconds = edges(g.seconds)
         self._edge_distance = edges(g.distance)
         self._agent_speeds = jnp.asarray(self.speeds, f)
@@ -752,6 +760,15 @@ class JaxBatch:
         position = jnp.concatenate([xy, surface[..., None]], axis=-1)
         climbing = moving & self._ladder[edge]
         eye_z = jnp.where(climbing, on_edge[..., 2], surface)
+        if "motor_driven" in s:
+            # An agent its own motor moves (`mapgen.sim.level0hook.Level0Hook`) stays where the motor put it, in
+            # the area under it.
+            free = s["motor_driven"]
+            here = self.area_at(s["positions"])
+            area = jnp.where(free, here, area)
+            position = jnp.where(free[..., None], s["positions"], position)
+            climbing = climbing & ~free
+            eye_z = jnp.where(free, s["positions"][..., 2], eye_z)
         return {
             **s,
             "area_index": area.astype(jnp.int32),
@@ -759,6 +776,18 @@ class JaxBatch:
             "climbing": climbing,
             "eye_z": eye_z,
         }
+
+    def area_at(self, position: Any) -> Any:
+        """The index of the area each point (... x 3) stands in: the area whose rectangle is nearest in x and y
+        (0 inside it) and whose floor is nearest in height."""
+        xy = position[..., None, :2]
+        rects = self._rects
+        nearest = jnp.clip(xy, rects[:, :2], rects[:, 2:])
+        flat = jnp.sum((xy - nearest) ** 2, axis=-1)
+        floor = self._height_at(jnp.arange(rects.shape[0]), xy)
+        real = jnp.arange(rects.shape[0]) < self._real_areas
+        score = jnp.where(real, flat + (floor - position[..., None, 2]) ** 2, jnp.inf)
+        return jnp.argmin(score, axis=-1).astype(jnp.int32)
 
     def _move(self, s: State, tick: Any, passes: int | None = None) -> tuple[State, Any]:
         """Advance every agent by one tick along its edges; also whether an agent still has an edge to finish.
@@ -883,7 +912,11 @@ class JaxBatch:
     def _refine_sight(self, s: State, candidates: Any) -> Any:
         """The pairs that really see each other. Sight is the ray matrix alone; a check of each
         pair against the collision mesh would filter `candidates` here, from the eyes at the
-        positions' x and y and `eye_z` plus the area's eye height."""
+        positions' x and y and `eye_z` plus the area's eye height. The level-0 hook
+        (`mapgen.sim.level0hook.Level0Hook`) checks its learners against its hull field and publishes the pairs a
+        wall hides (``sight_hidden``)."""
+        if "sight_hidden" in s:
+            return candidates & ~s["sight_hidden"]
         return candidates
 
     def _lines_of_sight(self, s: State, tick: Any) -> Any:
@@ -955,6 +988,12 @@ class JaxBatch:
             "alive": s["alive"] | mask,
             "health": jnp.where(mask, FULL_HEALTH, s["health"]),
         }
+        if "motor_driven" in s:
+            # A motor-driven agent is placed on the floor at the centre of its area.
+            center = self._centers[area_index]
+            floor = self._height_at(area_index, center[..., :2])
+            spot = jnp.concatenate([center[..., :2], floor[..., None]], axis=-1)
+            s = {**s, "positions": jnp.where(mask[..., None], spot, s["positions"])}
         if "flame_until" in s:
             # A player placed again starts a new life without its old flames.
             s["flame_until"] = jnp.where(mask[:, None], -1, s["flame_until"])
@@ -1986,8 +2025,9 @@ class JaxEngagement:
         ready = sight & (visible_for >= self._ready_at[:, None])
         squared = agent_squared_distances(core["positions"])
         nearest = jnp.argmin(jnp.where(ready, squared, jnp.inf), axis=1)
-        # A climber fires only when the game lets a player fire on a ladder.
-        has = ready.any(axis=1) & (ladders.CAN_SHOOT | ~core["climbing"])
+        # A climber fires only when the game lets a player fire on a ladder, and an agent whose level 0 holds its
+        # fire (`mapgen.sim.level0hook.Level0Hook`) fires no round.
+        has = ready.any(axis=1) & (ladders.CAN_SHOOT | ~core["climbing"]) & ~core.get("fire_hold", jnp.asarray(False))
         # The square root of the one distance each shooter's rate needs, not of the whole matrix.
         d = jnp.sqrt(jnp.take_along_axis(squared, nearest[:, None], axis=1)[:, 0])
         target = jnp.where(self._crouch_only[core["area_index"]], self._crouch_target, self._target)
@@ -2030,6 +2070,8 @@ class JaxEngagement:
                 "ammo_estimate": guns["estimate"],
                 "magazines": magazines_carried(tables, guns),
                 "racking": racking_now(guns),
+                "reloading": guns["kind"] != NO_RELOAD,
+                "round_by_round": jnp.asarray(tables.by_round, jnp.bool_),
             }
             after.update({_GUN + k: v for k, v in guns.items()})
             has = has & (guns["shots"] > 0)
@@ -2110,6 +2152,9 @@ class JaxEngagement:
         fired = has & ~core["round_over"]
         crouched = self._crouch_only[core["area_index"]]
         stance = jnp.where(crouched & (self._stance == 0), 1, self._stance)
+        if "crouched" in core:
+            # The stance a level 0 carries out (`mapgen.sim.level0hook.Level0Hook`).
+            stance = jnp.where(core["crouched"] & (stance == 0), 1, stance)
         # A learned agent's own aim output wins over the default chest.
         asked = core.get("aim_request")
         aim_group = own["aim_group"] if asked is None else jnp.where(asked >= 0, asked, own["aim_group"])
@@ -2122,6 +2167,7 @@ class JaxEngagement:
             aim_group=aim_group,
             spread_tan=tables.spread_tan,
             blind=blind,
+            view_error=self._view_error(core, target),
         )
         health = jnp.maximum(core["health"] - lost, 0.0)
         if self.suppression:
@@ -2129,6 +2175,21 @@ class JaxEngagement:
         died = core["alive"] & (health <= 0.0)
         direct = (fired & (landed > 0))[:, None] & (jnp.arange(count)[None, :] == target[:, None])
         return {**core, "health": health}, died, direct, gained
+
+    @staticmethod
+    def _view_error(core: State, target: Any) -> Any:
+        """A x 2: how far, in radians, the view of each agent its motor turns (``view`` in the core state, NaN for
+        the others) is off the line to its target, in yaw and pitch, measured as the motor aims (from the agent's
+        position to the target's, or from a leaning agent's shot start, ``shot_from``); None when no motor turns a
+        view."""
+        view = core.get("view")
+        if view is None:
+            return None
+        line = core["positions"][target] - core.get("shot_from", core["positions"])
+        yaw = jnp.degrees(jnp.arctan2(line[:, 1], line[:, 0]))
+        pitch = jnp.degrees(jnp.arctan2(line[:, 2], jnp.hypot(line[:, 0], line[:, 1])))
+        error = jnp.stack([view[:, 0] - yaw, view[:, 1] - pitch], axis=-1)
+        return jnp.radians((error + 180.0) % 360.0 - 180.0)
 
     def _publish_hits(self, core: State, struck: Any) -> State:
         """With suppression on, the core with ``hit`` (A): the living agents that a round wounded or killed this

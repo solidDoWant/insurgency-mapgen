@@ -159,10 +159,10 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
 
 
 def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, params: Any = None) -> Fingerprint:
-    """The layout of a level-1 checkpoint trained with `config`, and its models: the exam rules and the fingerprint
-    of the level-0 checkpoint beneath it (`scripted` while level 1 plays over the scripted motor). The switches of
-    `config` set which inputs and which heads exist. With the saved `params`, it also records the input widths the
-    network really has."""
+    """The layout of a level-1 checkpoint trained with `config`, and its models: the exam rules, the fingerprint
+    of the level-0 checkpoint beneath it (`scripted` while level 1 plays over the scripted motor) and the order
+    latency. The switches of `config` set which inputs and which heads exist. With the saved `params`, it also
+    records the input widths the network really has."""
     from mapgen.sim import (  # noqa: PLC0415
         areafeatures,
         level1exam,
@@ -235,11 +235,13 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
     }
     if params is not None:
         layout["input_widths"] = level1_input_widths(params)
-    # The gun rows: level 1 plays them through `kit_guns`, and the kit stats it reads are built from them.
+    # How late level 1's orders reach level 0 changes what an order does, not the network's shape. The gun rows:
+    # level 1 plays them through `kit_guns`, and the kit stats it reads are built from them.
     models = {
         "exam": level1exam.SCHEMA_VERSION,
         "gun": mv.GUN_VERSION,
         "level0": level0 if level0 is not None else "scripted",
+        "order_latency": config.order_latency,
     }
     return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 

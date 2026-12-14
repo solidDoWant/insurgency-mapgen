@@ -155,6 +155,31 @@ def _triangles(map_name: str, mesh: CollisionMesh, honour_no_hull: bool = False)
     return kept[1]
 
 
+def region_hull_field(
+    region: Region, source: RegionSource | None, honour_no_hull: bool = False, low_cover: bool = False
+) -> hullfield.HullField | None:
+    """The hull field of `region`, cut from its source's collision mesh over the region's bounds and kept for the
+    next call; None when the source has no mesh or the region no bounds. Level 0's tables and level 1's ray ring
+    read the same field."""
+    mesh = None if source is None else source.mesh
+    m, bounds = region, region.bounds
+    if mesh is None or bounds is None:
+        return None
+    key = (m.name, m.area_ids, honour_no_hull) if not low_cover else (m.name, m.area_ids, honour_no_hull, "cover")
+    if key not in _FIELDS:
+        box = np.concatenate([bounds[:, :2].min(axis=0), bounds[:, 2:].max(axis=0)]).astype(np.float64)
+        box += np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
+        span = (float(m.centers[:, 2].min()) - hullfield.PAD * 4, float(m.centers[:, 2].max()) + hullfield.PAD * 4)
+        # The field depends only on the region and its mesh, so it is built on the host even when the
+        # caller is being traced.
+        with jax.ensure_compile_time_eval():
+            triangles = _triangles(m.map_name, mesh, honour_no_hull)
+            if low_cover:
+                triangles = lowcover.with_cover(triangles, lowcover.cover_boxes(m))
+            _FIELDS[key] = hullfield.build_field(triangles, box, span)
+    return _FIELDS[key]
+
+
 def _hull_arrays(
     maps: tuple[MicroMap | Region, ...],
     sources: Mapping[str, RegionSource] | None,
@@ -164,25 +189,12 @@ def _hull_arrays(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """For each map, its hull field padded to the largest (floors -inf past its end), its corner, and whether
     it has one: a region whose source has a collision mesh does, a micro-map does not."""
-    fields: list[hullfield.HullField | None] = []
-    for m in maps:
-        mesh = None if sources is None or not isinstance(m, Region) else sources[m.map_name].mesh
-        if mesh is None or not isinstance(m, Region) or m.bounds is None:
-            fields.append(None)
-            continue
-        key = (m.name, m.area_ids, honour_no_hull) if not low_cover else (m.name, m.area_ids, honour_no_hull, "cover")
-        if key not in _FIELDS:
-            box = np.concatenate([m.bounds[:, :2].min(axis=0), m.bounds[:, 2:].max(axis=0)]).astype(np.float64)
-            box += np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
-            span = (float(m.centers[:, 2].min()) - hullfield.PAD * 4, float(m.centers[:, 2].max()) + hullfield.PAD * 4)
-            # The field depends only on the region and its mesh, so it is built on the host even when the
-            # caller is being traced.
-            with jax.ensure_compile_time_eval():
-                triangles = _triangles(m.map_name, mesh, honour_no_hull)
-                if low_cover:
-                    triangles = lowcover.with_cover(triangles, lowcover.cover_boxes(m))
-                _FIELDS[key] = hullfield.build_field(triangles, box, span)
-        fields.append(_FIELDS[key])
+    fields = [
+        region_hull_field(m, None if sources is None else sources[m.map_name], honour_no_hull, low_cover)
+        if isinstance(m, Region)
+        else None
+        for m in maps
+    ]
     nx = max([f.floors.shape[0] for f in fields if f is not None], default=1)
     ny = max([f.floors.shape[1] for f in fields if f is not None], default=1)
     if min_cells is not None:
