@@ -12,7 +12,8 @@ from mapgen.sim.jaxmotor import CROUCH_SECONDS
 from mapgen.sim.level0order import DROPPED, ROW_WIDTH
 from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation
 from mapgen.sim.level1heads import AIM_MOVE, Choices, orders_from_choices
-from mapgen.sim.level1own import PRIMITIVE_DONE, PRIMITIVE_NONE, PRIMITIVE_UNDER_WAY
+from mapgen.sim.level1learned import flat_input
+from mapgen.sim.level1own import PRIMITIVE_DONE, PRIMITIVE_NONE, PRIMITIVE_UNDER_WAY, OwnTrack
 from mapgen.sim.movement import SPRINT_SPEED
 from tests.sim.test_level1_heads import _choices
 from tests.sim.test_level1env import _config, _goto, _region_map, _tables
@@ -62,8 +63,9 @@ def test_a_primitive_shows_its_hold_running_down_and_done() -> None:
     assert (np.asarray(early.primitive_state) == PRIMITIVE_UNDER_WAY).all()
     assert np.allclose(np.asarray(early.hold_left), 1.0 - 0.2, atol=0.11)
     late = _step(env, choices, steps=10)
-    assert (np.asarray(late.primitive_state) == PRIMITIVE_DONE).all()
-    assert (np.asarray(late.hold_left) == 0).all()
+    survived = np.asarray(late.alive)  # a bot that died starts its next life without the primitive
+    assert (np.asarray(late.primitive_state)[survived] == PRIMITIVE_DONE).all()
+    assert (np.asarray(late.hold_left)[survived] == 0).all()
     none = _step(env, _choices(shape))
     assert (np.asarray(none.primitive_state) == PRIMITIVE_NONE).all()
 
@@ -93,3 +95,43 @@ def test_a_sprint_with_fire_flags_the_row_that_drops_the_fire() -> None:
     quiet = np.asarray(_step(_env(), _choices(shape)).conflict_rows)
     assert quiet[..., 0].all()
     assert not quiet[..., 1:].any()
+
+
+def test_the_flat_input_holds_the_level_0_state_only_with_the_switch() -> None:
+    on = _env().observation()
+    off = Level1Env(_region_map(), _config(0, heads=True, area_rows=ROWS), 3, explosive_tables=_tables()).observation()
+    # speed, crouch, changing, lowered, raise_in, reloading, reload_left, kind (4), state (3), hold, throwing,
+    # pickup (4), flag (3), rows, round in play, zone
+    extra = 1 + 1 + 1 + 1 + 1 + 1 + 1 + 4 + 3 + 1 + 1 + 4 + 3 + ROW_WIDTH + 1 + 1
+    assert flat_input(on).shape[-1] == flat_input(off).shape[-1] + extra
+
+
+def test_a_respawn_in_the_step_is_not_movement() -> None:
+    env = _env()
+    obs = env.observation()
+    shape = np.asarray(obs.alive).shape
+    track = OwnTrack(*shape)
+    orders = orders_from_choices(obs, _choices(shape, speed=1), jnp.zeros(shape, jnp.int32))
+    jump = np.full(shape, 5000.0, np.float32)
+    died = np.zeros(shape, bool)
+    died[0] = True
+    track.advance(orders, jump, 0.1, 0.1, died)
+    assert track.speed[0, 0] == 0.0
+    assert track.speed[1, 0] > 0.0
+    assert track.sprint_time[0, 0] == 0.0
+    assert track.lowered_until[0, 0] == 0.0
+
+
+def test_a_round_by_round_gun_keeps_the_reload_under_fire_off_the_reload_rule() -> None:
+    env = _env()
+    obs = env.observation()
+    shape = np.asarray(obs.alive).shape
+    orders = orders_from_choices(obs, _choices(shape, fire=1), jnp.zeros(shape, jnp.int32))
+    rules = []
+    for by_round in (False, True):
+        track = OwnTrack(*shape)
+        track.advance(orders, np.zeros(shape, np.float32), 0.1, 0.1)
+        read = track.read(0.1, obs.position, np.ones(shape, np.float32), np.ones(shape, bool), np.full(shape, by_round))
+        rules.append(np.asarray(read.conflict_rows)[..., 29])
+    assert rules[0].all()
+    assert not rules[1].any()

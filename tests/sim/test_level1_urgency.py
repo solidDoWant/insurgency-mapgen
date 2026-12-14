@@ -30,14 +30,14 @@ def _env(urgency: bool, **kw: Any) -> Level1Env:
     return Level1Env(_region_map(), _config(0, urgency=urgency, **kw), 3, explosive_tables=_tables())
 
 
-def test_the_urgency_of_an_action_reaches_the_level_0_intents() -> None:
+def test_the_urgency_of_an_action_does_not_reach_the_level_0_intents() -> None:
     seen: list[Any] = []
     env = _recording_env(seen, True)
     action = _goto(env, max(a.id for a in env.sim_map.areas))
     chosen = jnp.asarray([[1.0, 0.0][: env.learners]] * env.config.rounds, jnp.float32)
     env.step(action._replace(urgency=chosen))
     assert seen
-    assert all(np.array_equal(u, np.asarray(chosen)[0]) for u in seen)
+    assert all(u is None for u in seen)
 
 
 def test_with_the_switch_off_level_0_sees_no_urgency_and_an_urgency_is_refused() -> None:

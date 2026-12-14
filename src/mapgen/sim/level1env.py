@@ -176,8 +176,8 @@ class Level1Config:
     # group its level-0 output names (`mapgen.sim.jaxmotor.IntentArrays.aim_group`); a scripted bot keeps the chest.
     # Needs `combat`. Off, the engagement is the calibrated kill chance.
     bullet_damage: bool = False
-    # The urgency switch (the level-1 side of `Level0Config.urgency`): each `Action` carries an urgency for its
-    # order and it reaches level 0 in `IntentArrays.urgency`. Off: `Action.urgency` is None and nothing changes.
+    # The urgency switch: each `Action` carries an urgency for its order. It does not reach level 0, which grades
+    # nothing on urgency. Off: `Action.urgency` is None and nothing changes.
     urgency: bool = False
     # The heads switch: each `Action` may carry `HeadOrders` (speed, stance, aim, fire, primitive, reload, throw)
     # that replace the scripted skills' intents for the learners, and a learner's gun reloads only when asked.
@@ -765,8 +765,6 @@ def _learners(
         centers=_area_center(ids, centers, g.waypoints),
     )
     intents, skill = skills(obs, goals, state.skills, params, key)
-    if g.urgency is not None:
-        intents = intents._replace(urgency=g.urgency)
     if g.orders is not None:
         intents = _with_orders(intents, g.orders)
     return level0(intents), LearnerState(g, skill)
@@ -1011,12 +1009,16 @@ class Level1Env:
     def _own_level0(self, players: np.ndarray[Any, Any], position: np.ndarray[Any, Any]) -> OwnLevel0:
         """The learners' own level-0 state now: the timers of `OwnTrack` and the reload under way."""
         left = np.zeros(position.shape[:2], np.float32)
+        by_round = np.zeros(position.shape[:2], bool)
         if self.config.combat:
             gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
             busy = np.asarray(gun["gun_kind"])[:, players] != 0
             left = np.where(busy, np.maximum(np.asarray(gun["gun_reload"])[:, players], 0.0), 0.0).astype(np.float32)
+            tables = self._engagement._guns
+            assert tables is not None
+            by_round = np.asarray(tables.by_round)[np.asarray(gun["gun_kit"])[:, players]]
         in_play = ~np.asarray(self.batch.round_over)[:, None] & np.ones(position.shape[:2], bool)
-        return self._track.read(self.time, position, left, in_play)
+        return self._track.read(self.time, position, left, in_play, by_round)
 
     def knowledge(self, team: int = LEARNER_TEAM) -> Knowledge:
         """What the players of `team` know now: the one place that reads the world for their observation."""
@@ -1045,6 +1047,10 @@ class Level1Env:
                 "area_offset": self._area_offset(rows, position),
             }
         mapped: dict[str, Any] = {}
+        if self.config.heads and team == LEARNER_TEAM:
+            # The fire mask reads the round in play, so it is there with the heads on.
+            in_play = ~np.asarray(batch.round_over)[:, None] & np.ones(position.shape[:2], bool)
+            mapped = {"round_in_play": jnp.asarray(in_play)}
         if self.config.level0_state and team == LEARNER_TEAM:
             level0 = self._own_level0(players, position)
             heads.update({n: getattr(level0, n) for n in LEVEL0_OWN_FIELDS})
@@ -1797,7 +1803,7 @@ class Level1Env:
             self._credit_tick(credit, kills, mates)
         if self.config.level0_state:
             moved = np.linalg.norm(np.asarray(state["positions"])[:, self._players, :2] - start, axis=-1)
-            self._track.advance(self._orders, moved, self.time, self._ticks * TICK)
+            self._track.advance(self._orders, moved, self.time, self._ticks * TICK, died[:, self._players])
         self._record()
         self.death_counts += died
         mine = self.batch.team == report

@@ -398,3 +398,8 @@ def test_the_fire_settings_of_the_level1_mapping_reach_the_environment() -> None
     assert environment.fire_rows is True
     assert environment.scripted_fire is False
     assert train_settings == Level1TrainConfig()
+
+
+def test_the_level_0_state_setting_of_the_level1_mapping_reaches_the_environment() -> None:
+    environment, _ = level1run.settings_of({"heads": True, "level0_state": True, "rounds": 2})
+    assert environment.level0_state is True

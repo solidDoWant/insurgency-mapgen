@@ -176,6 +176,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             }
             if config.kit_stats
             else None,
+            "level0_state": config.level0_state,
             "team_sizes": list(config.team_sizes()),
             "window_seconds": level1observations.WINDOW_SECONDS,
             "units": areafeatures.UNITS,

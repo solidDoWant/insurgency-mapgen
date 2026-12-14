@@ -25,6 +25,11 @@ UNCERTAINTY_UNITS: Final = 400.0  # game units that scale a position error to ab
 FIRE_AGE_SCALE: Final = 10.0  # seconds that scale the age of a fire to about 1
 COUNT_SCALE: Final = 8.0  # players that scale a team's alive count to about 1
 HIT_VALUES: Final = 5  # none, front, left, right, behind
+STATE_SECONDS: Final = 4.0  # seconds that scale a timer of the bot's level-0 state (the longest hold) to about 1
+PRIMITIVE_KINDS: Final = 4  # none, pie corner, peek, strafe and shoot
+PRIMITIVE_STATES: Final = 3  # none, under way, done
+PICKUP_STATUSES: Final = 4  # none, under way, done, not found
+CONFLICT_FLAGS: Final = 3  # kept, changed, dropped
 GRENADE_KINDS: Final = len(EXPLOSIVE_KINDS)  # width of the one-hot of a seen grenade's kind
 
 
@@ -112,6 +117,26 @@ def flat_input(obs: Observation) -> Any:
         # scaled to about -1 to 1.
         parts.append(own(obs.own_kit))
         parts.append(own(obs.enemy_kit))
+    if obs.own_speed is not None:
+        # Only with the level-0 state switch on, so the input keeps its width with it off.
+        parts += [
+            own(obs.own_speed),
+            own(obs.own_crouch),
+            own(obs.stance_changing),
+            own(obs.weapon_lowered),
+            own(jnp.minimum(jnp.asarray(obs.raise_in, f), STATE_SECONDS) / STATE_SECONDS),
+            own(obs.reloading),
+            own(jnp.minimum(jnp.asarray(obs.reload_left, f), STATE_SECONDS) / STATE_SECONDS),
+            jax.nn.one_hot(jnp.asarray(obs.primitive_kind), PRIMITIVE_KINDS, dtype=f),
+            jax.nn.one_hot(jnp.asarray(obs.primitive_state), PRIMITIVE_STATES, dtype=f),
+            own(jnp.minimum(jnp.asarray(obs.hold_left, f), STATE_SECONDS) / STATE_SECONDS),
+            own(obs.throwing),
+            jax.nn.one_hot(jnp.asarray(obs.pickup_status), PICKUP_STATUSES, dtype=f),
+            jax.nn.one_hot(jnp.asarray(obs.conflict_flag), CONFLICT_FLAGS, dtype=f),
+            own(obs.conflict_rows),
+            own(obs.round_in_play),
+            own(obs.in_weapon_lower_zone),
+        ]
     return jnp.concatenate(parts, axis=-1)
 
 

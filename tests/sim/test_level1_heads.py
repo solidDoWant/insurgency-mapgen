@@ -20,7 +20,7 @@ from mapgen.sim.level1heads import (
     AIM_GOAL,
     AIM_MOVE,
     AIM_NONE,
-    HEAD_NAMES,
+    CHOICE_ORDER,
     HEAD_SIZES,
     HOLD_SECONDS,
     MASKED_LOGIT,
@@ -219,6 +219,32 @@ def test_sampled_choices_never_fall_on_a_masked_choice() -> None:
             assert np.take_along_axis(np.asarray(mask), picked[..., None], axis=-1).all()
         allowed = np.asarray(primitive_mask(c.aim))
         assert np.take_along_axis(allowed, np.asarray(c.primitive)[..., None], axis=-1).all()
+        held = np.asarray(hold_mask(c.primitive))
+        assert np.take_along_axis(held, np.asarray(c.primitive_hold)[..., None], axis=-1).all()
+        fired = np.asarray(fire_mask(masks["fire"], c.speed))
+        assert np.take_along_axis(fired, np.asarray(c.fire)[..., None], axis=-1).all()
+
+
+def test_a_sampled_sprint_never_fires(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen.sim import level1heads  # noqa: PLC0415
+
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    real = level1heads.head_masks
+
+    def open_sprint(o: Observation) -> dict[str, Any]:
+        masks = real(o)
+        return {**masks, "speed": jnp.ones_like(masks["speed"])}
+
+    monkeypatch.setattr(level1heads, "head_masks", open_sprint)
+    logits = _zero_logits(shape)
+    sprints = 0
+    for seed in range(30):
+        c = choose(obs, logits, jax.random.PRNGKey(seed))
+        sprint = np.asarray(c.speed) == SPRINT
+        sprints += int(sprint.sum())
+        assert not np.asarray(c.fire)[sprint].any()
+    assert sprints > 0
 
 
 def test_the_net_has_a_head_for_each_choice_and_none_with_the_switch_off() -> None:
@@ -432,8 +458,7 @@ def test_a_pickup_choice_needs_a_known_item() -> None:
 
 
 def test_the_heads_are_chosen_in_the_order_the_masks_need() -> None:
-    assert HEAD_NAMES.index("speed") < HEAD_NAMES.index("fire")
-    assert HEAD_NAMES.index("primitive") < HEAD_NAMES.index("primitive_hold")
+    assert CHOICE_ORDER[:8] == ("speed", "stance", "aim", "fire", "primitive", "primitive_hold", "reload", "throw")
     obs = _obs()
     shape = np.asarray(obs.alive).shape
     logits = _zero_logits(shape)

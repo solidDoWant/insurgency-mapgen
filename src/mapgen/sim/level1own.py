@@ -21,6 +21,9 @@ from mapgen.sim.jaxmotor import CROUCH_SECONDS, NO_PRIMITIVE, RAISE_SECONDS, STA
 from mapgen.sim.limits import SPRINT_ABOVE
 from mapgen.sim.movement import RUN_SPEED
 
+# The conflict rules of every learner in one compiled call.
+_resolve_all = jax.jit(jax.vmap(level0order.resolve))
+
 # `own_primitive_state`
 PRIMITIVE_NONE, PRIMITIVE_UNDER_WAY, PRIMITIVE_DONE = 0, 1, 2
 
@@ -66,9 +69,17 @@ class OwnTrack:
         self.sprint_time = np.zeros(shape, np.float32)
         self.last: Any = None
 
-    def advance(self, orders: Any, moved: Any, now: float, dt: float) -> None:
+    def advance(self, orders: Any, moved: Any, now: float, dt: float, died: Any = None) -> None:
         """Play one step of `dt` seconds that ended at `now`: `orders` (a `HeadOrders` of R x L arrays) and `moved`
-        (R x L: how far each learner went, in units)."""
+        (R x L: how far each learner went, in units). A learner in `died` (R x L) respawned in the step: its jump
+        is not movement, so its speed is zero and its timers start over."""
+        if died is not None:
+            died = np.asarray(died, bool)
+            moved = np.where(died, 0.0, np.asarray(moved))
+            self.crouch = np.where(died, False, self.crouch)
+            self.stance_until = np.where(died, 0.0, self.stance_until).astype(np.float32)
+            self.lowered_until = np.where(died, 0.0, self.lowered_until).astype(np.float32)
+            self.primitive = np.where(died, NO_PRIMITIVE, self.primitive).astype(np.int32)
         crouch = np.asarray(orders.crouch, bool)
         change = crouch != self.crouch
         seconds = np.where(crouch, CROUCH_SECONDS, STAND_UP_SECONDS)
@@ -77,6 +88,8 @@ class OwnTrack:
         self.speed = (np.asarray(moved) / dt).astype(np.float32)
         sprinting = self.speed > SPRINT_ABOVE
         self.sprint_time = np.where(sprinting, self.sprint_time + dt, 0.0).astype(np.float32)
+        if died is not None:
+            self.sprint_time = np.where(died, 0.0, self.sprint_time).astype(np.float32)
         self.lowered_until = np.where(sprinting, now + RAISE_SECONDS, self.lowered_until).astype(np.float32)
         prim = np.asarray(orders.primitive, np.int32)
         side = np.asarray(orders.primitive_side, np.int32)
@@ -87,8 +100,9 @@ class OwnTrack:
         self.primitive, self.primitive_side, self.primitive_hold = prim, side, hold
         self.last = orders
 
-    def read(self, now: float, position: Any, reload_left: Any, in_play: Any) -> OwnLevel0:
-        """What the bots know of their own level-0 state at `now`."""
+    def read(self, now: float, position: Any, reload_left: Any, in_play: Any, by_round: Any = None) -> OwnLevel0:
+        """What the bots know of their own level-0 state at `now`. `by_round` (R x L) is whether each bot's gun reloads
+        a round at a time."""
         shape = self.crouch.shape
         zero = np.zeros(shape, np.float32)
         changing = self.stance_until > now + 1e-6
@@ -99,7 +113,7 @@ class OwnTrack:
         state = np.where(on, np.where(done, PRIMITIVE_DONE, PRIMITIVE_UNDER_WAY), PRIMITIVE_NONE).astype(np.int32)
         left = np.where(on & ~done, self.primitive_hold - elapsed, 0.0).astype(np.float32)
         reload_left = np.asarray(reload_left, np.float32)
-        flag, rows = self._conflict(now, position, reload_left > 0)
+        flag, rows = self._conflict(now, position, reload_left > 0, by_round)
         return OwnLevel0(
             own_speed=jnp.asarray(self.speed / RUN_SPEED),
             own_crouch=jnp.asarray(self.crouch),
@@ -119,7 +133,7 @@ class OwnTrack:
             in_weapon_lower_zone=jnp.asarray(zero > 0),
         )
 
-    def _conflict(self, now: float, position: Any, reloading: Any) -> tuple[Any, Any]:
+    def _conflict(self, now: float, position: Any, reloading: Any, by_round: Any = None) -> tuple[Any, Any]:
         """The flag and the row one-hot level 0 gives the last order, for each learner. The rows read the bot's
         sprint time, its raised weapon and the reload under way; a bot has no throw or pickup under way here."""
         if self.last is None:
@@ -158,7 +172,9 @@ class OwnTrack:
         ctx = level0order.OrderContext(
             now=jnp.full(n, now, jnp.float32),
             position=flat(position, 3),
-            round_by_round=jnp.zeros(n, jnp.bool_),
+            round_by_round=(
+                jnp.zeros(n, jnp.bool_) if by_round is None else jnp.asarray(np.asarray(by_round, bool).reshape(n))
+            ),
             weapon_lowered=jnp.asarray((self.lowered_until > now).reshape(n)),
             draw_ready_at=jnp.zeros(n, jnp.float32),
             throw_point=jnp.zeros((n, 3), jnp.float32),
@@ -168,7 +184,7 @@ class OwnTrack:
             throw_area=jnp.full(n, -1, jnp.int32),
             reloading=jnp.asarray(np.asarray(reloading).reshape(n)),
         )
-        _, flag, rows = jax.vmap(level0order.resolve)(order, ctx)
+        _, flag, rows = _resolve_all(order, ctx)
         shape = self.crouch.shape
         return flag.reshape(shape), rows.reshape(*shape, level0order.ROW_WIDTH)
 

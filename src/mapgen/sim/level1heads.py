@@ -238,7 +238,7 @@ def scripted_choices(obs: Observation) -> Choices:
         speed=jnp.where(run, RUN, 0).astype(jnp.int32),
         stance=jnp.asarray(intent.crouch, jnp.int32),
         aim=aim.astype(jnp.int32),
-        fire=jnp.asarray(intent.fire, jnp.int32),
+        fire=(jnp.asarray(intent.fire, bool) & _fire_lasting(obs, shape)[..., 1]).astype(jnp.int32),
         primitive=primitive_choice.astype(jnp.int32),
         primitive_hold=zero,
         reload=jnp.asarray(intent.reload, jnp.int32),
