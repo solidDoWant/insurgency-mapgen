@@ -29,6 +29,8 @@ _ARMOUR_AT: Final = _COUNTS + len(ENGAGEMENT_CLASSES)
 _LOSS_STREAM: Final = 6
 # The reader of the events that level 2's commander is.
 COMMANDER: Final = "commander"
+# The reader of the events that level 1's ally kit columns are, after the share delay of the team channel.
+ALLIES: Final = "allies"
 
 
 def kit_stats(counts: Any, engagement: Sequence[int], armour: Sequence[int]) -> np.ndarray[Any, Any]:
@@ -62,10 +64,12 @@ def kit_events(before: Any, after: Any, spawned: Any, resupplied: Any) -> np.nda
 @dataclass
 class _Reader:
     """How far one reader of the events got: the index of its next event (counted from the first ever queued) and
-    each bot's last report it got, zeros for a bot with none yet."""
+    each bot's last report it got, zeros for a bot with none yet. `sent_at` is when that report was sent, -1 for a bot
+    with none yet."""
 
     cursor: int
     delivered: np.ndarray[Any, Any]
+    sent_at: np.ndarray[Any, Any]
 
 
 @dataclass
@@ -93,7 +97,7 @@ class KitReports:
 
     def __post_init__(self) -> None:
         shape = (self.rounds, self.players, KIT_REPORT_WIDTH)
-        self.views = {name: _Reader(0, np.zeros(shape, np.float32)) for name in self.readers}
+        self.views = {name: _Reader(0, np.zeros(shape, np.float32), np.full(shape[:2], -1.0)) for name in self.readers}
 
     def send(self, time: float, stats: Any, spawned: Any, resupplied: Any, drop: float) -> np.ndarray[Any, Any]:
         """Queue the events of the bots whose kit report goes out at `time`; returns which bots sent one. A bot
@@ -118,12 +122,24 @@ class KitReports:
             if time + delay > now + 1e-6:
                 break
             view.delivered = np.where(kept[..., None], stats, view.delivered)
+            view.sent_at = np.where(kept, time, view.sent_at)
             view.cursor += 1
         done = min(v.cursor for v in self.views.values()) - self.first
         if done > 0:
             del self.queue[:done]
             self.first += done
         return view.delivered
+
+    def known(self, reader: str) -> np.ndarray[Any, Any]:
+        """R x P: whether `reader` got a report of the bot yet, as of its last `deliver`."""
+        known: np.ndarray[Any, Any] = self.views[reader].sent_at >= 0.0
+        return known
+
+    def report_age(self, reader: str, now: float) -> np.ndarray[Any, Any]:
+        """R x P: the seconds since the report in `reader`'s view was sent; 0 for a bot with none yet."""
+        sent = self.views[reader].sent_at
+        age: np.ndarray[Any, Any] = np.where(sent >= 0.0, now - sent, 0.0)
+        return age
 
     def save(self, arrays: dict[str, np.ndarray[Any, Any]], prefix: str) -> dict[str, Any]:
         """Put the arrays of this state into `arrays` under `prefix`; returns the rest, JSON-ready."""
@@ -134,6 +150,7 @@ class KitReports:
         cursors = {}
         for name in self.readers:
             arrays[f"{prefix}.reader.{name}.delivered"] = self.views[name].delivered.copy()
+            arrays[f"{prefix}.reader.{name}.sent_at"] = self.views[name].sent_at.copy()
             cursors[name] = self.views[name].cursor
         return {
             "batches": self.batches,
@@ -153,7 +170,8 @@ class KitReports:
         ]
         for name in self.readers:
             delivered = arrays[f"{prefix}.reader.{name}.delivered"].copy()
-            self.views[name] = _Reader(int(info["cursors"][name]), delivered)
+            sent_at = arrays[f"{prefix}.reader.{name}.sent_at"].copy()
+            self.views[name] = _Reader(int(info["cursors"][name]), delivered, sent_at)
 
 
-__all__ = ["COMMANDER", "KIT_REPORT_WIDTH", "KitReports", "kit_events", "kit_stats", "reported_counts"]
+__all__ = ["ALLIES", "COMMANDER", "KIT_REPORT_WIDTH", "KitReports", "kit_events", "kit_stats", "reported_counts"]

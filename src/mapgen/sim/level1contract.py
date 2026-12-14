@@ -1,7 +1,8 @@
 """The input columns of level 1 that the level-2 contract and the loadout inputs fill later.
 
 With `Level1Config.contract` on, the observation holds these fields at their final width, all 0 until the
-parts that fill them exist. With it off, none of them exist. The widths are fixed here so that a network built
+parts that fill them exist (the ally kit columns are filled from the `kit` report events, see `mapgen.sim.kitreport`).
+With it off, none of them exist. The widths are fixed here so that a network built
 for them keeps its input shape when the values arrive.
 """
 
