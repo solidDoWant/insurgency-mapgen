@@ -26,8 +26,11 @@ from typing import Any, Final
 import networkx as nx
 import numpy as np
 
-GOALS: Final = ("move", "take", "hold", "leave")
-UTILITY_KINDS: Final = ("frag", "smoke", "flash")
+from mapgen.sim.ordercontract import GOAL_MOVE, GOAL_NAMES, UTILITY_FRAG, UTILITY_NAMES
+
+# The goal and utility kinds an order can name, from the shared order schema; no kind (None) is no order.
+GOALS: Final = GOAL_NAMES[GOAL_MOVE:]
+UTILITY_KINDS: Final = UTILITY_NAMES[UTILITY_FRAG:]
 WAYPOINTS: Final = 3
 # Units off the route beyond which the waypoints lead back to it by the shortest path (a starting value).
 ROUTE_REJOIN: Final = 512.0

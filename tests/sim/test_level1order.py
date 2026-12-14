@@ -23,6 +23,20 @@ from mapgen.sim.level1exam import Task, give_orders, group_inputs, task_order
 from mapgen.sim.level1order import GoalOrder, HeldOrder, OrderError, hold_order, next_waypoints, shortest_path
 from mapgen.sim.level1run import settings_of
 from mapgen.sim.level1setupvalue import setup_inputs
+from mapgen.sim.ordercontract import (
+    GOAL_HOLD,
+    GOAL_KINDS,
+    GOAL_LEAVE,
+    GOAL_MOVE,
+    GOAL_NAMES,
+    GOAL_NONE,
+    GOAL_TAKE,
+    UTILITY_FLASH,
+    UTILITY_FRAG,
+    UTILITY_NAMES,
+    UTILITY_NONE,
+    UTILITY_SMOKE,
+)
 from mapgen.sim.policy import TeamOrders
 from tests.sim.test_level1env import _config, _goto, _region_map, _tables
 
@@ -261,3 +275,12 @@ def test_a_stage_without_a_fixed_urgency_samples_it() -> None:
 def test_a_stage_urgency_outside_zero_to_one_is_refused(urgency: float) -> None:
     with pytest.raises(Level1EnvError, match="task_urgency"):
         Level1Config(task_urgency=urgency)
+
+
+def test_the_order_names_follow_the_shared_kind_numbers() -> None:
+    names = {GOAL_MOVE: "move", GOAL_TAKE: "take", GOAL_HOLD: "hold", GOAL_LEAVE: "leave"}
+    assert {kind: GOAL_NAMES[kind] for kind in names} == names
+    assert GOAL_NAMES[GOAL_NONE] == "none"
+    utilities = {UTILITY_FRAG: "frag", UTILITY_SMOKE: "smoke", UTILITY_FLASH: "flash", UTILITY_NONE: "none"}
+    assert {kind: UTILITY_NAMES[kind] for kind in utilities} == utilities
+    assert len(GOAL_NAMES) == GOAL_KINDS
