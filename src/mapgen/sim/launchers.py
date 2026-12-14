@@ -17,10 +17,11 @@ display name. A row holds:
   impact damage curve (damage by impact speed). An imported curve is replaced, not mixed, by a round's own;
 - ``arming``: the theater's delay (seconds) and the distance flown in it (units): delay times start speed.
 
-Every number read from the theater names its theater file and key path. A value the theater lacks is either an
-``interim`` fact from the operator's static read of the server library (gravity, no arming of rockets), with its
-source, or a named gap with the operator issue that asks for it (`OPS_ISSUE`). The table holds no sway or free
-aim numbers: no mechanic uses them. The document holds numbers, names and key paths, never theater text
+Every number read from the theater names its theater file and key path. A value the theater lacks is either a
+fact from the operator's static read of the server library (gravity, no arming of rockets), with its source,
+or a named gap with the operator issue that asks for it (`OPS_ISSUE`). An ``interim`` fact is a static read that
+a live run on that issue must still confirm. The table holds no sway or free aim numbers: no mechanic uses
+them. The document holds numbers, names and key paths, never theater text
 (principle 1), and the same theater gives the same bytes.
 
 ``python -m mapgen.sim.launchers <entry theater> [<base dir> ...]`` rewrites `TABLE_FILE`; the entry's own
@@ -68,10 +69,7 @@ OVERRIDE_KEYS: Final = ("ammo_type_override", "explosive_override", "maxcarry_ov
 # A curve a round sets replaces the imported one whole.
 WHOLE_BLOCKS: Final = frozenset({"impactdamage"})
 LIBRARY_SHA256: Final = "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483"
-SOURCE: Final = (
-    f"operator static read of the server library (sha256 {LIBRARY_SHA256}), "
-    "issue 3114 comment 7681618175 and issue 3121"
-)
+SOURCE: Final = f"operator static read of the server library (sha256 {LIBRARY_SHA256}), issue 3114 comment 7681618175"
 SV_GRAVITY: Final = 800
 GAPS: Final = {
     "switch_time": "not measured yet: seconds to switch to or from the launcher",
@@ -101,8 +99,12 @@ def _cell(node: Node, value: float | int | str) -> dict[str, object]:
     return {"file": node.file, "key": "/".join(node.path), "value": value}
 
 
+def _static_read(value: float | int | bool, note: str) -> dict[str, object]:
+    return {"value": value, "source": SOURCE, "note": note}
+
+
 def _interim(value: float | int | bool, note: str) -> dict[str, object]:
-    return {"value": value, "interim": True, "source": SOURCE, "note": note}
+    return {**_static_read(value, note), "interim": True}
 
 
 def _numbers(block: Node | None, only: tuple[str, ...] | None = None) -> dict[str, object]:
@@ -155,12 +157,14 @@ def _arming(entity: Node | None, projectile: dict[str, object], gaps: dict[str, 
     delay = entity.child("armdelay")
     delay_value = _number(delay.value) if delay is not None else None
     if entity.leaf("entity_class") == "rocket":
-        projectile["gravity"] = _interim(0, "a rocket flies with no gravity unless the theater sets RocketGravity")
-        arming["on_touch"] = _interim(True, "a rocket explodes on any touch and has no arming delay")
+        projectile["gravity"] = _static_read(0, "a rocket flies with no gravity unless the theater sets RocketGravity")
+        arming["on_touch"] = _static_read(True, "a rocket explodes on any touch and has no arming delay")
         for name in ("arming_from_launch", "grenade_drag", "inside_arming_distance"):
             del gaps[name]
         return arming
-    projectile["gravity"] = _interim(SV_GRAVITY, "a grenade round falls under sv_gravity (units per second squared)")
+    projectile["gravity"] = _static_read(
+        SV_GRAVITY, "a grenade round falls under sv_gravity (units per second squared)"
+    )
     if delay is not None and delay_value is not None:
         arming["delay"] = _cell(delay, delay_value)
         speed = projectile.get("rocketstartspeed")
@@ -264,8 +268,9 @@ def document(theater: Theater) -> dict[str, Any]:
         "method": (
             "A row is a launcher as configured: the weapon with one upgrade's overrides. Every number is read "
             "from the merged server theater at the file and key beside it. The arming distance is ArmDelay "
-            "times RocketStartSpeed. An interim fact is a static read of the server library; a gap is not known "
-            "yet and names its operator issue."
+            "times RocketStartSpeed. A fact with a source is the operator's static read of the server library. "
+            "An interim fact is a static read that a live run on the operator issue must still confirm. "
+            "A gap is not known yet and names its operator issue."
         ),
         "launchers": dict(sorted(rows.items())),
     }

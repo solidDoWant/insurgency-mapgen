@@ -1409,7 +1409,8 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
         claims = (f"issue:{n}",) + ((f"pr:{draft}",) if draft else ())
         # A draft sent back for more work is a rework of a PR already written, not new work: it goes ahead of
         # new issues and outside the new-work cap, so a review's send-back doesn't wait behind fresh starts.
-        sent_back = bool(todo_draft and handed_back not in ("question", "blocked"))
+        # That holds after a question or blocked handoff too: the work is still on the existing draft.
+        sent_back = bool(todo_draft)
         add(Job(key, "issue-worker", 4 if sent_back else 5, issue_sort(n),
                 f"sent back: rework of PR #{draft}" if sent_back
                 else f"ready ({tier_note}, {crit}, unblocks {deps.get(n, 0)})",
