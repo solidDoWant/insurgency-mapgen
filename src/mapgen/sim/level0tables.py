@@ -165,7 +165,10 @@ def region_hull_field(
     m, bounds = region, region.bounds
     if mesh is None or bounds is None:
         return None
-    key = (m.name, m.area_ids, honour_no_hull) if not low_cover else (m.name, m.area_ids, honour_no_hull, "cover")
+    assert source is not None
+    key: tuple[Any, ...] = (m.name, m.area_ids, honour_no_hull, source.digest)
+    if low_cover:
+        key += ("cover",)
     if key not in _FIELDS:
         box = np.concatenate([bounds[:, :2].min(axis=0), bounds[:, 2:].max(axis=0)]).astype(np.float64)
         box += np.array([-1.0, -1.0, 1.0, 1.0]) * hullfield.PAD
@@ -376,7 +379,7 @@ def map_tables(config: Level0Config) -> MapTables:
     maps = tuple(config.maps())
     shape = table_shape(config)
     cache_key = (
-        _maps_fingerprint(maps),
+        _maps_fingerprint(maps, config.region_sources),
         shape,
         config.region_sources is None,
         config.honour_no_hull,
@@ -423,7 +426,7 @@ def map_tables(config: Level0Config) -> MapTables:
     return tables
 
 
-def _maps_fingerprint(maps: tuple[MicroMap | Region, ...]) -> bytes:
+def _maps_fingerprint(maps: tuple[MicroMap | Region, ...], sources: Mapping[str, RegionSource] | None = None) -> bytes:
     """A digest of the maps' contents: equal maps give equal bytes even when the objects are new."""
     digest = hashlib.sha256()
     for m in maps:
@@ -436,4 +439,6 @@ def _maps_fingerprint(maps: tuple[MicroMap | Region, ...]) -> bytes:
                 digest.update(np.ascontiguousarray(table).tobytes())
         digest.update(repr(getattr(m, "area_ids", None)).encode())
         digest.update(repr(getattr(m, "edge_kinds", None)).encode())
+        source = None if sources is None or not isinstance(m, Region) else sources.get(m.map_name)
+        digest.update(b"-" if source is None else source.digest.encode())
     return digest.digest()
