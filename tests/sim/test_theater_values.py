@@ -299,9 +299,8 @@ def test_the_baseline_kit_weapons_take_the_tug_theater_values_and_wait_for_measu
     gun = GUNS[weapon]
     assert gun.cycle == pytest.approx(60 / rpm)
     assert (gun.magazine, gun.spares) == (magazine, spares)
-    # The rack measurement gave the empty reloads of the puppets' four kit rifles and submachine guns only.
-    empty_measured = weapon in {"weapon_m16a4", "weapon_mk18", "weapon_m14", "weapon_mp5"}
-    assert gun.missing() == (("chamber", "tactical") if empty_measured else ("chamber", "tactical", "empty"))
+    # The reloads and the rack of every weapon of `TUG_TIMES` are measured, so the gun waits for nothing.
+    assert gun.missing() == ()
 
 
 @pytest.mark.parametrize(("weapon", "rpm"), [("weapon_m4a1", 740), ("weapon_m249", 775), ("weapon_ump45", 600)])

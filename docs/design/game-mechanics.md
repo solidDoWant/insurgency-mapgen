@@ -205,8 +205,8 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_ak74` | `penetrationdamage/0` | 1 (`545x39`) | 1 (`545x39`) |  |
 | weapon_ammo | `weapon_ak74` | `penetrationdamage/100` | 0.5 (`545x39`) | 0.5 (`545x39`) |  |
 | weapon_ammo | `weapon_ak74` | `penetrationdamage/200` | 0.1 (`545x39`) | 0.1 (`545x39`) |  |
-| weapon_ammo | `weapon_ak74` | `penetrationpower/10` | 250 (`545x39`) | 150 (`545x39`) |  |
-| weapon_ammo | `weapon_ak74` | `penetrationpower/8000` | 200 (`545x39`) | 90 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `penetrationpower/10` | 150 (`545x39`) | 150 (`545x39`) |  |
+| weapon_ammo | `weapon_ak74` | `penetrationpower/8000` | 90 (`545x39`) | 90 (`545x39`) |  |
 | weapon_ammo | `weapon_ak74` | `suppressionincrement` | 30 (`545x39`) | 30 (`545x39`) |  |
 | weapon_ammo | `weapon_akm` | `carry` | 12 (`762x38_box`) | 12 (`762x38_box`) |  |
 | weapon_ammo | `weapon_akm` | `damage/10` | 100 (`762x38_box`) | 100 (`762x38_box`) |  |
@@ -595,7 +595,7 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_ak74` | `ballistics/bulletcount` | 1 | 1 |  |
 | weapons | `weapon_ak74` | `ballistics/maxrange` | 10000 | 10000 |  |
 | weapons | `weapon_ak74` | `ballistics/spread` | 0.2 0.2 0.2 | 0.2 0.2 0.2 |  |
-| weapons | `weapon_ak74` | `ballistics/spread_frac_lean` | not read | not read |  |
+| weapons | `weapon_ak74` | `ballistics/spread_frac_lean` | unset | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
 | weapons | `weapon_ak74` | `rounds_per_minute` | 650 | 650 |  |
 | weapons | `weapon_ak74` | `sway/sway_radius_crouch_frac` | 0.4 | 0.4 |  |
 | weapons | `weapon_ak74` | `sway/sway_radius_stand_frac` | 1 | 1 |  |

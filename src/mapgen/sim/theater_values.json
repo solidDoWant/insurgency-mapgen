@@ -2565,7 +2565,7 @@
         "file": "base_common_ammo.theater",
         "key": "ammo/545x39/penetrationpower/10",
         "state": "set",
-        "value": 250
+        "value": 150
       },
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
@@ -2582,7 +2582,7 @@
         "file": "base_common_ammo.theater",
         "key": "ammo/545x39/penetrationpower/8000",
         "state": "set",
-        "value": 200
+        "value": 90
       },
       "tug": {
         "file": "theater_tug_39_base_common_ammo.theater",
@@ -9197,13 +9197,23 @@
     },
     {
       "definition": "weapon_ak74",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "key": "weapons/weapon_ak74/ballistics/spread_frac_lean",
+        "state": "unset"
       },
       "tug": {
-        "state": "not_read"
+        "key": "weapons/weapon_ak74/ballistics/spread_frac_lean",
+        "state": "unset"
       }
     },
     {
