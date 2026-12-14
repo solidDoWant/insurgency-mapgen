@@ -54,3 +54,11 @@ def test_a_split_stage_decides_to_skip_before_it_waits_in_the_memory_gate() -> N
             continue
         assert command.index("fast-lane.sh") < command.index("stage-memory.sh"), name
         assert "MEMORY_GATE_FIRST=unit" in command, name
+
+
+def test_every_memory_gated_pull_request_stage_plans_at_its_pull_request_peak() -> None:
+    stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
+    gated = [n for n, s in stages.items() if "MEMORY_GATE_FIRST=unit" in s.get("run-pull-request", "")]
+    assert "unit" in gated
+    for name in gated:
+        assert "MEMORY_GATE_PLAN=pull-request" in stages[name]["run-pull-request"], name

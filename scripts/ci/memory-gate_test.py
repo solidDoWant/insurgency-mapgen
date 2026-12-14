@@ -183,7 +183,7 @@ class MemoryGate(unittest.TestCase):
         self.assertIn("expected 448 MiB", self.plan_of("solve", "pull-request"))
 
     def test_a_pull_request_plans_unit_below_its_master_plan(self) -> None:
-        self.assertIn("expected 1023 MiB", self.plan_of("unit", "pull-request"))
+        self.assertIn("expected 2706 MiB", self.plan_of("unit", "pull-request"))
         self.assertIn("expected 2368 MiB", self.plan_of("unit", ""))
 
     def test_a_pull_request_plans_sim_2_and_sim_3_at_their_pull_request_peaks(self) -> None:

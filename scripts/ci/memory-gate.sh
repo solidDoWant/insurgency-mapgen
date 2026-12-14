@@ -88,10 +88,10 @@ expected_seconds() {
 # A pull request run (MEMORY_GATE_PLAN=pull-request) runs only a few files of a stage, one at a time, so its peak is
 # far below the master peak above. A stage plans the highest peak its `::: stage-table` line showed in its last five
 # pull request runs, plus 10% (rounded up); a stage with no such run keeps its master plan (`sim-8` and `solve` had none).
-# `sim-3` and `sim-slow-2` had one run, `sim-10` three, `sim-pipeline` and `sim-slow-3` four. `unit` plans the 929 MiB
-# it peaked at in a run that selected only `tests/ci`, plus 10%: the other `unit` lines include the stages that started
-# beside it, and its master plan of 2,368 MiB is for the whole suite. The runs: the `insurgency-mapgen-pull-request-`
-# runs from 2026-12-14 04:26Z to 10:05Z. docs/dev/ci-fast-lane.md says how to refresh this table.
+# `sim-3` and `sim-slow-2` had one run, `sim-10` three, `sim-pipeline` and `sim-slow-3` four. `unit` plans the 2,460 MiB
+# the gate sampled for the `unit` stage alone in a run whose selection reached sim-adjacent unit tests, plus 10%; its
+# stage-table line is not used, since it includes the stages that started beside it. The runs: the
+# `insurgency-mapgen-pull-request-` runs from 2026-12-14 04:26Z to 10:05Z. docs/dev/ci-fast-lane.md says how to refresh this table.
 pull_request_mib() {
 	case $1 in
 	sim) echo 2360 ;;
@@ -109,7 +109,7 @@ pull_request_mib() {
 	sim-slow-3) echo 2382 ;;
 	sim-2) echo 659 ;;
 	sim-3) echo 594 ;;
-	unit) echo 1023 ;;
+	unit) echo 2706 ;;
 	*) echo 0 ;;
 	esac
 }
