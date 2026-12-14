@@ -839,7 +839,11 @@ class CurriculumTrainer:
             step += count
             local += count
             capped = self._at_cap(decl, entry, local)
-            checkpoint = local % self.checkpoint_every == 0 or capped or stop is not None
+            # A stop request checkpoints at the current step, on or off the checkpoint grid; a resume starts there.
+            asked = self.stop.is_set()
+            if asked:
+                print(f"stop requested at step {step}; stopping after this iteration", file=sys.stderr)
+            checkpoint = local % self.checkpoint_every == 0 or capped or stop is not None or asked
             if not checkpoint:
                 self._log_between(decl, env, step, local)
                 continue

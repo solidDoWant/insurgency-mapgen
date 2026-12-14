@@ -131,7 +131,9 @@ def train_curriculum(
         trainer.stop.set()
         beat.stopping()
 
+    # SIGINT is set explicitly: a run started as a background job of a non-interactive shell inherits SIG_IGN for it.
     previous = signal.signal(signal.SIGTERM, stop_requested)
+    previous_int = signal.signal(signal.SIGINT, stop_requested)
     try:
         with beat:
             trainer.heartbeat = beat
@@ -140,3 +142,4 @@ def train_curriculum(
             return result
     finally:
         signal.signal(signal.SIGTERM, previous)
+        signal.signal(signal.SIGINT, previous_int)

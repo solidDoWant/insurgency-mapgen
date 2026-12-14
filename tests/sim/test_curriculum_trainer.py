@@ -1497,3 +1497,32 @@ def test_only_a_stage_that_gives_a_fingerprint_gets_a_sidecar(tmp_path: Path) ->
     names = sorted(p.name for p in (tmp_path / "checkpoints").glob("*.fingerprint.json"))
     assert names == ["step-00000002.fingerprint.json", "step-00000004.fingerprint.json"]
     assert json.loads((tmp_path / "checkpoints" / names[0]).read_text())["layout"] == {"steps": 2}
+
+
+@dataclass
+class StopsAt(Synthetic):
+    """A stage that asks its run to stop during the step numbered `stop_step`."""
+
+    stop_step: int = 3
+    run: CurriculumTrainer | None = None
+
+    def step(self, state: Any, step: int) -> Any:
+        if state["steps"] + 1 == self.stop_step and self.run is not None:
+            self.run.stop.set()
+        return super().step(state, step)
+
+
+def test_a_stop_requested_between_checkpoints_saves_a_checkpoint_at_the_next_step_and_resumes_from_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = StopsAt([0.5, 0.9, 0.9, 0.9], stop_step=3)
+    run = CurriculumTrainer(tmp_path, {"one": env}, stages=(_stage("one"),), checkpoint_every=EVERY)
+    env.run = run
+    result = run.run()
+    assert result.stopped == "stopped at a checkpoint; run again to resume"
+    assert result.step == 3
+    assert sorted(p.name for p in (tmp_path / "checkpoints").glob("*")) != []
+    assert "stop requested at step 3; stopping after this iteration" in capsys.readouterr().err
+    resumed = Synthetic([0.5, 0.9, 0.9, 0.9])
+    CurriculumTrainer(tmp_path, {"one": resumed}, stages=(_stage("one"),), checkpoint_every=EVERY).run()
+    assert json.loads(resumed.starts[0])["steps"] == 3  # type: ignore[arg-type]
