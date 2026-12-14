@@ -5,6 +5,10 @@ SHELL = /usr/bin/env bash -o pipefail
 # fails when uv.lock is out of date with pyproject.toml instead of rewriting it).
 UV_RUN := uv run --locked
 
+# The stock checkpoint maps, space separated. The workshop ladder maps are a training-only role and stay out of
+# the corpus ranges.
+STOCK_MAP_NAMES = $(shell $(UV_RUN) python -c 'from mapgen.corpus.roles import STOCK_MAPS; print(*STOCK_MAPS)')
+
 # pytest cuts its `FAILED` summary lines to the terminal width; a wide one keeps every node ID whole
 # for the master guard, which reads them.
 export COLUMNS ?= 400
@@ -527,7 +531,7 @@ test-scripts: ## Run the tests of the agent, CI and check scripts (the three slo
 test: test-py test-scripts ## Run the unit and property tests (corpus tests excluded), plus the tests of the agent, CI and check scripts.
 
 .PHONY: corpus-check
-corpus-check: ## Run the corpus tests against the official corpus (MAPGEN_CORPUS, default /workspace/corpus; MAPS="a_coop b_coop" for some maps). Skips with a message when the corpus is missing. Needs MAPGEN_LIVE_TESTS=1 in the environment (agents may set it for this target only).
+corpus-check: ## Run the corpus tests against the official corpus (MAPGEN_CORPUS, default /workspace/corpus; MAPS="a_coop b_coop" for some maps; the default is the 13 stock maps, so name a workshop map with MAPS). Skips with a message when the corpus is missing. Needs MAPGEN_LIVE_TESTS=1 in the environment (agents may set it for this target only).
 	@[ "$${MAPGEN_LIVE_TESTS:-}" = 1 ] || { echo "corpus-check: the corpus tests skip unless MAPGEN_LIVE_TESTS=1 is set: run 'MAPGEN_LIVE_TESTS=1 make corpus-check'" >&2; exit 1; }
 	MAPGEN_CORPUS_MAPS="$(MAPS)" $(CAPPED_PYTEST) -m corpus --durations=0
 
@@ -536,8 +540,8 @@ dashboard-shots: ## Save full-page PNGs of the dashboard at 1920 and 1440 px: ma
 	./scripts/screenshot-dashboard.sh $(RUN) $(OUT)
 
 .PHONY: corpus-ranges
-corpus-ranges: ## Rewrite src/mapgen/generate/corpus_ranges.json (the ranges the prompts quote) from the corpus on the VM: runs `mapgen corpus run` into build/corpus-run first. Commit the result.
-	$(UV_RUN) mapgen corpus run --out build/corpus-run
+corpus-ranges: ## Rewrite src/mapgen/generate/corpus_ranges.json (the ranges the prompts quote) from the stock maps of the corpus on the VM: runs `mapgen corpus run` into build/corpus-run first. Commit the result.
+	$(UV_RUN) mapgen corpus run --out build/corpus-run --maps $(STOCK_MAP_NAMES)
 	$(UV_RUN) python -m mapgen.generate.corpus_ranges build/corpus-run/metrics.json
 
 .PHONY: build-check

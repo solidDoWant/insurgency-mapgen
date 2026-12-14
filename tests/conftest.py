@@ -17,6 +17,7 @@ from hypothesis import settings
 from mapgen.analyze.cache import cache_from_environment
 from mapgen.corpus import CORPUS_ENV, default_corpus_dir
 from mapgen.corpus.manifest import MANIFEST_NAME, read_manifest
+from mapgen.corpus.roles import STOCK_MAPS
 from tests import compile_budget
 
 pytest_plugins = ["tests.worker_exit"]
@@ -128,15 +129,20 @@ def corpus_dir() -> Path:
     return corpus
 
 
-@pytest.fixture(scope="session")
-def corpus_maps(corpus_dir: Path) -> list[str]:
-    """The corpus maps to run on: those named in $MAPGEN_CORPUS_MAPS, else every map the manifest lists."""
-    listed = sorted({item.map_name for item in read_manifest(corpus_dir)})
-    wanted = os.environ.get(MAPS_ENV, "").split()
+def select_corpus_maps(corpus: Path, wanted: list[str]) -> list[str]:
+    """The corpus maps to run on: those in `wanted` (stock or workshop), else the stock maps the manifest lists.
+    The workshop maps are a training-only role; their numbers are not the stock maps' facts."""
+    listed = sorted({item.map_name for item in read_manifest(corpus)})
     unknown = sorted(set(wanted) - set(listed))
     if unknown:
         pytest.fail(f"{MAPS_ENV} names maps the corpus doesn't have: {', '.join(unknown)}")
-    return [name for name in listed if not wanted or name in wanted]
+    return [name for name in listed if (name in wanted if wanted else name in STOCK_MAPS)]
+
+
+@pytest.fixture(scope="session")
+def corpus_maps(corpus_dir: Path) -> list[str]:
+    """The corpus maps to run on: those named in $MAPGEN_CORPUS_MAPS, else the stock maps (`select_corpus_maps`)."""
+    return select_corpus_maps(corpus_dir, os.environ.get(MAPS_ENV, "").split())
 
 
 @pytest.fixture(scope="session")
