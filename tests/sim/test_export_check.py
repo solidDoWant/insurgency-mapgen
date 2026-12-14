@@ -84,12 +84,14 @@ def test_the_in_solid_count_is_split_by_the_source_of_the_face_that_holds_the_po
     report = check_export(_sim((50, 0), (250, 0), (270, 0), (500, 0)), mesh, {})
     assert report["checks"]["in_solid"]["count"] == 3
     assert report["in_solid_sources"] == {"func_brush": 2, "world": 1}
+    assert sum(report["in_solid_sources"].values()) == report["checks"]["in_solid"]["count"]
 
 
-def test_a_mesh_without_source_names_gives_an_empty_breakdown() -> None:
+def test_a_mesh_without_source_names_counts_every_point_as_unattributed() -> None:
     report = check_export(_sim((100, 0)), _box(0, 200, -10, 30), {})
     assert report["checks"]["in_solid"]["count"] == 1
-    assert report["in_solid_sources"] == {}
+    assert report["in_solid_sources"] == {"unattributed": 1}
+    assert sum(report["in_solid_sources"].values()) == report["checks"]["in_solid"]["count"]
 
 
 def test_the_in_solid_failure_line_names_the_sources_largest_first() -> None:

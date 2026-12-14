@@ -9,7 +9,8 @@ For each nav area centre the check reads the mesh:
   `FLOOR_REACH_DOWN` (the reach the region sampler trusts) from the area's height.
 
 `in_solid_sources` breaks the `in_solid` count down by what the first face that a ray from the point meets belongs
-to (`CollisionMesh.face_sources`); it is empty when the mesh has no such names.
+to (`CollisionMesh.face_sources`). Points it cannot name, all of them when the mesh has no such names, count as
+`unattributed`, so the split always adds up to the `in_solid` count.
 
 The report also holds the map's `unknown_classes`, the brush entity classes the exporter neither keeps as solid
 nor knows to leave out (`mapgen.geometry.collision.unknown_brush_classes`).
@@ -59,6 +60,9 @@ def check_export(sim: SimMap, mesh: CollisionMesh, unknown_classes: Mapping[str,
     if mesh.face_sources is not None:
         for source in mesh.face_sources[inside[inside >= 0]]:
             sources[str(source)] = sources.get(str(source), 0) + 1
+    unattributed = int((inside >= 0).sum()) - sum(sources.values())
+    if unattributed > 0:
+        sources["unattributed"] = unattributed
     counts = {
         "no_floor": int((~found | (floor < centres[:, 2] - HULL_HEIGHT)).sum()),
         "in_solid": int((inside >= 0).sum()),
