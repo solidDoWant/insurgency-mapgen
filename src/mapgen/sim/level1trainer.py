@@ -123,6 +123,9 @@ DISCOUNT_HORIZON_SECONDS: Final = 10.0
 ADVANTAGE_HORIZON_SECONDS: Final = 2.0
 
 
+SHARE_MODES: Final = ("none", "local", "team")
+
+
 @dataclass(frozen=True)
 class Rewards:
     """The weights of the reward terms (the starting values of the design; a run records them)."""
@@ -137,6 +140,12 @@ class Rewards:
     # seen by the bot, or one that sees an enemy the bot sees) or "team" (every living teammate).
     share_mode: str = "team"
     share_radius: float = 1500.0  # units
+
+    def __post_init__(self) -> None:
+        if self.share_mode not in SHARE_MODES:
+            raise ValueError(f"unknown share_mode {self.share_mode!r}; use one of {SHARE_MODES}")
+        if not self.share_radius >= 0.0:
+            raise ValueError(f"share_radius must be 0 or more, got {self.share_radius}")
 
 
 @dataclass(frozen=True)
@@ -377,8 +386,6 @@ def bot_rewards(info: Any, rewards: Rewards, *, many: bool) -> np.ndarray[Any, A
         others = living[:, None, :] & ~np.eye(damage.shape[1], dtype=bool)[None]
         if rewards.share_mode == "local":
             others = others & living[:, :, None] & _same_fight(info, rewards.share_radius)
-        elif rewards.share_mode != "team":
-            raise ValueError(f"unknown share_mode {rewards.share_mode!r}")
         total = (damage[:, None, :] * others).sum(axis=2)
         count = others.sum(axis=2)
         own = damage + rewards.team_share * np.where(count > 0, total / np.maximum(count, 1), 0.0)

@@ -2046,11 +2046,16 @@ class Level1Env:
         # A death takes the health the bot had left, so a bot hit for 60 and then killed loses 100 in all.
         drop = np.maximum(health - np.asarray(self.batch.state["health"]), 0.0)[:, players]
         memory = self.batch.hook_state[self.batch.hooks.index(self._memory)]
-        seen = np.asarray(memory["last_tick"]) == int(self.batch.tick)  # R x P x P: player i sees player j now
+        seen = np.asarray(memory["last_tick"]) == int(self.batch.tick)  # R x P x P: player i sees an enemy j now
+        # The sight memory tracks enemies only, so teammate sight comes from the batch's own test.
+        tick = self.batch.tick
+        mate_sight = np.asarray(jax.vmap(lambda one: self.batch.teammate_sight(one, tick))(self.batch.state))
+        living = np.asarray(self.batch.state["alive"])
+        mate_sight = mate_sight & living[:, :, None] & living[:, None, :]
         foes = np.flatnonzero(~mine)
         return StepInfo(
             positions=np.asarray(self.batch.state["positions"])[:, players].astype(np.float32),
-            sees_mate=seen[:, players][:, :, players],
+            sees_mate=mate_sight[:, players][:, :, players],
             sees_enemy=seen[:, players][:, :, foes],
             dealt=(credit[0][:, players] * FULL_HEALTH).astype(np.float32),
             taken=np.where(learner_died, health[:, players], drop).astype(np.float32),

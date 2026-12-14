@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -316,12 +317,42 @@ def test_the_rewards_read_no_round_result() -> None:
 
 def test_the_step_reports_where_the_learners_are_and_who_sees_whom() -> None:
     env = _env()
-    info = env.step(None)
-    expected = np.asarray(env.batch.state["positions"])[:, env._players]
-    np.testing.assert_allclose(info.positions, expected)
-    assert info.sees_mate.shape == (3, 4, 4)
-    assert info.sees_enemy.shape == (3, 4, 2)
-    # Sight is seen from the step's end tick, so a bot that sees a mate is the one the memory marks as seeing it.
-    memory = env.batch.hook_state[env.batch.hooks.index(env._memory)]
-    seen = np.asarray(memory["last_tick"]) == int(env.batch.tick)
-    np.testing.assert_array_equal(info.sees_mate, seen[:, env._players][:, :, env._players])
+    seen_pairs = 0
+    for _ in range(150):
+        if env.done:
+            break
+        info = env.step(None)
+        expected = np.asarray(env.batch.state["positions"])[:, env._players]
+        np.testing.assert_allclose(info.positions, expected)
+        assert info.sees_mate.shape == (3, 4, 4)
+        assert info.sees_enemy.shape == (3, 4, 2)
+        raw = np.asarray(jax.vmap(lambda one: env.batch.teammate_sight(one, env.batch.tick))(env.batch.state))
+        alive = np.asarray(env.batch.state["alive"])
+        raw = (raw & alive[:, :, None] & alive[:, None, :])[:, env._players][:, :, env._players]
+        np.testing.assert_array_equal(info.sees_mate, raw)
+        assert not np.diagonal(info.sees_mate, axis1=1, axis2=2).any()
+        seen_pairs += int(info.sees_mate.sum())
+    assert seen_pairs > 0
+
+
+def test_a_dead_teammate_in_range_gets_nothing_and_a_dead_bot_receives_nothing() -> None:
+    # Bot 0 deals 1.0; bot 1 is dead beside it, bot 2 lives beside it.
+    info = _fight([0.0, 10.0, 20.0], alive=[[True, False, True]])
+    got = _local(info)
+    assert got[1] == 0.0
+    assert got[2] == pytest.approx(0.5)
+    # Bot 0's only living mate is bot 2 (0.0), so the dead bot 1 adds nothing to it.
+    assert got[0] == pytest.approx(1.0)
+    # A dead bot's damage is its own and is not paid to the living beside it.
+    got = _local(_fight([0.0, 10.0, 20.0], alive=[[False, True, True]]))
+    assert got[0] == pytest.approx(1.0)
+    assert got[1] == 0.0
+    assert got[2] == 0.0
+
+
+def test_rewards_reject_an_unknown_share_mode_and_a_negative_radius() -> None:
+    with pytest.raises(ValueError, match="share_mode"):
+        Rewards(share_mode="nearby")
+    with pytest.raises(ValueError, match="share_radius"):
+        Rewards(share_radius=-1.0)
+    assert Rewards(share_radius=0.0).share_radius == 0.0
