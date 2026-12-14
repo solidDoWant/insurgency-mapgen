@@ -90,6 +90,7 @@ from mapgen.sim.jaxskills import (
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
 from mapgen.sim.level0env import MIN_START_SEPARATION
+from mapgen.sim.level1hints import EnemyHints
 from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimMap, SimStage, SimZone
@@ -192,6 +193,11 @@ class Level1Config:
     # off the scoreboard, and `enemy_alive_count`, read off the kill feed, so `CHANNELS.kill_feed_delay` late).
     # Off: both are None and nothing changes.
     team_counts: bool = False
+    # The lives switch: the opponents respawn as the `bm2_respawn` plugin of our servers has them (a shared pool of
+    # lives, one bot at a time; `GameSettings.respawn_mode` "lives") instead of in waves. It needs the stage's
+    # `respawns`. With `team_counts` also on, the enemy count is the plugin's 30 s hint (`mapgen.sim.level1hints`).
+    # Off: waves, and the enemy count is the kill feed's.
+    respawn_lives: bool = False
     # The live-grenade switch: the observation gets the grenades the learner sees, the landings it hears and the
     # teammates' "grenade!" callouts (`mapgen.sim.grenadeperception`). Needs a stage with explosives. Off: the
     # fields are None and nothing changes.
@@ -428,6 +434,17 @@ class Observation(NamedTuple):
     # kill feed: a kill shows late and nothing shows a live enemy count).
     own_alive_count: Any = None
     enemy_alive_count: Any = None
+    # With `Level1Config.team_counts` and `respawn_lives` (else None), R x L, the hints of the server's respawn
+    # plugin (`mapgen.sim.level1hints`). Then `enemy_alive_count` is the last "Total enemies alive" hint (alive plus
+    # the pool of lives), held between hints. `enemy_hint_age`: seconds since that hint. `enemy_deaths_since_hint`:
+    # enemy deaths the kill feed showed since the hint. `reinforce_hint`: the last "enemies reinforce in N" N, with
+    # `reinforce_hint_age` (seconds since, `NEVER_AGO` before the first) and `reinforce_arrived_ago` (seconds since
+    # "enemy reinforcements arrived", `NEVER_AGO` before the first).
+    enemy_hint_age: Any = None
+    enemy_deaths_since_hint: Any = None
+    reinforce_hint: Any = None
+    reinforce_hint_age: Any = None
+    reinforce_arrived_ago: Any = None
     # With `Level1Config.live_grenades` (else None), R x L x `grenadeperception.SLOTS`: the grenades the learner sees
     # now, nearest first (`grenade_known` marks a used row): the position relative to the learner, the seconds since
     # it landed and its kind (an `explosive_use.KINDS` index, -1 in an empty row). Never the fuse time left. And the
@@ -472,6 +489,7 @@ class _Snapshot(NamedTuple):
     positions: Any
     sees: Any
     sees_grenade: Any = None  # R x P: the agent sees a live grenade
+    deaths: Any = None  # R x P: how often each player has died by this tick
 
 
 class OwnState(NamedTuple):
@@ -563,6 +581,11 @@ class TeamChannels(NamedTuple):
     ally_sees_enemy: Any
     own_alive_count: Any = None
     enemy_alive_count: Any = None
+    enemy_hint_age: Any = None
+    enemy_deaths_since_hint: Any = None
+    reinforce_hint: Any = None
+    reinforce_hint_age: Any = None
+    reinforce_arrived_ago: Any = None
     ally_saw_grenade: Any = None
 
 
@@ -625,6 +648,11 @@ def observe(knowledge: Knowledge) -> Observation:
         ally_sees_enemy=team.ally_sees_enemy,
         own_alive_count=team.own_alive_count,
         enemy_alive_count=team.enemy_alive_count,
+        enemy_hint_age=team.enemy_hint_age,
+        enemy_deaths_since_hint=team.enemy_deaths_since_hint,
+        reinforce_hint=team.reinforce_hint,
+        reinforce_hint_age=team.reinforce_hint_age,
+        reinforce_arrived_ago=team.reinforce_arrived_ago,
         flame_seen_position=seen.flame_seen_position,
         flame_seen_ago=seen.flame_seen_ago,
         flame_seen_known=seen.flame_seen_known,
@@ -883,12 +911,16 @@ class Level1Env:
         hooks.append(self._memory)
         if features.respawns:
             self.sim_map = self._with_spawn_zones(self.sim_map)
-            self.rules: JaxCheckpointRules | None = JaxCheckpointRules(
-                self.sim_map, features.game_settings(self.episode.settings)
-            )
+            rule_settings = features.game_settings(self.episode.settings)
+            if config.respawn_lives:
+                rule_settings = replace(rule_settings, respawn_mode="lives")
+            self.rules: JaxCheckpointRules | None = JaxCheckpointRules(self.sim_map, rule_settings)
             hooks.append(self.rules)
         else:
+            if config.respawn_lives:
+                raise Level1EnvError("respawn_lives needs a stage with respawns")
             self.rules = None
+        self._hints = EnemyHints(config.rounds) if config.respawn_lives and config.team_counts else None
         self.batch = JaxBatch(
             self.sim_map,
             agents,
@@ -1124,13 +1156,42 @@ class Level1Env:
         if self.config.live_grenades:
             grenade = self._grenade_sight()[1].any(axis=-1)
         self._history.append(
-            _Snapshot(tick, np.asarray(state["alive"]).copy(), np.asarray(state["positions"]).copy(), sees, grenade)
+            _Snapshot(
+                tick,
+                np.asarray(state["alive"]).copy(),
+                np.asarray(state["positions"]).copy(),
+                sees,
+                grenade,
+                self.death_counts.copy(),
+            )
         )
+        if self._hints is not None:
+            self._take_hints(tick)
         reach = max(
             CHANNELS.position_period + CHANNELS.position_delay, CHANNELS.sighting_delay, CHANNELS.kill_feed_delay
         )
         keep = tick - round((reach + 1.0) / TICK)
         self._history = [h for h in self._history if h.tick >= keep or h is self._history[-1]]
+
+    def _feed_deaths(self, tick: int) -> np.ndarray[Any, Any]:
+        """R: the enemy deaths the kill feed shows at `tick`: those up to `kill_feed_delay` before."""
+        told = self._snapshot_at(tick - round(CHANNELS.kill_feed_delay / TICK)) or self._history[0]
+        opponents = np.flatnonzero(np.asarray(self.batch.team) != LEARNER_TEAM)
+        return np.asarray(told.deaths[:, opponents].sum(axis=-1))
+
+    def _take_hints(self, tick: int) -> None:
+        """Give the hint holder the live values the plugin reads at this tick."""
+        assert self._hints is not None
+        assert self.rules is not None
+        live = self.rules.respawn_state(self.batch)
+        self._hints.update(
+            tick,
+            alive=live["defenders_alive"],
+            pool=live["defenders_pool"],
+            countdown=live["defenders_countdown"] * 1.0,
+            running=live["defenders_countdown_running"],
+            feed_deaths=self._feed_deaths(tick),
+        )
 
     def _snapshot_at(self, tick: int) -> _Snapshot | None:
         """The newest snapshot taken at or before `tick`; None before the first."""
@@ -1324,10 +1385,17 @@ class Level1Env:
         self, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]
     ) -> dict[str, Any]:
         """The alive counts of the two teams: the own team live (the scoreboard), the enemy team as the kill feed
-        showed it `kill_feed_delay` ago."""
+        showed it `kill_feed_delay` ago. With the lives switch the enemy reading is the plugin's hint instead."""
         told = self._snapshot_at(int(self.batch.tick) - round(CHANNELS.kill_feed_delay / TICK)) or self._history[0]
         shape = alive.shape
         own = np.broadcast_to(alive.sum(axis=-1, keepdims=True), shape)
+        if self._hints is not None:
+            tick = int(self.batch.tick)
+            hints = self._hints.reading(tick, self._feed_deaths(tick))
+            return {
+                "own_alive_count": jnp.asarray(own.astype(np.float32)),
+                **{k: jnp.asarray(np.broadcast_to(v[:, None], shape).astype(np.float32)) for k, v in hints.items()},
+            }
         enemy = np.broadcast_to(told.alive[:, opponents].sum(axis=-1, keepdims=True), shape)
         return {
             "own_alive_count": jnp.asarray(own.astype(np.float32)),
@@ -1807,8 +1875,8 @@ class Level1Env:
         if self.config.level0_state:
             moved = np.linalg.norm(np.asarray(state["positions"])[:, self._players, :2] - start, axis=-1)
             self._track.advance(self._orders, moved, self.time, self._ticks * TICK, died[:, self._players])
-        self._record()
         self.death_counts += died
+        self._record()
         mine = self.batch.team == report
         players = self._players if report == LEARNER_TEAM else np.flatnonzero(mine)
         learner_died = died[:, players]

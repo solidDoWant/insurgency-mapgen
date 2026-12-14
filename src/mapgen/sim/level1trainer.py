@@ -673,6 +673,8 @@ class _Trainer:
             "fire_rows": self.level1.fire_rows,
             "kit_stats": self.level1.kit_stats,
             "level0_state": self.level1.level0_state,
+            "team_counts": self.level1.team_counts,
+            "respawn_lives": self.level1.respawn_lives,
             "params": jax.tree.map(np.asarray, self.params),
             "optimizer": jax.tree.map(
                 np.asarray, flax.serialization.to_state_dict(self.state if state is None else state)
@@ -688,7 +690,7 @@ class _Trainer:
         if self.run_dir is None or not (self.run_dir / RESUME_FILE).is_file():
             raise Level1InputError("there is nothing to resume: the run folder has no resume file")
         state = flax.serialization.msgpack_restore((self.run_dir / RESUME_FILE).read_bytes())
-        for switch in ("fire_rows", "kit_stats", "level0_state"):
+        for switch in ("fire_rows", "kit_stats", "level0_state", "team_counts", "respawn_lives"):
             saved, now = bool(state.get(switch, False)), bool(getattr(self.level1, switch))
             if saved != now:
                 raise Level1InputError(

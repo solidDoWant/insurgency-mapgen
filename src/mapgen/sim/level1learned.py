@@ -18,11 +18,15 @@ from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import KNOB_NAMES, KNOB_RANGES, ROUTE_WIDTH, URGENCIES, Action, Observation
 from mapgen.sim.level1heads import choose, orders_from_choices, urgency_values
+from mapgen.sim.level1hints import HINT_PERIOD
 
 UNITS: Final = 4096.0  # game units that scale a position or a distance to about 1
 KINDS: Final = 8  # width of the one-hot of a goal kind
 UNCERTAINTY_UNITS: Final = 400.0  # game units that scale a position error to about 1
 FIRE_AGE_SCALE: Final = 10.0  # seconds that scale the age of a fire to about 1
+HINT_COUNT_SCALE: Final = 100.0  # lives and players that scale the server's "enemies alive" hint to about 1
+REINFORCE_SCALE: Final = 140.0  # the longest announced countdown, in seconds
+HINT_AGE_CAP: Final = 120.0  # seconds after which an announcement ages no more in the input
 COUNT_SCALE: Final = 8.0  # players that scale a team's alive count to about 1
 HIT_VALUES: Final = 5  # none, front, left, right, behind
 STATE_SECONDS: Final = 4.0  # seconds that scale a timer of the bot's level-0 state (the longest hold) to about 1
@@ -104,6 +108,15 @@ def flat_input(obs: Observation) -> Any:
         # Only with the team-count switch on, so the input keeps its width with it off.
         parts.append(own(jnp.asarray(obs.own_alive_count, f) / COUNT_SCALE))
         parts.append(own(jnp.asarray(obs.enemy_alive_count, f) / COUNT_SCALE))
+    if obs.enemy_hint_age is not None:
+        # Only with the lives switch (and the team counts) on, so the input keeps its width with it off. The pool
+        # makes the hint larger than a team, so it is scaled by `HINT_COUNT_SCALE`.
+        parts[-1] = own(jnp.asarray(obs.enemy_alive_count, f) / HINT_COUNT_SCALE)
+        parts.append(own(jnp.minimum(jnp.asarray(obs.enemy_hint_age, f), HINT_PERIOD) / HINT_PERIOD))
+        parts.append(own(jnp.asarray(obs.enemy_deaths_since_hint, f) / COUNT_SCALE))
+        parts.append(own(jnp.asarray(obs.reinforce_hint, f) / REINFORCE_SCALE))
+        parts.append(own(jnp.minimum(jnp.asarray(obs.reinforce_hint_age, f), HINT_AGE_CAP) / HINT_AGE_CAP))
+        parts.append(own(jnp.minimum(jnp.asarray(obs.reinforce_arrived_ago, f), HINT_AGE_CAP) / HINT_AGE_CAP))
     if obs.flame_seen_known is not None:
         # Only with the fire-rows switch on, so the input keeps its width with it off.
         parts.append(own(jnp.asarray(obs.flame_seen_position, f) / UNITS))
