@@ -54,12 +54,14 @@ LEFTOVER_CHILD_TEST = textwrap.dedent(
 )
 
 
-def run_pytest(tmp_path: Path, *args: str) -> "subprocess.CompletedProcess[str]":
+def run_pytest(
+    tmp_path: Path, *args: str, env_extra: dict[str, str] | None = None
+) -> "subprocess.CompletedProcess[str]":
     return subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "tests.worker_exit", "-p", "no:cacheprovider", *args, str(tmp_path)],
         check=False,
         cwd=tmp_path,
-        env={"PYTHONPATH": str(ROOT), "PATH": "/usr/bin:/bin"},
+        env={"PYTHONPATH": str(ROOT), "PATH": "/usr/bin:/bin", **(env_extra or {})},
         capture_output=True,
         text=True,
         timeout=120,
@@ -93,3 +95,35 @@ def test_a_failing_test_keeps_its_exit_status(tmp_path: Path) -> None:
     (tmp_path / "test_bad.py").write_text("def test_bad():\n    assert False\n")
     result = run_pytest(tmp_path, "-p", "no:xdist")
     assert result.returncode == 1, result.stdout + result.stderr
+
+
+SPAWN_POOL_TEST = textwrap.dedent(
+    """
+    import multiprocessing
+
+
+    def double(value):
+        return value * 2
+
+
+    def test_spawn_pool_run_leaves_nothing_behind():
+        with multiprocessing.get_context("spawn").Pool(2) as pool:
+            assert pool.map(double, [1, 2, 3]) == [2, 4, 6]
+    """
+)
+
+
+def test_a_spawn_pool_run_exits_zero_without_leftovers(tmp_path: Path) -> None:
+    (tmp_path / "test_spawn.py").write_text(SPAWN_POOL_TEST)
+    for args in (["-p", "no:xdist"], ["-n", "2"]):
+        result = run_pytest(tmp_path, *args)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "LEFTOVERS" not in result.stderr
+
+
+def test_an_allowed_pattern_is_not_a_leftover(tmp_path: Path) -> None:
+    (tmp_path / "test_child.py").write_text(LEFTOVER_CHILD_TEST)
+    (tmp_path / "test_stuck.py").write_text(STUCK_THREAD_TEST)
+    result = run_pytest(tmp_path, "-p", "no:xdist", env_extra={"MAPGEN_LEFTOVER_ALLOW": "time.sleep\\(600\\), Thread-"})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "LEFTOVERS" not in result.stderr
