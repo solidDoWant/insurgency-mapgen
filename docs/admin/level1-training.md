@@ -107,3 +107,31 @@ How to read the file:
 - `within_goals` is the number to read first: `r` and `r_squared` after the mean of each goal pair is taken out of the value and the result. It cannot come from the critic reading the goal.
 - `by_region` gives the numbers for each region. Every region has at least 3 setups.
 - Any value is `null` when a group has too few setups or no spread.
+
+## Compare the reward-share modes
+
+Level-1 bots in the many-v-many stages share a part of their teammates' damage terms. The configuration key `rewards.share_mode` sets whose terms count: `none` (nobody's), `local` (teammates in the same fight) or `team` (every living teammate). This measurement trains one policy for each mode and plays each one in the team exam. The team exam reports the win rate, the trade share and the hang-back share of the policy's team.
+
+Run these steps from a checkout of `master` on the GPU host. Run `uv sync` first. Use one run folder for each mode: `RUN_NONE`, `RUN_LOCAL` and `RUN_TEAM`.
+
+1. Write one configuration for a level-1 run with the many-v-many stage, as for any other level-1 run. Copy it to each run folder as `config.yaml`.
+2. In `RUN_NONE/config.yaml`, set `rewards: {share_mode: none}` under `level1:`. Set `local` in `RUN_LOCAL/config.yaml` and `team` in `RUN_TEAM/config.yaml`. Change nothing else, including `seed`.
+3. Train each run. Run the command once for each folder:
+
+```
+uv run mapgen sim train --config RUN/config.yaml
+```
+
+4. Play the team exam on the last checkpoint of each run. Run the command once for each folder:
+
+```
+uv run mapgen sim team-exam RUN --out RUN/team_exam.json
+```
+
+The command reads `RUN/config.yaml` and the last `RUN/checkpoints/level1-N.msgpack`. It plays 192 games (`--games`) on up to 8 hold-out regions (`--regions`) against the scripted benchmark, with the seats swapped. The trade window is 5 seconds (`--window`). Use `--checkpoint level1-00012` for a different checkpoint and `--training-regions` to play the training regions. The same inputs give the same bytes. The report labels itself with the `share_mode` of the run, and it holds `benchmark_measures` for the benchmark's team in the same games.
+
+Return these items:
+
+- `RUN_NONE/team_exam.json`, `RUN_LOCAL/team_exam.json` and `RUN_TEAM/team_exam.json`.
+- The commit of `master` that you ran (`git rev-parse HEAD`).
+- The minutes that each training run and each exam took.
