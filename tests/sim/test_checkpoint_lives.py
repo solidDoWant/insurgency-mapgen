@@ -24,10 +24,22 @@ def _lives(**changes: Any) -> GameSettings:
 
 
 def _run(
-    settings: GameSettings, kills: tuple[float, ...], limit: float, backend: str = "numpy"
+    settings: GameSettings,
+    kills: tuple[float, ...],
+    limit: float,
+    backend: str = "numpy",
+    *,
+    attackers: int = 1,
+    attack_at: int = 2,
+    agent_kills: tuple[tuple[float, int], ...] = (),
 ) -> tuple[Any, dict[str, np.ndarray]]:
-    hooks: tuple[TickHook, ...] = tuple(_kill_at(t, VICTIM) for t in kills)
-    batch, rules = _play(_map(), _agents(1, 2, attack_at=2), settings, hooks=hooks, limit=limit, backend=backend)
+    """Play with `attackers` attackers and two defenders; `kills` are times the second defender dies."""
+    victim = attackers + 1
+    hooks: tuple[TickHook, ...] = tuple(_kill_at(t, victim) for t in kills) + tuple(
+        _kill_at(t, a) for t, a in agent_kills
+    )
+    agents = _agents(attackers, 2, attack_at=attack_at)
+    batch, rules = _play(_map(), agents, settings, hooks=hooks, limit=limit, backend=backend)
     return batch, rules.respawn_state(batch)
 
 
@@ -80,6 +92,85 @@ def test_a_pool_above_the_low_line_runs_no_countdown(backend: str) -> None:
     assert not state["defenders_countdown_running"][0]
     assert state["defenders_countdown"][0] == pytest.approx(5.0)
     assert state["defenders_pool"][0] == 60
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_pool_holds_its_lives_for_each_attacker_and_the_countdown_waits_above_the_low_line(backend: str) -> None:
+    # Three attackers with 4 lives each: a pool of 12, low at 12 // 3 + 0 = 4 lives. The defender killed every
+    # 2 s from 2 s respawns a second later; the seventh respawn (15 s) leaves 5 lives, the eighth (17 s) leaves 4.
+    settings = _lives(lives_per_player=4, reinforce_multiplier_base=0, reinforce_time=100.0)
+    kills = tuple(2.0 * k for k in range(1, 9))
+    _, start = _run(settings, (), 1.0, backend, attackers=3)
+    assert start["defenders_pool"][0] == 12
+    _, above = _run(settings, kills, 16.5, backend, attackers=3)
+    assert above["defenders_pool"][0] == 5
+    assert above["defenders_countdown"][0] == pytest.approx(100.0)
+    _, on_line = _run(settings, kills, 20.0, backend, attackers=3)
+    assert on_line["defenders_pool"][0] == 4
+    assert 95.0 < on_line["defenders_countdown"][0] < 100.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_default_low_line_is_a_third_of_the_pool_plus_eighteen(backend: str) -> None:
+    # Three attackers with 20 lives each: a pool of 60, low at 60 // 3 + 18 = 38 lives. 22 lives spent leaves 38.
+    settings = _lives(lives_per_player=20, reinforce_time=100.0)
+    kills = tuple(2.0 * k for k in range(1, 23))
+    _, above = _run(settings, kills[:-1], 44.5, backend, attackers=3)
+    assert above["defenders_pool"][0] == 39
+    assert above["defenders_countdown"][0] == pytest.approx(100.0)
+    _, on_line = _run(settings, kills, 47.0, backend, attackers=3)
+    assert on_line["defenders_pool"][0] == 38
+    assert 95.0 < on_line["defenders_countdown"][0] < 100.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_each_defender_respawns_one_second_after_its_own_death(backend: str) -> None:
+    settings = _lives(lives_per_player=5)
+    kills = ((5.0, 1), (5.5, 2))
+    for limit, alive in ((5.9, (False, False)), (6.1, (True, False)), (6.4, (True, False)), (6.6, (True, True))):
+        batch, _ = _run(settings, (), limit, backend, agent_kills=kills)
+        assert (bool(batch.alive[0, 1]), bool(batch.alive[0, 2])) == alive, limit
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_capture_refills_the_spent_pool_and_restarts_the_countdown(backend: str) -> None:
+    # The attacker stands in the zone and takes it at 30 s; the pool of 2 is spent by 5 s.
+    settings = _lives(lives_per_player=2, reinforce_time=100.0)
+    _, before = _run(settings, (2.0, 4.0), 29.5, backend, attack_at=3)
+    assert before["defenders_pool"][0] == 0
+    assert before["defenders_countdown"][0] == pytest.approx(100.0 - 29.5, abs=0.15)
+    _, after = _run(settings, (2.0, 4.0), 31.0, backend, attack_at=3)
+    assert after["defenders_pool"][0] == 2
+    assert after["defenders_countdown"][0] == pytest.approx(99.0, abs=0.15)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_end_of_a_held_counterattack_refills_the_spent_pool(backend: str) -> None:
+    # Capture at 30 s; the counterattack waits 12 s and lasts 65 s, so the attacker holds the zone until 107 s.
+    # The pool, filled at the capture, is spent during the counterattack.
+    settings = _lives(lives_per_player=2, reinforce_time=100.0, counterattack_disable=False, counterattack_always=True)
+    _, before = _run(settings, (50.0, 52.0), 106.0, backend, attack_at=3)
+    assert before["defenders_pool"][0] == 0
+    _, after = _run(settings, (50.0, 52.0), 108.0, backend, attack_at=3)
+    assert after["defenders_pool"][0] == 2
+    assert after["defenders_countdown"][0] == pytest.approx(99.0, abs=0.15)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_pool_on_the_low_line_holds_the_reinforcement_until_the_next_loss(backend: str) -> None:
+    # As the bm2_respawn plugin's Timer_EnemyReinforce does: the countdown runs while the pool is at or below the
+    # line and keeps counting below zero, but reinforces only when the pool is below the line (or empty). A pool
+    # of 4 with its line at 4 // 3 + 2 = 3: the respawn at 2 s puts it on the line, the countdown ends at 12 s
+    # with no reinforcement, and the respawn at 21 s takes it below, which reinforces on the next tick.
+    settings = _lives(
+        lives_per_player=4, reinforce_multiplier_base=2, reinforce_time=10.0, reinforce_time_subsequent=50.0
+    )
+    _, held = _run(settings, (1.0, 20.0), 19.9, backend)
+    assert held["defenders_pool"][0] == 3
+    assert held["defenders_countdown"][0] < -7.0
+    _, reinforced = _run(settings, (1.0, 20.0), 21.5, backend)
+    assert reinforced["defenders_pool"][0] == 2 + 4 // 4
+    assert reinforced["defenders_countdown"][0] == pytest.approx(50.0 - 0.4, abs=0.15)
 
 
 def test_the_cpu_and_batched_rules_agree_in_lives_mode() -> None:

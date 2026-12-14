@@ -61,8 +61,8 @@ reinforcement countdown runs: `reinforce_time` seconds, then
 below that line, the pool gains a quarter of its size (integer division) and
 every dead defender gets one more life and a respawn. A capture and the end of
 a counterattack fill the pool again and restart the countdown at
-`reinforce_time`. The plugin's limit of one bot respawn each second is not
-modelled.
+`reinforce_time`. Not modelled: the plugin's random 0 to 1 s added to each
+delay, its limit of one bot respawn each second, and its countdown hints.
 """
 
 from __future__ import annotations
