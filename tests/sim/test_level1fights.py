@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from mapgen.sim import level1exam, level1fights
+from mapgen.sim import level1fights
 from mapgen.sim.curriculum import LEVEL1_1V1
-from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
+from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config
 from mapgen.sim.level1fights import contact_to_end_seconds, fight_seconds, percentile
 from mapgen.sim.level1observations import Recorder, Recording
-from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.level1trainer import Level1InputError, Level1TrainConfig, discount_for, gae_lambda_for
 from mapgen.sim.screen import load_sim_map
 
@@ -113,29 +113,27 @@ def test_a_horizon_not_longer_than_the_decision_step_is_refused() -> None:
 
 
 def test_the_recorder_marks_each_rounds_own_end() -> None:
-    config = Level1Config(stage=LEVEL1_1V1.stage, rounds=4, episode_seconds=3.0, opponents="goals")
-    sim = load_sim_map(BSP)
-    sim_map, tasks, seed = level1exam.group_inputs([sim], config, 0, level1exam.EXAM_SEED)
-    knobs = (*level1exam.skill_knobs("mid", 1, seed), *level1exam.skill_knobs("mid", 1, seed + 1))
-    env = Level1Env(
-        sim_map,
-        config,
-        seed,
-        episode=Level1Episode(knobs, config.settings),
-        explosive_tables=level1fights._tables(sim_map),
+    """Three rounds of a stub batch end at steps 2, 5 and never; the batch is done only when all are over."""
+    rounds, agents, steps = 3, 2, 8
+    ends = [2, 5, steps + 1]
+    batch = SimpleNamespace(
+        team=np.array([LEARNER_TEAM, OPPONENT_TEAM]),
+        area_ids=np.zeros((rounds, agents), np.int64),
+        state={"alive": np.ones((rounds, agents), bool), "area_index": np.zeros((rounds, agents), np.int64)},
+        _vis=np.ones((1, 1), bool),
+        round_over=np.zeros(rounds, bool),
     )
-    own, enemy = ScriptedLevel1Policy(env, tasks[0].area), ScriptedLevel1Policy(env, tasks[1].area)
-    recorder = Recorder(env, LEARNER_TEAM, tasks[0].kind, tasks[0].area)
-    truth = [np.asarray(env.batch.round_over).copy()]
-    while not env.done:
-        env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
+    env = SimpleNamespace(batch=batch, config=SimpleNamespace(combat=False))
+    recorder = Recorder(env, LEARNER_TEAM, "take", 0)
+    truth = [batch.round_over.copy()]
+    for t in range(1, steps + 1):
+        batch.round_over = np.array([t >= end for end in ends])
         recorder.step()
-        truth.append(np.asarray(env.batch.round_over).copy())
+        truth.append(batch.round_over.copy())
     expected = np.stack(truth)  # T x R
+    assert len({int(np.argmax(expected[:, r])) for r in range(rounds)}) > 1
     for r, rec in enumerate(recorder.recordings()):
         assert rec.round_over is not None
         np.testing.assert_array_equal(rec.round_over, expected[:, r])
         assert not rec.round_over[0]
         assert not (rec.round_over[:-1] & ~rec.round_over[1:]).any()
-        first = int(np.argmax(rec.round_over))
-        assert first == int(np.argmax(expected[:, r]))
