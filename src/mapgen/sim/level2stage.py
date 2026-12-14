@@ -43,7 +43,7 @@ import numpy as np
 import optax
 from flax import serialization
 
-from mapgen.sim import level2exam
+from mapgen.sim import fingerprint, level2exam
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
 from mapgen.sim.jaxscripted import AttackTables
@@ -642,6 +642,10 @@ class Level2Environment:
         if (state.step + 1) % HALL_EVERY == 0:
             hall = (*hall, params)
         return _State(params, opt_state, state.step + 1, hall)
+
+    def fingerprint(self, state: _State) -> dict[str, Any]:
+        """What this stage's checkpoint was trained against, for the sidecar `CurriculumTrainer` writes."""
+        return fingerprint.level2_fingerprint(self.env, state.params)
 
     def save(self, state: _State) -> bytes:
         resume = {"stage": self.stage.name, "opt_state": state.opt_state, "iteration": state.step}

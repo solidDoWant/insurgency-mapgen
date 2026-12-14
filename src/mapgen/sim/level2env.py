@@ -247,13 +247,19 @@ class Level2Config:
     # The commander also sees the recent fire its bots perceived, per area (`CommanderObs.recent_fire`). Off
     # leaves the observation and every output as they were.
     recent_fire: bool = False
+    # Each bot plays a gun of its own (the attackers' slot weapons, the defenders' by their share of kills) with
+    # that gun's cycle, magazine and reloads, and a shot can hit a teammate. Off, every bot plays the same generic
+    # rifle.
+    guns: bool = False
     # The commander also reads the kit block of each of its bots (`CommanderObs.kit`, `mapgen.sim.weapon_stats`),
-    # with only the columns the simulator plays filled: every bot plays the gun its block describes.
+    # with only the columns the simulator plays filled. Needs `guns`: a block must describe the gun that is played.
     kit_stats: bool = False
 
     def __post_init__(self) -> None:
         if self.learner not in SIDES:
             raise Level2EnvError(f"learner must be one of {list(SIDES)}")
+        if self.kit_stats and not self.guns:
+            raise Level2EnvError("kit_stats needs guns: a kit block must describe a gun the simulator plays")
         if self.stock_defenders and (self.learner != "attack" or self.opponent_commanded):
             raise Level2EnvError("stock defenders are an uncommanded opponent of the attack learner")
         if self.attackers < 1 or self.defenders < 1 or self.rounds < 1:
@@ -766,18 +772,21 @@ class Level2Env:
         if self._throws and explosive_tables is None:
             raise Level2EnvError("a stage with explosives on needs the explosive tables of the map")
         self.policies = self._policies(len(agents))
-        # Each bot plays a gun of its own: the attackers' slot weapons, the defenders' by their share of kills.
+        # With `guns`, each bot plays its own: the attackers' slot weapons, the defenders' by their share of kills.
         self.weapons = [*attacker_weapons(config.attackers), *defender_weapons(config.defenders)]
-        guns = kit_guns(self.weapons)
+        guns = kit_guns(self.weapons) if config.guns else None
         self._kits = (
             weapon_stats.played_kit_vectors(
                 weapon_stats.load(), self.weapons, guns, bullet_damage=False, weapon_spread=False
             )
-            if config.kit_stats
+            if config.kit_stats and guns is not None
             else None
         )
         engage = JaxEngagement(
-            ["rifle"] * len(agents), reactions=[reaction_of(s) for s in self.episode.skill], guns=guns
+            ["rifle"] * len(agents),
+            reactions=[reaction_of(s) for s in self.episode.skill],
+            guns=guns,
+            team_kill_credit=config.guns,
         )
         self.batch = JaxBatch(
             self.sim_map,
