@@ -36,6 +36,7 @@ from mapgen.sim.level0hook import (
     scripted_level0,
     under_order_rules,
 )
+from mapgen.sim.level0io import GAUSSIAN
 from mapgen.sim.level0order import CHANGED, DRAW_SECONDS, PICKUP_NONE, ROW_WIDTH, Order, order_from_intents, to_intents
 from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1EnvError, level1_envs
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
@@ -144,9 +145,9 @@ def _params(bias: list[float]) -> dict[str, jax.Array]:
     return {"w": jnp.zeros((LEARNED_ACTION, _width()), jnp.float32), "b": jnp.asarray(bias, jnp.float32)}
 
 
-# Move along +x and fire, or along -x and hold fire.
-EAST_FIRING = [1.0, 0.0, 0.0, 0.0, 1.0]
-WEST_HOLDING = [-1.0, 0.0, 0.0, 0.0, -1.0]
+# Move along +x and fire, or along -x and hold fire (the level-0 trainer's action: move, view, then the choices).
+EAST_FIRING = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+WEST_HOLDING = [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 
 @functools.cache
@@ -173,7 +174,7 @@ def _play(plug: Level0Plug | None, ticks: int = 10, seed: int = 3) -> Level1Env:
 
 
 def _learned(bias: list[float]) -> Level0Plug:
-    return Level0Plug(learned_level0(_linear), _params(bias), learned_carry())
+    return Level0Plug(learned_level0(_linear), _params(bias), learned_carry(LEARNED_ACTION))
 
 
 def _rounds_fired(env: Level1Env) -> np.ndarray[Any, Any]:
@@ -207,7 +208,7 @@ def test_a_learned_level0_in_level1env_gives_the_same_bytes_twice_and_no_gradien
 
     def moved(params: Any, freeze: bool) -> jax.Array:
         play = frozen_level0(level0, params) if freeze else lambda c, o, r: level0(params, c, o, r)
-        out, _ = play(learned_carry(), own, _order())
+        out, _ = play(learned_carry(LEARNED_ACTION), own, _order())
         return jnp.sum(out.move_point)
 
     params = _params(EAST_FIRING)
@@ -319,7 +320,7 @@ def test_the_level0_hook_in_level1env_keeps_the_order_rules_carry_of_each_learne
     # Every learner's last order was resolved: exactly one entry of its row vector is set.
     assert (rows.sum(axis=-1) == 1).all()
     # The learned level 0's own memory is its last output, which fires.
-    assert (np.asarray(carry.net)[..., 4] > 0).all()
+    assert (np.asarray(carry.net)[..., GAUSSIAN] > 0.5).all()
 
 
 def test_level1_envs_casts_the_learners_ray_ring_on_the_region_hull_field() -> None:
@@ -443,17 +444,39 @@ def _crouches(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[
     return to_intents(order)._replace(crouch=jnp.bool_(True)), jnp.asarray(own.crouched)
 
 
-def test_level0s_stance_goes_into_the_batch_and_back_into_its_input() -> None:
-    env = _play(Level0Plug(_crouches, None, jnp.bool_(False)), ticks=2)
-    learners = env.learners
-    alive = np.asarray(env.batch.alive)[:, :learners]
-    assert (np.asarray(env.batch.state["crouched"])[:, :learners] == alive).all()
+def _read_crouched(env: Level1Env) -> np.ndarray[Any, Any]:
+    """Whether each learner's level 0 read itself crouched at its last decision (the carry of `_crouches`)."""
     hook = env._level0_hook
     assert hook is not None
     state = env.batch.hook_state[0]
     tree = jax.tree_util.tree_unflatten(hook._tree, [state[n] for n in hook._names])
-    # At the second step level 0 read the stance it chose at the first.
-    assert np.asarray(tree["carry"].net)[alive].all()
+    read: np.ndarray[Any, Any] = np.asarray(tree["carry"].net)
+    return read
+
+
+def test_level0s_stance_goes_into_the_batch_and_back_into_its_input() -> None:
+    env = _play(Level0Plug(_crouches, None, jnp.bool_(False)), ticks=2)
+    learners = env.learners
+    alive = np.asarray(env.batch.alive)[:, :learners]
+    assert alive.any()
+    assert (np.asarray(env.batch.state["crouched"])[:, :learners] == alive).all()
+    # Without the crouch switch the motor has no eye state, and level 0 reads itself standing, as in its own
+    # environment (`level0env.is_crouched`).
+    assert not _read_crouched(env)[alive].any()
+    low = Level1Env(
+        _region_map(),
+        _config(1, opponents="shooting", bullet_damage=True),
+        3,
+        explosive_tables=_tables(),
+        level0=Level0Plug(_crouches, None, jnp.bool_(False), switches=Level0Switches(crouch=True)),
+        hull_field=_fixture_field(),
+    )
+    for _ in range(math.ceil(CROUCH_SECONDS / TICK) + 1):
+        low.step(no_action_batch(low))
+    # With it, once the eye has gone down, level 0 reads the motor's low stance.
+    alive = np.asarray(low.batch.alive)[:, :learners]
+    assert alive.any()
+    assert _read_crouched(low)[alive].all()
     standing = _play(Level0Plug(scripted_level0), ticks=2)
     assert not np.asarray(standing.batch.state["crouched"])[:, :learners].any()
 

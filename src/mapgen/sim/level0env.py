@@ -69,10 +69,12 @@ from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TACTIC_TERMS, T
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxmotor import (
+    CROUCH_EYE_HEIGHT,
     NO_PRIMITIVE,
     PEEK,
     PIE_CORNER,
     SLACK,
+    STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
     hit_model,
@@ -578,6 +580,10 @@ class Observation(NamedTuple):
     # The bot knows both from its own hands, as it knows its ammunition.
     launcher_out: Any = None
     launcher_switching: Any = None
+    # With `Level0Config.orders` (else None), the rest of what level 0 reads of itself under level 1
+    # (`mapgen.sim.level0io.Level0Input`): its velocity over the last step (3, units/s) and whether its stance is low.
+    velocity: Any = None
+    crouched: Any = None
     # With `Level0Config.fire_mode` (else None): the fire mode the bot asked for last step (burst set) and the share of
     # its burst it has left to fire (`level0guns.observe_burst`). The bot knows both from its own trigger finger.
     fire_burst: Any = None
@@ -1186,6 +1192,15 @@ def placed(state: Level0State) -> Level0State:
     return result
 
 
+def is_crouched(motor: MotorState) -> jax.Array:
+    """Whether a bot's stance is low: its eye is below halfway between the standing and the crouched eye (so a
+    crouch takes its time and a slide counts), and never without an eye state (the crouch switch off)."""
+    if motor.eye is None:
+        return jnp.bool_(False)
+    low: jax.Array = motor.eye < jnp.float32((STAND_EYE_HEIGHT + CROUCH_EYE_HEIGHT) / 2)
+    return low
+
+
 def eye_height(motor: MotorState) -> jax.Array:
     """The height of a bot's eye above its origin: its stance's, or the standing one without an eye state."""
     return jnp.float32(EYE_HEIGHT) if motor.eye is None else motor.eye
@@ -1335,6 +1350,7 @@ class OwnState(NamedTuple):
     gun: dict[str, Any]
     weapon_wait: Any = None
     weapon: Any = None  # the stat vector of its own weapon (None without `episode_loadout`)
+    crouched: Any = None  # its stance is low (None without `orders`)
 
 
 class Perception(NamedTuple):
@@ -1442,6 +1458,7 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             if learner.weapon_ready_at is None
             else jnp.maximum(learner.weapon_ready_at - state.time, 0.0).astype(jnp.float32),
             weapon=state.loadout_weapon,
+            crouched=None if state.order is None else is_crouched(learner),
         ),
         perception=Perception(
             ray_dist=state.ray_dist,
@@ -1530,6 +1547,8 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         conflict_flag=ground.conflict_flag,
         conflict_rows=ground.conflict_rows,
         next_link=ground.next_link,
+        velocity=None if ground.order is None else own.velocity,
+        crouched=own.crouched,
     )
 
 

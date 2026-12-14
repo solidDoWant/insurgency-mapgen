@@ -91,6 +91,9 @@ LEVEL0: Final[dict[str, Source]] = {
     # What the conflict rows did to the order this step: the bot's own state decides them.
     "conflict_flag": OWN,
     "conflict_rows": OWN,
+    # With orders, the bot's own velocity and stance, which level 0 also reads under level 1.
+    "velocity": OWN,
+    "crouched": OWN,
 }
 
 LEVEL1: Final[dict[str, Source]] = {
