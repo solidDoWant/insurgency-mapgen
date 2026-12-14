@@ -2602,6 +2602,66 @@ From the operator (game files and the live main server):
 
 Facts the corpus does not decide, for the operator: which maps look dark in game; whether a map is a night map and gets the goggles; what `?nightmap` tests; whether `nightlighting` `1` is what turns it on; whether `mp_flashlight` 0 turns off weapon flashlights; and the range, colour and blinding effect of a flashlight beam and a laser.
 
+## Fog and rain
+
+Where the numbers come from: the entity lump of each corpus map (key names and numbers only) and a static read of the server library `server_srv.so` (sha256 `5d7fa541…b483`, 32-bit; offsets below are from this build). No process was inspected.
+
+### Per-map values
+
+`env_fog_controller` keys: fog start and end are in game units (`fogstart`, `fogend`); `fogmaxdensity` is the opacity at and beyond the end distance (1 is fully opaque). A negative start means the fog starts behind the viewer. Every map has one controller, except `hard_rain` (three). `cs_assault` and `karkar_b11` have no fog entity.
+
+| Map | Fog start | Fog end | Max density | Fog volumes | Precipitation (`preciptype`) |
+|---|---|---|---|---|---|
+| `buhriz_coop` | 500 | 8000 | 1 | 0 | none |
+| `contact_coop` | -300 | 8000 | 0.4 | 0 | none |
+| `crash_course` | 1500 | 6500 | 1 | 0 | none |
+| `cs_assault` | no fog | no fog | no fog | 0 | none |
+| `district_coop` | -2000 | 12000 | 0.5 | 0 | none |
+| `drycanal_coop` | 128 | 5500 | 1 | 0 | none |
+| `embassy_coop` | -200 | 10000 | 0.4 | 0 | none |
+| `hard_rain` | 1000 | 4000 | 0.6 | 21 (all use the interior controller) | 2 × `func_precipitation`, type 6 (particle rain storm); 10 `func_precipitation_blocker` |
+| `heights_coop` | 500 | 7500 | 1 | 0 | none |
+| `iron_express` | 650 | 3000 | 0.7 | 0 | none |
+| `karkar_b11` | no fog | no fog | no fog | 0 | none |
+| `market_coop` | 4000 | 9000 | 1 | 0 | none |
+| `ministry_coop` | -256 | 22000 | 0.4 | 0 | none |
+| `revolt_coop` | 2500 | 4800 | 0.2 | 0 | none |
+| `siege_coop` | -300 | 8000 | 0.4 | 0 | none |
+| `sinjar_coop` | 500 | 8000 | 1 | 0 | none |
+| `tell_coop` | 0 | 10975 | 1 | 0 | none |
+| `the_sacrifice` | 512 | 10000 | 0.5 | 0 | none |
+| `verticality_coop` | 1500 | 10000 | 1 | 0 | 1 × `func_precipitation`, type 7 (particle snow) |
+
+Notes:
+
+- `hard_rain` has three controllers (exterior, interior and one without a name). All three have the same start, end and density (1000, 4000, 0.6). So its 21 `fog_volume` entities (post-process name `fx_settings_interior`, fog name `foginteriorcontroller`) do not change the fog distance. They switch the post-process settings and the fog controller a player sees inside buildings.
+- The `fogblend` key is 0 on most maps and 1 on `crash_course`, `heights_coop` and `iron_express`; `drycanal_coop` does not set it.
+- The `func_precipitation` type numbers are the Source engine enum (0 rain, 1 snow, 2 ash, 3 snowfall, 4 particle rain, 5 particle ash, 6 particle rain storm, 7 particle snow). This mapping is engine knowledge, not read from the library.
+- Only `hard_rain` (rain) and `verticality_coop` (snow) have precipitation. Among the 13 stock `_coop` maps, only `verticality_coop` does.
+
+### Does the bot's vision check fog?
+
+No, by static read. The evidence in `server_srv.so`:
+
+- Fog is a networked entity. `CFogController` and `fogparams_t` have only data maps and send tables. `CFogSystem` (`LevelInitPreEntity` 0x454d80, `InitMasterController` 0x455e50) picks the master controller. `CBasePlayer::InitFogController` (0x555180) and `CBasePlayer::UpdateFXVolume` (0x5574e0) are the only code that calls `FogSystem()` and `CFogVolume::FindFogVolumeForPosition` (0x457150). They copy the fog to the player so the client can draw it.
+- `CBaseCombatCharacter::GetFogParams` (0x39fb90) has no direct caller in the library. It is a virtual accessor that reads the player's fog values.
+- The bot sight test is `CINSBotVision::IsAbleToSee(Vector const&, FieldOfViewCheckType)` (0x757be0). It checks, in order: a range test against `CINSBotVision::GetMaxVisionRange` (0x757b60), the field of view, then line of sight. The entity form `CINSBotVision::IsAbleToSee(CBaseEntity*, …)` (0x7587a0) and `IsLineOfSightClear` (0x758d70) call no fog or fog-volume symbol.
+- `GetMaxVisionRange` returns a constant: `flds` of a float in `.rodata` (0x957024) that reads as 5000.0 game units. It does not depend on the map or on fog. So a bot sees up to 5000 units on every map, whatever the fog end is. (Fog ends of 4000 on `hard_rain` and 3000 on `iron_express` are shorter than this.)
+
+What this read cannot show: a virtual call of `GetFogParams` from code that was inlined or reached only through a vtable would not appear as a direct call. The bot vision functions listed above make only virtual calls on the bot, body and locomotion interfaces, and on the vision base; none of the targets read fog values by name. No fog check was found; it is not proved absent from every path.
+
+### Does rain change visibility?
+
+No, by static read. `CPrecipitation` (the `func_precipitation` class) has only `Spawn` (0x403300), `UpdateTransmitState` (0x400200), a send table and a data map. It makes no trace, damage or line-of-sight call. `CPrecipitationBlocker::Spawn` (0x401f70) only sets up the volume that stops rain drawing indoors. Rain is a client-side particle effect. The only bot-visible change on `hard_rain` is the fog (1000 to 4000), which the bot vision ignores.
+
+### Does anything need the game client?
+
+For the bot vision question, no: the server library decides what a bot sees, and it has no fog or rain input. The server does not apply fog to player hits or damage either (no call from the weapon or trace code was found).
+
+What a human player can see through fog is a render effect (the client draws fog with the controller values above). Nothing in the simulator needs it unless the owner decides that bots should lose sight of targets in fog even though the game's own bots do not. That is a design choice, not a measurement, so no operator issue was filed.
+
+Consequence for modelling fog like smoke: it would be a new rule of this project, not a copy of a game rule. The data to feed it (start, end, density per map) is in the table above.
+
 ## Fire support
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
