@@ -38,7 +38,7 @@ import numpy as np
 import optax
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import fingerprint
+from mapgen.sim import fingerprint, level0order
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
@@ -123,6 +123,9 @@ DISCOUNT_HORIZON_SECONDS: Final = 10.0
 ADVANTAGE_HORIZON_SECONDS: Final = 2.0
 
 
+SHARE_MODES: Final = ("none", "local", "team")
+
+
 @dataclass(frozen=True)
 class Rewards:
     """The weights of the reward terms (the starting values of the design; a run records them)."""
@@ -133,6 +136,16 @@ class Rewards:
     goal: float = 2.0
     time: float = -0.01  # per game second until the round ends
     team_share: float = 0.5  # the fraction of the team's mean terms each bot also gets, with many v many
+    # Whose terms a bot shares in: "none", "local" (a living teammate within `share_radius`, or one that sees or is
+    # seen by the bot, or one that sees an enemy the bot sees) or "team" (every living teammate).
+    share_mode: str = "team"
+    share_radius: float = 1500.0  # units
+
+    def __post_init__(self) -> None:
+        if self.share_mode not in SHARE_MODES:
+            raise ValueError(f"unknown share_mode {self.share_mode!r}; use one of {SHARE_MODES}")
+        if not self.share_radius >= 0.0:
+            raise ValueError(f"share_radius must be 0 or more, got {self.share_radius}")
 
 
 @dataclass(frozen=True)
@@ -357,9 +370,22 @@ class Demonstrator(_Recorder):
         return action
 
 
+def _same_fight(info: Any, radius: float) -> np.ndarray[Any, Any]:
+    """R x L x L: bot i and teammate j are in one fight when j is within `radius` of i, or either sees the other,
+    or both see a common enemy. Reads only the world (positions and sight), never the round result."""
+    pos = np.asarray(info.positions, np.float64)
+    near = np.linalg.norm(pos[:, :, None, :] - pos[:, None, :, :], axis=-1) <= radius
+    mates = np.asarray(info.sees_mate, bool)
+    foes = np.asarray(info.sees_enemy, bool)
+    common = (foes[:, :, None, :] & foes[:, None, :, :]).any(axis=-1)
+    result: np.ndarray[Any, Any] = near | mates | mates.transpose(0, 2, 1) | common
+    return result
+
+
 def bot_rewards(info: Any, rewards: Rewards, *, many: bool) -> np.ndarray[Any, Any]:
     """R x L: each learner's reward terms of one step (without the goal bonus). The damage terms are each bot's own;
     with `many`, each bot also gets `team_share` of the mean damage terms of its living teammates (not itself).
+    `share_mode` picks which teammates count.
     The time term is the same for every bot and is never shared."""
     damage = (
         rewards.dealt * np.asarray(info.dealt)
@@ -367,9 +393,11 @@ def bot_rewards(info: Any, rewards: Rewards, *, many: bool) -> np.ndarray[Any, A
         + rewards.teammates * np.asarray(info.to_teammates)
     ) / FULL_HEALTH
     own = damage
-    if many:
+    if many and rewards.share_mode != "none":
         living = np.asarray(info.alive, bool)
         others = living[:, None, :] & ~np.eye(damage.shape[1], dtype=bool)[None]
+        if rewards.share_mode == "local":
+            others = others & living[:, :, None] & _same_fight(info, rewards.share_radius)
         total = (damage[:, None, :] * others).sum(axis=2)
         count = others.sum(axis=2)
         own = damage + rewards.team_share * np.where(count > 0, total / np.maximum(count, 1), 0.0)
@@ -686,6 +714,7 @@ class _Trainer:
             "fire_rows": self.level1.fire_rows,
             "kit_stats": self.level1.kit_stats,
             "level0_state": self.level1.level0_state,
+            "conflict_rows": level0order.ROW_WIDTH,
             "team_counts": self.level1.team_counts,
             "team_critic": self.level1.team_critic,
             "respawn_lives": self.level1.respawn_lives,
@@ -720,6 +749,11 @@ class _Trainer:
                     f"the run folder was saved with Level1Config.{switch} {'on' if saved else 'off'}: the network "
                     f"input has another width, so it cannot resume with it {'on' if now else 'off'}; start a new run"
                 )
+        if self.level1.level0_state and int(state.get("conflict_rows", 0)) != level0order.ROW_WIDTH:
+            raise Level1InputError(
+                f"the run folder was saved with {int(state.get('conflict_rows', 0))} conflict rows and the code has "
+                f"{level0order.ROW_WIDTH}: the network input has another width, so it cannot resume; start a new run"
+            )
         self.params = jax.tree.map(jnp.asarray, state["params"])
         missing = sorted(set(_head_layers(self.net)) - set(self.params["params"]))
         if missing:

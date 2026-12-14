@@ -540,6 +540,10 @@ class Observation(NamedTuple):
     # `level0order.ROW_WIDTH` one-hot of the conflict rows that changed `order` this step.
     conflict_flag: Any = None
     conflict_rows: Any = None
+    # With `Level0Config.launcher` (else None): the launcher is out, and a switch to or from it is still under way.
+    # The bot knows both from its own hands, as it knows its ammunition.
+    launcher_out: Any = None
+    launcher_switching: Any = None
 
 
 class Level0State(NamedTuple):
@@ -1500,7 +1504,12 @@ def _gun_observation(state: Level0State) -> dict[str, Any]:
     if state.gun is None:
         return {}
     estimate, reloading, magazines = level0guns.observe(_gun_table(state), state.gun)
+    launcher = {}
+    if "out" in state.gun:
+        out, switching = level0guns.observe_launcher(state.gun)
+        launcher = {"launcher_out": out, "launcher_switching": switching}
     return {
+        **launcher,
         "ammo_estimate": estimate,
         "reloading": reloading,
         "magazines": magazines,
