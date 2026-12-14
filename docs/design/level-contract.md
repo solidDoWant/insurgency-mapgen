@@ -15,7 +15,7 @@ The contract replaces these behaviours:
 - Nothing from level 2 sets the urgency of level 1. No goal status goes up.
 - `sees_enemy` is a latch. `seen_enemy` is set at the first sight in the round and never cleared. It holds no position.
 - `_allowed_utility` checks the true item count of each bot.
-- `jaxdrops.py` turns the held gun and the grenades of a dead bot into items at the death position. A pickup takes the nearest item within 64 units, whatever the view. A grenade item has a count but no kind. No stage turns `drops` on.
+- `jaxdrops.py` turns the held gun and the grenades of a dead bot into items at the death position. A pickup takes the item the use search finds from the eye and view. A grenade item has a count but no kind. No stage turns `drops` on.
 
 ## 1. The order: level 2 to level 1
 
@@ -163,9 +163,9 @@ Two leak tests apply. If the test changes an item that the bot cannot see (kind,
 
 ### 4.2 The pickup head
 
-Level 1 has a `pickup` head with the choices none, or one of the 4 slots. The mask removes only empty slots. The head chooses only which item. Through the order input of level 0, level 0 carries out "pick up the item at Y". It moves within `PICKUP_RANGE`, turns the view onto the item under the human turn limits, and presses use when the item is in the use cone.
+Level 1 has a `pickup` head with the choices none, or one of the 4 slots. The mask removes only empty slots. The head chooses only which item. Through the order input of level 0, level 0 carries out "pick up the item at Y". It moves within `PICKUP_RANGE`, turns the view onto the item under the human turn limits, and presses use when the game's use search finds the item (`jaxdrops`: the view ray hits its box, or it is near and in front).
 
-The use cone, and whether walls block the use trace, are not measured yet. A placeholder applies until the measurement is done.
+The use search is measured (`docs/design/game-mechanics.md`, "Drops and pickups"). A wall blocks it, and the simulator takes the wall mask from the caller.
 
 `pickup_status` (none, under way, done, not found) is the own state of level 0 in the observation of level 1. It has no delay. Level 0 is graded with `pickup_done`. Its exam reports the time to pick up and the share of orders that end within the search limit. The conflict rules for a pickup are part of the single conflict table of the level-0 order design, with a pickup and throw row.
 

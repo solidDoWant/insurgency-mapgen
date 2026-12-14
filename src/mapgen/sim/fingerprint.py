@@ -201,6 +201,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
         "human_limits_mode": settings.HUMAN_LIMITS_MODE,
         "ladders": mv.LADDERS_VERSION,
         "movement": mv.MOVEMENT_VERSION,
+        "pickup": mv.PICKUP_VERSION,
         "recoil": mv.RECOIL_VERSION,
         "turn_aim_limits": mv.TURN_AIM_LIMITS_VERSION,
         "weapon_lowering": mv.WEAPON_LOWERING_VERSION,

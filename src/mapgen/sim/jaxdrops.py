@@ -22,14 +22,19 @@ counts have would vanish on pickup without an error.
 The rules:
 
 * On death an agent's held firearm (with its loaded clip) and its grenades become items at its position.
-* An agent whose pickup intent is set takes an item within `PICKUP_RANGE` units (a use at 64 units picked
-  up, at 96 it missed; the range between is not measured, and the value used is the measured 64) that it is
-  aiming at: the angle between the view direction and the line from the eye to the item is at most
-  `PICKUP_CONE_DEGREES`. With several such items it takes the one nearest the aim, as the game's use trace
-  hits the item it points at, not the closest one. An item behind the agent, or off to the side beyond the
-  cone, is not taken, however near. The measurement puppet always aimed at the item, so the cone is a
-  placeholder (see `PICKUP_CONE_DEGREES`). Walls between the eye and the item do not block yet. A tie goes to
-  the lower agent index, and one item goes to one agent per tick.
+* An agent whose pickup intent is set takes one item that its use search finds (the rule is below). One item
+  goes to one agent per tick; a tie between agents goes to the lower agent index.
+* The use search is the game's `FindUseEntity` (the server library reads it so, and the measurement on
+  `fixture_measure` fits it in all 54 aim cells): an item is a candidate when the eye has a clear line to it and
+  either the ray from the eye along the
+  view (`PICKUP_REACH` long, the box widened by `RAY_TOLERANCE`) hits the box, or the box is within
+  `NEAR_AIM_RANGE` and the direction from the eye to the nearest point of the box is within `MIN_USE_DOT` of
+  the view (the `player_use_tolerance` of the game, 0.82). With several candidates a ray hit beats a near
+  match, the nearer hit wins, and among near matches the one nearest the view wins. So the item behind the
+  agent, or off to the side at 64 units, is not taken however near, and one standing close can look away by
+  35 degrees. `NEAR_AIM_RANGE` and the box size are fitted, not read (see their comments).
+  `blocked`, a caller's agents x items array, marks an item with a wall between it and the eye: it is no
+  candidate.
 * A firearm pickup puts the item's gun in slot 0 and drops the held firearm in its place, loaded rounds
   only. The agent has the rounds loaded in the item and no reserve of the new weapon, and loses the magazines
   of the weapon it dropped. Magazines it carries stay and load only when the picked-up weapon is the same
@@ -48,7 +53,6 @@ from __future__ import annotations
 from typing import Any, Final, NamedTuple
 
 import jax.numpy as jnp
-import numpy as np
 
 from mapgen.sim.jaxguns import NONE
 
@@ -56,12 +60,25 @@ FREE: Final = 0
 FIREARM: Final = 1
 GRENADE: Final = 2
 
-# Measured: picked up at 64 units, missed at 96.
+# The distance the agent walks to before a use: measured, a use at 64 units picked up with the aim on the item.
 PICKUP_RANGE: Final = 64.0
-# Placeholder, not measured: the half angle of the cone around the view direction in which an item can be
-# picked up. The game needs the agent to aim at the item; how far off-aim a use still works is open. Any change
-# to it changes the hash of the simulator source, which is what makes a checkpoint notice.
-PICKUP_CONE_DEGREES: Final = 10.0
+# Read from the server library (`player_use_radius`, default 96): the largest distance from the eye to the
+# item's box. The measurement agrees: a use at 96 units on the floor missed (the eye is 69 units up).
+PICKUP_REACH: Final = 96.0
+# Read from the server library: the dot product of the view and the direction to the item's nearest point.
+MIN_USE_DOT: Final = 0.82
+# Read from the server library: the box of the item is widened by this much before the view ray tests it.
+RAY_TOLERANCE: Final = 1.0
+# Fitted: the box distance up to which the nearest-point rule applies. The measurement gives 66 to 82 units (the
+# box at 32 units is 66 away from the eye and picks up from any yaw; the box at 64 units is 82 away and does
+# not). The library reads show no such limit, so the cell at 64 units limits this value.
+NEAR_AIM_RANGE: Final = 74.0
+# Fitted: the half sizes of an item's box (x, y, z) in the world frame, and the height of its middle above its
+# origin, taken from the aim cells with the eye 69 units up. The data fixes the half width across the view
+# (3.8 to 4.2), the half height (3 to 8) and the half length (8 to 14) only in these ranges; the item's own
+# turn is not known, so the box is not turned.
+ITEM_HALF_SIZE: Final = (10.0, 4.0, 4.0)
+ITEM_CENTRE_HEIGHT: Final = 2.0
 # Measured: two ticks of the engine, 0.0312 s.
 PICKUP_SECONDS: Final = 0.0312
 # Measured lower bounds on the item limit (all 20 drops stayed) and on the item life (120 s).
@@ -140,6 +157,30 @@ def drop_on_death(
     return items, g, kept
 
 
+def _use_search(items: ItemTables, eye: Any, view: Any, sees: Any) -> tuple[Any, Any]:
+    """Which items the use search of one agent finds, and a score for each (higher wins): a ray hit scores 2
+    less its distance in thousandths, a near match its dot product with the view."""
+    half = jnp.asarray(ITEM_HALF_SIZE, jnp.float32)
+    centre = items.pos + jnp.asarray([0.0, 0.0, ITEM_CENTRE_HEIGHT], jnp.float32)
+    lo, hi = centre - half, centre + half
+    nearest = jnp.clip(eye[None, :], lo, hi)
+    to_box = nearest - eye[None, :]
+    dist = jnp.sqrt((to_box**2).sum(axis=1))
+    # Ray against the widened box (slab test); a ray parallel to an axis only passes inside that slab.
+    parallel = jnp.abs(view) < 1e-9
+    inv = jnp.where(parallel, jnp.where(view < 0, -1e9, 1e9), 1.0 / jnp.where(parallel, 1.0, view))
+    t1 = (lo - RAY_TOLERANCE - eye[None, :]) * inv[None, :]
+    t2 = (hi + RAY_TOLERANCE - eye[None, :]) * inv[None, :]
+    enter = jnp.maximum(jnp.minimum(t1, t2).max(axis=1), 0.0)
+    leave = jnp.maximum(t1, t2).min(axis=1)
+    hit = (leave >= enter) & (enter <= PICKUP_REACH)
+    dot = (to_box * view[None, :]).sum(axis=1) / jnp.maximum(dist, 1e-6)
+    near_match = (dist <= NEAR_AIM_RANGE) & (dot >= MIN_USE_DOT)
+    found = (items.kind != FREE) & (hit | near_match) & sees
+    score = jnp.where(hit, 2.0 - enter / 1000.0, dot)
+    return found, score
+
+
 def pickup_tick(
     items: ItemTables,
     g: dict[str, Any],
@@ -150,23 +191,21 @@ def pickup_tick(
     views: Any,
     alive: Any,
     want: Any,
+    blocked: Any = None,
 ) -> tuple[ItemTables, dict[str, Any], Any]:
     """One tick of pickups for the agents in `want` (the pickup intent) that are alive. `eyes` are the eye
-    positions and `views` the unit view directions, one row per agent. Returns the items, the gun state and
-    the grenade counts."""
+    positions and `views` the unit view directions of this tick, after the turn limits, one row per agent; the
+    eye includes the stance height (standing: the 69 units of the measurement). `blocked` (agents x items,
+    optional) marks the items a wall hides from the eye. Returns the items, the gun state and the grenade
+    counts."""
     flat = grenades.ndim == 1
     if flat:
         grenades = grenades[:, None]
-    cos_cone = float(np.cos(np.radians(PICKUP_CONE_DEGREES)))
     for a in range(positions.shape[0]):
-        dist = jnp.sqrt(((items.pos - positions[a][None, :]) ** 2).sum(axis=1))
-        to_item = items.pos - eyes[a][None, :]
-        norm = jnp.sqrt((to_item**2).sum(axis=1))
-        cos = (to_item * views[a][None, :]).sum(axis=1) / jnp.maximum(norm, 1e-6)
-        # An item at the eye itself is under the aim whatever the view.
-        aimed = (cos >= cos_cone) | (norm < 1e-3)
-        near = (items.kind != FREE) & (dist <= PICKUP_RANGE) & aimed & want[a] & alive[a]
-        slot = jnp.argmax(jnp.where(near, cos, -jnp.inf))
+        sees = jnp.ones(items.kind.shape[0], bool) if blocked is None else ~blocked[a]
+        found, score = _use_search(items, eyes[a], views[a], sees)
+        near = found & want[a] & alive[a]
+        slot = jnp.argmax(jnp.where(near, score, -jnp.inf))
         take = near.any()
         slot_hot = jnp.arange(near.shape[0]) == slot
         is_gun = take & (items.kind[slot] == FIREARM)
@@ -209,11 +248,16 @@ __all__ = [
     "FIREARM",
     "FREE",
     "GRENADE",
+    "ITEM_CENTRE_HEIGHT",
+    "ITEM_HALF_SIZE",
     "MIN_ITEM_LIFE",
     "MIN_ITEM_LIMIT",
-    "PICKUP_CONE_DEGREES",
+    "MIN_USE_DOT",
+    "NEAR_AIM_RANGE",
     "PICKUP_RANGE",
+    "PICKUP_REACH",
     "PICKUP_SECONDS",
+    "RAY_TOLERANCE",
     "ItemTables",
     "drop_on_death",
     "no_items",

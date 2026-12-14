@@ -65,5 +65,6 @@ def test_model_hashes_agrees_with_the_version_test_on_the_committed_file(tmp_pat
         "ladders": mv.LADDERS_VERSION,
         "turn_aim_limits": mv.TURN_AIM_LIMITS_VERSION,
         "weapon_lowering": mv.WEAPON_LOWERING_VERSION,
+        "pickup": mv.PICKUP_VERSION,
     }
     assert not model_hashes.rewrite(pins, versions, mv.MODEL_SOURCES, Path(mv.__file__).parent)

@@ -17,7 +17,6 @@ from mapgen.sim.jaxdrops import (
     FREE,
     GRENADE,
     MIN_ITEM_LIMIT,
-    PICKUP_CONE_DEGREES,
     PICKUP_RANGE,
     PICKUP_SECONDS,
     drop_on_death,
@@ -99,7 +98,7 @@ def test_the_held_gun_drops_in_exchange_for_the_picked_up_one() -> None:
 
 
 def test_out_of_range_nothing_is_picked_up() -> None:
-    items, g, nades, pos = _picker(PICKUP_RANGE + 0.5, [RIFLE, RIFLE])
+    items, g, nades, pos = _picker(96.0, [RIFLE, RIFLE])
     before = int(g["clip"][1])
     items2, g2, _ = pickup_tick(
         items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
@@ -173,79 +172,125 @@ def test_the_pickup_intent_round_trips() -> None:
     assert dumps(Intent().to_dict()) == dumps(Intent.from_dict(Intent().to_dict()).to_dict())
 
 
-def _look(yaw: float, pitch: float) -> Any:
-    y, p = np.radians(yaw), np.radians(pitch)
-    return jnp.asarray([np.cos(p) * np.cos(y), np.cos(p) * np.sin(y), -np.sin(p)], jnp.float32)
+# The measurement puppet's standing eye over the floor, and where the item's middle lies over its origin: the
+# eye is 67 above the middle, as measured (a base pitch of -64.4 degrees at 32 units).
+ENGINE_EYE = 69.0
+ITEM_MIDDLE = 2.0
+
+# Measured on the map of the measurement: (distance in units, yaw offset, pitch offset in degrees, picked up).
+# The offsets turn the view away from the item's middle; a negative pitch looks lower, and the view stops at
+# 89 degrees down. Only the numbers of the measurement are here.
+AIM_CELLS = [
+    *[(32.0, 0.0, p, True) for p in (-90, -45, -30, -20, -15, -10, -5, -2, 0, 2, 5, 10, 15, 20)],
+    *[(32.0, 0.0, p, False) for p in (30, 45, 90)],
+    *[(32.0, y, 0.0, True) for y in (2, 5, 10, 15, 20, 30, 45, 90)],
+    *[(64.0, 0.0, p, True) for p in (-5, -2, 0, 2, 5)],
+    *[(64.0, 0.0, p, False) for p in (-90, -45, -30, -20, -15, -10, 10, 15, 20, 30, 45, 90)],
+    *[(64.0, y, 0.0, True) for y in (2,)],
+    *[(64.0, y, 0.0, False) for y in (5, 10, 15, 20, 30, 45, 90)],
+    # The view aimed at the item's edge, and one unit past it.
+    (32.0, 6.6, 0.0, True),
+    (64.0, 3.39, 0.0, True),
+    (32.0, 8.38, 0.0, True),
+    (64.0, 4.29, 0.0, True),
+]
 
 
-def _pickup_with_view(view: Any, distance: float = 40.0) -> bool:
-    """Whether agent 1, `distance` east of the dropped gun, picks it up when looking along `view`."""
-    items, g, nades, pos = _picker(distance, [RIFLE, RIFLE])
-    eyes = pos + jnp.asarray([0.0, 0.0, 64.0])
-    views = jnp.stack([view, view])
-    before = int(g["clip"][1])
-    items2, g2, _ = pickup_tick(
-        items, g, nades, pos, eyes=eyes, views=views, alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
-    )
-    return bool((np.asarray(items2.kind) != np.asarray(items.kind)).any() or int(g2["clip"][1]) != before)
+def _view(distance: float, yaw: float, pitch: float) -> Any:
+    """The unit view of a puppet `distance` west of the item, turned off the item's middle by `yaw` and `pitch`."""
+    base = np.degrees(np.arctan2(-(ENGINE_EYE - ITEM_MIDDLE), distance))
+    down = np.radians(float(np.clip(base + pitch, -89.0, 89.0)))
+    turn = np.radians(yaw)
+    return jnp.asarray([np.cos(down) * np.cos(turn), np.cos(down) * np.sin(turn), np.sin(down)], jnp.float32)
 
 
-def _toward_item(distance: float = 40.0) -> Any:
-    d = jnp.asarray([-distance, 0.0, -64.0], jnp.float32)
-    return d / jnp.linalg.norm(d)
-
-
-def test_an_item_behind_the_agent_is_not_picked_up() -> None:
-    assert not _pickup_with_view(-_toward_item())
-
-
-def test_an_item_beside_the_view_beyond_the_cone_is_not_picked_up() -> None:
-    # Yaw off the item by just over the cone.
-    aim_yaw = 180.0
-    pitch = float(np.degrees(np.arctan2(64.0, 40.0)))
-    assert _pickup_with_view(_look(aim_yaw, pitch))
-    assert not _pickup_with_view(_look(aim_yaw + 2 * PICKUP_CONE_DEGREES, pitch))
-
-
-def test_the_cone_edge_picks_up_and_just_beyond_does_not() -> None:
-    base = _toward_item()
-
-    # Rotate the view about the vertical axis by an angle about the item's own direction.
-    def rotated(deg: float) -> Any:
-        # Move the view in the plane spanned by the item direction and the north axis.
-        north = jnp.asarray([0.0, 1.0, 0.0])
-        r = np.radians(deg)
-        return base * np.cos(r) + north * np.sin(r)
-
-    assert _pickup_with_view(rotated(PICKUP_CONE_DEGREES - 0.5))
-    assert not _pickup_with_view(rotated(PICKUP_CONE_DEGREES + 0.5))
-
-
-def test_with_two_items_in_reach_the_aimed_one_is_taken_not_the_nearest() -> None:
-    pos, g = _world([(0, 0, 0), (0, 0, 0)], [RIFLE, RIFLE])
-    items = no_items()
-    near, far = jnp.asarray([-36.0, 2.0, 0.0]), jnp.asarray([-40.0, 0.0, 0.0])
-    items = items._replace(
-        kind=items.kind.at[0].set(GRENADE).at[1].set(GRENADE),
-        pos=items.pos.at[0].set(near).at[1].set(far),
-        count=items.count.at[0].set(1).at[1].set(1),
-    )
-    eyes = jnp.asarray([[0.0, 0.0, 64.0]] * 2)
-    d = far - eyes[1]
-    view = d / jnp.linalg.norm(d)
-    items2, _, nades = pickup_tick(
+def _picks_up(distance: float, view: Any, blocked: bool = False) -> bool:
+    """Whether agent 1, `distance` west of a gun dropped at the origin, picks it up when it looks along `view`."""
+    items, g, nades, _ = _picker(distance, [RIFLE, RIFLE])
+    pos = jnp.asarray([(0.0, 0.0, 0.0), (-distance, 0.0, 0.0)], jnp.float32)
+    eyes = pos + jnp.asarray([0.0, 0.0, ENGINE_EYE])
+    items2, _, _ = pickup_tick(
         items,
         g,
-        jnp.asarray([0, 0]),
+        nades,
         pos,
         eyes=eyes,
         views=jnp.stack([view, view]),
         alive=jnp.asarray([False, True]),
         want=jnp.asarray([False, True]),
+        blocked=jnp.ones((2, items.kind.shape[0]), bool) if blocked else None,
     )
-    assert int(nades[1]) == 1
-    assert int(items2.kind[1]) == FREE
-    assert int(items2.kind[0]) == GRENADE
+    return bool(
+        (np.asarray(items2.kind) != np.asarray(items.kind)).any()
+        or (np.asarray(items2.pos) != np.asarray(items.pos)).any()
+    )
+
+
+@pytest.mark.parametrize(("distance", "yaw", "pitch", "picked"), AIM_CELLS)
+def test_the_pickup_matches_every_measured_aim_cell(distance: float, yaw: float, pitch: float, picked: bool) -> None:
+    assert _picks_up(distance, _view(distance, yaw, pitch)) is picked
+
+
+def test_an_item_behind_the_agent_is_not_picked_up() -> None:
+    view = _view(40.0, 0.0, 0.0) * jnp.asarray([-1.0, 1.0, 1.0])
+    assert not _picks_up(40.0, view)
+
+
+def test_a_wall_between_the_eye_and_the_item_stops_the_pickup() -> None:
+    view = _view(32.0, 0.0, 0.0)
+    assert _picks_up(32.0, view)
+    assert not _picks_up(32.0, view, blocked=True)
+
+
+def test_a_use_at_the_measured_miss_distance_picks_up_nothing_even_aimed() -> None:
+    assert _picks_up(64.0, _view(64.0, 0.0, 0.0))
+    assert not _picks_up(96.0, _view(96.0, 0.0, 0.0))
+
+
+def _two_items_on_one_line(first: Any, second: Any, look_at: Any) -> Any:
+    """Items at `first` and `second` (grenades, one each); agent 1 stands west and looks at `look_at`. Returns the
+    grenades agent 1 holds of the item at `first` (0 or 1), and of the item at `second`."""
+    pos, g = _world([(0, 0, 0), (-40.0, 0.0, 0.0)], [RIFLE, RIFLE])
+    items = no_items()
+    slots = jnp.arange(items.kind.shape[0])
+
+    def at(i: int, v: Any) -> Any:
+        return jnp.where((slots == i)[:, None], jnp.asarray(v, jnp.float32)[None, :], 0.0)
+
+    items = items._replace(
+        kind=jnp.where(slots < 2, GRENADE, FREE),
+        pos=at(0, first) + at(1, second),
+        count=jnp.where(slots < 2, 1, 0),
+    )
+    # A low eye (a prone player), so that one level line crosses both boxes.
+    eye = jnp.asarray([-40.0, 0.0, ITEM_MIDDLE], jnp.float32)
+    d = jnp.asarray(look_at, jnp.float32) - eye
+    view = d / jnp.linalg.norm(d)
+    items2, _, _ = pickup_tick(
+        items,
+        g,
+        jnp.asarray([0, 0]),
+        pos,
+        eyes=jnp.stack([eye, eye]),
+        views=jnp.stack([view, view]),
+        alive=jnp.asarray([False, True]),
+        want=jnp.asarray([False, True]),
+    )
+    return int(items2.kind[0]) == FREE, int(items2.kind[1]) == FREE
+
+
+def test_the_nearer_of_two_items_on_the_view_line_is_taken() -> None:
+    far, near = (0.0, 0.0, 0.0), (-20.0, 0.0, 0.0)
+    far_taken, near_taken = _two_items_on_one_line(far, near, (-20.0, 0.0, ITEM_MIDDLE))
+    assert (far_taken, near_taken) == (False, True)
+    # Looking at the farther one along a line that crosses only that box takes it, not the nearer one.
+    far_taken, near_taken = _two_items_on_one_line(far, (-20.0, 30.0, 0.0), far)
+    assert (far_taken, near_taken) == (True, False)
+
+
+def test_items_on_the_same_line_at_equal_distance_go_by_slot() -> None:
+    same = (-10.0, 0.0, 0.0)
+    assert _two_items_on_one_line(same, same, same) == (True, False)
 
 
 def test_a_dying_agent_drops_one_item_per_grenade_kind_held_with_its_kind() -> None:

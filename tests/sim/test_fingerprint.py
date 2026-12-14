@@ -122,6 +122,7 @@ def test_level0_fingerprint_names_layout_and_models() -> None:
         "hit_model",
         "ladders",
         "weapon_lowering",
+        "pickup",
         "turn_aim_limits",
         "exam",
         "aim_model",
