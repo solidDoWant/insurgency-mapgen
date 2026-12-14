@@ -43,7 +43,9 @@ def _hurried(env: Level1Env, task: Task) -> Level1Policy:
     """Goes to X only at full urgency; otherwise walks away from it."""
     if task.urgency == 1.0:
         return ScriptedLevel1Policy(env, task.area)
-    return ScriptedLevel1Policy(env, _farthest(env, task.area))
+    away = ScriptedLevel1Policy(env, _farthest(env, task.area))
+    # The scripted policy plays a held order's goal, so the walk away hides the order from it.
+    return lambda obs: away(obs._replace(order_kind=None))
 
 
 def _cell(policy: object, games: int = 4) -> dict[str, Any]:
