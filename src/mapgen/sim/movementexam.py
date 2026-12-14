@@ -5,6 +5,7 @@ gives). Each episode has a goal: the point of the route the scripted mover would
 `GOAL_FRACTION` of the episode at the pace of its order (full speed without one). The episode reaches its goal when the
 bot comes within `REACH_RADIUS` of it; its time is the first such moment, or the whole episode if it never does.
 A fall is a step where the bot is more than `FALL_DEPTH` below the route's point of that moment.
+On a ladder route a step that drops more than `SAFE_DROP` also counts: the bot did not climb down.
 
 An episode has a terrain kind: the hardest kind among the edges of the route up to its goal, in the order
 ladder, drop, stairs, slope, flat. A walk edge is flat below ``FLAT_RISE` units of height, a slope when its
@@ -35,7 +36,7 @@ from mapgen.sim.curriculum import (
     TERRAIN_KINDS,
     TIME_MARGIN,
 )
-from mapgen.sim.hullfield import HULL_HALF_WIDTH
+from mapgen.sim.hullfield import HULL_HALF_WIDTH, SAFE_DROP
 from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.level0env import FALL_DEPTH, LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
 from mapgen.sim.limits import RUN_SPEED
@@ -144,6 +145,14 @@ def ladder_floors(state: level0env.Level0State, areas: list[list[int]], starts: 
     return floors
 
 
+def dropped_past_safe_height(before: np.ndarray, after: np.ndarray) -> np.ndarray:
+    """The bots whose step from `before` to `after` (episodes x 3) drops more than the engine's safe fall height
+    (`SAFE_DROP`). On a ladder route it is a fall wherever the ladder ends are: the bot did not climb down, and
+    with `falling` off the sim lands it in the tick it leaves the ledge."""
+    drop: np.ndarray = (before[:, 2] - after[:, 2]) > SAFE_DROP
+    return drop
+
+
 def stopping_distances(distances: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """From the distance to the goal at each step (steps x episodes): the last one and the smallest one."""
     last = distances.shape[0] - 1 - np.argmax(~np.isnan(distances[::-1]), axis=0)
@@ -221,12 +230,11 @@ def play(
             )
             blocked_steps += touching & playing & ~reached
         tally = _count_order_steps(tally, state, before, position, dt=config.dt, counting=playing & ~reached)
-        before = position
         fell |= (
-            (position[:, 2] < np.asarray(obs.route_point)[:, 2] - FALL_DEPTH)
-            & (position[:, 2] < low - FALL_DEPTH)
-            & playing
-        )
+            (position[:, 2] < np.asarray(obs.route_point)[:, 2] - FALL_DEPTH) & (position[:, 2] < low - FALL_DEPTH)
+            | (ladder & dropped_past_safe_height(before, position))
+        ) & playing
+        before = position
     final, closest = stopping_distances(np.stack(distances))
     order_notes = None if tally is None else _order_notes(state, tally, goal_distances)
     return [
