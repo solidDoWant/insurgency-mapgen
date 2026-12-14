@@ -16,7 +16,8 @@ The damage is what the blast took off each victim (`command_damage` of the explo
 left). Units are health points. Friendly damage is the damage to teammates of the thrower other than the thrower. A
 throw is a thrown grenade that goes off as a blast (`jaxexplosives.blasting`): smoke, fire and incendiary are not,
 a flash is. The friendly damage of a grenade counts only when the grenade is a counted throw: one that goes off in
-the hand, before it landed, is no throw, and its damage to teammates is left out.
+the hand, before it landed, is no throw, and its damage to teammates is left out. Launcher rounds, dud hits
+included, are no throws and add no friendly damage.
 
 Two things the tally does on purpose: damage a bot does to itself counts as unperceived (a bot cannot have been told
 of its own grenade in time), and the tally uses the full seen and heard masks of the env, not only the 4 + 4 slots the
@@ -128,6 +129,8 @@ class BlastWatch:
         taken = np.where((team == self.team)[None, None, :], damage, 0.0)
         # Told at an earlier decision step than this one.
         perceived = np.swapaxes(self._first < self._step_tick, 1, 2)  # R x C x P
+        # A bot is never told of its own grenade in time: what it does to itself is unperceived.
+        perceived &= thrower[:, :, None] != np.arange(team.size)[None, None, :]
         self.tally.perceived += float(taken[perceived].sum())
         self.tally.unperceived += float(taken[~perceived].sum())
         same = team[thrower][:, :, None] == team[None, None, :]
