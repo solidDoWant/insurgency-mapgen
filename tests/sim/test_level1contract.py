@@ -5,7 +5,7 @@ from __future__ import annotations
 import jax
 import numpy as np
 
-from mapgen.sim import level1contract
+from mapgen.sim import level1contract, level1order
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.level1env import Observation
 from mapgen.sim.level1learned import flat_input
@@ -54,7 +54,8 @@ def test_without_the_switch_none_of_the_reserved_fields_exist_and_the_input_keep
     for name in level1contract.FIELDS:
         assert getattr(off, name) is None, name
         assert getattr(on, name) is not None, name
-    for f in (f for f in Observation._fields if f not in level1contract.FIELDS and f != "area_features"):
+    contract_fields = {*level1contract.FIELDS, *level1order.FIELDS, "area_features"}
+    for f in (f for f in Observation._fields if f not in contract_fields):
         for a, b in zip(jax.tree.leaves(getattr(off, f)), jax.tree.leaves(getattr(on, f)), strict=True):
             assert np.asarray(a).tobytes() == np.asarray(b).tobytes(), f
     learners = np.asarray(on.alive).shape[1]

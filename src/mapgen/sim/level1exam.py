@@ -40,7 +40,7 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import numpy as np
 
@@ -63,6 +63,7 @@ from mapgen.sim.level1env import (
     Level1Episode,
 )
 from mapgen.sim.level1observations import Counts, Recorder, count_round, observations
+from mapgen.sim.level1order import GoalOrder
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
@@ -99,10 +100,41 @@ class ExamError(ValueError):
 
 @dataclass(frozen=True)
 class Task:
-    """One goal on one area: `kind` is `move`, `take`, `hold` or `leave`."""
+    """One goal on one area: `kind` is `move`, `take`, `hold` or `leave`.
+
+    The rest is the order the bots get with the contract switch on (`mapgen.sim.level1order`): the urgency, a number
+    in [0, 1] or `"sample"` (drawn per task, uniform on [0, 1], from the task's own stream, so level 1 learns the whole
+    range that level 2 uses); a route (empty: the shortest nav path to the area); a watch point; and a utility order.
+    The urgency is level 1's alone: it never reaches level 0."""
 
     kind: str
     area: int
+    urgency: float | Literal["sample"] = "sample"
+    route: tuple[int, ...] = ()
+    watch: tuple[float, float, float] | None = None
+    utility_kind: str | None = None
+    utility_area: int = -1
+
+
+# Folded into a game seed to draw a task's urgency without moving any other draw.
+URGENCY_STREAM: Final = 0x0E6C
+
+
+def task_order(task: Task, seed: int, side: int) -> GoalOrder:
+    """The order of `task` for the side `side` (0 or 1) of the game of `seed`: a sampled urgency is drawn from the
+    stream of that seed and side alone, so it is the same each time and moves no other draw."""
+    urgency = task.urgency
+    if urgency == "sample":
+        urgency = float(np.random.default_rng(np.random.SeedSequence([seed, URGENCY_STREAM, side])).uniform(0.0, 1.0))
+    return GoalOrder(task.kind, task.area, float(urgency), task.route, task.watch, task.utility_kind, task.utility_area)
+
+
+def give_orders(env: Level1Env, tasks: tuple[Task, Task], seed: int) -> None:
+    """With the contract switch on, give each team the order of its task (the first task to the learners' team);
+    without it, nothing."""
+    if env.config.contract:
+        env.set_order(task_order(tasks[0], seed, 0), LEARNER_TEAM)
+        env.set_order(task_order(tasks[1], seed, 1), OPPONENT_TEAM)
 
 
 PolicyFactory = Callable[[Level1Env, Task], Level1Policy]
@@ -333,6 +365,7 @@ def _simulate(  # noqa: PLR0917
         play_seed=play_seed,
         record_blast_damage=blasts is not None,
     )
+    give_orders(env, tasks, seed)
     first, second = (other, learner) if swapped else (learner, other)
     own, enemy = first(env, tasks[0]), second(env, tasks[1])
     outcome = Outcome(env, *tasks)
