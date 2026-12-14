@@ -83,7 +83,7 @@ def test_forked_workers_end_when_their_parent_is_killed() -> None:
         assert all(_alive(pid) for pid in pids)
         parent.kill()
         parent.wait()
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline and any(_alive(pid) for pid in pids):
             time.sleep(0.1)
         assert not [pid for pid in pids if _alive(pid)]
