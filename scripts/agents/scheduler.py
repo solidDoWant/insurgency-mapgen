@@ -2199,11 +2199,14 @@ class Scheduler:
             return True
         numbers = sorted({n for n in (run.get("issue"), run.get("pr")) if n})
         try:
-            if numbers:
-                self.github.new_comments(numbers, run["started"])  # only to learn whether GitHub answers
+            found = self.github.new_comments(numbers, run["started"]) if numbers else []
         except Exception as err:  # noqa: BLE001
             self.event("github_error", op="new_comments", error=str(err))
             return False
+        if any(c["author"] == self.cfg["human"] for c in found):
+            # The earlier check failed and this one sees a human comment: someone reviewed during the run.
+            self.event("ready_skipped", reason="human comment during the run", pr=run.get("pr"), issue=run.get("issue"))
+            return True
         branch = None
         if not run.get("pr") and run.get("worktree"):
             try:

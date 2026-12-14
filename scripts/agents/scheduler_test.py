@@ -1411,6 +1411,21 @@ class SchedulerTest(unittest.TestCase):
         self.finish_pr_ready_run([], pr_draft_at_start=True)
         self.assertIn(("ready", 10), self.gh.writes)
 
+    def test_a_failed_comment_check_then_a_human_comment_keeps_the_draft(self):
+        self.gh.draft_prs = (10,)
+        calls = iter([RuntimeError("github down"),
+                      [{"number": 10, "author": "solidDoWant", "created_at": "2999-01-01T00:00:01Z",
+                        "body": "/pm review failed"}]])
+
+        def flaky(numbers, since):
+            got = next(calls)
+            if isinstance(got, Exception):
+                raise got
+            return got
+        self.gh.new_comments = flaky
+        self.finish_pr_ready_run([], pr_draft_at_start=True)
+        self.assertNotIn(("ready", 10), self.gh.writes)
+
     def test_launch_records_whether_the_pr_was_a_draft(self):
         self.disable_planner()
         self.sched.poll()
