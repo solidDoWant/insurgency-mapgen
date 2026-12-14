@@ -9,6 +9,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 from flax import serialization
 
 from mapgen.geometry.collision import CollisionMesh
@@ -112,6 +113,15 @@ def test_the_fuse_of_a_smoke_grenade_is_shorter_than_a_frags() -> None:
         _episode(config, OPEN, 0, 1, SMOKE), scripted_policy(_episode(config, OPEN, 0, 1), 0), config
     )
     assert abs((float(frag.dwell[0]) - float(smoke.dwell[0])) - (grenadeenv.FUSES[0] - grenadeenv.FUSES[1])) < 0.05
+
+
+def test_seconds_on_the_ground_are_reported_but_cost_nothing_in_the_reward() -> None:
+    config = _config(FLOOR)
+    ep = _episode(config, OPEN, 0, 1)
+    out = grenadeenv.throw(ep, scripted_policy(ep, 0), config)
+    assert float(out.dwell[0]) > 0.0
+    expected = max(1.0 - float(out.error[0]) / grenadeenv.SCORE_RADIUS, 0.0)
+    assert float(out.reward[0]) == pytest.approx(expected)
 
 
 def test_a_throw_beyond_the_range_of_the_arm_misses() -> None:

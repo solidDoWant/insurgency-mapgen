@@ -800,49 +800,28 @@ LEVEL0_POSITIONAL: Final = _level0(
 )
 # The reward terms (`mapgen.sim.level0env.REWARD_TERMS`) each level-0 sub-stage trains with, by stage name: a term
 # for what each of its exam rules checks. Hits for the hit rates; goal and time for the reach rates (and the time
-# to goal); the path term for the path error; a shot cost for firing only on target; a cost for each badly timed
-# gun step for the reload rule; a cost for each second in the target's sight for the exposed seconds. The weights
+# to goal); the path term for the path error; a shot cost for firing only on target; no cost for a tactic
+# (gun timing and exposure are diagnostics of the exams). The weights
 # are config keys (`mapgen.sim.trainer.TrainConfig`, `reward_<term>`).
 STAGE_REWARD_TERMS: Final = {
     LEVEL0_MOVEMENT.name: ("path_error", "goal", "time", "fall"),
-    LEVEL0_AIM.name: ("path_error", "hit", "goal", "time", "shot", "miss_extra"),
-    LEVEL0_MOVE_AND_SHOOT.name: ("path_error", "hit", "goal", "time", "shot", "bad_reload"),
-    LEVEL0_POSITIONAL.name: ("hit", "exposed", "shot"),
+    LEVEL0_AIM.name: ("path_error", "hit", "goal", "time", "shot"),
+    LEVEL0_MOVE_AND_SHOOT.name: ("path_error", "hit", "goal", "time", "shot"),
+    LEVEL0_POSITIONAL.name: ("hit", "shot"),
 }
-# The default weights of the costs the shooting stages add: per round fired that does not hit (out of sight, or in
-# sight and off target; a round that hits is free: the hit pays it), per badly timed gun second and per second in the
-# target's sight (each against 1 per hit).
+# The default weight of the cost the shooting stages add: per round fired that does not hit (out of sight, or in
+# sight and off target; a round that hits is free: the hit pays it), against 1 per hit.
 SHOT_COST: Final = 0.02
 # The aim stage's cost per round that does not hit is small: a policy that has not yet learned to hit must still earn
 # more from the rounds that land than it pays for the ones that miss, or it learns to stop firing. At 0.003, firing at
 # random still pays with a 2.5% hit share when 30% of fire steps see the target, or when a hit pays a third of a kill.
 AIM_SHOT_COST: Final = 0.003
-# The aim stage's extra cost per round that does not hit follows the learner's skill, so firing at a visible target
-# always pays at the skill it has and spraying gets dearer as it improves. With `s` the reward paid per round missed
-# in sight (a hit share p gives s = pay * p / (1 - p), `pay` being what a hit pays: 1, or the health share it removes
-# with `target_health`), the extra is `min(AIM_MISS_COST_CAP, share * max(0, s - AIM_SHOT_COST))`. A round at the
-# target nets (1 - share) times what it nets without the extra, so it pays whenever it paid before. Blind rounds pay
-# the same extra, so the reward never prefers firing away from the target. If the estimate is `m` times the true
-# skill, a round at the target nets above 0 while s * (1 - share * m) > AIM_SHOT_COST * (1 - share); a share of 0.25
-# keeps that true up to twice the skill (the estimate lags a learner that improves) once s is above 1.5 times the base.
-AIM_MISS_COST_SHARE: Final = 0.25
-AIM_MISS_COST_CAP: Final = 0.1
-# The skill used for the first iteration, before a batch has measured it (a hit share of 0.5%), and how fast each
-# iteration moves the estimate toward its batch.
-UNMEASURED_SKILL: Final = 0.005
+# How fast each aim iteration moves the logged estimate of the reward paid per round missed in sight (a diagnostic:
+# no reward reads it) toward its batch.
 AIM_SKILL_SMOOTHING: Final = 0.1
-# The cost reads this share of the measured skill: a lower bound, so a measurement that overshoots the true skill
-# by up to three times still leaves firing at the target a net gain.
-AIM_SKILL_LOWER_BOUND: Final = 1.0 / 3.0
-# The positional stage's round cost is the aim stage's, for the same reason. Exposure costs EXPOSED_COST per second
-# in sight. The M4A1 fires 12.3 rounds a second and the learner starts the stage hitting 3% of them. A 1 s peek with
-# fire: 12.3 rounds, 0.37 hits pay 0.37, exposure costs 1.0 * 0.2 = 0.2 and the 11.9 misses cost 11.9 * 0.003 = 0.04,
-# a net +0.13 against 0 for staying hidden (a 1.7 s peek nets +0.22). A 1 s peek with no hits costs 0.2 + 12.3 * 0.003
-# = 0.24, so a pointless peek is never free. At the old 0.1 per round the misses alone cost 1.2 a second.
+# The positional stage's round cost is the aim stage's, for the same reason. Being seen is not a cost here: a peek
+# is graded by its hits, and exposure is level 1's to weigh.
 POSITIONAL_SHOT_COST: Final = AIM_SHOT_COST
-BAD_RELOAD_COST: Final = 0.2
-# Per second in sight (the reward scales each step by its length).
-EXPOSED_COST: Final = 0.2
 # The positional stage's time cost per second with the urgency switch on, multiplied by each episode's urgency: the
 # same base weight as the movement stage's time term.
 POSITIONAL_TIME_COST: Final = MOVEMENT_REWARD["time"]

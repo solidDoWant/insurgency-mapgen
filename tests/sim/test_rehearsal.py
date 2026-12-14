@@ -20,7 +20,7 @@ from tests.sim.test_curriculum_trainer import EVERY, Synthetic, _stage, _status
 
 MOVEMENT_WEIGHTS = {"path_error": 0.05, "hit": 0.0, "goal": 2.0, "time": 0.5, "fall": 1.0}
 AIM_WEIGHTS = {"path_error": 0.0, "hit": 1.0}
-POSITIONAL_WEIGHTS = {"path_error": 0.0, "hit": 1.0, "exposed": 0.5}
+POSITIONAL_WEIGHTS = {"path_error": 0.0, "hit": 1.0, "shot": 0.5}
 
 
 @dataclass
@@ -62,7 +62,7 @@ def test_a_mixed_batch_holds_each_earlier_stage_episodes_with_its_own_reward_and
     assert obs.time.shape[0] == 8
     assert state.step.shape[0] == 8
     # 4 own episodes, then 2 of the first earlier stage, then 2 of the second.
-    assert _weights(state, "exposed") == [0.5] * 4 + [0.0] * 4
+    assert _weights(state, "shot") == [0.5] * 4 + [0.0] * 4
     assert _weights(state, "goal") == [0.0] * 4 + [2.0] * 2 + [0.0] * 2
     assert np.asarray(state.primitives).tolist() == [True] * 4 + [False] * 4
     assert _weights(state, "hit") == [1.0] * 4 + [0.0] * 2 + [1.0] * 2

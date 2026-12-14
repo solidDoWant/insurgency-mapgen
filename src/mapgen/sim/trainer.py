@@ -95,13 +95,8 @@ from mapgen.sim import (
     weapon_stats,
 )
 from mapgen.sim.curriculum import (
-    AIM_MISS_COST_CAP,
-    AIM_MISS_COST_SHARE,
     AIM_SHOT_COST,
-    AIM_SKILL_LOWER_BOUND,
     AIM_SKILL_SMOOTHING,
-    BAD_RELOAD_COST,
-    EXPOSED_COST,
     LEVEL0_AIM,
     LEVEL0_MOVEMENT,
     LEVEL0_POSITIONAL,
@@ -111,7 +106,6 @@ from mapgen.sim.curriculum import (
     POSITIONAL_TIME_COST,
     SHOT_COST,
     STAGE_REWARD_TERMS,
-    UNMEASURED_SKILL,
     exam_score,
     noise_band,
 )
@@ -297,17 +291,11 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
         "goal": config.reward_goal,
         "time": config.reward_time,
         "fall": config.reward_fall,
-        "exposed": config.reward_exposed,
         "shot": _stage_shot_cost(config, stage),
-        "bad_reload": config.reward_bad_reload,
-        # Only training charges the skill-scaled cost, and `_ppo` sets it each iteration; every exam and scoring
-        # env keeps it at 0.
-        "miss_extra": 0.0,
     }
     terms = STAGE_REWARD_TERMS[stage]
     if not config.exam_rewards and stage != LEVEL0_MOVEMENT.name:
-        terms = ("hit", "exposed") if stage == LEVEL0_POSITIONAL.name else ("path_error", "hit")
-        weights["exposed"] = EXPOSED_COST
+        terms = ("hit",) if stage == LEVEL0_POSITIONAL.name else ("path_error", "hit")
     if config.urgency and stage == LEVEL0_POSITIONAL.name:
         # With urgency the positional stage pays for time too, so a slow pie is not always the best choice.
         weights["time"] = config.reward_positional_time
@@ -321,17 +309,6 @@ def _aim_stats(info: level0env.StepInfo) -> Any:
     paid = info.hit.astype(jnp.float32) if info.damage is None else info.damage / bullet_damage.FULL_HEALTH
     missed = info.fired * (info.hit_sight & ~info.hit).astype(jnp.float32)
     return jnp.stack([paid.astype(jnp.float32), missed], axis=-1)
-
-
-def skill_scaled_miss_cost(skill: Any, share: float, cap: float, base: float) -> Any:
-    """The aim stage's extra cost per round that does not hit. `skill` is the reward paid per round missed in
-    sight and `base` the cost every missed round already carries: the extra is `share` of what is left of the pay
-    after the base, at most `cap`, never below 0. Firing then nets `1 - share` times what it nets with no extra,
-    so it pays whenever it paid before. The cost reads `AIM_SKILL_LOWER_BOUND` of the skill, so an estimate that is
-    too high by that factor still leaves the cost right. A skill below 0 (not measured yet) counts as
-    `UNMEASURED_SKILL`."""
-    skill = jnp.where(skill < 0, UNMEASURED_SKILL, skill) * AIM_SKILL_LOWER_BOUND
-    return jnp.minimum(cap, share * jnp.maximum(skill - base, 0.0))
 
 
 def next_skill(skill: Any, paid: Any, misses: Any, smoothing: float) -> Any:
@@ -450,14 +427,8 @@ class TrainConfig(BaseModel):
     reward_shot: float = Field(default=SHOT_COST, gt=0)
     # The aim stage's own, smaller round cost (`curriculum.AIM_SHOT_COST`).
     reward_aim_shot: float = Field(default=AIM_SHOT_COST, gt=0)
-    # The aim stage's extra cost per round that does not hit, as a share (below 1) of the reward the learner now
-    # earns per round missed in sight, up to the cap (`curriculum.AIM_MISS_COST_SHARE`). 0 turns it off.
-    reward_aim_miss_share: float = Field(default=AIM_MISS_COST_SHARE, ge=0, lt=1)
-    reward_aim_miss_cap: float = Field(default=AIM_MISS_COST_CAP, ge=0)
     # The positional stage's round cost (`curriculum.POSITIONAL_SHOT_COST`).
     reward_positional_shot: float = Field(default=POSITIONAL_SHOT_COST, gt=0)
-    reward_bad_reload: float = Field(default=BAD_RELOAD_COST, gt=0)
-    reward_exposed: float = Field(default=EXPOSED_COST, gt=0)
     # The positional stage's time weight per second, used only with `urgency` (which multiplies it by the urgency).
     reward_positional_time: float = Field(default=POSITIONAL_TIME_COST, gt=0)
     # Train the aim, move-and-shoot and positional stages on every term their exam checks (on), or on the earlier
@@ -1125,7 +1096,7 @@ class _State:
     params: Any
     opt_state: Any
     step: int
-    # The aim stage's estimate of the reward paid per round missed in sight (`skill_scaled_miss_cost`); None until
+    # The aim stage's estimate of the reward paid per round missed in sight (a diagnostic); None until
     # the first batch has measured it.
     aim_skill: Any = None
 
@@ -1548,21 +1519,8 @@ class Trainer:
         bootstrapped or trained on). `parts` ((episodes, steps) runs, as `rehearsal.rollout_parts` gives) rolls
         out each run for its own steps only (`_collect_parts`). `own_episodes` is how many of the batch's first
         episodes are the stage's own (the rest are rehearsed from earlier stages); the logged `own_return` is
-        their mean return. With `skill` (the aim stage's running estimate, below 0 when unmeasured) the stage's own
-        episodes are charged the skill-scaled miss cost, and the logged values carry the moved estimate
-        (`aim_skill`) and the cost used (`aim_miss_cost`)."""
-        cost = None
-        if skill is not None:
-            c = self.config
-            charged = c.stage == "aim" and c.exam_rewards and c.reward_aim_miss_share > 0
-            cost = (
-                skill_scaled_miss_cost(skill, c.reward_aim_miss_share, c.reward_aim_miss_cap, c.reward_aim_shot)
-                if charged
-                else jnp.float32(0.0)
-            )
-            own = env_state.steps.shape[0] if own_episodes is None else own_episodes
-            index = level0env.REWARD_TERMS.index("miss_extra")
-            env_state = env_state._replace(weights=env_state.weights.at[:own, index].set(cost))
+        their mean return. With `skill` (the aim stage's running estimate, below 0 when unmeasured) the logged values
+        carry the moved estimate (`aim_skill`), a diagnostic that no reward reads."""
         if steps is None and self.env.goal_ranges:
             # Episodes of different lengths (each its route's time limit): the rollout runs the longest, and each
             # episode counts only its own steps.
@@ -1582,7 +1540,6 @@ class Trainer:
             logged = {
                 **logged,
                 "aim_skill": next_skill(skill, logged["aim_paid"], logged["aim_missed"], AIM_SKILL_SMOOTHING),
-                "aim_miss_cost": jnp.asarray(cost, jnp.float32),
             }
         return params, opt_state, logged
 

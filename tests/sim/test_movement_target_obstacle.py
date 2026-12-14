@@ -113,7 +113,7 @@ def test_the_walking_policy_never_aims_at_or_fires_on_the_target() -> None:
 
 def test_the_movement_reward_has_no_term_for_the_target() -> None:
     weights = stage_reward_weights(TrainConfig(stage="movement"), "level0-1-movement")
-    assert all(weights.get(term, 0.0) == 0.0 for term in ("hit", "exposed", "shot", "bad_reload"))
+    assert all(weights.get(term, 0.0) == 0.0 for term in ("hit", "shot"))
 
 
 def test_the_movement_stage_spawns_the_target_only_with_bot_collision(

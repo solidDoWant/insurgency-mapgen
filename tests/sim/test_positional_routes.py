@@ -60,7 +60,7 @@ def _config(**changes: object) -> Level0Config:
         holdout=True,
         urgency=True,
         knob_ranges=_fast_knobs(),
-        reward_weights={"path_error": 0.01, "hit": 1.0, "time": 0.5, "exposed": 0.2},
+        reward_weights={"path_error": 0.01, "hit": 1.0, "time": 0.5},
     )
     return positionalexam.positional_config(replace(base, **changes))  # type: ignore[arg-type]
 
