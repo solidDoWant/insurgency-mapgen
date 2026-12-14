@@ -86,6 +86,19 @@ STOCK_MAPS: Final = (
     "tell_coop",
     "verticality_coop",
 )
+# The maps the calibration holds out of its fit, pinned by name. Adding a map to the corpus never changes this
+# set, so runs and fits made before and after the addition stay comparable.
+HELD_OUT_MAPS: Final = frozenset({"contact_coop", "ministry_coop", "siege_coop", "sinjar_coop"})
+# The workshop ladder maps. They are a training-only role: they never join the calibration's fit or its held-out
+# set, and the generator does not learn from them. Their game modes and scale differ from the stock coop maps.
+WORKSHOP_MAPS: Final = (
+    "crash_course",
+    "cs_assault",
+    "hard_rain",
+    "iron_express",
+    "karkar_b11",
+    "the_sacrifice",
+)
 # Walking distance, in units, from the anchor area to the farthest area of a region.
 RADIUS: Final = 600.0
 # The most areas of a region, nearest to the anchor first, and the fewest a region may have.
@@ -334,8 +347,11 @@ class RegionSource:
         return [bool(bits[index[a], index[b]] or bits[index[b], index[a]]) for a, b in pairs]
 
 
-def held_out_maps(names: Collection[str] = STOCK_MAPS) -> frozenset[str]:
-    """The maps of `names` the calibration holds out of its fit."""
+def held_out_maps(names: Collection[str] | None = None) -> frozenset[str]:
+    """The maps the calibration holds out of its fit: the pinned set, or, for an explicit list of `names`, the
+    seeded split of that list."""
+    if names is None:
+        return HELD_OUT_MAPS
     from mapgen.sim.calibrate import HELD_OUT, SPLIT_SEED, split  # noqa: PLC0415 - heavy import, needed only here
 
     return frozenset(split(sorted(names), SPLIT_SEED, HELD_OUT)[1])
@@ -1045,12 +1061,14 @@ def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> 
 
 __all__ = [
     "CHECK_SUFFIX",
+    "HELD_OUT_MAPS",
     "LONG_MAX_AREAS",
     "LONG_RADIUS",
     "MAX_AREAS",
     "MIN_AREAS",
     "RADIUS",
     "STOCK_MAPS",
+    "WORKSHOP_MAPS",
     "Region",
     "RegionError",
     "RegionSource",

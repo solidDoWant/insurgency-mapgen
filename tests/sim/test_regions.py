@@ -18,6 +18,7 @@ from mapgen.sim.level0exam import exam_config
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regions import (
     STOCK_MAPS,
+    WORKSHOP_MAPS,
     RegionError,
     RegionSource,
     held_out_maps,
@@ -78,7 +79,20 @@ def test_the_calibration_held_out_maps_are_four_of_the_stock_maps() -> None:
     held = held_out_maps()
     assert len(held) == 4
     assert held < set(STOCK_MAPS)
-    assert held == held_out_maps(list(reversed(STOCK_MAPS)))
+    assert held_out_maps(list(STOCK_MAPS)) == held_out_maps(list(reversed(STOCK_MAPS)))
+
+
+def test_the_held_out_maps_are_pinned_by_name() -> None:
+    assert held_out_maps() == {"contact_coop", "ministry_coop", "siege_coop", "sinjar_coop"}
+
+
+def test_adding_a_corpus_map_does_not_change_the_held_out_maps() -> None:
+    before = held_out_maps()
+    # The seeded split of an explicit list still moves when a name joins it; the default must not.
+    grown = list(STOCK_MAPS) + list(WORKSHOP_MAPS)
+    assert held_out_maps(grown) != before
+    assert held_out_maps() == before
+    assert not set(WORKSHOP_MAPS) & (set(STOCK_MAPS) | held_out_maps())
 
 
 def test_a_region_has_height_differences_and_stairs() -> None:
