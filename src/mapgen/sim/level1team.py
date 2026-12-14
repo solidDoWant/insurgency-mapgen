@@ -32,6 +32,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.sim import level1exam
 from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
     OPPONENT_TEAM,
@@ -51,6 +52,8 @@ SCHEMA_VERSION: Final = 1
 RESULTS_NAME: Final = "level1_team_exam.json"
 # The starting value of the trade window of the design (`docs/design/level-1-curriculum.md`, Rewards).
 DEFAULT_WINDOW_SECONDS: Final = 5.0
+DEFAULT_GAMES: Final = 192
+DEFAULT_REGIONS: Final = 8
 
 
 @dataclass
@@ -287,6 +290,60 @@ def run(
         # The benchmark team of the same games, as a baseline for the policy's trades and hang-back.
         "benchmark_measures": team_measures(baseline),
     }
+
+
+def measure_run(
+    run_dir: Path,
+    *,
+    checkpoint: str | None = None,
+    games: int = DEFAULT_GAMES,
+    region_count: int = DEFAULT_REGIONS,
+    holdout: bool = True,
+    skill: str = "mid",
+    window_seconds: float = DEFAULT_WINDOW_SECONDS,
+) -> dict[str, Any]:
+    """The team exam of a checkpoint of the level-1 run folder `run_dir` (the last `level1-N` when `checkpoint` is
+    None), labelled with the `rewards.share_mode` of the run's `config.yaml`. The regions are the first
+    `region_count` that the config names; the default is the hold-out regions, as the level-1 exam plays."""
+    from mapgen.sim.level1run import explosive_tables_for, settings_of, training_regions, training_sources  # noqa: PLC0415
+    from mapgen.sim.level1trainer import CHECKPOINT_DIR, CHECKPOINT_SUFFIX, load_params, policy_factory  # noqa: PLC0415
+    from mapgen.sim.regionmap import region_sim_map  # noqa: PLC0415
+    from mapgen.sim.regions import sample_regions  # noqa: PLC0415
+    from mapgen.sim.trainer import read_config  # noqa: PLC0415
+
+    folder = run_dir / CHECKPOINT_DIR
+    if checkpoint is None:
+        found = sorted(folder.glob(f"level1-*{CHECKPOINT_SUFFIX}"))
+        if not found:
+            raise ExamError(f"{folder} holds no level1-N checkpoint")
+        checkpoint = found[-1].name.removesuffix(CHECKPOINT_SUFFIX)
+    path = folder / f"{checkpoint}{CHECKPOINT_SUFFIX}"
+    if not path.is_file():
+        raise ExamError(f"no checkpoint {path}")
+    settings = read_config(run_dir / "config.yaml")
+    level1, trainer = settings_of(settings.level1)
+    if holdout:
+        sources = training_sources(settings)
+        drawn = sample_regions(sources, settings.region_count, trainer.seed, holdout=True)
+        regions = [(region_sim_map(sources[r.map_name].sim, r), sources[r.map_name]) for r in drawn]
+    else:
+        regions = training_regions(settings, trainer.seed)
+    if not regions or region_count < 1:
+        raise ExamError("the run gives no region, or region_count is below 1")
+    regions = regions[:region_count]
+    net = AreaNet(urgency=level1.urgency, critic_width=level1.critic_width())
+    report = run(
+        [sim for sim, _ in regions],
+        level1,
+        policy_factory(load_params(path), net),
+        share_mode=trainer.rewards.share_mode,
+        games=games,
+        skill=skill,
+        window_seconds=window_seconds,
+        tables_for=explosive_tables_for(level1, regions),
+    )
+    report["checkpoint"] = checkpoint
+    return report
 
 
 def write(report: dict[str, Any], run_dir: Path) -> Path:

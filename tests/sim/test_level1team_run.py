@@ -1,0 +1,56 @@
+"""`mapgen sim team-exam` on a tiny level-1 run."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from mapgen.cli import main
+from mapgen.sim import level1run
+from mapgen.sim.regions import RegionSource
+from mapgen.sim.screen import load_sim_map
+from tests.sim.test_level1run import BSP, LEVEL1, MESH, TRAINER
+
+pytestmark = pytest.mark.xdist_group("level1trainer")
+
+
+@pytest.fixture(autouse=True)
+def _sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = RegionSource(load_sim_map(BSP), MESH)
+    monkeypatch.setattr(level1run, "shared_sources", lambda *_a, **_k: {"fixture_checkpoint": source})
+
+
+def _config(folder: Path, mode: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "config.yaml"
+    level1 = {**LEVEL1, **TRAINER, "rewards": {"share_mode": mode}}
+    path.write_text(
+        json.dumps({"curriculum": "level1", "region_files": str(folder), "region_count": 2, "level1": level1}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_the_command_labels_the_report_with_the_runs_share_mode(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    assert main(["sim", "train", "--config", str(_config(run, "local"))]) == 0
+    out = tmp_path / "team.json"
+    args = ["sim", "team-exam", str(run), "--training-regions", "--games", "4", "--regions", "1", "--out", str(out)]
+    assert main(args) == 0
+    report = json.loads(out.read_text())
+    assert report["schema_name"] == "level1_team_exam"
+    assert report["share_mode"] == "local"
+    assert report["checkpoint"] == "level1-00002"
+    assert report["measures"]["rounds"] == 4
+    again = tmp_path / "again.json"
+    assert main([*args[:-1], str(again)]) == 0
+    assert again.read_bytes() == out.read_bytes()
+
+
+def test_the_command_refuses_a_run_folder_without_checkpoints(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["sim", "team-exam", str(tmp_path)]) == 1
+    assert "level1-N checkpoint" in capsys.readouterr().err

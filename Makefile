@@ -145,6 +145,7 @@ SIM_5_TESTS :=
 SIM_5_TESTS += tests/sim/test_aim_range.py
 SIM_5_TESTS += tests/sim/test_bullet_hits.py
 SIM_5_TESTS += tests/sim/test_level1team.py
+SIM_5_TESTS += tests/sim/test_level1team_run.py
 SIM_5_TESTS += tests/sim/test_level0_launcher.py
 SIM_5_TESTS += tests/sim/test_level0_launcher_switch.py
 SIM_5_TESTS += tests/sim/test_calibrate_memory.py

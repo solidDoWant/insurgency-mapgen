@@ -2086,6 +2086,54 @@ def _sim_setup_value(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _sim_team_exam(arguments: argparse.Namespace) -> int:
+    from mapgen.sim import level1team, trainer  # noqa: PLC0415
+    from mapgen.sim.level1exam import ExamError  # noqa: PLC0415
+
+    try:
+        document = level1team.measure_run(
+            arguments.run_dir,
+            checkpoint=arguments.checkpoint,
+            games=arguments.games,
+            region_count=arguments.regions,
+            holdout=not arguments.training_regions,
+            skill=arguments.skill,
+            window_seconds=arguments.window,
+        )
+        data = dumps(document)
+        if arguments.out is None:
+            sys.stdout.buffer.write(data)
+        else:
+            arguments.out.write_bytes(data)
+    except (ExamError, trainer.TrainerError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _add_team_exam_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = sim_commands.add_parser(
+        "team-exam",
+        help="measure a level-1 checkpoint's win rate, trades and hang-back (the reward-share mode comparison)",
+        description=(
+            "Play a level-1 checkpoint against the scripted benchmark with the seats swapped and write its win rate, "
+            "trade share and hang-back share, labelled with the run's rewards.share_mode, as deterministic JSON "
+            "(level1_team_exam). Reads the run folder; writes only --out."
+        ),
+    )
+    parser.add_argument("run_dir", type=Path, help="the level-1 run folder (config.yaml and checkpoints/)")
+    parser.add_argument("--checkpoint", default=None, help="checkpoint name, for example level1-00012 (default: last)")
+    parser.add_argument("--games", type=int, default=192, help="games to play, in seat-swapped pairs (default: 192)")
+    parser.add_argument("--regions", type=int, default=8, help="how many regions of the run to play (default: 8)")
+    parser.add_argument("--window", type=float, default=5.0, help="the trade window in seconds (default: 5)")
+    parser.add_argument("--skill", default="mid", choices=["low", "mid", "high"], help="the policy's skill setting")
+    parser.add_argument(
+        "--training-regions", action="store_true", help="play the training regions (default: the hold-out regions)"
+    )
+    parser.add_argument("--out", type=Path, default=None, help="write the JSON here (default: standard output)")
+    parser.set_defaults(handler=_sim_team_exam)
+
+
 def _add_setup_value_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     parser = sim_commands.add_parser(
         "setup-value",
@@ -2168,6 +2216,7 @@ def _add_exam_replays_parser(sim_commands: "argparse._SubParsersAction[argparse.
     parser.add_argument("run_dir", type=Path, help="the training run folder")
     parser.set_defaults(handler=_sim_exam_replays)
     _add_setup_value_parser(sim_commands)
+    _add_team_exam_parser(sim_commands)
     _add_map3d_parser(sim_commands)
 
 
