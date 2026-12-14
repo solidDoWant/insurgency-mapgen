@@ -14,6 +14,7 @@ import pytest
 
 from mapgen.sim import aimexam, aimstage, ranges
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT
+from mapgen.sim.hullfield import STEP_HEIGHT, WALKABLE_NZ
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import (
     VERTICAL_GAP,
@@ -118,10 +119,6 @@ def _greedy(obs: Observation, key: jax.Array) -> IntentArrays:
     )
 
 
-# The highest step a walking player climbs without losing speed, in units.
-STEP_HEIGHT = 18.0
-# The engine's floor limit: a surface is walkable when its normal's vertical part is at least this.
-WALKABLE_NZ = 0.7
 STEEPEST_WALKABLE_RISE_PER_RUN = float(np.sqrt(1.0 - WALKABLE_NZ**2) / WALKABLE_NZ)
 
 
