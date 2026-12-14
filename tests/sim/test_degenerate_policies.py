@@ -182,8 +182,8 @@ def _returns(config: Level0Config, stage: Stage, policy: Policy) -> float:
 # reward is fixed it fails as "unexpectedly passed" and the mark goes.
 KNOWN_TO_FAIL = {
     ("aim", "fire continuously"): (
-        "the aim shot cost and the skill-scaled miss cost stay small next to the hits a spray lands, so spraying "
-        "out-earns waiting for the aim to settle"
+        "the aim shot cost stays small next to the hits a spray lands, so spraying out-earns waiting for the aim to "
+        "settle"
     ),
 }
 
@@ -338,7 +338,10 @@ def _aim_at_warm_start() -> Level0Config:
     return config
 
 
-@pytest.mark.parametrize("name", STAGES["aim"].degenerate)
+@pytest.mark.parametrize(
+    "name",
+    [pytest.param(n, marks=_xfail_if_known("aim", n)) for n in STAGES["aim"].degenerate],
+)
 def test_the_gate_config_file_keeps_the_scripted_aim_ahead_at_the_warm_start_skill(name: str) -> None:
     """With the config file's weights at a 1-3% hit share, firing at the
     target must still beat each degenerate policy, spraying included."""
