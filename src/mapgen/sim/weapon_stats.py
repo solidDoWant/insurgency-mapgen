@@ -1,0 +1,722 @@
+"""The weapon stat table of the server's theater, and the stat vector a network reads for a configured weapon.
+
+`table` reads a theater (``mapgen.build.theater``: the weapons, ammo, weapon upgrades and gear, with the
+``#base`` files and the ``import`` chains merged as the engine does) into a document of numbers and names only.
+It holds no other theater text, so it may be committed (principle 1). ``python -m mapgen.sim.weapon_stats
+<theater path> [<out>]`` rewrites `TABLE_FILE` from a theater path (the server's TUG theater; see
+``docs/design/game-mechanics.md``, "Weapon stat vector"). The same theater gives byte-identical output.
+
+`vector` is the one path from a table to a network input. It describes the gun the simulator plays, built by
+the simulator's own code: the `mapgen.sim.guns.Gun` row of `mapgen.sim.kits.kit_guns` (a stand-in's reload and
+rack times filled in field by field), the reload upgrades through `mapgen.sim.guns.with_upgrade`, and the recoil
+and spread through `mapgen.sim.level0recoil.table_of`. The upgrades apply in order: ``ammo_type_override``,
+``magsize_override``, the optic's ``fov_wpn_scope`` and ``reload_speed``; ``attach_weapon`` names the
+underbarrel weapon (`Configured.underbarrel`). An upgrade's other keys (``recoil_*_frac``, ``spread_frac``,
+``bolt_speed``, ...) are not in the vector: the simulator does not play them. An upgrade with none of these keys
+is a no-op. A value is in the vector only when the simulator uses it. The mechanic-descriptor blocks
+(`DESCRIPTOR_BLOCKS`) hold a place in the layout and stay 0 until the simulator plays their mechanic.
+
+Each value has a fixed scale to about [-1, 1]: one-hots and flags are -1 or 1, damage is health / 100 * 2 - 1,
+and every other value is affine on its own range (``linear``) or on the range of log(1 + x) (``log1p``). The
+ranges come from every weapon of the table, bare, with each upgrade it allows and with each legal pair of them,
+when the table is regenerated (`scales`); they are written into the table and never fitted at run time.
+Regeneration refuses a theater on which a value has the same number for every weapon: such a slot would
+always read 0.
+
+The theater holds no reload or rack times. Until they are measured for every weapon, a weapon takes the ones it
+lacks from the stand-in of `mapgen.sim.kits.STAND_INS`, or else from the measured weapon of its class
+(`INTERIM_STAND_INS`, the one interim table here).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import sys
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from itertools import combinations
+from pathlib import Path
+from typing import Any, Final
+
+import numpy as np
+
+from mapgen.analyze.output import dumps
+from mapgen.build import theater as theater_files
+from mapgen.sim import kits, level0recoil
+from mapgen.sim.aimed_zoom import DEFAULT_FOV, aimed_fov
+from mapgen.sim.bullet_damage import FULL_HEALTH, health_lost_cells
+from mapgen.sim.guns import GUNS, RELOAD_UPGRADES, Gun, with_upgrade
+
+SCHEMA_VERSION: Final = 2
+# The version of `LAYOUT` and `ARMOUR_LAYOUT`: a change of the names or their order raises it.
+LAYOUT_VERSION: Final = 3
+TABLE_FILE: Final = Path(__file__).with_name("weapon_stats.json")
+
+# The firearm classes: the table holds only weapons of these classes (grenades, melee, explosives, the
+# healthkit and the defibrillator are not guns the simulator plays), and the class one-hot names each.
+CLASSES: Final = (
+    "rifle_automatic_fire",
+    "rifle_controlled_fire",
+    "smg",
+    "lmg",
+    "sniper_rifle",
+    "shotgun",
+    "pistol",
+    "launcher",
+)
+# Chest damage is sampled at these distances (units) against each armour class; head damage at HEAD_RANGES
+# without armour, because armour does not cover the head.
+DAMAGE_RANGES: Final = (10, 500, 1000, 2000, 4000, 8000)
+HEAD_RANGES: Final = (10, 4000)
+# The armour class and the gear item that stands for it (``None``: no armour).
+ARMOUR_ITEMS: Final[tuple[tuple[str, str | None], ...]] = (
+    ("none", None),
+    ("light", "sec_light_armor"),
+    ("heavy", "sec_heavy_armor"),
+)
+# The hit groups the damage samples and the armour vector read.
+HIT_GROUPS: Final = ("chest", "stomach", "head")
+# The carried weights at which the `Recoil*FracByWeight` curves are sampled: the simulator reads them at the
+# weight of the kit (`mapgen.sim.kit_values.weapon_kit_weight`), and the stock kits weigh about 200 to 640.
+RECOIL_WEIGHTS: Final = (200, 400, 640)
+
+# Interim: a weapon that `mapgen.sim.kits.STAND_INS` does not name takes the reload, rack and (for a weapon with
+# no ``rounds_per_minute``) fire-cycle values it lacks from this measured weapon of its class (rows of
+# `mapgen.sim.guns.GUNS`). A measurement of every drawable weapon replaces this table.
+INTERIM_STAND_INS: Final[Mapping[str, str]] = {
+    "rifle_automatic_fire": "weapon_m4a1",
+    "rifle_controlled_fire": "weapon_m4a1",
+    "smg": "weapon_ump45",
+    "lmg": "weapon_m249",
+    "sniper_rifle": "weapon_m40a1",
+    "shotgun": "weapon_m590",
+    "pistol": "weapon_ump45",
+    "launcher": "weapon_m4a1",
+}
+INTERIM_DEFAULT: Final = "weapon_m4a1"
+# Interim: the stand-in of a weapon whose class stand-in loads the other way (a magazine-fed shotgun, a
+# round-by-round rifle), by ``ballistics/singlereload``.
+INTERIM_BY_FEED: Final[Mapping[bool, str]] = {False: "weapon_m4a1", True: "weapon_m590"}
+
+# The keys kept from each section. A key ending in "/" keeps every key under it.
+_WEAPON_KEYS: Final = (
+    "rounds_per_minute",
+    "ballistics/singlereload",
+    "ammo_clip/clip_max_rounds",
+    "ammo_clip/clip_default",
+    "ballistics/spread",
+    "fov/fov_plr_ironsight",
+    "recoil/recoil_vertical_range",
+    "recoil/recoil_lateral_range",
+    "recoil/recoil_aim_punch",
+    *level0recoil.NUMBER_DEFAULTS,
+    "recoil/recoilcrouchfracbyweight/",
+)
+_AMMO_KEYS: Final = (
+    "damage/",
+    "penetrationpower/",
+    "penetrationdamage/",
+    *(f"damagehitgroups/hitgroup_{g}" for g in HIT_GROUPS),
+)
+_GEAR_KEYS: Final = ("penetration_power_loss", *(f"damagehitgroups/hitgroup_{g}" for g in HIT_GROUPS))
+_PLAYER_KEYS: Final = tuple(f"damage/damagehitgroups/hitgroup_{g}" for g in HIT_GROUPS)
+_UPGRADE_KEYS: Final = ("magsize_override", "reload_speed", "optics_fov_override/fov_wpn_scope")
+_UPGRADE_NAMES: Final = ("ammo_type_override", "attach_weapon", "upgrade_slot", "lock_slot")
+
+# The recoil values of `mapgen.sim.level0recoil.RecoilTable` in the vector, by vector name and field. Over the
+# TUG firearms, ``recoil_punch_additive_max``, ``recoil_rest_max_shots`` and the base, move, stand and max
+# ``Recoil*FracByWeight`` curves have one value (or nearly, `CONSTANT_SPREAD`), so they have no slot.
+_RECOIL_RANGES: Final = (("vertical", "vertical"), ("lateral", "lateral"), ("aim_punch", "aim_punch"))
+_RECOIL_NUMBERS: Final = (
+    ("recoil_additive_factor", "additive_factor"),
+    ("recoil_rest_rate", "rest_rate"),
+    ("recoil_rest_per_shot", "rest_add"),
+    ("recoil_rest_delay", "rest_delay"),
+    ("recoil_reset_time", "reset_time"),
+)
+_RECOIL_CURVES: Final = (("crouch", "crouch"),)
+
+# Every continuous value of the vector and its scale kind; the order is the layout order.
+CONTINUOUS: Final[tuple[tuple[str, str], ...]] = (
+    ("fire_cycle", "log1p"),
+    ("magazine", "log1p"),
+    ("spare_magazines", "log1p"),
+    ("reload_empty", "log1p"),
+    ("reload_tactical", "log1p"),
+    ("spread", "log1p"),
+    *((f"recoil_{name}_{end}", "linear") for name, _ in _RECOIL_RANGES for end in ("lo", "hi")),
+    *((name, "linear") for name, _ in _RECOIL_NUMBERS),
+    *((f"recoil_{curve}_at_{weight}", "linear") for weight in RECOIL_WEIGHTS for curve, _ in _RECOIL_CURVES),
+    ("aimed_zoom", "log1p"),
+    ("rack", "log1p"),
+)
+_FLAGS: Final = ("fire_semi", "fire_full", "chamber", "drop_partial")
+# The mechanic descriptors: in the layout, 0 until the simulator plays the mechanic.
+DESCRIPTOR_BLOCKS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
+    ("projectile", ("travels", "muzzle_speed", "gravity", "pellets")),
+    (
+        "payload",
+        (
+            "blast",
+            "detonate_damage",
+            "detonate_radius",
+            "detonate_penetration_radius",
+            "arming_distance",
+            "dud",
+            "impact_damage",
+            "smoke",
+            "incendiary",
+            "flash",
+        ),
+    ),
+    (
+        "carriage",
+        ("underbarrel", "switch_to", "switch_back", "ammo_shared", "one_shot", "reloadable", "rounds_carried"),
+    ),
+    (
+        "cycling",
+        ("automatic", "semi", "burst", "burst_count", "burst_delay", "bolt", "pump", "round_by_round", "closed_bolt"),
+    ),
+)
+# The TUG gear sets no ``penetration_power_loss``, so it has no slot; the damage samples still read it.
+ARMOUR_LAYOUT: Final = ("armour_chest", "armour_stomach", "armour_head")
+
+
+def _damage_names() -> Iterator[str]:
+    for armour, _ in ARMOUR_ITEMS:
+        for distance in DAMAGE_RANGES:
+            yield f"damage_chest_{armour}_{distance}"
+    for distance in HEAD_RANGES:
+        yield f"damage_head_{distance}"
+
+
+LAYOUT: Final[tuple[str, ...]] = (
+    *(f"class_{c}" for c in CLASSES),
+    *_damage_names(),
+    *(name for name, _ in CONTINUOUS),
+    *_FLAGS,
+    *(f"{block}_{name}" for block, names in DESCRIPTOR_BLOCKS for name in names),
+)
+
+
+class WeaponStatsError(ValueError):
+    """A weapon, upgrade or table that the vector cannot be computed for."""
+
+
+# --- reading a theater ------------------------------------------------------------------------------------
+
+
+def _numbers(text: str) -> float | list[float] | None:
+    parts = text.split()
+    if not 1 <= len(parts) <= 4:
+        return None
+    try:
+        got = [float(p) for p in parts]
+    except ValueError:
+        return None
+    if not all(math.isfinite(g) for g in got):
+        return None
+    return got[0] if len(got) == 1 else got
+
+
+def _flat(node: theater_files.Node, prefix: str = "") -> dict[str, float | list[float]]:
+    """Every number under `node` by its lower-case key path; the first of two same-named keys wins."""
+    out: dict[str, float | list[float]] = {}
+    for child in node.children:
+        key = f"{prefix}{child.name.lower()}"
+        if child.value is None:
+            for k, v in _flat(child, f"{key}/").items():
+                out.setdefault(k, v)
+        else:
+            got = _numbers(child.value)
+            if got is not None:
+                out.setdefault(key, got)
+    return out
+
+
+def _keep(values: Mapping[str, Any], keys: Sequence[str]) -> dict[str, Any]:
+    return {
+        k: v for k, v in values.items() if any(k == key or (key.endswith("/") and k.startswith(key)) for key in keys)
+    }
+
+
+def _name(node: theater_files.Node, path: str) -> str | None:
+    found: theater_files.Node | None = node
+    for part in path.split("/"):
+        found = found.child(part) if found is not None else None
+    if found is None or found.value is None:
+        return None
+    return found.value.strip().lower() or None
+
+
+def _names(node: theater_files.Node, block: str) -> list[str]:
+    """The sorted, lower-case values of the keys of a block (``allowed_weapons``, ``excluded_upgrades``)."""
+    found = node.child(block)
+    if found is None:
+        return []
+    return sorted({c.value.strip().lower() for c in found.children if c.value and c.value.strip()})
+
+
+def _fire_modes(definition: theater_files.Node) -> list[str]:
+    ballistics = definition.child("ballistics")
+    block = ballistics.child("firemodes") if ballistics is not None else None
+    if block is None:
+        return []
+    if block.value is not None:
+        words = block.value.replace(",", " ").split()
+    else:
+        words = [c.value for c in block.children if c.value]
+    return sorted({w.strip().lower() for w in words if w.strip()})
+
+
+def _section(
+    theater: theater_files.Theater, name: str, whole: frozenset[str] = frozenset()
+) -> list[theater_files.Node]:
+    block = theater.root.child(name)
+    if block is None or block.value is not None:
+        return []
+    return theater_files.resolve_imports(block, whole)
+
+
+def _upgrade(definition: theater_files.Node) -> dict[str, Any]:
+    scopes: dict[str, float] = {}
+    override = definition.child("optics_fov_override")
+    if override is not None:
+        for child in override.children:
+            if child.value is None:
+                scope = child.leaf("fov_wpn_scope")
+                got = _numbers(scope) if scope is not None else None
+                if isinstance(got, float):
+                    scopes[child.name.lower()] = got
+    return {
+        **{key: _name(definition, key) for key in _UPGRADE_NAMES},
+        "allowed_weapons": _names(definition, "allowed_weapons"),
+        "excluded_upgrades": _names(definition, "excluded_upgrades"),
+        "scope_by_weapon": scopes,
+        "values": _keep(_flat(definition), _UPGRADE_KEYS),
+    }
+
+
+def table(theater: theater_files.Theater) -> dict[str, Any]:
+    """The stat table of `theater`: numbers and names only, see the module docstring."""
+    weapons = {}
+    for d in _section(theater, "weapons"):
+        weapon_class = _name(d, "weapon_class")
+        if weapon_class not in CLASSES:
+            continue
+        weapons[d.name.lower()] = {
+            "class": weapon_class,
+            "type": _name(d, "weapon_type"),
+            "ammo": _name(d, "ammo_clip/ammo_type"),
+            "fire_modes": _fire_modes(d),
+            "values": _keep(_flat(d), _WEAPON_KEYS),
+        }
+    upgrades = {d.name.lower(): _upgrade(d) for d in _section(theater, "weapon_upgrades")}
+    used = {w["ammo"] for w in weapons.values()} | {u["ammo_type_override"] for u in upgrades.values()}
+    ammo = {
+        d.name.lower(): _keep(_flat(d), _AMMO_KEYS)
+        for d in _section(theater, "ammo", theater_files.AMMO_CURVES)
+        if d.name.lower() in used
+    }
+    gear = {d.name.lower(): _keep(_flat(d), _GEAR_KEYS) for d in _section(theater, "player_gear")}
+    player_block = theater.root.child(theater_files.PLAYER_SECTION)
+    player = _keep(_flat(player_block), _PLAYER_KEYS) if player_block is not None else {}
+    doc: dict[str, Any] = {
+        "schema_version": SCHEMA_VERSION,
+        "layout": {"version": LAYOUT_VERSION, "weapon": list(LAYOUT), "armour": list(ARMOUR_LAYOUT)},
+        "theater": {"file": theater.entry, "merged_sha256": theater.merged_sha256()},
+        "weapons": weapons,
+        "ammo": ammo,
+        "gear": {k: v for k, v in gear.items() if v},
+        "upgrades": upgrades,
+        "player": player,
+    }
+    doc["scales"] = scales(doc)
+    return doc
+
+
+def table_json(theater: theater_files.Theater) -> bytes:
+    return dumps(table(theater))
+
+
+def load(path: Path = TABLE_FILE) -> dict[str, Any]:
+    """The table at `path`. Raises `WeaponStatsError` when its schema or its layout is not this module's."""
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if doc.get("schema_version") != SCHEMA_VERSION:
+        raise WeaponStatsError(f"{path} has schema {doc.get('schema_version')}, not {SCHEMA_VERSION}")
+    layout = {"version": LAYOUT_VERSION, "weapon": list(LAYOUT), "armour": list(ARMOUR_LAYOUT)}
+    if doc.get("layout") != layout:
+        raise WeaponStatsError(f"{path} was written for another vector layout; regenerate it")
+    return dict(doc)
+
+
+def fingerprint(doc: Mapping[str, Any]) -> str:
+    """The sha256 of the layout version, the layouts and the scales of `doc`: two tables with the same
+    fingerprint give the same vector for the same weapon stats."""
+    return hashlib.sha256(
+        dumps({"layout": doc["layout"], "scales": doc["scales"]}),
+    ).hexdigest()
+
+
+# --- the configured weapon --------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Configured:
+    """A weapon with its upgrades applied: what the vector reads besides the `Gun`."""
+
+    weapon: str
+    upgrades: tuple[str, ...]
+    weapon_class: str | None
+    weapon_type: str | None
+    ammo: str | None
+    magazine: int | None  # the ``magsize_override`` of the upgrades; None keeps the weapon's own
+    reload_upgrades: tuple[str, ...]
+    scope_fov: float
+    underbarrel: str | None
+
+
+def _check_legal(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str]) -> None:
+    slots: dict[str, str] = {}
+    for name in upgrades:
+        upgrade = doc["upgrades"].get(name)
+        if upgrade is None:
+            raise WeaponStatsError(f"the table has no upgrade {name!r}")
+        if weapon not in upgrade["allowed_weapons"]:
+            raise WeaponStatsError(f"{name} does not fit {weapon}")
+        slot = upgrade["upgrade_slot"]
+        if slot is not None:
+            if slot in slots:
+                raise WeaponStatsError(f"{name} and {slots[slot]} take the same slot {slot}")
+            slots[slot] = name
+    for name in upgrades:
+        upgrade = doc["upgrades"][name]
+        for other in upgrades:
+            if other != name and other in upgrade["excluded_upgrades"]:
+                raise WeaponStatsError(f"{name} excludes {other}")
+        locked = upgrade["lock_slot"]
+        if locked is not None and locked in slots and slots[locked] != name:
+            raise WeaponStatsError(f"{name} locks the slot {locked} of {slots[locked]}")
+
+
+def configure(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) -> Configured:
+    """`weapon` of the table with `upgrades` applied in order. Raises `WeaponStatsError` for an unknown weapon
+    or upgrade (the table holds only the firearms of `CLASSES`), an upgrade whose ``allowed_weapons`` leaves the weapon
+    out (an empty list fits no weapon), two upgrades in one ``upgrade_slot``, and an upgrade in a slot another
+    one locks (``lock_slot``) or names in its ``excluded_upgrades``. A ``reload_speed`` that the simulator does
+    not play (an upgrade outside `mapgen.sim.guns.RELOAD_UPGRADES`: the weapon skins that load faster) changes
+    nothing."""
+    row = doc["weapons"].get(weapon)
+    if row is None:
+        raise WeaponStatsError(f"the table has no firearm {weapon!r}")
+    if len(set(upgrades)) != len(upgrades):
+        raise WeaponStatsError(f"{weapon}: an upgrade is named twice in {list(upgrades)}")
+    _check_legal(doc, weapon, upgrades)
+    ammo = row["ammo"]
+    magazine: int | None = None
+    reloads: list[str] = []
+    scope, underbarrel = 0.0, None
+    for name in upgrades:
+        upgrade = doc["upgrades"][name]
+        own = upgrade["values"]
+        ammo = upgrade["ammo_type_override"] or ammo
+        if "magsize_override" in own:
+            magazine = int(own["magsize_override"])
+        if "reload_speed" in own and name in RELOAD_UPGRADES:
+            reloads.append(name)
+        scope = float(upgrade["scope_by_weapon"].get(weapon, own.get("optics_fov_override/fov_wpn_scope", scope)))
+        underbarrel = upgrade["attach_weapon"] or underbarrel
+    return Configured(
+        weapon, tuple(upgrades), row["class"], row["type"], ammo, magazine, tuple(reloads), scope, underbarrel
+    )
+
+
+def single_reload(doc: Mapping[str, Any], weapon: str) -> bool:
+    """The weapon loads round by round (``ballistics/singlereload``), not by magazine."""
+    return bool(doc["weapons"][weapon]["values"].get("ballistics/singlereload", 0.0))
+
+
+def stand_in(doc: Mapping[str, Any], weapon: str) -> str:
+    """The measured weapon that `weapon` takes the reload and rack times it lacks from: its
+    `mapgen.sim.kits.STAND_INS` entry, else the interim one of its class (`INTERIM_STAND_INS`), else, when that
+    one loads the other way, the interim one of its feed (`INTERIM_BY_FEED`)."""
+    if weapon in kits.STAND_INS:
+        return kits.STAND_INS[weapon]
+    feed = single_reload(doc, weapon)
+    source = INTERIM_STAND_INS.get(doc["weapons"][weapon]["class"] or "", INTERIM_DEFAULT)
+    return source if GUNS[source].round_by_round == feed else INTERIM_BY_FEED[feed]
+
+
+def _count(values: Mapping[str, Any], key: str) -> int | None:
+    got = values.get(key)
+    return int(got) if isinstance(got, float | int) else None
+
+
+def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
+    """The `Gun` the simulator plays for the configured weapon. The fire cycle, magazine, spares and kind of
+    reload (``ballistics/singlereload``) come from the table's theater for every weapon; the measured fields
+    come from the weapon's `mapgen.sim.guns.GUNS` row, and `mapgen.sim.kits.kit_guns` fills the ones it lacks
+    from `stand_in`. Then the upgrades' magazine and reload upgrades (`mapgen.sim.guns.with_upgrade`) apply."""
+    weapon = configured.weapon
+    source = stand_in(doc, weapon)
+    measured = GUNS[source]
+    values = doc["weapons"][weapon]["values"]
+    rpm = float(values.get("rounds_per_minute", 0.0))
+    own = GUNS.get(weapon, Gun(cycle=None, magazine=None, spares=None))
+    feed = single_reload(doc, weapon)
+    if own.round_by_round != feed and weapon in GUNS:
+        raise WeaponStatsError(f"{weapon}: the theater and the measured row load it in different ways")
+    base = replace(
+        own,
+        cycle=60.0 / rpm if rpm > 0 else own.cycle,
+        magazine=_count(values, "ammo_clip/clip_max_rounds"),
+        spares=_count(values, "ammo_clip/clip_default"),
+        round_by_round=feed,
+    )
+    if base.cycle is None:
+        # Interim, as the reloads: a pump or bolt weapon's time between shots is measured, not in the theater.
+        base = replace(base, cycle=measured.cycle)
+    sources = {weapon: source} if source != weapon else {}
+    (played,) = kits.kit_guns([weapon], {**GUNS, weapon: base}, sources=sources)
+    if configured.magazine is not None:
+        played = replace(played, magazine=configured.magazine)
+    for name in configured.reload_upgrades:
+        played = with_upgrade(played, name)
+    return played
+
+
+def _reloads(played: Gun) -> tuple[float, float]:
+    """The (empty, tactical) reload seconds: a magazine weapon's two reloads, or the time a round-by-round
+    weapon takes to load its whole tube or clip (and chamber it, when empty)."""
+    if played.round_by_round:
+        loads = (played.first_round or 0.0) + (played.per_round or 0.0) * max((played.magazine or 0) - 1, 0)
+        return loads + (played.chamber_time or 0.0), loads
+    return float(played.empty or 0.0), float(played.tactical or 0.0)
+
+
+def _kit_values(values: Mapping[str, Any]) -> dict[str, Any]:
+    """A weapon's table values in the shape of the kit values that `mapgen.sim.level0recoil` reads."""
+    return {key: {"value": value} for key, value in values.items()}
+
+
+def _recoil(values: Mapping[str, Any], weapon: str) -> dict[str, float]:
+    """The recoil and spread values of a weapon, through `mapgen.sim.level0recoil`."""
+    kit = _kit_values(values)
+    recoil = level0recoil.table_of(weapon, {"weapons": {weapon: kit}})
+    out = {"spread": float(recoil.spread)}
+    for name, field in _RECOIL_RANGES:
+        low, high = (float(x) for x in np.asarray(getattr(recoil, field)))
+        out[f"recoil_{name}_lo"], out[f"recoil_{name}_hi"] = low, high
+    for name, field in _RECOIL_NUMBERS:
+        out[name] = float(getattr(recoil, field))
+    for weight in RECOIL_WEIGHTS:
+        factors = level0recoil.weight_factors(kit, weight)
+        for curve, field in _RECOIL_CURVES:
+            out[f"recoil_{curve}_at_{weight}"] = float(getattr(factors, field))
+    return out
+
+
+def raw_values(
+    doc: Mapping[str, Any], configured: Configured, _recoil_cache: dict[str, dict[str, float]] | None = None
+) -> dict[str, float]:
+    """The continuous values of the configured weapon before scaling, by `CONTINUOUS` name."""
+    values = doc["weapons"][configured.weapon]["values"]
+    played = gun(doc, configured)
+    if _recoil_cache is not None and configured.weapon in _recoil_cache:
+        recoil = _recoil_cache[configured.weapon]
+    else:
+        recoil = _recoil(values, configured.weapon)
+        if _recoil_cache is not None:
+            _recoil_cache[configured.weapon] = recoil
+    empty, tactical = _reloads(played)
+    if configured.scope_fov > 0:
+        aimed = configured.scope_fov
+    elif "fov/fov_plr_ironsight" in values:
+        aimed = aimed_fov(DEFAULT_FOV, float(values["fov/fov_plr_ironsight"]))
+    else:
+        aimed = DEFAULT_FOV
+    if not 0.0 < aimed < 180.0:
+        raise WeaponStatsError(f"{configured.weapon}: the aimed FOV {aimed} is outside 0 to 180 degrees")
+    out = {
+        "fire_cycle": float(played.cycle or 0.0),
+        "magazine": float(played.magazine or 0),
+        # A round-by-round weapon's spares are loose rounds, not magazines: 0 until the simulator plays them.
+        "spare_magazines": 0.0 if played.round_by_round else float(played.spares or 0),
+        "reload_empty": empty,
+        "reload_tactical": tactical,
+        **recoil,
+        "aimed_zoom": math.tan(math.radians(DEFAULT_FOV) / 2) / math.tan(math.radians(aimed) / 2),
+        "rack": float(played.rack or 0.0),
+    }
+    return {name: out[name] for name, _ in CONTINUOUS}
+
+
+def _changes_stats(name: str, upgrade: Mapping[str, Any]) -> bool:
+    """The upgrade changes a value of the vector: a ``reload_speed`` outside `mapgen.sim.guns.RELOAD_UPGRADES`
+    (the weapon skins that load faster) is not played, so it changes nothing."""
+    played = {k: v for k, v in upgrade["values"].items() if k != "reload_speed" or name in RELOAD_UPGRADES}
+    return bool(played or upgrade["ammo_type_override"] or upgrade["scope_by_weapon"])
+
+
+def configurations(doc: Mapping[str, Any]) -> Iterator[Configured]:
+    """Every weapon of the table bare, with each upgrade that fits it, changes a stat and is played, and with
+    each legal pair of those, in name order."""
+    for weapon in sorted(doc["weapons"]):
+        yield configure(doc, weapon)
+        fitting = [
+            name
+            for name, upgrade in sorted(doc["upgrades"].items())
+            if weapon in upgrade["allowed_weapons"] and _changes_stats(name, upgrade)
+        ]
+        for count in (1, 2):
+            for chosen in combinations(fitting, count):
+                try:
+                    yield configure(doc, weapon, chosen)
+                except WeaponStatsError:
+                    if count == 1:
+                        raise
+                    continue
+
+
+def scales(doc: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """The scale of each continuous value: its kind and its range over `configurations`."""
+    seen: dict[str, list[float]] = {name: [] for name, _ in CONTINUOUS}
+    cache: dict[str, dict[str, float]] = {}
+    for configured in configurations(doc):
+        for name, value in raw_values(doc, configured, cache).items():
+            seen[name].append(value)
+    return {
+        name: {"kind": kind, "lo": min(seen[name], default=0.0), "hi": max(seen[name], default=0.0)}
+        for name, kind in CONTINUOUS
+    }
+
+
+# A range narrower than this share of its size counts as one number: the scale would stretch a rounding
+# difference over [-1, 1].
+CONSTANT_SPREAD: Final = 1e-3
+
+
+def constant_scales(doc: Mapping[str, Any]) -> list[str]:
+    """The values whose range is one number over the whole table, or nearly (`CONSTANT_SPREAD`): their slot
+    would always read 0, or turn a rounding difference into a full -1 to 1."""
+    out = []
+    for name, scale in doc["scales"].items():
+        lo, hi = float(scale["lo"]), float(scale["hi"])
+        if hi - lo <= CONSTANT_SPREAD * max(abs(lo), abs(hi)):
+            out.append(name)
+    return sorted(out)
+
+
+def _scaled(scale: Mapping[str, Any], value: float) -> float:
+    lo, hi, x = float(scale["lo"]), float(scale["hi"]), value
+    if scale["kind"] == "log1p":
+        lo, hi, x = (math.log1p(max(v, 0.0)) for v in (lo, hi, x))
+    if hi <= lo:
+        return 0.0
+    return 2.0 * (x - lo) / (hi - lo) - 1.0
+
+
+def _flag(on: bool) -> float:
+    return 1.0 if on else -1.0
+
+
+def _damage(doc: Mapping[str, Any], ammo: str | None, group: str, distance: float, gear: str | None) -> float:
+    cells = doc["ammo"].get(ammo) if ammo is not None else None
+    if not cells or not any(k.startswith("damage/") for k in cells):
+        return 0.0
+    item = None if gear is None else doc["gear"].get(gear, {})
+    try:
+        return float(health_lost_cells(cells, doc["player"], group, distance, item))
+    except ValueError:
+        return 0.0
+
+
+def vector(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) -> np.ndarray:
+    """The stat vector of `weapon` with `upgrades`, in `LAYOUT` order, as float32."""
+    configured = configure(doc, weapon, upgrades)
+    row = doc["weapons"][weapon]
+    played = gun(doc, configured)
+    raw = raw_values(doc, configured)
+    out: dict[str, float] = {f"class_{c}": _flag(configured.weapon_class == c) for c in CLASSES}
+    for armour, item in ARMOUR_ITEMS:
+        for distance in DAMAGE_RANGES:
+            lost = _damage(doc, configured.ammo, "chest", distance, item)
+            out[f"damage_chest_{armour}_{distance}"] = min(lost, FULL_HEALTH) / FULL_HEALTH * 2 - 1
+    for distance in HEAD_RANGES:
+        lost = _damage(doc, configured.ammo, "head", distance, None)
+        out[f"damage_head_{distance}"] = min(lost, FULL_HEALTH) / FULL_HEALTH * 2 - 1
+    for name, value in raw.items():
+        out[name] = _scaled(doc["scales"][name], value)
+    modes = set(row["fire_modes"])
+    out["fire_semi"] = _flag("semi" in modes)
+    out["fire_full"] = _flag("full" in modes)
+    out["chamber"] = _flag(played.chamber is True)
+    out["drop_partial"] = _flag(played.drop_partial)
+    return np.asarray([out.get(name, 0.0) for name in LAYOUT], dtype=np.float32)
+
+
+def armour_vector(doc: Mapping[str, Any], item: str | None) -> np.ndarray:
+    """The armour values a player reads off a target wearing `item` (``None``: no armour), in `ARMOUR_LAYOUT`
+    order: the chest, stomach and head factors, 0 to 1 as -1 to 1."""
+    gear = {} if item is None else doc["gear"].get(item)
+    if gear is None:
+        raise WeaponStatsError(f"the table has no armour item {item!r}")
+    factors = [float(gear.get(f"damagehitgroups/hitgroup_{g}", 1.0)) for g in HIT_GROUPS]
+    return np.asarray([min(max(f, 0.0), 1.0) * 2 - 1 for f in factors], dtype=np.float32)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) not in (1, 2):
+        print("usage: python -m mapgen.sim.weapon_stats <theater path> [<out>]", file=sys.stderr)
+        return 2
+    out = Path(args[1]) if len(args) == 2 else TABLE_FILE
+    doc = table(theater_files.load_path(Path(args[0])))
+    constant = constant_scales(doc)
+    if constant:
+        print(f"these values are the same for every weapon, so their slot always reads 0: {constant}", file=sys.stderr)
+        return 1
+    out.write_bytes(dumps(doc))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
+
+__all__ = [
+    "ARMOUR_ITEMS",
+    "ARMOUR_LAYOUT",
+    "CLASSES",
+    "CONSTANT_SPREAD",
+    "CONTINUOUS",
+    "DAMAGE_RANGES",
+    "DESCRIPTOR_BLOCKS",
+    "HEAD_RANGES",
+    "HIT_GROUPS",
+    "INTERIM_BY_FEED",
+    "INTERIM_STAND_INS",
+    "LAYOUT",
+    "LAYOUT_VERSION",
+    "RECOIL_WEIGHTS",
+    "SCHEMA_VERSION",
+    "TABLE_FILE",
+    "Configured",
+    "WeaponStatsError",
+    "armour_vector",
+    "configurations",
+    "configure",
+    "constant_scales",
+    "fingerprint",
+    "gun",
+    "load",
+    "raw_values",
+    "scales",
+    "single_reload",
+    "stand_in",
+    "table",
+    "table_json",
+    "vector",
+]
