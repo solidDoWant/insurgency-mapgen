@@ -1576,6 +1576,7 @@ class JaxCheckpointRules:
                     _ticks(s.reinforce_time),
                     _ticks(s.reinforce_time_subsequent),
                     _ticks(s.respawn_delay),
+                    int(s.counterattack_infinite_pool),
                 ],
                 i32,
             )
@@ -1683,7 +1684,7 @@ class JaxCheckpointRules:
         return self._eliminated(core, own, tick)
 
     def _lives_tick(self, batch: JaxBatch, core: State, own: State, tick: Any, refill: Any) -> tuple[State, State]:
-        size, low_line, first, later, delay = (self._lives_limits[i] for i in range(5))
+        size, low_line, first, later, delay, infinite_setting = (self._lives_limits[i] for i in range(6))
         live = ~core["round_over"]
         defends = ~self._attacks
         dead = ~core["alive"] & defends & live
@@ -1691,6 +1692,10 @@ class JaxCheckpointRules:
         # A capture or the end of a counterattack fills the pool and restarts the countdown.
         pool = jnp.where(refill, size, own["pool"])
         countdown = jnp.where(refill, first, own["countdown"])
+        # The game's counterattack flag is set from the capture through the delay and the counterattack; each death in
+        # it refills the pool to its size plus one.
+        infinite = live & ((own["phase"] == _COUNTER_WAIT) | (own["phase"] == _COUNTER)) & (infinite_setting > 0)
+        pool = jnp.where(infinite & died.any(), size + 1, pool)
         respawn_at = jnp.where(died & (pool > 0), tick + delay, own["respawn_at"])
         low = live & (pool <= low_line)
         countdown = jnp.where(low, countdown - 1, countdown)
@@ -1723,6 +1728,9 @@ class JaxCheckpointRules:
             state["defenders_pool"] = pool
             state["defenders_countdown"] = np.asarray(own["countdown"]).astype(np.int64) * TICK
             state["defenders_countdown_running"] = pool <= int(self._lives_limits[1])
+            phase = np.asarray(own["phase"])
+            counter = (phase == _COUNTER_WAIT) | (phase == _COUNTER)
+            state["defenders_pool_infinite"] = counter & bool(self._lives_limits[5])
         return state
 
     def _eliminated(self, core: State, own: State, tick: Any) -> tuple[State, State]:

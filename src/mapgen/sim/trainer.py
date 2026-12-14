@@ -1135,6 +1135,32 @@ def first_exam_program(env: Level0Config) -> str:
     return hashlib.sha256(level0env.program_key(env).encode()).hexdigest()[:12]
 
 
+def level0_net(c: TrainConfig) -> Level0Net:
+    """The level-0 network of a configuration."""
+    return Level0Net(
+        hidden=c.hidden,
+        initial_log_std=c.initial_log_std,
+        depth=c.depth,
+        activation=c.activation,
+        layer_norm=c.layer_norm,
+        rays=c.rays,
+        after_rays=(SENSE_FEATURES if c.senses else 0)
+        + (WEAPON_FEATURES if c.weapon_lowering else 0)
+        + (LOADOUT_FEATURES if c.episode_loadout else 0)
+        + (URGENCY_FEATURES if c.urgency else 0)
+        + (LADDER_FEATURES if c.ladder_training else 0)
+        + (ORDER_FEATURES if c.orders else 0),
+        ring_encoder=c.ring_encoder,
+        extra_choices=extra_choices(c),
+    )
+
+
+def initial_params(net: Level0Net, c: TrainConfig) -> Any:
+    """The freshly initialised parameters of `net`, with the input width the configuration gives."""
+    width = feature_count(c.senses, c.weapon_lowering, c.episode_loadout, c.urgency, c.ladder_training, orders=c.orders)
+    return net.init(jax.random.key(c.seed), jnp.zeros((1, width + rays.ray_features(c.rays))))
+
+
 class Trainer:
     """One run in one folder. `run` trains from the last checkpoint (or the start) up to `config.steps`."""
 
@@ -1154,22 +1180,7 @@ class Trainer:
         self._warm_up_stop: str | None = None
         self.config = config if config is not None else read_config(run_dir / CONFIG_NAME)
         c = self.config
-        self.net = Level0Net(
-            hidden=c.hidden,
-            initial_log_std=c.initial_log_std,
-            depth=c.depth,
-            activation=c.activation,
-            layer_norm=c.layer_norm,
-            rays=c.rays,
-            after_rays=(SENSE_FEATURES if c.senses else 0)
-            + (WEAPON_FEATURES if c.weapon_lowering else 0)
-            + (LOADOUT_FEATURES if c.episode_loadout else 0)
-            + (URGENCY_FEATURES if c.urgency else 0)
-            + (LADDER_FEATURES if c.ladder_training else 0)
-            + (ORDER_FEATURES if c.orders else 0),
-            ring_encoder=c.ring_encoder,
-            extra_choices=extra_choices(c),
-        )
+        self.net = level0_net(c)
         self.bc_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.learning_rate))
         # Adam with a unit step: the step size of each iteration comes from `ppo_schedule`, so the optimiser
         # state (and every checkpoint) has the same shape whether or not the learning rate decays.
@@ -1891,23 +1902,7 @@ class Trainer:
     # The run folder.
 
     def _initial(self) -> _State:
-        params = self.net.init(
-            jax.random.key(self.config.seed),
-            jnp.zeros(
-                (
-                    1,
-                    feature_count(
-                        self.config.senses,
-                        self.config.weapon_lowering,
-                        self.config.episode_loadout,
-                        self.config.urgency,
-                        self.config.ladder_training,
-                        orders=self.config.orders,
-                    )
-                    + rays.ray_features(self.config.rays),
-                )
-            ),
-        )
+        params = initial_params(self.net, self.config)
         return _State(params, self.bc_optimizer.init(params), 0)
 
     def _template(self, step: int) -> _State:

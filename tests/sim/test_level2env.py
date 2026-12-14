@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import functools
+import hashlib
+import math
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -12,9 +14,11 @@ import networkx as nx
 import numpy as np
 import pytest
 
+from mapgen.sim import fingerprint, weapon_stats
 from mapgen.sim.features import FeaturesError
-from mapgen.sim.jaxbatch import clear_loop_cache, step_traces
+from mapgen.sim.jaxbatch import JaxEngagement, clear_loop_cache, step_traces
 from mapgen.sim.jaxskills import CLEAR_ROOM, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO, NO_GOAL, Goals
+from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
 from mapgen.sim.level2env import (
     HOLD_SPREAD,
     KNOB_NAMES,
@@ -37,6 +41,7 @@ from mapgen.sim.level2env import (
     sample_episode,
     scripted_commander,
 )
+from mapgen.sim.level2policy import TOKEN, features
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import SETTING_RANGES
@@ -524,6 +529,106 @@ def test_a_death_that_a_wave_undoes_in_the_same_tick_is_rewarded() -> None:
     clear_loop_cache()
 
 
-def test_the_kit_blocks_are_refused_while_level_two_bots_play_no_gun_of_their_own() -> None:
-    with pytest.raises(Level2EnvError, match="kit_stats"):
+def _played_scaled(scale: dict[str, Any], value: float) -> float:
+    lo, hi = math.log1p(scale["lo"]), math.log1p(scale["hi"])
+    return 2.0 * (math.log1p(value) - lo) / (hi - lo) - 1.0
+
+
+GUNS = replace(CONFIG, guns=True)
+
+
+def test_each_bot_fires_its_own_guns_cycle_and_magazine() -> None:
+    env = Level2Env(_sim(), GUNS, 3)
+    weapons = [*attacker_weapons(CONFIG.attackers), *defender_weapons(CONFIG.defenders)]
+    assert env.weapons == weapons
+    guns = kit_guns(weapons)
+    assert len({(g.cycle, g.magazine) for g in guns}) > 1
+    engagement = env.batch.hooks[env._engage]
+    assert isinstance(engagement, JaxEngagement)
+    assert engagement.guns is not None
+    assert [(g.cycle, g.magazine) for g in engagement.guns] == [(g.cycle, g.magazine) for g in guns]
+    assert engagement.team_kill_credit
+    clip = np.asarray(env.batch.hook_state[env._engage]["gun_clip"])
+    assert (clip == np.array([g.magazine for g in guns])).all()
+    for _ in range(200):
+        env.tick()
+    fired = np.asarray(env.batch.hook_state[env._engage]["gun_clip"])
+    assert (fired < clip).any()
+    assert (fired <= clip).all()
+
+
+def test_without_the_guns_switch_every_bot_plays_the_generic_rifle_as_before() -> None:
+    env = Level2Env(_sim(), CONFIG, 3)
+    engagement = env.batch.hooks[env._engage]
+    assert isinstance(engagement, JaxEngagement)
+    assert engagement.guns is None
+    assert not engagement.team_kill_credit
+    for _ in range(120):
+        env.tick()
+    digest = hashlib.sha256(np.round(env.batch.positions, 3).tobytes() + repr(env.outcomes()).encode()).hexdigest()
+    # Worked out with the environment as it was before guns existed.
+    assert digest == "3e4902459ae4b0d8dfea37007393b15c9cb8fcb24f0a628f1d7426d71cd81662"
+
+
+def test_the_kit_blocks_need_the_guns_they_describe() -> None:
+    with pytest.raises(Level2EnvError, match="kit_stats needs guns"):
         replace(CONFIG, kit_stats=True)
+
+
+def _expected_host(table: dict[str, Any], gun: Any) -> dict[str, float]:
+    scales = table["scales"]
+    if gun.round_by_round:
+        loads = gun.first_round + gun.per_round * (gun.magazine - 1)
+        empty, tactical, spares = loads + (gun.chamber_time or 0.0), loads, 0.0
+    else:
+        empty, tactical = gun.empty, gun.tactical
+        spares = _played_scaled(scales["spare_magazines"], gun.spares)
+    return {
+        "fire_cycle": _played_scaled(scales["fire_cycle"], gun.cycle),
+        "magazine": _played_scaled(scales["magazine"], gun.magazine),
+        "spare_magazines": spares,
+        "reload_empty": _played_scaled(scales["reload_empty"], empty),
+        "reload_tactical": _played_scaled(scales["reload_tactical"], tactical),
+        "chamber": 1.0 if gun.chamber else -1.0,
+        "drop_partial": 1.0 if gun.drop_partial else -1.0,
+    }
+
+
+@pytest.mark.parametrize("side", ["attack", "defend"])
+def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_else(side: str) -> None:
+    config = replace(GUNS, kit_stats=True, learner=side)  # type: ignore[arg-type]
+    env = Level2Env(_sim(), config, 3)
+    table = weapon_stats.load()
+    kit = np.asarray(env.observation(side).kit)  # type: ignore[arg-type]
+    assert kit.shape == (CONFIG.rounds, 3, weapon_stats.KIT_WIDTH)
+    weapons = attacker_weapons(3) if side == "attack" else defender_weapons(3)
+    played = set(weapon_stats.played_columns(bullet_damage=False, weapon_spread=False))
+    width = len(weapon_stats.LAYOUT)
+    for bot, gun in enumerate(kit_guns(weapons)):
+        want = _expected_host(table, gun)
+        assert set(want) == played
+        for block in kit[:, bot]:
+            assert block[0] == 1.0
+            assert block[1 + width] == 1.0
+            assert not block[2 + width :].any()
+            host = dict(zip(weapon_stats.LAYOUT, block[1 : 1 + width].tolist(), strict=True))
+            for name, value in host.items():
+                assert value == pytest.approx(want.get(name, 0.0), abs=1e-6), name
+    assert Level2Env(_sim(), GUNS, 3).observation().kit is None
+
+
+def test_the_kit_columns_follow_the_bot_to_the_network_token() -> None:
+    on = Level2Env(_sim(), replace(CONFIG, guns=True, kit_stats=True), 3).observation()
+    off = Level2Env(_sim(), CONFIG, 3).observation()
+    assert features(on, 100.0)[0].shape[-1] == features(off, 100.0)[0].shape[-1] + weapon_stats.KIT_WIDTH
+    assert features(off, 100.0)[0].shape[-1] == TOKEN
+
+
+def test_a_checkpoint_without_the_guns_or_the_kit_columns_reads_retrain() -> None:
+    plain = fingerprint.level2_fingerprint(CONFIG)
+    guns = fingerprint.level2_fingerprint(GUNS)
+    kits = fingerprint.level2_fingerprint(replace(GUNS, kit_stats=True))
+    assert "fire_cycle" in kits["layout"]["observation"]["kit_stats"]["played"]
+    assert fingerprint.compare(plain, guns) == fingerprint.Verdict("retrain", ("guns",))
+    assert fingerprint.compare(guns, kits) == fingerprint.Verdict("retrain", ("observation",))
+    assert fingerprint.compare(kits, kits) == fingerprint.Verdict("ok")

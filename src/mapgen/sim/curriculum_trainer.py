@@ -52,7 +52,7 @@ The run folder (`mapgen sim dashboard` reads it):
                            rule_results (each rule's verdict on the best checkpoint)
     exams.json             every exam, with its stage
     checkpoints/step-N.msgpack   the bytes the stage environment saves
-    checkpoints/step-N.fingerprint.json   the layout and model versions beside it (level-0 stages)
+    checkpoints/step-N.fingerprint.json   the layout and model versions beside it (level-0 and level-2 stages)
     metrics.jsonl, timing.jsonl  one line per logged step, tagged with the stage (when `log_every` is set)
     run.json               the commit, the device and the resume command
 
@@ -673,8 +673,8 @@ class CurriculumTrainer:
         temporary = path.with_suffix(".tmp")
         temporary.write_bytes(env.save(state))
         temporary.replace(path)
-        # Only an environment that says what its checkpoint was trained against gets a sidecar: a stage of another
-        # level has no level-0 layout to record.
+        # Only an environment that says what its checkpoint was trained against (a `FingerprintedEnvironment`:
+        # level 0 and level 2) gets a sidecar.
         if isinstance(env, FingerprintedEnvironment):
             fingerprint.write_sidecar(path, env.fingerprint(state))
 

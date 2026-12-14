@@ -50,6 +50,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
+from mapgen.sim import weapon_stats
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.explosives import ExplosiveTables
@@ -83,6 +84,7 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.jaxstock import stock_defenders, stock_params, stock_state, stock_tables
+from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP, TeamObservations
@@ -90,6 +92,7 @@ from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import ROUND_SERVER, GameSettings, sample_settings
 from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.walks import walk_graph
+from mapgen.sim.weapon_stats import KIT_WIDTH
 
 POSTURE_NONE, POSTURE_AGGRESSIVE, POSTURE_CAUTIOUS, POSTURE_HOLD, POSTURE_OVERWATCH = range(5)
 # A utility order is `UTILITY_NONE`, or 1 + the index of an explosive kind (`mapgen.sim.explosive_use.KINDS`).
@@ -244,15 +247,19 @@ class Level2Config:
     # The commander also sees the recent fire its bots perceived, per area (`CommanderObs.recent_fire`). Off
     # leaves the observation and every output as they were.
     recent_fire: bool = False
-    # The kit blocks of the commander's bots (`mapgen.sim.weapon_stats`). Refused: every bot here plays the same
-    # generic rifle with no gun of its own, so a block would describe a weapon the simulator does not play.
+    # Each bot plays a gun of its own (the attackers' slot weapons, the defenders' by their share of kills) with
+    # that gun's cycle, magazine and reloads, and a shot can hit a teammate. Off, every bot plays the same generic
+    # rifle.
+    guns: bool = False
+    # The commander also reads the kit block of each of its bots (`CommanderObs.kit`, `mapgen.sim.weapon_stats`),
+    # with only the columns the simulator plays filled. Needs `guns`: a block must describe the gun that is played.
     kit_stats: bool = False
 
     def __post_init__(self) -> None:
         if self.learner not in SIDES:
             raise Level2EnvError(f"learner must be one of {list(SIDES)}")
-        if self.kit_stats:
-            raise Level2EnvError("kit_stats is not played: level-2 bots carry no per-bot gun yet")
+        if self.kit_stats and not self.guns:
+            raise Level2EnvError("kit_stats needs guns: a kit block must describe a gun the simulator plays")
         if self.stock_defenders and (self.learner != "attack" or self.opponent_commanded):
             raise Level2EnvError("stock defenders are an uncommanded opponent of the attack learner")
         if self.attackers < 1 or self.defenders < 1 or self.rounds < 1:
@@ -535,13 +542,18 @@ class CommanderObs(NamedTuple):
     # (heard, seen, or taken by a teammate in sight), fading over `fireperception.RECENT_SECONDS`; None when
     # the config's `recent_fire` is off. Fire that none of the bots perceived is not in it.
     recent_fire: Any = None
+    # R x P x `weapon_stats.KIT_WIDTH`: the kit block of each of the commander's bots, the played columns only;
+    # None when the config's `kit_stats` is off.
+    kit: Any = None
 
 
 class CommanderOwn(NamedTuple):
-    """The commander's own side: its bots' skill (R x P) and its knobs; the fields mean what `CommanderObs`'s do."""
+    """The commander's own side: its bots' skill (R x P), its knobs and, with `kit_stats`, its bots' kit blocks
+    (R x P x `weapon_stats.KIT_WIDTH`); the fields mean what `CommanderObs`'s do."""
 
     skill: Any
     knobs: Any
+    kit: Any = None
 
 
 class CommanderPerception(NamedTuple):
@@ -601,6 +613,7 @@ def observe(knowledge: CommanderKnowledge) -> CommanderObs:
         settings=known.settings,
         key=knowledge.key,
         recent_fire=seen.recent_fire,
+        kit=own.kit,
     )
 
 
@@ -759,7 +772,22 @@ class Level2Env:
         if self._throws and explosive_tables is None:
             raise Level2EnvError("a stage with explosives on needs the explosive tables of the map")
         self.policies = self._policies(len(agents))
-        engage = JaxEngagement(["rifle"] * len(agents), reactions=[reaction_of(s) for s in self.episode.skill])
+        # With `guns`, each bot plays its own: the attackers' slot weapons, the defenders' by their share of kills.
+        self.weapons = [*attacker_weapons(config.attackers), *defender_weapons(config.defenders)]
+        guns = kit_guns(self.weapons) if config.guns else None
+        self._kits = (
+            weapon_stats.played_kit_vectors(
+                weapon_stats.load(), self.weapons, guns, bullet_damage=False, weapon_spread=False
+            )
+            if config.kit_stats and guns is not None
+            else None
+        )
+        engage = JaxEngagement(
+            ["rifle"] * len(agents),
+            reactions=[reaction_of(s) for s in self.episode.skill],
+            guns=guns,
+            team_kill_credit=config.guns,
+        )
         self.batch = JaxBatch(
             self.sim_map,
             agents,
@@ -939,6 +967,9 @@ class Level2Env:
                     knobs=jnp.broadcast_to(
                         jnp.asarray(self.episode.knobs.vector(), jnp.float32), (rounds, len(KNOB_NAMES))
                     ),
+                    kit=None
+                    if self._kits is None
+                    else jnp.broadcast_to(jnp.asarray(self._kits[players]), (rounds, len(players), KIT_WIDTH)),
                 ),
                 perception=CommanderPerception(recent_fire=self._recent_fire(side)),
                 team=CommanderChannels(

@@ -881,6 +881,7 @@ class _Trainer:
         if self.run_dir is not None:
             path = self.run_dir / CHECKPOINT_DIR / f"level1-{self.updates:05d}{CHECKPOINT_SUFFIX}"
             save_params(path, self.params)
+            # Level 0 is the scripted one here, so the fingerprint's level-0 model is `scripted`.
             fingerprint.write_sidecar(path, fingerprint.level1_fingerprint(self.level1, params=self.params))
 
 

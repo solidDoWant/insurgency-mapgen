@@ -12,7 +12,9 @@ import pytest
 
 from mapgen.sim import level2exam
 from mapgen.sim.curriculum_run import environments, stages_for
+from mapgen.sim.curriculum_trainer import FingerprintedEnvironment
 from mapgen.sim.level2env import Level2Config, Level2Env, Level2EnvError, scripted_commander
+from mapgen.sim.level2policy import TOKEN
 from mapgen.sim.level2stage import LEVEL2, Level2Environment
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.trainer import TrainConfig, TrainerError
@@ -171,3 +173,13 @@ def test_stock_defenders_play_the_uncommanded_side_of_an_attack_learner() -> Non
     assert not np.array_equal(where[0], where[1])
     with pytest.raises(Level2EnvError, match="stock defenders"):
         Level2Config(learner="defend", stock_defenders=True)
+
+
+def test_a_level2_checkpoint_gets_a_fingerprint_that_names_the_token_width(tmp_path: Path) -> None:
+
+    env = environments(_config(tmp_path), tmp_path / "fp")[LEVEL2[0].name]
+    assert isinstance(env, FingerprintedEnvironment)
+    found = env.fingerprint(env.start(None))
+    assert found["layout"]["guns"] is False
+    assert found["layout"]["observation"]["token"] == TOKEN
+    assert found["layout"]["input_width"] == TOKEN
