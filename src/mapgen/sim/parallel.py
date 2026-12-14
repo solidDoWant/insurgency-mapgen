@@ -17,7 +17,7 @@ import os
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 
-from mapgen.workerpool import kill_workers_on_failure
+from mapgen.workerpool import die_with_parent, kill_workers_on_failure
 
 Document = dict[str, object]
 RoundsJob = Callable[[int, int], Sequence[Document]]
@@ -27,6 +27,7 @@ _installed: dict[str, RoundsJob] = {}
 
 
 def _install(job: RoundsJob) -> None:
+    die_with_parent()
     _installed["job"] = job
 
 

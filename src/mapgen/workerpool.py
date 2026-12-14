@@ -9,8 +9,13 @@ them.
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import signal
+import sys
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
+
+_PR_SET_PDEATHSIG = 1
 
 
 @contextlib.contextmanager
@@ -28,3 +33,16 @@ def kill_workers_on_failure(pool: ProcessPoolExecutor) -> Iterator[ProcessPoolEx
             for worker in workers:
                 worker.join()
             raise
+
+
+def die_with_parent() -> None:
+    """Pool initializer: the worker is killed when its parent process ends, however it ends.
+
+    A forked worker inherits the read end of the pool's result pipe, so when the parent is killed (for
+    example by the memory cap) a worker that is writing a result never sees the pipe close: it blocks
+    for ever and keeps the parent's output pipe open. Linux only; elsewhere it does nothing.
+    """
+    if sys.platform != "linux":
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)

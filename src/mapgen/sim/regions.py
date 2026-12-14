@@ -69,7 +69,7 @@ from mapgen.sim.map import (
     write_sim_map,
 )
 from mapgen.sim.record import write_npz
-from mapgen.workerpool import kill_workers_on_failure
+from mapgen.workerpool import die_with_parent, kill_workers_on_failure
 
 # The thirteen stock checkpoint maps.
 STOCK_MAPS: Final = (
@@ -615,7 +615,9 @@ def _complete_all(sources: Mapping[str, RegionSource], shapes: list[Region]) -> 
             # The fork warning is about threads of this process; the workers use only numpy and the ray caster.
             warnings.simplefilter("ignore", DeprecationWarning)
             with kill_workers_on_failure(
-                ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork"))
+                ProcessPoolExecutor(
+                    workers, mp_context=multiprocessing.get_context("fork"), initializer=die_with_parent
+                )
             ) as pool:
                 return tuple(pool.map(_complete_one, shapes))
     finally:
