@@ -1,11 +1,17 @@
+import hashlib
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from mapgen.cli import main
 from mapgen.report.dashboard import DashboardError, write_dashboard
+from mapgen.sim.level1pin import Level0PinError, PinnedLevel0, pin_level0, record_level0
+from mapgen.sim.level2pin import LowerLevels, pin_lower_levels, record_lower_levels
+from tests.sim.test_level1pin import _checkpoint
+from tests.sim.test_level2pin import _level1
 
 
 def _run_folder(root: Path) -> Path:
@@ -100,41 +106,59 @@ def test_dashboard_command_writes_the_page(tmp_path: Path, capsys: pytest.Captur
     assert "mapgen:" in capsys.readouterr().err
 
 
-def _page_with_level0(tmp_path: Path, record: dict[str, object]) -> str:
+def _page_of_pin(tmp_path: Path, edit: Any, examiner: Any) -> str:
+    """The page of a level-1 run whose `run.json` was written by the pin of a level-0 checkpoint changed by `edit`."""
+    spec = _checkpoint(tmp_path / "pinned", edit)
     run = _run_folder(tmp_path)
-    (run / "run.json").write_text(json.dumps({"level0": record}), encoding="utf-8")
+    try:
+        pinned = pin_level0(spec, examiner=examiner)
+    except Level0PinError as error:
+        pinned = PinnedLevel0(error.record or {})
+    record_level0(run, pinned)
     return write_dashboard(run).read_text(encoding="utf-8")
 
 
+def _never(path: Path) -> list[str]:
+    raise AssertionError("the exams ran")
+
+
 def test_page_shows_no_badge_for_a_current_lower_checkpoint(tmp_path: Path) -> None:
-    page = _page_with_level0(
-        tmp_path, {"source": "checkpoint", "sha256": "ab" * 32, "fingerprint": {"v": 1}, "check": "ok"}
-    )
-    assert "<code>abababababab</code>" in page
-    assert "&#34;v&#34;: 1" in page
+    page = _page_of_pin(tmp_path, None, _never)
+    spec = tmp_path / "pinned" / "run" / "checkpoints" / "step-00000001.msgpack"
+    assert f"<code>{hashlib.sha256(spec.read_bytes()).hexdigest()[:12]}</code>" in page
+    assert "action_heads" in page
     assert "[stale]" not in page
     assert "[re-examined]" not in page
 
 
-def test_page_badges_a_stale_lower_checkpoint(tmp_path: Path) -> None:
-    page = _page_with_level0(
-        tmp_path, {"source": "checkpoint", "sha256": "cd" * 32, "fingerprint": {"a": 1}, "check": "retrain"}
+def test_page_badges_a_lower_checkpoint_refused_for_its_layout(tmp_path: Path) -> None:
+    page = _page_of_pin(tmp_path, lambda d: d["layout"]["action_heads"].update(move=99), _never)
+    assert "[stale]" in page
+    assert "<th>Fields that differ</th><td>action_heads</td>" in page
+    assert "[re-examined]" not in page
+
+
+def test_page_badges_a_lower_checkpoint_whose_exams_failed_as_stale(tmp_path: Path) -> None:
+    page = _page_of_pin(
+        tmp_path, lambda d: d["models"].update(gun=d["models"]["gun"] + 1), lambda path: ["aim: hit_rate on holdout"]
     )
     assert "[stale]" in page
-    assert "[re-examined]" not in page
+    assert "<th>Failing exam rules</th><td>aim: hit_rate on holdout</td>" in page
 
 
 def test_page_badges_a_re_examined_lower_checkpoint(tmp_path: Path) -> None:
-    page = _page_with_level0(
-        tmp_path,
-        {
-            "source": "checkpoint",
-            "sha256": "ef" * 32,
-            "fingerprint": {"a": 1},
-            "check": "reexamined",
-            "models_changed": ["gun"],
-        },
-    )
+    page = _page_of_pin(tmp_path, lambda d: d["models"].update(gun=d["models"]["gun"] + 1), lambda path: [])
     assert "[re-examined]" in page
-    assert "changed: gun" in page
+    assert "<th>Fields that differ</th><td>gun</td>" in page
     assert "[stale]" not in page
+
+
+def test_page_of_a_level2_run_shows_both_pinned_levels(tmp_path: Path) -> None:
+    spec = _level1(tmp_path / "l1", lambda d: d["models"].update(exam=d["models"]["exam"] + 1))
+    records = pin_lower_levels(LowerLevels(level1=spec), level1_examiner=lambda path: [])
+    run = _run_folder(tmp_path)
+    record_lower_levels(run, records)
+    page = write_dashboard(run).read_text(encoding="utf-8")
+    assert "<th>Level-1 checkpoint</th>" in page
+    assert "<th>Level-0 checkpoint</th><td>scripted</td>" in page
+    assert page.count("[re-examined]") == 1

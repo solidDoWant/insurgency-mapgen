@@ -36,7 +36,7 @@ from mapgen.sim.heartbeat import FINISHED, Heartbeat, write_bytes_atomic
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1exam import TablesFor, _no_tables
-from mapgen.sim.level1pin import Level0PinError, parse_level0, pin_level0, record_level0
+from mapgen.sim.level1pin import Level0PinError, PinnedLevel0, parse_level0, pin_level0, record_level0
 from mapgen.sim.level1trainer import (
     RESUME_FILE,
     Level1InputError,
@@ -205,7 +205,12 @@ class _MemoryLog:
 
 def _check_level0(run_dir: Path, level1: Mapping[str, Any]) -> None:
     """Pin the level-0 checkpoint of the config and record it in `run.json`, before anything plays."""
-    pinned = pin_level0(parse_level0(level1.get(LEVEL0_KEY)))
+    try:
+        pinned = pin_level0(parse_level0(level1.get(LEVEL0_KEY)))
+    except Level0PinError as error:
+        if error.record is not None:
+            record_level0(run_dir, PinnedLevel0(error.record))
+        raise
     record_level0(run_dir, pinned)
     if pinned.params is not None:
         raise Level0PinError(
