@@ -1146,6 +1146,22 @@ def _greedy(mean: Any, logits: Any) -> Any:
     return jnp.concatenate([move, view, (logits > 0).astype(jnp.float32)], axis=-1)
 
 
+def greedy_order_policy(c: TrainConfig) -> Callable[[Any, level0io.Level0Input, Any], Any]:
+    """The greedy action of the level-0 network of `c` for one bot from its own input and its order: the input
+    `level0io.level0_features` builds, and the action the trainer's greedy policy takes. This is the network
+    `mapgen.sim.level0hook.learned_level0` plays under level 1. Only a network trained with `orders` reads that
+    input."""
+    if not c.orders:
+        raise TrainerError("only a level-0 network trained with orders reads its own input and the order")
+    net = level0_net(c)
+
+    def apply(params: Any, own: level0io.Level0Input, order: Any) -> Any:
+        mean, logits = net.apply(params, level0io.level0_features(own, order)[None])[:2]
+        return _greedy(mean, logits)[0]
+
+    return apply
+
+
 def restore_checked(target: Any, data: bytes) -> Any:
     """`target` filled from the msgpack checkpoint `data`. Raises `TrainerError` when an array of the checkpoint
     has another shape than the same array of `target`: a level-0 checkpoint of an older network layout (the one

@@ -13,6 +13,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from flax import serialization
 
 from mapgen.cli import main
 from mapgen.geometry.collision import CollisionMesh
@@ -28,6 +29,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.trainer import TrainerError, read_config
+from tests.sim.test_level1pinnedlevel0 import _checkpoint
 
 pytestmark = pytest.mark.xdist_group("level1trainer")
 
@@ -443,3 +445,49 @@ def test_the_exam_of_a_checkpoint_plays_the_scripted_level0_and_writes_its_repor
             assert "not_measured" not in entries[name], (skill, name)
     # The next checkpoint's exam reads this report as the earlier one.
     assert level2pin.previous_observations(tmp_path) == report["observations"]
+
+
+def _pinned_level0_run(folder: Path, level0: Path) -> Path:
+    """A level-1 run folder whose config pins a level-0 checkpoint (built by `_checkpoint` under `level0`) whose
+    run's last level-0 exam gives the scripted controller a path error of 0, so any intent error is over the limit."""
+    spec = _checkpoint(level0, 1.0, False)
+    assert spec.path is not None
+    exams = [{"stage": "movement", "step": 1, "holdout": {"scripted": {"path_error": 0.0}}}]
+    (spec.path.parent.parent / "exams.json").write_text(json.dumps({"exams": exams}), encoding="utf-8")
+    config = _config(folder)
+    document = json.loads(config.read_text(encoding="utf-8"))
+    document["level1"].update(bullet_damage=True, level0={"path": str(spec.path), "sha256": spec.sha256})
+    config.write_text(json.dumps(document), encoding="utf-8")
+    return config
+
+
+def test_the_exam_plays_the_run_s_pinned_level0_checkpoint(tmp_path: Path) -> None:
+    spec = _checkpoint(tmp_path / "level0", 1.0, False)
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "run.json").write_text(json.dumps({"level0": {"path": str(spec.path), "sha256": spec.sha256}}))
+    live = level2pin._live_level0(run, [], [])
+    assert serialization.to_bytes(live.plug.params) == serialization.to_bytes(
+        serialization.msgpack_restore(spec.path.read_bytes())["params"]  # type: ignore[union-attr]
+    )
+    (run / "run.json").write_text(json.dumps({"level0": {"path": str(spec.path), "sha256": "0" * 64}}))
+    with pytest.raises(TrainerError, match="sha256"):
+        level2pin._live_level0(run, [], [])
+
+
+def test_the_exam_of_a_run_over_a_pinned_level0_raises_the_intent_alert_over_its_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _small_exam(monkeypatch)
+    folder = tmp_path / "run"
+    config = _pinned_level0_run(folder, tmp_path / "level0")
+    assert main(["sim", "train", "--config", str(config)]) == 0
+    assert json.loads((folder / "run.json").read_text(encoding="utf-8"))["level0"]["check"] == "ok"
+    checkpoint = sorted((folder / "checkpoints").glob("level1-*.msgpack"))[-1]
+    level2pin.examine_level1(checkpoint)
+    report = json.loads((folder / "exams" / level1exam.RESULTS_NAME).read_text(encoding="utf-8"))
+    for skill, entries in report["observations"].items():
+        intent = entries["intent_error"]
+        assert "not_measured" not in intent, skill
+        assert intent["over_limit"] == ["path_error"], (skill, intent)
+        assert intent["alert"] is True

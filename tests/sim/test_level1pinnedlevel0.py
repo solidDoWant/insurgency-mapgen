@@ -1,0 +1,199 @@
+"""A pinned level-0 checkpoint plays the learners of a level-1 run, frozen."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from flax import serialization
+
+from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
+from mapgen.sim import explosives, fingerprint, level1run
+from mapgen.sim.league import LeagueConfig
+from mapgen.sim.level0hook import frozen_level0, scripted_level0
+from mapgen.sim.level0io import GAUSSIAN
+from mapgen.sim.level0tables import region_hull_field
+from mapgen.sim.level1env import Level0Plug, Level1Env
+from mapgen.sim.level1exam import LiveLevel0
+from mapgen.sim.level1pin import Level0PinError, Level0Spec, pin_level0, pinned_plug
+from mapgen.sim.level1trainer import Level1TrainConfig, train
+from mapgen.sim.map import SimMap
+from mapgen.sim.regionmap import region_sim_map
+from mapgen.sim.regions import Region, RegionSource, sample_regions
+from mapgen.sim.screen import load_sim_map
+from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
+from tests.sim.test_level0hook import _fixture_field, _order, _own
+from tests.sim.test_level1env import BSP, _config, _region_map, _tables, no_action_batch
+
+CONFIG = TrainConfig(hidden=8, orders=True)
+# The network's mean head and choice head (`trainer.Level0Net`: two actor layers come first).
+MEAN, CHOICE = "Dense_2", "Dense_3"
+
+
+def _checkpoint(root: Path, move_x: float, fire: bool, config: TrainConfig = CONFIG) -> Level0Spec:
+    """A level-0 checkpoint in a run folder with its config.yaml and fingerprint, whose greedy action is a move of
+    `move_x` (in the network's move units) along x and `fire` whatever the input."""
+    params: Any = copy.deepcopy(initial_params(level0_net(config), config))
+    net = params["params"]
+    net[MEAN]["kernel"] = np.zeros_like(net[MEAN]["kernel"])
+    net[MEAN]["bias"] = np.asarray([move_x, 0.0, 0.0, 0.0, 0.0], np.float32)
+    net[CHOICE]["kernel"] = np.zeros_like(net[CHOICE]["kernel"])
+    choices = np.full(net[CHOICE]["bias"].shape, -1.0, np.float32)
+    choices[0] = 1.0 if fire else -1.0
+    net[CHOICE]["bias"] = choices
+    run = root / "run"
+    path = run / "checkpoints" / "step-00000001.msgpack"
+    path.parent.mkdir(parents=True)
+    (run / "config.yaml").write_text(json.dumps(config.model_dump(mode="json")), encoding="utf-8")
+    path.write_bytes(bytes(serialization.to_bytes({"params": params, "step": 1})))
+    fingerprint.write_sidecar(path, fingerprint.level0_fingerprint(config, params))
+    return Level0Spec(path, hashlib.sha256(path.read_bytes()).hexdigest())
+
+
+def _pinned(root: Path, move_x: float, fire: bool = False) -> LiveLevel0:
+    plugged = pinned_plug(pin_level0(_checkpoint(root, move_x, fire)))
+    assert plugged is not None
+    return plugged
+
+
+def _play(plug: Level0Plug, ticks: int = 10) -> Level1Env:
+    env = Level1Env(
+        _region_map(),
+        _config(1, opponents="shooting", bullet_damage=True),
+        3,
+        explosive_tables=_tables(),
+        level0=plug,
+        hull_field=_fixture_field(),
+    )
+    for _ in range(ticks):
+        env.step(no_action_batch(env))
+    return env
+
+
+def _learner_x(env: Level1Env) -> np.ndarray[Any, Any]:
+    return np.asarray(env.batch.positions)[:, : env.learners, 0]
+
+
+def test_a_pinned_level0_checkpoint_moves_the_learners_of_a_level1_env(tmp_path: Path) -> None:
+    east = _play(_pinned(tmp_path / "east", 1.0).plug)
+    west = _play(_pinned(tmp_path / "west", -1.0).plug)
+    scripted = _play(Level0Plug(scripted_level0))
+    # The network's move, not level 1's order, sets where the learners go.
+    assert (_learner_x(east) - _learner_x(west) > 50.0).all(), _learner_x(east) - _learner_x(west)
+    assert (np.abs(_learner_x(east) - _learner_x(scripted)) > 50.0).all()
+
+
+def test_no_gradient_reaches_the_parameters_of_a_pinned_level0(tmp_path: Path) -> None:
+    plugged = _pinned(tmp_path, 1.0)
+    level0 = plugged.plug.level0
+    own = _own()._replace(rays=jnp.zeros((0, 3), jnp.float32))
+
+    def moved(p: Any) -> jax.Array:
+        out, _ = frozen_level0(level0, p)(plugged.plug.carry, own, _order(100.0))
+        return jnp.sum(out.move_point) + jnp.sum(out.view_change)
+
+    params = jax.tree.map(jnp.asarray, plugged.plug.params)
+    assert float(moved(params)) != 0.0
+    frozen = jax.tree.leaves(jax.grad(moved)(params))
+    assert frozen
+    assert all(float(jnp.abs(g).sum()) == 0.0 for g in frozen)
+
+
+def test_the_plug_keeps_the_ray_ring_and_motor_switches_of_the_checkpoint_run(tmp_path: Path) -> None:
+    config = CONFIG.model_copy(update={"rays": 8, "crouch": True, "weapon_lowering": True})
+    plugged = pinned_plug(pin_level0(_checkpoint(tmp_path, 1.0, False, config)))
+    assert plugged is not None
+    assert plugged.rays == 8
+    assert (plugged.plug.switches.crouch, plugged.plug.switches.weapon_lowering) == (True, True)
+    assert not plugged.plug.switches.lean
+    assert np.shape(plugged.plug.carry) == (GAUSSIAN + np.shape(plugged.plug.params["params"][CHOICE]["bias"])[0],)
+
+
+def test_a_pinned_checkpoint_whose_run_config_builds_another_network_is_refused(tmp_path: Path) -> None:
+    spec = _checkpoint(tmp_path, 1.0, False)
+    run_config = spec.path.parent.parent / "config.yaml"  # type: ignore[union-attr]
+    run_config.write_text(json.dumps(CONFIG.model_copy(update={"hidden": 16}).model_dump(mode="json")))
+    with pytest.raises(Level0PinError, match="other shapes"):
+        pinned_plug(pin_level0(spec))
+    run_config.unlink()
+    with pytest.raises(Level0PinError, match=r"config\.yaml"):
+        pinned_plug(pin_level0(spec))
+
+
+def test_the_scripted_level0_gives_no_plug() -> None:
+    assert pinned_plug(pin_level0(Level0Spec())) is None
+    assert level1run.live_level0(None, []) is None
+
+
+def _regions() -> list[tuple[Region, SimMap, RegionSource]]:
+    """Two training regions of the fixture map, with its collision mesh."""
+    source = RegionSource(load_sim_map(BSP), load_collision_mesh(BSP))
+    drawn = sample_regions({"fixture_checkpoint": source}, 2, 5, holdout=False)
+    return [(r, region_sim_map(source.sim, r), source) for r in drawn]
+
+
+def test_each_training_region_gets_the_pinned_level0_with_its_own_hull_field(tmp_path: Path) -> None:
+    plugged = _pinned(tmp_path, 1.0)
+    regions = _regions()
+    live = level1run.live_level0(plugged, regions)
+    assert live is not None
+    assert live.rays == plugged.rays
+    assert live.plug.switches == plugged.plug.switches
+    for region, sim, source in regions:
+        given, expected = live.hull_field_for(sim), region_hull_field(region, source)
+        assert given is not None
+        assert expected is not None
+        assert np.array_equal(np.asarray(given.floors), np.asarray(expected.floors))
+        assert np.array_equal(np.asarray(given.origin), np.asarray(expected.origin))
+
+
+def _mesh(source: RegionSource) -> CollisionMesh:
+    assert source.mesh is not None
+    return source.mesh
+
+
+def test_a_level1_training_run_plays_every_game_with_the_pinned_level0(tmp_path: Path) -> None:
+    regions = _regions()
+    live = level1run.live_level0(_pinned(tmp_path, 1.0), regions)
+    assert live is not None
+    built: list[int] = []
+
+    def field_for(sim: SimMap) -> Any:
+        built.append(id(sim))
+        return live.hull_field_for(sim)
+
+    level1 = _config(0, opponents="goals", bullet_damage=True, area_rows=6)
+    config = Level1TrainConfig(
+        seed=5,
+        bc_groups=1,
+        bc_epochs=1,
+        warm_games=2,
+        warm_band=1.0,
+        iterations=1,
+        episodes_per_iteration=2,
+        checkpoint_every=1,
+        league=LeagueConfig(pool_size=2),
+    )
+    tables = {id(sim): explosives.build_tables(sim, _mesh(source)) for _, sim, source in regions}
+    before = serialization.to_bytes(live.plug.params)
+    result = train(
+        [sim for _, sim, _ in regions],
+        level1,
+        config,
+        tables_for=lambda sim: tables[id(sim)],
+        level0=live._replace(hull_field_for=field_for),
+    )
+    # Each game's environment is built over level 0: the warm start's group, both seatings of its check and both
+    # seatings of the league's setup.
+    assert len(built) == 5
+    assert {id(sim) for _, sim, _ in regions} >= set(built)
+    assert result.episodes
+    # Level 1 trained; the level-0 parameters it played over did not move.
+    assert serialization.to_bytes(live.plug.params) == before

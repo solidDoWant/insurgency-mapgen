@@ -152,22 +152,26 @@ def previous_observations(run_dir: Path) -> dict[str, Any] | None:
 
 
 def _live_level0(run_dir: Path, drawn: Sequence[Any], regions: Sequence[tuple[Any, Any]]) -> Any:
-    """The level 0 that plays the policy's seat in the exam: the scripted one, with the hull field of each region, when
-    the run's level 0 is scripted. A learned level 0 cannot be played in the level-1 environment yet, so the exam runs
-    without one and reports what needs it as not measured."""
+    """The level 0 that plays the policy's seat in the exam, with the hull field of each region: the pinned level-0
+    checkpoint the run recorded in `run.json` (`level1pin.played_level0`), or the scripted level 0 when the run's
+    level 0 is scripted."""
     from mapgen.sim.level0hook import scripted_level0  # noqa: PLC0415
     from mapgen.sim.level0tables import region_hull_field  # noqa: PLC0415
     from mapgen.sim.level1env import Level0Plug  # noqa: PLC0415
     from mapgen.sim.level1exam import LiveLevel0  # noqa: PLC0415
+    from mapgen.sim.level1pin import played_level0  # noqa: PLC0415
 
     try:
         record = json.loads((run_dir / RUN_INFO_NAME).read_text(encoding="utf-8")).get("level0", {})
     except (OSError, ValueError):
         record = {}
-    if record.get("path"):
-        return None
     fields = {id(sim): region_hull_field(region, source) for region, (sim, source) in zip(drawn, regions, strict=True)}
-    return LiveLevel0(Level0Plug(scripted_level0), lambda sim: fields.get(id(sim)))
+    played = played_level0(record) if record.get("path") else LiveLevel0(Level0Plug(scripted_level0), _no_field)
+    return played._replace(hull_field_for=lambda sim: fields.get(id(sim)))
+
+
+def _no_field(_sim: Any) -> None:
+    return None
 
 
 def examine_level1(checkpoint: Path) -> list[str]:

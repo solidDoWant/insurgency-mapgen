@@ -4,7 +4,9 @@ The `level1:` mapping of the config sets fields of `Level1Config` (the environme
 trainer, with `rewards` and `league` as nested mappings); an unknown key is an error. The regions are sampled from the
 training maps (not the held-out ones) of `corpus` or `region_files` as the level-1 environment does, with
 `region_count` and `region_cache` as at level 0. A stage with explosives on gets each region's explosive tables, built
-from the collision mesh of its map; otherwise none are built. The run folder gets what `level1trainer.train`
+from the collision mesh of its map; otherwise none are built. A pinned level-0 checkpoint (the `level0` key,
+`mapgen.sim.level1pin`) plays the learners' team through the motor on each region's hull field; `scripted` keeps
+the batch's own walk. The run folder gets what `level1trainer.train`
 writes, plus `config.yaml`,
 `train.pid`, the heartbeat files, `timing.jsonl` memory lines and `peak_memory.json`: the device's and the process's
 memory counters, read after each iteration's PPO update, so the peak covers the warm start, the rollouts, the pool
@@ -33,10 +35,19 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_memory_stats, process_memory_bytes
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.heartbeat import FINISHED, Heartbeat, write_bytes_atomic
+from mapgen.sim.hullfield import HullField
 from mapgen.sim.league import LeagueConfig
+from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1env import Level1Config
-from mapgen.sim.level1exam import TablesFor, _no_tables
-from mapgen.sim.level1pin import Level0PinError, PinnedLevel0, parse_level0, pin_level0, record_level0
+from mapgen.sim.level1exam import LiveLevel0, TablesFor, _no_tables
+from mapgen.sim.level1pin import (
+    Level0PinError,
+    PinnedLevel0,
+    parse_level0,
+    pin_level0,
+    pinned_plug,
+    record_level0,
+)
 from mapgen.sim.level1trainer import (
     RESUME_FILE,
     Level1InputError,
@@ -48,7 +59,7 @@ from mapgen.sim.level1trainer import (
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.regionmap import region_sim_map
-from mapgen.sim.regions import STOCK_MAPS, RegionSource, sample_regions, shared_sources
+from mapgen.sim.regions import STOCK_MAPS, Region, RegionSource, sample_regions, shared_sources
 from mapgen.sim.trainer import TIMING_NAME, TrainConfig, TrainerError, prepare_run, read_config
 
 PID_NAME: Final = "train.pid"
@@ -156,6 +167,11 @@ def training_regions(config: TrainConfig, seed: int) -> list[tuple[SimMap, Regio
     """The regions to train on, as the level-1 environment plays them (`level1_envs`): `region_count` regions of
     the training maps (never the held-out ones), sampled with `seed` and kept in `region_cache` when it is set. Each
     comes with the source of its map, which holds the collision mesh."""
+    return [(sim, source) for _, sim, source in _sampled_regions(config, seed)]
+
+
+def _sampled_regions(config: TrainConfig, seed: int) -> list[tuple[Region, SimMap, RegionSource]]:
+    """`training_regions`, each with the region it was cut from."""
     sources = training_sources(config)
     regions = sample_regions(
         sources,
@@ -166,7 +182,23 @@ def training_regions(config: TrainConfig, seed: int) -> list[tuple[SimMap, Regio
     )
     if not regions:
         raise TrainerError("the maps of the run give no training region")
-    return [(region_sim_map(sources[r.map_name].sim, r), sources[r.map_name]) for r in regions]
+    return [(r, region_sim_map(sources[r.map_name].sim, r), sources[r.map_name]) for r in regions]
+
+
+def live_level0(plugged: LiveLevel0 | None, regions: list[tuple[Region, SimMap, RegionSource]]) -> LiveLevel0 | None:
+    """`plugged` with the hull field of each region map (`region_hull_field`, as `level1_envs` gives it), built
+    when first asked; None for the scripted level 0 (the batch's own walk)."""
+    if plugged is None:
+        return None
+    cut = {id(sim): (region, source) for region, sim, source in regions}
+    built: dict[int, HullField | None] = {}
+
+    def hull_field_for(sim: SimMap) -> HullField | None:
+        if id(sim) not in built:
+            built[id(sim)] = region_hull_field(*cut[id(sim)])
+        return built[id(sim)]
+
+    return plugged._replace(hull_field_for=hull_field_for)
 
 
 def explosive_tables_for(level1: Level1Config, regions: list[tuple[SimMap, RegionSource]]) -> TablesFor:
@@ -208,8 +240,9 @@ class _MemoryLog:
                 out.write(json.dumps({**line, **process, **device}, sort_keys=True) + "\n")
 
 
-def _check_level0(run_dir: Path, level1: Mapping[str, Any]) -> None:
-    """Pin the level-0 checkpoint of the config and record it in `run.json`, before anything plays."""
+def _check_level0(run_dir: Path, level1: Mapping[str, Any]) -> LiveLevel0 | None:
+    """Pin the level-0 checkpoint of the config and record it in `run.json`, before anything plays. Returns the
+    level 0 that plays it (`pinned_plug`), or None for the scripted level 0."""
     try:
         pinned = pin_level0(parse_level0(level1.get(LEVEL0_KEY)))
     except Level0PinError as error:
@@ -217,11 +250,7 @@ def _check_level0(run_dir: Path, level1: Mapping[str, Any]) -> None:
             record_level0(run_dir, PinnedLevel0(error.record))
         raise
     record_level0(run_dir, pinned)
-    if pinned.params is not None:
-        raise Level0PinError(
-            "the level-0 checkpoint passed its checks, but no function reads a level-0 network in the "
-            "level-1 environment yet (`frozen_level0` needs one)"
-        )
+    return pinned_plug(pinned)
 
 
 def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.Event | None = None) -> TrainResult:
@@ -232,8 +261,9 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
         raise TrainerError("the config does not name curriculum: level1")
     try:
         level1, trainer_config = settings_of(settings.level1)
-        _check_level0(run_dir, settings.level1)
-        regions = training_regions(settings, trainer_config.seed)
+        plugged = _check_level0(run_dir, settings.level1)
+        sampled = _sampled_regions(settings, trainer_config.seed)
+        regions = [(sim, source) for _, sim, source in sampled]
         tables_for = explosive_tables_for(level1, regions)
 
         stop = stop if stop is not None else threading.Event()
@@ -270,6 +300,7 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
                         trainer_config,
                         run_dir,
                         tables_for=tables_for,
+                        level0=live_level0(plugged, sampled),
                         resume=resuming,
                         stop=stop,
                         after_update=updated,
@@ -294,6 +325,7 @@ __all__ = [
     "PEAK_MEMORY_FILE",
     "PID_NAME",
     "explosive_tables_for",
+    "live_level0",
     "settings_of",
     "train_level1",
     "training_regions",

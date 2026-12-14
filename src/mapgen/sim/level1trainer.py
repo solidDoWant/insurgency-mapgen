@@ -1,7 +1,8 @@
 """The level-1 trainer: a behaviour-cloning warm start from the scripted policy, then PPO against the league.
 
 The policy is `AreaNet` (`mapgen.sim.level1areanet`): each learner scores the rows of its area set and moves to the
-area of the chosen row. Level 0 is the scripted one and stays frozen: no gradient reaches it.
+area of the chosen row. Level 0 is the scripted one, or a pinned level-0 network (`train`'s `level0`), and it stays
+frozen: no gradient reaches it.
 
 1. **Warm start.** Rounds are played with the scripted level-1 policy on both sides (`Demonstrator`). Each step of
    a learner gives one example: its observation, and the row of the area the scripted policy sends it to. The score
@@ -55,6 +56,7 @@ from mapgen.sim.level1env import (
     Observation,
 )
 from mapgen.sim.level1exam import (
+    LiveLevel0,
     Outcome,
     PolicyFactory,
     TablesFor,
@@ -63,6 +65,7 @@ from mapgen.sim.level1exam import (
     give_orders,
     goal_done,
     group_inputs,
+    live_arguments,
     play_cell,
     scripted_benchmark,
     skill_knobs,
@@ -458,6 +461,7 @@ def play_recorded(  # noqa: PLR0917
     concentrated: Concentration | None = None,
     *,
     gamma: float = 1.0,
+    level0: LiveLevel0 | None = None,
 ) -> tuple[
     np.ndarray[Any, Any],
     np.ndarray[Any, Any],
@@ -474,7 +478,7 @@ def play_recorded(  # noqa: PLR0917
     With `Level1Config.contract`, each bot pays the time weight of its order's urgency, and a death with the goal
     undone adds the death time charge (`death_time_charge`, discounted by `gamma`)."""
     config = replace(config, opponents="goals")
-    env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
+    env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables, **live_arguments(level0, sim_map))
     give_orders(env, tasks, seed)
     seat = OPPONENT_TEAM if swapped else LEARNER_TEAM
     if swapped:
@@ -874,6 +878,8 @@ class _Trainer:
         settings: GameSettings,
         league: League,
         stop: threading.Event | None = None,
+        *,
+        level0: LiveLevel0 | None = None,
     ) -> bool:
         """Play the scripted rounds and clone them. A restart plays the same rounds again (they are seeded) and
         goes on from the epoch it saved. Returns False when `stop` ended it: the state is saved."""
@@ -892,6 +898,7 @@ class _Trainer:
                 tables_for(sim_map),
                 cfg.rewards,
                 gamma=cfg.gamma,
+                level0=level0,
             )
             batches.append(
                 _stack(
@@ -924,7 +931,7 @@ class _Trainer:
                 self.params, state, logged = _update(self.net, _bc_loss, optimizer, cfg, self.params, state, jb)
                 self.record({"phase": "bc", "step": epoch, **{k: float(v) for k, v in logged.items()}})
             begin = epoch = (begin // cfg.bc_epochs + 1) * cfg.bc_epochs
-            rate, games = self.warm_win_rate(regions, tables_for, settings)
+            rate, games = self.warm_win_rate(regions, tables_for, settings, level0)
             ready = warm_start_ready(rate, cfg.warm_target, cfg.warm_band)
             self.record({"phase": "warm_check", "step": epoch, "win_rate": rate, "games": games, "ready": ready})
             if ready:
@@ -939,7 +946,11 @@ class _Trainer:
         return True
 
     def warm_win_rate(
-        self, regions: Sequence[SimMap], tables_for: TablesFor, settings: GameSettings
+        self,
+        regions: Sequence[SimMap],
+        tables_for: TablesFor,
+        settings: GameSettings,
+        level0: LiveLevel0 | None = None,
     ) -> tuple[float, int]:
         """The win rate of the warm start against the scripted policy on the training regions, and the games
         played (whole groups of rounds, so possibly more than `warm_games`)."""
@@ -953,6 +964,7 @@ class _Trainer:
             games=self.cfg.warm_games,
             seed=self.cfg.seed + 4,
             tables_for=tables_for,
+            level0=level0,
         )
         return float(cell["win_rate"]), int(cell["games"])
 
@@ -977,6 +989,7 @@ class _Trainer:
         seed: int,
         tables: ExplosiveTables | None,
         swapped: bool = False,
+        level0: LiveLevel0 | None = None,
     ) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         self.setups.add((id(sim_map), seed, *tasks))
         key = jax.random.fold_in(jax.random.fold_in(jax.random.PRNGKey(self.cfg.seed + 2), seed), int(swapped))
@@ -998,6 +1011,7 @@ class _Trainer:
             swapped,
             self.damage if config.bullet_damage else None,
             gamma=self.cfg.gamma,
+            level0=level0,
         )
         adv, target = _advantages(steps, reward, self.cfg, ends)
         self.pending.append(_stack(steps, adv, target))
@@ -1087,6 +1101,7 @@ def train(
     stop: threading.Event | None = None,
     after_update: Callable[[int], None] | None = None,
     on_training: Callable[[int], None] | None = None,
+    level0: LiveLevel0 | None = None,
 ) -> TrainResult:
     """Warm-start from the scripted policy, then train with PPO against the league, on `regions`.
 
@@ -1102,7 +1117,8 @@ def train(
     Without `resume` the run starts fresh and empties `metrics.jsonl`. `after_update(iteration)` is called when an
     iteration's PPO update and checkpoint are done (the run's memory line is read there). `on_training(start)` is called
     once the warm start is over, before the PPO iterations, with the number of updates already done (non-zero when
-    resuming)."""
+    resuming). A `level0` plays the learners' team through the motor in the warm start, its checks and
+    every league game (none: the batch's own walk)."""
     _check_inputs(regions, level1, run_dir, resume)
     net = net or AreaNet(urgency=level1.urgency, action_heads=level1.heads, critic_width=level1.critic_width())
     if level1.heads != net.action_heads or (level1.urgency and not net.urgency):
@@ -1117,7 +1133,7 @@ def train(
     else:
         trainer.start_metrics()
     if not trainer.warm_started:
-        if not trainer.warm_start(regions, tables_for, settings, league, stop):
+        if not trainer.warm_start(regions, tables_for, settings, league, stop, level0=level0):
             return TrainResult(trainer.params, trainer.params, [], trainer.log, stopped=True)
         warm = jax.tree.map(jnp.copy, trainer.params)
         if run_dir is not None:
@@ -1144,6 +1160,7 @@ def train(
         run_dir=run_dir,
         settings=settings,
         tables_for=tables_for,
+        level0=level0,
         play=trainer.play,
         start=start,
         checkpoint_params=trainer.pool,
