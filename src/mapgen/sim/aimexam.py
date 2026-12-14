@@ -134,7 +134,7 @@ def hit_rate_benchmark(stopping: dict[str, Any], walking: dict[str, Any]) -> dic
 
 def aim_config(training: Level0Config) -> Level0Config:
     """The training configuration with the reward of the aim stage (the training weights of its terms,
-    `curriculum.STAGE_REWARD_TERMS`; the path
+    `curriculum.STAGE_REWARD_TERMS`, but not the skill-scaled miss cost, which only training charges; the path
     term at least the movement stage's default when they name none) and the sight rule of its setups.
 
     With `Level0Config.require_ranges`, raises `ExamError` when a range bucket with a share has no setup at all
@@ -146,7 +146,11 @@ def aim_config(training: Level0Config) -> Level0Config:
         training,
         reward_weights={
             "path_error": MOVEMENT_REWARD["path_error"],
-            **{t: w for t, w in training.reward_weights.items() if t in STAGE_REWARD_TERMS[LEVEL0_AIM.name]},
+            **{
+                t: w
+                for t, w in training.reward_weights.items()
+                if t in STAGE_REWARD_TERMS[LEVEL0_AIM.name] and t != "miss_extra"
+            },
         },
         min_sight_share=MIN_SIGHT_SHARE,
     )

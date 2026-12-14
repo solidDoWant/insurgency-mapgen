@@ -20,8 +20,8 @@ its first contact with the mesh: the blast is placed where the flight ended, and
 count as seconds on the ground. A bank shot off a wall needs the bounce and is left out until it is measured.
 
 The reward counts outcomes only: the share of the blast's damage at the target (the frag's linear falloff over its
-blast radius, used as the scoring scale of both kinds). The seconds on the ground are a diagnostic (`dwell`), never a
-cost. Every result depends on its inputs and the seed only.
+blast radius, used as the scoring scale of both kinds) less `DWELL_COST` for each second the grenade lay on the ground
+before it went off. Every result depends on its inputs and the seed only.
 """
 
 from __future__ import annotations
@@ -62,6 +62,7 @@ MAX_DISTANCE: Final = 1100.0
 CANDIDATES: Final = 24
 # A throw succeeds when the grenade goes off this near the target point (units).
 SUCCESS_RADIUS: Final = 150.0
+DWELL_COST: Final = 0.1
 MAX_COOK: Final = 5.2
 ARC_SEGMENTS: Final = 24
 
@@ -318,7 +319,7 @@ def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
     dwell = np.where(touched, np.maximum(flight - hit * DT, 0.0), 0.0)
     error = np.linalg.norm(blast - ep.target, axis=1)
     damage = np.maximum(1.0 - error / SCORE_RADIUS, 0.0)
-    return Outcome(error, error <= SUCCESS_RADIUS, dwell, damage)
+    return Outcome(error, error <= SUCCESS_RADIUS, dwell, damage - (0.0 if config.orders else DWELL_COST) * dwell)
 
 
 def landing_time(ep: Episode, action: Action) -> Any:

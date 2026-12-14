@@ -27,7 +27,7 @@ from mapgen.sim.level0env import Level0Config
 from mapgen.sim.level0exam import ExamError
 
 SCHEMA_NAME: Final = "grenade_exam"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 RESULTS_NAME: Final = "grenade_exam.json"
 EXAM_SEED: Final = 20263
 DEFAULT_BATCH: Final = 64

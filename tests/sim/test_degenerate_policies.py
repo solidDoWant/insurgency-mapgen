@@ -20,6 +20,7 @@ import pytest
 
 from mapgen.sim import aimexam, grenadeenv, level0env, positionalexam
 from mapgen.sim.aimstage import AimEnvironment
+from mapgen.sim.curriculum import AIM_SKILL_SMOOTHING
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, MAX_COOK, Action
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, scores, scripted_policy, walking_policy
@@ -27,7 +28,7 @@ from mapgen.sim.level0exam import exam_config
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment, shooting_gun
-from mapgen.sim.trainer import TrainConfig
+from mapgen.sim.trainer import TrainConfig, _aim_stats, next_skill, skill_scaled_miss_cost
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
 
 Policy = Callable[[Observation, jax.Array], IntentArrays]
@@ -182,8 +183,8 @@ def _returns(config: Level0Config, stage: Stage, policy: Policy) -> float:
 # reward is fixed it fails as "unexpectedly passed" and the mark goes.
 KNOWN_TO_FAIL = {
     ("aim", "fire continuously"): (
-        "the aim shot cost stays small next to the hits a spray lands, so spraying out-earns waiting for the aim to "
-        "settle"
+        "the aim shot cost and the skill-scaled miss cost stay small next to the hits a spray lands, so spraying "
+        "out-earns waiting for the aim to settle"
     ),
 }
 
@@ -273,7 +274,7 @@ def test_the_scripted_thrower_beats_a_degenerate_thrower(name: str) -> None:
     assert scripted > got + MARGIN
 
 
-TIMED = {"path_error": 0.1, "hit": 1.0, "time": 0.5, "fall": 20.0}
+TIMED = {"path_error": 0.1, "hit": 1.0, "time": 0.5, "fall": 20.0, "exposed": 0.2}
 
 
 def test_the_return_per_second_does_not_change_with_the_step_length() -> None:
@@ -323,29 +324,33 @@ AIM_WARM_START_SPREAD_FACTOR = 16.0
 
 
 @functools.cache
-def _aim_at_warm_start() -> Level0Config:
+def _aim_at_warm_start() -> tuple[Level0Config, float]:
     """The gate's aim stage with the target's health on and the aim spread pinned so the scripted aim hits 1-3% of
-    the rounds it fires in sight,."""
+    the rounds it fires in sight, and the miss cost the trainer charges at the skill it measures from that aim."""
     gate = _gate_config()
     config = _pinned_spread(
         replace(exam_config(AimEnvironment(gate).train_config, "low", BATCH), target_health=True),
         AIM_WARM_START_SPREAD_FACTOR,
     )
     played = STAGES["aim"].play(jax.random.key(7), config, STAGES["aim"].scripted)
+    paid, missed = np.asarray(_aim_stats(played.info)).sum(axis=(0, 1))
     fired_in_sight = float(np.asarray(played.info.fired * played.info.hit_sight).sum())
     share = float(np.asarray(played.info.hit).sum()) / fired_in_sight
     assert HIT_SHARE[0] <= share <= HIT_SHARE[1], f"the scripted aim hits {share:.3f} of the rounds fired in sight"
-    return config
+    skill = next_skill(jnp.float32(-1.0), paid, missed, AIM_SKILL_SMOOTHING)  # the first batch's estimate, whole
+    cost = float(
+        skill_scaled_miss_cost(skill, gate.reward_aim_miss_share, gate.reward_aim_miss_cap, gate.reward_aim_shot)
+    )
+    # Only guards against a zero cost, which would leave this no stricter than the test without the miss cost.
+    assert 0.0 < cost <= gate.reward_aim_miss_cap
+    return replace(config, reward_weights={**config.reward_weights, "miss_extra": cost}), float(skill)
 
 
-@pytest.mark.parametrize(
-    "name",
-    [pytest.param(n, marks=_xfail_if_known("aim", n)) for n in STAGES["aim"].degenerate],
-)
+@pytest.mark.parametrize("name", STAGES["aim"].degenerate)
 def test_the_gate_config_file_keeps_the_scripted_aim_ahead_at_the_warm_start_skill(name: str) -> None:
-    """With the config file's weights at a 1-3% hit share, firing at the
+    """With the config file's weights and the miss cost the trainer charges at a 1-3% hit share, firing at the
     target must still beat each degenerate policy, spraying included."""
-    config = _aim_at_warm_start()
+    config, _ = _aim_at_warm_start()
     stage = STAGES["aim"]
     assert _returns(config, stage, stage.scripted) > _returns(config, stage, stage.degenerate[name]) + MARGIN
 

@@ -21,7 +21,7 @@ SMALL = Level0Config(
     batch=8,
     episode_seconds=1.0,
     map_seeds=2,
-    reward_weights={"path_error": 0.01, "hit": 1.0, "time": TIME_WEIGHT},
+    reward_weights={"path_error": 0.01, "hit": 1.0, "time": TIME_WEIGHT, "exposed": 0.2},
 )
 
 

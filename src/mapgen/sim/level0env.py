@@ -62,7 +62,7 @@ from mapgen.sim import (
     target_styles,
 )
 from mapgen.sim.core import TICK
-from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TERRAIN_KINDS
+from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TACTIC_TERMS, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxmotor import (
@@ -151,12 +151,15 @@ def within_reach(position: Any, goal: Any) -> Any:
 # The bot has fallen when it is this far below the route's point of that moment.
 FALL_DEPTH: Final = 96.0
 # A tactical reload begun with more than this share of the magazine in the clip is needless: each second of it in
-# sight is a bad gun second in the `bad_reload` diagnostic. No reward term reads it.
+# sight is a bad gun second, and the reward charges it `NEEDLESS_RELOAD_WEIGHT` times over (the exam metric counts
+# it once). At the M4A1's numbers a bot that holds reload fires one or two rounds and reloads with about 28 left, and
+# a weight of 4 makes that cost about -0.95 per second, against about -0.51 for firing at random with a 1% hit share.
 NEEDLESS_RELOAD_SHARE: Final = 0.25
-# Reward terms in the order of `Level0State.weights`. A term that lasts (path_error, time, fall)
+NEEDLESS_RELOAD_WEIGHT: Final = 4.0
+# Reward terms in the order of `Level0State.weights`. A term that lasts (path_error, time, fall, exposed, bad_reload)
 # is a weight per second, scaled by the step length once where the reward is summed; goal, hit and shot pay events.
 # Only the first two are required; the rest default to 0.
-REWARD_TERMS: Final = ("path_error", "hit", "goal", "time", "fall", "shot")
+REWARD_TERMS: Final = ("path_error", "hit", "goal", "time", "fall", "exposed", "shot", "bad_reload", "miss_extra")
 # An episode is playable when the target is in sight from the scripted route for at least this share of the steps.
 MIN_SIGHT_SHARE: Final = 0.3
 # A setup that fails its validity rule is drawn again this many times at most, then the last draw is kept.
@@ -207,9 +210,15 @@ class Level0Config:
     # Reward per step: -path_error x (units from the route's point) + hit x (1 on a hit).
     # Optional terms (0 when absent): + goal x (1 on the step the bot first reaches the goal), - time x
     # (seconds until it has), - fall x (1 for each step it is fallen).
-    # `shot`: - shot x (each round fired that does not hit, whether the target is out of sight or in sight and
-    # missed; without a gun, each step the bot holds the trigger without a hit; a round that hits costs nothing).
-    # No term grades a tactic: the exposure, the gun timing and the miss share are diagnostics in `StepInfo`.
+    # `exposed`: - exposed x (seconds the target's eye has a clear line to the agent's eye). `shot`: - shot x
+    # (each round fired that does not hit, whether the target is out of sight or in sight and missed; without a gun,
+    # each step the bot holds the trigger without a hit; a round that hits costs nothing). `bad_reload`:
+    # - bad_reload x (the seconds of avoidable bad gun timing in sight, `StepInfo.bad_reload`; 0 without the full gun).
+    # `miss_extra`: - miss_extra x (each round fired that does not hit, on top of `shot`). The trainer sets it each
+    # iteration from the learner's measured skill (`trainer.skill_scaled_miss_cost`), so it is not a config weight.
+    # With `orders` `exposed`, `bad_reload` and `miss_extra` (`curriculum.TACTIC_TERMS`) are refused, and each
+    # remaining term grades one part of the order: `path_error`, `goal`, `time` and `fall` the move point, `hit` the
+    # aim point and fire, `shot` fire (charged on every round that does not hit, whatever the order says).
     reward_weights: Mapping[str, float] = field(default_factory=lambda: {"path_error": 0.1, "hit": 1.0})
     # Let the intents carry a primitive (pie corner or peek); the stages before the positional one take them out.
     primitives: bool = False
@@ -349,6 +358,15 @@ class Level0Config:
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
 
+    def _check_reward_weights(self) -> None:
+        names = set(self.reward_weights)
+        if not {"hit", "path_error"} <= names or not names <= set(REWARD_TERMS):
+            raise Level0EnvError(f"reward_weights must name hit and path_error, and may name {list(REWARD_TERMS[2:])}")
+        if self.orders and (named := sorted(names & set(TACTIC_TERMS))):
+            raise Level0EnvError(
+                f"a run with orders has no tactic terms in its reward; remove {named} from reward_weights"
+            )
+
     def __post_init__(self) -> None:
         if self.episode_loadout and not self.target_health:
             raise Level0EnvError("episode_loadout needs target_health")
@@ -357,9 +375,7 @@ class Level0Config:
         for name, (low, high) in self.knob_ranges.items():
             if not (math.isfinite(low) and math.isfinite(high) and 0.0 <= low <= high):
                 raise Level0EnvError(f"knob range {name} must be finite with 0 <= low <= high, not {(low, high)}")
-        names = set(self.reward_weights)
-        if not {"hit", "path_error"} <= names or not names <= set(REWARD_TERMS):
-            raise Level0EnvError(f"reward_weights must name hit and path_error, and may name {list(REWARD_TERMS[2:])}")
+        self._check_reward_weights()
         shares = self.terrain_shares
         if not set(shares) <= set(TERRAIN_KINDS) - {"flat"} or not all(v >= 0.0 for v in shares.values()):
             raise Level0EnvError("terrain_shares must name non-flat terrain kinds with shares of 0 or more")
@@ -1870,6 +1886,7 @@ def _play_step(
     ready_at = learner.weapon_ready_at
     shots: Any = None
     wasted: Any = None
+    charged: Any = None
     if gun is not None:
         before_clip, before_kind = gun["clip"][0], gun["kind"][0]
         key, k_gun = jax.random.split(key)
@@ -1897,6 +1914,10 @@ def _play_step(
             yaw=learner.yaw + kick[0], pitch=learner.pitch + kick[1], fired=learner.fired & (shots > 0)
         )
         wasted = _bad_gun_seconds(state, gun, applied.reload, before_clip, before_kind)
+        # The reward charges a needless reload's seconds `NEEDLESS_RELOAD_WEIGHT` times over; they are in `wasted` once.
+        charged = wasted + (NEEDLESS_RELOAD_WEIGHT - 1.0) * jnp.where(
+            _needless_reload(state, gun, before_clip), state.dt, 0.0
+        )
     in_sight = visible & state.has_target
     hit = learner.fired & in_sight
     target_health, has_target, removed = _after_hits(state, hit, learner.landing)
@@ -1933,8 +1954,12 @@ def _play_step(
         + state.weights[2] * reached_now.astype(jnp.float32)
         - state.weights[3] * _time_weight(state) * state.dt * (~state.reached).astype(jnp.float32)
         - state.weights[4] * state.dt * fell.astype(jnp.float32)
-        - state.weights[5] * (applied.fire if shots is None else shots).astype(jnp.float32) * (~hit).astype(jnp.float32)
+        - state.weights[5] * state.dt * exposed.astype(jnp.float32)
+        - state.weights[6] * (applied.fire if shots is None else shots).astype(jnp.float32) * (~hit).astype(jnp.float32)
+        - state.weights[8] * (applied.fire if shots is None else shots).astype(jnp.float32) * (~hit).astype(jnp.float32)
     )
+    if shots is not None:
+        reward = reward - state.weights[7] * jnp.where(seen, charged, 0.0).astype(jnp.float32)
     new = state._replace(
         key=key,
         step=state.step + 1,

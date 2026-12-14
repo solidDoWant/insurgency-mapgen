@@ -32,7 +32,7 @@ SMALL = Level0Config(
     episode_seconds=6.0,
     guns="full",
     min_sight_share=MIN_SIGHT_SHARE,
-    reward_weights={"path_error": 0.0, "hit": 0.0},
+    reward_weights={"path_error": 0.0, "hit": 0.0, "bad_reload": 1.0},
 )
 
 
@@ -142,15 +142,18 @@ def test_a_few_ppo_steps_from_dont_reload_do_not_raise_the_reload_probability() 
     assert after <= before + 0.01
 
 
-def test_a_step_of_needless_reload_in_sight_is_reported_and_costs_nothing() -> None:
-    weights = {"path_error": 0.0, "hit": 0.0}
+def test_a_step_of_needless_reload_in_sight_costs_the_weight_times_the_charge_and_an_empty_reload_costs_nothing() -> (
+    None
+):
+    weights = {"path_error": 0.0, "hit": 1.0, "shot": 0.1, "bad_reload": 0.2}
     config = replace(SMALL, episode_seconds=8.0, reward_weights=weights)
     held = rollout(jax.random.key(4), config, _hold_reload)
     reloading = np.asarray(held.info.reloading) & np.asarray(held.info.in_sight)
     assert reloading.sum() > 4
-    # A reload gives no hit and no round, so a step of it pays nothing: the bad gun seconds are only reported.
-    assert (np.asarray(held.info.bad_reload)[reloading] >= config.dt - 1e-6).all()
-    assert (np.asarray(held.rewards)[reloading] == 0.0).all()
+    # A reload gives no hit and no round, so a step of it pays only the bad gun charge: at least four times the
+    # step's length at the weight, the throw-away of the rounds aside.
+    cost = -np.asarray(held.rewards)[reloading]
+    assert (cost >= 4.0 * 0.2 * config.dt - 1e-6).all()
     emptied = rollout(jax.random.key(4), config, _never_reload)
     after_first = np.asarray(emptied.info.reloading)[1:] & np.asarray(emptied.info.reloading)[:-1]
     assert after_first.sum() > 0

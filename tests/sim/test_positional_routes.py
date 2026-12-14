@@ -30,8 +30,7 @@ SEEN = positionalexam.ROUTE_KINDS.index("route_seen") + len(positionalexam.KINDS
 # at commit be828d2e, the last one before the route scenarios were added. Floats are rounded before hashing, so
 # a change of the float rounding of the numeric library does not move it. It moved once since, at 78384539: the
 # reward weights gained the aim stage's miss term, one more number (zero here) in every state's weights.
-# It moved again when the tactic terms left the weights.
-MASTER_DRAW_DIGEST = "47895f39d0ac01b91dfd05062b78eaf8edc3c3461422143d169163f03eae5863"
+MASTER_DRAW_DIGEST = "fd3e9d8cd93ca5af748c5ea631f4792106a1ca38008fbdefdc6146b7ec5f710e"
 
 
 def _draw_digest(state: Level0State, obs: Observation) -> str:
@@ -61,7 +60,7 @@ def _config(**changes: object) -> Level0Config:
         holdout=True,
         urgency=True,
         knob_ranges=_fast_knobs(),
-        reward_weights={"path_error": 0.01, "hit": 1.0, "time": 0.5},
+        reward_weights={"path_error": 0.01, "hit": 1.0, "time": 0.5, "exposed": 0.2},
     )
     return positionalexam.positional_config(replace(base, **changes))  # type: ignore[arg-type]
 
