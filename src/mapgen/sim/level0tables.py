@@ -211,8 +211,18 @@ def _hull_arrays(
     return floors, free, origin, has
 
 
-# The nav links a standing hull passes on each region's field, by region name and its areas (area x neighbour slot).
-_PASSABLE: dict[tuple[str, tuple[int, ...], bool], np.ndarray] = {}
+# The nav links a standing hull passes on each region's field, by region name, its areas and a digest of the field
+# (area x neighbour slot). The same region on another mesh has another field, so another table.
+_PASSABLE: dict[tuple[str, tuple[int, ...], bool, str], np.ndarray] = {}
+
+
+def _field_digest(*field: np.ndarray) -> str:
+    digest = hashlib.sha256()
+    for part in field:
+        array = np.ascontiguousarray(np.asarray(part))
+        digest.update(f"{array.dtype}{array.shape}".encode())
+        digest.update(array.tobytes())
+    return digest.hexdigest()
 
 
 def route_links(
@@ -233,7 +243,9 @@ def route_links(
         if not has[i]:
             continue
         ladder = _ladder_slots(m, out.shape[2]) if ladders else None
-        key = (m.name, tuple(getattr(m, "area_ids", ())), low_cover)
+        with jax.ensure_compile_time_eval():
+            digest = _field_digest(floors[i], free[i], origin[i])
+        key = (m.name, tuple(getattr(m, "area_ids", ())), low_cover, digest)
         if key not in _PASSABLE:
             # The table depends only on the region and its field, so it is computed on the host even when
             # the caller is being traced.
