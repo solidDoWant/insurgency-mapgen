@@ -1000,25 +1000,31 @@ class RetestTest(unittest.TestCase):
         github._gh = fake
         return github, calls
 
+    def test_find_pr_reports_a_draft_and_no_pr(self):
+        github, _ = self.ready_github("true\n")
+        self.assertEqual(github.find_pr(10, None), (10, True))
+        github, _ = self.ready_github("[]")
+        self.assertEqual(github.find_pr(None, "fix/x-1"), (None, False))
+
     def test_ready_draft_pr_runs_gh_pr_ready_on_a_draft(self):
         github, calls = self.ready_github("true\n")
-        self.assertEqual(github.ready_draft_pr(10, None), 10)
+        github.mark_ready(10)
         self.assertIn(("pr", "ready", "10", "--repo", "o/r"), calls)
 
     def test_ready_draft_pr_leaves_a_ready_pr_alone(self):
         github, calls = self.ready_github("false\n")
-        self.assertIsNone(github.ready_draft_pr(10, None))
+        self.assertEqual(github.find_pr(10, None), (10, False))
         self.assertFalse(any(c[:2] == ("pr", "ready") for c in calls))
 
     def test_ready_draft_pr_finds_the_pr_by_branch(self):
         github, calls = self.ready_github('[{"number": 77}]')
-        github.ready_draft_pr(None, "fix/x-1")
+        github.find_pr(None, "fix/x-1")
         self.assertIn(("pr", "list", "--repo", "o/r", "--head", "fix/x-1", "--state", "open", "--json", "number"),
                       calls)
 
     def test_ready_draft_pr_dry_run_writes_nothing(self):
         github, calls = self.ready_github("true\n", dry_run=True)
-        github.ready_draft_pr(10, None)
+        github.mark_ready(10)
         self.assertFalse(any(c[:2] == ("pr", "ready") for c in calls))
 
     def test_stage_report_is_the_check_run_output_text(self):
@@ -1032,6 +1038,7 @@ class FakeGitHub:
     def __init__(self, snapshot):
         self.snap = snapshot
         self.writes = []
+        self.status_removes = []
         self.comments = []  # what GitHub.pm_comments returns: /pm comments by the human
         self.comment_queries = []
         self.new_issue_comments = []  # what GitHub.new_comments returns
@@ -1062,13 +1069,19 @@ class FakeGitHub:
     draft_prs = ()  # numbers of open draft PRs
     ready_fails = False
 
-    def ready_draft_pr(self, pr, branch):
+    open_prs = (10,)  # numbers of open PRs; a lookup by branch finds the first
+
+    def find_pr(self, pr, branch):
+        if pr is None:
+            pr = self.open_prs[0] if self.open_prs else None
+        if pr is None or pr not in self.open_prs:
+            return None, False
+        return pr, pr in self.draft_prs
+
+    def mark_ready(self, pr):
         if self.ready_fails:
             raise RuntimeError("gh pr ready: rc=1")
-        if pr in self.draft_prs:
-            self.writes.append(("ready", pr))
-            return pr
-        return None
+        self.writes.append(("ready", pr))
 
     def stage_report(self, check_id):
         self.log_reads.append(check_id)
@@ -1078,6 +1091,7 @@ class FakeGitHub:
 
     def set_status(self, issue, status, remove):
         self.writes.append(("status", issue, status))
+        getattr(self, "status_removes", []).append((issue, status, tuple(remove)))
 
     def comment(self, number, body):
         self.writes.append(("comment", number, body))
@@ -1444,10 +1458,138 @@ class SchedulerTest(unittest.TestCase):
     def test_branch_is_looked_up_when_the_run_has_no_pr(self):
         self.gh.draft_prs = (77,)
         calls = []
-        self.gh.ready_draft_pr = lambda pr, branch: calls.append((pr, branch)) or None
+        self.gh.find_pr = lambda pr, branch: calls.append((pr, branch)) or (None, False)
         self.sched.git = lambda *a, **k: types.SimpleNamespace(stdout="fix/x-1\n")
         self.finish_pr_ready_run([], pr=None, worktree="/wt")
         self.assertEqual(calls, [(None, "fix/x-1")])
+
+    def test_failed_ready_names_the_step_that_failed(self):
+        self.gh.draft_prs = (10,)
+        self.gh.ready_fails = True
+        self.assertEqual(self.finish_pr_ready_run([])["ready_failed_step"], "ready call")
+        self.gh.ready_fails = False
+        self.gh.comments_fail = True
+        self.assertEqual(self.finish_pr_ready_run([], pr_draft_at_start=True)["ready_failed_step"], "comment check")
+        self.gh.comments_fail = False
+
+        def broken(*a, **k):
+            raise RuntimeError("git: rc=128")
+        self.sched.git = broken
+        sess = self.finish_pr_ready_run([], pr=None, worktree="/wt")
+        self.assertEqual(sess["ready_failed_step"], "branch lookup")
+
+    def test_failed_ready_call_records_the_pr_the_lookup_found(self):
+        self.gh.draft_prs = (77,)
+        self.gh.open_prs = (77,)
+        self.gh.ready_fails = True
+        self.sched.git = lambda *a, **k: types.SimpleNamespace(stdout="fix/x-1\n")
+        sess = self.finish_pr_ready_run([], pr=None, worktree="/wt")
+        self.assertEqual(sess["ready_failed_pr"], 77)
+
+    def test_failed_pr_lookup_has_its_own_step(self):
+        def broken(pr, branch):
+            raise RuntimeError("gh pr view: rc=1")
+        self.gh.find_pr = broken
+        self.assertEqual(self.finish_pr_ready_run([])["ready_failed_step"], "pr lookup")
+
+    def test_failed_comment_check_keeps_the_pr_the_lookup_found(self):
+        self.gh.draft_prs = (10,)
+        self.gh.comments_fail = True
+        self.sched.git = lambda *a, **k: types.SimpleNamespace(stdout="fix/x-1\n")
+        sess = self.finish_pr_ready_run([], pr=None, worktree="/wt")
+        self.assertEqual((sess["ready_failed_step"], sess["ready_failed_pr"]), ("comment check", 10))
+
+    def test_ready_pr_still_ready_after_the_run_moves_the_issue_to_in_review(self):
+        self.finish_pr_ready_run([], pr_draft_at_start=False)
+        self.assertIn(("status", 1, "status:in-review"), self.gh.writes)
+        self.assertNotIn(("ready", 10), self.gh.writes)
+
+    def test_the_in_review_write_drops_every_other_status_label(self):
+        self.finish_pr_ready_run([], pr_draft_at_start=False)
+        removed = [r for i, st, r in self.gh.status_removes if (i, st) == (1, "status:in-review")]
+        self.assertEqual(len(removed), 1)
+        self.assertEqual(set(removed[0]), {label for label in s.STATUS_LABELS if label != "status:in-review"})
+
+    def test_a_failed_ready_call_still_logs_the_run_as_ok(self):
+        self.gh.ready_fails = True
+        self.finish_pr_ready_run([])
+        self.assertEqual([e["outcome"] for e in self.events("exit")], ["ok"])
+
+    def test_hand_back_with_no_pr_leaves_the_issue_status_alone(self):
+        self.gh.open_prs = ()
+        self.sched.git = lambda *a, **k: types.SimpleNamespace(stdout="fix/x-1\n")
+        self.finish_pr_ready_run([], pr=None, worktree="/wt")
+        self.assertFalse([w for w in self.gh.writes if w[0] == "status"])
+
+    def failed_session(self, **extra):
+        self.sched.state["sessions"]["worker:1"] = {
+            "role": "issue-worker", "issue": 1, "pr": None, "handoff": {"state": "pr-ready", "pr": None},
+            "ready_failed": "t", **extra}
+
+    def cleared_by_poll(self, world):
+        self.disable_planner()
+        self.gh.snap = world
+        self.sched.poll()
+        return "ready_failed" not in self.sched.state["sessions"].get("worker:1", {"ready_failed": 1})
+
+    def test_ready_failed_is_cleared_when_a_poll_sees_the_pr_ready(self):
+        self.failed_session(ready_failed_step="ready call", ready_failed_pr=10)
+        p = pr(10, 1)
+        p.draft = True
+        self.assertFalse(self.cleared_by_poll(snap([issue(1, status="status:in-progress")], [p])))
+        p.draft = False
+        self.assertTrue(self.cleared_by_poll(snap([issue(1, status="status:in-progress")], [p])))
+
+    def test_ready_failed_without_a_stored_pr_clears_through_the_issues_pr(self):
+        for extra in ({"ready_failed_pr": None}, {}):
+            self.failed_session(**extra)
+            p = pr(10, 1)
+            p.draft = True
+            self.assertFalse(self.cleared_by_poll(snap([issue(1, status="status:in-progress")], [p])))
+            p.draft = False
+            self.assertTrue(self.cleared_by_poll(snap([issue(1, status="status:in-progress")], [p])))
+
+    def test_ready_failed_clears_when_the_pr_is_gone_or_the_issue_moved_on(self):
+        self.failed_session(ready_failed_pr=10)
+        p = pr(10, 1)
+        p.draft = True
+        self.assertTrue(self.cleared_by_poll(snap([issue(1, status="status:in-progress")], [])))
+        self.failed_session(ready_failed_pr=10)
+        self.assertTrue(self.cleared_by_poll(snap([issue(1, status="status:todo")], [p])))
+
+    def test_draft_reason_names_the_failed_step(self):
+        p = pr(10, 1)
+        p.draft = True
+        for step in ("comment check", "branch lookup", "ready call"):
+            base = {"sessions": {"worker:1": {"handoff": {"state": "pr-ready", "pr": None}, "ready_failed": "t",
+                                              "ready_failed_step": step}}}
+            plan = plan_for(snap([issue(1, status="status:in-progress")], [p]), base)
+            self.assertTrue(any(t == "PR #10" and f"the {step} failed" in why for t, why in plan.skipped), plan.skipped)
+
+    def test_pr_ready_hand_back_moves_the_issue_to_in_review(self):
+        self.gh.draft_prs = (10,)
+        self.finish_pr_ready_run([])
+        self.assertIn(("status", 1, "status:in-review"), self.gh.writes)
+
+    def test_skipped_ready_leaves_the_issue_status_alone(self):
+        self.gh.draft_prs = (10,)
+        self.finish_pr_ready_run([], pr_draft_at_start=False)
+        self.assertNotIn(("status", 1, "status:in-review"), self.gh.writes)
+
+    def test_launch_without_a_pr_records_the_draft_state_of_the_issues_pr(self):
+        self.disable_planner()
+        self.sched.poll()
+        self.wait_idle()
+        p = pr(10, 1)
+        p.draft = False
+        world = snap([issue(1, status="status:todo")], [p])
+        seen = []
+        real = self.sched.finish
+        self.sched.finish = lambda job_id, rc: (seen.append(dict(self.sched.state["running"][job_id])),
+                                                real(job_id, rc))
+        self.sched.launch(s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, None, ()), world)
+        self.wait_idle()
+        self.assertEqual([r.get("pr_draft_at_start") for r in seen], [False])
 
     def test_draft_listed_with_the_ready_command_only_when_the_call_failed_and_no_worker_runs(self):
         p = pr(10, 1)
@@ -1931,6 +2073,7 @@ class FakeGuardGitHub:
 
     def set_status(self, issue, status, remove):
         self.writes.append(("status", issue, status))
+        getattr(self, "status_removes", []).append((issue, status, tuple(remove)))
 
     def retest_commit(self, sha):
         self.writes.append(("retest", sha))
