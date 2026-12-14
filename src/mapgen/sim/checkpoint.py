@@ -48,6 +48,21 @@ the `bm2_respawn` plugin would pick: any team's spawn point within `bm2_objmax`
 of the active objective (the radius grows by `bm2_retry_step` until a point
 is found, by `bm2_retry_extra` at most), and, from the second stage on, at
 least `bm2_capped` from the previous objective.
+
+Lives. With `respawn_mode` "lives" the defenders respawn as the `bm2_respawn`
+plugin of our servers has them, instead of in waves (the attackers keep their
+waves). The defenders share a pool of `lives_per_player` lives for each
+attacker. A defender that dies while the pool has lives respawns alone
+`respawn_delay` seconds later, in the active stage's defender respawn areas,
+and the pool loses one life then (never below zero). While the pool is low (at
+or below `pool size // reinforce_multiplier + reinforce_multiplier_base`), a
+reinforcement countdown runs: `reinforce_time` seconds, then
+`reinforce_time_subsequent` for each later one. At its end, if the pool is
+below that line, the pool gains a quarter of its size (integer division) and
+every dead defender gets one more life and a respawn. A capture and the end of
+a counterattack fill the pool again and restart the countdown at
+`reinforce_time`. Not modelled: the plugin's random 0 to 1 s added to each
+delay, its limit of one bot respawn each second, and its countdown hints.
 """
 
 from __future__ import annotations
@@ -69,6 +84,12 @@ SCHEMA_VERSION: Final = 1
 OUTCOMES: Final = ("time_limit", "attackers_win", "defenders_win")
 _CAPTURING, _COUNTER_WAIT, _COUNTER = 0, 1, 2
 _DONE: Final = 1 - 1e-6
+_NEVER: Final = np.iinfo(np.int64).max // 2
+
+
+def _ticks(seconds: float) -> int:
+    """The ticks `seconds` last, with the half-tick tolerance of the batched rules."""
+    return math.ceil(seconds / TICK - 0.5 - 1e-9)
 
 
 def capture_seconds(attackers: int, settings: GameSettings = ROUND_SERVER, counterattack: bool = False) -> float:
@@ -192,6 +213,14 @@ class CheckpointRules:
         self.defender_waves = np.full(rounds, s.wave_count_defenders, dtype=np.int64)
         self.defender_stage_waves = np.full(rounds, s.wave_count_defenders_per_obj, dtype=np.int64)
         self.waves_called: list[list[tuple[float, str]]] = [[] for _ in range(rounds)]
+        self.lives = s.respawn_mode == "lives"
+        if self.lives:
+            self._pool_size = s.lives_per_player * int(self.team_attacks.sum())
+            self._low = self._pool_size // s.reinforce_multiplier + s.reinforce_multiplier_base
+            self.pool = np.full(rounds, self._pool_size, dtype=np.int64)
+            self.countdown = np.full(rounds, _ticks(s.reinforce_time), dtype=np.int64)
+            self.respawn_at = np.full(batch.alive.shape, _NEVER, dtype=np.int64)
+            self._was_alive = np.ones(batch.alive.shape, dtype=bool)
         ids = batch.geometry.index
         self._zone = np.zeros((len(self.stages), len(batch.geometry.ids)), dtype=bool)
         for i, stage in enumerate(self.stages):
@@ -251,6 +280,8 @@ class CheckpointRules:
         for r in np.flatnonzero(~batch.round_over & (now >= self.deadline - TICK / 2)):
             self._end(batch, int(r), now, 0)
         self._waves(batch, now)
+        if self.lives:
+            self._lives(batch, now)
         # The game's checkpoint rules give the round to the defenders when no attacker is left to play.
         wiped = ~batch.round_over & ~(batch.alive & self.team_attacks[None, :]).any(axis=1)
         for r in np.flatnonzero(wiped):
@@ -262,6 +293,7 @@ class CheckpointRules:
         phase = int(self.phase[r])
         if phase == _CAPTURING:
             self.stage_done[r, stage] = now
+            self._refill(r)
             objective = self.stages[stage].objective
             can_counter = not s.counterattack_disable and objective is not None and objective.kind != "cache"
             if can_counter and not s.counterattack_always:
@@ -276,7 +308,14 @@ class CheckpointRules:
         elif self.progress[r] >= _DONE:
             self._end(batch, r, now, 2)
         else:
+            self._refill(r)
             self._advance(batch, r, now)
+
+    def _refill(self, r: int) -> None:
+        """A capture or the end of a counterattack fills the defenders' pool and restarts the countdown."""
+        if self.lives:
+            self.pool[r] = self._pool_size
+            self.countdown[r] = _ticks(self.settings.reinforce_time)
 
     def _advance(self, batch: Batch, r: int, now: float) -> None:
         if self.stage[r] == len(self.stages) - 1:
@@ -308,7 +347,7 @@ class CheckpointRules:
                 budget = self.attacker_waves > 0
             else:
                 threshold = np.where(finale, s.wave_dpr_defenders_finale, s.wave_dpr_defenders)
-                budget = (self.defender_waves > 0) & (self.defender_stage_waves > 0)
+                budget = (self.defender_waves > 0) & (self.defender_stage_waves > 0) & (not self.lives)
             called = ~batch.round_over & budget & (ratio > 0) & (ratio >= threshold - 1e-9)
             for r in np.flatnonzero(called):
                 places = self._respawn[int(self.stage[r])][0 if attack else 1]
@@ -325,6 +364,54 @@ class CheckpointRules:
                 self.waves_called[r].append((now, side))
         if mask.any():
             batch.place(mask, areas)
+
+    def _lives(self, batch: Batch, now: float) -> None:
+        s = self.settings
+        tick = round(now / TICK)
+        delay = _ticks(s.respawn_delay)
+        live = ~batch.round_over
+        defends = ~self.team_attacks[None, :]
+        dead = ~batch.alive & defends & live[:, None]
+        died = dead & self._was_alive
+        self.respawn_at = np.where(died & (self.pool > 0)[:, None], tick + delay, self.respawn_at)
+        low = live & (self.pool <= self._low)
+        self.countdown = np.where(low, self.countdown - 1, self.countdown)
+        reinforce = low & (self.countdown <= 0) & ((self.pool <= 0) | (self.pool < self._low))
+        self.pool = np.where(reinforce, self.pool + self._pool_size // 4 + dead.sum(axis=1), self.pool)
+        self.countdown = np.where(reinforce, _ticks(s.reinforce_time_subsequent), self.countdown)
+        self.respawn_at = np.where(
+            reinforce[:, None] & dead, np.minimum(self.respawn_at, tick + delay), self.respawn_at
+        )
+        rank = np.cumsum(defends[0]) - 1
+        mask = np.zeros(dead.shape, dtype=bool)
+        areas = np.zeros(dead.shape, dtype=np.int64)
+        for r in np.flatnonzero(live):
+            places = self._respawn[int(self.stage[r])][1]
+            if not places:
+                continue
+            due = dead[r] & (self.respawn_at[r] <= tick)
+            for a in np.flatnonzero(due):
+                mask[r, a] = True
+                areas[r, a] = places[int(rank[a]) % len(places)]
+            self.pool[r] = max(0, int(self.pool[r]) - int(due.sum()))
+        self.respawn_at = np.where(mask, _NEVER, self.respawn_at)
+        if mask.any():
+            batch.place(mask, areas)
+        self._was_alive = batch.alive.copy()
+
+    def respawn_state(self, batch: Batch) -> dict[str, np.ndarray]:
+        """Per round, for each team: agents alive, and for the defenders in lives mode the lives left in the
+        pool, the seconds left on the reinforcement countdown and whether it runs (the pool is low)."""
+        alive = batch.alive
+        state: dict[str, np.ndarray] = {
+            "attackers_alive": (alive & self.team_attacks[None, :]).sum(axis=1),
+            "defenders_alive": (alive & ~self.team_attacks[None, :]).sum(axis=1),
+        }
+        if self.lives:
+            state["defenders_pool"] = self.pool.copy()
+            state["defenders_countdown"] = self.countdown * TICK
+            state["defenders_countdown_running"] = self.pool <= self._low
+        return state
 
     # -- results ---------------------------------------------------------
 

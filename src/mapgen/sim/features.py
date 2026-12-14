@@ -105,6 +105,7 @@ class Features:
                 wave_count_defenders=0,
                 wave_count_defenders_per_obj=0,
                 wave_capture_increment=0,
+                respawn_mode="waves",
             )
         if not self.counterattacks:
             settings = replace(settings, counterattack_disable=True)
