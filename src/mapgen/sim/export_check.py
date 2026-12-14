@@ -8,8 +8,12 @@ For each nav area centre the check reads the mesh:
 - `off_by_step` and `off_by_reach`: the first floor under the centre is more than `STEP_HEIGHT` or
   `FLOOR_REACH_DOWN` (the reach the region sampler trusts) from the area's height.
 
-and the map itself: `unknown_classes`, the brush entity classes the exporter neither keeps as solid nor knows to
-leave out (`mapgen.geometry.collision.unknown_brush_classes`).
+`in_solid_sources` breaks the `in_solid` count down by what the first face that a ray from the point meets belongs
+to (`CollisionMesh.face_sources`). Points it cannot name, all of them when the mesh has no such names, count as
+`unattributed`, so the split always adds up to the `in_solid` count.
+
+The report also holds the map's `unknown_classes`, the brush entity classes the exporter neither keeps as solid
+nor knows to leave out (`mapgen.geometry.collision.unknown_brush_classes`).
 
 `failures` says why a report fails: a share of the areas past its limit in `LIMITS`, or any unknown class. The
 limits come from the thirteen stock maps (`docs/dev/sim-trainer.md`, Region export check).
@@ -27,7 +31,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.regions import FLOOR_REACH_DOWN, FLOOR_REACH_UP
 
 SCHEMA: Final = "sim_export_check"
-VERSION: Final = 1
+VERSION: Final = 2
 # A standing player's hull is 72 units tall, a crouching one's 36; a player steps up 18 units without a jump.
 HULL_HEIGHT: Final = 72.0
 CROUCH_MIDDLE: Final = 18.0
@@ -51,9 +55,17 @@ def check_export(sim: SimMap, mesh: CollisionMesh, unknown_classes: Mapping[str,
     gap = np.where(found, np.abs(floor - centres[:, 2]), 0.0)
     middles = centres.copy()
     middles[:, 2] += CROUCH_MIDDLE
+    inside = mesh.inside_solid_faces(middles) if len(centres) else np.zeros(0, np.int64)
+    sources: dict[str, int] = {}
+    if mesh.face_sources is not None:
+        for source in mesh.face_sources[inside[inside >= 0]]:
+            sources[str(source)] = sources.get(str(source), 0) + 1
+    unattributed = int((inside >= 0).sum()) - sum(sources.values())
+    if unattributed > 0:
+        sources["unattributed"] = unattributed
     counts = {
         "no_floor": int((~found | (floor < centres[:, 2] - HULL_HEIGHT)).sum()),
-        "in_solid": int(mesh.inside_solid(middles).sum()) if len(centres) else 0,
+        "in_solid": int((inside >= 0).sum()),
         "off_by_step": int((found & (gap > STEP_HEIGHT)).sum()),
         "off_by_reach": int((found & (gap > FLOOR_REACH_DOWN)).sum()),
     }
@@ -66,6 +78,7 @@ def check_export(sim: SimMap, mesh: CollisionMesh, unknown_classes: Mapping[str,
         "checks": {
             name: {"count": counts[name], "share": round(counts[name] / areas, 6) if areas else 0.0} for name in CHECKS
         },
+        "in_solid_sources": dict(sorted(sources.items())),
         "limits": dict(sorted(LIMITS.items())),
         "unknown_classes": dict(sorted(unknown_classes.items())),
     }
@@ -74,9 +87,14 @@ def check_export(sim: SimMap, mesh: CollisionMesh, unknown_classes: Mapping[str,
 def failures(report: Mapping[str, Any]) -> list[str]:
     """Why the report fails, one line per reason; empty when it passes."""
     name = report["map"]
+    sources = report.get("in_solid_sources", {})
+    detail = ", ".join(f"{source} {count}" for source, count in sorted(sources.items(), key=lambda i: (-i[1], i[0])))
     reasons = [
-        f"{name}: {check} in {report['checks'][check]['count']} of {report['areas']} nav areas "
-        f"({report['checks'][check]['share']:.2%}), more than the limit of {limit:.0%}"
+        (
+            f"{name}: {check} in {report['checks'][check]['count']} of {report['areas']} nav areas "
+            f"({report['checks'][check]['share']:.2%}), more than the limit of {limit:.0%}"
+            + (f" (by source: {detail})" if check == "in_solid" and detail else "")
+        )
         for check, limit in sorted(LIMITS.items())
         if report["checks"][check]["share"] > limit
     ]

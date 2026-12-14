@@ -259,6 +259,8 @@ In the trainer, set `corpus` in `config.yaml` to the corpus folder (and `region_
 - `off_by_step`: the first floor under the centre is more than 18 units (one step) from the height of the area. The report shows this count, but no limit applies to it.
 - `off_by_reach`: the first floor is more than 64 units from the height of the area. 64 units is the distance at which the region sampler stops using the floor of the mesh.
 
+The report also holds `in_solid_sources`: the `in_solid` count split by the source of the face that holds the point (`world`, the class of a brush entity, `displacement`, `displacement_no_ray`, `static_prop`, `player_clip`, or `unattributed` for a point it cannot name), so the split adds up to the count. A failed `in_solid` line prints the same split. Use it to find which part of a map makes the count too high.
+
 The report also lists `unknown_classes`. These are the brush entity classes that the exporter does not keep as solid and does not know to leave out (`SOLID_BRUSH_ENTITIES` and `LEFT_OUT_BRUSH_ENTITIES` in `mapgen.geometry.collision`).
 
 The export fails if a check counts a larger share of the map's nav areas than its limit, or if the map has an unknown class. The command writes every map first. Then it exits with status 1 and prints one line for each reason. Do not train on a folder from an export that failed.
