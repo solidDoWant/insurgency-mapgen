@@ -19,15 +19,12 @@ Sources of the filled values:
 * ``first_round``, ``per_round``, ``chamber_time`` and ``interrupt``: ``round_by_round[]``.
 * ``choice``: ``next_magazine.rule`` (one rule for every weapon in the measurement).
 * ``rack``: ``rack[]`` with variant ``wait``, source ``give``: the ready time of the weapon's first draw after
-  the game gives it. A resupply gives the same time for every measured weapon. The five measured weapons
-  take it from ``tests/fixtures/engine_golden.json`` (``rack.<weapon>.give.wait.ready``);
-  ``weapon_m14``, ``weapon_m16a4``, ``weapon_mk18`` and ``weapon_mp5`` from the operator's measurement run
-  ``/workspace/ops-logs/1452/run1/measure.json`` (builder ``sha-b031433df843``), which the regular engine
-  check does not repeat; ``weapon_akm``, ``weapon_rpk`` and ``weapon_sterling`` from the operator's
-  measurement run ``/workspace/ops-logs/2182/run1/measure.json`` (builder ``sha-89ad7d94ea7f``), where a
-  Security puppet was given each weapon. A weapon with no measured rack keeps ``None`` and plays with a stand-in's
-  (`mapgen.sim.kits.rack_stand_ins`); with racking on, a weapon with neither refuses the run
-  (`mapgen.sim.kits.missing_racks`).
+  the game gives it. The five first measured weapons took it from ``tests/fixtures/engine_golden.json``
+  (``rack.<weapon>.give.wait.ready``, stock theater). The 19 weapons of `TUG_TIMES` have the reloads and the
+  rack of the operator's TUG theater run (``/workspace/ops-logs/3143/``); under TUG the SMGs do not rack, so
+  their rack is their redraw. `weapon_m590` and `weapon_m40a1` keep their stock-theater rack. A weapon with no
+  measured rack keeps ``None`` and plays with a stand-in's (`mapgen.sim.kits.rack_stand_ins`); with racking on, a
+  weapon with neither refuses the run (`mapgen.sim.kits.missing_racks`).
 
 Spread, pellets, the range cutoff and the friendly-fire factor (`Gun.spread`, `Gun.pellets`, `Gun.cutoff`,
 `Gun.friendly`) shape where a round goes besides the target (`mapgen.sim.jaxguns.stray_chances`). The table
@@ -146,13 +143,40 @@ def _measured(**fields: Any) -> Gun:
     return Gun(cycle=None, magazine=None, spares=None, **fields)
 
 
+# The empty reload, the tactical reload and the rack (``give``, ``wait``, ``ready``) of the weapons that the
+# operator measured with the TUG theater (8 engine checks, their build ids and builders listed at
+# https://github.com/solidDoWant/insurgency-mapgen/issues/3143#issuecomment-7688949946;
+# files ``/workspace/ops-logs/3143/check-1..8/``). The TUG-only weapons were measured later and are not used yet.
+# The reloads equal the stock theater's, and the base reload is not scaled by the theater's ``reload_speed``
+# (only `with_upgrade` scales it). The SMGs do not rack under TUG (the rack is the redraw), unlike the stock
+# theater, where `weapon_ump45` and `weapon_mp5` racked in 1.1718 s and `weapon_sterling` in 2.6718 s. A
+# `chamber` of False is the tactical reload of a weapon that gives no extra round, as the first measured weapons.
+TUG_TIMES: Final[Mapping[str, tuple[float, float, float]]] = {
+    "weapon_ak74": (2.281, 2.281, 2.1875),
+    "weapon_akm": (2.171, 2.171, 2.0468),
+    "weapon_fal": (2.281, 2.281, 1.8125),
+    "weapon_galil_sar": (2.187, 2.187, 2.6093),
+    "weapon_l1a1": (2.281, 2.281, 1.8125),
+    "weapon_m4a1": (2.843, 2.843, 2.25),
+    "weapon_mk18": (2.843, 2.843, 2.25),
+    "weapon_m16a4": (2.843, 2.843, 2.25),
+    "weapon_m14": (3.015, 3.015, 1.5),
+    "weapon_m1a1": (2.468, 2.468, 1.5),
+    "weapon_mini14": (2.171, 2.171, 1.5),
+    "weapon_sks": (2.406, 2.406, 1.5),
+    "weapon_m249": (9.281, 7.187, 2.6093),
+    "weapon_rpk": (3.546, 3.546, 2.1875),
+    "weapon_aks74u": (2.281, 2.281, 0.7187),
+    "weapon_mp40": (3.234, 2.203, 0.7031),
+    "weapon_mp5": (2.343, 2.343, 0.6562),
+    "weapon_sterling": (3.218, 2.453, 0.7343),
+    "weapon_ump45": (2.546, 2.546, 0.6562),
+}
+
 # The engine-measured fields of each weapon the puppet measured, and nothing else: the theater holds the fire
 # cycle, magazine, spares and kind of reload, which `table_row` takes from the stat table of the
 # TUG theater. The cycle is here only for the pump and bolt weapons, which have no ``rounds_per_minute``.
 MEASURED: Final[dict[str, Gun]] = {
-    "weapon_m4a1": _measured(rack=2.25, chamber=False, tactical=2.843, empty=2.843),
-    "weapon_m249": _measured(rack=2.6093, chamber=False, tactical=7.187, empty=9.281),
-    "weapon_ump45": _measured(rack=1.1718, chamber=False, tactical=2.546, empty=2.546),
     "weapon_m590": Gun(
         cycle=0.9201,
         magazine=None,
@@ -178,32 +202,10 @@ MEASURED: Final[dict[str, Gun]] = {
     # The puppet has not measured these two yet; the theater holds their magazines.
     "weapon_toz": _measured(round_by_round=True),
     "weapon_mosin": _measured(round_by_round=True),
-    # The stock kit weapons of the engine baselines. The puppet measured the empty reloads of these four; their
-    # tactical reloads failed (no loaded magazine), so those stay unmeasured. Their rack times come from the
-    # operator's measurement run (see the module docstring).
-    "weapon_m16a4": _measured(empty=2.843, rack=2.25),
-    "weapon_mk18": _measured(empty=2.843, rack=2.25),
-    "weapon_m14": _measured(empty=3.015, rack=1.5),
-    "weapon_mp5": _measured(empty=2.343, rack=1.1718),
-    # The Insurgent kit weapons: measured rack times (see the module docstring); their reloads are not measured
-    # yet and come from a stand-in (`mapgen.sim.kits.STAND_INS`).
-    "weapon_akm": _measured(rack=2.0468),
-    "weapon_rpk": _measured(rack=2.1875),
-    "weapon_sterling": _measured(rack=2.6718),
-    # The puppet has not measured the reloads of these weapons yet; they play with a stand-in's
-    # (`mapgen.sim.kits.STAND_INS`).
+    # The weapons of the TUG theater run: reloads and racks of each, from `TUG_TIMES`.
     **{
-        w: _measured()
-        for w in (
-            "weapon_aks74u",
-            "weapon_fal",
-            "weapon_galil_sar",
-            "weapon_l1a1",
-            "weapon_m1a1",
-            "weapon_mini14",
-            "weapon_mp40",
-            "weapon_sks",
-        )
+        weapon: _measured(empty=empty, tactical=tactical, rack=rack, chamber=False)
+        for weapon, (empty, tactical, rack) in TUG_TIMES.items()
     },
 }
 
@@ -234,6 +236,7 @@ _DRAWS: Final[Mapping[str, float]] = {
     **dict.fromkeys(("weapon_mp5", "weapon_ump45"), 0.6562),
     "weapon_m249": 0.9062,
     "weapon_rpk": 0.9375,
+    "weapon_ak74": 0.7187,
 }
 MEASURED.update({weapon: replace(gun, draw=_DRAWS[weapon]) for weapon, gun in MEASURED.items() if weapon in _DRAWS})
 
@@ -307,6 +310,7 @@ __all__ = [
     "MEASURED_SPREAD_WEAPONS",
     "TABLE_FILE",
     "TABLE_SHA256",
+    "TUG_TIMES",
     "Choice",
     "Gun",
     "measured_spreads",
