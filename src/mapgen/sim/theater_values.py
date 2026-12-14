@@ -31,7 +31,9 @@ theater lacks) were added the same way: `document` ran on the stock report and a
 ``theater_tug_39_default_checkpoint.theater`` with the TUG weapon content, and only the rows of those weapons were
 kept. The recorded theater hashes and every other row are unchanged. Their stock cells are ``absent`` (the stock report
 does not read ``spread_frac_lean``, so `document` writes ``not_read`` there). Regenerate the file from fresh reports
-to replace the splice.
+to replace the splice. The rows of the eight bolt and pump weapons that only the TUG theater defines were spliced in
+the same way, from the same two reports (`weapon_enfield`, `weapon_gol`, `weapon_kar98`, `weapon_ksg`, `weapon_m500`,
+`weapon_nova`, `weapon_remingtonmsr`, `weapon_spas12`).
 
 ``python -m mapgen.sim.theater_values <page>`` rewrites the table in ``<page>`` from the committed
 `VALUES_FILE`; ``make docs-check`` runs it and fails when the page changes.
@@ -90,15 +92,19 @@ GUN_WEAPONS: Final = (
     "weapon_cm901",
     "weapon_colt9mm",
     "weapon_dragunovsvu",
+    "weapon_enfield",
     "weapon_f2000",
     "weapon_fal",
     "weapon_famas",
     "weapon_g33",
     "weapon_g36c",
     "weapon_galil_sar",
+    "weapon_gol",
     "weapon_hk417",
     "weapon_honeybadger",
+    "weapon_kar98",
     "weapon_krissvector",
+    "weapon_ksg",
     "weapon_l1a1",
     "weapon_l85a2",
     "weapon_m107",
@@ -114,6 +120,7 @@ GUN_WEAPONS: Final = (
     "weapon_m40a1",
     "weapon_m4a1",
     "weapon_m4a1sopmod",
+    "weapon_m500",
     "weapon_m590",
     "weapon_m60",
     "weapon_mac10",
@@ -126,10 +133,12 @@ GUN_WEAPONS: Final = (
     "weapon_mp5",
     "weapon_mp5a4",
     "weapon_mp7",
+    "weapon_nova",
     "weapon_ots33",
     "weapon_p90",
     "weapon_pecheneg",
     "weapon_ppsh41",
+    "weapon_remingtonmsr",
     "weapon_rpk",
     "weapon_sandstorm_m110",
     "weapon_sandstorm_sig_mcx",
@@ -137,6 +146,7 @@ GUN_WEAPONS: Final = (
     "weapon_scarl",
     "weapon_sig553",
     "weapon_sks",
+    "weapon_spas12",
     "weapon_spectre",
     "weapon_sr25",
     "weapon_sten",
