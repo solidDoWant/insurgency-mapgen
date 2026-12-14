@@ -1001,8 +1001,18 @@ void MeasureEndStep(int client, int t)
 void MeasureSkipStep(int client, const char[] reason)
 {
     int t = g_measureTry;
+    // A reload try names its reload kind; any other try names its step.
+    char kind[32];
+    if (g_tryKind[t] == MEASURE_RELOAD)
+    {
+        strcopy(kind, sizeof(kind), MEASURE_RELOAD_KINDS[g_tryVariant[t]]);
+    }
+    else
+    {
+        strcopy(kind, sizeof(kind), MEASURE_STEP_NAMES[MeasureStepOf(g_tryKind[t], g_tryVariant[t])]);
+    }
     LogToGame("mapgen_puppet measure_skip uid=%d weapon=%s kind=%s reason=%s",
-        GetClientUserId(client), g_tryWeapon[t], MEASURE_RELOAD_KINDS[g_tryVariant[t]], reason);
+        GetClientUserId(client), g_tryWeapon[t], kind, reason);
     g_stepSkip = true;
     strcopy(g_stepReason, sizeof(g_stepReason), reason);
     MeasureNext(client);
@@ -2388,7 +2398,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
 
     if (ReloadPressKind(g_tryKind[t]))
     {
-        ReloadPressAct(client, buttons, now, map, uid);
+        ReloadPressAct(client, buttons, vel, now, map, uid);
         return Plugin_Changed;
     }
 
@@ -2658,6 +2668,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             g_measureRoundClip = clip;
         }
         bool roundByRound = g_measureRises > 1;
+        if (roundByRound)
+        {
+            ReloadPressNoteRoundByRound(g_tryWeapon[t]);
+        }
         // The reload ends in the first command that sees m_bInReload at 0 with a loaded clip; its
         // clip is read only once the weapon is idle too (it can fire again).
         if (InReload(weapon))

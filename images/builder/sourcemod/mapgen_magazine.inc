@@ -414,8 +414,9 @@ float RELOAD_PRESS_DELAYS[] = {0.5, 1.5};
 #define RELOAD_PRESS_SPRINT 1.5
 // The seconds of sprint after the release of a sprint throw.
 #define RELOAD_PRESS_AFTER 0.5
-// The most seconds a try watches after its press. A sprint try runs on along the slide lane, so this
-// keeps it short of the lane's end.
+// The most seconds a try watches after its press. A sprint try runs on along the slide lane: at most
+// RELOAD_PRESS_SPRINT + RELOAD_PRESS_LIMIT + RELOAD_PRESS_AFTER seconds at the sprint speed (288 units
+// per second), about 1730 units, short of the lane's east wall 2784 units from measure_slide.
 #define RELOAD_PRESS_LIMIT 4.0
 // The seconds a gun try waits for its tap to leave the magazine short of full.
 #define RELOAD_PRESS_TAP_SECONDS 3.0
@@ -441,9 +442,48 @@ float g_reloadPressSpeed = 0.0;
 float g_reloadPressSpeedLow = 0.0;
 float g_reloadPressSpeedThrow = -1.0;
 
+// The weapons a reload try of this run saw load round by round. A round-by-round reload stops at the
+// next input by design (the reload_interrupt step measures that), so the reload_fire and reload_throw
+// steps skip these weapons.
+char g_reloadPressRoundWeapons[MEASURE_MAX_WEAPONS][64];
+int g_reloadPressRoundCount = 0;
+// The clip rises seen since the reload press of the running try, and the clip of the last command.
+int g_reloadPressRises = 0;
+int g_reloadPressLastClip = -1;
+
 bool ReloadPressKind(int kind)
 {
     return kind == MEASURE_RELOAD_PRESS;
+}
+
+bool ReloadPressRoundByRound(const char[] weapon)
+{
+    for (int i = 0; i < g_reloadPressRoundCount; i++)
+    {
+        if (StrEqual(g_reloadPressRoundWeapons[i], weapon))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Notes that `weapon` loads round by round: its clip rose more than once in one reload.
+void ReloadPressNoteRoundByRound(const char[] weapon)
+{
+    if (!ReloadPressRoundByRound(weapon) && g_reloadPressRoundCount < MEASURE_MAX_WEAPONS)
+    {
+        strcopy(g_reloadPressRoundWeapons[g_reloadPressRoundCount], sizeof(g_reloadPressRoundWeapons[]), weapon);
+        g_reloadPressRoundCount++;
+    }
+}
+
+// Whether try `t` throws a live grenade, so the next try at its station waits until the station is clear
+// (GrenadeWaitClear).
+bool ReloadPressThrows(int t)
+{
+    return g_tryKind[t] == MEASURE_RELOAD_PRESS
+        && (g_tryVariant[t] == RELOAD_PRESS_THROW || g_tryVariant[t] == RELOAD_PRESS_SPRINT_THROW);
 }
 
 // Whether try `t` is given a throwable as its weapon.
@@ -561,7 +601,7 @@ float ReloadPressSince(float at, float from)
     return at < 0.0 ? -1.0 : at - from;
 }
 
-// Follows the running reload: its start, the lowest clip and its end.
+// Follows the running reload: its start, the lowest clip, the clip rises and its end.
 void ReloadPressWatch(int weapon, float now)
 {
     int clip = MeasureClip(weapon);
@@ -569,6 +609,14 @@ void ReloadPressWatch(int weapon, float now)
     if (reloading && g_reloadPressStartAt < 0.0)
     {
         g_reloadPressStartAt = now;
+    }
+    if (g_reloadPressLastClip >= 0 && clip > g_reloadPressLastClip)
+    {
+        g_reloadPressRises++;
+    }
+    if (clip >= 0)
+    {
+        g_reloadPressLastClip = clip;
     }
     if (clip >= 0 && clip < g_reloadPressLow)
     {
@@ -580,14 +628,17 @@ void ReloadPressWatch(int weapon, float now)
     }
 }
 
-void ReloadPressSprint(int &buttons)
+// Holds forward and sprint. The puppet moves from the forward move of the command, not from the forward
+// button, and MeasureRunCmd zeroes the move before the act runs.
+void ReloadPressSprint(int &buttons, float vel[3])
 {
     buttons |= INS_FORWARD | INS_SPRINT;
+    vel[0] = MOVE_INPUT;
 }
 
 // A reload-press try. Step 0 readies the gun (or the throwable), step 1 sprints when the try sprints,
 // step 2 is the press, step 3 watches.
-void ReloadPressAct(int client, int &buttons, float now, const char[] map, int uid)
+void ReloadPressAct(int client, int &buttons, float vel[3], float now, const char[] map, int uid)
 {
     int t = g_measureTry;
     int press = g_tryVariant[t];
@@ -599,9 +650,16 @@ void ReloadPressAct(int client, int &buttons, float now, const char[] map, int u
     }
     bool gun = press != RELOAD_PRESS_SPRINT_THROW;
     bool sprints = press == RELOAD_PRESS_SPRINT_THROW || press == RELOAD_PRESS_SPRINT_RELOAD;
+    // The fire and throw tries measure a magazine reload; a round-by-round reload is reload_interrupt's.
+    bool magazineOnly = press == RELOAD_PRESS_FIRE || press == RELOAD_PRESS_THROW;
     float elapsed = now - g_measureSince;
     if (g_measureStep == 0)
     {
+        if (magazineOnly && ReloadPressRoundByRound(g_tryWeapon[t]))
+        {
+            MeasureSkipStep(client, "round_by_round");
+            return;
+        }
         g_reloadPressAt = -1.0;
         g_reloadPressInputAt = -1.0;
         g_reloadPressActiveAt = -1.0;
@@ -609,6 +667,9 @@ void ReloadPressAct(int client, int &buttons, float now, const char[] map, int u
         g_reloadPressStartAt = -1.0;
         g_reloadPressEndAt = -1.0;
         g_reloadPressSpeedThrow = -1.0;
+        g_reloadPressInReload = false;
+        g_reloadPressRises = 0;
+        g_reloadPressLastClip = -1;
         g_measureFireAt = -1.0;
         g_measureFiredAt = -1.0;
         g_measureTriggerDown = false;
@@ -655,14 +716,14 @@ void ReloadPressAct(int client, int &buttons, float now, const char[] map, int u
     {
         if (sprints && elapsed < RELOAD_PRESS_SPRINT)
         {
-            ReloadPressSprint(buttons);
+            ReloadPressSprint(buttons, vel);
             return;
         }
         g_measureStep = 2;
     }
     if (sprints)
     {
-        ReloadPressSprint(buttons);
+        ReloadPressSprint(buttons, vel);
     }
     if (g_measureStep == 2)
     {
@@ -689,6 +750,14 @@ void ReloadPressAct(int client, int &buttons, float now, const char[] map, int u
     if (gun)
     {
         ReloadPressWatch(weapon, now);
+        // A magazine reload raises the clip once; a second rise shows a round-by-round reload, found
+        // here when no reload step of the run saw this weapon first.
+        if (magazineOnly && g_reloadPressRises > 1)
+        {
+            ReloadPressNoteRoundByRound(g_tryWeapon[t]);
+            MeasureSkipStep(client, "round_by_round");
+            return;
+        }
     }
     if (press == RELOAD_PRESS_FIRE)
     {

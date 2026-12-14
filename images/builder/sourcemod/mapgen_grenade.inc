@@ -62,6 +62,9 @@
 #define MEASURE_GRENADE_CLEAR 320.0
 #define MEASURE_GRENADE_CLEAR_POLL 0.25
 #define MEASURE_GRENADE_CLEAR_LIMIT 60.0
+// The distance from its station within which a reload-press throw try waits for the grenades and fires
+// of the tries before: the whole run of a sprint try (mapgen_magazine.inc), with room to spare.
+#define RELOAD_PRESS_CLEAR 2000.0
 // The reserve a grenade try gives the puppet of the throwable's ammo type: one throwable, as a kit
 // carries it.
 #define MEASURE_GRENADE_RESERVE 1
@@ -328,8 +331,8 @@ int GrenadeFires()
 }
 
 // Whether a grenade (a classname that starts with "grenade_", whoever owns it), or a fire unless
-// `grenadesOnly`, is within MEASURE_GRENADE_CLEAR units of `point`.
-bool GrenadeNear(const float point[3], bool grenadesOnly = false)
+// `grenadesOnly`, is within `radius` units of `point`.
+bool GrenadeNear(const float point[3], bool grenadesOnly = false, float radius = MEASURE_GRENADE_CLEAR)
 {
     char name[64];
     float origin[3];
@@ -348,7 +351,7 @@ bool GrenadeNear(const float point[3], bool grenadesOnly = false)
             continue;
         }
         GetEntPropVector(entity, Prop_Send, "m_vecOrigin", origin);
-        if (GetVectorDistance(origin, point) <= MEASURE_GRENADE_CLEAR)
+        if (GetVectorDistance(origin, point) <= radius)
         {
             return true;
         }
@@ -356,14 +359,15 @@ bool GrenadeNear(const float point[3], bool grenadesOnly = false)
     return false;
 }
 
-// Whether a grenade try must wait before it goes to its station: a grenade or a fire of a try before
-// is still near it. The wait ends when the station is clear or after MEASURE_GRENADE_CLEAR_LIMIT game
+// Whether a grenade try, or a reload-press try that throws, must wait before it goes to its station: a
+// grenade or a fire of a try before is still near it. A reload-press throw try counts the whole stretch
+// its puppet can run (RELOAD_PRESS_CLEAR) as near, so a grenade of the try before cannot kill it. The wait ends when the station is clear or after MEASURE_GRENADE_CLEAR_LIMIT game
 // seconds, and a wait that ran writes measure_clear with how long it took, so the burn time is
 // measured, not assumed. A puppet that still dies at the station ends its step with the reason died.
 bool GrenadeWaitClear(int client, float now)
 {
     int t = g_measureTry;
-    if (!GrenadeKind(g_tryKind[t]))
+    if (!GrenadeKind(g_tryKind[t]) && !ReloadPressThrows(t))
     {
         return false;
     }
@@ -371,7 +375,7 @@ bool GrenadeWaitClear(int client, float now)
     {
         return true;
     }
-    bool near = GrenadeNear(g_tryStation[t]);
+    bool near = GrenadeNear(g_tryStation[t], false, ReloadPressThrows(t) ? RELOAD_PRESS_CLEAR : MEASURE_GRENADE_CLEAR);
     if (g_grenadeClearSince < 0.0)
     {
         if (!near)

@@ -22,9 +22,10 @@ the thing did not happen within the try's watch; a speed is the horizontal speed
   reload; ``speed_press``, ``speed_low`` (the lowest until the reload ended) and ``speed_end``.
 
 ``rows`` gives one list of rows per kind, sorted by the row's key, so the same lines give the same bytes.
-A ``reload_throw`` row names the ``outcome`` of each try: ``refused`` (the throwable never came to
-hand), ``waited`` (it came to hand after the reload finished) or ``cancelled`` (it came to hand and the
-reload had not finished); the row's ``outcome`` is the one of all its tries, or ``mixed``. A median is
+A ``reload_throw`` row names the ``outcome`` of each try: ``not_in_reload`` (the weapon was no longer
+reloading at the switch press, so the try says nothing about a reload), ``refused`` (the throwable never
+came to hand), ``waited`` (it came to hand after the reload finished) or ``cancelled`` (it came to hand
+and the reload had not finished); the row's ``outcome`` is the one of all its tries, or ``mixed``. A median is
 over the tries in which the thing happened, and null without one. The reader works on already parsed
 ``key=value`` fields; ``mapgen.build.measure`` parses the lines.
 """
@@ -46,7 +47,7 @@ FIELDS: dict[str, frozenset[str]] = {
     "sprint_throw": frozenset({*_COMMON, "speed_press", "thrown", "speed_low", "speed_throw", "speed_after"}),
     "sprint_reload": frozenset({*_COMMON, "speed_press", "start", "reload", "speed_low", "speed_end"}),
 }
-OUTCOMES = ("cancelled", "refused", "waited")
+OUTCOMES = ("cancelled", "not_in_reload", "refused", "waited")
 # The longest time a line may give: the plugin watches a try for a few seconds.
 MAX_SECONDS = 60.0
 # The fastest a player moves on the ground, with room to spare.
@@ -97,7 +98,9 @@ def _median(values: list[float]) -> float | None:
     return statistics.median(kept) if kept else None
 
 
-def _outcome(active: float, ended: bool) -> str:
+def _outcome(active: float, ended: bool, in_reload: bool) -> str:
+    if not in_reload:
+        return "not_in_reload"
     if active < 0.0:
         return "refused"
     return "waited" if ended else "cancelled"
@@ -178,7 +181,7 @@ class ReloadPress:
                     "clip_after": _median(column["clip_after"]),
                 }
             elif kind == "reload_throw":
-                outcomes = [_outcome(t["active"], t["ended"] == 1.0) for t in tries]
+                outcomes = [_outcome(t["active"], t["ended"] == 1.0, t["in_reload"] == 1.0) for t in tries]
                 row |= {
                     "grenade": key[1],
                     "planned": key[2],

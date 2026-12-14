@@ -84,8 +84,8 @@ def _fire(planned: float, shot: float, ended: int, reload: float, *, in_reload: 
     return _line("reload_fire", "weapon_m4a1", planned, planned + 0.016, in_reload, shot, ended, reload, 30)
 
 
-def _throw(planned: float, active: float, thrown: float, ended: int, *, clip: int = 0) -> str:
-    return _line("reload_throw", "weapon_m4a1", "weapon_m67", planned, planned, 1, active, thrown, ended, clip)
+def _throw(planned: float, active: float, thrown: float, ended: int, *, clip: int = 0, in_reload: int = 1) -> str:
+    return _line("reload_throw", "weapon_m4a1", "weapon_m67", planned, planned, in_reload, active, thrown, ended, clip)
 
 
 # The lines of a run without the reload-press steps: a reload, a fire line and a step.
@@ -132,14 +132,24 @@ def test_fire_during_a_reload_reads_the_shot_and_whether_the_reload_finished() -
     ]
 
 
+OUTCOME_NAMES = ("cancelled", "not_in_reload", "refused", "waited")
+
+
 @pytest.mark.parametrize(
-    ("active", "thrown", "ended", "outcome"),
-    [(-1.0, -1.0, 0, "refused"), (2.0, 3.9, 1, "waited"), (0.6, 2.5, 0, "cancelled")],
+    ("active", "thrown", "ended", "in_reload", "outcome"),
+    [
+        (-1.0, -1.0, 0, 1, "refused"),
+        (2.0, 3.9, 1, 1, "waited"),
+        (0.6, 2.5, 0, 1, "cancelled"),
+        (0.6, 1.2, 0, 0, "not_in_reload"),
+        (0.6, 1.2, 1, 0, "not_in_reload"),
+        (-1.0, -1.0, 0, 0, "not_in_reload"),
+    ],
 )
 def test_a_throw_during_a_reload_names_whether_it_was_refused_waited_or_cancelled(
-    active: float, thrown: float, ended: int, outcome: str
+    active: float, thrown: float, ended: int, in_reload: int, outcome: str
 ) -> None:
-    rows = read_measurements([_throw(1.5, active, thrown, ended)], CLASSES)["reload_throw"]
+    rows = read_measurements([_throw(1.5, active, thrown, ended, in_reload=in_reload)], CLASSES)["reload_throw"]
     assert isinstance(rows, list)
     [row] = rows
     assert row["outcome"] == outcome
@@ -148,9 +158,7 @@ def test_a_throw_during_a_reload_names_whether_it_was_refused_waited_or_cancelle
     assert row["active"] == (None if active < 0 else active)
     assert row["thrown"] == (None if thrown < 0 else thrown)
     assert row["not_thrown"] == (1 if thrown < 0 else 0)
-    assert {name: row[name] for name in ("cancelled", "refused", "waited")} == {
-        name: int(name == outcome) for name in ("cancelled", "refused", "waited")
-    }
+    assert {name: row[name] for name in OUTCOME_NAMES} == {name: int(name == outcome) for name in OUTCOME_NAMES}
 
 
 def test_throw_tries_that_disagree_give_a_mixed_outcome_with_the_count_of_each() -> None:
@@ -161,6 +169,14 @@ def test_throw_tries_that_disagree_give_a_mixed_outcome_with_the_count_of_each()
     assert (row["outcome"], row["cancelled"], row["refused"], row["waited"]) == ("mixed", 2, 1, 0)
     assert row["active"] == pytest.approx(0.65)
     assert row["thrown"] == pytest.approx(2.5)
+
+
+def test_a_measured_time_of_exactly_zero_counts_in_the_median() -> None:
+    lines = [_fire(0.5, 0.0, 0, 2.5), _fire(0.5, 0.0, 0, 2.7), _fire(0.5, 0.4, 0, 2.6)]
+    rows = read_measurements(lines, CLASSES)["reload_fire"]
+    assert isinstance(rows, list)
+    [row] = rows
+    assert (row["shot"], row["no_shot"]) == (0.0, 0)
 
 
 def test_a_throw_while_sprinting_reads_the_speeds_during_and_after_the_throw() -> None:
