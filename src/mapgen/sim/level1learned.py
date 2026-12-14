@@ -14,6 +14,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
+from mapgen.sim.fire import MAX_FLAMES
 from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import KNOB_NAMES, KNOB_RANGES, ROUTE_WIDTH, URGENCIES, Action, Observation
@@ -112,6 +113,7 @@ def flat_input(obs: Observation) -> Any:
         parts.append(own(jnp.asarray(obs.flame_heard_bearing, f) / 180.0))
         parts.append(own(jnp.asarray(obs.flame_heard_distance, f) / UNITS))
         parts.append(own(obs.flame_heard_known))
+        parts.append(own(jnp.asarray(obs.own_flames, f) / MAX_FLAMES))
     if obs.own_kit is not None:
         # Only with the kit-stats switch on, so the input keeps its width with it off. The blocks are already
         # scaled to about -1 to 1.
