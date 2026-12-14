@@ -2233,9 +2233,9 @@ def test_the_plugin_turns_at_the_smaller_of_the_turn_rate_and_the_theater_limit_
     source = puppet_source()
 
     step = _function(source, "TurnStep")
-    # The state follows the simulator's motor: prone and moving crawls, standing at the sprint speed sprints.
+    # The state follows the simulator's motor: prone and moving crawls, standing above the sprint speed sprints.
     assert "state = speed > CRAWL_SPEED ? TURN_CRAWL : TURN_PRONE;" in step
-    assert "else if (g_sprinting[client] || speed >= g_sprintSpeed.FloatValue)" in step
+    assert "else if (g_sprinting[client] || speed > g_sprintSpeed.FloatValue)" in step
     assert "return (limit < rate ? limit : rate) * tick;" in step
     # Every turn of the view, on both aim paths and toward the wished move, takes this step.
     assert "g_turnRate.FloatValue * " not in source.replace(step, "")

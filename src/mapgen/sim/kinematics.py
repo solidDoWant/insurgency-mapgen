@@ -41,8 +41,6 @@ STRAFE_SPEED_FACTOR = 0.5
 FIRE_CONE = 5.0
 # Positions of the aim target a bot remembers for its tracking lag, one for each step.
 TRACK_HISTORY = 64
-# The share of the run speed that the puppet plugin counts as a sprint (its own test, not the simulator's).
-SPRINT_SHARE = 0.99
 # Times are compared with this slack, so a sample exactly at the lagged time counts as reached.
 _TIME_SLACK = 1e-6
 
@@ -226,7 +224,6 @@ __all__ = [
     "PEEK_HOLD",
     "PEEK_OFFSET",
     "PIE_SWEEP",
-    "SPRINT_SHARE",
     "STRAFE_PERIOD",
     "TRACK_HISTORY",
     "Motor",

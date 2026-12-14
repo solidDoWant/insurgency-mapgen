@@ -202,8 +202,8 @@ void NoteShot(int client, int buttons)
 // Turns `current` toward `wanted` by at most `step` degrees, the short way round.
 // The most `client`'s view turns in a tick of `tick` game seconds, in degrees on each axis: the smaller of
 // mapgen_puppet_turn_rate and the theater's turn limit for its state, as the simulator's motor turns. A prone
-// puppet that moves crawls; a standing one sprints when it holds sprint or moves at mapgen_puppet_sprint_speed
-// or faster, as the simulator counts a full-speed step. mapgen.build.puppet_level0.turn_state is the Python form.
+// puppet that moves crawls; a standing one sprints when it holds sprint or moves faster than
+// mapgen_puppet_sprint_speed, as the simulator counts a step above the run speed. mapgen.build.puppet_level0.turn_state is the Python form.
 float TurnStep(int client, float tick)
 {
     float velocity[3];
@@ -219,7 +219,7 @@ float TurnStep(int client, float tick)
     {
         state = TURN_CROUCH;
     }
-    else if (g_sprinting[client] || speed >= g_sprintSpeed.FloatValue)
+    else if (g_sprinting[client] || speed > g_sprintSpeed.FloatValue)
     {
         state = TURN_SPRINT;
     }

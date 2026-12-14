@@ -86,8 +86,8 @@ The files do not contain clock times, so two runs with the same environments giv
 
 An episode lasts `episode_seconds` (5 by default). It has two bots on a micro-map:
 
-- The learner (id 0) follows a route, a seeded walk over the areas of the map. Its path error is its distance, in units, from the point where the route says it must be at that time, at `MAX_SPEED`.
-- The target (id 1) walks its own seeded walk at `MAX_SPEED`. It never turns back unless it is at a dead end, and it never shoots.
+- The learner (id 0) follows a route, a seeded walk over the areas of the map. Its path error is its distance, in units, from the point where the route says it must be at that time, at `RUN_SPEED`.
+- The target (id 1) walks its own seeded walk at `RUN_SPEED`. It never turns back unless it is at a dead end, and it never shoots.
 - A hit is a step where the learner fires and its view is on the target. The hit rate counts only the steps after the learner's reaction time.
 
 Both bots move and aim through `jaxmotor.motor_step`. The played rounds do not change.
@@ -311,7 +311,7 @@ The aim stage clones the scripted controller before its PPO, because the movemen
 | Kind | The target |
 |---|---|
 | `static` | Stands still where it starts. |
-| `moving` | Walks its seeded walk at `MAX_SPEED`. |
+| `moving` | Walks its seeded walk at `RUN_SPEED`. |
 | `above`, `below` | Stands still on a floor at least 48 units above or below the bot. A bot with no such floor on its map starts at the end of a pair of areas that has the height difference. |
 
 The reward counts outcomes only: a step with a hit pays the hit weight, and each unit from the route's point of that moment costs the movement path weight (0.01). More hits and an earlier first hit pay more. The path cost keeps the bot on its route: without it, leaving the route for a better angle pays more hits than following it. The stage uses the same motor as the played rounds, so the reaction time, aim spread, tracking lag and speed limits (`mapgen.sim.limits`) apply to every action. It starts from the checkpoint of the movement sub-stage, or from a new network. Its checkpoint holds the weights only.
@@ -337,7 +337,7 @@ The curriculum declares the hit rate of each kind (at least the scripted benchma
 
 ### Episodes need the target in sight
 
-The aim and move-and-shoot stages and their exams draw a setup again when the target is in sight for less than `MIN_SIGHT_SHARE` (0.3) of the steps. The check walks the agent and the target along their routes at `MAX_SPEED` and uses the sight test of the environment (`level0env.sight_share`). A setup is drawn at most 8 times. `Level0Config.min_sight_share` turns the rule on (0 is off); the exam configuration of every stage turns it on, so the held-out set follows the same rule as training. The positional stage keeps its hidden start. Its setup must have an opening that the target's eye sees, at least 100 units away, so a peek can show the target (`positionalexam.peekable`). The scripted positional controller reads only the sight-limited memory of the target. Before it has seen the target it guesses the line to it from the way to the opening and tries the two sides of a pie corner in turn. The line is snapped to 8 directions, because a primitive restarts when its point changes. This costs the controller some accuracy on openings at other angles.
+The aim and move-and-shoot stages and their exams draw a setup again when the target is in sight for less than `MIN_SIGHT_SHARE` (0.3) of the steps. The check walks the agent and the target along their routes at `RUN_SPEED` and uses the sight test of the environment (`level0env.sight_share`). A setup is drawn at most 8 times. `Level0Config.min_sight_share` turns the rule on (0 is off); the exam configuration of every stage turns it on, so the held-out set follows the same rule as training. The positional stage keeps its hidden start. Its setup must have an opening that the target's eye sees, at least 100 units away, so a peek can show the target (`positionalexam.peekable`). The scripted positional controller reads only the sight-limited memory of the target. Before it has seen the target it guesses the line to it from the way to the opening and tries the two sides of a pie corner in turn. The line is snapped to 8 directions, because a primitive restarts when its point changes. This costs the controller some accuracy on openings at other angles.
 
 Every exam reports the hit measures of the steps with the target in sight: `hit_rate_in_sight` (hits divided by the counted steps in sight), `hits_per_visible_second` and `sight_share`, next to the plain `hit_rate`. The pass rules of the aim, move-and-shoot and positional stages compare `hit_rate_in_sight`. The exam also reports `fire_rate`: the rounds the bot fires per second of the counted steps with the target in sight (the aim and positional stages give the mean over their kinds). It sits next to the scripted shooter's `fire_rate` on the same episodes, and the trainer writes the training split's value to each `metrics.jsonl` line as `exam_fire_rate`. It is not a declared stage metric, so the plateau and collapse tests never read it. When a split's policy `fire_rate` is below `fire_rate_alert_share` (default 0.25) of the scripted shooter's, the exam entry in `exams.json` gets `fires_too_little: true` (`false` when it is not, and no key when there are no two rates to compare) and the run log (stderr) gets a warning line with the stage and step. It is an alert only: no pass rule reads it and the stage does not end. `fire_rate_alert_share` is a config key (0 to 1) and sets the share.
 

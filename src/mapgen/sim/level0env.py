@@ -1446,6 +1446,7 @@ def _taught(intent: IntentArrays, primitives: jax.Array, slides: jax.Array) -> I
     unless allowed."""
     return intent._replace(
         slide=intent.slide & slides,
+        slide_off=jnp.broadcast_to(~slides, jnp.shape(intent.slide)),
         primitive=jnp.where(primitives, intent.primitive, jnp.int32(NO_PRIMITIVE)),
         move_to=jnp.int32(-1),
         primitive_side=jnp.where(primitives, intent.primitive_side, jnp.int32(1)),

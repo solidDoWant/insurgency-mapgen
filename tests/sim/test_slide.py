@@ -13,7 +13,7 @@ from mapgen.sim import trainer
 from mapgen.sim.curriculum import LEVEL0_STAGE
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.jaxmotor import MotorState, idle_intents, motor_state, motor_step
-from mapgen.sim.level0env import Level0Config, reset, rollout, scripted_policy
+from mapgen.sim.level0env import Level0Config, _taught, reset, rollout, scripted_policy
 from mapgen.sim.limits import MAX_SPEED
 
 DT = 1 / 64
@@ -23,11 +23,21 @@ MEASURED_DISTANCE = 136.7
 MEASURED_SECONDS = 0.531
 
 
-def _step(state: MotorState, now: float, *, slide: bool = False, crouch: bool = False, move: bool = True) -> MotorState:
+def _step(
+    state: MotorState,
+    now: float,
+    *,
+    slide: bool = False,
+    crouch: bool = False,
+    move: bool = True,
+    off: bool | None = None,
+) -> MotorState:
     intent = jax.tree.map(lambda a: a[0], idle_intents(1))._replace(
         has_move_point=jnp.bool_(move), move_point=jnp.array([FAR, 0.0, 0.0], jnp.float32), slide=jnp.bool_(slide),
         crouch=jnp.bool_(crouch), speed=jnp.float32(MAX_SPEED),
     )  # fmt: skip
+    if off is not None:
+        intent = intent._replace(slide_off=jnp.bool_(off))
     nowhere = jnp.zeros((1, 3), jnp.float32)
     return motor_step(
         state, intent, jnp.float32(now), DT, nowhere, jnp.zeros(1, jnp.bool_), nowhere[0], jnp.bool_(False),
@@ -78,6 +88,14 @@ def test_a_crouch_after_a_long_enough_sprint_gives_the_slide() -> None:
     for i in range(1, round(MEASURED_SECONDS / DT) + 4):
         state = _step(state, now + i * DT, crouch=True, move=False)
     assert abs(float(state.position[0]) - begin - MEASURED_DISTANCE) < 1e-3
+
+
+def test_a_crouch_after_a_long_sprint_does_not_slide_when_the_switch_is_off() -> None:
+    state, now = _sprint(1.6)
+    before = float(state.position[0])
+    assert float(_step(state, now, crouch=True, move=False, off=False).position[0]) > before
+    assert float(_step(state, now, crouch=True, move=False, off=True).position[0]) == before
+    assert float(_step(state, now, slide=True, move=False, off=True).position[0]) == before
 
 
 def test_a_crouch_after_a_short_sprint_only_crouches() -> None:
@@ -164,6 +182,13 @@ def test_with_the_switch_off_a_slide_intent_changes_nothing() -> None:
     assert _bytes(plain.observations) == _bytes(asked.observations)
     assert _bytes(plain.rewards) == _bytes(asked.rewards)
     assert _bytes(plain.info) == _bytes(asked.info)
+
+
+def test_the_environment_forbids_every_slide_with_the_switch_off() -> None:
+    intents = idle_intents(2)
+    for allowed in (False, True):
+        taught = _taught(intents, jnp.bool_(True), jnp.bool_(allowed))
+        assert bool(np.asarray(taught.slide_off).all()) is (not allowed)
 
 
 def test_with_the_switch_on_a_sprinting_bot_slides_in_the_level0_environment() -> None:

@@ -485,7 +485,7 @@ public void OnPluginStart()
     g_turnLimit[TURN_PRONE] = CreateConVar("mapgen_puppet_turn_limit_prone", "180.0", "The theater's view turn limit prone and still, degrees per game second", _, true, 1.0);
     g_turnLimit[TURN_SPRINT] = CreateConVar("mapgen_puppet_turn_limit_sprint", "153.0", "The theater's view turn limit sprinting, degrees per game second", _, true, 1.0);
     g_turnLimit[TURN_CRAWL] = CreateConVar("mapgen_puppet_turn_limit_crawl", "90.0", "The theater's view turn limit crawling, degrees per game second", _, true, 1.0);
-    g_sprintSpeed = CreateConVar("mapgen_puppet_sprint_speed", "168.3", "Units per game second from which a standing puppet turns as a sprinting one", _, true, 0.0);
+    g_sprintSpeed = CreateConVar("mapgen_puppet_sprint_speed", "170.17", "Units per game second above which a standing puppet turns as a sprinting one", _, true, 0.0);
     g_fireAngles = CreateConVar("mapgen_puppet_fire_angles", "3", "Where the puppet's view is written besides the command and the player: 1 the eye-angle netprops, 2 the view model, 3 both, 0 neither", _, true, 0.0, true, 3.0);
     MeasureCreateConVars();
     FireControlCreateConVars();

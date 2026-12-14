@@ -195,6 +195,9 @@ class IntentArrays(NamedTuple):
     # leaves): no urgency, the same compiled code as before. Only the scripted level 0 receives it for now:
     # nothing builds a learned level 0's `obs.urgency` from it.
     urgency: Any = None
+    # True where the stage's `slide` switch is off: no slide starts, neither one asked for nor a crouch from a
+    # sprint. `None` (no leaves): slides allowed, the same compiled code as before.
+    slide_off: Any = None
 
 
 def idle_intents(players: int) -> IntentArrays:
@@ -658,6 +661,8 @@ def motor_step(  # noqa: PLR0915, PLR0917
         & (state.sprint_time >= SLIDE_MIN_SPRINT - SLACK)
         & (now >= state.slide_ends + SLIDE_MIN_PAUSE - SLACK)
     )
+    if intent.slide_off is not None:
+        starts = starts & ~intent.slide_off
     sliding = starts | in_slide
     slide_since = jnp.where(starts, now, state.slide_since)
     slide_origin = jnp.where(starts, pos, state.slide_origin)
