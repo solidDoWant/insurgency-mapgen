@@ -112,6 +112,7 @@ def measure(
             episode=Level1Episode(knobs, config.settings),
             explosive_tables=tables_for(sim_map),
         )
+        level1exam.give_orders(env, tasks, group_seed)
         own, enemy = scripted(env, tasks[0]), scripted(env, tasks[1])
         recorder = Recorder(env, LEARNER_TEAM, tasks[0].kind, tasks[0].area)
         while not env.done:

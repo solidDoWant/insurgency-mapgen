@@ -45,9 +45,11 @@ LEFT_OUT_CLASSES: Final = ("shotgun", "sniper_rifle")
 # What the stat vector of a drawn weapon describes: only its damage follows the draw (see the module docstring).
 WEAPON_DRAW: Final = "damage_only"
 # The stat-vector columns each `Level0Config.guns` mode plays on top of the damage columns, which every mode plays.
-# Level 0 never racks its gun (`level0guns.initial` starts it racked), so ``rack`` is never played; nor are the
-# aimed zoom, the fire modes and the weapon class, which level 0 does not model. The crouch curve of the recoil is
-# played only with `Level0Config.recoil_by_weight`, which no training run turns on, so it is left out too.
+# Only a drawn gun (`Level0Config.weapon_draw`) starts unracked and waits its rack time
+# (`level0weapons.gun_start`), so ``rack`` is played only with the draw; `level0guns.initial` starts the fixed gun
+# racked. The aimed zoom, the fire modes and the weapon class are never played: level 0 does not model them. The
+# crouch curve of the recoil is played only with `Level0Config.recoil_by_weight`, which no training run turns on, so
+# it is left out too.
 _AIM_COLUMNS: Final = (
     "fire_cycle",
     "spread",
@@ -76,12 +78,14 @@ def ammo_types() -> list[str]:
     return [w for w in kits.kit_primaries() if weapon_stats.configure(doc, w).weapon_class not in LEFT_OUT_CLASSES]
 
 
-def played_columns(guns: str) -> tuple[str, ...]:
+def played_columns(guns: str, *, drawn: bool = False) -> tuple[str, ...]:
     """The stat-vector columns (sorted names of `weapon_stats.LAYOUT`) that an episode with `Level0Config.guns`
     set to `guns` plays: the damage columns and the pellet count always, the cycle, spread and recoil from ``aim``,
-    and the magazine, spares, reloads, chamber and partial-magazine drop with ``full``."""
+    and the magazine, spares, reloads, chamber and partial-magazine drop with ``full``. A `drawn` gun
+    (`Level0Config.weapon_draw`) also plays its rack time in both gun modes."""
     damage = [n for n in weapon_stats.LAYOUT if n.startswith("damage_")]
-    return tuple(sorted((*damage, "projectile_pellets", *_PLAYED_BY_MODE[guns])))
+    rack = ("rack",) if drawn and guns != "off" else ()
+    return tuple(sorted((*damage, "projectile_pellets", *_PLAYED_BY_MODE[guns], *rack)))
 
 
 def _scaled_damage(lost: Any) -> float:
