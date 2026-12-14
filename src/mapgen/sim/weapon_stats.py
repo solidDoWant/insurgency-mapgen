@@ -129,6 +129,7 @@ _WEAPON_KEYS: Final = (
     "recoil/recoilcrouchfracbyweight/",
 )
 _AMMO_KEYS: Final = (
+    "bulletcount",
     "damage/",
     "penetrationpower/",
     "penetrationdamage/",
@@ -678,6 +679,7 @@ def vector(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) ->
     for name, value in raw.items():
         out[name] = _scaled(doc["scales"][name], value)
     modes = set(row["fire_modes"])
+    out["projectile_pellets"] = pellet_descriptor(pellets_of(doc, configured.ammo))
     out["fire_semi"] = _flag("semi" in modes)
     out["fire_full"] = _flag("full" in modes)
     out["chamber"] = _flag(played.chamber is True)
@@ -762,6 +764,25 @@ PLAYED_ALWAYS: Final = (
 )
 PLAYED_DAMAGE: Final = (*(f"damage_chest_none_{d}" for d in DAMAGE_RANGES), *(f"damage_head_{d}" for d in HEAD_RANGES))
 PLAYED_SPREAD: Final = ("spread",)
+# Pellets of one round, as the ammo's ``bulletcount`` reads (1 when the ammo sets none). The column holds
+# log1p(pellets - 1) / log1p(MAX_PELLETS - 1), so a single bullet reads 0 as before the simulator played pellets.
+MAX_PELLETS: Final = 64
+
+
+def pellets_of(doc: Mapping[str, Any], ammo: str | None) -> int:
+    """The pellets one round of `ammo` fires: its ``bulletcount``, 1 when the ammo sets none. Raises
+    WeaponStatsError for a count outside 1 to `MAX_PELLETS`."""
+    count = float(doc["ammo"].get(ammo, {}).get("bulletcount", 1)) if ammo is not None else 1.0
+    if count != int(count) or not 1 <= count <= MAX_PELLETS:
+        raise WeaponStatsError(f"the ammo {ammo!r} fires {count} pellets; 1 to {MAX_PELLETS} are supported")
+    return int(count)
+
+
+def pellet_descriptor(pellets: int) -> float:
+    """The `projectile_pellets` column of a round of `pellets` pellets."""
+    return math.log1p(pellets - 1) / math.log1p(MAX_PELLETS - 1)
+
+
 # The class whose damage and spread stay 0: the simulator plays one bullet where a shotgun fires pellets.
 _PELLET_CLASSES: Final = frozenset({"shotgun"})
 
@@ -935,6 +956,7 @@ __all__ = [
     "KIT_WIDTH",
     "LAYOUT",
     "LAYOUT_VERSION",
+    "MAX_PELLETS",
     "PLAYED_ALWAYS",
     "PLAYED_DAMAGE",
     "PLAYED_SPREAD",
@@ -954,6 +976,8 @@ __all__ = [
     "kit_values_from_table",
     "kit_vector",
     "load",
+    "pellet_descriptor",
+    "pellets_of",
     "played_columns",
     "played_kit_vectors",
     "played_vector",

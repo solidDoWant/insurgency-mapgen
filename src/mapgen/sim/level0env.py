@@ -1676,7 +1676,11 @@ def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any) -> di
     base = hit_model(config.weapon, aim_group=config.aim_group, armours=level0loadout.ARMOUR_ITEMS)
     cat = level0weapons.catalogue()
     model = base._replace(
-        distances=jnp.asarray(cat.distances), damages=jnp.asarray(cat.damages), factors=jnp.asarray(cat.factors)
+        distances=jnp.asarray(cat.distances),
+        damages=jnp.asarray(cat.damages),
+        factors=jnp.asarray(cat.factors),
+        pellet_counts=jnp.asarray(cat.pellets),
+        pellet_axis=jnp.arange(int(cat.pellets.max()), dtype=jnp.int32),
     )
     played = level0loadout.played_columns(config.guns, drawn=True, bursts=config.plays_bursts)
     vectors = jax.vmap(lambda i, f: level0weapons.own_vector(i, f, played, level0loadout.ARMOUR_ITEMS))(index, factors)
@@ -1698,6 +1702,8 @@ def _episode_hits(state: Level0State) -> Any:
     if state.loadout_ammo is None or model is None:
         return model
     model = model._replace(shooter=state.loadout_ammo, armour=model.armours[state.loadout_armour])
+    if model.pellet_counts is not None:
+        model = model._replace(pellet_mask=model.pellet_axis < model.pellet_counts[state.loadout_ammo])
     if state.weapon_factors is None:
         return model
     return model._replace(damage_factor=state.weapon_factors[level0draw.FACTOR_NAMES.index("damage")])
@@ -1951,6 +1957,17 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
             )
         )
     lowering: dict[str, Any] = {} if held.weapon_ready_at is None else {"wall_ahead": _wall_ahead(state, before)}
+    model = _episode_hits(state)
+    if model is not None and model.pellet_counts is not None and state.recoil is not None:
+        # Each pellet slot has its own spread draw from the step's key; the first is the one the single bullet had.
+        lowering["pellet_punch"] = level0recoil.pellets_off(
+            _recoil_table_of(state),
+            state.recoil,
+            jax.random.fold_in(k_learner, 7),
+            applied.crouch,
+            jnp.linalg.norm(state.velocity),
+            len(model.pellet_axis),
+        )
     learner = motor_step(
         held,
         applied,
@@ -1961,7 +1978,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         nowhere,
         no_walk,
         k_learner,
-        hits=_episode_hits(state),
+        hits=model,
         # An ordered peek holds for the order's hold; without orders it holds for the motor's default.
         peek_hold=None if state.order is None else resolved_order(state)[0].primitive_hold,
         **lowering,

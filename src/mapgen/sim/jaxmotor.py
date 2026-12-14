@@ -333,6 +333,11 @@ class HitModel(NamedTuple):
     # With a drawn weapon (else None): the episode's damage factor, applied to a hit's damage before the cap at full
     # health (`mapgen.sim.level0draw.scale_damage`).
     damage_factor: Any = None
+    # With pellets (else None, one bullet a round): the pellets of each shooter row (R), and, for an episode, which of
+    # the `len(pellet_axis)` pellet slots its round fires (`pellet_mask`, set from the picked row).
+    pellet_counts: Any = None
+    pellet_axis: Any = None
+    pellet_mask: Any = None
 
 
 def hit_model(
@@ -395,6 +400,24 @@ def landing_damage(model: HitModel, yaw_offset: Any, pitch_offset: Any, distance
         damage_factor=None if model.damage_factor is None else model.damage_factor[None],
     )
     return jnp.stack([group[0].astype(jnp.float32), lost[0] * model.armour[jnp.maximum(group[0], 0)]])
+
+
+def pellet_sum(each: Any, mask: Any) -> jax.Array:
+    """The hit group and damage (2 floats) of a round of pellets from `each` (P x 2: the `landing_damage` of every
+    pellet slot) and `mask` (P: the slots fired): the damage is the sum over fired pellets, and the group is the
+    first fired pellet that hit one (`bullet_hits.MISS` as a float when none did)."""
+    landed = mask & (each[:, 0] >= 0)
+    first = jnp.argmax(landed)
+    group = jnp.where(jnp.any(landed), each[first, 0], jnp.float32(-1.0))
+    return jnp.stack([group, jnp.sum(jnp.where(mask, each[:, 1], 0.0))]).astype(jnp.float32)
+
+
+def _any_pellet_on_target(box: Any, bullets: Any, pellet_punch: Any, hits: HitModel | None) -> Any:
+    """Whether a bullet of the round is inside the hit box: `box` of the (yaw, pitch) turn of one bullet, over
+    every fired pellet when the model has pellets, else the one bullet."""
+    if pellet_punch is None or hits is None or hits.pellet_mask is None:
+        return box(bullets)
+    return jnp.any(hits.pellet_mask & jax.vmap(box)(pellet_punch))
 
 
 def next_eye(eye: Any, crouched: Any, dt: Any) -> jax.Array:
@@ -626,8 +649,13 @@ def motor_step(  # noqa: PLR0915, PLR0917
     sprint_shoot: Any = False,
     hits: HitModel | None = None,
     peek_hold: Any = None,
+    pellet_punch: Any = None,
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
+
+    With `pellet_punch` (P x 2: the yaw and pitch turn of each pellet slot of a `hits` model with pellets) the round
+    is P pellets, each leaving by its own turn; `hits.pellet_mask` says which slots the weapon fires. The round
+    is on target when any fired pellet is, and its damage is the sum of the pellets' damage.
 
     A peek holds its spot for `peek_hold` seconds (`PEEK_HOLD` when None).
 
@@ -723,8 +751,11 @@ def motor_step(  # noqa: PLR0915, PLR0917
         dpitch = jnp.clip(pitch_l + error[1] - state.pitch, -limit[1], limit[1])
         yaw = jnp.where(turning, state.yaw + dyaw, state.yaw)
         pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
-        on_target = turning & (
-            hit_box_offset(_wrap(yaw_t - yaw - bullets[0]), pitch_t - pitch - bullets[1], distance) <= 1.0
+        on_target = turning & _any_pellet_on_target(
+            lambda b: hit_box_offset(_wrap(yaw_t - yaw - b[0]), pitch_t - pitch - b[1], distance) <= 1.0,
+            bullets,
+            pellet_punch,
+            hits,
         )
         # A pie-corner with nothing to aim at looks along the way.
         path_yaw, _ = look_at(pos, new)
@@ -740,19 +771,28 @@ def motor_step(  # noqa: PLR0915, PLR0917
         change = jnp.where(reacting, 0.0, change)
         yaw = state.yaw + change[0]
         pitch = state.pitch + change[1]
-        on_target = turning & (
-            hit_box_offset(
-                _wrap(yaw_t - (yaw + error[0] + bullets[0])), pitch_t - (pitch + error[1] + bullets[1]), distance
-            )
-            <= 1.0
+        on_target = turning & _any_pellet_on_target(
+            lambda b: (
+                hit_box_offset(_wrap(yaw_t - (yaw + error[0] + b[0])), pitch_t - (pitch + error[1] + b[1]), distance)
+                <= 1.0
+            ),
+            bullets,
+            pellet_punch,
+            hits,
         )
     landing = None
     if hits is not None:
         # Where the round lands, relative to the aim point: the view, the target's aim error and the bullets' turn.
         shot_error = error if intent.view_change is not None else jnp.zeros(2, jnp.float32)
-        yaw_off = _wrap(yaw + shot_error[0] + bullets[0] - yaw_t)
-        pitch_off = pitch + shot_error[1] + bullets[1] - pitch_t
-        landed = landing_damage(hits, yaw_off, pitch_off, distance)
+        if pellet_punch is None or hits.pellet_mask is None:
+            yaw_off = _wrap(yaw + shot_error[0] + bullets[0] - yaw_t)
+            pitch_off = pitch + shot_error[1] + bullets[1] - pitch_t
+            landed = landing_damage(hits, yaw_off, pitch_off, distance)
+        else:
+            yaw_off = _wrap(yaw + shot_error[0] + pellet_punch[:, 0] - yaw_t)
+            pitch_off = pitch + shot_error[1] + pellet_punch[:, 1] - pitch_t
+            each = jax.vmap(lambda y, p: landing_damage(hits, y, p, distance))(yaw_off, pitch_off)
+            landed = pellet_sum(each, hits.pellet_mask)
         shooting = intent.fire & ~sliding & (kind != AIM_NONE)
         landing = jnp.where(shooting, landed, jnp.array([float(-1), 0.0]))
     lean, lean_offsets = None, None
