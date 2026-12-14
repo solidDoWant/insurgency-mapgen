@@ -97,6 +97,7 @@ LEFT_OUT_BRUSH_ENTITIES = frozenset(
         "func_areaportalwindow",
         "func_button",
         "func_clip_vphysics",
+        "func_detail_blocker",
         "func_dustcloud",
         "func_dustmotes",
         "func_illusionary",
