@@ -38,12 +38,14 @@ RULE_TERMS = {
     "fire_on_target": ("shot",),
     "bad_reload_seconds": ("bad_reload",),
     "exposed_seconds": ("exposed",),
+    "sight_after_hold_over_limit": ("exposed",),
 }
 # The training-return rule compares the reward itself with the warm start's: no single term trains it.
 EXEMPT = {"return"}
 SUFFIXES = (
     *("_static", "_moving", "_above", "_below", "_close", "_mid", "_long", "_peek", "_corner"),
     *("_flat", "_slope", "_stairs", "_ladder", "_drop"),
+    *("_crouch_walk", "_crouch_run", "_walk", "_run"),
 )
 
 
