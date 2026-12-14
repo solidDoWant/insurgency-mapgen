@@ -100,10 +100,19 @@ def current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.F
     # The mode whose played columns the checkpoint records; the default when none matches.
     modes: tuple[Literal["off", "aim", "full"], ...] = ("off", "aim", "full")
     guns: Literal["off", "aim", "full"] = next(
-        (m for m in modes if list(level0loadout.played_columns(m)) == played), "off"
+        (
+            m
+            for m in modes
+            if played in (list(level0loadout.played_columns(m)), list(level0loadout.played_columns(m, True)))
+        ),
+        "off",
     )
+    fire_mode = "fire_mode" in layout.get("action_heads", {})
     config = TrainConfig(
         guns=guns,
+        # The fire-mode column follows the crouch column, so a run with the choice has both.
+        fire_mode=fire_mode,
+        crouch=fire_mode,
         senses=observation.get("senses", False),
         weapon_lowering=observation.get("weapon_lowering", False),
         episode_loadout=observation.get("episode_loadout", False),

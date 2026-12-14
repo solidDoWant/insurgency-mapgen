@@ -330,6 +330,10 @@ class Level0Config:
     # that follows its stance, which its sight, its exposure and the target's sight of its head use. Off: its eye
     # is always the standing one.
     crouch: bool = False
+    # Let the learner choose its fire mode (`IntentArrays.burst`): burst for a weapon that has a burst mode, else the
+    # mode it fired in before. Off: a gun fires as it did, and only a burst-only weapon fires bursts. A stage with no
+    # gun ignores it.
+    fire_mode: bool = False
     # Put a low wall (`mapgen.sim.lowcover`) in a corner of every area of the stock-map regions, in the hull
     # field the moves, routes and sight lines read. Off: the maps are as they are. Micro-maps have no field.
     low_cover: bool = False
@@ -380,6 +384,12 @@ class Level0Config:
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
+
+    @property
+    def plays_bursts(self) -> bool:
+        """The episode's weapon can fire bursts: a drawn weapon (the pool holds a burst-only one) or the fire-mode
+        choice."""
+        return self.guns != "off" and (self.draws_weapon or self.fire_mode)
 
     @property
     def draws_weapon(self) -> bool:
@@ -1614,7 +1624,9 @@ def _health_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> d
         "hit_model": model,
         "loadout_ammo": ammo,
         "loadout_armour": armour,
-        "loadout_weapon": jnp.asarray(level0loadout.weapon_vectors(config.weapon, config.gun, config.guns))[ammo],
+        "loadout_weapon": jnp.asarray(
+            level0loadout.weapon_vectors(config.weapon, config.gun, config.guns, config.plays_bursts)
+        )[ammo],
         "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32),
     }
 
@@ -1627,7 +1639,7 @@ def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any) -> di
     model = base._replace(
         distances=jnp.asarray(cat.distances), damages=jnp.asarray(cat.damages), factors=jnp.asarray(cat.factors)
     )
-    played = level0loadout.played_columns(config.guns)
+    played = level0loadout.played_columns(config.guns, config.plays_bursts)
     vectors = jax.vmap(lambda i, f: level0weapons.own_vector(i, f, played, level0loadout.ARMOUR_ITEMS))(index, factors)
     return {
         "hit_model": model,
@@ -1724,6 +1736,11 @@ def _with_switch_history(past: IntentArrays, config: Level0Config) -> IntentArra
     return past if config.launcher is None else past._replace(switch=jnp.ones(past.fire.shape, jnp.bool_))
 
 
+def _with_burst_history(past: IntentArrays, config: Level0Config) -> IntentArrays:
+    """The intent history with a burst column when the learner chooses its fire mode, else without."""
+    return past._replace(burst=jnp.zeros(past.fire.shape, jnp.bool_)) if config.fire_mode else past
+
+
 def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[IntentArrays, IntentArrays, Any]:
     """The new intent history, the intent applied this step (held back by the decision noise) and its lag.
 
@@ -1734,6 +1751,10 @@ def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[
         action = action._replace(lean=None)
     elif action.lean is None:
         action = action._replace(lean=jnp.zeros(state.history.lean.shape[1:], jnp.int32))
+    if state.history.burst is None:
+        action = action._replace(burst=None)
+    elif action.burst is None:
+        action = action._replace(burst=jnp.zeros(state.history.burst.shape[1:], jnp.bool_))
     if state.history.switch is None:
         action = action._replace(switch=None)
     elif action.switch is None:
@@ -2124,6 +2145,7 @@ def _play_step(
             sees=visible & state.has_target,
             key=k_gun,
             switch=applied.switch,
+            burst=False if applied.burst is None else applied.burst,
         )
         recoil, kick = level0recoil.after_shots(
             _recoil_table_of(state),
@@ -2793,8 +2815,11 @@ def _draw(
         target_route=target_route,
         target_next=jnp.zeros(batch, jnp.int32),
         decision_noise=noise,
-        history=_with_switch_history(
-            past if not config.lean else past._replace(lean=jnp.zeros(past.fire.shape, jnp.int32)), config
+        history=_with_burst_history(
+            _with_switch_history(
+                past if not config.lean else past._replace(lean=jnp.zeros(past.fire.shape, jnp.int32)), config
+            ),
+            config,
         ),
         lag=jnp.zeros(batch, jnp.int32),
         centers=centers,

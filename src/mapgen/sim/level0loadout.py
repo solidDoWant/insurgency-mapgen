@@ -60,6 +60,8 @@ _FULL_COLUMNS: Final = (
     "chamber",
     "drop_partial",
 )
+# The burst values, played by a run whose weapons can fire bursts (a drawn weapon or the fire-mode choice).
+_BURST_COLUMNS: Final = ("cycling_burst", "cycling_burst_count", "cycling_burst_delay")
 _PLAYED_BY_MODE: Final = {"off": (), "aim": _AIM_COLUMNS, "full": (*_AIM_COLUMNS, *_FULL_COLUMNS)}
 # Streams of an episode's key.
 _AMMO_STREAM: Final = 1
@@ -75,12 +77,14 @@ def ammo_types() -> list[str]:
     return [w for w in kits.kit_primaries() if weapon_stats.configure(doc, w).weapon_class not in LEFT_OUT_CLASSES]
 
 
-def played_columns(guns: str) -> tuple[str, ...]:
+def played_columns(guns: str, bursts: bool = False) -> tuple[str, ...]:
     """The stat-vector columns (sorted names of `weapon_stats.LAYOUT`) that an episode with `Level0Config.guns`
     set to `guns` plays: the damage columns always, the cycle, spread and recoil from ``aim``, and the magazine,
-    spares, reloads, chamber and partial-magazine drop with ``full``."""
+    spares, reloads, chamber and partial-magazine drop with ``full``. With `bursts` (the episode's weapon can fire
+    bursts) and a gun, the burst flag, rounds and delay too."""
     damage = [n for n in weapon_stats.LAYOUT if n.startswith("damage_")]
-    return tuple(sorted((*damage, *_PLAYED_BY_MODE[guns])))
+    burst = _BURST_COLUMNS if bursts and guns != "off" else ()
+    return tuple(sorted((*damage, *_PLAYED_BY_MODE[guns], *burst)))
 
 
 def _scaled_damage(lost: Any) -> float:
@@ -89,12 +93,12 @@ def _scaled_damage(lost: Any) -> float:
 
 
 @cache
-def weapon_vectors(weapon: str, gun: Gun | None, guns: str) -> np.ndarray:
+def weapon_vectors(weapon: str, gun: Gun | None, guns: str, bursts: bool = False) -> np.ndarray:
     """The stat vector the learner reads for each ammo of `ammo_types()` (one row each, `weapon_stats.LAYOUT`
     order) while it plays `weapon` (with the gun row `gun` in place of its own, as `Level0Config.gun`): the
     played gun's values (`weapon_stats.gun_vector`), and the damage columns of the drawn ammo from the hit model
     (`mapgen.sim.jaxmotor.hit_model`) that lands its rounds, against a standing target aimed at the chest and at
-    the head. Only the columns of `played_columns(guns)` are filled; the others read 0."""
+    the head. Only the columns of `played_columns(guns, bursts)` are filled; the others read 0."""
     from mapgen.sim.jaxmotor import hit_model, landing_damage  # noqa: PLC0415
 
     doc = weapon_stats.load()
@@ -124,7 +128,7 @@ def weapon_vectors(weapon: str, gun: Gun | None, guns: str) -> np.ndarray:
             for distance in weapon_stats.HEAD_RANGES:
                 row[layout.index(f"damage_head_{distance}")] = lost("head", shooter, 0, distance)
             rows.append(row)
-    played_mask = np.isin(np.asarray(layout), played_columns(guns))
+    played_mask = np.isin(np.asarray(layout), played_columns(guns, bursts))
     return np.where(played_mask, np.stack(rows), 0.0).astype(np.float32)
 
 

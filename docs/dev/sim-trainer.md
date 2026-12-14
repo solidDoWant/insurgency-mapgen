@@ -133,6 +133,12 @@ The `crouch` switch (`Level0Config.crouch` and `TrainConfig.crouch`, off by defa
 
 If it is on, the network gets the `LEAN_CHOICES` and then `CROUCH_CHOICES` more choices after the `ACTION` columns (the environment still ignores lean unless its `lean` switch is on). The bot's eye moves between the standing and the crouched height over the times the engine measured: `jaxmotor.CROUCH_SECONDS` to crouch and `jaxmotor.STAND_UP_SECONDS` to stand up. The learner's sight and exposure start from that eye, and the target's sight of the learner's head ends at it, over the cover of the hull field. Nothing in the reward is for a crouch.
 
+### The fire-mode switch
+
+The `fire_mode` switch (`Level0Config.fire_mode` and `TrainConfig.fire_mode`, off by default) lets the level-0 policy choose burst fire. It needs `crouch` in `TrainConfig`, because its column follows the crouch column. If it is on, the network gets `FIRE_MODE_CHOICES` more choice after the crouch one. A set bit asks for burst. A clear bit asks for the weapon's other mode, which fires every fire cycle while the trigger is held. A weapon with no burst mode ignores the bit. A weapon with burst as its only mode (the drawn `weapon_beretta93r`) fires bursts whatever the bit says, and with the switch off. A stage with no gun ignores the switch. See [Burst fire](../design/game-mechanics.md#burst-fire) for the rules.
+
+A run with the switch records `fire_mode` in the action heads of its checkpoint fingerprint. A run with a gun and a drawn weapon, or with the switch, also plays the burst columns of the stat vector (`weapon_played_columns`).
+
 ### The weapon-lowering switch
 
 The `weapon_lowering` switch (`Level0Config.weapon_lowering`, off by default) models the game's forced weapon lowering for the learner. With it off, the motor states have no lowering fields, so the motor, its outputs and its compiled programs are as they were before, and a run gives the same bytes. Do not turn it on for training until the training-changing work is allowed.

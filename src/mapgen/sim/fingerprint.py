@@ -131,6 +131,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             "choices": trainer.CHOICES,
             "lean": trainer.LEAN_CHOICES,
             "crouch": trainer.CROUCH_CHOICES,
+            # Only a run with the choice records the key, so a checkpoint of an older run compares as it did.
+            **({"fire_mode": trainer.FIRE_MODE_CHOICES} if config.fire_mode else {}),
         },
     }
     if config.launcher is not None:
@@ -151,7 +153,9 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             layout["observation"]["weapon_held_out"] = sorted(level0draw.DrawConfig().held_out)
             layout["observation"]["weapon_perturbation"] = list(drawn.perturbation)
         # The columns the run's gun mode fills: a checkpoint that read 0 in a column cannot read it filled.
-        layout["observation"]["weapon_played_columns"] = list(level0loadout.played_columns(config.guns))
+        layout["observation"]["weapon_played_columns"] = list(
+            level0loadout.played_columns(config.guns, config.weapon_draw or config.fire_mode)
+        )
     if throw_head:
         layout["action_heads"]["throw"] = {"outputs": grenadestage.ACTIONS, "features": grenadestage.THROW_FEATURES}
     if params is not None:

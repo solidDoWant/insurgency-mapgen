@@ -201,6 +201,9 @@ class IntentArrays(NamedTuple):
     # The bot asks to put its launcher away or take it out again (`Level0Config.launcher`); `None` (no leaves): no
     # switch asked, the same compiled code as before.
     switch: Any = None
+    # The bot asks for burst fire (`Level0Config.fire_mode`); a weapon with no burst mode ignores it. `None` (no
+    # leaves): no ask, the same compiled code as before.
+    burst: Any = None
 
 
 def idle_intents(players: int) -> IntentArrays:

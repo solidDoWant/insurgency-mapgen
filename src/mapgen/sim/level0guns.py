@@ -103,7 +103,7 @@ def initial(gun: Gun, batch: int) -> tuple[GunTables, dict[str, Any]]:
     # Evaluated at once even inside a jitted reset: the catalogue is built from constants on the host.
     with jax.ensure_compile_time_eval():
         tables = gun_tables([gun])
-        state = gun_state([gun], tables, batch)
+        state = gun_state([gun], tables, batch, bursting=True)
         return tables, {name: jnp.asarray(value) for name, value in state.items()}
 
 
@@ -153,9 +153,12 @@ def tick(
     sees: Any,
     key: Any,
     switch: Any = None,
+    burst: Any = False,
 ) -> tuple[dict[str, Any], Any]:
     """One step of an episode's gun (an agent axis of 1). `firing`: the trigger is held; `reload`: the bot asks for
     a reload; `sees`: the target is in sight. `unlimited` (the ``aim`` mode) keeps the gun full and unreloading.
+    `burst`: the bot asks for burst mode (a weapon with no burst mode ignores it, a burst-only weapon needs no ask; see
+    `mapgen.sim.jaxguns`).
     `switch` (a gun with a launcher, `with_launcher`) is a level: whether the bot wants the launcher out (None: it
     stays as it is). A change of level makes the gun wait the switch time (at least what it already waited). While
     the launcher is away nothing fires, no reload starts and a reload under way does not advance; the step that
@@ -184,6 +187,7 @@ def tick(
         noise=_NOISE,
         reload_request=reload[None],
         auto_reload=jnp.zeros(1, jnp.bool_),
+        burst=jnp.asarray(burst)[None],
     )
     full = tables.magazine[g["kit"]]
     kept = {

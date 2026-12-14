@@ -2339,7 +2339,7 @@
       "armour_stomach",
       "armour_head"
     ],
-    "version": 3,
+    "version": 4,
     "weapon": [
       "class_rifle_automatic_fire",
       "class_rifle_controlled_fire",
@@ -2391,6 +2391,8 @@
       "recoil_crouch_at_640",
       "aimed_zoom",
       "rack",
+      "cycling_burst_count",
+      "cycling_burst_delay",
       "fire_semi",
       "fire_full",
       "chamber",
@@ -2419,8 +2421,6 @@
       "cycling_automatic",
       "cycling_semi",
       "cycling_burst",
-      "cycling_burst_count",
-      "cycling_burst_delay",
       "cycling_bolt",
       "cycling_pump",
       "cycling_round_by_round",
@@ -2441,6 +2441,16 @@
       "hi": 11.430052,
       "kind": "log1p",
       "lo": 1.091309
+    },
+    "cycling_burst_count": {
+      "hi": 3.0,
+      "kind": "linear",
+      "lo": 0.0
+    },
+    "cycling_burst_delay": {
+      "hi": 0.22,
+      "kind": "linear",
+      "lo": 0.0
     },
     "fire_cycle": {
       "hi": 1.7677,
@@ -8257,6 +8267,7 @@
           0.12,
           0.12
         ],
+        "burst_delay": 0.22,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -8749,6 +8760,7 @@
           0.18,
           0.18
         ],
+        "burst_delay": 0.22,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -9400,6 +9412,7 @@
       "values": {
         "ammo_clip/clip_default": 6.0,
         "ammo_clip/clip_max_rounds": 1.0,
+        "burst_delay": 0.22,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -9431,6 +9444,7 @@
       "values": {
         "ammo_clip/clip_default": 6.0,
         "ammo_clip/clip_max_rounds": 1.0,
+        "burst_delay": 0.22,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -9462,6 +9476,7 @@
       "values": {
         "ammo_clip/clip_default": 6.0,
         "ammo_clip/clip_max_rounds": 1.0,
+        "burst_delay": 0.22,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [
@@ -11103,6 +11118,7 @@
           0.4,
           0.4
         ],
+        "bursts": 1.0,
         "fov/fov_plr_ironsight": -25.0,
         "recoil/recoil_additional_rest_per_shot": 2.5,
         "recoil/recoil_aim_punch": [

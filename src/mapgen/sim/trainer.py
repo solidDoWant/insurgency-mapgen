@@ -244,6 +244,9 @@ CROUCH_CHOICES: Final = 1
 SWITCH_CHOICES: Final = 1
 # The extra inputs of `TrainConfig.launcher`: the launcher is out, and a switch is still under way.
 LAUNCHER_FEATURES: Final = 2
+# The fire-mode choice a policy with `fire_mode` on also makes, after the crouch column: burst (set) or the weapon's
+# other mode (clear). A weapon with one mode ignores it.
+FIRE_MODE_CHOICES: Final = 1
 LOG_2PI_E: Final = math.log(2 * math.pi * math.e)
 
 
@@ -516,6 +519,9 @@ class TrainConfig(BaseModel):
     # Let the bot crouch (`Level0Config.crouch`): the network gets the `LEAN_CHOICES` and `CROUCH_CHOICES` more
     # choices. Off by default.
     crouch: bool = False
+    # Let the bot choose burst or its weapon's other fire mode (`Level0Config.fire_mode`): the network gets
+    # `FIRE_MODE_CHOICES` more choices after the crouch one, so it needs `crouch` and a gun. Off by default.
+    fire_mode: bool = False
     # Put low cover on the stock-map regions (`Level0Config.low_cover`). Off by default.
     low_cover: bool = False
     start_rounds: float = Field(default=0.0, ge=0.0, le=1.0)
@@ -610,6 +616,12 @@ class TrainConfig(BaseModel):
     # The level-2 run (`curriculum: level2`): the lower levels it plays over, `level1` and `level0`, each `scripted` or
     # a mapping with the `path` and `sha256` of a checkpoint (`mapgen.sim.level2pin`).
     level2: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _fire_mode_follows_crouch(self) -> TrainConfig:
+        if self.fire_mode and not self.crouch:
+            raise ValueError("fire_mode needs crouch: its column follows the crouch column")
+        return self
 
     @model_validator(mode="after")
     def _one_region_folder(self) -> TrainConfig:
@@ -834,7 +846,8 @@ def to_intent(obs: Observation, action: Any, *, crouch: bool = True) -> IntentAr
     for a lean left and a lean right (both or neither: upright); the environment drops a lean unless its `lean`
     switch is on. One more after those (`CROUCH_CHOICES`) asks to crouch (read only with `crouch` on: a policy with
     a launcher but no crouch has the column and the motor never sees it), and one more (`SWITCH_CHOICES`) asks for
-    the launcher out (set) or away (clear). The usual `ACTION` columns decode as before.
+    the launcher out (set) or away (clear), and one more (`FIRE_MODE_CHOICES`) asks for burst fire; the environment
+    drops that unless its `fire_mode` switch is on. The usual `ACTION` columns decode as before.
     """
     lean = None
     if action.shape[1] >= ACTION + LEAN_CHOICES:
@@ -844,6 +857,8 @@ def to_intent(obs: Observation, action: Any, *, crouch: bool = True) -> IntentAr
     crouch_bit = action[:, ACTION + LEAN_CHOICES] > 0.5 if asked_crouch else None
     switch_at = ACTION + LEAN_CHOICES + CROUCH_CHOICES
     switch = action[:, switch_at] > 0.5 if action.shape[1] > switch_at else None
+    mode_at = switch_at + SWITCH_CHOICES
+    burst = action[:, mode_at] > 0.5 if action.shape[1] > mode_at else None
     batch = action.shape[0]
     point = obs.position + action[:, :MOVE] * SCALE
     peek, pie = action[:, GAUSSIAN + 1] > 0.5, action[:, GAUSSIAN + 2] > 0.5
@@ -861,6 +876,7 @@ def to_intent(obs: Observation, action: Any, *, crouch: bool = True) -> IntentAr
         lean=lean,
         **({} if crouch_bit is None else {"crouch": crouch_bit}),
         switch=switch,
+        **({} if burst is None else {"burst": burst}),
     )
 
 
@@ -959,6 +975,8 @@ def extra_choices(config: TrainConfig) -> int:
     with `crouch` those and the crouch one (the lean columns stay, so the crouch column has one place). With a
     `launcher` all of those columns and the switch one, so the switch column has one place; `to_intent` reads the
     crouch column only with `crouch` on."""
+    if config.fire_mode:
+        return LEAN_CHOICES + CROUCH_CHOICES + SWITCH_CHOICES + FIRE_MODE_CHOICES
     if config.launcher is not None:
         return LEAN_CHOICES + CROUCH_CHOICES + SWITCH_CHOICES
     if config.crouch:
@@ -1346,6 +1364,7 @@ class Trainer:
             bot_collision=c.bot_collision,
             urgency_value=self.exam_urgency,
             crouch=c.crouch,
+            fire_mode=c.fire_mode,
             low_cover=c.low_cover,
             launcher=c.launcher,
             start_rounds=c.start_rounds,
@@ -1391,6 +1410,7 @@ class Trainer:
             order_stage="movement" if c.stage == "movement" else "aim",
             bot_collision=c.bot_collision,
             crouch=c.crouch,
+            fire_mode=c.fire_mode,
             low_cover=c.low_cover,
             launcher=c.launcher,
             start_rounds=c.start_rounds,
@@ -1478,6 +1498,7 @@ class Trainer:
             order_stage="movement" if c.stage == "movement" else "aim",
             bot_collision=c.bot_collision,
             crouch=c.crouch,
+            fire_mode=c.fire_mode,
             low_cover=c.low_cover,
             launcher=c.launcher,
             start_rounds=c.start_rounds,

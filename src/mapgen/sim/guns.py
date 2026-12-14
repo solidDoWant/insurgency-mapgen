@@ -78,6 +78,10 @@ class Gun:
 
     `drop_partial`: a magazine reload throws the old magazine away with its rounds instead of keeping it
     (the ``weapon_mod_speed_reload`` upgrade, `with_upgrade`).
+
+    `burst_rounds`: the rounds one trigger pull fires in burst mode (0: the weapon has no burst mode), and
+    `burst_delay` the seconds from its last round until the next burst may start. `burst_only`: burst is the
+    weapon's only fire mode. See `mapgen.sim.jaxguns` for how a burst plays.
     """
 
     cycle: float | None
@@ -99,6 +103,9 @@ class Gun:
     rack: float | None = None
     draw: float | None = None
     drop_partial: bool = False
+    burst_rounds: int = 0
+    burst_delay: float = 0.0
+    burst_only: bool = False
 
     def missing(self) -> tuple[str, ...]:
         """The fields the engagement model needs that are not measured yet."""
@@ -240,6 +247,11 @@ MEASURED.update({weapon: replace(gun, draw=_DRAWS[weapon]) for weapon, gun in ME
 TABLE_FILE: Final = Path(__file__).with_name("weapon_stats.json")
 
 
+# The engine's defaults of the weapon keys ``bursts`` and ``burst_delay`` (`weaponDefinition_t::InitFromKV`).
+ENGINE_BURSTS: Final = 2
+ENGINE_BURST_DELAY: Final = 0.1
+
+
 def table_row(doc: Mapping[str, Any], weapon: str) -> Gun:
     """The row of `weapon` from the stat table `doc`: the fire cycle, magazine, spares and kind of reload
     (``ballistics/singlereload``) from the table's theater, and the engine-measured fields of `MEASURED`. A pump or
@@ -257,12 +269,18 @@ def table_row(doc: Mapping[str, Any], weapon: str) -> Gun:
         got = values.get(key)
         return int(got) if isinstance(got, float | int) else None
 
+    modes = doc["weapons"][weapon]["fire_modes"]
+    bursts = "burst" in modes
     return replace(
         own,
         cycle=60.0 / rpm if rpm > 0 else own.cycle,
         magazine=count("ammo_clip/clip_max_rounds"),
         spares=count("ammo_clip/clip_default"),
         round_by_round=feed,
+        # The first round of a burst and `bursts` more (engine default 2), then `burst_delay` (engine default 0.1 s).
+        burst_rounds=1 + int(values.get("bursts", ENGINE_BURSTS)) if bursts else 0,
+        burst_delay=float(values.get("burst_delay", ENGINE_BURST_DELAY)) if bursts else 0.0,
+        burst_only=modes == ["burst"],
     )
 
 

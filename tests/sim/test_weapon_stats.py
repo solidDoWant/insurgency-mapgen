@@ -426,6 +426,8 @@ LAYOUT = (
     "recoil_crouch_at_640",
     "aimed_zoom",
     "rack",
+    "cycling_burst_count",
+    "cycling_burst_delay",
     "fire_semi",
     "fire_full",
     "chamber",
@@ -454,8 +456,6 @@ LAYOUT = (
     "cycling_automatic",
     "cycling_semi",
     "cycling_burst",
-    "cycling_burst_count",
-    "cycling_burst_delay",
     "cycling_bolt",
     "cycling_pump",
     "cycling_round_by_round",
@@ -658,7 +658,8 @@ def test_the_mechanic_descriptors_are_in_the_layout_and_zero(doc: dict[str, Any]
     vector = ws.vector(doc, "weapon_testrifle", ["underbarrel_test"])
     for block, names in ws.DESCRIPTOR_BLOCKS:
         for name in names:
-            assert _at(vector, f"{block}_{name}") == 0.0
+            # The burst flag is played, so it reads -1 for a weapon with no burst mode.
+            assert _at(vector, f"{block}_{name}") == (-1.0 if (block, name) == ("cycling", "burst") else 0.0)
     assert len(vector) == len(ws.LAYOUT) == len(set(ws.LAYOUT))
 
 
