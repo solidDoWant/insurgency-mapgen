@@ -40,7 +40,7 @@ A cell gives the value, or one of these words:
 
 - `unset`: the theater does not set the key, so the engine default applies.
 - `no definition`: the theater does not define the weapon, ammo or explosive.
-- `not read`: the report of the theater is older than report schema 2, which reads the player block, the `sway` block and vectors such as `ballistics/spread`.
+- `not read`: the report of the theater does not read this key. An older report may lack the key because its schema is older (report schema 2 added the player block, the `sway` block and vectors such as `ballistics/spread`) or because the key was added to the list later (the `areadamage*` keys are not read in the stock report).
 
 For a `weapon_ammo` line, the cell also names the ammo type that the weapon uses in that theater.
 
@@ -1176,12 +1176,12 @@ All numbers are in the theater explosives block, key `<entity>/<key>`. Keys: `De
 | C4 and IED (`grenade_c4`, `grenade_ied`) | 380 | 1200 | 0.5 | Penetration radius 240. |
 | Flash (`grenade_m84`) | 6 | 1500 | 1.8 | Flash lasts 12 s (`DetonateFlashDuration`). |
 | Smoke (`grenade_m18`) | none | n/a | 3.5 | The theater has no cloud duration; it sets the fuse (3.5 s) and the particle system `smokegrenade`, and the cloud is that particle system (`particles/ins_smokegrenade.pcf`). The cloud is dense for about 20 s after detonation and gone by about 27 s, so about 30 s after the throw. The 40 mm smoke (`grenade_m203_smoke`; `grenade_gp25_smoke` imports it; fuse 0, detonates on impact, particle `m203_smokegrenade`) is full for 15 s and gone by 50 s. The `gg2_bot_smoke_suppress` default is 18 s (cvar `sm_bot_smoke_suppress_smoke_life`, not the game value). |
-| Molotov (`grenade_molotov`) | 100 | 240 | 0 | Fire area radius 240 to 260 (`AreaDamageMinRadius`, `AreaDamageMaxRadius`). |
-| Incendiary (`grenade_anm14`) | 100 | 240 | 1.8 | Fire area radius 120 to 160. |
-| 40 mm incendiary (`grenade_m203_incid`) | 100 | 300 | 0 | |
+| Molotov (`grenade_molotov`) | 100 | 240 | 0 | Burns 15 s (`AreaDamageTime`). The fire starts at radius 240 and grows to 260 over 9 s (`AreaDamageMinRadius`, `AreaDamageMaxRadius`, `AreaDamageGrowSpeed`), and every 0.44 s (`AreaDamageFrequency`) deals 18 (`AreaDamageAmount`) times one minus the distance over the radius; nothing at the radius. |
+| Incendiary (`grenade_anm14`) | 100 | 240 | 1.8 | Burns 15 s. Radius 120 to 160 over 20 s; 76 every 0.38 s. |
+| 40 mm incendiary (`grenade_m203_incid`) | 100 | 300 | 0 | Same fire values as the incendiary. |
 | 40 mm HE fired by the GP-25 and M203 (`grenade_m203_he`) and the M79 (`grenade_m79`) | 170 | 600 | 0 (impact) | `ArmDelay` 0.12 s (360 units at start speed 3000; whether the delay counts from the launch is unconfirmed). Carried 5 rounds. The GP-25 rows (`weapon_m203_he+underbarrel_gp25_he`) attach `weapon_m203_he` and fire `grenade_m203_he` with no `explosive_override`; the GP-25 sits on the AK-74 and AKM; the M79 is a standalone weapon (1-round clip, 6 clips at spawn, 9 at most). |
 | 40 mm smoke (`grenade_m203_smoke`, `grenade_m79_smoke`; `grenade_gp25_smoke` is defined but no table row fires it) | none | n/a | 0 (impact) | The server theater sets `ArmDelay` 0, which overrides the 0.06 in the TUG base theater, so the round arms at once. The GP-25 smoke rows attach `weapon_m203_smoke` and fire `grenade_m203_smoke`. Start speed 3000, carried 5. |
-| M79 napalm (`grenade_m79_napalm`) | 200 | 550 | 0 (impact) | Start speed 2000, arms at once, burns (`AreaDamage*` keys). The magazine upgrade gives 2 rounds. |
+| M79 napalm (`grenade_m79_napalm`) | 200 | 550 | 0 (impact) | Start speed 2000, arms at once, burns 15 s (`AreaDamage*` keys): radius 240 to 260 over 5 s, 17 every 0.44 s. The magazine upgrade gives 2 rounds. |
 | Enfield rifle grenade (`grenade_rifle_enfield`) | 120 | 750 | 0 (impact) | Start speed 2500, no arming delay, carried 5. Underbarrel on the Enfield. |
 | Friendly fire | Explosives hurt teammates (`mp_friendlyfire_explosives 1`). | server cfg | | |
 
@@ -1549,6 +1549,7 @@ The engine check of the operator (builder `sha-8d21b765e8f9`) measured drops and
 | Same values, magazine layout, `fullest` rule, `chambered_round` | `measure14` | `sha-807b311` | `measure.json`, `game.log` |
 | Racking | seventh rack run | `sha-b09c88812625` | `measure.json`, `engine-measure-1.log`, `engine-measure-2.log` in `/workspace/ops-logs/997/run7/` |
 | Drops and pickups | engine check `build-01M95CKTFXA9QDE78YC71W8QQ6` | `sha-8d21b765e8f9` | `measure.json`, `engine-pickup.log` in `/workspace/ops-logs/1018/run1/` |
+| Fire: 15 s, 18 per 0.44 s and 76 per 0.38 s, growth, linear falloff, no armour effect, 75 dB heard to 2500 units | the owner's in-game measurements on the explosives issue (#3110) | n/a | the issue comment |
 
 ## Pending values
 

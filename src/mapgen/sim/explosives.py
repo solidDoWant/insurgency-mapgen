@@ -33,7 +33,7 @@ from mapgen.model.navgraph import GRAVITY
 from mapgen.sim import theater_values
 from mapgen.sim.map import SimMap, SimMapError, eye_height
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 EXPLOSIVE_DEFINITIONS: Final = (
     "grenade_anm14",
     "grenade_c4",
@@ -111,6 +111,16 @@ def throw_speed(values: Mapping[str, object] | None = None) -> Fact:
 def blast_radii(facts: Mapping[str, Mapping[str, Fact]]) -> tuple[float, ...]:
     """The sorted distinct blast radii of the facts."""
     return tuple(sorted({f["radius"].value for f in facts.values() if "radius" in f}))
+
+
+def fire_radii(values: Mapping[str, object]) -> tuple[float, ...]:
+    """The distinct full-size radii of the fires of the TUG theater (`areadamagemaxradius`), sorted."""
+    found = {
+        fact.value
+        for definition in theater_values.AREA_DAMAGE_DEFINITIONS
+        if (fact := read_fact(values, "explosives", definition, "areadamagemaxradius", "tug")) is not None
+    }
+    return tuple(sorted(found))
 
 
 def _unpack(matrix: npt.NDArray[np.uint8], count: int) -> npt.NDArray[np.bool_]:
@@ -200,9 +210,10 @@ class ExplosiveTables:
 
 
 def build_tables(sim: SimMap, mesh: CollisionMesh, values: Mapping[str, object] | None = None) -> ExplosiveTables:
-    """The tables of `sim`: one blast matrix for each radius of the stock facts, and the throw matrix."""
+    """The tables of `sim`: one blast matrix for each radius of the stock facts and each full fire radius, and the
+    throw matrix."""
     document = theater_values.load() if values is None else values
-    radii = blast_radii(explosive_facts(document))
+    radii = tuple(sorted({*blast_radii(explosive_facts(document)), *fire_radii(document)}))
     speed = throw_speed(document).value
     return ExplosiveTables(
         sim.nav_sha256,
@@ -280,6 +291,7 @@ __all__ = [
     "blast_radii",
     "build_tables",
     "explosive_facts",
+    "fire_radii",
     "read_tables",
     "tables_path",
     "throw_reach",

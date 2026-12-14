@@ -186,7 +186,7 @@ def test_a_tick_deals_the_amount_less_the_share_of_the_radius_the_victim_is_away
 
 def test_the_core_burns_by_the_distance_from_the_centre_in_ticks_of_the_theater_spacing() -> None:
     values = FireValues(
-        radius=200.0, start_radius=200.0, spread_seconds=1.0, lifetime=2.0, tick_seconds=0.5, damage=20.0
+        radius=260.0, start_radius=260.0, spread_seconds=1.0, lifetime=2.0, tick_seconds=0.5, damage=20.0
     )
     batch, _ = _fire((1, 6), values)
     health = []
@@ -198,15 +198,15 @@ def test_the_core_burns_by_the_distance_from_the_centre_in_ticks_of_the_theater_
     assert drops == [0.0] * 4 + [20.0] * 5 + [40.0]
 
 
-def test_the_core_halves_a_tick_for_a_victim_half_the_radius_from_the_centre() -> None:
-    # Area 8 is 200 units from area 6, where the fire is lit: half of a 400 unit radius.
+def test_the_core_scales_a_tick_by_the_share_of_the_radius_the_victim_is_from_the_centre() -> None:
+    # Area 8 is 200 units from area 6, where the fire is lit.
     values = FireValues(
-        radius=400.0, start_radius=400.0, spread_seconds=1.0, lifetime=1.0, tick_seconds=0.5, damage=20.0
+        radius=260.0, start_radius=260.0, spread_seconds=1.0, lifetime=1.0, tick_seconds=0.5, damage=20.0
     )
     batch, _ = _fire((1, 8), values)
     for _ in range(5):
         batch.step()
-    assert _health(batch)[1] == pytest.approx(90.0)
+    assert _health(batch)[1] == pytest.approx(100.0 - 20.0 * (1.0 - 200.0 / 260.0))
 
 
 def test_two_fires_from_one_throw_slot_burn_at_once() -> None:
@@ -355,3 +355,94 @@ def test_a_throw_at_the_nearest_enemy_is_not_made_with_no_enemy_alive() -> None:
         batch.step()
     assert (np.asarray(batch.state["fire_start"]) < 0).all(), "no fire was lit"
     assert np.asarray(batch.state["explosive_count"]).tolist() == before.tolist(), "the grenade was not spent"
+
+
+def _spaced_corridor(gap: float) -> Any:
+    """The corridor with its areas `gap` units apart, so a fire in one area is `gap` units from the next."""
+    from dataclasses import replace as replace_  # noqa: PLC0415
+
+    sim = corridor_map()
+    areas = []
+    for a in sim.areas:
+        x = (a.id - 1) * gap
+        corners = ((x - 50, 0.0, 0.0), (x + 50, 0.0, 0.0), (x + 50, 100.0, 0.0), (x - 50, 100.0, 0.0))
+        areas.append(replace_(a, center=(x, 50.0, 0.0), corners=corners))
+    return replace_(sim, areas=tuple(areas))
+
+
+def test_a_fire_burns_an_agent_in_an_area_between_the_blast_radius_and_the_full_fire_radius() -> None:
+    # The molotov blast radius is 240 and its fire grows to 260: an agent 250 units away burns once the fire is
+    # full size, and not before.
+    values = FireValues(
+        radius=260.0, start_radius=260.0, spread_seconds=0.1, lifetime=1.0, tick_seconds=0.1, damage=10.0
+    )
+    command = ExplosiveCommand(0, 1, 0, "fire", 6)
+    batch, _ = _batch(
+        "jax", _spaced_corridor(250.0), (1, 7), [{"fire": 1}, {}], [command], features=FIRE_ON, fire_values=values
+    )
+    batch.step()
+    assert _health(batch)[1] == pytest.approx(100.0 - 10.0 * (1.0 - 250.0 / 260.0))
+    narrow = replace(values, radius=240.0, start_radius=240.0)
+    batch, _ = _batch(
+        "jax", _spaced_corridor(250.0), (1, 7), [{"fire": 1}, {}], [command], features=FIRE_ON, fire_values=narrow
+    )
+    batch.step()
+    assert _health(batch)[1] == 100.0, "250 units is beyond a radius of 240"
+
+
+def test_each_fire_kind_burns_by_its_own_values() -> None:
+    molotov = FireValues(
+        radius=260.0, start_radius=260.0, spread_seconds=0.1, lifetime=3.0, tick_seconds=0.5, damage=20.0
+    )
+    incendiary = FireValues(
+        radius=160.0, start_radius=160.0, spread_seconds=0.1, lifetime=3.0, tick_seconds=0.1, damage=7.0
+    )
+    both = {"fire": molotov, "incendiary": incendiary}
+    batch, _ = _batch(
+        "jax", corridor_map(), (1, 6), [{"fire": 1}, {}], [ExplosiveCommand(0, 1, 0, "fire", 6)],
+        features=FIRE_ON, fire_values=both,
+    )  # fmt: skip
+    for _ in range(5):
+        batch.step()
+    assert _health(batch)[1] == pytest.approx(80.0), "one tick of 20 in the first half second"
+    fuse = round(explosives.explosive_facts()["grenade_anm14"]["fuse"].value / TICK)
+    batch, _ = _batch(
+        "jax", corridor_map(), (1, 6), [{"incendiary": 1}, {}], [ExplosiveCommand(0, 1, 0, "incendiary", 6)],
+        features=FIRE_ON, fire_values=both,
+    )  # fmt: skip
+    for _ in range(fuse + 1):
+        batch.step()
+    assert _health(batch)[1] == pytest.approx(93.0), "a tick of 7 each simulation tick"
+    # The incendiary's radius is 160: area 8 is 200 units from area 6, beyond it.
+    batch, _ = _batch(
+        "jax", corridor_map(), (1, 8), [{"incendiary": 1}, {}], [ExplosiveCommand(0, 1, 0, "incendiary", 6)],
+        features=FIRE_ON, fire_values=both,
+    )  # fmt: skip
+    for _ in range(fuse + 5):
+        batch.step()
+    assert _health(batch)[1] == 100.0
+
+
+def test_the_default_fire_values_are_the_theaters_for_each_kind() -> None:
+    command = ExplosiveCommand(0, 1, 0, "fire", 6)
+    _, hook = _batch("jax", corridor_map(), (1, 6), [{"fire": 1}, {}], [command], features=FIRE_ON)
+    fire, incendiary = hook.fire_values["fire"], hook.fire_values["incendiary"]
+    assert (fire.damage, fire.tick_seconds, fire.start_radius, fire.radius, fire.spread_seconds, fire.lifetime) == (
+        18.0, 0.44, 240.0, 260.0, 9.0, 15.0,
+    )  # fmt: skip
+    assert (
+        incendiary.damage,
+        incendiary.tick_seconds,
+        incendiary.start_radius,
+        incendiary.radius,
+        incendiary.spread_seconds,
+        incendiary.lifetime,
+    ) == (76.0, 0.38, 120.0, 160.0, 20.0, 15.0)
+
+
+def test_the_fire_sound_is_75_db_and_is_heard_to_2500_units() -> None:
+    from mapgen.sim.fireperception import hearing_range  # noqa: PLC0415
+
+    values = _read("grenade_molotov")
+    assert values.sound_db == 75.0
+    assert float(hearing_range(values.sound_db)) == 2500.0

@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.explosive_use import FIRE_KINDS, ExplosiveFeatures, ticks
+from mapgen.sim.explosive_use import FIRE, FIRE_KINDS, INCENDIARY, ExplosiveFeatures, ticks
 from mapgen.sim.fire import FireValues
 from mapgen.sim.level1env import Level1Config, Level1Env, Level1EnvError
 from mapgen.sim.level1learned import flat_input
@@ -70,7 +70,9 @@ def _env(
     return env
 
 
-def _light(env: Level1Env, offset: tuple[float, float, float], *, since: int = 0, elsewhere: bool = False) -> None:
+def _light(
+    env: Level1Env, offset: tuple[float, float, float], *, since: int = 0, elsewhere: bool = False, kind: int = FIRE
+) -> None:
     """Start a fire `offset` from the first learner of every round `since` ticks ago, in the learner's area or
     (`elsewhere`) in the next one."""
     state = env.batch.state
@@ -84,6 +86,7 @@ def _light(env: Level1Env, offset: tuple[float, float, float], *, since: int = 0
     areas = np.zeros(start.shape, np.int32)
     areas[:, 0, 0] = (area + 1) % len(env.batch.geometry.ids) if elsewhere else area
     state["fire_center"], state["fire_start"], state["fire_area"] = (jnp.asarray(v) for v in (centre, start, areas))
+    state["fire_kind"] = jnp.full_like(state["fire_kind"], kind)
 
 
 def test_the_rows_are_absent_unless_switched_on_and_the_input_width_follows() -> None:
@@ -247,3 +250,29 @@ def test_a_fire_in_another_area_is_seen_when_that_area_sees_it() -> None:
     env = _env()
     _light(env, (300.0, 0.0, 0.0), elsewhere=True)
     assert np.asarray(env.observation().flame_seen_known)[:, 0, 0].all()
+
+
+def _two_kinds(env: Level1Env) -> None:
+    """A molotov that is short-lived (5 ticks) and quiet, an incendiary that is long-lived and loud."""
+    base = {"radius": 240.0, "start_radius": 240.0, "spread_seconds": 1.0, "tick_seconds": 0.5, "damage": 10.0}
+    assert env._explosives is not None
+    env._explosives.fire_values = {
+        "fire": FireValues(lifetime=0.5, sound_db=55.0, **base),
+        "incendiary": FireValues(lifetime=20.0, sound_db=75.0, **base),
+    }
+
+
+@pytest.mark.parametrize(("kind", "present"), [(FIRE, False), (INCENDIARY, True)])
+def test_each_fire_kind_burns_for_its_own_lifetime(kind: int, present: bool) -> None:
+    env = _env()
+    _two_kinds(env)
+    _light(env, (100.0, 0.0, 0.0), since=7, kind=kind)
+    assert bool(np.asarray(env.observation().flame_seen_known)[:, 0, 0].all()) is present
+
+
+@pytest.mark.parametrize(("kind", "present"), [(FIRE, False), (INCENDIARY, True)])
+def test_each_fire_kind_is_heard_at_its_own_sound_level(kind: int, present: bool) -> None:
+    env = _env(hidden=True)
+    _two_kinds(env)
+    _light(env, (1000.0, 0.0, 0.0), elsewhere=True, kind=kind)
+    assert bool(np.asarray(env.observation().flame_heard_known)[:, 0, 0].all()) is present

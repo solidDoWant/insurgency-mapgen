@@ -34,7 +34,9 @@ AREA_DAMAGE_KEYS: Final = {
     "spread_seconds": "areadamagegrowspeed",
     "damage": "areadamageamount",
 }
-THEATER: Final = "the TUG theater of the server"
+# The server's entry theater sets AreaDamage* only for its white-phosphorus artillery rounds and leaves the molotov and
+# the AN-M14 alone, so the values of the TUG 3.9 weapon theater are the ones the server plays.
+THEATER: Final = "the TUG 3.9 weapon theater, which the server's entry theater leaves alone for these grenades"
 OPERATOR: Final = "the operator's reading of the server (the fire mechanics comment on the explosives issue)"
 SOURCES: Final = {
     **{name: f"{THEATER}: explosives/<definition>/{key}" for name, key in AREA_DAMAGE_KEYS.items()},

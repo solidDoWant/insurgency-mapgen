@@ -295,9 +295,12 @@ class ExplosiveSettings:
         self.fuse = tuple(f["fuse"].value if "fuse" in f else 0.0 for f in fact)
         self.radius = tuple(f["radius"].value if "radius" in f else 0.0 for f in fact)
         self.damage = tuple(f["damage"].value if "damage" in f else 0.0 for f in fact)
-        for kind in (FRAG, LAUNCHER, FLASH, *([FIRE, INCENDIARY] if self.features.fire else [])):
-            if self.radius[kind] > 0 and self.radius[kind] not in tables.radii:
-                raise SimCoreError(f"the blast tables hold no radius {self.radius[kind]} for {self.kinds[kind]}")
+        wanted = {kind: self.radius[kind] for kind in (FRAG, LAUNCHER, FLASH)}
+        if self.features.fire:
+            wanted |= {FIRE: self.fire_values["fire"].radius, INCENDIARY: self.fire_values["incendiary"].radius}
+        for kind, radius in wanted.items():
+            if radius > 0 and radius not in tables.radii:
+                raise SimCoreError(f"the blast tables hold no radius {radius} for {self.kinds[kind]}")
 
     def command_table(self, rounds: int, agents: int, index: Mapping[int, int]) -> dict[str, np.ndarray[Any, Any]]:
         """The commands of each round as R x C arrays (tick -1 pads), in tick order; and each agent's counts."""
@@ -342,13 +345,17 @@ class ExplosiveSettings:
         return table
 
     def blast_matrices(self, areas: int) -> np.ndarray[Any, np.dtype[np.bool_]]:
-        """K x N x N: whether a blast of each kind's radius in area i reaches area j (none for smoke)."""
+        """K x N x N: whether a blast of each kind's radius in area i reaches area j (none for smoke). A fire kind
+        uses its full-size radius, the farthest its fire burns."""
+        radii = list(self.radius)
+        if self.features.fire:
+            radii[FIRE], radii[INCENDIARY] = (self.fire_values[k].radius for k in FIRE_KINDS)
         return np.stack(
             [
                 np.unpackbits(self.tables.blast[self.tables.radii.index(r)], axis=1, count=areas).astype(bool)
                 if r > 0
                 else np.zeros((areas, areas), dtype=bool)
-                for r in self.radius
+                for r in radii
             ]
         )
 
