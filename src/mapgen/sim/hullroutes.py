@@ -43,7 +43,7 @@ from mapgen.sim import hullfield, setuptiming
 from mapgen.sim.doors import player_can_open
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import SimArea, SimMap, SimMapError
-from mapgen.workerpool import kill_workers_on_failure
+from mapgen.workerpool import worker_pool
 
 logger = logging.getLogger(__name__)
 
@@ -1049,7 +1049,7 @@ def with_hull_links_many(
         with (
             _worker_environment(device),
             # A fresh worker for each map, so what one map leaves in a worker's memory never adds to the next.
-            kill_workers_on_failure(ProcessPoolExecutor(workers, mp_context=spawn, max_tasks_per_child=1)) as pool,
+            worker_pool(ProcessPoolExecutor, workers, mp_context=spawn, max_tasks_per_child=1) as pool,
         ):
             # The biggest meshes first, so one big map does not start last and set the total.
             order = sorted(missing, key=lambda n: (-len(sources[n][1].faces), n))
