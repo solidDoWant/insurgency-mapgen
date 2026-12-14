@@ -280,4 +280,8 @@ def test_a_level0_run_with_the_weapon_draw_plays_the_drawn_gun_on_the_gun_stages
     assert len(run.results) == 5
     for step in (10, 14, 18):
         sidecar = json.loads((folder / "checkpoints" / f"step-{step:08d}.fingerprint.json").read_text())
-        assert sidecar["layout"]["observation"]["weapon_draw"] == "drawn_gun", step
+        assert sidecar["layout"]["observation"]["weapon_draw"] == "drawn_gun_racked", step
+        # The rack is played in both gun modes, though the run's own config keeps `guns` off.
+        played = sidecar["layout"]["observation"]["weapon_played_columns"]
+        assert "rack" in played["aim"] and "rack" in played["full"], step
+        assert "magazine" in played["full"] and "magazine" not in played["aim"], step
