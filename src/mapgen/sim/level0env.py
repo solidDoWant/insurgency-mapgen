@@ -56,6 +56,7 @@ from mapgen.sim import (
     ladders,
     level0draw,
     level0guns,
+    level0io,
     level0loadout,
     level0order,
     level0orderinput,
@@ -571,6 +572,7 @@ class Observation(NamedTuple):
     order: Any = None
     # With `Level0Config.ladder_training` (else None): 4 numbers about the link the route takes next: 1 when it is a
     # ladder (else 0), then its horizontal direction (a unit vector) and +1 for a climb up or -1 down (0 off a ladder).
+    # With `orders` it is instead the 7 numbers of `level0io.next_link_input`.
     next_link: Any = None
     # With `Level0Config.orders` (else None): the flag (`level0order.KEPT`, `CHANGED` or `DROPPED`) and the
     # `level0order.ROW_WIDTH` one-hot of the conflict rows that changed `order` this step.
@@ -1485,12 +1487,19 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
 
 def _next_link(state: Level0State) -> jax.Array:
     """The `Observation.next_link` of the learner: whether the route's next link, from the bot's area to the area of
-    the next waypoint, is a ladder, and the way it runs."""
+    the next waypoint, is a ladder, and the way it runs. With `orders` it is level 0's own next-link input
+    (`level0io.next_link_input`), the one the level-1 hook builds from the order's route."""
     centers, count = episode_centers(state), state.area_count
     here = _area_of(centers, count, state.motors.position[LEARNER])
     there = _area_of(centers, count, state.route[state.progress])
-    slots = (state.links[state.map_id][here] == there) & ~jnp.isnan(state.ladder_ends[state.map_id][here][:, 0, 0])
+    ends = state.ladder_ends[state.map_id][here]
+    slots = (state.links[state.map_id][here] == there) & ~jnp.isnan(ends[:, 0, 0])
     ladder = jnp.any(slots) & (here != there)
+    if state.order is not None:
+        link_ends = jnp.where(ladder, ends[jnp.argmax(slots)], jnp.nan)
+        return level0io.next_link_input(
+            state.motors.position[LEARNER], centers[here], centers[there], link_ends, here != there
+        )
     run = (centers[there] - centers[here])[:2]
     unit = run / jnp.maximum(jnp.linalg.norm(run), 1e-6)
     up = jnp.sign(centers[there][2] - centers[here][2])

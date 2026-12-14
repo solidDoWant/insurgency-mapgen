@@ -45,6 +45,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
+from mapgen.sim.level2deaths import DeathLog
 from mapgen.sim.level2env import (
     KNOB_NAMES,
     KNOB_RANGES,
@@ -144,16 +145,27 @@ def _episode(config: Level2Config, tier: str, skill: str, settings: GameSettings
 
 
 def play_cell(
-    sim_map: SimMap, config: Level2Config, commander: CommanderPolicy, cell: tuple[str, str, GameSettings], seed: int
+    sim_map: SimMap,
+    config: Level2Config,
+    commander: CommanderPolicy,
+    cell: tuple[str, str, GameSettings],
+    seed: int,
+    *,
+    deaths: DeathLog | None = None,
 ) -> dict[str, float]:
-    """One cell on one map: the objective success and the win rate over the rounds."""
+    """One cell on one map: the objective success and the win rate over the rounds. With `deaths`, the cell's
+    own deaths, sighting events and objective times go into that log."""
     tier, skill, settings = cell
     env = Level2Env(sim_map, config, seed, episode=_episode(config, tier, skill, settings, seed))
     limit = math.inf if config.time_limit is None else config.time_limit
     taken = lost = 0.0
+    rounds = deaths.start_cell(config.rounds) if deaths is not None else []
     while not env.done and env.time < limit - 1e-6:
+        before = np.asarray(env.batch.state["stages_done"]).copy()
         env.step(commander)
         credit = env.member_credit()
+        if deaths is not None:
+            deaths.observe(env, rounds, credit.lost, before)
         taken += float(np.sum(credit.kills[:, : config.attackers]))
         lost += float(np.sum(credit.lost[:, : config.attackers]))
     if env._objectives == 0:
@@ -171,11 +183,11 @@ def play_cell(
 
 
 def _results(
-    commander_for: Any, maps: Mapping[str, SimMap], config: Level2Config, seed: int
+    commander_for: Any, maps: Mapping[str, SimMap], config: Level2Config, seed: int, deaths: DeathLog | None = None
 ) -> dict[str, dict[str, float]]:
     out: dict[str, dict[str, float]] = {}
     for name, cell in cells(config).items():
-        per_map = [play_cell(maps[m], config, commander_for(maps[m]), cell, seed) for m in sorted(maps)]
+        per_map = [play_cell(maps[m], config, commander_for(maps[m]), cell, seed, deaths=deaths) for m in sorted(maps)]
         out[name] = {
             k: float(np.mean([p[k] for p in per_map]))
             for k in ("objective_success", "win_rate", "lives_ratio", "measure")
@@ -283,12 +295,14 @@ def run(
     config = replace(config or Level2Config(stage=LEVEL2_STAGES[stage_index]), rounds=rounds, time_limit=seconds)
     if benchmark is None:
         benchmark = functools.partial(scripted_commander, contract=config.contract)
+    # The diagnostic needs the sighting events, so it runs only under the level contract.
+    deaths = DeathLog() if config.contract else None
     results = {
-        "policy": _results(build, maps, config, seed),
+        "policy": _results(build, maps, config, seed, deaths),
         "benchmark": _results(functools.cache(benchmark), maps, config, seed),
     }
     rules = pass_rules(results["policy"], results["benchmark"], inference_p99_ms, budget_ms)
-    return {
+    report: dict[str, Any] = {
         "schema": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
         "stage": config.stage.name,
@@ -306,6 +320,9 @@ def run(
         },
         "passed": all(rules.values()),
     }
+    if deaths is not None:
+        report["deaths"] = deaths.classify()
+    return report
 
 
 def report_bytes(report: dict[str, Any]) -> bytes:
