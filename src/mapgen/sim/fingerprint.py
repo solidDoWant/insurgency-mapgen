@@ -102,6 +102,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
                 config.urgency,
                 config.ladder_training,
                 orders=config.orders,
+                launcher=config.launcher is not None,
             ),
             "senses": config.senses,
             "weapon_lowering": config.weapon_lowering,
@@ -110,6 +111,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             "ladder_training": config.ladder_training,
             # Only a run with orders records the key, so a checkpoint of an older run compares as it did.
             **({"orders": True} if config.orders else {}),
+            # Likewise the launcher inputs (out, switch under way).
+            **({"launcher": True} if config.launcher is not None else {}),
         },
         "rays": {
             "inputs": rays.ray_features(config.rays),
@@ -130,6 +133,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             "crouch": trainer.CROUCH_CHOICES,
         },
     }
+    if config.launcher is not None:
+        layout["action_heads"]["switch"] = trainer.SWITCH_CHOICES
     if config.episode_loadout:
         # The loadout inputs are the weapon and armour stat vectors: their layout and their scales are the input's.
         layout["observation"]["weapon_stats"] = weapon_stats.fingerprint(weapon_stats.load())
@@ -177,6 +182,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
     from mapgen.sim import (  # noqa: PLC0415
         areafeatures,
         grenadeperception,
+        level0order,
         level1contract,
         level1exam,
         level1heads,
@@ -214,6 +220,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             if config.kit_stats
             else None,
             "level0_state": config.level0_state,
+            # The width of the conflict-row one-hot the own-state input holds when `level0_state` is on.
+            **({"conflict_rows": level0order.ROW_WIDTH} if config.level0_state else {}),
             "team_sizes": list(config.team_sizes()),
             "window_seconds": level1observations.WINDOW_SECONDS,
             "units": areafeatures.UNITS,

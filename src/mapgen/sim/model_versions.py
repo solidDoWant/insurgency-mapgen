@@ -10,7 +10,7 @@ from typing import Final
 # Walking, running, jumping, crouching, stairs and slopes.
 MOVEMENT_VERSION: Final = 7
 # The gun's fire rate, magazine, reload and ammunition rules.
-GUN_VERSION: Final = 6
+GUN_VERSION: Final = 7
 # Recoil, aim punch and weapon spread.
 RECOIL_VERSION: Final = 2
 # Where a bullet lands and what it hits.

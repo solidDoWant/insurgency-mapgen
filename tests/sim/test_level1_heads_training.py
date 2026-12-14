@@ -146,6 +146,27 @@ def test_a_run_saved_without_the_level_0_state_cannot_resume_with_it(tmp_path: P
         )
 
 
+def test_a_run_saved_with_another_conflict_row_width_cannot_resume(tmp_path: Path) -> None:
+    import flax.serialization  # noqa: PLC0415
+
+    from mapgen.sim.level1trainer import RESUME_FILE  # noqa: PLC0415
+
+    quick = replace(CONFIG, bc_epochs=1, bc_max_epochs=1)
+    _run(HEADS, quick, tmp_path)
+    path = tmp_path / RESUME_FILE
+    saved = flax.serialization.msgpack_restore(path.read_bytes())
+    assert int(saved["conflict_rows"]) == 36
+    # A resume file of the level-0 state with the old row width (the level-0 state needs a warm start the test's
+    # tiny run cannot play, so the file is edited).
+    saved["level0_state"] = True
+    saved["conflict_rows"] = 30
+    path.write_bytes(bytes(flax.serialization.msgpack_serialize(saved)))
+    with pytest.raises(Level1InputError, match="conflict rows"):
+        train(
+            [_sim()], replace(HEADS, level0_state=True), quick, tmp_path, tables_for=lambda _m: _tables(), resume=True
+        )
+
+
 def test_a_run_saved_without_the_contract_columns_cannot_resume_with_them(tmp_path: Path) -> None:
     quick = replace(CONFIG, bc_epochs=1, bc_max_epochs=1)
     _run(LEVEL1, quick, tmp_path)
