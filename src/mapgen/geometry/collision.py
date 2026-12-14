@@ -107,6 +107,8 @@ LEFT_OUT_BRUSH_ENTITIES = frozenset(
         "func_occluder",
         "func_physbox",
         "func_precipitation",
+        # Marks nav areas blocked for the game's own bots; it is never solid.
+        "func_nav_blocker",
         "func_rotating",
         "func_simpleladder",
         "func_smokevolume",
