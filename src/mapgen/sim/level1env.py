@@ -88,7 +88,7 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.kits import attacker_weapons, kit_guns
-from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
+from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_under
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
 from mapgen.sim.limits import SHARE_DELAY
@@ -1232,26 +1232,39 @@ class Level1Env:
             impact_tick=np.asarray(own["blast_tick"]),
             origin=np.asarray(own["launch_origin"], np.float64),
             stop=np.asarray(own["launch_point"], np.float64),
+            armed=np.asarray(own["launch_armed"]),
             tick=tick,
             pending=PENDING,
             gone_off=GONE_OFF,
         )
         none = np.zeros(kind.shape, bool)
+        # A round in flight is in the area under its place now; past the nav mesh (or at a wall) it is in its stop area.
+        flight = hook._flight
+        rects, heights = np.asarray(flight[0]), np.asarray(flight[1])
+        grid = (np.asarray(flight[4][0]), np.asarray(flight[4][1]), np.asarray(flight[4][2]))
+        flight_area = np.empty(kind.shape, stop_area.dtype)
+        for r in range(kind.shape[0]):
+            under, covered, _ = area_under(np, ev.flight_where[r], rects, heights, grid)
+            flight_area[r] = np.where(covered, under, stop_area[r])
         blocks = (
             (ev.flight_where, none, ev.flight_live, ev.fired_tick, np.asarray(agent)),
             (ev.fired_where, ev.fired, none, ev.fired_tick, np.asarray(agent)),
             (ev.impact_where, ev.impact, ev.impact_live, ev.impact_tick, np.full(kind.shape, -1)),
         )
-        level = (grenades.LANDING_DB, grenades.LAUNCHER_DB, grenades.LAUNCHER_DB)
+        level = (
+            np.full(kind.shape, grenades.LANDING_DB, np.float32),
+            np.full(kind.shape, grenades.LAUNCHER_DB, np.float32),
+            ev.impact_db,
+        )
         return {
             "where": np.concatenate([b[0] for b in blocks], axis=1),
-            "target": np.concatenate([stop_area] * 3, axis=1),
+            "target": np.concatenate([flight_area, stop_area, stop_area], axis=1),
             "landed": np.concatenate([b[1] for b in blocks], axis=1),
             "live": np.concatenate([b[2] for b in blocks], axis=1),
             "landed_tick": np.concatenate([b[3] for b in blocks], axis=1),
             "kind": np.concatenate([kind] * 3, axis=1),
             "thrower": np.concatenate([b[4] for b in blocks], axis=1),
-            "level_db": np.concatenate([np.full(kind.shape, v, np.float32) for v in level], axis=1),
+            "level_db": np.concatenate(level, axis=1),
         }
 
     def _grenade_sight(self) -> tuple[Any, Any]:

@@ -304,3 +304,22 @@ def test_the_level0_state_switch_changes_the_level1_layout() -> None:
         fingerprint.level1_fingerprint(Level1Config(heads=True, level0_state=True)),
     )
     assert verdict == Verdict("retrain", ("observation",))
+
+
+def test_launcher_rows_in_the_grenade_rows_change_the_level1_layout() -> None:
+    from dataclasses import replace  # noqa: PLC0415
+
+    from mapgen.sim.curriculum import LEVEL1  # noqa: PLC0415
+
+    stage = LEVEL1[1].stage
+    on = replace(stage, features=replace(stage.features, explosives=replace(stage.features.explosives, launcher=True)))
+    plain = Level1Config(stage=stage, live_grenades=True)
+    rows = Level1Config(stage=on, live_grenades=True)
+    assert compare(fingerprint.level1_fingerprint(plain), fingerprint.level1_fingerprint(rows)) == Verdict(
+        "retrain", ("observation",)
+    )
+    # Launchers on without the grenade rows add no rows.
+    assert compare(
+        fingerprint.level1_fingerprint(Level1Config(stage=stage)),
+        fingerprint.level1_fingerprint(Level1Config(stage=on)),
+    ) == Verdict("ok")

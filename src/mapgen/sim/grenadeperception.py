@@ -11,6 +11,11 @@ it goes off.
 * **Heard.** A landing is heard from its tick for `RECENT_SECONDS` inside the hearing range of `LANDING_DB`
   (`mapgen.sim.fireperception.hearing_range`), by every player but the thrower. The row holds a noisy bearing and
   a noisy distance (the noise of heard fire) and never the kind or the thrower.
+* **Launcher rounds** (with launchers on, `round_events`). A round in flight is a seen row of kind `launcher` at
+  its place now, which is on the line from the muzzle to where it stops; it is seen from the area under that
+  place. The firing is a heard row at the muzzle, at `LAUNCHER_DB`, from the firing tick. The impact is a heard
+  row at the stop point (`LAUNCHER_DB`, or `DUD_DB` for a round that stops before it arms) and, for an armed round
+  only, a seen row for `IMPACT_SEEN_SECONDS`. Nothing keeps the aim point, so no row can show it.
 * **Called.** The sight of any grenade is what a teammate calls out; the environment delivers it after the share
   delay (`mapgen.sim.teamchannels.CHANNELS`), as a flag per teammate and with no position.
 
@@ -39,11 +44,17 @@ from mapgen.sim.fireperception import (
 # The sound level of a grenade that lands, dB. Interim: the sound scripts of the grenades are not read yet, so it
 # takes the level of the physics impact and footstep sounds (`docs/design/game-mechanics.md`, sound table).
 LANDING_DB: Final = 90.0
-# The sound level of a launcher's firing and of its round's impact, dB. Interim: the level of unsilenced gunfire,
-# since the launcher sound scripts are not read yet.
+# The sound level of a launcher's firing and of an armed round's impact, dB. Interim: the level of unsilenced
+# gunfire, until the operator's measurement returns (the open request "Measure launcher firing, impact and dud
+# sound levels and impact sight time").
 LAUNCHER_DB: Final = UNSILENCED_DB
-# How long an impact stays in sight after the round stops, seconds (the dust and the fire of the blast).
+# A dud makes no blast, so its impact is only a landing sound and is not seen. Interim, same measurement.
+DUD_DB: Final = LANDING_DB
+# How long the impact of an armed round stays in sight after it stops, seconds. Interim, same measurement.
 IMPACT_SEEN_SECONDS: Final = 1.0
+# The layout of the launcher rows in the grenade rows. The network input has the same width with and without them,
+# so a checkpoint records this value (`mapgen.sim.fingerprint`) and one trained without launcher rows is retrained.
+ROUND_ROWS_LAYOUT: Final = 1
 IMPACT_SECONDS_TICKS: Final = round(IMPACT_SEEN_SECONDS / TICK)
 # The rows of each kind an observer keeps.
 SLOTS: Final = 4
@@ -234,6 +245,7 @@ class RoundEvents(NamedTuple):
     impact_where: Any
     impact: Any
     impact_live: Any
+    impact_db: Any
     impact_tick: Any
 
 
@@ -245,6 +257,7 @@ def round_events(
     impact_tick: Any,
     origin: Any,
     stop: Any,
+    armed: Any,
     tick: int,
     pending: int,
     gone_off: int,
@@ -254,14 +267,14 @@ def round_events(
     A round is in flight from its firing tick until it stops, at a point on the line from the muzzle to where it
     stops (the same on both cores, which keep only these two points). Its aim point is never kept, so nothing
     here can show it. The firing is heard from the firing tick, at the muzzle, and the impact from the stop tick,
-    at the stop point, whether the round blasts or is a dud."""
+    at the stop point; a dud (`armed` false) is heard at `DUD_DB` and not seen."""
     started = is_round & ((state == pending) | (state == gone_off)) & (fired_tick <= tick)
     flying = started & (state == pending)
     span = np.maximum(impact_tick - fired_tick, 1)
     along = np.clip((tick - fired_tick) / span, 0.0, 1.0)[..., None]
     where = origin + along * (stop - origin)
     landed = started & (impact_tick <= tick)
-    recent = tick - impact_tick <= IMPACT_SECONDS_TICKS
+    recent = tick - impact_tick < IMPACT_SECONDS_TICKS
     return RoundEvents(
         flight_where=where,
         flight_live=flying,
@@ -270,6 +283,7 @@ def round_events(
         fired_tick=fired_tick,
         impact_where=stop,
         impact=landed,
-        impact_live=landed & recent,
+        impact_live=landed & recent & armed,
+        impact_db=np.where(armed, LAUNCHER_DB, DUD_DB).astype(np.float32),
         impact_tick=impact_tick,
     )

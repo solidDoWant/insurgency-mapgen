@@ -235,6 +235,7 @@ SIM_7_TESTS += tests/sim/test_level0_urgency.py
 SIM_7_TESTS += tests/sim/test_level1_blocking.py
 SIM_7_TESTS += tests/sim/test_lighting.py
 SIM_7_TESTS += tests/sim/test_live_grenades.py
+SIM_7_TESTS += tests/sim/test_round_perception.py
 SIM_7_TESTS += tests/sim/test_loadout.py
 SIM_7_TESTS += tests/sim/test_low_cover.py
 SIM_7_TESTS += tests/sim/test_motor_hit_damage.py

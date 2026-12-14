@@ -12,7 +12,7 @@ from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import GONE_OFF, KINDS, PENDING
 from mapgen.sim.fireperception import hearing_range
-from mapgen.sim.grenadeperception import IMPACT_SECONDS_TICKS, LAUNCHER_DB
+from mapgen.sim.grenadeperception import DUD_DB, IMPACT_SECONDS_TICKS, LAUNCHER_DB
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.level1env import Level1Env
 from tests.sim.support import BACKENDS
@@ -37,7 +37,17 @@ def _hook_state(env: Level1Env) -> dict[str, Any]:
     raise AssertionError("no explosives hook")
 
 
-def _round(env: Level1Env, *, shooter: int, origin: Any, stop: Any, fired_ago: int, flight: int, area: int = 0) -> None:
+def _round(
+    env: Level1Env,
+    *,
+    shooter: int,
+    origin: Any,
+    stop: Any,
+    fired_ago: int,
+    flight: int,
+    area: int = 0,
+    armed: bool = True,
+) -> None:
     """Put a round of `shooter` in a command slot: fired `fired_ago` ticks ago, on a flight of `flight` ticks."""
     own = _hook_state(env)
     tick = int(env.batch.tick)
@@ -52,6 +62,7 @@ def _round(env: Level1Env, *, shooter: int, origin: Any, stop: Any, fired_ago: i
         ("blast_tick", tick - fired_ago + flight),
         ("launch_origin", np.asarray(origin, np.float32)),
         ("launch_point", np.asarray(stop, np.float32)),
+        ("launch_armed", armed),
     ):
         own[key][:, slot] = value
 
@@ -129,7 +140,7 @@ def test_the_firing_is_not_heard_past_its_range() -> None:
     assert np.asarray(obs.grenade_heard_known)[:, 1, 0].all()
 
 
-def test_the_impact_is_heard_by_the_shooter_too_and_seen_for_a_moment() -> None:
+def test_the_impact_is_heard_and_seen_where_it_is_and_the_shooter_hears_it_too() -> None:
     env = _env()
     spot = np.asarray(_hook_tables(env)["centers"])[0]
     stop = _offset(spot, 400.0)
@@ -138,11 +149,62 @@ def test_the_impact_is_heard_by_the_shooter_too_and_seen_for_a_moment() -> None:
     obs = env.observation()
     assert np.asarray(obs.grenade_heard_known)[:, 0, 0].all()
     np.testing.assert_allclose(np.asarray(obs.grenade_heard_ago)[:, 0, 0], 2 * TICK, atol=1e-6)
+    # About 400 units away: the heard distance carries its noise (a few percent at this range).
+    assert np.all(np.abs(np.asarray(obs.grenade_heard_distance)[:, 0, 0] - 400.0) < 120.0)
     assert np.asarray(obs.grenade_known)[:, 0, 0].all()
-    late = _env()
-    _round(late, shooter=0, origin=spot, stop=stop, fired_ago=10 + IMPACT_SECONDS_TICKS + 1, flight=10)
-    _stand(late, 0, _offset(spot, 0.0), 0.0, 0)
-    assert not np.asarray(late.observation().grenade_known).any()
+    np.testing.assert_allclose(np.asarray(obs.grenade_position)[:, 0, 0], [[400.0, 0.0, 0.0]] * 2, atol=1e-3)
+
+
+@pytest.mark.parametrize(("since", "seen"), [(IMPACT_SECONDS_TICKS - 1, True), (IMPACT_SECONDS_TICKS, False)])
+def test_an_impact_stays_in_sight_for_one_second_and_no_longer(since: int, seen: bool) -> None:
+    env = _env()
+    spot = np.asarray(_hook_tables(env)["centers"])[0]
+    _round(env, shooter=0, origin=spot, stop=_offset(spot, 400.0), fired_ago=10 + since, flight=10)
+    _stand(env, 0, _offset(spot, 0.0), 0.0, 0)
+    assert bool(np.asarray(env.observation().grenade_known)[:, 0, 0].all()) is seen
+
+
+def test_a_dud_is_heard_at_the_landing_level_and_never_seen() -> None:
+    env = _env()
+    spot = np.asarray(_hook_tables(env)["centers"])[0]
+    # Past the landing sound's range but inside the firing's: only an armed round's impact reaches the listener.
+    gap = float(hearing_range(DUD_DB)) + 100.0
+    assert gap < float(hearing_range(LAUNCHER_DB))
+    for armed in (True, False):
+        env = _env()
+        _round(env, shooter=2, origin=spot, stop=_offset(spot, 400.0), fired_ago=12, flight=10, armed=armed)
+        _stand(env, 0, _offset(spot, 400.0 - gap), 0.0, 0)  # the impact is `gap` units ahead
+        obs = env.observation()
+        heard = np.asarray(obs.grenade_heard_ago)[:, 0, np.asarray(obs.grenade_heard_known)[0, 0]]
+        assert bool((np.abs(heard - 2 * TICK) < 1e-6).any()) is armed
+        assert not np.asarray(obs.grenade_known)[:, 0].any() or armed
+
+
+def _wall(env: Level1Env, a: int, b: int) -> None:
+    """Area `a` and area `b` no longer see each other."""
+    tables = _hook_tables(env)
+    sight = np.array(tables["sight"])
+    sight[a, b] = sight[b, a] = False
+    tables["sight"] = sight
+
+
+def test_a_round_in_flight_is_seen_from_the_area_it_is_over_not_the_area_it_stops_in() -> None:
+    # The round is over area 0 and will stop in area 2. The bot in area 1 has a wall to area 0 and sight of area 2.
+    env = _env()
+    _wall(env, 1, 0)
+    spot = np.asarray(_hook_tables(env)["centers"])[0]
+    _round(env, shooter=3, origin=_offset(spot, -200.0), stop=_offset(spot, 500.0), fired_ago=5, flight=10, area=2)
+    _facing(env, 0, _offset(spot, 150.0), area=1, back=662.0)
+    assert not np.asarray(env.observation().grenade_known)[:, 0].any()
+
+
+def test_a_round_in_flight_over_a_visible_area_is_seen_though_its_stop_area_is_walled_off() -> None:
+    env = _env()
+    _wall(env, 1, 2)
+    spot = np.asarray(_hook_tables(env)["centers"])[0]
+    _round(env, shooter=3, origin=_offset(spot, -200.0), stop=_offset(spot, 500.0), fired_ago=5, flight=10, area=2)
+    _facing(env, 0, _offset(spot, 150.0), area=1, back=662.0)
+    assert np.asarray(env.observation().grenade_known)[:, 0, 0].all()
 
 
 def _hook_tables(env: Level1Env) -> dict[str, Any]:
