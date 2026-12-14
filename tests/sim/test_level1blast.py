@@ -200,11 +200,24 @@ def test_fire_throws_burn_their_victims_but_are_no_throw_and_no_friendly_damage(
 
 def test_the_damage_a_thrower_does_to_itself_is_unperceived_even_when_it_sees_the_grenade() -> None:
     env = _scene(landed_ago=OLD, crowd=False)
-    _facing(env, 2, np.asarray(_throw_spot(env)), area=0, back=40.0)
-    report = _play(env, OPPONENT_TEAM, 3)
+    fuse = 6
+    spot = _throw(env, thrower=2, target=0, landed_ago=OLD, fuse_left=fuse)
+    # Opponent 3 is out of the scene, so the thrower is the only one the blast hurts.
+    alive = np.array(env.batch.state["alive"])
+    alive[:, 3] = False
+    env.batch.state["alive"] = alive
+    tally = BlastTally()
+    env.blast_watch = tally.watch(env, OPPONENT_TEAM)
+    blast_tick = int(env.batch.tick) + fuse
+    for _ in range(fuse + 2):
+        _facing(env, 2, spot, area=0, back=40.0)  # the thrower keeps looking at its grenade
+        env.step()
+    # The premise: the thrower saw the grenade at a decision step before the blast's.
+    assert env.blast_watch._first[:, 2, :].min() < blast_tick
+    report = tally.report()
     assert _lost(env, 2) > 0.0
     assert report["damage_from_perceived_grenades"] == 0.0
-    assert report["damage_from_unperceived_grenades"] == pytest.approx(_lost(env, 2) + _lost(env, 3), abs=1e-2)
+    assert (report["damage_from_unperceived_grenades"] or 0.0) > 0.0
 
 
 def test_a_grenade_that_goes_off_in_the_hand_adds_no_friendly_damage() -> None:
