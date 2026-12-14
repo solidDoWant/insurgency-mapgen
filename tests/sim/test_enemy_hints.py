@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.level1env import Level1Config, Level1Env, Level1EnvError
+from mapgen.sim.level1env import OPPONENT_TEAM, Level1Config, Level1Env, Level1EnvError
 from mapgen.sim.level1hints import NEVER_AGO, EnemyHints
 from mapgen.sim.level1learned import flat_input
 from tests.sim.test_level1env import _env, _region_map, _tables
@@ -27,7 +27,9 @@ def _values(**kw: Any) -> dict[str, np.ndarray[Any, Any]]:
         "feed_deaths": 0,
     }
     base.update(kw)
-    return {k: np.array([v]) for k, v in base.items()}
+    values = {k: np.array([v]) for k, v in base.items()}
+    values["receives"] = np.array([[kw.get("receives", True)]])
+    return values
 
 
 def _feed(h: EnemyHints, tick: int, **kw: Any) -> None:
@@ -35,30 +37,55 @@ def _feed(h: EnemyHints, tick: int, **kw: Any) -> None:
 
 
 def test_the_hint_changes_only_every_thirty_seconds_and_holds_between() -> None:
-    h = EnemyHints(1)
+    h = EnemyHints(1, 1)
     _feed(h, 0, alive=4, pool=10)
-    assert h.reading(0, np.array([0]))["enemy_alive_count"][0] == 14
+    assert h.reading(0, np.array([0]))["enemy_alive_count"][0, 0] == 14
     _feed(h, 100, alive=3, pool=10)  # a death and no respawn yet
     _feed(h, 299, alive=4, pool=9)  # the respawn took a life: the sum moved, the hint did not
-    assert h.reading(299, np.array([0]))["enemy_alive_count"][0] == 14
+    assert h.reading(299, np.array([0]))["enemy_alive_count"][0, 0] == 14
     _feed(h, 300, alive=4, pool=9)
     reading = h.reading(300, np.array([0]))
-    assert reading["enemy_alive_count"][0] == 13
-    assert reading["enemy_hint_age"][0] == 0.0
-    assert h.reading(350, np.array([0]))["enemy_hint_age"][0] == pytest.approx(5.0)
+    assert reading["enemy_alive_count"][0, 0] == 13
+    assert reading["enemy_hint_age"][0, 0] == 0.0
+    assert h.reading(350, np.array([0]))["enemy_hint_age"][0, 0] == pytest.approx(5.0)
+
+
+def test_a_learner_dead_at_the_hint_keeps_its_older_reading() -> None:
+    h = EnemyHints(1, 1)
+    _feed(h, 0, alive=4, pool=10)
+    _feed(h, 300, alive=2, pool=5, receives=False)
+    reading = h.reading(310, np.array([0]))
+    assert reading["enemy_alive_count"][0, 0] == 14
+    assert reading["enemy_hint_age"][0, 0] == pytest.approx(31.0)
+    _feed(h, 600, alive=2, pool=5, receives=True)
+    assert h.reading(600, np.array([0]))["enemy_alive_count"][0, 0] == 7
+
+
+def test_the_defender_seat_keeps_the_kill_feed_count_and_is_shown_no_hint() -> None:
+    env = _env(RESPAWN_STAGE, team_counts=True, respawn_lives=True, combat=False)
+    for _ in range(30):
+        env.step(None)
+    seat = env.observation(OPPONENT_TEAM)
+    assert float(np.asarray(seat.enemy_alive_count)[0, 0]) <= 2.0  # the learners: the kill feed's count of 2 at most
+    assert np.asarray(seat.enemy_hint_age).tolist() == [[NEVER_AGO] * 2] * 2
+    assert np.asarray(seat.enemy_deaths_since_hint).sum() == 0
+    assert np.asarray(seat.reinforce_hint).sum() == 0
+    assert np.asarray(seat.reinforce_hint_age).tolist() == [[NEVER_AGO] * 2] * 2
+    assert np.asarray(seat.reinforce_arrived_ago).tolist() == [[NEVER_AGO] * 2] * 2
+    assert flat_input(seat).shape[-1] == flat_input(env.observation()).shape[-1]
 
 
 def test_kill_feed_deaths_count_up_from_the_hint() -> None:
-    h = EnemyHints(1)
+    h = EnemyHints(1, 1)
     _feed(h, 0, feed_deaths=2)
-    assert h.reading(10, np.array([2]))["enemy_deaths_since_hint"][0] == 0
-    assert h.reading(20, np.array([5]))["enemy_deaths_since_hint"][0] == 3
+    assert h.reading(10, np.array([2]))["enemy_deaths_since_hint"][0, 0] == 0
+    assert h.reading(20, np.array([5]))["enemy_deaths_since_hint"][0, 0] == 3
     _feed(h, 300, feed_deaths=6)
-    assert h.reading(310, np.array([7]))["enemy_deaths_since_hint"][0] == 1
+    assert h.reading(310, np.array([7]))["enemy_deaths_since_hint"][0, 0] == 1
 
 
 def test_the_countdown_is_announced_at_the_listed_seconds_only() -> None:
-    h = EnemyHints(1)
+    h = EnemyHints(1, 1)
     shown = [float(h.countdown_hint[0])]
     for tick in range(1, 1500):
         _feed(h, tick, countdown=150.0 - tick * 0.1, running=True)
@@ -67,26 +94,26 @@ def test_the_countdown_is_announced_at_the_listed_seconds_only() -> None:
     assert shown == [0.0, 140.0, 70.0, 10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0]
     _feed(h, 1500, countdown=300.0, running=True)  # the countdown ended and restarted: the 0 was passed
     assert float(h.countdown_hint[0]) == 0.0
-    assert h.reading(1499, np.array([0]))["reinforce_hint_age"][0] < NEVER_AGO
+    assert h.reading(1499, np.array([0]))["reinforce_hint_age"][0, 0] < NEVER_AGO
 
 
 def test_nothing_is_announced_before_the_first_message() -> None:
-    h = EnemyHints(1)
+    h = EnemyHints(1, 1)
     _feed(h, 0)
     reading = h.reading(5, np.array([0]))
-    assert reading["reinforce_hint"][0] == 0
-    assert reading["reinforce_hint_age"][0] == NEVER_AGO
-    assert reading["reinforce_arrived_ago"][0] == NEVER_AGO
+    assert reading["reinforce_hint"][0, 0] == 0
+    assert reading["reinforce_hint_age"][0, 0] == NEVER_AGO
+    assert reading["reinforce_arrived_ago"][0, 0] == NEVER_AGO
 
 
 def test_arrival_is_shown_only_when_the_pool_was_empty() -> None:
-    h = EnemyHints(1)
+    h = EnemyHints(1, 1)
     _feed(h, 1, pool=5)
     _feed(h, 2, pool=5 + 7)  # a top-up of a pool that was not empty
-    assert h.reading(3, np.array([0]))["reinforce_arrived_ago"][0] == NEVER_AGO
+    assert h.reading(3, np.array([0]))["reinforce_arrived_ago"][0, 0] == NEVER_AGO
     _feed(h, 4, pool=0)
     _feed(h, 10, pool=7)
-    assert h.reading(30, np.array([0]))["reinforce_arrived_ago"][0] == pytest.approx(2.0)
+    assert h.reading(30, np.array([0]))["reinforce_arrived_ago"][0, 0] == pytest.approx(2.0)
 
 
 def test_a_respawn_never_moves_the_enemy_reading_between_hints() -> None:

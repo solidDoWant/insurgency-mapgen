@@ -920,7 +920,7 @@ class Level1Env:
             if config.respawn_lives:
                 raise Level1EnvError("respawn_lives needs a stage with respawns")
             self.rules = None
-        self._hints = EnemyHints(config.rounds) if config.respawn_lives and config.team_counts else None
+        self._hints = EnemyHints(config.rounds, self.learners) if config.respawn_lives and config.team_counts else None
         self.batch = JaxBatch(
             self.sim_map,
             agents,
@@ -1129,7 +1129,7 @@ class Level1Env:
                 capture_progress=jnp.zeros(rounds, jnp.float32),
                 ally_alive=jnp.asarray(np.broadcast_to(alive[:, None, :], ally.shape) & ally),
                 **self._team_reading(team, players, alive, position, ally),
-                **(self._count_reading(players, alive, opponents) if self.config.team_counts else {}),
+                **(self._count_reading(team, alive, opponents) if self.config.team_counts else {}),
                 **(self._grenade_callouts(players, ally) if self.config.live_grenades else {}),
             ),
             map=MapKnowledge(
@@ -1186,6 +1186,7 @@ class Level1Env:
         live = self.rules.respawn_state(self.batch)
         self._hints.update(
             tick,
+            receives=np.asarray(self.batch.state["alive"])[:, self._players],
             alive=live["defenders_alive"],
             pool=live["defenders_pool"],
             countdown=live["defenders_countdown"] * 1.0,
@@ -1381,26 +1382,23 @@ class Level1Env:
         called = told.sees_grenade[:, players] & told.alive[:, players]
         return {"ally_saw_grenade": jnp.asarray(np.broadcast_to(called[:, None, :], ally.shape) & ally)}
 
-    def _count_reading(
-        self, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]
-    ) -> dict[str, Any]:
+    def _count_reading(self, team: int, alive: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The alive counts of the two teams: the own team live (the scoreboard), the enemy team as the kill feed
-        showed it `kill_feed_delay` ago. With the lives switch the enemy reading is the plugin's hint instead."""
+        showed it `kill_feed_delay` ago. With the lives switch the learners' enemy reading is the plugin's hint
+        instead. The plugin shows its hints only to the Security humans, so the other seat keeps the kill-feed count
+        and gets the hint fields of a hint that never came (`NEVER_AGO`, 0, 0)."""
         told = self._snapshot_at(int(self.batch.tick) - round(CHANNELS.kill_feed_delay / TICK)) or self._history[0]
         shape = alive.shape
         own = np.broadcast_to(alive.sum(axis=-1, keepdims=True), shape)
+        enemy = np.broadcast_to(told.alive[:, opponents].sum(axis=-1, keepdims=True), shape)
+        reading = {"own_alive_count": own, "enemy_alive_count": enemy}
         if self._hints is not None:
             tick = int(self.batch.tick)
-            hints = self._hints.reading(tick, self._feed_deaths(tick))
-            return {
-                "own_alive_count": jnp.asarray(own.astype(np.float32)),
-                **{k: jnp.asarray(np.broadcast_to(v[:, None], shape).astype(np.float32)) for k, v in hints.items()},
-            }
-        enemy = np.broadcast_to(told.alive[:, opponents].sum(axis=-1, keepdims=True), shape)
-        return {
-            "own_alive_count": jnp.asarray(own.astype(np.float32)),
-            "enemy_alive_count": jnp.asarray(enemy.astype(np.float32)),
-        }
+            if team == LEARNER_TEAM:
+                reading = {"own_alive_count": own, **self._hints.reading(tick, self._feed_deaths(tick))}
+            else:
+                reading.update(EnemyHints.silent(shape))
+        return {k: jnp.asarray(np.asarray(v).astype(np.float32)) for k, v in reading.items()}
 
     def _event_reading(self, team: int, order: Any) -> dict[str, Any]:
         """The events `team`'s players noticed of each enemy slot, in the slot order of the sightings."""

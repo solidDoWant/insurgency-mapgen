@@ -150,9 +150,9 @@ LEVEL1: Final[dict[str, Source]] = {
     # The scoreboard (own team, live) and the kill feed (enemy team, `CHANNELS.kill_feed_delay` late).
     "own_alive_count": T,
     "enemy_alive_count": T,
-    # With lives on, the server's respawn hints (operator's in-game check of the servers): "Total enemies alive" every
-    # 30 s (`enemy_alive_count` is then that hint, with its age), the kill-feed deaths since it, and the
-    # "enemies reinforce in N" and "reinforcements arrived" messages with their ages.
+    # With lives on, the server's respawn hints (`docs/design/game-mechanics.md`, "Total enemies alive hint" row):
+    # "Total enemies alive" every 30 s (`enemy_alive_count` is then that hint, with its age), the kill-feed deaths
+    # since it, and the "enemies reinforce in N" and "reinforcements arrived" messages with their ages.
     "enemy_hint_age": T,
     "enemy_deaths_since_hint": T,
     "reinforce_hint": T,
