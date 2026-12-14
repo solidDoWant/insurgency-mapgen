@@ -11,7 +11,7 @@ import pytest
 from mapgen.sim import level0env, level0tables, movementexam
 from mapgen.sim.core import _Geometry
 from mapgen.sim.level0env import Level0Config, scripted_policy
-from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.micromaps import LADDER_RISE, LADDER_SIZES, MicroMap, micro_map, micro_maps, split
 from mapgen.sim.regions import SIGHT_GRID, Region
@@ -213,7 +213,7 @@ def test_a_ladder_route_lasts_the_time_the_climb_takes() -> None:
     state, _ = _reset(config)
     route, arc = np.asarray(state.route), np.asarray(state.route_arc)
     rises = np.abs(np.diff(route[..., 2], axis=-1)) > LADDER_RISE / 2
-    seconds = np.diff(arc, axis=-1) / MAX_SPEED
+    seconds = np.diff(arc, axis=-1) / RUN_SPEED
     # A segment that climbs the whole ladder takes at least the climb at the ladder's speed.
     assert rises.any()
     assert np.all(seconds[rises] >= LADDER_RISE / 120.0)

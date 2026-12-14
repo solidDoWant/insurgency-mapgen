@@ -20,7 +20,7 @@ import jax.numpy as jnp
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.jaxmotor import NO_PRIMITIVE
 from mapgen.sim.level1env import SCRIPTED_URGENCY, URGENCIES, HeadOrders, Observation
-from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
+from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 
 SLOTS: Final = 4  # the enemy slots the aim and throw heads can name
 NEARBY: Final = 8  # the nearby areas a throw can name: the first rows of the area set
@@ -30,7 +30,7 @@ PRIMITIVES: Final = 1 + 3 * 2  # none, then pie / peek / strafe each to the left
 
 AIM_NONE, AIM_GOAL, AIM_MOVE = 0, 1 + SLOTS, 2 + SLOTS  # the slots are choices 1 to SLOTS
 HEAD_SIZES: Final = {
-    "speed": 2,  # walk, run
+    "speed": 3,  # walk, run, sprint (reserved: always masked)
     "stance": 2,  # stand, crouch
     "aim": 3 + SLOTS,
     "fire": 2,
@@ -40,6 +40,7 @@ HEAD_SIZES: Final = {
     "urgency": len(URGENCIES),
 }
 RUN: Final = 1  # the index of "run" in the speed head
+SPRINT: Final = 2  # the index of "sprint" in the speed head, masked until stamina exists
 _REL = FEATURES.index("rel_x")
 _REACH = FEATURES.index("throw_reach")
 _POINT_TOLERANCE: Final = 8.0  # world units: an aim point this near an enemy slot is that slot
@@ -137,7 +138,7 @@ def head_masks(obs: Observation) -> dict[str, Any]:
     possible = _target_possible(obs)  # R x L x targets
     throw = (held[..., :, None] & possible[..., None, :]).reshape(*shape, -1)
     return {
-        "speed": full(HEAD_SIZES["speed"]),
+        "speed": jnp.concatenate([true((*shape, SPRINT), jnp.bool_), jnp.zeros((*shape, 1), jnp.bool_)], axis=-1),
         "stance": full(HEAD_SIZES["stance"]),
         "aim": aim,
         "fire": full(HEAD_SIZES["fire"]),
@@ -237,15 +238,18 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
     area_row = jnp.take_along_axis(_target_rows(obs), target[..., None], axis=-1)[..., 0]
     area = jnp.take_along_axis(jnp.asarray(obs.area_ids), area_row[..., None], axis=-1)[..., 0]
     thrown = throw > 0
+    speed_choice = jnp.asarray(choices.speed)
     kinds = jnp.asarray(THROW_KINDS, jnp.int32)
     return HeadOrders(
-        speed=jnp.where(jnp.asarray(choices.speed) == RUN, RUN_SPEED, WALK_SPEED).astype(jnp.float32),
+        speed=jnp.where(
+            speed_choice == SPRINT, SPRINT_SPEED, jnp.where(speed_choice == RUN, RUN_SPEED, WALK_SPEED)
+        ).astype(jnp.float32),
         crouch=jnp.asarray(choices.stance) == 1,
         aim_slot=jnp.where(in_slot & in_sight, slot, -1).astype(jnp.int32),
         aim_agent=jnp.full(aim.shape, -1, jnp.int32),
         has_aim_point=has_point,
         aim_point=jnp.where(has_point[..., None], position + relative, 0.0).astype(jnp.float32),
-        fire=jnp.asarray(choices.fire) == 1,
+        fire=(jnp.asarray(choices.fire) == 1) & (speed_choice != SPRINT),
         primitive=jnp.where(has_point, kind, NO_PRIMITIVE).astype(jnp.int32),
         primitive_side=side.astype(jnp.int32),
         reload=jnp.asarray(choices.reload) == 1,
@@ -361,6 +365,7 @@ __all__ = [
     "PRIMITIVES",
     "RUN",
     "SLOTS",
+    "SPRINT",
     "THROW_KINDS",
     "THROW_TARGETS",
     "Choices",

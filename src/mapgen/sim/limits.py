@@ -20,10 +20,14 @@ from typing import Final
 import numpy as np
 
 from mapgen.sim import settings
-from mapgen.sim.movement import CROUCH_RUN_SPEED, RUN_SPEED
+from mapgen.sim.movement import CROUCH_RUN_SPEED, RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.settings import DEFAULT_KNOBS
 
-MAX_SPEED: Final = RUN_SPEED
+# The sprint speed: the fastest a bot goes, and only under a sprint order (a requested speed above `RUN_SPEED`).
+# A bot with no requested speed, or one that asks for the run speed or less, runs at `RUN_SPEED` at most.
+MAX_SPEED: Final = SPRINT_SPEED
+# A standing step is a sprint only above the run speed (the game's own test), with room for rounding.
+SPRINT_ABOVE: Final = RUN_SPEED * 1.001
 MAX_CROUCH_SPEED: Final = CROUCH_RUN_SPEED
 # The defaults of the per-agent level-0 knobs (`mapgen.sim.settings.Level0Knobs`).
 # Seconds from an aim target appearing to the first turn toward it.
@@ -62,9 +66,11 @@ DECISION_NOISE: Final = 0.03
 
 
 def limit_speed(requested: float | None, crouched: bool = False) -> float:
-    """The speed a bot can go: the request, cut to the game's speed for its stance, and never below 0."""
-    cap = MAX_CROUCH_SPEED if crouched else MAX_SPEED
-    return cap if requested is None else min(max(requested, 0.0), cap)
+    """The speed a bot can go: the request, cut to the game's speed for its stance, and never below 0. No request
+    means the run speed; standing, a request above `RUN_SPEED` is a sprint order, up to `MAX_SPEED`."""
+    if requested is None:
+        return MAX_CROUCH_SPEED if crouched else RUN_SPEED
+    return min(max(requested, 0.0), MAX_CROUCH_SPEED if crouched else MAX_SPEED)
 
 
 def aim_spread_at(spread: float, distance: float) -> float:
@@ -122,7 +128,9 @@ __all__ = [
     "MAX_CROUCH_SPEED",
     "MAX_SPEED",
     "MIN_REACTION",
+    "RUN_SPEED",
     "SHARE_DELAY",
+    "SPRINT_ABOVE",
     "TURN_RATE",
     "aim_draw",
     "aim_pitch_at",

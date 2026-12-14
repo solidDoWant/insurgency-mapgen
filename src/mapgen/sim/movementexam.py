@@ -37,7 +37,7 @@ from mapgen.sim.curriculum import (
 )
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.level0env import FALL_DEPTH, GOAL_FRACTION, LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
-from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.regions import Region
 from mapgen.sim.terrain import edge_terrain
 
@@ -60,7 +60,7 @@ def target_blocks(
     """For each episode (rows of positions, n x 3), whether a living target blocked the learner's step from `before`
     to `after`: the learner ends within one full step of touching the target's hull (`2 * HULL_HALF_WIDTH` apart) on
     the same floor, and moved less than `BLOCKED_STEP_SHARE` of a full step."""
-    full = MAX_SPEED * dt
+    full = RUN_SPEED * dt
     gap = np.linalg.norm((after - target)[:, :2], axis=-1)
     near = (gap <= 2 * HULL_HALF_WIDTH + full) & (np.abs(after[:, 2] - target[:, 2]) <= TOUCH_HEIGHT)
     moved = np.linalg.norm((after - before)[:, :2], axis=-1)
@@ -124,7 +124,7 @@ def play(
     if arrange is not None:
         state = arrange(state)
     lengths = np.asarray(state.steps)
-    goal_distances = MAX_SPEED * lengths * config.dt * GOAL_FRACTION
+    goal_distances = RUN_SPEED * lengths * config.dt * GOAL_FRACTION
     route = np.asarray(state.route)
     arc = np.asarray(state.route_arc)
     batch = route.shape[0]

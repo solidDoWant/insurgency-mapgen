@@ -16,7 +16,7 @@ from mapgen.sim import level0env, movementexam
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.level0env import Level0Config, Level0State
-from mapgen.sim.limits import MAX_SPEED
+from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.regions import Region
 from mapgen.sim.trainer import TrainConfig, Trainer, stage_reward_weights, teacher_rollout
 
@@ -145,7 +145,7 @@ def _blocked(moved: float, gap: float, *, alive: bool = True, rise: float = 0.0)
     return bool(movementexam.target_blocks(before, after, target, np.array([alive]), dt=0.1)[0])
 
 
-FULL = MAX_SPEED * 0.1
+FULL = RUN_SPEED * 0.1
 REACH = 2 * HULL_HALF_WIDTH + FULL
 
 
@@ -226,7 +226,7 @@ def test_the_replay_records_each_goal_on_the_route_before_its_end(tmp_path: Path
     for goal, route in zip(document["goals"], document["route_points"], strict=True):
         distances = np.hypot(*(np.asarray(route)[:, :2] - np.asarray(goal)[:2]).T)
         nearest = int(np.argmin(distances))
-        assert distances[nearest] <= MAX_SPEED * 0.1
+        assert distances[nearest] <= RUN_SPEED * 0.1
         assert nearest < len(route) - 1
 
 
