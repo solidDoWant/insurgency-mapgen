@@ -643,7 +643,10 @@ void ReloadPressAct(int client, int &buttons, float vel[3], float now, const cha
     int t = g_measureTry;
     int press = g_tryVariant[t];
     int weapon = EntRefToEntIndex(g_measureWeapon);
-    if (weapon == INVALID_ENT_REFERENCE)
+    // The game removes a thrown throwable whose reserve is spent; after the throw, sprint_throw only reads the
+    // client's speed, so a missing weapon is no failure there.
+    bool thrownAway = press == RELOAD_PRESS_SPRINT_THROW && g_reloadPressThrownAt >= 0.0;
+    if (weapon == INVALID_ENT_REFERENCE && !thrownAway)
     {
         MeasureFail(client, "no_weapon");
         return;
