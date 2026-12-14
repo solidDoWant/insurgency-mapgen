@@ -44,6 +44,10 @@ from mapgen.sim.trainer import (
     warm_up_plateau,
 )
 
+# The hold-out score the aim cloning is judged on: its return is mostly the route, which the movement stage's
+# weights already walk, so the return flattens long before the clone has learned to look at the target.
+AIM_CLONE_SCORE = "hit_rate_in_sight_static"
+
 
 class AimEnvironment(Rehearsing):
     """A `StageEnvironment` for the aim sub-stage."""
@@ -134,7 +138,7 @@ class AimEnvironment(Rehearsing):
             cloned, _, _ = trainer.train_steps(cloned, self.base, min(every, steps - cloned.step))
             if trainer.config.bc_plateau_exams and cloned.step < steps:
                 exams.append({"step": cloned.step, **self.exam(cloned)})
-                reason = warm_up_plateau(exams, trainer.config.bc_plateau_exams, steps)
+                reason = warm_up_plateau(exams, trainer.config.bc_plateau_exams, steps, AIM_CLONE_SCORE)
                 if reason is not None:
                     self.warm_up_stop = f"step {cloned.step}: {reason}"
                     print(f"trainer: aim cloning stopped at {self.warm_up_stop}", file=sys.stderr)
