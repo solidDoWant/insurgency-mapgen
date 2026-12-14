@@ -276,3 +276,18 @@ def test_kit_reports_save_and_load_each_readers_state() -> None:
         np.testing.assert_array_equal(again[key], value)
     for reader in (COMMANDER, "allies"):
         np.testing.assert_array_equal(loaded.deliver(reader, 9.0, 0.0), reports.deliver(reader, 9.0, 0.0))
+
+
+def test_a_readers_known_flag_and_report_age_follow_its_own_deliveries() -> None:
+    reports = _two_reader_reports()
+    reports.deliver("allies", 0.4, delay=0.5)
+    assert not reports.known("allies").any()
+    assert (reports.report_age("allies", 0.4) == 0).all()
+    reports.deliver("allies", 3.0, delay=0.5)
+    known = reports.known("allies")
+    assert known.any()
+    # A bot whose reports were both lost stays unknown; the others were last reported at 1.0 or at 0.0.
+    ages = reports.report_age("allies", 3.0)
+    assert set(ages[known].tolist()) <= {2.0, 3.0}
+    assert (ages[~known] == 0).all()
+    assert not reports.known(COMMANDER).any()
