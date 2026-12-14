@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim.core import AgentSpec
-from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures
+from mapgen.sim.explosive_use import FIRE, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.fire import FireValues, area_damage_facts, fire_values
 from mapgen.sim.jaxexplosives import JaxExplosives
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
@@ -38,6 +38,7 @@ def _room(
     *,
     teams: dict[int, int] | None = None,
     throws: int = 1,
+    same_slot: bool = False,
     values: FireValues = SMALL,
     kind: str = "fire",
 ) -> Any:
@@ -56,7 +57,10 @@ def _room(
     agents = [AgentSpec(ATTACK, ((1,),))] + [
         AgentSpec((teams or {}).get(i, DEFEND), ((areas.get(i, 6),),)) for i in range(1, count)
     ]
+    # `same_slot`: the throw comes late, so a test lights the fires of one slot's ring itself.
     commands = [ExplosiveCommand(0, 1, 0, kind, 6)] * throws
+    if same_slot:
+        commands = [ExplosiveCommand(0, 50, 0, kind, 6)] * throws
     hook = JaxExplosives(
         _tables(sim), [{kind: throws}] + [{}] * (count - 1), commands, features=FIRE_ON, fire_values=values
     )
@@ -209,6 +213,26 @@ def test_two_fires_that_hit_in_one_tick_light_two_flames() -> None:
     first = flames.index(2)
     assert 1 not in flames[: first + 1], "never one flame: both fires hit at once"
     assert flames[first + 1] == 4
+
+
+def test_two_fires_of_one_command_slot_that_overlap_add_two_flames_a_tick() -> None:
+    batch = _room(set(), {}, same_slot=True)
+    # The throw is 50 ticks off; two fires of slot 0's ring are lit by hand on the player in area 6.
+    start, area, centre, kind = (
+        np.asarray(batch.state[k]).copy() for k in ("fire_start", "fire_area", "fire_center", "fire_kind")
+    )
+    start[0, 0, :2] = 0
+    area[0, 0, :2] = np.asarray(batch.state["area_index"])[0, 1]
+    centre[0, 0, :2] = np.asarray(batch.state["positions"])[0, 1]
+    kind[0, 0, :2] = FIRE
+    batch.state.update(
+        fire_start=jnp.asarray(start),
+        fire_area=jnp.asarray(area),
+        fire_center=jnp.asarray(centre),
+        fire_kind=jnp.asarray(kind),
+    )
+    batch.step()
+    assert _flames(batch)[1] == 2, "one flame for each fire that hit"
 
 
 def test_a_player_placed_again_loses_its_flames() -> None:
