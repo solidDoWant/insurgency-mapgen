@@ -135,7 +135,9 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
         layout["observation"]["weapon_stats"] = weapon_stats.fingerprint(weapon_stats.load())
         # Which values of the vector follow the episode's draw: a checkpoint that learnt that only the damage
         # changes cannot read a vector whose gun values change too.
-        drawn_gun = config.weapon_draw and config.guns != "off"
+        # The run switch, not the gun mode: the curriculum's stages fingerprint the run's config, whose `guns` is not
+        # the stage's, and every gun stage of a run with the switch plays the drawn gun.
+        drawn_gun = config.weapon_draw
         layout["observation"]["weapon_draw"] = level0weapons.WEAPON_DRAW if drawn_gun else level0loadout.WEAPON_DRAW
         if drawn_gun:
             # The weapons the run draws and those held out of it: another pool is another training distribution.
