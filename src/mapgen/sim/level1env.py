@@ -466,13 +466,15 @@ class Observation(NamedTuple):
     # and no flash blinds it) or a teammate told it of: where each burns relative to the learner (x 3) and the
     # seconds since this learner first saw or was told of it; and the ones it hears within the hearing range of the
     # burning (`FireValues.sound_db`): a noisy bearing in degrees (map frame) and a noisy distance. Never the time the
-    # fire has left, which a player cannot see, and never who threw it.
+    # fire has left, which a player cannot see, and never who threw it. `own_flames` (R x L) is how many flames burn
+    # on the learner itself, which it feels (the burn of `mapgen.sim.fire`).
     flame_seen_position: Any = None
     flame_seen_ago: Any = None
     flame_seen_known: Any = None
     flame_heard_bearing: Any = None
     flame_heard_distance: Any = None
     flame_heard_known: Any = None
+    own_flames: Any = None
     # With `Level1Config.kit_stats` (else None): R x L x `weapon_stats.KIT_WIDTH`, each learner's own kit block, and
     # R x L x E x `weapon_stats.KIT_WIDTH`, the kit block of each enemy slot (the order of `enemy_position`): the
     # enemy's kit once the learner itself has seen that enemy, else `weapon_stats.unknown_kit` (all 0, not known).
@@ -555,6 +557,7 @@ class Perception(NamedTuple):
     flame_heard_bearing: Any = None
     flame_heard_distance: Any = None
     flame_heard_known: Any = None
+    own_flames: Any = None
 
 
 class Memory(NamedTuple):
@@ -659,6 +662,7 @@ def observe(knowledge: Knowledge) -> Observation:
         flame_heard_bearing=seen.flame_heard_bearing,
         flame_heard_distance=seen.flame_heard_distance,
         flame_heard_known=seen.flame_heard_known,
+        own_flames=seen.own_flames,
         ally_mask=known.ally_mask,
         enemy_position=memory.enemy_position,
         enemy_seen_ago=memory.enemy_seen_ago,
@@ -1465,6 +1469,10 @@ class Level1Env:
             "flame_heard_bearing": zero((pick(bearing, order_heard) + 180.0) % 360.0 - 180.0, heard_known),
             "flame_heard_distance": zero(pick(heard_distance, order_heard), heard_known),
             "flame_heard_known": jnp.asarray(heard_known),
+            # The learner feels the flames on itself: how many burn now (`mapgen.sim.fire`).
+            "own_flames": jnp.asarray(
+                (np.asarray(state["flame_until"])[:, players] > tick).sum(axis=-1).astype(np.float32)
+            ),
         }
 
     def _sees_points(self, players: np.ndarray[Any, Any], points: Any, point_area: Any) -> Any:

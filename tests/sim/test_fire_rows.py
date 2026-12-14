@@ -276,3 +276,34 @@ def test_each_fire_kind_is_heard_at_its_own_sound_level(kind: int, present: bool
     _two_kinds(env)
     _light(env, (1000.0, 0.0, 0.0), elsewhere=True, kind=kind)
     assert bool(np.asarray(env.observation().flame_heard_known)[:, 0, 0].all()) is present
+
+
+def _set_flames(env: Level1Env, until: list[int]) -> None:
+    """Put flames on the first learner of every round, ending at the given ticks (-1: an empty place)."""
+    flames = np.asarray(env.batch.state["flame_until"]).copy()
+    flames[:, int(env._players[0]), : len(until)] = until
+    env.batch.state["flame_until"] = jnp.asarray(flames)
+
+
+def test_a_learner_reads_how_many_flames_burn_on_itself() -> None:
+    env = _env()
+    tick = int(env.batch.tick)
+    assert np.asarray(env.observation().own_flames)[:, 0].tolist() == [0.0, 0.0]
+    _set_flames(env, [tick + 5, tick + 9, tick, -1])
+    obs = env.observation()
+    assert np.asarray(obs.own_flames)[:, 0].tolist() == [2.0, 2.0], "an ended flame is not counted"
+
+
+def test_the_own_flame_count_is_in_the_input_and_is_an_own_state_source() -> None:
+    from mapgen.sim.observation_sources import Source as S  # noqa: PLC0415
+
+    assert SOURCES["own_flames"] is S.OWN_STATE
+    env = _env()
+    plain = np.asarray(flat_input(env.observation()))
+    _set_flames(env, [int(env.batch.tick) + 5] * 4)
+    burning = np.asarray(flat_input(env.observation()))
+    assert (burning != plain).sum() == 2, "one column changes, in each of the two rounds"
+
+
+def test_the_own_flame_count_is_absent_without_the_rows() -> None:
+    assert _env(rows=False).observation().own_flames is None

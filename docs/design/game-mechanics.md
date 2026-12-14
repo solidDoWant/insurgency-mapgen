@@ -1649,7 +1649,7 @@ The engagement model (`mapgen.sim.settings.EngagementParams`) does not read the 
 
 The theater has no field with these names. One fitted `engagement_correction` multiplies every `base_rate`. Switching the simulator to the per-weapon values in the table above is the loadout work.
 
-The gun table (`mapgen.sim.guns.GUNS`) reads the time between shots, the magazine size and the spare magazines from the values file. It holds the five measured weapons and the weapons of the engine-baseline kits.
+The gun table (`mapgen.sim.guns.GUNS`) is built by `weapon_stats.row` from the stat table of the TUG theater (`weapon_stats.json`): the time between shots, the magazine size, the spare magazines and the kind of reload. The engine-measured fields come from `guns.MEASURED`. The table holds the five measured weapons and the weapons of the engine-baseline kits. Against the stock theater, the TUG theater changes only the spare magazines: one more for each rifle and submachine gun (4, not 3), and two more for the `weapon_m249` and the `weapon_rpk` (3, not 1). The fire cycle and magazine size of every weapon of the table are the same in both theaters, so the measured fire cycles, magazines and reloads of "Measured weapon values" still hold. The kit rows of `kit_values.json` take the same values from the stat table (`python -m mapgen.sim.weapon_stats --kit-values`); only the ammunition of the `weapon_m590` and the `weapon_toz` differs (`4buckshot`, not `buckshot`).
 
 With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rack`) after a spawn, a respawn or a resupply. The rack time is the "ready" time after a give. The scripted agents of both sides stay where they are until that time ends. A policy sees the wait in its observation. The first shot marks the gun racked. The simulator gives each agent one gun, so it has no redraw time.
 
@@ -1690,7 +1690,7 @@ The stat table is `src/mapgen/sim/weapon_stats.json`. It holds the firearms, the
 The vector describes the gun that the simulator plays. The simulator's own code builds it:
 
 - The fire cycle, the magazine, the spare magazines and the kind of reload come from the theater for every weapon. The kind of reload is `ballistics/singleReload`: 1 loads round by round, else the weapon loads by magazine.
-- The measured fields (the reloads, the rack time, `chamber`) come from the weapon's row in `guns.GUNS`. A weapon whose row loads the other way than the theater stops the script with an error. `kits.kit_guns` fills each field that the weapon does not have from a stand-in, one field at a time.
+- The measured fields (the reloads, the rack time, `chamber`) come from the weapon's row in `guns.MEASURED`. A weapon whose row loads the other way than the theater stops the script with an error. `kits.kit_guns` fills each field that the weapon does not have from a stand-in, one field at a time.
 - The reload upgrades go through `guns.with_upgrade`. They divide only magazine reloads, and speed reload sets `drop_partial`.
 - The recoil and the spread come from `level0recoil.table_of` and `level0recoil.weight_factors`.
 
@@ -1744,7 +1744,7 @@ The order is `weapon_stats.LAYOUT`. It has 84 values.
 
 The armour vector has 3 values: the chest, stomach and head factors of the gear's `damagehitgroups/*`, 0 to 1 as -1 to 1, and 1 when unset. No armour gives factors of 1.
 
-Reload, rack and pump or bolt cycle times are interim, because the theater does not hold them. A weapon with its own measurement in `guns.GUNS` uses it. For each field that it lacks, a weapon takes the value of its stand-in. The stand-in is the weapon's entry in `kits.STAND_INS`. If the weapon has no entry, the stand-in is the measured weapon of its class in `weapon_stats.INTERIM_STAND_INS`. Rifles and launchers take `weapon_m4a1`, SMGs and pistols `weapon_ump45`, LMGs `weapon_m249`, sniper rifles `weapon_m40a1` and shotguns `weapon_m590`. If that stand-in loads the other way than the weapon, the stand-in is `weapon_m4a1` for a magazine weapon and `weapon_m590` for a round-by-round weapon (`weapon_stats.INTERIM_BY_FEED`). For example, the magazine-fed `weapon_saiga12auto` takes the reloads of `weapon_m4a1`. The measured values replace these tables.
+Reload, rack and pump or bolt cycle times are interim, because the theater does not hold them. A weapon with its own measurement in `guns.MEASURED` uses it. For each field that it lacks, a weapon takes the value of its stand-in. The stand-in is the weapon's entry in `kits.STAND_INS`. If the weapon has no entry, the stand-in is the measured weapon of its class in `weapon_stats.INTERIM_STAND_INS`. Rifles and launchers take `weapon_m4a1`, SMGs and pistols `weapon_ump45`, LMGs `weapon_m249`, sniper rifles `weapon_m40a1` and shotguns `weapon_m590`. If that stand-in loads the other way than the weapon, the stand-in is `weapon_m4a1` for a magazine weapon and `weapon_m590` for a round-by-round weapon (`weapon_stats.INTERIM_BY_FEED`). For example, the magazine-fed `weapon_saiga12auto` takes the reloads of `weapon_m4a1`. The measured values replace these tables.
 
 ### Kit block
 

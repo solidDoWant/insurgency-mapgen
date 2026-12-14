@@ -216,6 +216,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
                 ],
                 "units": level1learned.UNITS,
                 "uncertainty_units": level1learned.UNCERTAINTY_UNITS,
+                "flame_scale": level1learned.FLAME_SCALE,
                 "knob_names": list(KNOB_NAMES),
                 "route_width": ROUTE_WIDTH,
                 "urgencies": list(URGENCIES),
@@ -234,7 +235,12 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
     }
     if params is not None:
         layout["input_widths"] = level1_input_widths(params)
-    models = {"exam": level1exam.SCHEMA_VERSION, "level0": level0 if level0 is not None else "scripted"}
+    # The gun rows: level 1 plays them through `kit_guns`, and the kit stats it reads are built from them.
+    models = {
+        "exam": level1exam.SCHEMA_VERSION,
+        "gun": mv.GUN_VERSION,
+        "level0": level0 if level0 is not None else "scripted",
+    }
     return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 
 
@@ -262,7 +268,9 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     }
     if params is not None:
         layout["input_width"] = _rows(_network(params), "Dense_1")
-    return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": {}}
+    # With guns on, the bots fire the gun rows, so a new gun model means re-examining the checkpoint.
+    models = {"gun": mv.GUN_VERSION} if config.guns else {}
+    return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 
 
 def compare(stored: Mapping[str, Any] | None, current: Mapping[str, Any]) -> Verdict:

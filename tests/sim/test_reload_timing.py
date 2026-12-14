@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from typing import Any
 
@@ -11,9 +12,11 @@ import numpy as np
 
 from mapgen.sim import aimexam, shootexam
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT
+from mapgen.sim.guns import GUNS
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Observation, reset, rollout, scripted_policy, step
 from mapgen.sim.level0exam import SETTINGS
+from mapgen.sim.level0guns import DEFAULT_WEAPON
 
 CONFIG = Level0Config(batch=32, episode_seconds=12.0, guns="full", start_rounds=1.0, min_sight_share=0.5)
 
@@ -41,7 +44,14 @@ def test_a_learner_that_never_reloads_or_fires_is_timed_well() -> None:
 def test_a_learner_that_runs_dry_with_the_enemy_in_sight_is_timed_badly() -> None:
     # A gun held on the trigger starts its empty reload by itself, so it stays dry only once its spare magazines
     # are spent: the episode is long enough for the rifle to spend them all.
-    config = replace(CONFIG, episode_seconds=18.0)
+    gun = GUNS[DEFAULT_WEAPON]
+    cycle, empty, magazine, spares = gun.cycle, gun.empty, gun.magazine, gun.spares
+    assert cycle is not None
+    assert empty is not None
+    assert magazine is not None
+    assert spares is not None
+    firing = magazine * (spares + 1) * cycle + spares * empty
+    config = replace(CONFIG, episode_seconds=math.ceil(firing * 1.25))
     played = rollout(jax.random.key(1), config, _learner(reload=False, fire=True))
     spent = np.asarray(played.observations.magazines) == 0
     assert spent.any(axis=0).all()
