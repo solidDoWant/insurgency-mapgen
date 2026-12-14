@@ -8,6 +8,7 @@ import pytest
 
 from mapgen.cli import main
 from mapgen.report.dashboard import DashboardError, write_dashboard
+from mapgen.sim import fingerprint
 from mapgen.sim.level1pin import Level0PinError, PinnedLevel0, pin_level0, record_level0
 from mapgen.sim.level2pin import LowerLevels, pin_lower_levels, record_lower_levels
 from tests.sim.test_level1pin import _checkpoint
@@ -162,3 +163,31 @@ def test_page_of_a_level2_run_shows_both_pinned_levels(tmp_path: Path) -> None:
     assert "<th>Level-1 checkpoint</th>" in page
     assert "<th>Level-0 checkpoint</th><td>scripted</td>" in page
     assert page.count("[re-examined]") == 1
+
+
+def test_page_shows_the_reason_a_lower_checkpoint_without_a_fingerprint_file_was_refused(tmp_path: Path) -> None:
+    spec = _checkpoint(tmp_path / "pinned")
+    fingerprint.sidecar_path(spec.path).unlink()
+    run = _run_folder(tmp_path)
+    with pytest.raises(Level0PinError) as refused:
+        pin_level0(spec, examiner=_never)
+    record_level0(run, PinnedLevel0(refused.value.record or {}))
+    page = write_dashboard(run).read_text(encoding="utf-8")
+    assert "[stale]" in page
+    assert "<th>Reason</th><td>no fingerprint file</td>" in page
+
+
+def test_page_escapes_the_pin_record(tmp_path: Path) -> None:
+    run = _run_folder(tmp_path)
+    record = {
+        "source": "<i>x</i>",
+        "sha256": "0" * 64,
+        "check": "retrain",
+        "fields": ["<b>x</b>"],
+        "reason": "<script>alert(1)</script>",
+    }
+    (run / "run.json").write_text(json.dumps({"level0": record}), encoding="utf-8")
+    page = write_dashboard(run).read_text(encoding="utf-8")
+    assert "<script" not in page
+    assert "<b>x" not in page
+    assert "&lt;script&gt;" in page
