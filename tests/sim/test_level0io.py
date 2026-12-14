@@ -14,7 +14,7 @@ import pytest
 from mapgen.sim import fingerprint, level0env
 from mapgen.sim.level0env import Level0Config, Observation, reset, scripted_policy, step
 from mapgen.sim.level0hook import Level0Input, learned_intents, level0_features
-from mapgen.sim.level0io import ACTION, CROUCH_CHOICES, LEAN_CHOICES
+from mapgen.sim.level0io import ACTION, CROUCH_CHOICES, GAUSSIAN, LEAN_CHOICES
 from mapgen.sim.trainer import TrainConfig, features, to_intent
 
 ORDERED = Level0Config(batch=4, episode_seconds=1.0, map_seeds=2, orders=True, rays=8, guns="full", crouch=True)
@@ -117,12 +117,14 @@ def _digest(*arrays: Any) -> str:
 
 
 # What the trainer read and decoded without orders before the order-mode input existed.
-PLAIN_DIGEST = "66f7f9fd415f3b8aa057d6e7d7f7b82084f503ad7caec66e3df7ab06e0baa71a"
+PLAIN_DIGEST = "c33ad802acdfdaf01de2ff138729671da346319c727e59a2fa3be1549f8780ad"
 
 
 def test_without_orders_the_trainer_input_and_decode_are_unchanged() -> None:
     _, obs = _moving(PLAIN)
     action = jax.random.uniform(jax.random.key(9), (PLAIN.batch, ACTION), minval=-1.0, maxval=1.5)
+    # Choice values on both sides of the decode's threshold, and close to it.
+    action = action.at[:, GAUSSIAN:].set(jnp.linspace(0.3, 0.7, PLAIN.batch * 5).reshape(PLAIN.batch, 5))
     intents = to_intent(obs, action)
     leaves = [leaf for leaf in jax.tree.leaves(intents) if leaf is not None]
     assert _digest(features(obs, True), *leaves) == PLAIN_DIGEST
