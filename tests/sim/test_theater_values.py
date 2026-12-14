@@ -172,12 +172,36 @@ def test_the_command_writes_the_file_and_the_table_from_the_same_reports(tmp_pat
     assert "| weapons | `weapon_m4a1` | `rounds_per_minute` | 740 | unset |" in page.read_text(encoding="utf-8")
 
 
-# The gun table's values that differ from the stock theater, as (weapon, gun field, gun value, stock value).
-# The simulator keeps its values until the owner chooses the target theater.
-GUN_DIFFERENCES_FROM_STOCK: set[tuple[str, str, object, object]] = set()
+# The gun table's values that differ from the stock theater, as (weapon, gun field, gun value, stock value): the
+# TUG theater gives each rifle and submachine gun one magazine more, and the machine guns two more.
+GUN_DIFFERENCES_FROM_STOCK: set[tuple[str, str, object, object]] = {
+    *(
+        (w, "spares", 4, 3)
+        for w in (
+            "weapon_akm",
+            "weapon_aks74u",
+            "weapon_fal",
+            "weapon_galil_sar",
+            "weapon_l1a1",
+            "weapon_m14",
+            "weapon_m16a4",
+            "weapon_m1a1",
+            "weapon_m4a1",
+            "weapon_mini14",
+            "weapon_mk18",
+            "weapon_mp40",
+            "weapon_mp5",
+            "weapon_sks",
+            "weapon_sterling",
+            "weapon_ump45",
+        )
+    ),
+    ("weapon_m249", "spares", 3, 1),
+    ("weapon_rpk", "spares", 3, 1),
+}
 
 
-def test_the_gun_table_agrees_with_the_stock_theater_except_the_listed_differences() -> None:
+def test_the_gun_table_differs_from_the_stock_theater_only_in_the_listed_values() -> None:
     values = tv.load()
     differences: set[tuple[str, str, object, object]] = set()
     for weapon, gun in GUNS.items():
@@ -258,19 +282,19 @@ def test_the_fire_cycle_is_sixty_over_the_stock_rounds_per_minute_and_none_when_
 @pytest.mark.parametrize(
     ("weapon", "rpm", "magazine", "spares"),
     [
-        ("weapon_m16a4", 780, 30, 3),
-        ("weapon_mk18", 740, 30, 3),
-        ("weapon_m14", 710, 20, 3),
-        ("weapon_mp5", 900, 30, 3),
-        ("weapon_akm", 600, 30, 3),
-        ("weapon_rpk", 600, 75, 1),
-        ("weapon_sterling", 600, 34, 3),
+        ("weapon_m16a4", 780, 30, 4),
+        ("weapon_mk18", 740, 30, 4),
+        ("weapon_m14", 710, 20, 4),
+        ("weapon_mp5", 900, 30, 4),
+        ("weapon_akm", 600, 30, 4),
+        ("weapon_rpk", 600, 75, 3),
+        ("weapon_sterling", 600, 34, 4),
     ],
 )
-def test_the_baseline_kit_weapons_take_the_stock_theater_values_and_wait_for_measured_reloads(
+def test_the_baseline_kit_weapons_take_the_tug_theater_values_and_wait_for_measured_reloads(
     weapon: str, rpm: int, magazine: int, spares: int
 ) -> None:
-    # The stock theater's numbers from the theater report (docs/design/game-mechanics.md, weapon numbers).
+    # The TUG theater's numbers (the stock rates are the same; the spare magazines differ).
     gun = GUNS[weapon]
     assert gun.cycle == pytest.approx(60 / rpm)
     assert (gun.magazine, gun.spares) == (magazine, spares)

@@ -1,5 +1,9 @@
 """The stock class kits as numbers, each with the theater file and key it was read from.
 
+The class, buy-order and weight data come from the stock theater. The rows of the firearms that the weapon stat
+table (TUG theater) holds are then rebuilt from that table (`mapgen.sim.weapon_stats.kit_values_from_table`), and
+``weapon_table_sha256`` records the sha256 of the table they were built from.
+
 `document` reads one report of ``mapgen theater-records`` (the stock theater, schema 2) and keeps, for each
 stock class template that is not a VIP one: its team, and each ``buy_order`` entry as a kind (``weapon``,
 ``weapon_upgrade`` or ``gear``), a definition name, the theater file and the key path. For the primary of
@@ -9,7 +13,7 @@ game adds to the carrier when the item is equipped (``weapon_weight``, ``gear_we
 class's carried weight. The document holds numbers, definition names and key paths only, never
 theater text (principle 1), and is sorted, so the same report gives the same bytes.
 
-``python -m mapgen.sim.kit_values <report>`` rewrites `VALUES_FILE` from a report.
+``python -m mapgen.sim.kit_values <report>`` rewrites `VALUES_FILE` from a report and the committed table.
 """
 
 from __future__ import annotations
@@ -212,7 +216,10 @@ def main(argv: list[str] | None = None) -> int:
         print("usage: python -m mapgen.sim.kit_values <stock theater report>", file=sys.stderr)
         return 2
     report = json.loads(Path(args[0]).read_text(encoding="utf-8"))
-    VALUES_FILE.write_bytes(to_bytes(document(report)))
+    from mapgen.sim import weapon_stats  # noqa: PLC0415  (weapon_stats reads this module)
+
+    rebuilt = weapon_stats.kit_values_from_table(document(report), weapon_stats.load())
+    VALUES_FILE.write_bytes(to_bytes(rebuilt))
     return 0
 
 
