@@ -1,0 +1,209 @@
+# The level-2 to level-1 contract
+
+This page lists the fields that pass between level 2 (the team commander) and level 1 (the bot policy). It also lists the loadout and dropped-item fields of level 1. The other design pages cite it: [`level-2-curriculum.md`](level-2-curriculum.md) and [`level-1-curriculum.md`](level-1-curriculum.md). `SPEC.md` does not change.
+
+Every part of this contract is behind `Level2Config.contract` and `Level1Config.contract`. The drop movement of section 4 is also behind `Features.drop_settle`. With these switches off, every current configuration gives byte-identical output.
+
+## What the code does today
+
+The contract replaces these behaviours:
+
+- `goals_of` in `level2env.py` turns a posture into a scripted level-1 goal. Aggressive is `FOLLOW_ROUTE`. Cautious is `CLEAR_ROOM`. Hold and overwatch are `HOLD_ANGLE` with a 600-unit spread, nearest first. An overwatch watches the goal of its synced group, else the goal of the nearest other group. That fallback is a scripted choice.
+- `_commanded_attack` writes a utility order straight into the throw intent of level 0 and skips level 1.
+- Nothing from level 2 sets the urgency of level 1. No goal status goes up.
+- `sees_enemy` is a latch. `seen_enemy` is set at the first sight in the round and never cleared. It holds no position.
+- `_allowed_utility` checks the true item count of each bot.
+- `jaxdrops.py` turns the held gun and the grenades of a dead bot into items at the death position. A pickup takes the nearest item within 64 units, whatever the view. A grenade item has a count but no kind. No stage turns `drops` on.
+
+## 1. The order: level 2 to level 1
+
+Level 2 gives one order to each bot.
+
+| Field | Type | Source in level 2 | Meaning to level 1 |
+|---|---|---|---|
+| `goal_kind` | none, move, take, hold, leave | The goal-kind head. It replaces the posture head. | The four goals of `level-1-curriculum.md`. |
+| `goal_area` | nav area | The candidate-area pointer. | The area X. Level 1 sees a row of the area set, never an id. |
+| `urgency` | 0, 0.5 or 1 | The urgency head. | The price of time against the bot's own safety (section 5). It is an input and a time price of level 1 only. Level 1 does not pass it to level 0. |
+| `route` | `ROUTE_WIDTH` areas, padded with -1 | The route head: the waypoints of R. With no R, the shortest nav path to X. | Level 1 sees the next 3 waypoints (section 1.2). It is an input, not a rule. |
+| `watch` and `has_watch` | a point (3 values) and a flag | The watch head: none, a group (the centre of the goal area of that group), or an area of the candidate set (its centre). The mask allows only groups with an order and areas of the map. | An input that level 1 may use. There is no default. With "none", `has_watch` is 0 and nothing fills the point. No reward or exam rule reads it. |
+| `utility_kind` and `utility_area` | none, frag, smoke (flash when it exists); nav area Y | The utility head. | A goal-like order row (section 1.3). |
+| `class` | the stats of what the class allows | The class-mix head in the last stage. Before it, `scripted_mix`. | It applies at the next spawn of the bot (section 3.1). |
+| `order_age` | seconds | The time since the order reached level 1. | A value in the goal row. |
+
+The start time and the sync stay in level 2 (`depart_times`). Level 1 gets an order at its start time, after `decision_latency`.
+
+### 1.1 Ally rows in the observation of level 1
+
+These rows are fixed now so that the shape of the input does not change later.
+
+| Field | Source | Delivery |
+|---|---|---|
+| Ally velocity (3 values, divided by run speed) | The own motion of the ally. | In sight: now. Otherwise through the team channel, with its share delay. |
+| Ally goal area (a row pointer into the area set) or, with no goal, its next waypoint (relative) | The order of the ally, from this contract. | The team channel, with the share delay. |
+| Ally class (stats) and the reported kit summary | The `kit` report event (section 2). | The team channel, with the share delay. |
+
+### 1.2 Routes
+
+The route R of level 2 fills `route`. With no R, `route` is the shortest nav path from the area of the bot to X when the order arrives (`jaxskills`). Level 1 sees the next 3 waypoints ahead of its nearest point on the route. If the bot is more than `ROUTE_REJOIN` (512 units, a starting value) off the route, the 3 waypoints come from the shortest path to the next waypoint of the route. The route is never a reward term.
+
+### 1.3 Utility as an order
+
+The order is one goal-like row in the observation of level 1: the kind (one-hot), the relative centre of Y and the age of the order. The throw head of level 1 carries it out, that is, it chooses when and from where. With the switch on, `_commanded_attack` no longer writes the throw intent of level 0. The scripted stand-in keeps today's behaviour (throw at the next decision), so it stays a fair benchmark.
+
+- Level 1 may throw anything that its kit holds. There is no reserve mask. If a bot throws its only smoke elsewhere, the order fails, and level 1 learns that from the outcome.
+- Level 1 gets the reward `utility_done` (section 5).
+- Level 2 sees `utility_status`. It is never graded on it.
+
+### 1.4 The scripted stand-ins
+
+- **Level 1:** move is `MOVE_TO`. Take is `FOLLOW_ROUTE` on the route of the order. Hold is `HOLD_ANGLE` at X, looking at `watch` when `has_watch` is 1, else the default look of the stage. Leave is `FALL_BACK`. It never uses `CLEAR_ROOM`. It ignores urgency.
+- **Level-2 warm start:** `AttackCommander` gives take X, urgency 1, its `spread` route and watch none. `DefendCommander` gives hold X with urgency 0.5. In a counterattack, it gives take X with urgency 1. A scripted overwatch maps to the watch head only when it names a synced group. Otherwise watch is none.
+
+### 1.5 Postures go
+
+The posture table of level 2 becomes: aggressive is urgency 1. Cautious is urgency 0. Hold is the goal "hold X". Overwatch is "hold X" with the watch head set. Room clearing, "engage every enemy", the 600-unit spread, "nearest first" and the "nearest other group" watch fallback are removed.
+
+## 2. Status up: level 1 to level 2
+
+Level 1 reports these fields for each bot.
+
+| Field | Type | Set by | Delivery |
+|---|---|---|---|
+| `goal_status` | none, in progress, done, blocked | A fixed function of what the bot knows. It is a callout, not a choice. | It joins the `_snapshot` tuple. `report_delay` and `report_drop` apply as they do for `alive`, `area` and `position`. |
+| `utility_status` | none, pending, done, failed | The same. | The same. |
+| Sighting events | time, reporter, enemy position as the bot saw it | Each tick in which the bot first sees an enemy, or sees it again after it lost it. | A queue for each side. |
+| `kit` report event | kit stats: explosives by kind, engagement class, armour | Each spawn, each resupply and each pickup that changes the kit. | One event and one loss draw, with two readers. Level 2 reads its kit view after `report_delay`. The level-1 ally rows of the teammates read it after the share delay of the team channel. |
+
+**Status rules.**
+
+- Move is done when the bot is in X.
+- Take is done when the bot is in X and knows of no living enemy in X.
+- Leave is done when the bot is not in X.
+- Hold is never done. It stays in progress while the bot lives.
+- Blocked means only "no nav path from the area of the bot to X on the map that the bot knows". It stays until level 2 gives another order.
+- `alive` already reports a death.
+- For a utility order, done means that the ordered item lands in nav area Y. Failed means that the bot holds no such item, or that `UTILITY_DEADLINE` (10 s, a starting value) passes.
+
+**Sighting events replace the latch** when the switch is on. The bot queues each event at the tick it happens, with the position that the bot saw. The event arrives at `time + report_delay`. `report_drop` can lose it, with one draw for each event, seeded by seed, side and event index. Delivery reads nothing of the later state of the reporter, so a death after the sighting does not cancel the event. A queue also keeps a sighting that starts and ends between two decisions. The tokens "sees an enemy now" and "known enemy" of level 2 come from this queue. With the switch off, the latch stays.
+
+**The utility mask of level 2** reads only the reported kit when the switch is on. `_allowed_utility` uses the last delivered `kit` report of the bot, never its true item count. A bot whose report was lost keeps its older report.
+
+## 3. Loadouts
+
+### 3.1 Game facts and their sources
+
+| Fact | Value | Source | State |
+|---|---|---|---|
+| Squad slots and class templates | per team, in slot order | `class_limits.json`, `squads` (stock theater) | In code. The theater of the owner's servers is open (see below). |
+| Item costs | per item | `class_limits.json`, `costs` | In code. |
+| Supply budget | 120 for players, 120 for bots | `server_checkpoint.cfg` (`class_limits.SUPPLY_BUDGET`) | Interim. |
+| Items that a class may buy | `allowed_items` per template | The theater report (`theater.TEMPLATE_FIELDS`) | Not yet in `class_limits.json`. |
+| Resupply delay | 15 s | The checkpoint configuration (`jaxresupply.RESUPPLY_DELAY`) | In code. |
+| A kit change waits for a respawn or a resupply | | `KitState` | In code. |
+| Supply gain in a round | 0 | `game-mechanics.md` | Later. |
+
+Three facts are open and need the operator: the live bot budget (which of `sm_supply_bot_tokens` and `mp_supply_token_bot_base` sets it), the theater that the checkpoint servers load, and when a kit change made in the zone applies. The values above stay interim until the operator answers.
+
+### 3.2 Class handoff
+
+Level 2 sets the class of each bot at each respawn wave, within `SquadLimits` (`clamp_mix`). Level 1 chooses the kit. Level 1 sees the class as the stats of what it allows, never as a template id. A class change for a living bot waits for its respawn. A "carry" hint on the class order is decided later, from the explosive shares for each class that the level-1 exam reports.
+
+### 3.3 The kit head
+
+The kit head is a separate head of the level-1 policy. It has a shared encoder and its own output. It is not part of the 10 Hz action.
+
+- **Asked at:** the first spawn of the round. The death of the bot, for its next life (held in `KitState`, applied at the respawn). A ready resupply in the zone of the team (applied at that resupply). It is asked at most once for each event.
+- **Sees:** its goal row and the stage. The distance from the spawn to X. The allowed-item rows of its class and its budget. Its own kit as `LoadoutView` stats, with the ammo and magazines left. The class and the reported kit summary of its teammates, from the `kit` report event. The server settings and its own skill knobs. It never sees the kit of an enemy beyond its own observation events.
+- **Output:** a pointer over candidate item rows, for one slot kind at a time (primary, secondary, explosives, gear, upgrades). Each row holds the stats of the item and its cost, never an item id. The rows are sorted by slot kind, then cost, then stats.
+- **Masks:** items that the class does not allow, and items that cost more than the budget left. `fit_kit` stays the gate behind the mask.
+- **Stand-in:** `scripted_kit`. It is also the target of behaviour cloning.
+
+### 3.4 Resupply, rewards and reserved inputs
+
+- Resupply is a choice of level 1 inside a goal. Level 1 needs a resupply-zone flag on each area row, and "seconds until my resupply is ready". Level 2 can still order a move to the zone. There is no new status.
+- Rewards are outcomes only. No term counts a class, a kit, an item, a resupply or a kit change. The decision of the kit head is the first step of the life that it equips.
+- These inputs exist now and are zero until each part is built: the resupply-zone flag, the resupply-ready seconds, the budget, a "kit change pending" flag, the allowed-item summary of the class, the ally kit fields of section 1.1, the interface of the kit head with `scripted_kit` as its only implementation, and the `kit` report event.
+
+## 4. Dropped items and pickup
+
+### 4.1 Known items in the observation of level 1
+
+Level 1 sees up to 4 item slots, newest first and then nearest. Empty slots are padded and masked.
+
+| Field | Source (`observation_sources`) | Meaning |
+|---|---|---|
+| `item_position` (relative, divided by 128) | `PERCEPTION` in sight, else `MEMORY` | Where the bot last saw the item. For an item that it saw fall, this is where it saw the owner die or swap, not where the item came to rest. |
+| `item_seen_ago` | `MEMORY` | Seconds since the bot last saw the item. |
+| `item_in_sight` | `PERCEPTION` | The sight test from the eye to the item. Concealment and smoke apply. |
+| `item_kind` | `PERCEPTION` or `MEMORY` | Firearm or grenade. |
+| `item_class` | `PERCEPTION` or `MEMORY` | For a firearm: the engagement class (one-hot) and the `LoadoutView` numbers. Never an item id. |
+| `item_fill` | `MEMORY` | For a firearm: the estimated loaded share. It is exact for the own drop of the bot. For any other drop, it is the prior (the mean fill at death) less the rounds that the bot saw the owner fire since the last reload that it saw. It is clipped to [0, 1]. |
+| `item_grenade_kind` and `item_count` | `PERCEPTION` or `MEMORY` | The grenade kind (one-hot). The count is exact for the own drop of the bot, else 1. |
+| `item_not_found` | `MEMORY` | Set when level 0 reports "not found" for this slot. |
+
+A slot is made only when the bot sees an item, or sees an agent die or swap a weapon. Teammates do not share item sightings, because no game channel carries them. This needs `grenade_kind` in `ItemTables` (one item for each kind held).
+
+Two leak tests apply. If the test changes an item that the bot cannot see (kind, fill, count or settled position), the observation stays the same. If it moves an item that the bot sees, the observation changes. `UNMODELLED` does not grow.
+
+### 4.2 The pickup head
+
+Level 1 has a `pickup` head with the choices none, or one of the 4 slots. The mask removes only empty slots. The head chooses only which item. Through the order input of level 0, level 0 carries out "pick up the item at Y". It moves within `PICKUP_RANGE`, turns the view onto the item under the human turn limits, and presses use when the item is in the use cone.
+
+The use cone, and whether walls block the use trace, are not measured yet. A placeholder applies until the measurement is done.
+
+`pickup_status` (none, under way, done, not found) is the own state of level 0 in the observation of level 1. It has no delay. Level 0 is graded with `pickup_done`. Its exam reports the time to pick up and the share of orders that end within the search limit. The conflict rules for a pickup are part of the single conflict table of the level-0 order design, with a pickup and throw row.
+
+### 4.3 Items that move
+
+This is behind `Features.drop_settle`. With it off, items stay at the death position, as now. With it on, the item rests at the drop point plus a displacement. The direction is downhill on the slope of the area, plus a spread (uniform on flat ground). The distance comes from the measured distribution for the kind and the slope. The item walks along the nav mesh and stops at its edge. Each drop has one seeded stream (seed, round, tick, agent, item).
+
+The distribution is not measured yet. The switch stays off until it is, and no placeholder is trained on.
+
+- The observation keeps the place where the bot saw the item fall, until the bot sees the item again.
+- If the item is not in range at Y, level 0 sweeps its view over `SEARCH_RADIUS` around Y for at most `SEARCH_SECONDS` (2 s, a starting value). It picks up an item of the ordered kind if it finds one. Otherwise it ends the order with `not found`. `SEARCH_RADIUS` is the 95th percentile of the measured settle distance. Until then it is `PICKUP_RANGE`.
+- `not found` marks the slot in the memory of level 1. The slot is removed at the next decision, unless the bot saw the item again. A sighting elsewhere updates the slot.
+- "Repeated pickup at an empty spot" is a unit test and an exam observation. It is not a pass rule. The unit test: after `not found` with no new sighting, the slot is gone and the pickup mask has no slot at that point. The exam counts the pickup orders within `SEARCH_RADIUS` of the same bot's `not found` spot in the last 30 s with no sighting since.
+
+### 4.4 Rewards and stages
+
+- Level 1 gets no reward for a pickup. Level 0 is graded only on carrying out the order.
+- `drops` is off in L1 1v1 and L1 many-v-many. It is on in L1 many-v-many with respawns, and `drop_settle` joins there once it is measured. Level 0 passes the exam of its pickup order first, in a level-0 stage with `drops` on. `drops` is on in every level-2 stage from L2-a, to match the frozen level 1.
+
+## 5. Rewards and urgency
+
+- Level 1 gets its goal reward, its local team share and `utility_done`. The round result is for level 2 only. The reward of level 2 does not change.
+- `utility_done` is +0.5, paid once, when the ordered kind lands in nav area Y before `UTILITY_DEADLINE`. There is no radius. No term grades when or from where the bot throws.
+- Urgency is the price of time. The time term is `w_time(u) = -0.01 * (1 + 9u)` per game second: -0.01 at u = 0, -0.055 at 0.5 and -0.1 at 1. At u = 1, 10 s saved is worth 100 health. The damage and goal weights do not change with urgency. These are starting values.
+- Death does not stop the clock. A death with the goal undone adds, once, the discounted time cost from the death to the end of the time that the bot would have paid for. The cost is `w_time(u)` times the sum of `gamma^k` over those steps. Without respawns, the end is the episode cut. In the respawn stage, the end is the respawn of the bot, because the new life pays the time itself and a charge to the cut would count that time twice. So a death is never cheaper than living without progress.
+- The two tables use different units. Level 2 values an objective as 20 lives (+1 against 0.05). Level 1 values a goal as 2 lives of health. Goals are smaller than objectives, so the tables do not conflict. Urgency is the link, and no weight of one table reads the other.
+
+## 6. Exam rules
+
+**Progress under fire (level 1).** A take or move goal has a route that crosses the sight line of one shooting scripted opponent. The cell plays at u = 0 and u = 1 with the same seeds and seat swaps. It measures the path progress toward X in the first 10 s (divided by the path length), the goal-done rate and the damage taken.
+
+- U1: the progress at u = 1 is higher than at u = 0. The lower end of the 95% bootstrap interval of the difference (2,000 resamples, fixed seed) is above 0.
+- U2 (no refusal): at u = 1, the goal-done rate is at least that of the scripted benchmark.
+- The damage for each urgency is reported, not graded.
+
+**Utility orders (level 1).** The exam reports the share of utility orders that are done and the time to done. No pass rule uses them.
+
+**Loadout (level 1).** The exam reports the explosive share for each class. The exam of the pickup reports the repeated-pickup count of section 4.3.
+
+**Deaths and reports (level 2).** For each own death at time `t_d`, the death is informative when a sighting event of the dead bot from `[t_d - 3 s, t_d]` reached the commander after `t_d`. The exam reports both death counts, and the chance of an objective within 60 s after each, with bootstrap intervals. This is a diagnostic and not a rule. If informative deaths never appear, or never come before more objectives, check in this order:
+
+1. Zero events arrive after a death. The report path is broken (see the test in section 7).
+2. U2 fails. Level 1 refuses high urgency.
+3. The team-spirit value is below 1, or the value error is high at the decisions just after a sighting.
+
+**Credit numbers.** The discount is 0.995 per game second, with a half-life of about 138 s. An objective 60 s later is worth 0.74 at the decision, and one 120 s later is worth 0.55. At a team-spirit value of 1, spending a life (0.05) pays when it raises the chance of an objective 60 s later by more than 6.8 points (9.1 at 120 s). At 0.2, the break-even is about 34 points. GAE (lambda 0.95, 1 s re-plan) halves the eligibility in about 12 decisions. A gap of 60 s is carried by the value function, which needs the sighting in the observation.
+
+## 7. Contract test
+
+`tests/sim/test_level_contract.py` uses a micro-map built in code, both switches on, and the scripted stand-in for level 1:
+
+1. For each goal kind, u in {0, 1}, with and without a route, with and without a watch: the observation of level 1 holds exactly the kind, the area row, the urgency, the next 3 waypoints and the watch point. With watch none, `has_watch` is 0. The order of level 0 holds no urgency.
+2. `goal_status` reaches the commander as in progress and then done (move, take, leave) after exactly `report_delay`. A hold stays in progress. An order to an area with no known path reports blocked.
+3. A utility order reaches the observation of level 1, the bot throws, and `utility_status` done comes back when the item lands in Y. With no item held, it is failed.
+4. The utility mask reads the reported kit. A bot whose true kit holds a smoke but whose delivered report says none gets no smoke order, and the reverse.
+5. A report survives death. Bot A sees an enemy at t0 and dies at t0 + 0.5 s, with `report_delay` 2 s and `report_drop` 0. At the first decision at or after t0 + 2 s, the known-enemy tokens of the commander hold that enemy at the seen position, with an age of about 2 s. With `report_drop` 1, nothing arrives.
+6. With both switches off, two runs give the same bytes as `master` (a digest of orders, goals and rewards).

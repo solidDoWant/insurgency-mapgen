@@ -174,10 +174,12 @@ The observation of one bot at one decision step has fixed-size parts. Positions 
 | Level 0 state | the bot's own, all known to it: ground speed / 170; stance, and whether a change is under way; weapon raised or lowered, and seconds until raised; reloading, and its own estimate of the seconds left; primitive kind, under way or done, and seconds of hold left; throw under way; `pickup_status` (none, under way, done, not found); the conflict flag (kept, changed, dropped) and the 30-wide row one-hot. The rows are those of `level0order.py`, and the masks are those of `level1heads.head_masks`. None of these reads an enemy or the true ammo count; each is listed in `observation_sources`, so the leak test covers it. | reserved: set when the observation is built; the row one-hot alone is 30 wide |
 | Knobs | the bot's own level-0 skill knobs (item 10) | 4 |
 | Server settings | the sampled settings of item 11 that change level 1 (friendly fire, `bot_damage`, respawn delay, resupply delay and penalty) | 6 |
-| Goal | kind (one-hot over the four goals), the centre of X, the next 3 waypoints of the nav path to X, time since the goal started | 17 |
+| Goal | kind (one-hot over the four goals), the centre of X, the urgency, the next 3 waypoints of the route (the route of the order, else the shortest nav path to X), the watch point and its flag, time since the order started | 17 + urgency, watch and flag |
+| Utility order | kind (one-hot), the relative centre of Y, the age of the order | reserved |
+| Kit and items | resupply-zone flag, seconds until the resupply is ready, the budget, a kit-change flag, the allowed-item summary of the class, up to 4 known dropped items (position, seconds since seen, in sight, kind, class, fill, grenade kind and count, not found). Never an item id. | reserved |
 | Nearby areas | the 16 nearest areas by path length: the per-area features of the next section, as one set read by attention | 16 x 15 |
 | Enemies | up to 4: relative position, seen now, time since last seen | 4 x 5 |
-| Allies | up to 5: relative position, alive, health, goal kind | 5 x 6 |
+| Allies | up to 5: relative position, alive, health, goal kind, velocity, goal area or next waypoint, class and reported kit | 5 x 6 and the contract fields |
 | Event history | the last 16 events (below) | 16 x 8 |
 | Heard fire | the last 4 gunshots heard (`heard_time`, `heard_yaw`, `heard_distance` in `TeamObservations`): the time, a noisy bearing and a noisy distance. A shot is heard out to the hearing radius of its sound level (`docs/design/game-mechanics.md`). The bot never learns the shooter. | 4 x 3 |
 | Seen fire | the last 4 impacts, near misses and tracers in view with a line of sight (`seen_fire_time`, `seen_fire_kind`, `seen_fire_position`). In the batch, a round ends at its target. There is no noise until the perception-noise work. | 4 x 5 |
@@ -193,6 +195,8 @@ The event history is a list of the bot's last 16 events, newest first, padded wi
 4. An ally hit or killed.
 5. A grenade or blast near the bot.
 6. A gun that clicked empty.
+
+The fields of the goal, utility, kit and item rows are in [`level-contract.md`](level-contract.md).
 
 A teammate's sighting reaches the bot after `SHARE_DELAY`, as in the scripted level-1 policy.
 
@@ -260,10 +264,11 @@ The action is factored into heads. Each head is a categorical choice. A mask rem
 | Primitive | none, pie a corner, peek, strafe and shoot, each to the left or the right, at the aim point | no aim point |
 | Primitive hold | 0.4, 1, 2, 4 seconds (part of the "same primitive" test, so a repeated order does not reset it) | no primitive |
 | Reload | no, yes | gun full, or no magazine with rounds. A reload under a sprint is masked once the `allow_reload_*` values of the stock theater are measured; until then the conflict table lets the reload run at run speed. |
-| Throw | none, frag, smoke, flash, each at an enemy slot's area or a nearby area | none held, throw table refuses, or switch off |
-| Urgency | 0, 0.5, 1 (the settings the level-0 exams judge) | none |
+| Throw | none, frag, smoke, flash, each at an enemy slot's area or a nearby area. It also carries out the utility order of level 2. | none held, throw table refuses, or switch off. There is no reserve mask. |
+| Pickup | none, or one of the 4 known-item slots | empty slots |
+| Kit (asked at the first spawn, at a death and at a ready resupply, not at 10 Hz) | a pointer over candidate item rows for one slot kind at a time | items the class does not allow, items that cost more than the budget left |
 
-**Urgency (owner rule).** Level 1's action includes an urgency for each order it gives. It goes into the level-0 observation with the order, so level 1 learns from round outcomes where speed beats safety, and level 0 stays frozen. The head has no mask and no reward term: level 1 already pays for time and for outcomes, which is how it judges the trade-off. No exam has a pass rule for it. The scripted level-1 policy sends 0.5 for every order, and that is the target of behaviour cloning for this head. The scripted level-0 controllers ignore urgency, so the scripted play does not change. The head is behind the switch `Level1Config.urgency` (the level-1 side of the level-0 urgency switch); with it off the action, the level-0 input and every output are as without the head.
+**Urgency (owner rule).** Level 2 sets the urgency of each order (0, 0.5 or 1). It is an input to level 1 and sets the price of time in the reward (below). Level 1 does not send it to level 0. It has no mask. The scripted level-1 policy ignores it. The head of level 1 that chose an urgency is gone when `Level1Config.contract` is on. With the switch off, the action and every output are as before. The field tables are in [`level-contract.md`](level-contract.md).
 
 **Level 0 carries out the order (layering rule, `SPEC.md` principle 6).** Level 0 gets the order of each head as its input: move point, speed, stance, aim, fire, primitive with its hold (0.4, 1, 2 or 4 seconds), reload, throw and pickup. Each level-0 term grades one of them, and level 1 is scored on outcomes only (damage, deaths, time, objective). Where two heads of the order conflict, or an action is still under way when a new order arrives, level 0 applies one fixed rule for each case. Level 1 sees the rule that was applied as a flag (kept, changed, dropped) and as a one-hot row id in its observation. Level 0's learned output reaches the game through the same motor as at level 0 (`jaxmotor`), so the frozen policy plays the same in training, under level 1 and in the engine. Level 0 decides once per 0.1 s for each bot (staggered over the engine ticks live), and the motor applies the held output on every engine tick, synchronously. Levels 1 and 2 run asynchronously and do not share the tick budget. An order takes effect at the first level-0 step at or after the order latency (`Level1Config.order_latency`, 0.0625 s by default). A 64 Hz level 0 is a separate measured issue. Level 0 gets no urgency from level 1. The simulator sprint is built: the sprint test is above 170, `MAX_SPEED` is 288 and reachable only on a sprint order, and a crouch after a sprint gives the slide. **Pending:** the order input, the interface with `order_latency`, the level-1 masks, the `primitive_hold` head, level 0's state in level 1's observation, and level 1's sprint choice (masked until stamina is modelled) are not built yet.
 
@@ -282,12 +287,15 @@ Each bot gets a reward at each decision step. Every term is an outcome.
 | Damage dealt to enemies | +1.0 per 100 health | A kill counts 100 while the cores have no health below 100. |
 | Damage taken | -1.0 per 100 health | A death counts the health the bot had left, so a bot hit for 60 and then killed loses 100 in all. |
 | Goal done | +2.0, once | The goal table above. A hold pays at the episode end. |
-| Time | -0.01 per game second | Until the goal is done. |
+| Time | -0.01 * (1 + 9u) per game second, with u the urgency of the order (0, 0.5 or 1) | Until the goal is done. A death with the goal undone adds the discounted time cost once, up to the respawn in the respawn stage and up to the episode cut otherwise. |
+| Utility done | +0.5, once | The ordered item lands in nav area Y before the 10 s deadline. |
 | Damage to teammates | -1.0 per 100 health | The same as damage taken by the own team. |
 
 The weights are values in the run configuration. A change of weight is logged with the run. Friendly fire is a cost in the reward, the same as other damage. It is not a zero target, and no exam sets a limit on it.
 
 In the many-v-many stages, each bot gets its own terms plus a share of its team's damage terms. The share is a fixed configuration value, 0.5 at the start. It is the mean of the damage terms of the bot's living teammates (not the bot itself, not dead teammates). The time term and the goal bonus are the same for every bot and are not shared. The OpenAI Five "team spirit" ramp of Part 10 is for level 2, so level 1 does not ramp it.
+
+These are starting values. Section 5 of [`level-contract.md`](level-contract.md) gives the reasons for the time term and the death charge.
 
 In the respawn stage, each life is a part of the episode. A death ends the life's terms, and the respawned bot starts a new life with the same goal.
 
@@ -322,7 +330,7 @@ Each stage has one exam. It runs with the stage's switches, on hold-out maps onl
 
 ### The opponent and the win
 
-The benchmark is the scripted level-1 policy with the default `SkillParams` and the goal table of the warm start, on the same frozen level 0. The benchmark is frozen for the whole curriculum.
+The benchmark is the scripted level-1 policy with the default `SkillParams` and the goal table of the warm start, on the same frozen level 0. The benchmark is frozen for the whole curriculum. The field tables of the order that level 1 gets are in [`level-contract.md`](level-contract.md).
 
 A side wins an episode when its goal is done and the other side's goal is not, by the goal table above. An episode where both or neither goal is done is a draw. A draw counts as half a win.
 
@@ -337,6 +345,7 @@ A stage passes when all of these are true:
 5. At every skill setting, the exchange ratio (damage dealt over damage taken) is at least the benchmark's at the same setting. This outcome rule is the "sensible style" check of Part 10 item 6.
 6. At every server-settings sweep point, the win rate is at least 50%, and not more than 10 points under the win rate at the centre of the ranges.
 7. `mapgen sim infer-bench` on the checkpoint, for 16 bots with the three loops running together on 2 CPU threads, gives a level-0 p99 under 2 ms per tick, a level-1 p99 within 100 ms and a level-2 p99 within 1 s.
+8. With `Level1Config.contract` on, in the progress-under-fire cell: the path progress at u = 1 is higher than at u = 0, and the lower end of the 95% bootstrap interval of the difference (2,000 resamples, fixed seed) is above 0. Also, at u = 1 the goal-done rate is at least the benchmark's. The damage for each urgency is reported, not graded.
 
 ### Seat-swapped pairs
 
@@ -406,7 +415,7 @@ All three stages declare these:
 - The intent error: the path error and the aim error of level 0 under level-1 intents. A diagnostic with an alert (over the level-0 exam limits, or up more than 25% between checkpoints), never a reward or a pass rule.
 - The stage state: passed, plateaued, capped, and the best checkpoint.
 
-The many-v-many stages add teammate damage by cause (`weapon`, `explosive`) and the team size. The respawn stage adds lives per episode, resupplies per life and the kit chosen at each respawn.
+The many-v-many stages add teammate damage by cause (`weapon`, `explosive`) and the team size. The respawn stage adds lives per episode, resupplies per life and the kit chosen at each spawn and resupply.
 
 ### Exam observations
 
@@ -422,6 +431,10 @@ The exam observations put names on what the bots did. They are information only.
 | Clear a room | For take goals: enemies killed in X before X was taken, and damage taken on the way. |
 | Hold an angle | For hold goals: the share of enemies that entered the bot's sight that it saw before they saw it. |
 | Peeks | The peek rate per minute, and the time in enemy sight per episode. |
+| Progress under fire | A take or move route crosses the sight line of one shooting opponent, at u = 0 and u = 1. The path progress in the first 10 s, the goal-done rate and the damage taken. Rule 8 grades the first two. |
+| Utility orders | The share of utility orders done, and the time to done. |
+| Explosive share | The share of kits with explosives, for each class. |
+| Repeated pickup | Pickup orders within the search radius of the same bot's `not found` spot in the last 30 s with no sighting since. |
 
 ### Replay fields
 
