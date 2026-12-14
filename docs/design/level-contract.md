@@ -1,6 +1,6 @@
 # The level-2 to level-1 contract
 
-**Status: approved design (2026-12-13). Built so far: the level-2 order (section 1: goal kind, urgency, route, watch and utility heads, and the warm start), behind `Level2Config.contract`, the order input of level 1 (section 1, the goal row and the utility row in the observation of level 1), the reserved columns, the `kit` report event with level 2's utility mask on it (section 2), and the sighting events of section 2 with the known-enemy tokens of level 2.** Each part is added behind the switches below, in the order of the split. The test file in section 7 is planned.
+**Status: approved design (2026-12-13). Built so far: the level-2 order (section 1: goal kind, urgency, route, watch and utility heads, and the warm start), behind `Level2Config.contract`, the order input of level 1 (section 1, the goal row and the utility row in the observation of level 1), the reserved columns, the `kit` report event with level 2's utility mask on it (section 2), the sighting events of section 2 with the known-enemy tokens of level 2, and the urgency price with the death time charge (section 5) and the progress-under-fire cell (section 6), behind `Level1Config.contract`.** Each part is added behind the switches below, in the order of the split. The test file in section 7 is planned.
 
 This page lists the fields that pass between level 2 (the team commander) and level 1 (the bot policy). It also lists the loadout and dropped-item fields of level 1. The other design pages cite it: [`level-2-curriculum.md`](level-2-curriculum.md) and [`level-1-curriculum.md`](level-1-curriculum.md). `SPEC.md` does not change.
 
@@ -181,7 +181,7 @@ The distribution is not measured yet. The switch stays off until it is, and no p
 
 ## 6. Exam rules
 
-**Progress under fire (level 1).** A take or move goal has a route that crosses the sight line of one shooting scripted opponent. The cell plays at u = 0 and u = 1 with the same seeds and seat swaps. It measures the path progress toward X in the first 10 s (divided by the path length), the goal-done rate and the damage taken.
+**Progress under fire (level 1).** A take or move goal has a route that crosses the sight line of one shooting scripted opponent. In the built cell (`mapgen.sim.level1progress`), the opponent holds X and shoots on sight. The route ends in X, so it enters the sight line of the opponent. The cell plays at u = 0 and u = 1 with the same seeds and seat swaps. A bot that dies counts its progress from the area where it died. It measures the path progress toward X in the first 10 s (divided by the path length), the goal-done rate and the damage taken.
 
 - U1: the progress at u = 1 is higher than at u = 0. The lower end of the 95% bootstrap interval of the difference (2,000 resamples, fixed seed) is above 0.
 - U2 (no refusal): at u = 1, the goal-done rate is at least that of the scripted benchmark.

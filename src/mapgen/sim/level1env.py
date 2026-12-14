@@ -2138,6 +2138,15 @@ class Level1Env:
         area = self.batch.area_ids[:, self._team_players(team)]
         self._held[team] = [[hold_order(order, int(a), self.time, graph) for a in row] for row in area]
 
+    def order_urgency(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
+        """R x L: the urgency of the order each bot of `team` holds now, 0 where it holds no goal."""
+        players = self._team_players(team)
+        held = self._held.get(team) or [[None] * len(players) for _ in range(self.config.rounds)]
+        return np.asarray(
+            [[0.0 if h is None or h.order.kind is None else h.order.urgency for h in row] for row in held],
+            np.float64,
+        ).reshape(self.config.rounds, len(players))
+
     @functools.cached_property
     def _area_centers(self) -> dict[int, np.ndarray[Any, Any]]:
         return {int(a.id): np.asarray(a.center, np.float64) for a in self.sim_map.areas}
