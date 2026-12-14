@@ -36,6 +36,7 @@ from mapgen.sim.level0hook import (
     scripted_level0,
     under_order_rules,
 )
+from mapgen.sim.level0io import GAUSSIAN
 from mapgen.sim.level0order import CHANGED, DRAW_SECONDS, PICKUP_NONE, ROW_WIDTH, Order, order_from_intents, to_intents
 from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1EnvError, level1_envs
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
@@ -319,7 +320,7 @@ def test_the_level0_hook_in_level1env_keeps_the_order_rules_carry_of_each_learne
     # Every learner's last order was resolved: exactly one entry of its row vector is set.
     assert (rows.sum(axis=-1) == 1).all()
     # The learned level 0's own memory is its last output, which fires.
-    assert (np.asarray(carry.net)[..., 4] > 0).all()
+    assert (np.asarray(carry.net)[..., GAUSSIAN] > 0.5).all()
 
 
 def test_level1_envs_casts_the_learners_ray_ring_on_the_region_hull_field() -> None:
