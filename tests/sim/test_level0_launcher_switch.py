@@ -135,3 +135,26 @@ def test_a_level0_config_without_a_launcher_plays_as_before() -> None:
     _, obs = reset(jax.random.key(3), Level0Config(batch=2, episode_seconds=1.0, guns="full", map_seeds=1))
     assert obs.launcher_out is None
     assert level0env.Level0Config().launcher is None
+
+
+def test_the_teacher_label_keeps_the_launcher_out_while_the_teacher_keeps_it_out() -> None:
+    config = _config(RPG)
+    state, obs = reset(jax.random.key(3), config)
+    intents = scripted_policy(obs, jax.random.key(0))
+    assert intents.switch is None
+    wide = trainer.ACTION + trainer.LEAN_CHOICES + trainer.CROUCH_CHOICES + trainer.SWITCH_CHOICES
+    label = trainer.teacher_actions(state, obs, intents)
+    assert label.shape[-1] == wide
+    assert np.asarray(label[:, -1]).tolist() == [1.0] * label.shape[0]
+    assert float(jnp.abs(label[:, trainer.ACTION : -1]).sum()) == 0.0
+    away = trainer.teacher_actions(state, obs, intents._replace(switch=jnp.zeros_like(intents.fire)))
+    assert float(away[:, -1].sum()) == 0.0
+
+
+def test_a_launcher_without_the_crouch_switch_never_asks_the_motor_to_crouch() -> None:
+    _, obs = reset(jax.random.key(3), _config(RPG))
+    batch = obs.time.shape[0]
+    wide = trainer.ACTION + trainer.LEAN_CHOICES + trainer.CROUCH_CHOICES + trainer.SWITCH_CHOICES
+    action = jnp.ones((batch, wide), jnp.float32)
+    assert not bool(trainer.to_intent(obs, action, crouch=False).crouch.any())
+    assert bool(trainer.to_intent(obs, action, crouch=True).crouch.all())

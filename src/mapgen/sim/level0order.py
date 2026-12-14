@@ -6,8 +6,10 @@ plus the primitive's hold and the pickup: `pickup_point`, `has_pickup` and `pick
 Some heads of an order can ask for things the game cannot do together (fire in a sprint, a throw during a
 reload). The level-0 conflict table the planner logged for the design decides each pair (`docs/design/phase-4.md`
 does not hold it yet: its order-input bullet still says level 0 has no order input). Rows 1 to 27
-are pure functions of the order and the bot's state (`OrderContext`), and rows 28 and 29 keep actions already
-under way (a pressed throw, a reload), which the level-0 carry records. Each row gives a flag: `KEPT` (the row
+and the launcher-switch row (a switch in the step of a fire or a reload: the switch wins) are pure functions of
+the order and the bot's state (`OrderContext`), and rows 28 and 29 keep actions already under way (a pressed
+throw, a reload), which the level-0 carry records. The last five rows are held for the launcher pairs of level 1
+and change nothing yet. Each row gives a flag: `KEPT` (the row
 did not change the order), `CHANGED` or `DROPPED` (a part of the order was thrown away). A row whose table flag
 is "-" never sets a flag, but it keeps its index, so the row vector keeps its width when a rule changes.
 
