@@ -5,7 +5,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -326,7 +325,7 @@ def test_the_step_reports_where_the_learners_are_and_who_sees_whom() -> None:
         np.testing.assert_allclose(info.positions, expected)
         assert info.sees_mate.shape == (3, 4, 4)
         assert info.sees_enemy.shape == (3, 4, 2)
-        raw = np.asarray(jax.vmap(lambda one: env.batch.teammate_sight(one, env.batch.tick))(env.batch.state))
+        raw = np.asarray(env.mate_sight(env.batch.state, env.batch.tick))
         alive = np.asarray(env.batch.state["alive"])
         raw = (raw & alive[:, :, None] & alive[:, None, :])[:, env._players][:, :, env._players]
         np.testing.assert_array_equal(info.sees_mate, raw)

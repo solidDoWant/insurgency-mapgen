@@ -1067,6 +1067,8 @@ class Level1Env:
             self.batch.keys = round_keys(play_seed, first_round, config.rounds)
             self.seed = play_seed
         self._ticks = max(1, round(DECISION_STEP / TICK))
+        # Teammate sight per round, compiled once: built fresh each step it costs about as much as the step itself.
+        self.mate_sight = jax.jit(jax.vmap(self.batch.teammate_sight, in_axes=(0, None)))
         # A watcher that follows the grenades tick by tick (`mapgen.sim.level1blast`); None leaves the steps alone.
         self.blast_watch: Any = None
         self._players = np.flatnonzero(self.batch.team == LEARNER_TEAM)
@@ -2097,8 +2099,7 @@ class Level1Env:
         memory = self.batch.hook_state[self.batch.hooks.index(self._memory)]
         seen = np.asarray(memory["last_tick"]) == int(self.batch.tick)  # R x P x P: player i sees an enemy j now
         # The sight memory tracks enemies only, so teammate sight comes from the batch's own test.
-        tick = self.batch.tick
-        mate_sight = np.asarray(jax.vmap(lambda one: self.batch.teammate_sight(one, tick))(self.batch.state))
+        mate_sight = np.asarray(self.mate_sight(self.batch.state, self.batch.tick))
         living = np.asarray(self.batch.state["alive"])
         mate_sight = mate_sight & living[:, :, None] & living[:, None, :]
         foes = np.flatnonzero(~mine)
