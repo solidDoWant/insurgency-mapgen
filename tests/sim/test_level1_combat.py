@@ -10,10 +10,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim import weapon_stats
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.jaxsightmemory import JaxSightMemory
+from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level1env import (
     HIT_BEHIND,
     HIT_FRONT,
@@ -26,6 +28,7 @@ from mapgen.sim.level1env import (
     SETTING_NAMES,
     Level1Config,
     Level1Env,
+    Level1EnvError,
     Level1Episode,
     sample_episode,
 )
@@ -636,3 +639,64 @@ def test_the_group_score_counts_a_death_that_a_wave_brought_back() -> None:
     _, kills, deaths = outcome.scores()
     assert deaths.tolist() == [1.0, 1.0, 1.0]
     assert kills.tolist() == [0.0, 0.0, 0.0]
+
+
+def test_an_enemy_kit_is_known_only_to_the_learner_that_saw_that_enemy() -> None:
+    env = _env(MANY, kit_stats=True)
+    weapons = attacker_weapons(len(env.batch.team))
+    enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
+    obs = env.observation()
+    unknown = weapon_stats.unknown_kit()
+    assert (np.asarray(obs.enemy_kit) == unknown).all()  # nobody has seen an enemy yet
+    env.play(None, seconds=2.0)
+    _forget(env)
+    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick - 5, arrived=True)
+    obs = env.observation()
+    kits = np.asarray(obs.enemy_kit)
+    known = np.asarray(obs.enemy_known)
+    seen_slot = int(np.flatnonzero(known[0, 0])[0])
+    expected = _played_kits(env, weapons)[enemy]
+    assert np.array_equal(kits[:, 0, seen_slot], np.broadcast_to(expected, kits[:, 0, seen_slot].shape))
+    # The teammate was told where the enemy is, which does not show it the enemy's weapon.
+    told_slot = int(np.flatnonzero(known[0, 1])[0])
+    assert (kits[:, 1, told_slot] == unknown).all()
+    assert (np.delete(kits[:, 0], seen_slot, axis=1) == unknown).all()
+
+
+def _played_kits(env: Level1Env, weapons: list[str]) -> np.ndarray:
+    config = env.config
+    guns = kit_guns(weapons, weapon_spread=config.weapon_spread)
+    return weapon_stats.played_kit_vectors(
+        weapon_stats.load(),
+        weapons,
+        guns,
+        bullet_damage=config.bullet_damage,
+        weapon_spread=config.weapon_spread,
+    )
+
+
+@pytest.mark.parametrize("switches", [{}, {"bullet_damage": True, "weapon_spread": True}])
+def test_each_learner_reads_the_block_of_the_gun_it_plays(switches: dict[str, bool]) -> None:
+    env = _env(MANY, kit_stats=True, **switches)
+    weapons = attacker_weapons(len(env.batch.team))
+    expected = _played_kits(env, weapons)
+    own = np.asarray(env.observation().own_kit)
+    learners = np.flatnonzero(env.batch.team == LEARNER_TEAM)
+    for column, agent in enumerate(learners):
+        assert np.array_equal(own[:, column], np.broadcast_to(expected[agent], own[:, column].shape))
+    # The damage and spread columns are filled only when their switch plays them.
+    damage = 1 + weapon_stats.LAYOUT.index("damage_chest_none_10")
+    spread = 1 + weapon_stats.LAYOUT.index("spread")
+    rifle = weapons.index("weapon_mk18")
+    assert (expected[rifle, [damage, spread]] != 0).all() == bool(switches)
+
+
+def test_the_kit_blocks_need_combat() -> None:
+    with pytest.raises(Level1EnvError, match="combat"):
+        _env(MANY, kit_stats=True, combat=False)
+
+
+def test_the_kit_switch_off_leaves_the_kit_fields_empty() -> None:
+    obs = _env(MANY).observation()
+    assert obs.own_kit is None
+    assert obs.enemy_kit is None

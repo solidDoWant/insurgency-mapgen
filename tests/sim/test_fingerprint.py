@@ -176,6 +176,7 @@ def test_sidecar_sits_beside_the_checkpoint_and_is_byte_identical_across_runs(tm
     [
         ({"position_noise": PositionNoise()}, "observation"),
         ({"team_counts": True}, "observation"),
+        ({"kit_stats": True}, "observation"),
         ({"area_rows": 6}, "observation"),
         ({"heads": True}, "action_heads"),
         ({"urgency": True}, "action_heads"),
@@ -248,3 +249,13 @@ def test_the_stage_team_sizes_change_the_level1_layout() -> None:
     assert sized.team_sizes() != other.team_sizes()
     verdict = compare(fingerprint.level1_fingerprint(sized), fingerprint.level1_fingerprint(other))
     assert verdict == Verdict("retrain", ("observation",))
+
+
+def test_the_level1_kit_fingerprint_names_the_played_columns() -> None:
+    plain = fingerprint.level1_fingerprint(Level1Config(kit_stats=True))
+    damage = fingerprint.level1_fingerprint(Level1Config(kit_stats=True, bullet_damage=True))
+    played = plain["layout"]["observation"]["kit_stats"]["played"]
+    assert "fire_cycle" in played
+    assert "damage_chest_none_10" not in played
+    assert "damage_chest_none_10" in damage["layout"]["observation"]["kit_stats"]["played"]
+    assert compare(plain, damage) == Verdict("retrain", ("observation",))

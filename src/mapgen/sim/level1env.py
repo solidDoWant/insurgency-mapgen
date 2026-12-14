@@ -43,6 +43,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import grenadeperception as grenades
+from mapgen.sim import weapon_stats
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.concealment import cover_volumes, depth_through
@@ -195,12 +196,20 @@ class Level1Config:
     # With fire on in the stage: the first opponent throws a molotov and later an incendiary at the nearest enemy,
     # because the heads of a learner do not throw fire. The kit gets both kinds.
     scripted_fire: bool = True
+    # The kit-stats switch (needs `combat`): the observation gets each learner's own kit block
+    # (`Observation.own_kit`) and the kit block of each enemy slot (`enemy_kit`). A block describes the gun the bot
+    # plays (`mapgen.sim.weapon_stats.played_kit_vectors`): only the columns the simulator plays under this config
+    # are filled, the rest are 0. An enemy's kit is known only once the learner itself saw that enemy; a teammate's
+    # callout does not tell it. Off: both are None and nothing changes.
+    kit_stats: bool = False
 
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
             raise Level1EnvError("learners, opponents_count and rounds must each be at least 1")
         if self.bullet_damage and not self.combat:
             raise Level1EnvError("bullet damage needs combat")
+        if self.kit_stats and not self.combat:
+            raise Level1EnvError("the kit blocks need combat: without it no bot plays a gun")
         if self.area_rows < 0:
             raise Level1EnvError("area_rows must be at least 0")
         if not self.episode_seconds >= DECISION_STEP:
@@ -415,6 +424,12 @@ class Observation(NamedTuple):
     flame_heard_bearing: Any = None
     flame_heard_distance: Any = None
     flame_heard_known: Any = None
+    # With `Level1Config.kit_stats` (else None): R x L x `weapon_stats.KIT_WIDTH`, each learner's own kit block, and
+    # R x L x E x `weapon_stats.KIT_WIDTH`, the kit block of each enemy slot (the order of `enemy_position`): the
+    # enemy's kit once the learner itself has seen that enemy, else `weapon_stats.unknown_kit` (all 0, not known).
+    # Never a weapon name or index.
+    own_kit: Any = None
+    enemy_kit: Any = None
 
 
 class _Snapshot(NamedTuple):
@@ -446,6 +461,7 @@ class OwnState(NamedTuple):
     explosives_held: Any = None
     magazine_capacity: Any = None
     area_offset: Any = None
+    own_kit: Any = None  # with `Level1Config.kit_stats`, else None
 
 
 class Perception(NamedTuple):
@@ -486,6 +502,7 @@ class Memory(NamedTuple):
     enemy_event_ago: Any
     enemy_event_known: Any
     enemy_shot_count: Any
+    enemy_kit: Any = None  # with `Level1Config.kit_stats`, else None: the kits of the enemies it saw itself
 
 
 class TeamChannels(NamedTuple):
@@ -597,6 +614,8 @@ def observe(knowledge: Knowledge) -> Observation:
         grenade_heard_bearing=seen.grenade_heard_bearing,
         grenade_heard_distance=seen.grenade_heard_distance,
         grenade_heard_known=seen.grenade_heard_known,
+        own_kit=own.own_kit,
+        enemy_kit=memory.enemy_kit,
     )
 
 
@@ -779,12 +798,24 @@ class Level1Env:
         # An exam passes the episode it wants; training lets the seed draw one.
         self.episode = episode or sample_episode(config, seed, len(agents))
         weapons = attacker_weapons(len(agents))
+        guns = kit_guns(weapons, weapon_spread=config.weapon_spread) if config.combat else None
+        self._kits = (
+            weapon_stats.played_kit_vectors(
+                weapon_stats.load(),
+                weapons,
+                guns,
+                bullet_damage=config.bullet_damage,
+                weapon_spread=config.weapon_spread,
+            )
+            if config.kit_stats and guns is not None
+            else None
+        )
         reactions = [k.reaction_time for k in self.episode.knobs[: self.learners]]
         reactions += [k.reaction_time for k in self.episode.knobs[self.learners : len(agents)]]
         self._engagement = JaxEngagement(
             ["rifle"] * len(agents),
             reactions=reactions,
-            guns=kit_guns(weapons, weapon_spread=config.weapon_spread) if config.combat else None,
+            guns=guns,
             health_noise=config.health_noise,
             bullet_weapons=weapons if config.bullet_damage else None,
             team_kill_credit=config.combat,
@@ -958,6 +989,7 @@ class Level1Env:
                 ),
                 **self._health_reading(players, alive),
                 **heads,
+                **self._own_kit(players, rounds),
             ),
             perception=Perception(
                 enemy_in_sight=remembered["enemy_in_sight"],
@@ -973,6 +1005,7 @@ class Level1Env:
                 enemy_uncertainty=remembered.get("enemy_uncertainty"),
                 area_features=rows["area_features"],
                 **self._event_reading(team, remembered["order"]),
+                **self._enemy_kit(remembered),
             ),
             team=TeamChannels(
                 objective_status=jnp.zeros(rounds, jnp.int32),
@@ -1468,14 +1501,34 @@ class Level1Env:
         uncertainty = {}
         if noise is not None:
             uncertainty = {"enemy_uncertainty": jnp.asarray(np.where(known, sd, 0.0).astype(np.float32))}
+        own_seen = np.take_along_axis(tick != NEVER, order, axis=-1)
         return {
             **uncertainty,
             "order": order,
+            "enemies": enemies,
+            "own_seen": own_seen,
             "enemy_position": jnp.asarray(relative.astype(np.float32)),
             "enemy_seen_ago": jnp.asarray(ago.astype(np.float32)),
             "enemy_known": jnp.asarray(known),
             "enemy_in_sight": jnp.asarray(in_sight & known),
         }
+
+    def _own_kit(self, players: np.ndarray[Any, Any], rounds: int) -> dict[str, Any]:
+        """R x L x `weapon_stats.KIT_WIDTH`: the kit block of each of `players`; nothing without `kit_stats`."""
+        if self._kits is None:
+            return {}
+        kits = self._kits[players]
+        return {"own_kit": jnp.asarray(np.broadcast_to(kits[None], (rounds, *kits.shape)))}
+
+    def _enemy_kit(self, remembered: Mapping[str, Any]) -> dict[str, Any]:
+        """R x L x E x `weapon_stats.KIT_WIDTH`: the kit block of each enemy slot, known only for an enemy the
+        player itself saw (a teammate's callout gives a place, not a kit); nothing without `kit_stats`."""
+        if self._kits is None:
+            return {}
+        order, seen = np.asarray(remembered["order"]), np.asarray(remembered["own_seen"])
+        kits = self._kits[np.asarray(remembered["enemies"])[order]]
+        blocks = np.where(seen[..., None], kits, weapon_stats.unknown_kit())
+        return {"enemy_kit": jnp.asarray(blocks.astype(np.float32))}
 
     def _remembered_cover(self, players: Any, where: Any, cover: Concealment, now: int) -> Any:
         """R x P x E: the depth of cover from each player's eye to the place of each of its enemy slots."""

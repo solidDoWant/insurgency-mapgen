@@ -145,7 +145,14 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
     of the level-0 checkpoint beneath it (`scripted` while level 1 plays over the scripted motor). The switches of
     `config` set which inputs and which heads exist. With the saved `params`, it also records the input widths the
     network really has."""
-    from mapgen.sim import areafeatures, level1exam, level1heads, level1learned, level1observations  # noqa: PLC0415
+    from mapgen.sim import (  # noqa: PLC0415
+        areafeatures,
+        level1exam,
+        level1heads,
+        level1learned,
+        level1observations,
+        weapon_stats,
+    )
     from mapgen.sim.level1env import KNOB_NAMES, ROUTE_WIDTH, SETTING_NAMES, URGENCIES  # noqa: PLC0415
 
     # Only the heads that are on exist: the urgency head with `urgency`, the others with `heads`.
@@ -160,6 +167,15 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             "area_rows": config.area_rows,
             "enemy_uncertainty": config.position_noise is not None,
             "team_counts": config.team_counts,
+            # Which kit-block columns the simulator plays: per-weapon work that plays more of them changes this.
+            "kit_stats": {
+                "kit": weapon_stats.kit_fingerprint(weapon_stats.load()),
+                "played": list(
+                    weapon_stats.played_columns(bullet_damage=config.bullet_damage, weapon_spread=config.weapon_spread)
+                ),
+            }
+            if config.kit_stats
+            else None,
             "team_sizes": list(config.team_sizes()),
             "window_seconds": level1observations.WINDOW_SECONDS,
             "units": areafeatures.UNITS,
