@@ -141,6 +141,7 @@ SIM_4_TESTS += tests/sim/test_stage_lr_schedule.py
 SIM_5_TESTS :=
 SIM_5_TESTS += tests/sim/test_aim_range.py
 SIM_5_TESTS += tests/sim/test_bullet_hits.py
+SIM_5_TESTS += tests/sim/test_level0_launcher.py
 SIM_5_TESTS += tests/sim/test_calibrate_memory.py
 SIM_5_TESTS += tests/sim/test_calibrate_stages.py
 SIM_5_TESTS += tests/sim/test_crouch_areas.py

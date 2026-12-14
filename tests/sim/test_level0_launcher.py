@@ -1,0 +1,188 @@
+"""Level 0 plays a launcher as a gun: one round, the launcher's reload, and a switch time for each draw."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim import level0env, level0guns
+from mapgen.sim.launchers import load_table
+from mapgen.sim.level0env import Level0Config, Level0EnvError, reset, scripted_policy, step
+
+NO_ERROR = {
+    "reaction_time": (0.0, 0.0),
+    "aim_spread": (0.0, 0.0),
+    "tracking_lag": (0.0, 0.0),
+    "decision_noise": (0.0, 0.0),
+}
+RPG = "weapon_rpg7"
+UNDERBARREL = "weapon_m203_he+underbarrel_m203_he"
+STEPS = 120
+
+
+def _config(launcher: str | None = RPG, **extra: Any) -> Level0Config:
+    return Level0Config(
+        batch=4,
+        episode_seconds=STEPS / 10,
+        knob_ranges={**NO_ERROR, **extra.pop("knobs", {})},
+        guns="full",
+        launcher=launcher,
+        map_seeds=1,
+        **extra,
+    )
+
+
+def _play(
+    config: Level0Config, away: set[int] | None = None
+) -> tuple[Any, np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+    """The final state and the rounds fired in each step (steps x episodes) with the trigger held and the launcher
+    wanted away at the steps of `away`."""
+    state, obs = reset(jax.random.key(3), config)
+    fired = []
+    bad = []
+    hits = []
+    for k in range(STEPS):
+        action = scripted_policy(obs, jax.random.key(k))
+        want_out = jnp.full_like(action.fire, k not in (away or set()))
+        result = step(state, action._replace(fire=jnp.ones_like(action.fire), switch=want_out))
+        fired.append(np.asarray(result.info.shots))
+        bad.append(np.asarray(result.info.bad_reload))
+        hits.append(np.asarray(result.info.hit))
+        state, obs = result.state, result.observation
+    return state, np.stack(fired), np.stack(bad), np.stack(hits)
+
+
+def _shots(away: set[int] | None = None, launcher: str | None = RPG) -> np.ndarray[Any, Any]:
+    return _play(_config(launcher), away)[1]
+
+
+def _first(shots: np.ndarray[Any, Any], start: int = 0) -> int:
+    return int(np.argmax(shots[start:].sum(axis=1) > 0)) + start
+
+
+def _entry(row: str, name: str) -> float:
+    return float(load_table()[row]["interim"][name]["value"])
+
+
+def test_the_launcher_gun_takes_its_numbers_from_the_table() -> None:
+    gun = level0guns.launcher_gun(UNDERBARREL)
+    assert gun.magazine == 1
+    assert gun.cycle == _entry(UNDERBARREL, "reload_time")
+    assert gun.empty == gun.cycle
+    # No clips at spawn and five carried: the round in the gun and four spares.
+    assert gun.spares == 4
+    assert gun.spread == math.radians(_entry(UNDERBARREL, "spread_angle"))
+    assert level0guns.launcher_gun(RPG).spares == 0
+
+
+def test_an_unknown_launcher_is_refused() -> None:
+    with pytest.raises(Level0EnvError, match="unknown launcher"):
+        _config("weapon_nothing")
+    with pytest.raises(Level0EnvError, match="needs a gun"):
+        Level0Config(guns="off", launcher=RPG)
+
+
+def test_the_first_round_waits_the_switch_time() -> None:
+    shots = _shots()
+    first = _first(shots)
+    switch = _entry(RPG, "switch_time")
+    # The step that ends at `switch` seconds can fire: step k ends at (k + 1) / 10 s.
+    assert abs((first + 1) / 10 - switch) <= 0.1 + 1e-6
+    assert shots[:first].sum() == 0
+
+
+def test_a_launcher_fires_one_round_then_waits_its_reload() -> None:
+    shots = _shots(launcher=UNDERBARREL)
+    first = _first(shots)
+    again = _first(shots, first + 1)
+    reload = _entry(UNDERBARREL, "reload_time")
+    assert shots[first].max() == 1
+    assert abs((again - first) / 10 - reload) <= 0.1 + 1e-6
+
+
+def test_the_rpg_has_one_round() -> None:
+    assert _shots().sum(axis=0).max() == 1
+
+
+def test_switching_away_stops_fire_and_switching_back_charges_the_time() -> None:
+    plain = _shots(launcher=UNDERBARREL)
+    first = _first(plain)
+    away_at = first + 1
+    back_at = away_at + 40
+    shots = _shots(set(range(away_at, back_at)), launcher=UNDERBARREL)
+    switch = _entry(UNDERBARREL, "switch_time")
+    assert _first(shots) == first
+    # Away: no round between the two switches.
+    assert shots[away_at:back_at].sum() == 0
+    after = _first(shots, back_at + 1)
+    assert abs((after - back_at) / 10 - switch) <= 0.1 + 1e-6
+
+
+def _with_table(monkeypatch: pytest.MonkeyPatch, row: str, **edits: Any) -> None:
+    table = load_table()
+    entry = table[row]
+    for name, value in edits.items():
+        if name == "spread_angle":
+            entry["interim"][name]["value"] = value
+        else:
+            entry["rounds"][name] = {"value": value}
+    monkeypatch.setattr(level0guns, "load_table", lambda: table)
+    # The compiled draw read the old table.
+    monkeypatch.setattr(level0env, "_RESETS", {})
+
+
+def test_a_launchers_spread_moves_the_shot(monkeypatch: pytest.MonkeyPatch) -> None:
+    exact = _play(_config(RPG))[3].sum()
+    assert exact > 0
+    _with_table(monkeypatch, RPG, spread_angle=40.0)
+    # A cone this wide puts the round off the target.
+    assert _play(_config(RPG))[3].sum() < exact
+
+
+def test_a_launcher_does_not_kick_like_a_rifle() -> None:
+    table = reset(jax.random.key(3), _config(RPG))[0].recoil_table
+    assert float(jnp.abs(table.vertical).max()) == 0.0
+    assert float(jnp.abs(table.lateral).max()) == 0.0
+    assert float(jnp.abs(table.aim_punch).max()) == 0.0
+    assert float(table.spread) == _entry(RPG, "spread_angle")
+
+
+def test_rounds_are_capped_at_the_clips_a_player_may_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    _with_table(monkeypatch, UNDERBARREL, clips_max=3)
+    assert level0guns.launcher_gun(UNDERBARREL).spares == 2
+    _with_table(monkeypatch, UNDERBARREL, clips_max=99)
+    assert level0guns.launcher_gun(UNDERBARREL).spares == 4
+
+
+def test_a_launcher_asked_away_stays_away_with_decision_noise() -> None:
+    config = _config(UNDERBARREL, knobs={"decision_noise": (0.3, 0.3)})
+    state, shots, _, _ = _play(config, away=set(range(40, STEPS)))
+    assert not bool(np.asarray(state.gun["out"]).any())
+    assert shots[45:].sum() == 0
+    # One switch is one wait: the launcher is not drawn again by a repeated switch.
+    assert float(np.asarray(state.gun["wait"]).max()) == 0.0
+
+
+def test_a_launcher_with_no_round_left_or_put_away_is_not_a_dry_gun() -> None:
+    spent = _play(_config(RPG))[2]
+    assert spent.sum() == 0
+    away = _play(_config(UNDERBARREL), away=set(range(0, STEPS)))[2]
+    assert away.sum() == 0
+
+
+def test_no_launcher_leaves_the_state_and_the_intent_as_before() -> None:
+    state, obs = reset(jax.random.key(3), _config(None))
+    assert "out" not in state.gun
+    assert state.history.switch is None
+    result = step(state, scripted_policy(obs, jax.random.key(0)))
+    assert result.state.history.switch is None
+
+
+def test_a_launcher_refuses_the_target_health_models() -> None:
+    with pytest.raises(Level0EnvError, match="target_health"):
+        Level0Config(guns="full", launcher=RPG, target_health=True)
