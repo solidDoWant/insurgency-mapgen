@@ -464,7 +464,8 @@ class TrainConfig(BaseModel):
     reward_positional_shot: float = Field(default=POSITIONAL_SHOT_COST, gt=0)
     reward_bad_reload: float = Field(default=BAD_RELOAD_COST, gt=0)
     reward_exposed: float = Field(default=EXPOSED_COST, gt=0)
-    # The positional stage's time weight per second, used only with `urgency` (which multiplies it by the urgency).
+    # The positional stage's time weight per second, used only with `urgency` (which multiplies it by the urgency;
+    # `orders` refuses `urgency`).
     reward_positional_time: float = Field(default=POSITIONAL_TIME_COST, gt=0)
     # Train the aim, move-and-shoot and positional stages on every term their exam checks (on), or on the earlier
     # reward (off): hits and the path term for aim and move-and-shoot, hits and a fixed exposure cost for positional
@@ -487,7 +488,8 @@ class TrainConfig(BaseModel):
     # grows by `LOADOUT_FEATURES`, so a run with it does not load a checkpoint without. Off by default.
     episode_loadout: bool = False
     # Draw each episode's urgency (`Level0Config.urgency`): the bot sees it, every stage's `time` reward term is
-    # multiplied by it, and the positional stage gets a time term (`reward_positional_time`). The input grows by
+    # multiplied by it (with `orders`, which refuses it, `time` grades the ordered stance and gait instead), and the
+    # positional stage gets a time term (`reward_positional_time`). The input grows by
     # `URGENCY_FEATURES`, so a run with it does not load a checkpoint without. Off by default.
     urgency: bool = False
     # Give each episode an order (`Level0Config.orders`) and show it to the bot: the input grows by `ORDER_FEATURES`,
