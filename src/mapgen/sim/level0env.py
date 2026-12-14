@@ -593,6 +593,8 @@ class Observation(NamedTuple):
     # its burst it has left to fire (`level0guns.observe_burst`). The bot knows both from its own trigger finger.
     fire_burst: Any = None
     burst_left: Any = None
+    # With `Level0Config.falling` (else None): the learner's own health as a share of a full health, in [0, 1].
+    health: Any = None
 
 
 class Level0State(NamedTuple):
@@ -1899,7 +1901,20 @@ def _followed_to_goal(state: Level0State, progress: jax.Array) -> jax.Array:
 def _over(state: Level0State) -> jax.Array:
     """Whether the episode (or each episode of a batch) has ended on its goal reward."""
     result: jax.Array = state.reached & state.ends_at_goal
+    if state.fall_lost is not None:
+        result = result | _dead(state.fall_lost)
     return result
+
+
+def _health(fall_lost: jax.Array) -> jax.Array:
+    """The learner's health, a share of a full health in [0, 1], after the health its falls have cost it
+    (`fall_lost`, batch x 2: the learner's column is the first)."""
+    return jnp.clip(1.0 - fall_lost[..., 0] / hullfield.FALL_FULL_HEALTH, 0.0, 1.0)
+
+
+def _dead(fall_lost: jax.Array) -> jax.Array:
+    """Whether the learner's falls have taken all its health."""
+    return fall_lost[..., 0] >= hullfield.FALL_FULL_HEALTH
 
 
 def _step_one(
@@ -2455,6 +2470,9 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
         )
     if fall is not None:
         new = new._replace(fall_speed=fall[0], fall_lost=fall[1])
+        # The learner's own health follows its falls, and a fall that takes all of it ends the episode.
+        obs = obs._replace(health=_health(fall[1]))
+        done = done | _dead(fall[1])
     # Like the eye lines, the exposure is read for the whole batch or not at all: inside the per-episode map
     # a branch on one episode's target would run both sides.
     exposure = jax.lax.cond(

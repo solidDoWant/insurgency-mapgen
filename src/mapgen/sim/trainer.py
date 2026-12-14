@@ -215,6 +215,7 @@ def feature_count(
     orders: bool = False,
     launcher: bool = False,
     fire_mode: bool = False,
+    health: bool = False,
 ) -> int:
     """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`, the
     ammo and armour inputs when `episode_loadout`, the urgency input when `urgency` and the next link's inputs when
@@ -240,6 +241,7 @@ def feature_count(
         + (ORDER_FEATURES if orders else 0)
         + (LAUNCHER_FEATURES if launcher else 0)
         + (FIRE_MODE_FEATURES if fire_mode else 0)
+        + (HEALTH_FEATURES if health else 0)
     )
 
 
@@ -263,6 +265,8 @@ SWITCH_CHOICES: Final = level0io.SWITCH_CHOICES
 LAUNCHER_FEATURES: Final = level0io.LAUNCHER_FEATURES
 # The extra inputs of `TrainConfig.fire_mode`: the mode asked last step, and the share of the burst left to fire.
 FIRE_MODE_FEATURES: Final = level0io.FIRE_MODE_FEATURES
+# The extra input of a run with `Level0Config.falling`: the bot's own health, a share of a full health.
+HEALTH_FEATURES: Final = 1
 # The fire-mode choice a policy with `fire_mode` on also makes, after the switch column: burst (set) or the weapon's
 # other mode (clear). A weapon with one mode ignores it.
 FIRE_MODE_CHOICES: Final = level0io.FIRE_MODE_CHOICES
@@ -825,6 +829,8 @@ def features(obs: Observation, senses: bool = False) -> Any:
     parts += _loadout_features(obs)
     parts += _launcher_features(obs)
     parts += _fire_mode_features(obs)
+    if obs.health is not None:
+        parts.append(jnp.asarray(obs.health, jnp.float32)[..., None])
     if obs.urgency is not None:
         parts.append(jnp.asarray(obs.urgency, jnp.float32)[..., None])
     if obs.next_link is not None:
