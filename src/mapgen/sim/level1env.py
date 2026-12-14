@@ -114,6 +114,7 @@ from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.movement import RUN_SPEED
+from mapgen.sim.ordercontract import URGENCIES
 from mapgen.sim.policy import DECISION_STEP, TeamObservations, TeamOrders
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
@@ -158,8 +159,6 @@ SETTING_NAMES: Final = (
     "wave_dpr_attackers",
     "wave_dpr_defenders",
 )
-# The urgencies level 1 may choose for an order (the settings the level-0 exams judge): take no risk, balance, go fast.
-URGENCIES: Final = (0.0, 0.5, 1.0)
 SCRIPTED_URGENCY: Final = 0.5
 Opponents = Literal["passive", "shooting", "goals"]
 

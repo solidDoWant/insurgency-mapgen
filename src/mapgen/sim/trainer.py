@@ -595,6 +595,9 @@ class TrainConfig(BaseModel):
     # to 25, which needs the budget to hold for 25 bots (`mapgen sim infer-bench --team-size 25`).
     max_team_bots: int = Field(default=16, ge=1, le=25)
     level2_rounds: int = Field(default=4, ge=1)
+    # The level-2 orders follow the level contract (`Level2Config.contract`): goal kind, urgency and watch heads
+    # replace the posture head. Off keeps every output as it was.
+    level2_contract: bool = False
     level2_seconds: float = Field(default=60.0, gt=0)
     level2_exam_rounds: int = Field(default=4, ge=1)
     level2_exam_seconds: float = Field(default=60.0, gt=0)
