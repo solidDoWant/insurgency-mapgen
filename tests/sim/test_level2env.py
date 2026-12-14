@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import networkx as nx
 import numpy as np
@@ -38,6 +39,7 @@ from mapgen.sim.level2env import (
     area_centers,
     depart_times,
     goals_of,
+    order_fields,
     sample_episode,
     scripted_commander,
 )
@@ -172,7 +174,7 @@ def test_with_no_order_the_bots_stay_put_and_with_a_route_they_walk() -> None:
 
 def _goals(orders: Orders, depart: float = 0.0) -> tuple[Goals, Level2Env]:
     env = Level2Env(_sim(), CONFIG, 4)
-    one = Orders(*(v[0] for v in orders))
+    one = jax.tree.map(lambda v: v[0], orders)
     width = env.tables.waypoints.shape[2]
     looks = jnp.asarray([[1.0, 2.0, 3.0]] * len(env.sim_map.stages), jnp.float32)
     return goals_of(one, jnp.full(3, depart), env.tables, looks, area_centers(env.sim_map), 0, width), env
@@ -276,15 +278,17 @@ def test_the_utility_order_is_masked_off() -> None:
 def test_an_unchanged_order_keeps_its_start_time_and_a_changed_one_gets_a_new_one() -> None:
     env = Level2Env(_sim(), CONFIG, 4)
     env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=5.0))
-    first = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.{len(Orders._fields)}"]).copy()
+    first = np.asarray(
+        env.batch.hook_state[0][f"state.{env.attack_team}.{len(order_fields(env.standing_orders()))}"]
+    ).copy()
     assert np.allclose(first, 5.0)
     for _ in range(10):
         env.tick()
     env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=5.0))
-    kept = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.{len(Orders._fields)}"])
+    kept = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.{len(order_fields(env.standing_orders()))}"])
     assert np.allclose(kept, 5.0)
     env.set_orders(_orders(POSTURE_AGGRESSIVE, route=0, delay=7.0))
-    moved = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.{len(Orders._fields)}"])
+    moved = np.asarray(env.batch.hook_state[0][f"state.{env.attack_team}.{len(order_fields(env.standing_orders()))}"])
     assert np.allclose(moved, env.time + 7.0)
 
 

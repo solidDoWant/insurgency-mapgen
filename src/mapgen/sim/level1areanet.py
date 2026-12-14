@@ -25,7 +25,7 @@ WIDTH: Final = 64
 HEADS: Final = 4
 HIDDEN: Final = 128
 MASKED: Final = -1e9
-URGENCY_CHOICES: Final = 3  # the length of `level1env.URGENCIES`
+URGENCY_CHOICES: Final = 3  # the length of `ordercontract.URGENCIES`
 
 
 class AreaNet(nn.Module):
@@ -34,7 +34,7 @@ class AreaNet(nn.Module):
     width: int = WIDTH
     heads: int = HEADS
     hidden: int = HIDDEN
-    # Adds the Urgency head: logits over `level1env.URGENCIES` (no mask), returned as a third output.
+    # Adds the Urgency head: logits over `ordercontract.URGENCIES` (no mask), returned as a third output.
     urgency: bool = False
     # Adds the heads of `mapgen.sim.level1heads` (speed, stance, aim, fire, primitive, reload, throw and, with
     # `urgency`, urgency): the third output is then a dict of logits by head name, in place of the urgency array.

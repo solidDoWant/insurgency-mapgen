@@ -298,6 +298,10 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
             "kit_stats": kit,
         },
     }
+    # The contract's heads replace the posture head, so a checkpoint of the other encoding reads `retrain`. The key
+    # is absent with the switch off, so the fingerprints of posture checkpoints do not change.
+    if config.contract:
+        layout["heads"] = list(level2policy.CONTRACT_HEAD_NAMES)
     if params is not None:
         layout["input_width"] = _rows(_network(params), "Dense_1")
     # With guns on, the bots fire the gun rows, so a new gun model means re-examining the checkpoint.

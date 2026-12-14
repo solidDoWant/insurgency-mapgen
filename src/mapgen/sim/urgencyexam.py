@@ -19,8 +19,8 @@ from dataclasses import replace
 from typing import Any, Final
 
 from mapgen.sim.examcache import ScriptedReference
+from mapgen.sim.ordercontract import URGENCIES
 
-URGENCIES: Final = (0.0, 0.5, 1.0)
 EXAMS_KEY: Final = "urgencies"
 
 
