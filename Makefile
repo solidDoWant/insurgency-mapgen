@@ -106,6 +106,7 @@ SIM_2_TESTS += tests/sim/test_model_versions.py
 SIM_2_TESTS += tests/sim/test_play.py
 SIM_2_TESTS += tests/sim/test_sweep_driver.py
 SIM_2_TESTS += tests/sim/test_trainprofile.py
+SIM_2_TESTS += tests/sim/test_ladder_sample_size.py
 # Two more groups leave `sim` (stages `sim-3` and `sim-4`). Each extra stage adds a pytest pool to the one pod, and a fifth sim stage ran its sidecar out of memory, so the files are spread over these.
 SIM_3_TESTS :=
 SIM_3_TESTS += tests/generate/test_exploit_shadow.py
