@@ -127,6 +127,7 @@ SIM_4_TESTS += tests/sim/test_level1_stages.py
 SIM_4_TESTS += tests/sim/test_level1env.py
 SIM_4_TESTS += tests/sim/test_level1policy.py
 SIM_4_TESTS += tests/sim/test_level1run.py
+SIM_4_TESTS += tests/sim/test_enemy_hints.py
 SIM_4_TESTS += tests/sim/test_level2_sides.py
 SIM_4_TESTS += tests/sim/test_level2_utility.py
 SIM_4_TESTS += tests/sim/test_level2env.py

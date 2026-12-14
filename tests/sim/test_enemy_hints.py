@@ -149,6 +149,36 @@ def test_a_respawn_never_moves_the_enemy_reading_between_hints() -> None:
     assert float(np.asarray(after.enemy_deaths_since_hint)[0, 0]) == 0.0
 
 
+def test_a_learner_dead_at_the_hint_tick_keeps_its_first_hint_in_the_env() -> None:
+    config = Level1Config(
+        stage=LEVEL1[RESPAWN_STAGE].stage,
+        learners=2,
+        opponents_count=2,
+        rounds=2,
+        episode_seconds=40.0,
+        team_counts=True,
+        respawn_lives=True,
+        combat=False,
+    )
+    env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+    first = np.asarray(env.observation().enemy_alive_count)
+    for _ in range(300):
+        if int(env.batch.tick) >= 290:  # learner 0 is shot dead; a wave may bring it back in some rounds
+            down = np.array(env.batch.state["alive"])
+            down[:, 0] = False
+            env.batch.state["alive"] = down
+        env.step(None)
+    assert int(env.batch.tick) == 300
+    after = env.observation()
+    alive = np.asarray(env.batch.state["alive"])[:, :2]
+    count, age = np.asarray(after.enemy_alive_count), np.asarray(after.enemy_hint_age)
+    assert (~alive).any()  # with this seed a learner of one round is dead at the hint
+    assert alive.any()  # and another is alive
+    assert np.allclose(age[alive], 0.0)  # the living got the new hint
+    assert np.allclose(age[~alive], 30.0, atol=0.2)  # the dead keep the hint of the start
+    assert (count[~alive] == first[~alive]).all()
+
+
 def test_kill_feed_deaths_count_up_between_hints_in_the_env() -> None:
     env = _env(RESPAWN_STAGE, team_counts=True, respawn_lives=True, combat=False)
     counts = []

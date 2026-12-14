@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -901,3 +902,22 @@ def test_the_played_spares_are_the_played_gun_not_the_table() -> None:
     block = ws.played_vector(table, "weapon_m16a4", gun, bullet_damage=False, weapon_spread=False)
     spares = block[ws.LAYOUT.index("spare_magazines")]
     assert spares == pytest.approx(_played_scaled(table["scales"]["spare_magazines"], gun.spares), abs=1e-6)
+
+
+@pytest.mark.parametrize("chamber_time", [None, 0.75])
+def test_a_round_by_round_gun_reads_the_time_it_takes_to_load_its_whole_tube(chamber_time: float | None) -> None:
+    table = ws.load()
+    (measured,) = kits.kit_guns(["weapon_m590"])
+    assert measured.round_by_round
+    gun = measured if chamber_time is None else replace(measured, chamber_time=chamber_time)
+    assert gun.first_round is not None
+    assert gun.per_round is not None
+    assert gun.magazine is not None
+    block = ws.played_vector(table, "weapon_m590", gun, bullet_damage=False, weapon_spread=False)
+    host = dict(zip(ws.LAYOUT, block.tolist(), strict=True))
+    loads = gun.first_round + gun.per_round * (gun.magazine - 1)
+    extra = gun.chamber_time or 0.0
+    scales = table["scales"]
+    assert host["reload_tactical"] == pytest.approx(_played_scaled(scales["reload_tactical"], loads), abs=1e-6)
+    assert host["reload_empty"] == pytest.approx(_played_scaled(scales["reload_empty"], loads + extra), abs=1e-6)
+    assert host["spare_magazines"] == 0.0

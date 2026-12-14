@@ -43,7 +43,7 @@ import numpy as np
 import optax
 from flax import serialization
 
-from mapgen.sim import level2exam
+from mapgen.sim import fingerprint, level2exam
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
 from mapgen.sim.jaxscripted import AttackTables
@@ -79,6 +79,7 @@ from mapgen.sim.level2policy import (
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.trainer import TrainConfig, TrainerError
+from mapgen.sim.weapon_stats import KIT_WIDTH
 
 DISCOUNT_PER_SECOND: Final = 0.995
 SPIRIT_START: Final = 0.2
@@ -353,7 +354,7 @@ class Level2Environment:
         masks = Masks(jnp.ones((1, 9), bool), jnp.ones((1, 9), bool))
         return self.net.init(
             jax.random.key(self.config.seed),
-            jnp.zeros((1, 2, TOKEN)),
+            jnp.zeros((1, 2, TOKEN + (KIT_WIDTH if self.env.kit_stats else 0))),
             jnp.zeros((1, CONTEXT)),
             jnp.ones((1, 2), bool),
             masks,
@@ -641,6 +642,10 @@ class Level2Environment:
         if (state.step + 1) % HALL_EVERY == 0:
             hall = (*hall, params)
         return _State(params, opt_state, state.step + 1, hall)
+
+    def fingerprint(self, state: _State) -> dict[str, Any]:
+        """What this stage's checkpoint was trained against, for the sidecar `CurriculumTrainer` writes."""
+        return fingerprint.level2_fingerprint(self.env, state.params)
 
     def save(self, state: _State) -> bytes:
         resume = {"stage": self.stage.name, "opt_state": state.opt_state, "iteration": state.step}
