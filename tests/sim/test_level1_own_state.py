@@ -1,0 +1,95 @@
+"""Level 0's state of the learner's own bot in level 1's observation."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim.jaxmotor import CROUCH_SECONDS
+from mapgen.sim.level0order import DROPPED, ROW_WIDTH
+from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation
+from mapgen.sim.level1heads import AIM_MOVE, Choices, orders_from_choices
+from mapgen.sim.level1own import PRIMITIVE_DONE, PRIMITIVE_NONE, PRIMITIVE_UNDER_WAY
+from mapgen.sim.movement import SPRINT_SPEED
+from tests.sim.test_level1_heads import _choices
+from tests.sim.test_level1env import _config, _goto, _region_map, _tables
+
+ROWS = 6
+
+
+def _env(**kw: Any) -> Level1Env:
+    return Level1Env(
+        _region_map(), _config(0, heads=True, level0_state=True, area_rows=ROWS, **kw), 3, explosive_tables=_tables()
+    )
+
+
+def _step(env: Level1Env, choices: Choices, steps: int = 1) -> Observation:
+    obs = env.observation()
+    shape = np.asarray(obs.alive).shape
+    orders = orders_from_choices(obs, choices, jnp.zeros(shape, jnp.int32))
+    for _ in range(steps):
+        env.step(_goto(env, 0)._replace(orders=orders))
+    return env.observation()
+
+
+def test_the_state_fields_are_absent_with_the_switch_off_and_the_switch_needs_the_heads() -> None:
+    off = Level1Env(_region_map(), _config(0, heads=True, area_rows=ROWS), 3, explosive_tables=_tables()).observation()
+    assert off.own_speed is None
+    assert off.conflict_rows is None
+    with pytest.raises(Level1EnvError, match="heads"):
+        _config(0, level0_state=True)
+
+
+def test_a_crouch_order_shows_the_stance_changing_until_it_is_done() -> None:
+    env = _env()
+    shape = np.asarray(env.observation().alive).shape
+    first = _step(env, _choices(shape, stance=1))
+    assert np.asarray(first.own_crouch).all()
+    assert np.asarray(first.stance_changing).all()
+    settled = _step(env, _choices(shape, stance=1), steps=int(CROUCH_SECONDS / 0.1) + 2)
+    assert np.asarray(settled.own_crouch).all()
+    assert not np.asarray(settled.stance_changing).any()
+
+
+def test_a_primitive_shows_its_hold_running_down_and_done() -> None:
+    env = _env()
+    shape = np.asarray(env.observation().alive).shape
+    choices = _choices(shape, aim=AIM_MOVE, primitive=1, primitive_hold=1)  # a hold of 1 s
+    early = _step(env, choices, steps=2)
+    assert (np.asarray(early.primitive_state) == PRIMITIVE_UNDER_WAY).all()
+    assert np.allclose(np.asarray(early.hold_left), 1.0 - 0.2, atol=0.11)
+    late = _step(env, choices, steps=10)
+    assert (np.asarray(late.primitive_state) == PRIMITIVE_DONE).all()
+    assert (np.asarray(late.hold_left) == 0).all()
+    none = _step(env, _choices(shape))
+    assert (np.asarray(none.primitive_state) == PRIMITIVE_NONE).all()
+
+
+def test_a_repeated_primitive_order_does_not_restart_its_hold() -> None:
+    env = _env()
+    shape = np.asarray(env.observation().alive).shape
+    choices = _choices(shape, aim=AIM_MOVE, primitive=1, primitive_hold=1)
+    two = np.asarray(_step(env, choices, steps=2).hold_left)
+    four = np.asarray(_step(env, choices, steps=2).hold_left)
+    assert (four < two).all()
+
+
+def test_a_sprint_with_fire_flags_the_row_that_drops_the_fire() -> None:
+    env = _env()
+    obs = env.observation()
+    shape = np.asarray(obs.alive).shape
+    orders = orders_from_choices(obs, _choices(shape, speed=1, fire=1), jnp.zeros(shape, jnp.int32))
+    orders = orders._replace(speed=jnp.full(shape, SPRINT_SPEED, jnp.float32), fire=jnp.ones(shape, jnp.bool_))
+    env.step(_goto(env, 0)._replace(orders=orders))
+    seen = env.observation()
+    rows = np.asarray(seen.conflict_rows)
+    assert rows.shape == (*shape, ROW_WIDTH)
+    assert rows[..., 16].all()
+    assert not rows[..., 0].any()
+    assert (np.asarray(seen.conflict_flag) == DROPPED).all()
+    quiet = np.asarray(_step(_env(), _choices(shape)).conflict_rows)
+    assert quiet[..., 0].all()
+    assert not quiet[..., 1:].any()

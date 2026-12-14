@@ -89,6 +89,7 @@ from mapgen.sim.jaxskills import (
 )
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level0env import MIN_START_SEPARATION
+from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.movement import RUN_SPEED
@@ -182,6 +183,10 @@ class Level1Config:
     # that replace the scripted skills' intents for the learners, and a learner's gun reloads only when asked.
     # Off: `Action.orders` is None and nothing changes.
     heads: bool = False
+    # The level-0 state switch: the observation gets the learner's own level-0 state (`mapgen.sim.level1own`): its
+    # speed, stance, weapon, reload, primitive and hold, throw and pickup, and the conflict flag and row of the last
+    # order. Needs `heads`. Off: the fields are None and nothing changes.
+    level0_state: bool = False
     # The team-count switch: the observation gets the alive count of each team (`Observation.own_alive_count`, read
     # off the scoreboard, and `enemy_alive_count`, read off the kill feed, so `CHANNELS.kill_feed_delay` late).
     # Off: both are None and nothing changes.
@@ -210,6 +215,8 @@ class Level1Config:
             raise Level1EnvError("bullet damage needs combat")
         if self.kit_stats and not self.combat:
             raise Level1EnvError("the kit blocks need combat: without it no bot plays a gun")
+        if self.level0_state and not self.heads:
+            raise Level1EnvError("the level-0 state needs the heads switch")
         if self.area_rows < 0:
             raise Level1EnvError("area_rows must be at least 0")
         if not self.episode_seconds >= DECISION_STEP:
@@ -276,6 +283,7 @@ class HeadOrders(NamedTuple):
     fire: Any
     primitive: Any  # `mapgen.sim.jaxmotor` NO_PRIMITIVE, PIE_CORNER, PEEK or STRAFE_SHOOT
     primitive_side: Any  # -1 left, 1 right
+    primitive_hold: Any  # seconds the primitive holds its spot
     reload: Any
     throw_kind: Any  # an index into `mapgen.sim.explosive_use.KINDS` or -1
     throw_area: Any  # a nav area id or -1
@@ -295,6 +303,7 @@ def no_orders(players: int) -> HeadOrders:
         jnp.zeros(players, jnp.bool_),
         jnp.zeros(players, jnp.int32),
         jnp.ones(players, jnp.int32),
+        jnp.zeros(players, jnp.float32),
         jnp.zeros(players, jnp.bool_),
         jnp.full(players, -1, jnp.int32),
         jnp.full(players, -1, jnp.int32),
@@ -391,6 +400,28 @@ class Observation(NamedTuple):
     area_offset: Any = None
     skill_intent: Any = None
     skill_aim_slot: Any = None
+    # With `Level1Config.level0_state` (else None), R x L, each from `mapgen.sim.level1own.OwnLevel0` and all the
+    # bot's own: ground speed over `RUN_SPEED`; crouched and whether the stance is changing; weapon lowered and the
+    # seconds until it is raised; reloading and the seconds left; the primitive's kind, state (none, under way, done)
+    # and the hold left; a throw under way; the pickup's status; the conflict flag (kept, changed, dropped) and the
+    # `level0order.ROW_WIDTH` one-hot of the rows that applied (R x L x ROW_WIDTH); the round is in play; the bot
+    # stands in a weapon-lower zone (never set: the simulator has none).
+    own_speed: Any = None
+    own_crouch: Any = None
+    stance_changing: Any = None
+    weapon_lowered: Any = None
+    raise_in: Any = None
+    reloading: Any = None
+    reload_left: Any = None
+    primitive_kind: Any = None
+    primitive_state: Any = None
+    hold_left: Any = None
+    throwing: Any = None
+    pickup_status: Any = None
+    conflict_flag: Any = None
+    conflict_rows: Any = None
+    round_in_play: Any = None
+    in_weapon_lower_zone: Any = None
     # With `Level1Config.team_counts` (else None), R x L: how many players of the learner's team are alive now (the
     # scoreboard, itself included) and how many of the enemy team were alive `CHANNELS.kill_feed_delay` ago (the
     # kill feed: a kill shows late and nothing shows a live enemy count).
@@ -462,6 +493,22 @@ class OwnState(NamedTuple):
     magazine_capacity: Any = None
     area_offset: Any = None
     own_kit: Any = None  # with `Level1Config.kit_stats`, else None
+    # With `Level1Config.level0_state` (else None): the learners' own level-0 state, the fields of the same names in
+    # `Observation` (`mapgen.sim.level1own.OwnLevel0`).
+    own_speed: Any = None
+    own_crouch: Any = None
+    stance_changing: Any = None
+    weapon_lowered: Any = None
+    raise_in: Any = None
+    reloading: Any = None
+    reload_left: Any = None
+    primitive_kind: Any = None
+    primitive_state: Any = None
+    hold_left: Any = None
+    throwing: Any = None
+    pickup_status: Any = None
+    conflict_flag: Any = None
+    conflict_rows: Any = None
 
 
 class Perception(NamedTuple):
@@ -526,6 +573,9 @@ class MapKnowledge(NamedTuple):
     settings: Any
     ally_mask: Any
     area_mask: Any
+    # With `Level1Config.level0_state` (else None): the round is in play, and the bot stands in a weapon-lower zone.
+    round_in_play: Any = None
+    in_weapon_lower_zone: Any = None
 
 
 class Knowledge(NamedTuple):
@@ -593,6 +643,9 @@ def observe(knowledge: Knowledge) -> Observation:
         area_offset=own.area_offset,
         skill_intent=knowledge.skill_intent,
         skill_aim_slot=knowledge.skill_aim_slot,
+        **{n: getattr(own, n) for n in LEVEL0_OWN_FIELDS},
+        round_in_play=known.round_in_play,
+        in_weapon_lower_zone=known.in_weapon_lower_zone,
         area_features=memory.area_features,
         area_mask=known.area_mask,
         heard_ago=seen.heard_ago,
@@ -856,6 +909,14 @@ class Level1Env:
         # A watcher that follows the grenades tick by tick (`mapgen.sim.level1blast`); None leaves the steps alone.
         self.blast_watch: Any = None
         self._players = np.flatnonzero(self.batch.team == LEARNER_TEAM)
+        self._track = OwnTrack(config.rounds, len(self._players))
+        # The orders the learners play: the last the host set, none before the first.
+        self._orders = HeadOrders(
+            *(
+                np.broadcast_to(np.asarray(x)[None], (config.rounds, *np.shape(x)))
+                for x in no_orders(len(self._players))
+            )
+        )
         self._history: list[_Snapshot] = []
         # R x P: how often each player has died since the env began, also when a respawn followed.
         self.death_counts = np.zeros(np.asarray(self.batch.state["alive"]).shape, np.int32)
@@ -947,6 +1008,16 @@ class Level1Env:
         slot = np.where(hit.any(axis=-1) & (aim >= 0), hit.argmax(axis=-1), -1).astype(np.int32)
         return {"skill_intent": last, "skill_aim_slot": jnp.asarray(slot)}
 
+    def _own_level0(self, players: np.ndarray[Any, Any], position: np.ndarray[Any, Any]) -> OwnLevel0:
+        """The learners' own level-0 state now: the timers of `OwnTrack` and the reload under way."""
+        left = np.zeros(position.shape[:2], np.float32)
+        if self.config.combat:
+            gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
+            busy = np.asarray(gun["gun_kind"])[:, players] != 0
+            left = np.where(busy, np.maximum(np.asarray(gun["gun_reload"])[:, players], 0.0), 0.0).astype(np.float32)
+        in_play = ~np.asarray(self.batch.round_over)[:, None] & np.ones(position.shape[:2], bool)
+        return self._track.read(self.time, position, left, in_play)
+
     def knowledge(self, team: int = LEARNER_TEAM) -> Knowledge:
         """What the players of `team` know now: the one place that reads the world for their observation."""
         batch, state = self.batch, self.batch.state
@@ -973,6 +1044,11 @@ class Level1Env:
                 "magazine_capacity": jnp.asarray(self.magazine_capacity(team)),
                 "area_offset": self._area_offset(rows, position),
             }
+        mapped: dict[str, Any] = {}
+        if self.config.level0_state and team == LEARNER_TEAM:
+            level0 = self._own_level0(players, position)
+            heads.update({n: getattr(level0, n) for n in LEVEL0_OWN_FIELDS})
+            mapped = {"round_in_play": level0.round_in_play, "in_weapon_lower_zone": level0.in_weapon_lower_zone}
         return Knowledge(
             own=OwnState(
                 alive=jnp.asarray(alive),
@@ -1021,6 +1097,7 @@ class Level1Env:
                 settings=jnp.asarray(self.episode.settings_vector()),
                 ally_mask=jnp.asarray(ally),
                 area_mask=rows["area_mask"],
+                **mapped,
             ),
             area_ids=rows["area_ids"],
             **(self._skill_reading(team, remembered["order"]) if self.config.heads else {}),
@@ -1640,6 +1717,8 @@ class Level1Env:
             raise Level1EnvError("action.orders is set exactly when Level1Config.heads is on")
         if action.orders is not None:
             action = action._replace(orders=self._resolve_slots(action.orders, team))
+            if team == LEARNER_TEAM:
+                self._orders = action.orders
         leaves = jax.tree_util.tree_flatten_with_path(action)[0]
         for k, (path, value) in enumerate(leaves):
             name = ".".join(str(getattr(part, "name", part)) for part in path)
@@ -1705,6 +1784,7 @@ class Level1Env:
         died = np.zeros(alive.shape, bool)
         if self.blast_watch is not None:
             self.blast_watch.decide()
+        start = np.asarray(state["positions"])[:, self._players, :2].copy()
         for _ in range(self._ticks):
             if self.done:
                 break
@@ -1715,6 +1795,9 @@ class Level1Env:
                 self.blast_watch.after_tick()
             died |= self._notice(before)
             self._credit_tick(credit, kills, mates)
+        if self.config.level0_state:
+            moved = np.linalg.norm(np.asarray(state["positions"])[:, self._players, :2] - start, axis=-1)
+            self._track.advance(self._orders, moved, self.time, self._ticks * TICK)
         self._record()
         self.death_counts += died
         mine = self.batch.team == report
