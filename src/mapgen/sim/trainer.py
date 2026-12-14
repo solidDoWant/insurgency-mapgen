@@ -2339,10 +2339,16 @@ class Trainer:
         self._pending.append(self._writer.submit(job))
 
     def flush_writes(self) -> None:
-        """Wait for the queued replay files; the first write error is raised here."""
+        """Wait for the queued replay files and stop the writer thread; the first write error is raised here."""
         pending, self._pending = self._pending, []
-        for future in pending:
-            future.result()
+        writer, self._writer = self._writer, None
+        try:
+            for future in pending:
+                future.result()
+        finally:
+            # An idle writer thread would stay alive to the end of the process; the next write starts a new one.
+            if writer is not None:
+                writer.shutdown(wait=True)
 
     def _write_replay(self, state: _State, played: level0env.Rollout) -> None:
         folder = self.run_dir / REPLAY_DIR

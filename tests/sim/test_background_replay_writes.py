@@ -97,3 +97,12 @@ def test_records_from_the_writer_thread_match_the_inline_records(stage: Any, tmp
     first = _files(inline)
     assert len(first) == CONFIG.exam_episodes + 1
     assert _files(queued) == first
+
+
+def test_the_flush_stops_the_writer_thread(tmp_path: Path) -> None:
+    trainer = Trainer(tmp_path, CONFIG)
+    trainer.background_writes = True
+    trainer.write_records(tmp_path, 3, lambda: (_ for _ in ()).throw(RuntimeError("stop here")))
+    with pytest.raises(RuntimeError, match="stop here"):
+        trainer.flush_writes()
+    assert not [t for t in threading.enumerate() if t.name.startswith(WRITER_THREAD)]
