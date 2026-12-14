@@ -246,3 +246,27 @@ def test_with_two_items_in_reach_the_aimed_one_is_taken_not_the_nearest() -> Non
     assert int(nades[1]) == 1
     assert int(items2.kind[1]) == FREE
     assert int(items2.kind[0]) == GRENADE
+
+
+def test_a_dying_agent_drops_one_item_per_grenade_kind_held_with_its_kind() -> None:
+    pos, g = _world([(0, 0, 0), (500, 0, 0)], [RIFLE, RIFLE])
+    held = jnp.asarray([[2, 0, 3], [1, 1, 1]])
+    items, _, left = drop_on_death(no_items(), g, held, pos, jnp.asarray([True, False]))
+    nade = np.asarray(items.kind) == GRENADE
+    assert sorted(
+        zip(np.asarray(items.grenade_kind)[nade].tolist(), np.asarray(items.count)[nade].tolist(), strict=True)
+    ) == [
+        (0, 2),
+        (2, 3),
+    ]
+    assert np.asarray(left).tolist() == [[0, 0, 0], [1, 1, 1]]
+
+
+def test_a_grenade_pickup_adds_one_grenade_of_the_items_kind() -> None:
+    pos, g = _world([(0, 0, 0), (20, 0, 0)], [RIFLE, RIFLE])
+    items, g, nades = drop_on_death(no_items(), g, jnp.asarray([[0, 0, 4], [0, 0, 0]]), pos, jnp.asarray([True, False]))
+    items = items._replace(kind=jnp.where(items.kind == FIREARM, 0, items.kind))
+    _, _, nades = pickup_tick(
+        items, g, nades, pos, **_aim(pos), alive=jnp.asarray([False, True]), want=jnp.asarray([False, True])
+    )
+    assert np.asarray(nades).tolist() == [[0, 0, 0], [0, 0, 1]]
