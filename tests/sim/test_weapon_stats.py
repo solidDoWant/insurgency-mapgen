@@ -565,7 +565,7 @@ def test_a_stand_in_fills_only_the_fields_a_weapon_lacks(doc: dict[str, Any]) ->
 
 
 def test_the_theater_gives_cycle_magazine_and_spares_and_the_measured_row_the_reloads(doc: dict[str, Any]) -> None:
-    # The measured m4a1 row carries 3 spares at 800 rounds a minute; this theater gives 4 at 750.
+    # The measured m4a1 row carries 3 spares at 740 rounds a minute; this theater gives 4 at 750.
     m4 = ws.gun(doc, ws.configure(doc, "weapon_m4a1"))
     assert (m4.cycle, m4.magazine, m4.spares) == (60 / 750, 30, 4)
     assert (m4.tactical, m4.empty, m4.rack) == (2.843, 2.843, 2.25)
