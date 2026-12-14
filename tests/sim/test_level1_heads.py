@@ -13,6 +13,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from mapgen.sim.areafeatures import FEATURES
+from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, IntentArrays, idle_intents
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation, no_action, scripted_commands
@@ -23,6 +24,7 @@ from mapgen.sim.level1heads import (
     CHOICE_ORDER,
     HEAD_SIZES,
     HOLD_SECONDS,
+    LAUNCHER_KIND_INDEX,
     MASKED_LOGIT,
     NEARBY,
     PRIMITIVES,
@@ -88,7 +90,7 @@ def test_head_sizes_match_the_design_table() -> None:
         "primitive": 7,
         "primitive_hold": 4,
         "reload": 2,
-        "throw": 1 + 3 * 12,
+        "throw": 1 + 4 * 12,
         "urgency": 3,
     }
 
@@ -149,14 +151,51 @@ def test_the_throw_mask_needs_a_held_kind_and_a_target_the_table_reaches() -> No
     features[..., 2, col] = 1.0  # only row 2 is reached
     known = jnp.zeros(np.asarray(obs.enemy_known).shape, jnp.bool_)
     held = obs._replace(explosives_held=jnp.asarray(kinds), area_features=jnp.asarray(features), enemy_known=known)
-    mask = np.asarray(head_masks(held)["throw"])[..., 1:].reshape(*shape, 3, THROW_TARGETS)
-    allowed = np.zeros((*shape, 3, THROW_TARGETS), bool)
+    mask = np.asarray(head_masks(held)["throw"])[..., 1:].reshape(*shape, 4, THROW_TARGETS)
+    allowed = np.zeros((*shape, 4, THROW_TARGETS), bool)
     allowed[..., 1, SLOTS + 2] = True  # smoke at the nearby row 2
     assert (mask == allowed).all()
 
 
 def test_the_throw_head_has_a_choice_for_each_kind_and_target() -> None:
-    assert HEAD_SIZES["throw"] == 1 + 3 * (SLOTS + NEARBY)
+    assert HEAD_SIZES["throw"] == 1 + 4 * (SLOTS + NEARBY)
+
+
+def test_a_launcher_shot_needs_a_round_and_a_target_but_no_throw_table() -> None:
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    held = np.zeros((*shape, 4), np.int32)
+    held[..., KINDS.index("launcher")] = 1
+    features = np.asarray(obs.area_features).copy()
+    features[..., FEATURES.index("throw_reach")] = 0.0  # no hand throw reaches anywhere
+    known = jnp.zeros(np.asarray(obs.enemy_known).shape, jnp.bool_)
+    probe = obs._replace(explosives_held=jnp.asarray(held), area_features=jnp.asarray(features), enemy_known=known)
+    mask = np.asarray(head_masks(probe)["throw"])[..., 1:].reshape(*shape, 4, THROW_TARGETS)
+    shot = mask[..., LAUNCHER_KIND_INDEX, :]
+    assert not mask[..., :LAUNCHER_KIND_INDEX, :].any()
+    assert shot[..., SLOTS:].any(axis=-1).all()  # the nearby rows that exist
+    assert not shot[..., :SLOTS].any()  # an enemy slot nobody holds
+    known_all = probe._replace(enemy_known=jnp.ones(np.asarray(obs.enemy_known).shape, jnp.bool_))
+    mask = np.asarray(head_masks(known_all)["throw"])[..., 1:].reshape(*shape, 4, THROW_TARGETS)
+    assert mask[..., LAUNCHER_KIND_INDEX, :SLOTS].any(axis=-1).all()  # an enemy slot that is known
+    none = held * 0
+    assert not np.asarray(head_masks(probe._replace(explosives_held=jnp.asarray(none)))["throw"])[..., 1:].any()
+
+
+def test_a_launcher_choice_orders_a_launcher_shot_at_the_area_of_its_target() -> None:
+    obs = _obs()
+    shape = np.asarray(obs.alive).shape
+    code = 1 + LAUNCHER_KIND_INDEX * THROW_TARGETS + SLOTS + 2
+    orders = orders_from_choices(obs, _choices(shape, throw=code), jnp.zeros(shape, jnp.int32))
+    assert (np.asarray(orders.throw_kind) == KINDS.index("launcher")).all()
+    assert (np.asarray(orders.throw_area) == np.asarray(obs.area_ids)[..., 2]).all()
+    skills = _with_intent(obs, throw_kind=jnp.full(shape, 2, jnp.int32), throw_area=jnp.asarray(obs.area_ids)[..., 2])
+    # The skills' launcher shot is a launcher choice; an enemy slot may share the area, so compare what it orders.
+    chosen = scripted_choices(skills)
+    assert ((np.asarray(chosen.throw) - 1) // THROW_TARGETS == LAUNCHER_KIND_INDEX).all()
+    again = orders_from_choices(obs, chosen, jnp.zeros(shape, jnp.int32))
+    assert (np.asarray(again.throw_kind) == KINDS.index("launcher")).all()
+    assert (np.asarray(again.throw_area) == np.asarray(obs.area_ids)[..., 2]).all()
 
 
 def test_the_choices_map_to_level_0_intents() -> None:
