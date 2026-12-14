@@ -1,0 +1,127 @@
+"""The order each level-0 stage gives its episodes, through the stages' own resets, loads and runs."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim import aimexam, fingerprint, grenadeenv, grenadestage, level0env, positionalexam
+from mapgen.sim import level0orderinput as oi
+from mapgen.sim.curriculum import LEVEL0_MOVEMENT
+from mapgen.sim.curriculum_trainer import CurriculumError, CurriculumTrainer
+from mapgen.sim.explosive_use import KINDS
+from mapgen.sim.jaxmotor import PEEK, PIE_CORNER
+from mapgen.sim.level0env import Level0Config
+from mapgen.sim.movementstage import MovementEnvironment
+from mapgen.sim.trainer import ORDER_FEATURES, TrainConfig
+from tests.sim.test_aimexam import _training as aim_training
+from tests.sim.test_grenadeexam import FLOOR, WALL, _config
+from tests.sim.test_positionalexam import _training as positional_training
+
+
+def _centres_of_targets(state: level0env.Level0State) -> np.ndarray:
+    """The centre of the nav area each episode's placed target stands in (the nearest centre on its map)."""
+    centers = np.asarray(state.centers)[np.asarray(state.map_id)]
+    target = np.asarray(state.motors.position)[:, level0env.TARGET]
+    count = np.asarray(state.area_count)
+    out = np.zeros_like(target)
+    for i in range(len(target)):
+        gap = np.linalg.norm(centers[i, : count[i], :2] - target[i, :2], axis=-1)
+        out[i] = centers[i, int(np.argmin(gap))]
+    return out
+
+
+@pytest.mark.parametrize("kind", positionalexam.KINDS)
+def test_a_positional_reset_orders_the_scenario_it_placed(kind: str) -> None:
+    config = positionalexam.positional_config(
+        replace(positional_training(batch=16, holdout=True), orders=True, order_stage="positional")
+    )
+    kinds = jnp.full(16, positionalexam.KINDS.index(kind), jnp.int32)
+    state, obs = positionalexam.reset_kinds(jax.random.key(5), config, kinds)
+    order = obs.order
+    assert order is not None
+    # The move point is the opening the scenario put in the route; the aim point is the placed target's area.
+    np.testing.assert_allclose(order.move_point, obs.waypoint, atol=1e-3)
+    np.testing.assert_allclose(order.aim_point, _centres_of_targets(state), atol=1e-3)
+    # The order's side is the side the exam drew for the placed start, not a guess from the start's position.
+    # Measured from the placed start: a peek stands to one side of the line from the opening to the target, a pie
+    # corner a quarter turn the other way round.
+    line = np.asarray(state.motors.position[:, level0env.TARGET] - obs.waypoint)[:, :2]
+    line = line / np.linalg.norm(line, axis=-1, keepdims=True)
+    right = np.stack([line[:, 1], -line[:, 0]], axis=-1)
+    to_open = np.asarray(obs.waypoint - obs.position)[:, :2]
+    along_right = np.sign(np.sum(right * to_open, axis=-1)).astype(np.int32)
+    placed_side = along_right if kind == "peek" else -along_right
+    np.testing.assert_array_equal(np.asarray(order.primitive_side), placed_side)
+    assert -1 in placed_side
+    assert 1 in placed_side
+    if kind == "corner":
+        assert bool(np.all(order.primitive == PIE_CORNER))
+        np.testing.assert_allclose(order.primitive_point, obs.waypoint, atol=1e-3)
+    else:
+        assert bool(np.all(order.primitive == PEEK))
+        np.testing.assert_allclose(order.primitive_point, level0env.peek_line_point(obs), atol=1e-3)
+
+
+def test_an_aim_reset_orders_the_target_area_where_the_exam_placed_it() -> None:
+    config = replace(aim_training(batch=16), holdout=True, orders=True, order_stage="aim", min_height_span=64.0)
+    kinds = jnp.full(16, aimexam.KINDS.index("above"), jnp.int32)
+    state, obs = aimexam.reset_kinds(jax.random.key(3), config, kinds)
+    np.testing.assert_allclose(obs.order.aim_point, _centres_of_targets(state), atol=1e-3)
+    # The route the order moves along ends where the placed bot's goal is, not where the draw first put it.
+    np.testing.assert_allclose(obs.order.move_point, state.goal, atol=1e-3)
+
+
+def test_the_order_does_not_follow_a_target_that_has_not_been_seen() -> None:
+    config = replace(positional_training(batch=8), orders=True, order_stage="aim")
+    state, _ = level0env.reset(jax.random.key(2), config)
+    centres = _centres_of_targets(state)
+    # Nudge each target inside its own area: an order that read the target's true position would move.
+    moved = state.motors.position.at[:, level0env.TARGET, :2].add(0.5)
+    again = level0env.with_orders(
+        state._replace(motors=state.motors._replace(position=moved)), config, jax.random.key(9)
+    )
+    still = level0env.with_orders(state, config, jax.random.key(9))
+    np.testing.assert_array_equal(np.asarray(again.order.aim_point), np.asarray(still.order.aim_point))
+    np.testing.assert_allclose(again.order.aim_point, centres, atol=1e-3)
+
+
+def test_the_grenade_stage_input_carries_each_throws_order() -> None:
+    ep = grenadeenv.reset(0, replace(_config(FLOOR, WALL), batch=8), np.zeros(8, np.int64))
+    plain = grenadestage.features(ep)
+    ordered = grenadestage.features(ep, True)
+    assert ordered.shape[1] == plain.shape[1] + ORDER_FEATURES
+    np.testing.assert_array_equal(ordered[:, : plain.shape[1]], plain)
+    kinds = np.asarray(grenadestage.throw_orders(ep).throw_kind)
+    assert kinds.tolist() == [KINDS.index(grenadeenv.GRENADES[g]) for g in np.asarray(ep.grenade)]
+
+
+def test_a_run_with_orders_refuses_a_starting_checkpoint_without_them(tmp_path: Path) -> None:
+    config = TrainConfig(orders=True, hidden=8, bc_steps=1, bc_batch=4, bc_episodes=2, episode_seconds=1.0)
+    env = MovementEnvironment(config, tmp_path / "env")
+    checkpoint = tmp_path / "step-1.msgpack"
+    checkpoint.write_bytes(b"x")
+    fingerprint.write_sidecar(checkpoint, fingerprint.level0_fingerprint(config.model_copy(update={"orders": False})))
+    trainer = CurriculumTrainer(tmp_path / "run", {LEVEL0_MOVEMENT.name: env})
+    with pytest.raises(CurriculumError, match="order interface"):
+        trainer.run(checkpoint=checkpoint)
+
+
+def test_orders_and_urgency_cannot_both_be_on() -> None:
+    with pytest.raises(ValueError, match="orders and urgency"):
+        TrainConfig(orders=True, urgency=True)
+
+
+def test_the_fingerprint_names_orders_only_when_they_are_on() -> None:
+    assert "orders" not in fingerprint.level0_fingerprint(TrainConfig())["layout"]["observation"]
+    assert fingerprint.level0_fingerprint(TrainConfig(orders=True))["layout"]["observation"]["orders"] is True
+
+
+def test_every_sampler_stage_has_an_order_width() -> None:
+    assert oi.STAGES == ("movement", "aim", "move-and-shoot", "positional")
+    assert Level0Config().orders is False

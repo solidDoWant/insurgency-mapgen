@@ -1201,6 +1201,24 @@ class CurriculumTrainer:
             )
         return results, int(saved["step"]), None
 
+    def _refuse_unfit(self, stage: str, checkpoint: Path) -> None:
+        """Raise `CurriculumError` when the level-0 run of `stage` cannot start from `checkpoint` (it was trained on
+        another order interface)."""
+        config = getattr(self.environments.get(stage), "config", None)
+        refusal = None if config is None else fingerprint.order_interface_refusal(checkpoint, config)
+        if refusal is not None:
+            raise CurriculumError(refusal)
+
+    def _read_start(self, stage: str, checkpoint: Path) -> tuple[bytes, int]:
+        """The bytes of the checkpoint a run starts from and its step on the run's axis (0 when the name has none)."""
+        self._refuse_unfit(stage, checkpoint)
+        try:
+            data = checkpoint.read_bytes()
+        except OSError as error:
+            raise CurriculumError(f"{checkpoint}: {error}") from error
+        found = re.fullmatch(r"step-(\d+)\.msgpack", checkpoint.name)
+        return data, int(found.group(1)) if found else 0
+
     def run(self, *, start: str | None = None, checkpoint: Path | None = None) -> CurriculumRun:
         """Run the stages in order from `start` (the first stage by default), from `checkpoint` if given.
 
@@ -1215,12 +1233,7 @@ class CurriculumTrainer:
         step = 0
         origin: int | None = None
         if checkpoint is not None:
-            try:
-                data = checkpoint.read_bytes()
-            except OSError as error:
-                raise CurriculumError(f"{checkpoint}: {error}") from error
-            found = re.fullmatch(r"step-(\d+)\.msgpack", checkpoint.name)
-            step = int(found.group(1)) if found else 0
+            data, step = self._read_start(self.stages[first].name, checkpoint)
             origin = step
         self.run_dir.mkdir(parents=True, exist_ok=True)
         (self.run_dir / CURRICULUM_NAME).write_bytes(dumps(curriculum_json(self.stages)))

@@ -56,7 +56,11 @@ class PositionalEnvironment(Rehearsing):
             (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
             self.trainer = Trainer(Path(folder), lr_decay=config.positional_lr_decay_iterations)
         self.train_config = positionalexam.positional_config(
-            replace(self.trainer.env, reward_weights=stage_reward_weights(config, LEVEL0_POSITIONAL.name))
+            replace(
+                self.trainer.env,
+                reward_weights=stage_reward_weights(config, LEVEL0_POSITIONAL.name),
+                order_stage="positional",
+            )
         )
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
         self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))
@@ -132,7 +136,9 @@ class PositionalEnvironment(Rehearsing):
             jax.vmap(lambda o: features(o, c.senses))(obs).reshape(
                 -1,
                 obs.ray_dist.shape[-1] * 3
-                + feature_count(c.senses, c.weapon_lowering, c.episode_loadout, c.urgency, c.ladder_training),
+                + feature_count(
+                    c.senses, c.weapon_lowering, c.episode_loadout, c.urgency, c.ladder_training, orders=c.orders
+                ),
             ),
             actions.reshape(-1, actions.shape[-1]),
             returns.reshape(-1),

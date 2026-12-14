@@ -88,6 +88,7 @@ from mapgen.sim import (
     fingerprint,
     level0env,
     level0loadout,
+    level0orderinput,
     level0tables,
     movementexam,
     rays,
@@ -187,6 +188,8 @@ LOADOUT_FEATURES: Final = len(level0loadout.ammo_types()) + len(level0loadout.AR
 URGENCY_FEATURES: Final = 1
 # The inputs of `ladder_training`: the route's next link is a ladder, its horizontal direction and its way (up or down).
 LADDER_FEATURES: Final = 4
+# The inputs of `orders`: the episode's order (`mapgen.sim.level0orderinput.order_features`).
+ORDER_FEATURES: Final = level0orderinput.ORDER_FEATURES
 # The gun inputs' scales: rounds, spare magazines and seconds of wait (a longer wait reads the same).
 AMMO_SCALE: Final = 30.0
 MAGAZINE_SCALE: Final = 8.0
@@ -205,10 +208,12 @@ def feature_count(
     episode_loadout: bool = False,
     urgency: bool = False,
     ladders: bool = False,
+    *,
+    orders: bool = False,
 ) -> int:
     """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`, the
     ammo and armour inputs when `episode_loadout`, the urgency input when `urgency` and the next link's inputs when
-    `ladders`."""
+    `ladders` and the order's inputs when `orders`."""
     return (
         FEATURES
         + (SENSE_FEATURES if senses else 0)
@@ -216,6 +221,7 @@ def feature_count(
         + (LOADOUT_FEATURES if episode_loadout else 0)
         + (URGENCY_FEATURES if urgency else 0)
         + (LADDER_FEATURES if ladders else 0)
+        + (ORDER_FEATURES if orders else 0)
     )
 
 
@@ -477,6 +483,9 @@ class TrainConfig(BaseModel):
     # multiplied by it, and the positional stage gets a time term (`reward_positional_time`). The input grows by
     # `URGENCY_FEATURES`, so a run with it does not load a checkpoint without. Off by default.
     urgency: bool = False
+    # Give each episode an order (`Level0Config.orders`) and show it to the bot: the input grows by `ORDER_FEATURES`,
+    # so a run with it does not load a checkpoint without. Off by default.
+    orders: bool = False
     # Let the learner and the target block each other as enemy players do (`Level0Config.bot_collision`). Off by
     # default.
     bot_collision: bool = False
@@ -582,6 +591,8 @@ class TrainConfig(BaseModel):
             raise ValueError("extra regions need ladder_training and a corpus or region_files")
         if set(self.extra_region_maps) & set(STOCK_MAPS):
             raise ValueError("extra_region_maps must name maps outside the stock maps")
+        if self.orders and self.urgency:
+            raise ValueError("orders and urgency cannot both be on: urgency stops at level 1, the order has no urgency")
         if max(self.level2_attackers, self.level2_defenders) > self.max_team_bots:
             raise ValueError(f"level2_attackers and level2_defenders are at most max_team_bots ({self.max_team_bots})")
         if self.curriculum == "level1" or self.level1:
@@ -712,6 +723,8 @@ def features(obs: Observation, senses: bool = False) -> Any:
         parts.append(jnp.asarray(obs.urgency, jnp.float32)[..., None])
     if obs.next_link is not None:
         parts.append(obs.next_link)
+    if obs.order is not None:
+        parts.append(level0orderinput.order_features(obs.order, obs.position))
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
 
@@ -1155,7 +1168,8 @@ class Trainer:
             + (WEAPON_FEATURES if c.weapon_lowering else 0)
             + (LOADOUT_FEATURES if c.episode_loadout else 0)
             + (URGENCY_FEATURES if c.urgency else 0)
-            + (LADDER_FEATURES if c.ladder_training else 0),
+            + (LADDER_FEATURES if c.ladder_training else 0)
+            + (ORDER_FEATURES if c.orders else 0),
             ring_encoder=c.ring_encoder,
             extra_choices=extra_choices(c),
         )
@@ -1240,6 +1254,8 @@ class Trainer:
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
             urgency=c.urgency,
+            orders=c.orders,
+            order_stage="movement" if c.stage == "movement" else "aim",
             bot_collision=c.bot_collision,
             urgency_value=self.exam_urgency,
             crouch=c.crouch,
@@ -1282,6 +1298,8 @@ class Trainer:
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
             urgency=c.urgency,
+            orders=c.orders,
+            order_stage="movement" if c.stage == "movement" else "aim",
             bot_collision=c.bot_collision,
             crouch=c.crouch,
             low_cover=c.low_cover,
@@ -1365,6 +1383,8 @@ class Trainer:
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
             urgency=c.urgency,
+            orders=c.orders,
+            order_stage="movement" if c.stage == "movement" else "aim",
             bot_collision=c.bot_collision,
             crouch=c.crouch,
             low_cover=c.low_cover,
@@ -1885,6 +1905,7 @@ class Trainer:
                         self.config.episode_loadout,
                         self.config.urgency,
                         self.config.ladder_training,
+                        orders=self.config.orders,
                     )
                     + rays.ray_features(self.config.rays),
                 )
@@ -1935,6 +1956,9 @@ class Trainer:
         fingerprint.write_sidecar(path, fingerprint.level0_fingerprint(self.config, state.params))
 
     def _load(self, path: Path) -> _State:
+        refusal = fingerprint.order_interface_refusal(path, self.config)
+        if refusal is not None:
+            raise TrainerError(refusal)
         try:
             step = int(path.stem.removeprefix("step-"))
             template = self._template(step)

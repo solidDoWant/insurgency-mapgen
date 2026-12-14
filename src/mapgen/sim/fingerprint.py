@@ -30,8 +30,8 @@ from mapgen.sim import model_versions as mv
 SCHEMA_NAME: Final = "checkpoint-fingerprint"
 SCHEMA_VERSION: Final = 1
 SIDECAR_SUFFIX: Final = ".fingerprint.json"
-# The order input of the level-0 network. It stays 0 until the network takes orders.
-ORDER_INTERFACE_VERSION: Final = 0
+# The order input of a level-0 network that takes orders (`TrainConfig.orders`); a network that does not records 0.
+ORDER_INTERFACE_VERSION: Final = 1
 
 if TYPE_CHECKING:
     from mapgen.sim.level1env import Level1Config
@@ -84,13 +84,20 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
     layout: dict[str, Any] = {
         "observation": {
             "features": trainer.feature_count(
-                config.senses, config.weapon_lowering, config.episode_loadout, config.urgency, config.ladder_training
+                config.senses,
+                config.weapon_lowering,
+                config.episode_loadout,
+                config.urgency,
+                config.ladder_training,
+                orders=config.orders,
             ),
             "senses": config.senses,
             "weapon_lowering": config.weapon_lowering,
             "episode_loadout": config.episode_loadout,
             "urgency": config.urgency,
             "ladder_training": config.ladder_training,
+            # Only a run with orders records the key, so a checkpoint of an older run compares as it did.
+            **({"orders": True} if config.orders else {}),
         },
         "rays": {
             "inputs": rays.ray_features(config.rays),
@@ -102,7 +109,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             "floor_scale": rays.FLOOR_SCALE,
             "range": rays.RANGE,
         },
-        "order_interface": ORDER_INTERFACE_VERSION,
+        "order_interface": ORDER_INTERFACE_VERSION if config.orders else 0,
         "action_heads": {
             "move": trainer.MOVE,
             "view": trainer.VIEW,
@@ -172,7 +179,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
                 "parts_sha256": hashlib.sha256(inspect.getsource(level1learned.flat_input).encode()).hexdigest(),
             },
         },
-        "order_interface": ORDER_INTERFACE_VERSION,
+        "order_interface": 0,
         "action_heads": {
             "heads": heads,
             "slots": level1heads.SLOTS,
@@ -206,6 +213,22 @@ def compare(stored: Mapping[str, Any] | None, current: Mapping[str, Any]) -> Ver
         if m not in stored_models or m not in current_models or stored_models[m] != current_models[m]
     )
     return Verdict("reexamine", changed) if changed else Verdict("ok")
+
+
+def order_interface_refusal(checkpoint: Path, config: TrainConfig) -> str | None:
+    """Why a level-0 run with `config` cannot load `checkpoint`, or None when it can. A run with `orders` reads the
+    order input; a checkpoint of the observation without it (a sidecar that records no order interface, or none)
+    cannot be loaded, whatever its shapes."""
+    if not config.orders:
+        return None
+    stored = read_sidecar(checkpoint)
+    found = None if stored is None else stored.get("layout", {}).get("order_interface")
+    if found == ORDER_INTERFACE_VERSION:
+        return None
+    return (
+        f"{checkpoint} was trained on the observation without orders (order interface {found!r}, this run "
+        f"needs {ORDER_INTERFACE_VERSION}): train the level-0 stages again"
+    )
 
 
 def sidecar_path(checkpoint: Path) -> Path:
