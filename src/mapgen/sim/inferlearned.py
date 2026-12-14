@@ -219,7 +219,7 @@ class _Level1:
 
         from mapgen.sim.level1areanet import AreaNet  # noqa: PLC0415
         from mapgen.sim.level1env import Level1Config, Level1Env  # noqa: PLC0415
-        from mapgen.sim.level1learned import flat_input  # noqa: PLC0415
+        from mapgen.sim.level1learned import network_input  # noqa: PLC0415
 
         config = Level1Config(
             learners=team_size,
@@ -227,21 +227,23 @@ class _Level1:
             rounds=1,
             area_rows=L1_AREA_ROWS,
             heads=True,
-            urgency=True,
+            # The design's input: the order's goal and utility rows, the reserved columns, and the goal and
+            # waypoint areas in the area set. The urgency is then an input, so the net has no urgency head.
+            contract=True,
         )
         self.env = Level1Env(sim_map, config, 0, explosive_tables=_tables(sim_map, config.stage))
-        self.net = AreaNet(action_heads=True, urgency=True)
+        self.net = AreaNet(action_heads=True)
         obs = self.env.observation()
-        self.params = self.net.init(jax.random.key(0), obs.area_features, obs.area_mask, flat_input(obs))
+        self.params = self.net.init(jax.random.key(0), obs.area_features, obs.area_mask, network_input(obs))
         self.parameters = _param_count(self.params)
         self.forward = jax.jit(self.net.apply)
-        self.arrays = (obs.area_features, obs.area_mask, flat_input(obs))
-        self.flat_input = flat_input
+        self.arrays = (obs.area_features, obs.area_mask, network_input(obs))
+        self.network_input = network_input
         design = _design_level1_net()
         rows = obs.area_features.shape[:2]
         entities = jnp.zeros((*rows, L1_ENTITY_ROWS, L1_ENTITY_FEATURES), jnp.float32)
         entity_mask = jnp.ones((*rows, L1_ENTITY_ROWS), jnp.bool_)
-        self.design_arrays = (obs.area_features, obs.area_mask, entities, entity_mask, flat_input(obs))
+        self.design_arrays = (obs.area_features, obs.area_mask, entities, entity_mask, network_input(obs))
         self.design_params = design.init(jax.random.key(0), *self.design_arrays)
         self.design_parameters = _param_count(self.design_params)
         self.design_forward = jax.jit(design.apply)
@@ -253,7 +255,7 @@ class _Level1:
 
     def inputs(self) -> Any:
         obs = self.env.observation()
-        return self.flat_input(obs), obs.area_features
+        return self.network_input(obs), obs.area_features
 
     def design_network(self, bots: int | None = None) -> Any:
         k = self.team_size if bots is None else bots

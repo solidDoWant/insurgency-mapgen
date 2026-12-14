@@ -80,7 +80,7 @@ from mapgen.sim.level1heads import (
     urgency_values,
 )
 from mapgen.sim.level1league import EpisodeResult, run_league_training
-from mapgen.sim.level1learned import action_for_rows, critic_input, flat_input
+from mapgen.sim.level1learned import action_for_rows, critic_input, network_input
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import DECISION_STEP
@@ -246,7 +246,7 @@ class Batch(NamedTuple):
 
 @functools.partial(jax.jit, static_argnums=0)
 def _forward(net: AreaNet, params: Any, obs: Observation) -> tuple[Any, Any, Any, Any]:
-    flat = flat_input(obs)
+    flat = network_input(obs)
     scores, value, *extra = net.apply(params, obs.area_features, obs.area_mask, flat, critic_input(obs))
     return flat, scores, value, (extra[0] if net.action_heads else None)
 
@@ -285,7 +285,7 @@ class _Recorder:
         step = Step(
             np.asarray(obs.area_features),
             np.asarray(obs.area_mask),
-            np.asarray(flat_input(obs)),
+            np.asarray(network_input(obs)),
             np.zeros(shape, np.int32),
             np.zeros(shape, np.float32),
             np.zeros(shape, np.float32),
@@ -362,7 +362,7 @@ class Demonstrator(_Recorder):
             Step(
                 np.asarray(obs.area_features),
                 np.asarray(obs.area_mask),
-                np.asarray(flat_input(obs)),
+                np.asarray(network_input(obs)),
                 hit.argmax(axis=-1).astype(np.int32),
                 np.zeros(hit.shape[:-1], np.float32),
                 np.zeros(hit.shape[:-1], np.float32),
