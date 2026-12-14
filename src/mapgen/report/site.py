@@ -340,6 +340,7 @@ def _check(
                 "achieved": own,
                 "ok": ok,
                 "flaw": flaw,
+                "small_sample": bool(said.get("small_sample")) if said is not None else False,
                 "judged_at": judged_at,
                 "tie": tie,
                 "tie_band": _score(exam, split, "spread", key) or 0.0,
@@ -801,6 +802,12 @@ def _margin_text(c: dict[str, Any]) -> str:
 
 
 def _verdict_text(c: dict[str, Any]) -> str:
+    text = _verdict_core(c)
+    # The verdict stays what the rule gives; the mark says it rests on too few distinct ladders.
+    return f"{text} (too small a sample: few distinct ladders)" if c.get("small_sample") else text
+
+
+def _verdict_core(c: dict[str, Any]) -> str:
     if c.get("flaw") and c.get("judged_at") is None:
         return f"✘ fails: flawed benchmark ({escape(c['flaw'])})"
     if c.get("flaw"):
