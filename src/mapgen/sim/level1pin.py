@@ -6,6 +6,8 @@ of the current code (`mapgen.sim.fingerprint`):
 
 - a layout field differs: refuse, naming the field (retrain level 0);
 - the network has no order input (it was trained with `orders` off): refuse, because level 1 sends orders to level 0;
+- the network was trained with the launcher or fire-mode input, or a ray ring of another step or with the crouched
+  hull: refuse, because level 1's live input does not fill or match them;
 - only model versions differ: run the level-0 exams on the checkpoint, and continue only when every stage still
   retains its result; otherwise stop with the failing rules and the suggested action (fine-tune from it, and retrain
   only if the fine-tune fails);
@@ -30,6 +32,8 @@ from flax import serialization
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import fingerprint, level0loadout, level0weapons
+from mapgen.sim.level0env import DEFAULT_RAY_STEP
+from mapgen.sim.level0hook import Level0Switches
 from mapgen.sim.trainer import RUN_INFO_NAME, TrainConfig, TrainerError, initial_params, level0_net
 
 if TYPE_CHECKING:
@@ -73,6 +77,19 @@ class PinnedLevel0:
 
     record: dict[str, Any]
     params: Any = None
+
+    @property
+    def switches(self) -> Level0Switches:
+        """The switches of level 0's environment the pinned network was trained with that its layout records
+        (`weapon_lowering`, `ladders`; none for the scripted level 0). Pass them as the `switches` of the
+        `Level0Plug`. The layout holds the lean and crouch columns whatever the run's switches were, so `lean` and
+        `crouch` stay off here and the caller sets them."""
+        layout = self.record.get("fingerprint", {}).get("layout", {})
+        observation = layout.get("observation", {})
+        return Level0Switches(
+            weapon_lowering=bool(observation.get("weapon_lowering", False)),
+            ladders=bool(observation.get("ladder_training", False)),
+        )
 
 
 # The failing rules of the level-0 exams on a checkpoint: empty when every stage still retains its result.
@@ -182,6 +199,28 @@ def examine_checkpoint(checkpoint: Path) -> list[str]:
     return failing
 
 
+def _unsupported_inputs(stored: Mapping[str, Any]) -> str | None:
+    """Why level 1 cannot fill the input of the network `stored` describes, or None. Level 1's live input has no
+    launcher state (out, switch under way) and no fire mode (mode asked, burst left), so a network trained with
+    either would read an input too narrow; and its ray ring uses level 0's default settings, so a ring of other
+    settings would read other values."""
+    layout = stored.get("layout", {})
+    observation, ring = layout.get("observation", {}), layout.get("rays", {})
+    # The hook casts the ring with level 0's default step and the standing hull only.
+    if ring.get("rays", 0) > 0 and (
+        ring.get("step", DEFAULT_RAY_STEP) != DEFAULT_RAY_STEP or ring.get("crouch", False)
+    ):
+        return (
+            f"its ray ring samples every {ring.get('step')} units with the crouched hull "
+            f"{'on' if ring.get('crouch') else 'off'}, but level 1 casts the ring every {DEFAULT_RAY_STEP:g} units "
+            "with the standing hull only"
+        )
+    missing = [label for key, label in (("launcher", "launcher"), ("fire_mode", "fire mode")) if observation.get(key)]
+    if not missing:
+        return None
+    return f"it was trained with the {' and '.join(missing)} input, which level 1 does not fill"
+
+
 def pin_checkpoint(
     spec: Level0Spec,
     *,
@@ -233,6 +272,9 @@ def pin_checkpoint(
         refusal = fingerprint.order_interface_refusal(path, TrainConfig(orders=True)) if order_input else None
         if refusal is not None:
             raise refuse(f"{name} checkpoint {path} cannot be used: {refusal}; {retrain}", reason=refusal)
+        unsupported = _unsupported_inputs(stored) if order_input else None
+        if unsupported is not None:
+            raise refuse(f"{name} checkpoint {path} cannot be used: {unsupported}; {retrain}", reason=unsupported)
         params = read_params(data)
         verdict = fingerprint.compare(stored, current(stored, params))
     except Level0PinError:
@@ -313,7 +355,18 @@ def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
         crouch=config.crouch,
         weapon_lowering=config.weapon_lowering,
         weapon_reach=Level0Config().weapon_reach,
+        ladders=config.ladder_training,
     )
+    # The run's config.yaml gives the lean and crouch switches (a different choice builds a network of other shapes,
+    # refused above); the checkpoint's own layout records the other two, and the config must agree with it.
+    recorded = pinned.switches
+    if (switches.weapon_lowering, switches.ladders) != (recorded.weapon_lowering, recorded.ladders):
+        raise Level0PinError(
+            f"level0 checkpoint {path} cannot be played: its run's config.yaml sets weapon_lowering="
+            f"{switches.weapon_lowering} and ladder_training={switches.ladders}, but the checkpoint was trained with "
+            f"{recorded.weapon_lowering} and {recorded.ladders}",
+            pinned.record,
+        )
     width = ACTION + extra_choices(config)
     plug = Level0Plug(learned_level0(greedy_order_policy(config)), params, learned_carry(width), switches)
     checkpoint = {"path": str(path), "sha256": str(pinned.record["sha256"])}

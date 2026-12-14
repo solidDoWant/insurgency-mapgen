@@ -13,16 +13,17 @@ from flax import serialization
 from mapgen.sim import curriculum_run, fingerprint
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT
 from mapgen.sim.grenadestage import THROW_FEATURES
+from mapgen.sim.level0hook import Level0Switches
 from mapgen.sim.level1pin import Level0PinError, Level0Spec, examine_checkpoint, parse_level0, pin_level0, record_level0
 from mapgen.sim.level1run import settings_of
 from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
 
-# Every input switch a run with orders may have is on, so the layout is read from the fingerprint.
+# Every input switch a run with orders may have that level 1 fills is on, so the layout is read from the fingerprint.
 CONFIG = TrainConfig(
     hidden=8,
     rays=8,
     ring_encoder="conv",
-    ray_crouch=True,
+    ray_crouch=False,
     weapon_lowering=True,
     orders=True,
 )
@@ -200,6 +201,54 @@ def test_a_checkpoint_without_the_order_input_is_refused(tmp_path: Path) -> None
     spec = _checkpoint(tmp_path, config=CONFIG.model_copy(update={"orders": False}))
     with pytest.raises(Level0PinError, match=r"without orders.*retrain|retrain.*without orders|train the level-0"):
         pin_level0(spec, examiner=_no_exams)
+
+
+@pytest.mark.parametrize(
+    ("update", "named"),
+    [({"launcher": "weapon_rpg7"}, "launcher"), ({"fire_mode": True, "crouch": True}, "fire mode")],
+)
+def test_a_checkpoint_with_an_input_level1_does_not_fill_is_refused(
+    tmp_path: Path, update: dict[str, Any], named: str
+) -> None:
+    spec = _checkpoint(tmp_path, config=CONFIG.model_copy(update={"guns": "aim", **update}))
+    with pytest.raises(Level0PinError, match=rf"{named} input.*retrain"):
+        pin_level0(spec, examiner=_no_exams)
+
+
+@pytest.mark.parametrize("update", [{"ray_crouch": True}, {"ray_step": 48.0}])
+def test_a_checkpoint_with_a_ray_ring_of_other_settings_than_level1_casts_is_refused(
+    tmp_path: Path, update: dict[str, Any]
+) -> None:
+    spec = _checkpoint(tmp_path, config=CONFIG.model_copy(update=update))
+    with pytest.raises(Level0PinError, match=r"ray ring.*level 1 casts.*retrain"):
+        pin_level0(spec, examiner=_no_exams)
+
+
+def test_a_checkpoint_of_the_order_interface_before_the_ray_ring_fix_is_refused(tmp_path: Path) -> None:
+    def old(document: dict[str, Any]) -> None:
+        document["layout"]["order_interface"] = 4
+
+    with pytest.raises(Level0PinError, match=r"order interface 4.*retrain|train the level-0"):
+        pin_level0(_checkpoint(tmp_path, old), examiner=_no_exams)
+
+
+def test_a_checkpoint_with_a_ray_ring_cast_before_the_hull_fix_is_refused_whatever_its_orders(tmp_path: Path) -> None:
+    def old(document: dict[str, Any]) -> None:
+        del document["layout"]["rays"]["cast"]
+
+    with pytest.raises(Level0PinError, match=r"layout field `rays` differs"):
+        pin_level0(_checkpoint(tmp_path, old), examiner=_no_exams)
+    plain = fingerprint.level0_fingerprint(TrainConfig(orders=False))
+    assert "cast" not in plain["layout"]["rays"]
+
+
+def test_the_pinned_switches_are_those_the_checkpoint_was_trained_with(tmp_path: Path) -> None:
+    plain = pin_level0(_checkpoint(tmp_path / "a"), examiner=_no_exams)
+    assert plain.switches == Level0Switches(weapon_lowering=True)
+    wide = CONFIG.model_copy(update={"ladder_training": True, "weapon_lowering": False})
+    pinned = pin_level0(_checkpoint(tmp_path / "b", config=wide), examiner=_no_exams)
+    assert pinned.switches == Level0Switches(ladders=True)
+    assert pin_level0(Level0Spec(), examiner=_no_exams).switches == Level0Switches()
 
 
 def test_a_refused_run_records_the_refusal_in_run_json_and_still_raises(tmp_path: Path) -> None:

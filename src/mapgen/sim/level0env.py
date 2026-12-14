@@ -1297,7 +1297,7 @@ def _sweep(state: Level0State, whole_ring: bool = False) -> Level0State:
         grid, learner.position, learner.yaw, count, slots=slots, reach=state.ray_reach, heights=state.ray_heights
     )
     open_ground = ~state.has_hull
-    dist, floor, low = (jnp.where(open_ground, v, 0.0) for v in (dist, floor, low))
+    dist, floor, low = (jnp.where(state.has_hull, v, 0.0) for v in (dist, floor, low))
     dist = jnp.where(open_ground, 1.0, dist)
     return state._replace(
         ray_dist=state.ray_dist.at[slots].set(dist),

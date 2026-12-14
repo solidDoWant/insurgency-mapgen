@@ -55,6 +55,7 @@ from mapgen.sim.jaxmotor import (
     motor_step,
 )
 from mapgen.sim.level0env import (
+    DEFAULT_RAY_STEP,
     WEAPON_HALF_WIDTH,
     _with_crouch,
     _with_lean,
@@ -211,16 +212,28 @@ def delayed_order(queue: Any, order: Order) -> tuple[Order, Any]:
     return out, rest
 
 
-def own_rays(field: HullField | None, position: Any, yaw: Any, count: int) -> jax.Array:
+def own_rays(
+    field: HullField | None,
+    position: Any,
+    yaw: Any,
+    count: int,
+    *,
+    step: float = DEFAULT_RAY_STEP,
+    crouch: bool = False,
+) -> jax.Array:
     """P x `count` x 3: the ray ring (`mapgen.sim.rays`: distance, floor and crouch gain of each ray, the first
     along the view) of bots at `position` (P x 3) looking along `yaw` (P, degrees) on `field`. Without a field the
-    ring reads open space (full distance, level floor), as level 0 does on a map with no hull field."""
+    ring reads open space (full distance, level floor), as level 0 does on a map with no hull field. The ring samples
+    every `step` units and walks the crouched hull too with `crouch`, as level 0's `ray_step` and `ray_crouch`."""
     bots = jnp.shape(yaw)[0]
     if field is None or count == 0:
         open_ring = jnp.zeros((bots, count, 3), jnp.float32)
         return open_ring.at[..., 0].set(1.0)
     grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
-    dist, floor, low = jax.vmap(lambda p, y: ray_ring.cast(grid, p, y, count))(position, yaw)
+    reach, heights = ray_ring.reach_samples(step), ray_ring.stance_heights(crouch)
+    dist, floor, low = jax.vmap(lambda p, y: ray_ring.cast(grid, p, y, count, reach=reach, heights=heights))(
+        position, yaw
+    )
     return jnp.stack([dist, floor, low], axis=-1).astype(jnp.float32)
 
 
@@ -348,7 +361,9 @@ class Level0Hook:
     turn rate of its motor); `rays` the slots of the ray ring in the input, cast on `field` (the hull field of the
     map; without one the ring reads open space, see `own_rays`). `switches` are the switches of level 0's own
     environment it was trained with (`Level0Switches`): its motor leans, has an eye that follows its stance and
-    lowers its weapon as there; `slides` lets its slide intent through (the stage's `slide` feature)."""
+    lowers its weapon as there; `slides` lets its slide intent through (the stage's `slide` feature);
+    `ray_step` and `ray_crouch` are the ring settings of level 0's
+    environment."""
 
     def __init__(
         self,
@@ -363,10 +378,13 @@ class Level0Hook:
         field: HullField | None = None,
         switches: Level0Switches | None = None,
         slides: bool = False,
+        ray_step: float = DEFAULT_RAY_STEP,
+        ray_crouch: bool = False,
     ) -> None:
         self.policies, self.team, self.level0 = policies, team, level0
         self.carry, self.latency, self.knobs, self.rays = carry, latency, tuple(knobs), rays
         self.field, self.switches, self.slides = field, switches or Level0Switches(), slides
+        self.ray_step, self.ray_crouch = ray_step, ray_crouch
 
     def setup(self, batch: JaxBatch) -> State:
         own = self.policies.setup(batch)
@@ -448,7 +466,7 @@ class Level0Hook:
         inputs = learner_input(
             motors,
             mine["velocity"],
-            own_rays(self.field, positions[p], motors.yaw, self.rays),
+            own_rays(self.field, positions[p], motors.yaw, self.rays, step=self.ray_step, crouch=self.ray_crouch),
             now,
             ammo_estimate=ammo,
             reloading=core["reloading"][p],
