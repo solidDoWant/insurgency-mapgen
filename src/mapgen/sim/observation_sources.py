@@ -135,6 +135,8 @@ LEVEL1: Final[dict[str, Source]] = {
     "primitive_kind": OWN,
     "primitive_state": OWN,
     "hold_left": OWN,
+    # `throwing` is always false: the simulator keeps no throw-under-way state for level 0 yet (the learned level 0
+    # that runs the throws adds it). `pickup_status` is always none until the pickup order exists.
     "throwing": OWN,
     "pickup_status": OWN,
     "conflict_flag": OWN,
