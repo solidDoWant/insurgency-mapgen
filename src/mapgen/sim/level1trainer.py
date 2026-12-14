@@ -101,6 +101,28 @@ class Level1InputError(Level1TrainError):
     """A configuration, region set or resume request the trainer refuses before it plays; the run did not fail."""
 
 
+def discount_for(horizon_seconds: float, step_seconds: float = DECISION_STEP) -> float:
+    """The per-step discount for a horizon in seconds. At the reference step (`DECISION_STEP`) it is
+    `1 - step / horizon`; at another step it keeps the same discount per second, so the horizon does not depend on
+    the length of the decision step."""
+    if not horizon_seconds > DECISION_STEP:
+        raise Level1InputError(f"a horizon must be longer than the decision step ({DECISION_STEP} s)")
+    return float((1.0 - DECISION_STEP / horizon_seconds) ** (step_seconds / DECISION_STEP))
+
+
+def gae_lambda_for(horizon_seconds: float, step_seconds: float = DECISION_STEP) -> float:
+    """The GAE lambda for an advantage horizon in seconds, converted as `discount_for` converts the discount."""
+    return discount_for(horizon_seconds, step_seconds)
+
+
+# The discount looks 10 s ahead; lambda is set from 2 s (gamma x lambda then reaches about 1.7 s).
+# The p90 fight length of scripted bots (1.5 s one v one, 2.13 s many v many) is not used: they kill on first
+# sight, so those fights are shorter than a learned policy's, and sizing from them would cut off the value of a kill
+# (the hits it spares for the rest of the fight).
+DISCOUNT_HORIZON_SECONDS: Final = 10.0
+ADVANTAGE_HORIZON_SECONDS: Final = 2.0
+
+
 @dataclass(frozen=True)
 class Rewards:
     """The weights of the reward terms (the starting values of the design; a run records them)."""
@@ -136,8 +158,8 @@ class Level1TrainConfig:
     checkpoint_every: int = 2
     ppo_epochs: int = 2
     ppo_learning_rate: float = 3e-4
-    gamma: float = 0.99
-    gae_lambda: float = 0.95
+    gamma: float = discount_for(DISCOUNT_HORIZON_SECONDS)
+    gae_lambda: float = gae_lambda_for(ADVANTAGE_HORIZON_SECONDS)
     clip: float = 0.2
     value_coefficient: float = 0.5
     entropy_coefficient: float = 0.01
