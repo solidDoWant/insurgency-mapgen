@@ -1038,6 +1038,7 @@ class FakeGitHub:
     def __init__(self, snapshot):
         self.snap = snapshot
         self.writes = []
+        self.status_removes = []
         self.comments = []  # what GitHub.pm_comments returns: /pm comments by the human
         self.comment_queries = []
         self.new_issue_comments = []  # what GitHub.new_comments returns
@@ -1090,6 +1091,7 @@ class FakeGitHub:
 
     def set_status(self, issue, status, remove):
         self.writes.append(("status", issue, status))
+        getattr(self, "status_removes", []).append((issue, status, tuple(remove)))
 
     def comment(self, number, body):
         self.writes.append(("comment", number, body))
@@ -1501,6 +1503,17 @@ class SchedulerTest(unittest.TestCase):
         self.finish_pr_ready_run([], pr_draft_at_start=False)
         self.assertIn(("status", 1, "status:in-review"), self.gh.writes)
         self.assertNotIn(("ready", 10), self.gh.writes)
+
+    def test_the_in_review_write_drops_every_other_status_label(self):
+        self.finish_pr_ready_run([], pr_draft_at_start=False)
+        removed = [r for i, st, r in self.gh.status_removes if (i, st) == (1, "status:in-review")]
+        self.assertEqual(len(removed), 1)
+        self.assertEqual(set(removed[0]), {label for label in s.STATUS_LABELS if label != "status:in-review"})
+
+    def test_a_failed_ready_call_still_logs_the_run_as_ok(self):
+        self.gh.ready_fails = True
+        self.finish_pr_ready_run([])
+        self.assertEqual([e["outcome"] for e in self.events("exit")], ["ok"])
 
     def test_hand_back_with_no_pr_leaves_the_issue_status_alone(self):
         self.gh.open_prs = ()
@@ -2060,6 +2073,7 @@ class FakeGuardGitHub:
 
     def set_status(self, issue, status, remove):
         self.writes.append(("status", issue, status))
+        getattr(self, "status_removes", []).append((issue, status, tuple(remove)))
 
     def retest_commit(self, sha):
         self.writes.append(("retest", sha))

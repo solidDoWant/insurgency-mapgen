@@ -1960,12 +1960,12 @@ class Scheduler:
                 if run.get("fingerprint"):
                     sess["pr_ready"] = run["fingerprint"]
                 if run["role"] == "issue-worker":
-                    outcome, step, found = self.ready_draft_after_handoff(run)
-                    if outcome == "failed":
+                    ready, step, found = self.ready_draft_after_handoff(run)
+                    if ready == "failed":
                         sess["ready_failed"] = iso(now)
                         sess["ready_failed_step"] = step
                         sess["ready_failed_pr"] = run.get("pr") or found
-                    elif outcome == "ok" and found is not None and run.get("issue"):
+                    elif ready == "ok" and found is not None and run.get("issue"):
                         self.mark_in_review(run["issue"])
             if handoff and handoff["state"] == "wait-pr" and run.get("ci_fp"):
                 sess["wait_own"] = {"fp": run["ci_fp"], "at": iso(now)}
