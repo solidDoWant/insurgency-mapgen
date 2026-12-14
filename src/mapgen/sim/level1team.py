@@ -1,0 +1,292 @@
+"""The team exam of level 1: win rate, trades and hang-back of a policy under one reward-share mode.
+
+It compares the reward-share modes of `mapgen.sim.level1trainer.Rewards.share_mode` (`none`, `local`, `team`). The
+exam trains nothing: it plays a policy (scripted, or a checkpoint's factory) against the frozen scripted benchmark,
+seat-swapped as the level-1 exam is (each setup is played twice with the two policies swapping seats and goals, so a
+setup's own advantage cancels), and measures the policy's team. The share mode is a label that says how the policy
+was trained; the exam checks it and writes it into the report.
+
+Three measures, each from a per-step recording of the rounds (`TeamRound`):
+
+- `win_rate`: the policy's score over its rounds (a win is 1, a draw 0.5), as the level-1 exam scores them.
+- `trade_share`: of the deaths of the team's players to an enemy, the share after which the enemy that killed them
+  died to a player of the team within `window_seconds` (the death step included). A death with no enemy killer
+  (a blast of a teammate, a fall) is left out.
+- `hang_back_share`: of the bot-seconds in which a bot is alive, not in contact itself and a teammate is in contact,
+  the share in which the bot is farther from the enemies in contact than every teammate in contact is. A bot is in
+  contact when it sees an enemy or an enemy sees it.
+
+The same inputs give the same bytes.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Final
+
+import numpy as np
+
+from mapgen.analyze.output import dumps
+from mapgen.sim import level1exam
+from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.level1env import (
+    LEARNER_TEAM,
+    OPPONENT_TEAM,
+    Action,
+    Level1Config,
+    Level1Env,
+    Level1Episode,
+)
+from mapgen.sim.level1exam import ExamError, Outcome, PolicyFactory, TablesFor, Task
+from mapgen.sim.level1trainer import Rewards
+from mapgen.sim.map import SimMap
+from mapgen.sim.policy import DECISION_STEP
+from mapgen.sim.settings import GameSettings
+
+SCHEMA_NAME: Final = "level1_team_exam"
+SCHEMA_VERSION: Final = 1
+RESULTS_NAME: Final = "level1_team_exam.json"
+DEFAULT_WINDOW_SECONDS: Final = 5.0
+
+
+@dataclass
+class TeamRound:
+    """One round, step by step (T steps, A agents), for the team `mine`.
+
+    `alive` (T x A), `positions` (T x A x 3), `sight[t, a, b]` (a sees enemy b) and `killer[t, a]` (the agent that
+    killed `a` in step t, -1 for none) are the world's own state."""
+
+    step_seconds: float
+    mine: np.ndarray[Any, Any]
+    alive: np.ndarray[Any, Any]
+    positions: np.ndarray[Any, Any]
+    sight: np.ndarray[Any, Any]
+    killer: np.ndarray[Any, Any]
+
+
+@dataclass
+class TeamCounts:
+    """The sums over rounds; `team_measures` turns them into the report."""
+
+    rounds: int = 0
+    points: float = 0.0
+    deaths: int = 0  # the team's deaths to an enemy
+    traded: int = 0
+    hang_seconds: float = 0.0
+    exposed_seconds: float = 0.0  # bot-seconds that could hang back
+
+
+def _died(alive: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    """T x A: died in step t (alive in the step before, not now); step 0 has no deaths."""
+    out = np.zeros_like(alive, dtype=bool)
+    out[1:] = alive[:-1] & ~alive[1:]
+    return out
+
+
+def trades(rnd: TeamRound, window_seconds: float) -> tuple[int, int]:
+    """The team's deaths to an enemy in this round, and how many of them were traded: the killer died to a player of
+    the team in the same step or within `window_seconds` after it."""
+    window = max(round(window_seconds / rnd.step_seconds), 0)
+    died = _died(rnd.alive)
+    deaths = traded = 0
+    for t, victim in zip(*np.nonzero(died & rnd.mine[None, :]), strict=True):
+        killer = int(rnd.killer[t, victim])
+        if killer < 0 or rnd.mine[killer]:
+            continue
+        deaths += 1
+        for u in range(int(t), min(int(t) + window, len(died) - 1) + 1):
+            by = int(rnd.killer[u, killer])
+            if died[u, killer] and by >= 0 and rnd.mine[by]:
+                traded += 1
+                break
+    return deaths, traded
+
+
+def hang_back(rnd: TeamRound) -> tuple[float, float]:
+    """The seconds a team bot hangs back, and the seconds it could (alive, not in contact, a teammate in contact).
+    Hanging back is being farther from the enemies in contact than every teammate in contact."""
+    contact = (rnd.sight.any(axis=2) | rnd.sight.any(axis=1)) & rnd.alive  # T x A
+    mine = rnd.mine
+    behind = 0
+    eligible = 0
+    for t in range(len(rnd.alive)):
+        near = contact[t] & mine
+        if not near.any():
+            continue
+        # The enemies in contact with the team's players.
+        foes = np.flatnonzero(
+            (rnd.sight[t][mine].any(axis=0) | rnd.sight[t][:, mine].any(axis=1)) & ~mine & rnd.alive[t]
+        )
+        if not foes.size:
+            continue
+        gap = np.linalg.norm(rnd.positions[t][:, None, :] - rnd.positions[t][None, foes, :], axis=-1).min(axis=1)
+        for a in np.flatnonzero(rnd.alive[t] & mine & ~contact[t]):
+            others = near.copy()
+            others[a] = False
+            if not others.any():
+                continue
+            eligible += 1
+            if gap[a] > gap[others].max():
+                behind += 1
+    return behind * rnd.step_seconds, eligible * rnd.step_seconds
+
+
+def add_round(counts: TeamCounts, rnd: TeamRound, points: float, window_seconds: float) -> None:
+    """Add one round and its score to `counts`."""
+    deaths, traded = trades(rnd, window_seconds)
+    hung, eligible = hang_back(rnd)
+    counts.rounds += 1
+    counts.points += points
+    counts.deaths += deaths
+    counts.traded += traded
+    counts.hang_seconds += hung
+    counts.exposed_seconds += eligible
+
+
+def team_measures(counts: TeamCounts) -> dict[str, Any]:
+    """The report of the counts; a rate with nothing to divide is None."""
+    return {
+        "rounds": counts.rounds,
+        "points": counts.points,
+        "win_rate": counts.points / counts.rounds if counts.rounds else None,
+        "deaths": counts.deaths,
+        "traded": counts.traded,
+        "trade_share": counts.traded / counts.deaths if counts.deaths else None,
+        "hang_back_seconds": counts.hang_seconds,
+        "hang_back_eligible_seconds": counts.exposed_seconds,
+        "hang_back_share": counts.hang_seconds / counts.exposed_seconds if counts.exposed_seconds else None,
+    }
+
+
+class TeamRecorder:
+    """Records the rounds of a `Level1Env` for the team `team`, reading only: call `step` after each environment
+    step (the constructor records the start), then `rounds`."""
+
+    def __init__(self, env: Level1Env, team: int) -> None:
+        self.env, self.team = env, team
+        self.frames: list[tuple[Any, Any, Any, Any]] = []
+        self.step()
+
+    def step(self) -> None:
+        batch, state = self.env.batch, self.env.batch.state
+        index = np.asarray(state["area_index"])
+        visible = np.asarray(batch._vis)[index[:, :, None], index[:, None, :]]
+        enemies = np.asarray(batch.team)[:, None] != np.asarray(batch.team)[None, :]
+        alive = np.asarray(state["alive"])
+        self.frames.append(
+            (
+                alive.copy(),
+                np.asarray(state["positions"], np.float64).copy(),
+                visible & enemies[None] & alive[:, :, None] & alive[:, None, :],
+                self.env.killers.copy() if self.frames else np.full(alive.shape, -1, np.int32),
+            )
+        )
+
+    def rounds(self) -> list[TeamRound]:
+        mine = np.asarray(self.env.batch.team) == self.team
+        stack = [np.stack([f[i] for f in self.frames]) for i in range(4)]  # T x R x ...
+        return [
+            TeamRound(DECISION_STEP, mine, stack[0][:, r], stack[1][:, r], stack[2][:, r], stack[3][:, r])
+            for r in range(stack[0].shape[1])
+        ]
+
+
+def play_team_group(  # noqa: PLR0917
+    sim_map: SimMap,
+    config: Level1Config,
+    learner: PolicyFactory,
+    other: PolicyFactory,
+    tasks: tuple[Task, Task],
+    episode: Level1Episode,
+    seed: int,
+    tables: ExplosiveTables | None,
+    *,
+    swapped: bool,
+    counts: TeamCounts,
+    window_seconds: float,
+) -> None:
+    """Play one group of rounds as `level1exam.play_group` does and add each round of the learner's team to
+    `counts`. With `swapped` the learner has the second seat's goal and team."""
+    config = replace(config, opponents="goals")
+    env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
+    first, second = (other, learner) if swapped else (learner, other)
+    own, enemy = first(env, tasks[0]), second(env, tasks[1])
+    outcome = Outcome(env, *tasks)
+    team = OPPONENT_TEAM if swapped else LEARNER_TEAM
+    recorder = TeamRecorder(env, team)
+    while not env.done:
+        a: Action = own(env.observation())
+        b: Action = enemy(env.observation(OPPONENT_TEAM))
+        env.step(a, b)
+        outcome.watch()
+        recorder.step()
+    score = outcome.scores()[0]
+    if swapped:
+        score = 1.0 - score
+    for rnd, points in zip(recorder.rounds(), score, strict=True):
+        add_round(counts, rnd, float(points), window_seconds)
+
+
+def run(
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    policy: PolicyFactory,
+    *,
+    share_mode: str,
+    games: int,
+    skill: str = "mid",
+    settings: GameSettings | None = None,
+    seed: int = level1exam.EXAM_SEED,
+    window_seconds: float = DEFAULT_WINDOW_SECONDS,
+    tables_for: TablesFor = level1exam._no_tables,
+    benchmark: PolicyFactory = level1exam.scripted_benchmark,
+) -> dict[str, Any]:
+    """The team exam of `policy` trained under `share_mode`: at least `games` games against the benchmark, seat-swapped
+    (a setup is two games of `rounds` rounds), at a skill setting of the policy's bots."""
+    Rewards(share_mode=share_mode)  # refuses an unknown mode
+    if config.learners < 2 or config.opponents_count < 2:
+        raise ExamError("the team exam needs a team of two or more on each side")
+    if not window_seconds >= 0.0:
+        raise ExamError(f"window_seconds must be 0 or more, got {window_seconds}")
+    settings = settings or config.settings
+    counts = TeamCounts()
+    learners, opponents = config.team_sizes()
+    for group in range(math.ceil(games / (2 * config.rounds))):
+        sim_map, tasks, group_seed = level1exam.group_inputs(regions, config, group, seed)
+        for swapped in (False, True):
+            mine = level1exam.skill_knobs(skill, opponents if swapped else learners, group_seed)
+            theirs = level1exam.skill_knobs("mid", learners if swapped else opponents, group_seed + 1)
+            knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
+            play_team_group(
+                sim_map,
+                config,
+                policy,
+                benchmark,
+                tasks,
+                Level1Episode(knobs, settings),
+                group_seed,
+                tables_for(sim_map),
+                swapped=swapped,
+                counts=counts,
+                window_seconds=window_seconds,
+            )
+    return {
+        "schema_name": SCHEMA_NAME,
+        "schema_version": SCHEMA_VERSION,
+        "share_mode": share_mode,
+        "skill": skill,
+        "window_seconds": window_seconds,
+        "seed": seed,
+        "measures": team_measures(counts),
+    }
+
+
+def write(report: dict[str, Any], run_dir: Path) -> Path:
+    """Write the report as `exams/level1_team_exam.json` in the run folder."""
+    path = run_dir / "exams" / RESULTS_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(dumps(report))
+    return path

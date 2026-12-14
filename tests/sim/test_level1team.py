@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from mapgen.sim import level1fights, level1team
+from mapgen.sim.curriculum import LEVEL1_MANY_V_MANY
+from mapgen.sim.level1env import OPPONENT_TEAM, Level1Config, Level1Env
+from mapgen.sim.level1exam import ExamError, Task, scripted_benchmark
+from mapgen.sim.level1team import TeamCounts, TeamRound, hang_back, trades
+from mapgen.sim.screen import load_sim_map
+
+BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+STEP = 0.1
+
+
+def _round(
+    steps: int,
+    *,
+    deaths: dict[int, int] | None = None,
+    killers: dict[tuple[int, int], int] | None = None,
+    positions: np.ndarray | None = None,
+    sight: Sequence[tuple[int, int, int]] = (),
+) -> TeamRound:
+    """Agents 0, 1 are the team; 2, 3 are the enemy. `deaths` maps agent -> step of its death."""
+    alive = np.ones((steps, 4), bool)
+    for agent, t in (deaths or {}).items():
+        alive[t:, agent] = False
+    killer = np.full((steps, 4), -1, np.int32)
+    for (t, victim), by in (killers or {}).items():
+        killer[t, victim] = by
+    seen = np.zeros((steps, 4, 4), bool)
+    for t, a, b in sight:
+        seen[t, a, b] = True
+    pos = np.zeros((steps, 4, 3)) if positions is None else positions
+    return TeamRound(STEP, np.array([True, True, False, False]), alive, pos, seen, killer)
+
+
+def test_a_death_whose_killer_dies_to_a_teammate_within_the_window_is_a_trade() -> None:
+    rnd = _round(100, deaths={0: 10, 2: 40}, killers={(10, 0): 2, (40, 2): 1})
+    assert trades(rnd, 5.0) == (1, 1)
+
+
+def test_a_killer_that_dies_after_the_window_is_not_traded() -> None:
+    # 50 steps of 0.1 s is exactly the 5 s window; 51 is just outside it.
+    assert trades(_round(100, deaths={0: 10, 2: 60}, killers={(10, 0): 2, (60, 2): 1}), 5.0) == (1, 1)
+    assert trades(_round(100, deaths={0: 10, 2: 61}, killers={(10, 0): 2, (61, 2): 1}), 5.0) == (1, 0)
+
+
+def test_the_killer_dying_to_another_enemy_is_not_a_trade() -> None:
+    rnd = _round(100, deaths={0: 10, 2: 20}, killers={(10, 0): 2, (20, 2): 3})
+    assert trades(rnd, 5.0) == (1, 0)
+
+
+def test_the_killer_dying_in_the_same_step_counts() -> None:
+    rnd = _round(50, deaths={0: 10, 2: 10}, killers={(10, 0): 2, (10, 2): 1})
+    assert trades(rnd, 5.0) == (1, 1)
+
+
+def test_a_death_without_an_enemy_killer_is_left_out() -> None:
+    assert trades(_round(50, deaths={0: 10}), 5.0) == (0, 0)
+
+
+def test_hanging_back_is_being_farther_from_the_enemy_than_every_teammate_in_contact() -> None:
+    steps = 10
+    pos = np.zeros((steps, 4, 3))
+    pos[:, 0, 0], pos[:, 1, 0], pos[:, 2, 0] = 100.0, 500.0, 0.0  # agent 0 in contact is nearest to enemy 2
+    pos[:, 3, 0] = 9000.0
+    sight = [(t, 0, 2) for t in range(steps)]
+    behind, eligible = hang_back(_round(steps, positions=pos, sight=sight))
+    assert eligible == pytest.approx(1.0)
+    assert behind == pytest.approx(1.0)
+    pos[:, 1, 0] = 50.0  # now agent 1 is ahead of the teammate in contact
+    behind, eligible = hang_back(_round(steps, positions=pos, sight=sight))
+    assert behind == 0.0
+    assert eligible == pytest.approx(1.0)
+
+
+def test_a_bot_in_contact_itself_or_with_no_teammate_in_contact_does_not_count() -> None:
+    steps = 5
+    pos = np.zeros((steps, 4, 3))
+    pos[:, 1, 0] = 800.0
+    both = [(t, a, 2) for t in range(steps) for a in (0, 1)]
+    assert hang_back(_round(steps, positions=pos, sight=both)) == (0.0, 0.0)
+    assert hang_back(_round(steps, positions=pos)) == (0.0, 0.0)
+
+
+def test_an_enemy_seeing_a_teammate_puts_it_in_contact() -> None:
+    steps = 4
+    pos = np.zeros((steps, 4, 3))
+    pos[:, 1, 0] = 800.0
+    seen_by = [(t, 2, 0) for t in range(steps)]
+    behind, eligible = hang_back(_round(steps, positions=pos, sight=seen_by))
+    assert behind == pytest.approx(0.4)
+    assert eligible == pytest.approx(0.4)
+
+
+def test_the_measures_divide_by_what_they_count() -> None:
+    counts = TeamCounts()
+    level1team.add_round(counts, _round(100, deaths={0: 10, 2: 40}, killers={(10, 0): 2, (40, 2): 1}), 1.0, 5.0)
+    level1team.add_round(counts, _round(100, deaths={1: 10}, killers={(10, 1): 3}), 0.0, 5.0)
+    measures = level1team.team_measures(counts)
+    assert measures["win_rate"] == 0.5
+    assert (measures["deaths"], measures["traded"], measures["trade_share"]) == (2, 1, 0.5)
+    assert measures["hang_back_share"] is None
+
+
+def test_the_exam_refuses_an_unknown_share_mode_and_a_one_bot_team() -> None:
+    config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=2, episode_seconds=3.0)
+    sim = load_sim_map(BSP)
+    with pytest.raises(ValueError, match="share_mode"):
+        level1team.run([sim], config, scripted_benchmark, share_mode="all", games=4)
+    one = Level1Config(stage=config.stage, rounds=2, episode_seconds=3.0, learners=1, opponents_count=1)
+    with pytest.raises(ExamError):
+        level1team.run([sim], one, scripted_benchmark, share_mode="none", games=4)
+
+
+def test_the_exam_plays_a_scripted_policy_and_writes_the_same_bytes_twice(tmp_path: Path) -> None:
+    config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=2, episode_seconds=4.0)
+    sim = load_sim_map(BSP)
+
+    def play() -> dict[str, Any]:
+        return level1team.run(
+            [sim], config, scripted_benchmark, share_mode="local", games=4, tables_for=level1fights._tables
+        )
+
+    first, second = play(), play()
+    assert first == second
+    assert first["schema_version"] == level1team.SCHEMA_VERSION
+    assert first["share_mode"] == "local"
+    assert first["measures"]["rounds"] == 4
+    # A policy that plays like its opponent scores exactly half over a seat-swapped pair.
+    assert first["measures"]["win_rate"] == 0.5
+    one, two = level1team.write(first, tmp_path / "a"), level1team.write(second, tmp_path / "b")
+    assert one.read_bytes() == two.read_bytes()
+
+
+def test_the_environment_names_an_enemy_as_the_killer_of_each_death() -> None:
+    config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=4, episode_seconds=20.0)
+    sim = load_sim_map(BSP)
+    env = Level1Env(sim, replace(config, opponents="goals"), 5, explosive_tables=level1fights._tables(sim))
+    task = Task("take", int(sorted(a.id for a in sim.areas)[0]))
+    own, enemy = scripted_benchmark(env, task), scripted_benchmark(env, task)
+    team = np.asarray(env.batch.team)
+    deaths = 0
+    while not env.done:
+        before = np.asarray(env.batch.state["alive"]).copy()
+        env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
+        dead = before & ~np.asarray(env.batch.state["alive"])
+        for r, p in zip(*np.nonzero(dead), strict=True):
+            deaths += 1
+            by = int(env.killers[r, p])
+            assert by >= 0
+            assert team[by] != team[p]
+        assert (env.killers[~dead] == -1).all()
+    assert deaths > 0
