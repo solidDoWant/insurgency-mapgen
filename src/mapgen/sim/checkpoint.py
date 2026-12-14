@@ -369,7 +369,7 @@ class CheckpointRules:
             batch.place(mask, areas)
 
     def _counter_window(self) -> Bools:
-        """Rounds where the game's counterattack flag is set: from the capture through the delay and the counterattack."""
+        """Rounds where the game's counterattack flag is set: the delay and the counterattack."""
         result: Bools = (self.phase == _COUNTER_WAIT) | (self.phase == _COUNTER)
         return result
 
