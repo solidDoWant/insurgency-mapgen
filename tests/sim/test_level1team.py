@@ -126,6 +126,13 @@ def test_the_exam_refuses_an_unknown_share_mode_and_a_one_bot_team() -> None:
         level1team.run([sim], one, scripted_benchmark, share_mode="none", games=4)
 
 
+def test_the_exam_refuses_a_one_v_one_stage_whatever_the_team_counts() -> None:
+    config = Level1Config(learners=3, opponents_count=3, rounds=2, episode_seconds=3.0)
+    assert config.team_sizes() == (1, 1)
+    with pytest.raises(ExamError):
+        level1team.run([load_sim_map(BSP)], config, scripted_benchmark, share_mode="none", games=4)
+
+
 def test_the_exam_plays_a_scripted_policy_and_writes_the_same_bytes_twice(tmp_path: Path) -> None:
     config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=2, episode_seconds=4.0)
     sim = load_sim_map(BSP)
