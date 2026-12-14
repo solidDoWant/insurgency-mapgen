@@ -85,6 +85,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
         human_limits,
         level0draw,
         level0exam,
+        level0guns,
         level0loadout,
         level0weapons,
         rays,
@@ -150,8 +151,14 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             layout["observation"]["weapon_pool"] = list(drawn.weapons)
             layout["observation"]["weapon_held_out"] = sorted(level0draw.DrawConfig().held_out)
             layout["observation"]["weapon_perturbation"] = list(drawn.perturbation)
-        # The columns the run's gun mode fills: a checkpoint that read 0 in a column cannot read it filled.
-        layout["observation"]["weapon_played_columns"] = list(level0loadout.played_columns(config.guns))
+        # The columns the run fills: a checkpoint that read 0 in a column cannot read it filled. Without the draw,
+        # those of the run's gun mode. With it, those of each gun mode, because a curriculum run's stages play the
+        # drawn gun in their own modes while the run's config keeps `guns` off.
+        layout["observation"]["weapon_played_columns"] = (
+            {mode: list(level0loadout.played_columns(mode, drawn=True)) for mode in level0guns.GUN_MODES}
+            if drawn_gun
+            else list(level0loadout.played_columns(config.guns))
+        )
     if throw_head:
         layout["action_heads"]["throw"] = {"outputs": grenadestage.ACTIONS, "features": grenadestage.THROW_FEATURES}
     if params is not None:

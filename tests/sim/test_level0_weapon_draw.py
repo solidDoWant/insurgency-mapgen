@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any
 
@@ -11,6 +12,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import bullet_hits, level0draw, level0weapons, weapon_stats
+from mapgen.sim.core import TICK
 from mapgen.sim.jaxmotor import landing_damage
 from mapgen.sim.level0env import (
     Level0Config,
@@ -184,22 +186,24 @@ def _held_fire(state: Any, obs: Any) -> Any:
     )
 
 
-def _steps_to_empty(magazine: int, cycle: float, dt: float) -> int:
-    """The step whose start sees an empty clip, with the trigger held from step 0: the first round leaves at once and
-    each next one a fire cycle later."""
-    return math.ceil((magazine - 1) * cycle / dt)
+def _steps_to_empty(magazine: int, cycle: float, dt: float, rack: float = 0.0) -> int:
+    """The step whose start sees an empty clip, with the trigger held from step 0: the first round leaves once the
+    gun is racked, `rack` seconds after the start, and each next one a fire cycle later."""
+    return math.ceil((rack + (magazine - 1) * cycle) / dt)
 
 
 def test_a_held_trigger_empties_the_drawn_magazine_at_the_drawn_fire_cycle() -> None:
-    config = _config(seconds=6.0)
+    config = _config(seconds=9.0)
     state, obs = reset(jax.random.key(11), config)
     drawn = state.drawn_gun_table
     magazines = np.asarray(drawn.magazine[:, 0])
     cycles = np.asarray(drawn.cycle[:, 0])
-    shared_magazine, shared_cycle = int(state.gun_table.magazine[0]), float(state.gun_table.cycle[0])
+    racks = np.asarray(drawn.rack[:, 0])
+    shared = state.gun_table
+    shared_magazine, shared_cycle = int(shared.magazine[0]), float(shared.cycle[0])
     stepped = jax.jit(step)
     clips = []
-    for _ in range(40):
+    for _ in range(80):
         clips.append(np.asarray(state.gun["clip"][:, 0]))
         result = stepped(state, _held_fire(state, obs))
         state, obs = result.state, result.observation
@@ -207,8 +211,8 @@ def test_a_held_trigger_empties_the_drawn_magazine_at_the_drawn_fire_cycle() -> 
     assert by_step[0].tolist() == magazines.tolist()
     checked = 0
     for i in range(BATCH):
-        expected = _steps_to_empty(int(magazines[i]), float(cycles[i]), config.dt)
-        shared = _steps_to_empty(shared_magazine, shared_cycle, config.dt)
+        expected = _steps_to_empty(int(magazines[i]), float(cycles[i]), config.dt, float(racks[i]))
+        shared = _steps_to_empty(shared_magazine, shared_cycle, config.dt, float(racks[i]))
         if expected >= len(clips) or abs(expected - shared) < 2:
             continue  # the clip outlasts the steps, or the first pool weapon's gun would empty at the same step
         assert int(state.loadout_ammo[i]) != 0
@@ -220,8 +224,16 @@ def test_a_held_trigger_empties_the_drawn_magazine_at_the_drawn_fire_cycle() -> 
     assert checked >= 4
 
 
+def _racked(state: Any) -> Any:
+    """`state` with every gun already racked, so the trigger fires on the first step."""
+    return state._replace(
+        gun={**state.gun, "wait": jnp.zeros_like(state.gun["wait"]), "racked": jnp.ones_like(state.gun["racked"])}
+    )
+
+
 def test_the_kick_follows_the_drawn_recoil_table() -> None:
     state, obs = reset(jax.random.key(11), _config())
+    state = _racked(state)
     recoil = state.drawn_recoil_table
     # The same episodes with every drawn vertical kick doubled: the first step's aim punch doubles with it.
     doubled = state._replace(drawn_recoil_table=recoil._replace(vertical=recoil.vertical * 2.0))
@@ -249,3 +261,124 @@ def test_the_order_sampler_reads_the_drawn_magazine() -> None:
     assert np.asarray(short.can_load).all()
     assert not np.asarray(full.can_load).any()
     assert np.asarray(full.round_by_round).tolist() == np.asarray(drawn.by_round[:, 0]).tolist()
+
+
+def _first_shot_steps(config: Level0Config, steps: int) -> tuple[Any, np.ndarray]:
+    """The reset state and, for each episode, the first step in which a round left the gun with the trigger held
+    from the start (-1 when none did)."""
+    start, obs = reset(jax.random.key(11), config)
+    state = start
+    stepped = jax.jit(step)
+    shots = []
+    for _ in range(steps):
+        result = stepped(state, _held_fire(state, obs))
+        state, obs = result.state, result.observation
+        shots.append(np.asarray(state.gun["shots"][:, 0]))
+    fired = np.stack(shots) > 0
+    return start, np.where(fired.any(axis=0), np.argmax(fired, axis=0), -1)
+
+
+@pytest.mark.parametrize("guns", ["aim", "full"])
+def test_a_drawn_gun_starts_unracked_and_fires_first_after_its_drawn_rack_time(guns: str) -> None:
+    start, first = _first_shot_steps(_config(guns=guns, seconds=6.0), 50)
+    racks = set()
+    for i in range(BATCH):
+        expected = _expected(int(start.loadout_ammo[i]), np.asarray(start.weapon_factors[i]))["rack"]
+        racks.add(round(expected, 3))
+        assert not bool(start.gun["racked"][i, 0])
+        assert float(start.gun["wait"][i, 0]) == pytest.approx(expected, rel=1e-5)
+        # The gun can fire from the step in which its rack time runs out, never before.
+        assert first[i] == math.ceil(expected / TICK - 1e-6) - 1, (i, expected)
+    assert len(racks) > 1
+
+
+def test_a_gun_stage_without_the_draw_starts_racked_and_keeps_its_length() -> None:
+    config = _config(draw=False, seconds=6.0)
+    assert config.played_seconds == config.episode_seconds
+    assert config.steps == round(6.0 / config.dt)
+    _, first = _first_shot_steps(config, 3)
+    assert first.tolist() == [0] * BATCH
+
+
+def test_a_drawn_episode_is_longer_by_the_mean_rack_time_of_the_draw() -> None:
+    doc = weapon_stats.load()
+    drawn = level0weapons.pool()
+    mean = sum(
+        chance * weapon_stats.raw_values(doc, weapon_stats.configure(doc, weapon))["rack"]
+        for weapon, chance in zip(drawn.weapons, drawn.chances, strict=True)
+    )
+    assert 1.0 < mean < 3.0
+    config = _config(seconds=6.0)
+    assert config.played_seconds == pytest.approx(6.0 + mean, rel=1e-6)
+    assert config.steps == round((6.0 + mean) / config.dt)
+    state, _ = reset(jax.random.key(11), config)
+    assert np.asarray(state.steps).tolist() == [config.steps] * BATCH
+
+
+# The stats the drawn gun plays besides the damage, by gun mode: the fire cycle, the spread and the recoil (without
+# the crouch curve, which no training run plays) from ``aim``, the magazine and reload stats with ``full``, and the
+# rack in both. Never the aimed zoom, the fire modes, the class or the crouch curve.
+_AIM_PLAYED = {
+    "fire_cycle",
+    "spread",
+    "rack",
+    "recoil_additive_factor",
+    "recoil_aim_punch_hi",
+    "recoil_aim_punch_lo",
+    "recoil_lateral_hi",
+    "recoil_lateral_lo",
+    "recoil_reset_time",
+    "recoil_rest_delay",
+    "recoil_rest_per_shot",
+    "recoil_rest_rate",
+    "recoil_vertical_hi",
+    "recoil_vertical_lo",
+}
+_FULL_PLAYED = {
+    *_AIM_PLAYED,
+    "magazine",
+    "spare_magazines",
+    "reload_empty",
+    "reload_tactical",
+    "chamber",
+    "drop_partial",
+}
+
+
+@pytest.mark.parametrize(("guns", "played"), [("aim", _AIM_PLAYED), ("full", _FULL_PLAYED)])
+def test_the_recorded_played_columns_are_exactly_the_columns_the_drawn_gun_fills(guns: str, played: set[str]) -> None:
+    from mapgen.sim import fingerprint  # noqa: PLC0415
+    from mapgen.sim.trainer import TrainConfig  # noqa: PLC0415
+
+    recorded = fingerprint.level0_fingerprint(TrainConfig(episode_loadout=True, weapon_draw=True))
+    columns = recorded["layout"]["observation"]["weapon_played_columns"][guns]
+    damage = {n for n in weapon_stats.LAYOUT if n.startswith("damage_")}
+    assert set(columns) - damage == played
+    state, _ = reset(jax.random.key(11), _config(guns=guns))
+    observed = np.asarray(map_episodes(_observe, state).own_weapon)
+    layout = np.asarray(weapon_stats.LAYOUT)
+    filled = set(layout[np.any(observed != 0.0, axis=0)].tolist())
+    # Every column the input fills is a recorded one, and every recorded stat column is filled in some episode.
+    assert filled <= set(columns)
+    assert played <= filled
+
+
+def test_a_checkpoint_with_the_racked_start_unplayed_reads_retrain() -> None:
+    from mapgen.sim import fingerprint, level0loadout  # noqa: PLC0415
+    from mapgen.sim.fingerprint import Verdict, compare  # noqa: PLC0415
+    from mapgen.sim.level1pin import current_fingerprint  # noqa: PLC0415
+    from mapgen.sim.trainer import TrainConfig  # noqa: PLC0415
+
+    current = fingerprint.level0_fingerprint(TrainConfig(episode_loadout=True, weapon_draw=True))
+    older = json.loads(json.dumps(current))
+    observation = older["layout"]["observation"]
+    observation["weapon_draw"] = "drawn_gun"
+    observation["weapon_played_columns"] = list(level0loadout.played_columns("off"))
+    assert current["layout"]["observation"]["weapon_draw"] != "drawn_gun"
+    assert compare(older, current) == Verdict("retrain", ("observation",))
+    assert compare(current, current) == Verdict("ok")
+    # A level-1 pin rebuilds the observation of today's code from what the checkpoint records.
+    assert current_fingerprint(current, None)["layout"]["observation"] == observation | {
+        "weapon_draw": level0weapons.WEAPON_DRAW,
+        "weapon_played_columns": current["layout"]["observation"]["weapon_played_columns"],
+    }
