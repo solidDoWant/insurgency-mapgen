@@ -1944,4 +1944,325 @@ void KitChangeAct(int client, float now, const char[] map, int uid)
     {
         MeasureFail(client, "no_kit");
     }
+
+// The drop_settle tries: how far a dropped weapon or a thrown
+// grenade travels on flat ground and on a ramp. The line format is the contract with
+// mapgen.build.measure_drop_settle (docs/dev/puppet-protocol.md, "Measurement lines").
+//
+// The items come from mapgen_puppet_measure_drop (firearms the puppet drops, with SDKHooks_DropWeapon as
+// the drop_limit tries drop one) and mapgen_puppet_measure_drop_throw (throwables the puppet throws
+// overhand, a tap of fire); the engine check sets them, so no classname is written here. Each item runs
+// at each station of DROP_SURFACES that the map has (measure_drop_<surface> in fixture_measure: the flat
+// lane, and the foot and the top of the 30 and 40 degree ramps), at each speed of DROP_SPEEDS,
+// DROP_TRIES times.
+//
+// A try holds the puppet at the point where it settled and, each command, sets its velocity to the try's
+// speed along its view (east, or west on a down surface; the view is level). After DROP_RUNUP seconds a
+// drop try drops the weapon; a throw try taps fire until the game's grenade_thrown event and then finds
+// the puppet's new grenade entity. From then on the puppet stands still, and the plugin logs one line per
+// tick with the item's origin until the item stays within DROP_REST_MOVE units for DROP_REST_SECONDS
+// (settled=1 on that last line), the game removes it (a grenade that went off), or DROP_WATCH seconds
+// pass. The puppet takes no damage during a try, so its own frag or fire does not end the run. The try
+// removes its item at the end, and removes any grenade of the puppet's before it throws, so the entity it
+// follows is the one it threw.
+
+#define DROP_TRIES 3
+char DROP_SURFACES[][] = {"flat", "30_up", "30_down", "40_up", "40_down"};
+float DROP_SPEEDS[] = {0.0, 200.0, 400.0};
+// The seconds the puppet is held at the try's speed before the drop or the first tap of fire.
+#define DROP_RUNUP 0.2
+// The most seconds a throw try taps fire before the throw, and waits for the grenade entity after it.
+#define DROP_THROW_LIMIT 4.0
+#define DROP_FIND_LIMIT 1.0
+// The longest watch of an item, in game seconds.
+#define DROP_WATCH 10.0
+// An item that moved less than DROP_REST_MOVE units from one tick to the next for DROP_REST_SECONDS has
+// stopped.
+#define DROP_REST_MOVE 0.1
+#define DROP_REST_SECONDS 0.5
+
+ConVar g_measureDrop;
+ConVar g_measureDropThrow;
+// The try number of each try within its case (item, surface and speed), and whether it throws.
+int g_tryDropTry[MEASURE_MAX_TRIES];
+bool g_tryDropThrows[MEASURE_MAX_TRIES];
+// The running try: the item followed, the game time of the grenade_thrown event (-1 before it), the tick
+// the watch began, the item's last origin and the game time from which it has not moved.
+int g_dropItem = INVALID_ENT_REFERENCE;
+float g_dropThrownAt = -1.0;
+int g_dropStartTick = 0;
+float g_dropLast[3];
+float g_dropStillSince = -1.0;
+// The client whose damage the drop tries block, 0 for none.
+int g_dropSheltered = 0;
+
+void DropCreateConVars()
+{
+    g_measureDrop = CreateConVar("mapgen_puppet_measure_drop", "", "Comma-separated firearm classnames that the drop_settle step drops");
+    g_measureDropThrow = CreateConVar("mapgen_puppet_measure_drop_throw", "", "Comma-separated throwable classnames that the drop_settle step throws");
+}
+
+bool DropKind(int kind)
+{
+    return kind == MEASURE_DROP_SETTLE;
+}
+
+// The tries of each item of `list`, dropped or thrown.
+void DropAddList(ConVar list, bool throws)
+{
+    char text[512];
+    char names[MEASURE_MAX_WEAPONS][64];
+    char name[64];
+    float station[3];
+    list.GetString(text, sizeof(text));
+    int count = ExplodeString(text, ",", names, MEASURE_MAX_WEAPONS, sizeof(names[]));
+    for (int w = 0; w < count; w++)
+    {
+        TrimString(names[w]);
+        if (names[w][0] == '\0')
+        {
+            continue;
+        }
+        for (int s = 0; s < sizeof(DROP_SURFACES); s++)
+        {
+            Format(name, sizeof(name), "measure_drop_%s", DROP_SURFACES[s]);
+            if (!MeasureStation(name, station))
+            {
+                continue;
+            }
+            for (int v = 0; v < sizeof(DROP_SPEEDS); v++)
+            {
+                for (int n = 0; n < DROP_TRIES; n++)
+                {
+                    int before = g_measureTries;
+                    MeasureAdd(MEASURE_DROP_SETTLE, station, RoundToNearest(DROP_SPEEDS[v]), s, names[w]);
+                    if (g_measureTries > before)
+                    {
+                        g_tryDropTry[before] = n;
+                        g_tryDropThrows[before] = throws;
+                    }
+                }
+            }
+        }
+    }
+}
+
+void DropAddTries()
+{
+    DropAddList(g_measureDrop, false);
+    DropAddList(g_measureDropThrow, true);
+}
+
+// Whether try `t` throws a throwable, which needs its reserve as a grenade try's does.
+bool DropThrowable(int t)
+{
+    return DropKind(g_tryKind[t]) && g_tryDropThrows[t];
+}
+
+// The yaw of the running drop try: down a ramp faces west, every other surface east.
+float DropYaw()
+{
+    return StrContains(DROP_SURFACES[g_tryVariant[g_measureTry]], "_down") != -1 ? 180.0 : 0.0;
+}
+
+void DropView(float angles[3])
+{
+    angles[0] = 0.0;
+    angles[1] = DropYaw();
+}
+
+// The measuring puppet's grenade_thrown event during a throw try.
+void DropThrown(int client)
+{
+    if (client != 0 && client == g_measureClient && g_measureState == MEASURE_ACT
+        && DropKind(g_tryKind[g_measureTry]) && g_dropThrownAt < 0.0)
+    {
+        g_dropThrownAt = GetGameTime();
+    }
+}
+
+Action DropShelter(int victim, int &attacker, int &inflictor, float &damage, int &damagetype)
+{
+    if (victim != g_measureClient || g_measureState == MEASURE_DONE || !DropKind(g_tryKind[g_measureTry]))
+    {
+        return Plugin_Continue;
+    }
+    damage = 0.0;
+    return Plugin_Handled;
+}
+
+// A client that leaves loses its hooks, so a new client in its slot gets the shelter hook again.
+void DropForget(int client)
+{
+    if (client == g_dropSheltered)
+    {
+        g_dropSheltered = 0;
+    }
+}
+
+// Removes the item the running try follows, when it still stands.
+void DropRemoveItem()
+{
+    int item = EntRefToEntIndex(g_dropItem);
+    g_dropItem = INVALID_ENT_REFERENCE;
+    if (item != INVALID_ENT_REFERENCE && item > MaxClients)
+    {
+        AcceptEntityInput(item, "Kill");
+    }
+}
+
+// Holds the puppet at the point it settled, moving at the try's speed along its view.
+void DropHold(int client, float speed)
+{
+    float velocity[3];
+    float yaw = DegToRad(DropYaw());
+    velocity[0] = speed * Cosine(yaw);
+    velocity[1] = speed * Sine(yaw);
+    velocity[2] = 0.0;
+    TeleportEntity(client, g_measureStart, NULL_VECTOR, velocity);
+}
+
+void DropEnd(int client)
+{
+    DropRemoveItem();
+    MeasureNext(client);
+}
+
+// A drop_settle try. Step 0 readies the try, step 1 holds the speed and drops or throws, step 2 finds the
+// thrown grenade, step 3 starts the watch and step 4 follows the item.
+void DropAct(int client, int &buttons, float now, const char[] map, int uid)
+{
+    int t = g_measureTry;
+    float speed = float(g_tryHeight[t]);
+    float elapsed = now - g_measureSince;
+    if (g_measureStep == 0)
+    {
+        g_dropItem = INVALID_ENT_REFERENCE;
+        g_dropThrownAt = -1.0;
+        g_dropStillSince = -1.0;
+        g_measureTriggerDown = false;
+        int stale;
+        while ((stale = GrenadeOwned(client)) != -1)
+        {
+            AcceptEntityInput(stale, "Kill");
+        }
+        if (g_dropSheltered != client)
+        {
+            SDKHook(client, SDKHook_OnTakeDamage, DropShelter);
+            g_dropSheltered = client;
+        }
+        g_measureSince = now;
+        g_measureStep = 1;
+        DropHold(client, speed);
+        return;
+    }
+    if (g_measureStep == 1)
+    {
+        DropHold(client, speed);
+        int weapon = EntRefToEntIndex(g_measureWeapon);
+        if (elapsed < DROP_RUNUP)
+        {
+            return;
+        }
+        if (!g_tryDropThrows[t])
+        {
+            if (weapon == INVALID_ENT_REFERENCE)
+            {
+                MeasureFail(client, "no_weapon");
+                return;
+            }
+            SDKHooks_DropWeapon(client, weapon, NULL_VECTOR, NULL_VECTOR);
+            MeasureLogStep(client, g_tryWeapon[t], "drop", weapon);
+            // The dropped weapon is no longer the puppet's, so MeasureNext does not remove it as a held one.
+            g_measureWeapon = INVALID_ENT_REFERENCE;
+            g_dropItem = EntIndexToEntRef(weapon);
+            g_measureStep = 3;
+        }
+        else if (g_dropThrownAt >= 0.0)
+        {
+            g_measureSince = now;
+            g_measureStep = 2;
+        }
+        else if (elapsed >= DROP_RUNUP + DROP_THROW_LIMIT)
+        {
+            MeasureFail(client, "not_thrown");
+            return;
+        }
+        else if (weapon != INVALID_ENT_REFERENCE && !g_measureTriggerDown && WeaponReady(weapon))
+        {
+            buttons |= INS_ATTACK1;
+            g_measureTriggerDown = true;
+        }
+        else
+        {
+            g_measureTriggerDown = false;
+        }
+        if (g_measureStep == 1)
+        {
+            return;
+        }
+    }
+    if (g_measureStep == 2)
+    {
+        DropHold(client, speed);
+        int grenade = GrenadeOwned(client);
+        if (grenade == -1)
+        {
+            if (elapsed >= DROP_FIND_LIMIT)
+            {
+                MeasureFail(client, "no_item");
+            }
+            return;
+        }
+        g_dropItem = EntIndexToEntRef(grenade);
+        g_measureStep = 3;
+    }
+    if (g_measureStep == 3)
+    {
+        // The first command of the watch: the puppet stops, and the tick count starts.
+        int item = EntRefToEntIndex(g_dropItem);
+        if (item == INVALID_ENT_REFERENCE)
+        {
+            MeasureFail(client, "no_item");
+            return;
+        }
+        float still[3] = {0.0, 0.0, 0.0};
+        TeleportEntity(client, g_measureStart, NULL_VECTOR, still);
+        g_dropStartTick = GetGameTickCount();
+        g_dropStillSince = now;
+        g_measureSince = now;
+        GetEntPropVector(item, Prop_Data, "m_vecAbsOrigin", g_dropLast);
+        DropLog(map, uid, 0, g_dropLast, false);
+        g_measureStep = 4;
+        return;
+    }
+    int item = EntRefToEntIndex(g_dropItem);
+    if (item == INVALID_ENT_REFERENCE)
+    {
+        // The game removed the item: a grenade went off. Its last line was the command before.
+        DropEnd(client);
+        return;
+    }
+    float origin[3];
+    GetEntPropVector(item, Prop_Data, "m_vecAbsOrigin", origin);
+    if (GetVectorDistance(origin, g_dropLast) >= DROP_REST_MOVE)
+    {
+        g_dropStillSince = now;
+    }
+    g_dropLast = origin;
+    bool settled = now - g_dropStillSince >= DROP_REST_SECONDS;
+    DropLog(map, uid, GetGameTickCount() - g_dropStartTick, origin, settled);
+    if (settled || now - g_measureSince >= DROP_WATCH)
+    {
+        DropEnd(client);
+    }
+}
+
+// One line of the watch: the item's origin `tick` ticks after the watch began.
+void DropLog(const char[] map, int uid, int tick, const float origin[3], bool settled)
+{
+    int t = g_measureTry;
+    LogToGame("mapgen_puppet measure drop_settle map=%s uid=%d item=%s surface=%s speed=%d try=%d tick=%d x=%.2f y=%.2f z=%.2f settled=%d",
+        map, uid, g_tryWeapon[t], DROP_SURFACES[g_tryVariant[t]], g_tryHeight[t], g_tryDropTry[t], tick,
+        origin[0], origin[1], origin[2], settled);
 }
