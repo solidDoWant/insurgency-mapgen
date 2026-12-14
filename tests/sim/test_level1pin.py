@@ -6,24 +6,31 @@ import json
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from flax import serialization
 
-from mapgen.sim import fingerprint
-from mapgen.sim.level1pin import Level0PinError, Level0Spec, parse_level0, pin_level0, record_level0
+from mapgen.sim import curriculum_run, fingerprint
+from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT
+from mapgen.sim.grenadestage import THROW_FEATURES
+from mapgen.sim.level1pin import Level0PinError, Level0Spec, examine_checkpoint, parse_level0, pin_level0, record_level0
 from mapgen.sim.level1run import settings_of
-from mapgen.sim.trainer import TrainConfig, Trainer
+from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
 
-CONFIG = TrainConfig(hidden=8)
+# Every switch that changes the network input is on, so the checkpoint's layout is read back from its fingerprint.
+CONFIG = TrainConfig(hidden=8, senses=True, rays=8, ring_encoder="conv", urgency=True)
 
 
-def _checkpoint(tmp_path: Path, edit: Any = None) -> Level0Spec:
-    """A small level-0 checkpoint in a run folder, with its fingerprint (changed by `edit`), and the spec pinning it."""
-    path = tmp_path / "run" / "checkpoints" / "step-00000001.msgpack"
+def _checkpoint(tmp_path: Path, edit: Any = None, *, throw: bool = False, step: int = 1) -> Level0Spec:
+    """A small level-0 checkpoint in a run folder, with its fingerprint (changed by `edit`), and the spec pinning it.
+    With `throw` it is a grenade-stage checkpoint, whose parameters hold the throw head beside the network."""
+    path = tmp_path / "run" / "checkpoints" / f"step-{step:08d}.msgpack"
     path.parent.mkdir(parents=True)
-    params = Trainer(path.parent, CONFIG)._initial().params
-    path.write_bytes(bytes(serialization.to_bytes({"params": params, "step": 1})))
-    document = copy.deepcopy(fingerprint.level0_fingerprint(CONFIG, params))
+    params: Any = initial_params(level0_net(CONFIG), CONFIG)
+    if throw:
+        params = {"level0": params, "throw": {"params": {"Dense_0": {"kernel": np.zeros((THROW_FEATURES, 4))}}}}
+    path.write_bytes(bytes(serialization.to_bytes({"params": params, "step": step})))
+    document = copy.deepcopy(fingerprint.level0_fingerprint(CONFIG, params, throw_head=throw))
     if edit is not None:
         edit(document)
     fingerprint.write_sidecar(path, document)
@@ -88,3 +95,86 @@ def test_the_level0_key_is_scripted_or_a_path_and_a_hash() -> None:
     settings_of({"level0": "scripted"})
     with pytest.raises(Level0PinError):
         settings_of({"level0": 3})
+
+
+def test_a_grenade_stage_checkpoint_with_a_throw_head_matches_the_code(tmp_path: Path) -> None:
+    pinned = pin_level0(_checkpoint(tmp_path, throw=True), examiner=_no_exams)
+    assert pinned.record["check"] == "ok"
+    assert pinned.record["fingerprint"]["layout"]["action_heads"]["throw"]["features"] == THROW_FEATURES
+
+
+def test_a_missing_fingerprint_file_is_named_not_called_a_layout_difference(tmp_path: Path) -> None:
+    spec = _checkpoint(tmp_path)
+    assert spec.path is not None
+    fingerprint.sidecar_path(spec.path).unlink()
+    with pytest.raises(Level0PinError, match=r"no step-00000001\.fingerprint\.json"):
+        pin_level0(spec, examiner=_no_exams)
+
+
+# The real examiner, on a small run folder whose stage environments are replaced by ones that give a chosen exam.
+
+
+def _exam(step: int, *, reach: float, time: float, fall: float, ret: float) -> dict[str, Any]:
+    policy: dict[str, float] = {"return": ret}
+    scripted: dict[str, float] = {"return": 0.0}
+    for kind in ("flat", "slope", "stairs", "drop"):
+        policy |= {f"reach_rate_{kind}": reach, f"time_{kind}": time, f"fall_rate_{kind}": fall, f"episodes_{kind}": 20}
+        scripted |= {f"reach_rate_{kind}": 0.9, f"time_{kind}": 4.0, f"fall_rate_{kind}": 0.05, f"episodes_{kind}": 20}
+    split = {"policy": policy, "scripted": scripted, "spread": dict.fromkeys(policy, 0.0)}
+    return {"training": split, "holdout": split, "step": step}
+
+
+GOOD = {"reach": 0.95, "time": 5.0, "fall": 0.02, "ret": -2.0}
+
+
+class _Env:
+    def __init__(self, exam: dict[str, Any] | None) -> None:
+        self.exam = exam
+
+    def examine(self, checkpoint: bytes) -> dict[str, Any]:
+        assert self.exam is not None, "a stage with no exam by the checkpoint's step was examined"
+        return self.exam
+
+
+def _run_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, now: dict[str, Any], extra: list[dict[str, Any]] | None = None
+) -> Path:
+    """A level-0 run folder with the movement stage's warm start and best exams, and a checkpoint at step 10."""
+    spec = _checkpoint(tmp_path, step=10)
+    assert spec.path is not None
+    run = spec.path.parent.parent
+    (run / "config.yaml").write_text("curriculum: level0\nhidden: 8\n", encoding="utf-8")
+    warm = _exam(0, reach=0.2, time=9.0, fall=0.3, ret=-9.0)
+    best = _exam(10, reach=0.95, time=5.0, fall=0.02, ret=-2.0)
+    exams = [{**e, "stage": LEVEL0_MOVEMENT.name} for e in (warm, best)] + (extra or [])
+    (run / "exams.json").write_text(json.dumps({"exams": exams}), encoding="utf-8")
+    envs = {LEVEL0_MOVEMENT.name: _Env(_exam(10, **now)), LEVEL0_AIM.name: _Env(None)}
+    monkeypatch.setattr(curriculum_run, "environments", lambda config, run_dir: envs)
+    return spec.path
+
+
+def test_the_exams_on_a_checkpoint_name_the_stage_and_rule_that_no_longer_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = _run_folder(tmp_path / "kept", monkeypatch, now=GOOD)
+    assert examine_checkpoint(kept) == []
+    lost = _run_folder(tmp_path / "lost", monkeypatch, now={**GOOD, "reach": 0.2})
+    failing = examine_checkpoint(lost)
+    assert len(failing) == 1
+    assert failing[0].startswith(f"{LEVEL0_MOVEMENT.name}: ")
+    assert "reach_rate" in failing[0]
+
+
+def test_a_stage_whose_exam_comes_after_the_checkpoint_is_not_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    later = {**_exam(20, reach=0.5, time=5.0, fall=0.1, ret=-3.0), "stage": LEVEL0_AIM.name}
+    path = _run_folder(tmp_path, monkeypatch, now=GOOD, extra=[later])
+    assert examine_checkpoint(path) == []  # the aim env raises when it is asked
+
+
+def test_exams_that_examine_no_stage_refuse_instead_of_passing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _run_folder(tmp_path, monkeypatch, now=GOOD)
+    monkeypatch.setattr(curriculum_run, "environments", lambda config, run_dir: {})
+    with pytest.raises(Level0PinError, match=rf"no level-0 stage could be examined.*{LEVEL0_MOVEMENT.name}"):
+        examine_checkpoint(path)

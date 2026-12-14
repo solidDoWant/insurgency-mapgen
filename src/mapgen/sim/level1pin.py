@@ -28,7 +28,7 @@ from flax import serialization
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import fingerprint
-from mapgen.sim.trainer import RUN_INFO_NAME, TrainConfig, TrainerError
+from mapgen.sim.trainer import RUN_INFO_NAME, TrainConfig, TrainerError, initial_params, level0_net
 
 SCRIPTED: Final = "scripted"
 FINE_TUNE: Final = (
@@ -75,14 +75,8 @@ def parse_level0(value: Any) -> Level0Spec:
     return Level0Spec(Path(path), digest.lower())
 
 
-def file_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _current_fingerprint(stored: Mapping[str, Any], params: Any, checkpoint: Path) -> fingerprint.Fingerprint:
+def _current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.Fingerprint:
     """The fingerprint of the current code for a network with the switches `stored` records."""
-    from mapgen.sim.trainer import Trainer  # noqa: PLC0415 - builds the network
-
     layout = stored.get("layout", {})
     observation, ring = layout.get("observation", {}), layout.get("rays", {})
     config = TrainConfig(
@@ -91,6 +85,7 @@ def _current_fingerprint(stored: Mapping[str, Any], params: Any, checkpoint: Pat
         episode_loadout=observation.get("episode_loadout", False),
         urgency=observation.get("urgency", False),
         ladder_training=observation.get("ladder_training", False),
+        orders=observation.get("orders", False),
         rays=ring.get("rays", 0),
         ray_step=ring.get("step", TrainConfig().ray_step),
         ray_refresh=ring.get("refresh", TrainConfig().ray_refresh),
@@ -98,7 +93,7 @@ def _current_fingerprint(stored: Mapping[str, Any], params: Any, checkpoint: Pat
         ring_encoder=ring.get("ring_encoder", "concat"),
     )
     throw_head = "throw" in layout.get("action_heads", {})
-    fresh = Trainer(checkpoint.parent, config)._initial().params
+    fresh = initial_params(level0_net(config), config)
     if throw_head:
         # The throw head's width is not rebuilt: its feature count is in the action heads already.
         fresh = {"level0": fresh, "throw": params["throw"]}
@@ -114,6 +109,7 @@ def examine_checkpoint(checkpoint: Path) -> list[str]:
 
     run_dir = checkpoint.parent.parent
     try:
+        step = int(checkpoint.stem.removeprefix("step-"))
         config = read_config(run_dir / "config.yaml")
         exams = read_exams_file(run_dir / EXAMS_NAME)["exams"]
     except (OSError, ValueError, TrainerError) as error:
@@ -123,15 +119,25 @@ def examine_checkpoint(checkpoint: Path) -> list[str]:
     data = level0_checkpoint(checkpoint.read_bytes())
     envs = environments(config, run_dir)
     failing: list[str] = []
+    skipped: list[str] = []
+    examined = 0
     for stage in stages_for(config):
-        own = [e for e in exams if e["stage"] == stage.name]
+        # A stage that had no exam by this checkpoint's step has nothing to compare with.
+        own = [e for e in exams if e["stage"] == stage.name and int(e["step"]) <= step]
         examine = getattr(envs.get(stage.name), "examine", None)
         if examine is None or not own:
+            skipped.append(stage.name)
             continue
-        entry = retention_entry(stage, {**examine(data), "stage": stage.name, "step": 0}, own)
+        examined += 1
+        entry = retention_entry(stage, {**examine(data), "stage": stage.name, "step": step}, own)
         if not entry["retained"]:
             rules = [f"{r['metric']} on {r['split']}" for r in entry["rules"] if not r["retained"]]
             failing.append(f"{stage.name}: {', '.join(rules) or 'the stage no longer passes'}")
+    if not examined:
+        raise Level0PinError(
+            f"no level-0 stage could be examined on {checkpoint}: none has an exam at or before step {step} and an "
+            f"`examine` ({', '.join(skipped) or 'the run has no stages'} skipped)"
+        )
     return failing
 
 
@@ -142,15 +148,21 @@ def pin_level0(spec: Level0Spec, *, examiner: Examiner = examine_checkpoint) -> 
         return PinnedLevel0({"source": SCRIPTED})
     path = spec.path
     try:
-        digest = file_sha256(path)
+        data = path.read_bytes()
     except OSError as error:
         raise Level0PinError(f"level0 checkpoint {path} cannot be read: {error}") from error
+    digest = hashlib.sha256(data).hexdigest()
     if digest != spec.sha256:
         raise Level0PinError(f"level0 checkpoint {path} has sha256 {digest}, but the config pins {spec.sha256}")
     try:
         stored = fingerprint.read_sidecar(path)
-        params = serialization.msgpack_restore(path.read_bytes())["params"]
-        verdict = fingerprint.compare(stored, _current_fingerprint(stored, params, path) if stored else {})
+        if stored is None:
+            raise Level0PinError(
+                f"level0 checkpoint {path} has no {fingerprint.sidecar_path(path).name}, so its layout cannot be "
+                f"confirmed; {RETRAIN}"
+            )
+        params = serialization.msgpack_restore(data)["params"]
+        verdict = fingerprint.compare(stored, _current_fingerprint(stored, params))
     except (ValueError, KeyError, TypeError) as error:
         raise Level0PinError(f"level0 checkpoint {path} is not a usable level-0 checkpoint: {error}") from error
     record: dict[str, Any] = {
@@ -190,7 +202,6 @@ __all__ = [
     "Level0Spec",
     "PinnedLevel0",
     "examine_checkpoint",
-    "file_sha256",
     "parse_level0",
     "pin_level0",
     "record_level0",
