@@ -79,7 +79,8 @@ def _slots(report: Mapping[str, object]) -> dict[str, object]:
 
 
 def _allowed_items(report: Mapping[str, object]) -> dict[str, object]:
-    """Per class template, its ``allowed_items`` entries (``slot:item``, in file order), each with file and key."""
+    """Per class template with a block, its ``allowed_items`` as ``kind:item`` entries (``weapon:weapon_m4a1``),
+    each with file and key."""
     records = report.get("records")
     rows = records.get("player_templates") if isinstance(records, Mapping) else None
     if not isinstance(rows, list):
@@ -91,6 +92,8 @@ def _allowed_items(report: Mapping[str, object]) -> dict[str, object]:
         if not isinstance(items, list):
             continue
         name = str(row["name"])
+        if not items:
+            raise LimitsError(f"player_templates/{name}/allowed_items: the list is empty")
         out[name] = [_entry(item, f"player_templates/{name}/allowed_items/{i}") for i, item in enumerate(items)]
     return {k: out[k] for k in sorted(out)}
 
