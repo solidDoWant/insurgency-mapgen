@@ -5,7 +5,8 @@ layer, 64 wide with 4 heads, lets each area read the others; the rows hold the p
 the goal and the relative centre, so the layer can follow the map. The pooled rows and the flat part of the input
 go through a two-layer MLP of 128 units. The Move head is a score for each row, so the policy picks a slot, never an
 area id; the host turns the slot back into an area with `Observation.area_ids`. A masked row gets a score of
-`MASKED`. The value head gives one value per learner. With `urgency` on, a head of three logits (no mask) chooses the
+`MASKED`. The value head gives one value per learner (with `critic_width` it also reads the true team state, which no
+policy head sees). With `urgency` on, a head of three logits (no mask) chooses the
 urgency of the order.
 
 The layer is permutation-equivariant: the scores follow the rows when they are reordered, because nothing in the
@@ -28,6 +29,13 @@ MASKED: Final = -1e9
 URGENCY_CHOICES: Final = 3  # the length of `ordercontract.URGENCIES`
 
 
+def critic_width_of(params: Any) -> int:
+    """The width of the critic input that the saved `params` were trained with: the rows of the value kernel past the
+    hidden layer (0 for a net without the team critic)."""
+    layers = params.get("params", params)
+    return int(layers["value"]["kernel"].shape[0]) - HIDDEN
+
+
 class AreaNet(nn.Module):
     """Scores for the rows of the area set (R x L x rows) and a value (R x L)."""
 
@@ -39,10 +47,14 @@ class AreaNet(nn.Module):
     # Adds the heads of `mapgen.sim.level1heads` (speed, stance, aim, fire, primitive, reload, throw and, with
     # `urgency`, urgency): the third output is then a dict of logits by head name, in place of the urgency array.
     action_heads: bool = False
+    # The width of the critic's team input (0: none). The value head then reads it next to the hidden layer, so the
+    # value head has more input rows; the policy heads read the hidden layer only.
+    critic_width: int = 0
 
     @nn.compact
-    def __call__(self, areas: Any, mask: Any, flat: Any) -> tuple[Any, ...]:
-        """`areas` is R x L x rows x features, `mask` R x L x rows (true for a real row), `flat` R x L x D."""
+    def __call__(self, areas: Any, mask: Any, flat: Any, critic: Any = None) -> tuple[Any, ...]:
+        """`areas` is R x L x rows x features, `mask` R x L x rows (true for a real row), `flat` R x L x D. `critic`
+        is R x L x `critic_width`, the true team state, used by the value only; None (a policy playing) reads zeros."""
         x = nn.relu(nn.Dense(self.width)(areas))
         keep = (mask[..., None, :] & mask[..., :, None])[..., None, :, :]  # R x L x 1 x rows x rows
         attended = nn.MultiHeadDotProductAttention(num_heads=self.heads)(x, x, mask=keep)
@@ -54,7 +66,11 @@ class AreaNet(nn.Module):
         h = nn.relu(nn.Dense(self.hidden)(h))
         row = nn.Dense(self.width)(h)[..., None, :] + x
         scores = nn.Dense(1, name="slot")(nn.relu(row))[..., 0]
-        value = nn.Dense(1, name="value")(h)[..., 0]
+        if self.critic_width:
+            seen = jnp.zeros((*h.shape[:-1], self.critic_width), h.dtype) if critic is None else critic
+            value = nn.Dense(1, name="value")(jnp.concatenate([h, seen], axis=-1))[..., 0]
+        else:
+            value = nn.Dense(1, name="value")(h)[..., 0]
         scored = jnp.where(mask, scores, MASKED)
         if self.action_heads:
             names = [n for n in HEAD_SIZES if n != "urgency" or self.urgency]
@@ -64,4 +80,4 @@ class AreaNet(nn.Module):
         return scored, value
 
 
-__all__ = ["HEADS", "HIDDEN", "MASKED", "URGENCY_CHOICES", "WIDTH", "AreaNet"]
+__all__ = ["HEADS", "HIDDEN", "MASKED", "URGENCY_CHOICES", "WIDTH", "AreaNet", "critic_width_of"]
