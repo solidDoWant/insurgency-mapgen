@@ -1417,7 +1417,7 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             time=state.time,
             dt=state.dt,
             waypoint=state.route[state.progress],
-            route_point=_route_point(state.route, state.route_arc, _pace(state) * state.time),
+            route_point=_route_point(state.route, state.route_arc, ordered_pace(state) * state.time),
             has_target=state.has_target,
             urgency=state.urgency,
             order=order,
@@ -1785,7 +1785,7 @@ def teacher_view(state: Level0State, action: IntentArrays) -> jax.Array:
 def _followed_to_goal(state: Level0State, progress: jax.Array) -> jax.Array:
     """Whether the learner, whose route points are passed up to `progress` (`Level0State.followed`), has walked
     the route up to the goal: being near the goal point is not enough when the route comes back to its start."""
-    distance = _path_length(state)
+    distance = goal_distance(state)
     last = state.route.shape[0] - 1
     needed = jnp.minimum(jnp.searchsorted(state.route_arc, distance - 1e-3, side="left", method="compare_all"), last)
     result: jax.Array = progress >= needed
@@ -2042,23 +2042,24 @@ def _after_hits(state: Level0State, hit: Any, landing: Any) -> tuple[Any, Any, A
     return health - taken, state.has_target & (health - taken > 0.0), jnp.minimum(taken, jnp.maximum(health, 0.0))
 
 
-def _pace(state: Level0State) -> Any:
+def ordered_pace(state: Level0State) -> Any:
     """The speed the episode's goal is placed for: that of the order's stance and gait, else `RUN_SPEED`."""
     return RUN_SPEED if state.order is None else level0order.ordered_speed(state.order)
 
 
-def _path_length(state: Level0State) -> Any:
+def goal_distance(state: Level0State) -> Any:
     """The route length from the start to the goal (the goal lies this far along the route): what the episode's
     seconds cover at the goal's share of the pace, so an obedient bot can reach it."""
-    return _pace(state) * state.steps * state.dt * GOAL_FRACTION
+    return ordered_pace(state) * state.steps * state.dt * GOAL_FRACTION
 
 
 def ideal_seconds(state: Level0State) -> Any:
-    """The seconds a bot needs to walk the path to the goal at the speed of its order's stance and gait; None
-    without an order."""
+    """The seconds a bot needs to come within `REACH_RADIUS` of the goal at the speed of its order's stance and
+    gait (the path to the goal less the radius, over the pace, at least one step); None without an order. Arrival
+    counts at the radius, so a bot that goes exactly as ordered takes this long."""
     if state.order is None:
         return None
-    return _path_length(state) / _pace(state)
+    return jnp.maximum(goal_distance(state) - REACH_RADIUS, ordered_pace(state) * state.dt) / ordered_pace(state)
 
 
 def _time_paid(state: Level0State) -> Any:
@@ -2098,7 +2099,9 @@ def _play_step(
     target_reached = waypoint_reached(state, target.position, target_wanted, state.target_route[state.target_next])
     target_next = jnp.where(target_reached, jnp.minimum(state.target_next + 1, last), state.target_next)
     time = now + state.dt
-    path_error = jnp.linalg.norm(learner.position - _route_point(state.route, state.route_arc, _pace(state) * time))
+    path_error = jnp.linalg.norm(
+        learner.position - _route_point(state.route, state.route_arc, ordered_pace(state) * time)
+    )
     # A leaning learner shoots from its leaned shot start and shows its leaned head.
     shot, head = leaned_points(learner)
     area = area_of(state, shot)
@@ -2154,7 +2157,7 @@ def _play_step(
     )
     near = within_reach(learner.position, state.goal) & _followed_to_goal(state, followed)
     reached_now = near & ~state.reached
-    route_now = _route_point(state.route, state.route_arc, _pace(state) * time)
+    route_now = _route_point(state.route, state.route_arc, ordered_pace(state) * time)
     fell = learner.position[2] < route_now[2] - FALL_DEPTH
     exposed = state.has_target & seen_from(state, area_of(state, target.position), head)
     # The area table is coarser than the walls: the target's eye must also have a clear line to the learner's eye
@@ -2902,7 +2905,7 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     # The goal lies where the ordered gait reaches in the episode (a walk's is nearer than a run's), and the order
     # that moves to the goal is drawn again for it: the draws are the same, so the speed and stance do not change.
     state = state._replace(order=order)
-    state = state._replace(goal=jax.vmap(_route_point)(state.route, state.route_arc, _path_length(state)))
+    state = state._replace(goal=jax.vmap(_route_point)(state.route, state.route_arc, goal_distance(state)))
     order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config), crouch=config.crouch)
     return state._replace(order=order)
 

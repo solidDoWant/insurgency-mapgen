@@ -183,6 +183,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         areafeatures,
         grenadeperception,
         level0order,
+        level1contract,
         level1exam,
         level1heads,
         level1hints,
@@ -257,6 +258,11 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             "throw_kinds": list(level1heads.THROW_KINDS),
         },
     }
+    if config.contract:
+        # Present only with the switch on, so a layout without it keeps its bytes.
+        observation: dict[str, Any] = layout["observation"]  # type: ignore[assignment]
+        observation["contract"] = level1contract.FIELDS_LAYOUT
+        observation["area_features"] = [*areafeatures.FEATURES, *level1contract.AREA_COLUMNS]
     if params is not None:
         layout["input_widths"] = level1_input_widths(params)
     # How late level 1's orders reach level 0 changes what an order does, not the network's shape. The gun rows:

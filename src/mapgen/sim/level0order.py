@@ -42,10 +42,10 @@ ROWS: Final = 35
 ROW_WIDTH: Final = ROWS + 1
 # The pickup's state, as level 0 reports it.
 PICKUP_NONE, PICKUP_UNDER_WAY, PICKUP_DONE, PICKUP_NOT_FOUND = 0, 1, 2, 3
-# Interim: the m4a1's draw time, the only one measured ("Racking" in `docs/design/game-mechanics.md`: the m4a1
-# can fire 0.72 s after a draw with no rack, 2.25 s with one). Fire comes back this long after the grenade leaves
-# the hand; the caller sets `OrderContext.draw_ready_at` from it.
-DRAW_SECONDS: Final = 0.72
+# The draw time of a weapon with no measured draw time and no stand-in (`mapgen.sim.guns.Gun.draw`; the m4a1's, the
+# commonest rifle's). Fire comes back a draw time after the grenade leaves the hand; the caller sets
+# `OrderContext.draw_ready_at` from it.
+DRAW_SECONDS: Final = 0.7187
 
 
 class Order(NamedTuple):

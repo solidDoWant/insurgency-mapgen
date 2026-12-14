@@ -177,6 +177,7 @@ def test_sidecar_sits_beside_the_checkpoint_and_is_byte_identical_across_runs(tm
         ({"position_noise": PositionNoise()}, "observation"),
         ({"team_counts": True}, "observation"),
         ({"kit_stats": True}, "observation"),
+        ({"contract": True}, "observation"),
         ({"area_rows": 6}, "observation"),
         ({"heads": True}, "action_heads"),
         ({"urgency": True}, "action_heads"),
@@ -338,3 +339,15 @@ def test_the_level1_fingerprint_changes_with_the_gun_model_version(monkeypatch: 
     after = fingerprint.level1_fingerprint(Level1Config())
     verdict = fingerprint.compare(before, after)
     assert (verdict.action, verdict.fields) == ("reexamine", ("gun",))
+
+
+def test_the_contract_layout_is_recorded_and_a_changed_width_reads_retrain() -> None:
+    from mapgen.sim import level1contract  # noqa: PLC0415
+
+    on = fingerprint.level1_fingerprint(Level1Config(contract=True))
+    observation = on["layout"]["observation"]
+    assert observation["contract"] == level1contract.FIELDS_LAYOUT
+    assert observation["area_features"][-2:] == ["resupply_zone", "ally_goal_here"]
+    patched = copy.deepcopy(on)
+    patched["layout"]["observation"]["contract"]["ally_kit"] = [99]
+    assert compare(patched, on) == Verdict("retrain", ("observation",))

@@ -101,6 +101,7 @@ class Level0Input(NamedTuple):
     sprint_time: Any  # seconds sprinted without a break
     round_by_round: Any  # the held weapon loads one round at a time
     throw_point: Any  # 3: the point of the area the order throws at (the bot's position with no throw)
+    draw_seconds: Any = DRAW_SECONDS  # the held weapon's draw time
 
 
 class Level0Carry(NamedTuple):
@@ -154,7 +155,7 @@ def under_order_rules(level0: Level0) -> Level0:
     applied order, the primitive's start, the throw under way and the flag and row.
 
     A throw is pressed at the step whose applied order throws while none is under way, and released one level-0
-    step later (the batch throws it on its request); fire comes back `DRAW_SECONDS` after the release."""
+    step later (the batch throws it on its request); fire comes back `Level0Input.draw_seconds` after the release."""
 
     def ruled(params: Any, carry: Level0Carry, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
         now = jnp.asarray(own.now, jnp.float32)
@@ -185,7 +186,7 @@ def under_order_rules(level0: Level0) -> Level0:
             throw_kind=jnp.where(pressed, applied.throw_kind, -1).astype(jnp.int32),
             throw_area=jnp.where(pressed, applied.throw_area, -1).astype(jnp.int32),
             throw_point=jnp.where(pressed, own.throw_point, carry.throw_point).astype(jnp.float32),
-            draw_ready_at=jnp.where(released, now + jnp.float32(DRAW_SECONDS), carry.draw_ready_at),
+            draw_ready_at=jnp.where(released, now + jnp.asarray(own.draw_seconds, jnp.float32), carry.draw_ready_at),
             pickup_status=jnp.asarray(applied.pickup_status, jnp.int32),
             flag=jnp.asarray(flag, jnp.int32),
             row=row,
@@ -408,6 +409,8 @@ class Level0Hook:
         ammo = core["ammo_estimate"][p] if "ammo_estimate" in core else jnp.zeros(p.shape[0], jnp.float32)
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         ready = jnp.ones(p.shape[0], jnp.bool_) if motors.weapon_ready_at is None else motors.weapon_ready_at <= now
+        measured = core["draw_seconds"][p] if "draw_seconds" in core else jnp.zeros(p.shape[0], jnp.float32)
+        draw = jnp.where(measured > 0, measured, jnp.float32(DRAW_SECONDS))
         centers = batch._centers
         ids = self.policies._ids
         thrown = (ids[None, :] == orders.throw_area[:, None]) & (orders.throw_area[:, None] >= 0)
@@ -425,6 +428,7 @@ class Level0Hook:
             sprint_time=motors.sprint_time,
             round_by_round=core["round_by_round"][p],
             throw_point=throw_point.astype(jnp.float32),
+            draw_seconds=draw,
         )
         intents, carry = jax.vmap(self.level0)(mine["carry"], inputs, orders)
         intents = self._taught(intents)
