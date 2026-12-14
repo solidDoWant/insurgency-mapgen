@@ -634,8 +634,11 @@ def _graded(  # noqa: PLR0917
             begin = float(since[i, e])
             end = begin + out + float(held[i, e])
             until = float(since[starts[n + 1], e]) if n + 1 < len(starts) else steps * dt
-            if until < end - 1e-6:
-                cut_short = True  # restarted before its hold ended: the order is not carried out
+            # The peek ends where the next one starts or where the primitive is switched off, whichever is first.
+            dropped = next((j for j in range(i, steps) if not peeking[j]), None)
+            stopped = min(until, dropped * dt) if dropped is not None and dropped * dt > begin else until
+            if stopped < end - 1e-6:
+                cut_short = True  # restarted or dropped before its hold ended: the order is not carried out
                 continue
             window = (times > end + 1e-6) & (times <= until + 1e-6)
             rows.append(float((seen[window, e]).sum() * dt))

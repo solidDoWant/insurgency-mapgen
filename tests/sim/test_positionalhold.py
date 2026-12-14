@@ -239,3 +239,22 @@ def test_the_stage_score_runs_the_hold_exam_on_the_holdout_with_orders_on() -> N
     scores = PositionalEnvironment(config)._score(scripted_positional, True, 3)
     assert scores["sight_after_hold_episodes"] == 4 * len(PRIMITIVE_HOLDS) * len(positionalexam.GAITS)
     assert all(f"sight_after_hold_over_limit_{g}" in scores for g in positionalexam_gaits())
+
+
+def test_a_peek_dropped_before_its_hold_ends_fails_the_order() -> None:
+    dt, out, hold = 0.1, 0.2, 4.0
+    steps = 100
+    kind = np.full((steps, 1), NO_PRIMITIVE)
+    kind[:3] = PEEK
+    done = positionalexam._graded(
+        np.ones((steps, 1), bool),
+        kind,
+        np.zeros((steps, 1)),
+        np.ones((steps, 1), np.int32),
+        np.full((steps, 1), hold),
+        np.ones(1, np.int32),
+        hold,
+        out,
+        dt,
+    )[1]
+    assert not done[0]
