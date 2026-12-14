@@ -174,7 +174,7 @@ def _play(plug: Level0Plug | None, ticks: int = 10, seed: int = 3) -> Level1Env:
 
 
 def _learned(bias: list[float]) -> Level0Plug:
-    return Level0Plug(learned_level0(_linear), _params(bias), learned_carry())
+    return Level0Plug(learned_level0(_linear), _params(bias), learned_carry(LEARNED_ACTION))
 
 
 def _rounds_fired(env: Level1Env) -> np.ndarray[Any, Any]:
@@ -208,7 +208,7 @@ def test_a_learned_level0_in_level1env_gives_the_same_bytes_twice_and_no_gradien
 
     def moved(params: Any, freeze: bool) -> jax.Array:
         play = frozen_level0(level0, params) if freeze else lambda c, o, r: level0(params, c, o, r)
-        out, _ = play(learned_carry(), own, _order())
+        out, _ = play(learned_carry(LEARNED_ACTION), own, _order())
         return jnp.sum(out.move_point)
 
     params = _params(EAST_FIRING)

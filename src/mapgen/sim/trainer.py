@@ -649,7 +649,7 @@ class TrainConfig(BaseModel):
     def _check_orders(self) -> None:
         """Refuse what a run with `orders` cannot have: tactic terms, urgency and the switches level 1 cannot feed."""
         # A saved config lists every key at its default, so only a changed value counts as asking for the term.
-        if given := [k for k in TACTIC_CONFIG_KEYS if getattr(self, k) != self.model_fields[k].default]:
+        if given := [k for k in TACTIC_CONFIG_KEYS if getattr(self, k) != type(self).model_fields[k].default]:
             raise ValueError(f"orders is on and the reward has no tactic terms; remove {given} from the config")
         if self.urgency:
             raise ValueError("orders and urgency cannot both be on: urgency stops at level 1, the order has no urgency")
@@ -826,9 +826,10 @@ def positional_bits(actions: IntentArrays) -> Any:
 
 def teacher_actions(state: level0env.Level0State, obs: Observation, intents: IntentArrays) -> Any:
     """The actions of the scripted `intents` in the policy's layout: the move offset, the teacher's view change
-    (`level0env.teacher_view`, the scripted aim as a view change) and the choice bits."""
-    move = (intents.move_point - obs.position) / SCALE
-    view = level0env.teacher_view(state, intents) / episode_record.VIEW_SCALE
+    (`level0env.teacher_view`, the scripted aim as a view change) and the choice bits, in the scales level 0's one
+    decode reads (`level0io.MOVE_SCALE`, `level0io.VIEW_SCALE`)."""
+    move = (intents.move_point - obs.position) / level0io.MOVE_SCALE
+    view = level0env.teacher_view(state, intents) / level0io.VIEW_SCALE
     columns = [move, view, positional_bits(intents)]
     if obs.launcher_out is not None:
         # The teacher never slides, leans or crouches, and keeps the launcher as it is: the switch label is 1 while it

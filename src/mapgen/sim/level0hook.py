@@ -60,6 +60,7 @@ from mapgen.sim.level0env import (
     _with_lean,
     _with_weapon_lowering,
     eye_height,
+    is_crouched,
     leaned_points,
 )
 from mapgen.sim.level0io import ACTION, LEAN_CHOICES, Level0Input, action_intents, level0_features
@@ -268,9 +269,45 @@ def learned_level0(apply: Callable[[Any, Level0Input, Order], jax.Array]) -> Lev
     return level0
 
 
-def learned_carry(width: int = LEARNED_ACTION) -> jax.Array:
+def learned_carry(width: int) -> jax.Array:
     """The carry of a learned level 0 with `width` outputs before its first step: no output yet."""
     return jnp.zeros(width, jnp.float32)
+
+
+def learner_input(
+    motors: MotorState,
+    velocity: Any,
+    rays: Any,
+    now: Any,
+    *,
+    ammo_estimate: Any,
+    reloading: Any,
+    round_by_round: Any,
+    throw_point: Any,
+    draw_seconds: Any,
+) -> Level0Input:
+    """The `Level0Input` of a batch of learners from their motors (place, view, stance, sprint time and weapon
+    raise), their velocity, their ray rings, the time `now` and their gun. The stance is `level0env.is_crouched`, the
+    rule level 0's own environment reads. A draw time of 0 (not measured) reads `DRAW_SECONDS`."""
+    batch = motors.position.shape[:-1]
+    now = jnp.broadcast_to(jnp.asarray(now, jnp.float32), batch)
+    ready = jnp.ones(batch, jnp.bool_) if motors.weapon_ready_at is None else motors.weapon_ready_at <= now
+    draw = jnp.asarray(draw_seconds, jnp.float32)
+    return Level0Input(
+        position=motors.position,
+        view=jnp.stack([motors.yaw, motors.pitch], axis=-1),
+        velocity=velocity,
+        crouched=jnp.broadcast_to(is_crouched(motors), batch),
+        ammo_estimate=ammo_estimate,
+        reloading=reloading,
+        weapon_ready=ready,
+        rays=rays,
+        now=now,
+        sprint_time=motors.sprint_time,
+        round_by_round=round_by_round,
+        throw_point=jnp.asarray(throw_point, jnp.float32),
+        draw_seconds=jnp.where(draw > 0, draw, jnp.float32(DRAW_SECONDS)),
+    )
 
 
 def _order_of(intents: IntentArrays) -> Order:
@@ -397,27 +434,21 @@ class Level0Hook:
         motors: MotorState = mine["motor"]._replace(position=positions[p])
         ammo = core["ammo_estimate"][p] if "ammo_estimate" in core else jnp.zeros(p.shape[0], jnp.float32)
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
-        ready = jnp.ones(p.shape[0], jnp.bool_) if motors.weapon_ready_at is None else motors.weapon_ready_at <= now
         measured = core["draw_seconds"][p] if "draw_seconds" in core else jnp.zeros(p.shape[0], jnp.float32)
-        draw = jnp.where(measured > 0, measured, jnp.float32(DRAW_SECONDS))
         centers = batch._centers
         ids = self.policies._ids
         thrown = (ids[None, :] == orders.throw_area[:, None]) & (orders.throw_area[:, None] >= 0)
         throw_point = jnp.where(thrown.any(axis=-1)[:, None], centers[jnp.argmax(thrown, axis=-1)], positions[p])
-        inputs = Level0Input(
-            position=positions[p],
-            view=jnp.stack([motors.yaw, motors.pitch], axis=-1),
-            velocity=mine["velocity"],
-            crouched=core["crouched"][p],
+        inputs = learner_input(
+            motors,
+            mine["velocity"],
+            own_rays(self.field, positions[p], motors.yaw, self.rays),
+            now,
             ammo_estimate=ammo,
             reloading=core["reloading"][p],
-            weapon_ready=ready,
-            rays=own_rays(self.field, positions[p], motors.yaw, self.rays),
-            now=jnp.broadcast_to(now, (p.shape[0],)),
-            sprint_time=motors.sprint_time,
             round_by_round=core["round_by_round"][p],
-            throw_point=throw_point.astype(jnp.float32),
-            draw_seconds=draw,
+            throw_point=throw_point,
+            draw_seconds=measured,
         )
         intents, carry = jax.vmap(self.level0)(mine["carry"], inputs, orders)
         intents = self._taught(intents)
@@ -593,6 +624,7 @@ __all__ = [
     "learned_carry",
     "learned_intents",
     "learned_level0",
+    "learner_input",
     "level0_carry",
     "level0_features",
     "order_queue",

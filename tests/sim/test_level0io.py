@@ -13,9 +13,9 @@ import pytest
 
 from mapgen.sim import fingerprint, level0env
 from mapgen.sim.level0env import Level0Config, Observation, reset, scripted_policy, step
-from mapgen.sim.level0hook import Level0Input, learned_intents, level0_features
+from mapgen.sim.level0hook import Level0Input, learned_intents, learner_input, level0_features
 from mapgen.sim.level0io import ACTION, CROUCH_CHOICES, GAUSSIAN, LEAN_CHOICES
-from mapgen.sim.trainer import TrainConfig, features, to_intent
+from mapgen.sim.trainer import TrainConfig, features, teacher_actions, to_intent
 
 ORDERED = Level0Config(batch=4, episode_seconds=1.0, map_seeds=2, orders=True, rays=8, guns="full", crouch=True)
 PLAIN = Level0Config(batch=4, episode_seconds=1.0, map_seeds=2, rays=8)
@@ -30,22 +30,19 @@ def _moving(config: Level0Config) -> tuple[level0env.Level0State, Observation]:
     return state, obs
 
 
-def _hook_input(state: level0env.Level0State, obs: Observation, bot: int) -> Level0Input:
-    """One bot's input as the level-1 hook fills it: its place, view, velocity, stance, gun and ray ring."""
-    learner = jax.tree.map(lambda a: a[bot, level0env.LEARNER], state.motors)
-    return Level0Input(
-        position=learner.position,
-        view=jnp.stack([learner.yaw, learner.pitch]),
-        velocity=state.velocity[bot],
-        crouched=level0env.is_crouched(learner),
-        ammo_estimate=obs.ammo_estimate[bot],
-        reloading=obs.reloading[bot],
-        weapon_ready=jnp.bool_(True),
-        rays=jnp.stack([obs.ray_dist[bot], obs.ray_floor[bot], obs.ray_low[bot]], axis=-1),
-        now=obs.time[bot],
-        sprint_time=jnp.float32(0.0),
-        round_by_round=jnp.bool_(False),
+def _hook_input(state: level0env.Level0State, obs: Observation) -> Level0Input:
+    """The learners' input as the level-1 hook fills it, from the learners' motors, velocity, gun and ray ring."""
+    learner = jax.tree.map(lambda a: a[:, level0env.LEARNER], state.motors)
+    return learner_input(
+        learner,
+        state.velocity,
+        jnp.stack([obs.ray_dist, obs.ray_floor, obs.ray_low], axis=-1),
+        obs.time,
+        ammo_estimate=obs.ammo_estimate,
+        reloading=obs.reloading,
+        round_by_round=jnp.zeros(obs.time.shape, jnp.bool_),
         throw_point=learner.position,
+        draw_seconds=jnp.zeros(obs.time.shape, jnp.float32),
     )
 
 
@@ -57,9 +54,31 @@ def test_with_orders_the_trainer_reads_the_input_the_hook_builds_from_the_same_s
     state, obs = _moving(ORDERED)
     trained = np.asarray(features(obs, False))
     assert float(np.abs(np.asarray(state.velocity)).max()) > 0.0
+    own = _hook_input(state, obs)
     for bot in range(ORDERED.batch):
-        hooked = np.asarray(level0_features(_hook_input(state, obs, bot), _bot(obs.order, bot)))
+        hooked = np.asarray(level0_features(_bot(own, bot), _bot(obs.order, bot)))
         assert trained[bot].tobytes() == hooked.tobytes(), bot
+
+
+def test_the_order_input_drops_the_route_and_target_columns() -> None:
+    _, obs = _moving(ORDERED)
+    shifted = obs._replace(
+        waypoint=obs.waypoint + 500.0,
+        route_point=obs.route_point + 500.0,
+        target_seen=obs.target_seen + 500.0,
+        target_velocity=obs.target_velocity + 50.0,
+        knobs=obs.knobs + 1.0,
+    )
+    assert np.asarray(features(obs, False)).tobytes() == np.asarray(features(shifted, False)).tobytes()
+
+
+def test_with_orders_the_teacher_labels_decode_back_to_the_teacher_move_point_and_view() -> None:
+    state, obs = _moving(ORDERED)
+    intents = scripted_policy(obs, jax.random.key(11))
+    decoded = to_intent(obs, teacher_actions(state, obs, intents))
+    np.testing.assert_allclose(np.asarray(decoded.move_point), np.asarray(intents.move_point), rtol=1e-5, atol=1e-3)
+    teacher_view = np.asarray(level0env.teacher_view(state, intents))
+    np.testing.assert_allclose(np.asarray(decoded.view_change), teacher_view, rtol=1e-5, atol=1e-4)
 
 
 def test_the_trainer_and_the_hook_decode_an_action_to_the_same_intents() -> None:
@@ -67,8 +86,9 @@ def test_the_trainer_and_the_hook_decode_an_action_to_the_same_intents() -> None
     width = ACTION + LEAN_CHOICES + CROUCH_CHOICES
     action = jax.random.uniform(jax.random.key(9), (ORDERED.batch, width), minval=-1.0, maxval=1.5)
     trained = to_intent(obs, action)
+    own = _hook_input(state, obs)
     for bot in range(ORDERED.batch):
-        hooked = learned_intents(action[bot], _hook_input(state, obs, bot), _bot(obs.order, bot))
+        hooked = learned_intents(action[bot], _bot(own, bot), _bot(obs.order, bot))
         for name in (
             "move_point",
             "view_change",
@@ -99,7 +119,7 @@ def test_orders_keep_the_switches_the_level1_hook_plays() -> None:
 def test_an_order_checkpoint_of_the_old_layout_reads_retrain(tmp_path: Path) -> None:
     config = TrainConfig(orders=True)
     old = fingerprint.level0_fingerprint(config)
-    old["layout"]["order_interface"] = 1
+    old["layout"]["order_interface"] = fingerprint.ORDER_INTERFACE_VERSION - 1
     checkpoint = tmp_path / "step-00000001.msgpack"
     fingerprint.write_sidecar(checkpoint, old)
     assert fingerprint.order_interface_refusal(checkpoint, config) is not None
