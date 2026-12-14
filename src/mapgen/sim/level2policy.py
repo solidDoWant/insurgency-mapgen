@@ -95,16 +95,17 @@ _KNOB_SCALES: Final = np.array([max(abs(KNOB_RANGES[n][1]), 1.0) for n in KNOB_N
 
 def features(obs: CommanderObs, limit: float) -> tuple[Any, Any]:
     """The network inputs of an observation: tokens (R x P x TOKEN) and the context (R x CONTEXT)."""
-    tokens = jnp.concatenate(
-        [
-            obs.alive[..., None].astype(jnp.float32),
-            obs.sees_enemy[..., None].astype(jnp.float32),
-            obs.position / 4096.0,
-            obs.skill[..., None],
-            (obs.area[..., None] >= 0).astype(jnp.float32),
-        ],
-        axis=-1,
-    )
+    parts = [
+        obs.alive[..., None].astype(jnp.float32),
+        obs.sees_enemy[..., None].astype(jnp.float32),
+        obs.position / 4096.0,
+        obs.skill[..., None],
+        (obs.area[..., None] >= 0).astype(jnp.float32),
+    ]
+    # The kit block of each bot (the played columns only), after the other token fields.
+    if obs.kit is not None:
+        parts.append(obs.kit.astype(jnp.float32))
+    tokens = jnp.concatenate(parts, axis=-1)
     context = jnp.concatenate(
         [
             (obs.time / max(limit, 1.0))[:, None],
