@@ -1000,3 +1000,11 @@ def test_a_key_the_table_leaves_unset_is_dropped_from_the_kit_row() -> None:
     assert "recoil/recoil_rest_rate" not in out["weapon_a"]
     assert out["weapon_a"]["ballistics/maxrange"]["value"] == 100
     assert out["weapon_b"] == kit["weapons"]["weapon_b"]
+
+
+def test_the_kit_document_names_the_table_its_firearm_rows_came_from() -> None:
+    import hashlib  # noqa: PLC0415
+
+    from mapgen.sim import kit_values  # noqa: PLC0415
+
+    assert kit_values.load()["weapon_table_sha256"] == hashlib.sha256(ws.TABLE_FILE.read_bytes()).hexdigest()

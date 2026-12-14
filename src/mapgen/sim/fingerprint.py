@@ -224,7 +224,12 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
     }
     if params is not None:
         layout["input_widths"] = level1_input_widths(params)
-    models = {"exam": level1exam.SCHEMA_VERSION, "level0": level0 if level0 is not None else "scripted"}
+    # The gun rows: level 1 plays them through `kit_guns`, and the kit stats it reads are built from them.
+    models = {
+        "exam": level1exam.SCHEMA_VERSION,
+        "gun": mv.GUN_VERSION,
+        "level0": level0 if level0 is not None else "scripted",
+    }
     return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 
 

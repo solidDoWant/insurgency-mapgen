@@ -47,7 +47,7 @@ from mapgen.build import theater as theater_files
 from mapgen.sim import kit_values, kits, level0recoil, theater_values
 from mapgen.sim.aimed_zoom import DEFAULT_FOV, aimed_fov
 from mapgen.sim.bullet_damage import FULL_HEALTH, health_lost, health_lost_cells
-from mapgen.sim.guns import MEASURED, RELOAD_UPGRADES, TABLE_FILE, Gun, with_upgrade
+from mapgen.sim.guns import MEASURED, RELOAD_UPGRADES, TABLE_FILE, TABLE_SHA256, Gun, table_row, with_upgrade
 
 SCHEMA_VERSION: Final = 2
 # The version of `LAYOUT` and `ARMOUR_LAYOUT`: a change of the names or their order raises it.
@@ -454,24 +454,12 @@ def _count(values: Mapping[str, Any], key: str) -> int | None:
 
 
 def row(doc: Mapping[str, Any], weapon: str) -> Gun:
-    """The row of `weapon` in `mapgen.sim.guns.GUNS`: the fire cycle, magazine, spares and kind of reload
-    (``ballistics/singlereload``) from the table's theater, and the engine-measured fields of
-    `mapgen.sim.guns.MEASURED`. A pump or bolt weapon with no ``rounds_per_minute`` and no measured cycle keeps
-    ``None``, and so do the reloads and racks it lacks: `gun` fills them from its stand-in."""
-    values = doc["weapons"][weapon]["values"]
-    rpm = float(values.get("rounds_per_minute", 0.0))
-    own = MEASURED.get(weapon, Gun(cycle=None, magazine=None, spares=None))
-    feed = single_reload(doc, weapon)
-    if own.round_by_round != feed and weapon in MEASURED:
-        raise WeaponStatsError(f"{weapon}: the theater and the measured row load it in different ways")
-    base = replace(
-        own,
-        cycle=60.0 / rpm if rpm > 0 else own.cycle,
-        magazine=_count(values, "ammo_clip/clip_max_rounds"),
-        spares=_count(values, "ammo_clip/clip_default"),
-        round_by_round=feed,
-    )
-    return base
+    """The row of `weapon` in `mapgen.sim.guns.GUNS` (`mapgen.sim.guns.table_row`), with a
+    `WeaponStatsError` for a feed mismatch."""
+    try:
+        return table_row(doc, weapon)
+    except ValueError as error:
+        raise WeaponStatsError(str(error)) from error
 
 
 def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
@@ -864,7 +852,7 @@ def kit_values_from_table(kit: Mapping[str, Any], doc: Mapping[str, Any]) -> dic
     key the table leaves unset is dropped, and each entry names the TUG theater file. Other rows and keys are
     untouched."""
     theater_file = doc["theater"]["file"]
-    out = {**kit, "weapons": dict(kit["weapons"])}
+    out = {**kit, "weapons": dict(kit["weapons"]), "weapon_table_sha256": TABLE_SHA256}
     for weapon in sorted(out["weapons"]):
         row = doc["weapons"].get(weapon)
         if row is None:

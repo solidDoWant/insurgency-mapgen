@@ -1,7 +1,7 @@
 """Per-weapon fire cycle, magazines and reload times for the engagement model.
 
 `Gun` holds one weapon's numbers. `GUNS` is the table of the game's weapons, one row per weapon of `MEASURED`.
-Each row is `mapgen.sim.weapon_stats.row`: the values the TUG theater holds (the stat table, ``weapon_stats.json``)
+Each row is `table_row`: the values the TUG theater holds (the stat table, ``weapon_stats.json``)
 and the engine-measured fields of `MEASURED` (from the measurement puppet's ``measure.json``,
 ``mapgen.build.measure``), or ``None`` where neither holds it yet. Theater values are fixed inputs and win over
 measured ones; measured values fill what the theater does not hold, mainly the reload times. A weapon whose
@@ -43,18 +43,17 @@ Whether ``ballistics/maxrange`` stops a bullet is not measured, and the friendly
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import Any, Final, Literal
 
 from mapgen.sim import theater_values
 
 Choice = Literal["fullest", "next"]
-
-if TYPE_CHECKING:
-    GUNS: dict[str, Gun]
 
 
 @dataclass(frozen=True)
@@ -143,7 +142,7 @@ def _measured(**fields: Any) -> Gun:
 
 
 # The engine-measured fields of each weapon the puppet measured, and nothing else: the theater holds the fire
-# cycle, magazine, spares and kind of reload, which `mapgen.sim.weapon_stats.row` takes from the stat table of the
+# cycle, magazine, spares and kind of reload, which `table_row` takes from the stat table of the
 # TUG theater. The cycle is here only for the pump and bolt weapons, which have no ``rounds_per_minute``.
 MEASURED: Final[dict[str, Gun]] = {
     "weapon_m4a1": _measured(rack=2.25, chamber=False, tactical=2.843, empty=2.843),
@@ -204,19 +203,35 @@ MEASURED: Final[dict[str, Gun]] = {
 TABLE_FILE: Final = Path(__file__).with_name("weapon_stats.json")
 
 
-def _rows() -> dict[str, Gun]:
-    from mapgen.sim import weapon_stats  # noqa: PLC0415
+def table_row(doc: Mapping[str, Any], weapon: str) -> Gun:
+    """The row of `weapon` from the stat table `doc`: the fire cycle, magazine, spares and kind of reload
+    (``ballistics/singlereload``) from the table's theater, and the engine-measured fields of `MEASURED`. A pump or
+    bolt weapon with no ``rounds_per_minute`` and no measured cycle keeps ``None``, and so do the reloads and racks
+    it lacks (`mapgen.sim.weapon_stats.gun` fills them from a stand-in). Raises ValueError when the theater and
+    the measured row load the weapon in different ways."""
+    values = doc["weapons"][weapon]["values"]
+    rpm = float(values.get("rounds_per_minute", 0.0))
+    own = MEASURED.get(weapon, Gun(cycle=None, magazine=None, spares=None))
+    feed = bool(values.get("ballistics/singlereload", 0.0))
+    if own.round_by_round != feed and weapon in MEASURED:
+        raise ValueError(f"{weapon}: the theater and the measured row load it in different ways")
 
-    doc = weapon_stats.load()
-    return {weapon: weapon_stats.row(doc, weapon) for weapon in MEASURED}
+    def count(key: str) -> int | None:
+        got = values.get(key)
+        return int(got) if isinstance(got, float | int) else None
+
+    return replace(
+        own,
+        cycle=60.0 / rpm if rpm > 0 else own.cycle,
+        magazine=count("ammo_clip/clip_max_rounds"),
+        spares=count("ammo_clip/clip_default"),
+        round_by_round=feed,
+    )
 
 
-def __getattr__(name: str) -> Any:
-    """`GUNS`, built on first use: the stat table imports this module, so the rows cannot be built at import."""
-    if name == "GUNS":
-        rows = globals()["GUNS"] = _rows()
-        return rows
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+_TABLE: Final = json.loads(TABLE_FILE.read_text(encoding="utf-8"))
+GUNS: Final[dict[str, Gun]] = {weapon: table_row(_TABLE, weapon) for weapon in MEASURED}
+TABLE_SHA256: Final = hashlib.sha256(TABLE_FILE.read_bytes()).hexdigest()
 
 
 # The weapons whose spread cone the wall test measured, and the pellets for each round of those that fire
@@ -239,7 +254,7 @@ def theater_spread(weapon: str, values: Mapping[str, object] = _VALUES) -> float
 def measured_spreads(table: Mapping[str, Gun] | None = None) -> dict[str, Gun]:
     """`table` (default `GUNS`) with the measured spread (and pellet count) on each weapon of
     `MEASURED_SPREAD_WEAPONS`."""
-    table = __getattr__("GUNS") if table is None else table
+    table = GUNS if table is None else table
     return {
         weapon: replace(gun, spread=theater_spread(weapon), pellets=MEASURED_PELLETS.get(weapon, gun.pellets))
         if weapon in MEASURED_SPREAD_WEAPONS
@@ -254,9 +269,11 @@ __all__ = [
     "MEASURED_PELLETS",
     "MEASURED_SPREAD_WEAPONS",
     "TABLE_FILE",
+    "TABLE_SHA256",
     "Choice",
     "Gun",
     "measured_spreads",
+    "table_row",
     "theater_cycle",
     "theater_spread",
 ]
