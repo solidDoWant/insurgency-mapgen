@@ -260,6 +260,13 @@ def test_the_loadout_layout_records_the_weapon_stat_vector_layout(monkeypatch: p
     older = copy.deepcopy(stored)
     del older["layout"]["observation"]["weapon_stats"]
     assert compare(older, stored) == Verdict("retrain", ("observation",))
+    # The checkpoint learnt that only the damage follows the draw: a vector whose gun values follow it too is new.
+    assert stored["layout"]["observation"]["weapon_draw"] == "damage_only"
+    from mapgen.sim import level0loadout  # noqa: PLC0415
+
+    with monkeypatch.context() as patched:
+        patched.setattr(level0loadout, "WEAPON_DRAW", "full_gun")
+        assert compare(stored, fingerprint.level0_fingerprint(config)) == Verdict("retrain", ("observation",))
     # A new vector layout or new scales mean retrain too.
     rescaled = copy.deepcopy(doc)
     rescaled["scales"]["fire_cycle"]["hi"] = float(rescaled["scales"]["fire_cycle"]["hi"]) * 2

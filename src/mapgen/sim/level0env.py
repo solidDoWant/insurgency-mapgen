@@ -323,8 +323,9 @@ class Level0Config:
     # Draw the shooter's ammo and the target's armour class for each episode from the episode's key
     # (`mapgen.sim.level0loadout`), in place of the fixed `weapon` ammo and `target_armour`. Needs `target_health`.
     # Off: no episode has a loadout and the state, the steps and the observation are as before. On: the
-    # observation also holds the stat vector of the learner's own weapon (`own_weapon`) and the armour vector of its
-    # glance at the target's armour class (`armour_seen`), which misreads more often with range.
+    # observation also holds the stat vector of the learner's own weapon (`own_weapon`: the played `weapon`, with the
+    # damage columns of the drawn ammo) and the armour vector of its glance at the target's armour class
+    # (`armour_seen`), which misreads more often with range.
     episode_loadout: bool = False
     # The hit group the learner's view line is taken to aim at (a scripted bot aims at the chest centre).
     aim_group: str = "chest"
@@ -470,7 +471,8 @@ class Observation(NamedTuple):
     # positive value is a lowered weapon: the bot sees its own view model down, as a player does.
     weapon_wait: Any = None
     # With `episode_loadout` (else None):
-    # The stat vector of the learner's own weapon (`weapon_stats.LAYOUT`), known exactly; never its name or index.
+    # The stat vector of the learner's own weapon (`weapon_stats.LAYOUT`; `level0loadout.weapon_vectors`): the played
+    # gun, with the damage of the drawn ammo. Never a weapon name or index.
     own_weapon: Any = None
     # The armour vector (`weapon_stats.ARMOUR_LAYOUT`) of the class the learner reads off the target now, all 0 when
     # the target is not in sight. A wrong reading becomes likelier with range; the target's ammo is never given.
@@ -556,6 +558,8 @@ class Level0State(NamedTuple):
     # target's armour class (an index into `level0loadout.ARMOUR_CLASSES`).
     loadout_ammo: Any = None
     loadout_armour: Any = None
+    # With `episode_loadout`: the stat vector the learner reads of its own weapon (`level0loadout.weapon_vectors`).
+    loadout_weapon: Any = None
     # With `episode_loadout`: the armour class the learner reads off the target now (-1: not in sight), kept over one
     # sighting.
     armour_read: Any = None
@@ -1287,7 +1291,7 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             weapon_wait=None
             if learner.weapon_ready_at is None
             else jnp.maximum(learner.weapon_ready_at - state.time, 0.0).astype(jnp.float32),
-            weapon=None if state.loadout_ammo is None else level0loadout.own_weapon(state.loadout_ammo),
+            weapon=state.loadout_weapon,
         ),
         perception=Perception(
             ray_dist=state.ray_dist,
@@ -1434,6 +1438,7 @@ def _health_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
         "hit_model": model,
         "loadout_ammo": ammo,
         "loadout_armour": armour,
+        "loadout_weapon": jnp.asarray(level0loadout.weapon_vectors(config.weapon, config.gun))[ammo],
         "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32),
     }
 
