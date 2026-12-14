@@ -237,6 +237,28 @@ def test_regions_sharing_a_name_but_not_their_areas_get_their_own_route_links() 
     assert narrow[0].tolist() == [[1, -1], [0, -1]]
 
 
+def test_one_region_on_two_meshes_gets_its_own_route_links() -> None:
+    bounds, heights = np.array([-200.0, -200.0, 200.0, 200.0]), (-100.0, 300.0)
+    floor = (-300, -300, -20, 300, 300, 0)
+    open_field = build_field(CollisionMesh(*_box_mesh([floor])), bounds, heights)
+    walled = build_field(CollisionMesh(*_box_mesh([floor, (-60, -250, 0, -40, 250, 120)])), bounds, heights)
+    region: Any = SimpleNamespace(
+        name="one-region-two-meshes",
+        area_ids=(1, 2),
+        centers=np.array([[-100.0, 0.0, 0.0], [0.0, 0.0, 0.0]], np.float32),
+        neighbors=[[1], [0]],
+    )
+    neighbors = np.array([[[1], [0]]], np.int32)
+
+    def links(field: Any) -> list[list[int]]:
+        hulls = (field.floors[None], field.free[None], field.origin[None], np.array([True]))
+        return route_links((region,), neighbors, hulls)[0].tolist()  # type: ignore[no-any-return]
+
+    assert links(open_field) == [[1], [0]]
+    assert links(walled) == [[-1], [-1]]
+    assert links(open_field) == [[1], [0]]
+
+
 def _floor_field(boxes: list[tuple[float, ...]]) -> tuple[Any, ...]:
     field = build_field(
         CollisionMesh(*_box_mesh([(-300, -300, -20, 300, 300, 0), *boxes])),

@@ -19,6 +19,7 @@ from mapgen.sim import level0env, positionalexam, positionalstage, trainer
 from mapgen.sim.jaxmotor import PEEK, IntentArrays
 from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_HOLD, PEEK_OFFSET
 from mapgen.sim.level0env import Level0Config, Observation, Policy
+from mapgen.sim.level0tables import _maps_fingerprint, map_tables
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.positionalexam import scripted_positional
 from mapgen.sim.regions import RegionSource
@@ -276,6 +277,27 @@ def _ledge_mesh(near: float = 70.0, far: float = 70.0) -> CollisionMesh:
     return CollisionMesh([v for p in parts for v in p[0]], [f for p in parts for f in p[1]])
 
 
+def test_one_region_on_two_meshes_gets_its_own_tables_through_map_tables() -> None:
+    wide = positionalexam.positional_config(_training(mesh=_ledge_mesh(), batch=32, holdout=True))
+    narrow = positionalexam.positional_config(_training(mesh=_ledge_mesh(near=80.0, far=20.0), batch=32, holdout=True))
+    first, second = map_tables(wide), map_tables(narrow)
+    assert not np.array_equal(np.asarray(first.routes), np.asarray(second.routes))
+    assert np.array_equal(np.asarray(first.routes), np.asarray(map_tables(wide).routes))
+
+
+def test_the_tables_cache_key_names_the_mesh_of_each_region() -> None:
+    # Two meshes can give identical region tables (same areas, sight and floors, different walls): the key still
+    # tells them apart, so they never share hull heights or routes.
+    config = positionalexam.positional_config(_training(mesh=_ledge_mesh(), batch=32, holdout=True))
+    other = positionalexam.positional_config(_training(mesh=_ledge_mesh(near=80.0, far=20.0), batch=32, holdout=True))
+    maps = tuple(config.maps())
+    assert config.region_sources is not None
+    assert other.region_sources is not None
+    key = _maps_fingerprint(maps, config.region_sources)
+    assert key != _maps_fingerprint(maps, other.region_sources)
+    assert key == _maps_fingerprint(maps, config.region_sources)
+
+
 def test_a_start_over_a_ledge_is_not_standable_on_a_mesh_map_and_no_scenario_starts_there() -> None:
     config = positionalexam.positional_config(_training(mesh=_ledge_mesh(), batch=32, holdout=True))
     kinds = jnp.arange(32) % len(positionalexam.KINDS)
@@ -294,8 +316,13 @@ def test_a_start_beside_a_ledge_is_drawn_again_so_no_start_falls_on_the_first_st
     config = positionalexam.positional_config(_training(mesh=_ledge_mesh(near=80.0, far=20.0), batch=32, holdout=True))
     kinds = jnp.arange(32) % len(positionalexam.KINDS)
     state, obs, setups = positionalexam.reset_counted(jax.random.key(5), config, kinds)
-    assert int(np.asarray(setups.unmet).sum()) == 0
+    # With the links the mesh really allows, the cover areas on the drop side hang over the drop and their links are
+    # gone, so a few episodes find no valid setup in every draw and keep the last walk drawn. Every start stands.
+    unmet = int(np.asarray(setups.unmet).sum())
+    assert unmet <= 4
     assert int(np.asarray(setups.rejected).sum()) > 0
+    standing = np.asarray(positionalexam.standing(state, state.motors.position[:, :1]))[:, 0]
+    assert standing.all()
     stepped = level0env.step(state, scripted_positional(obs, jax.random.key(0)))
     before = np.asarray(state.motors.position)[:, 0, 2]
     after = np.asarray(stepped.state.motors.position)[:, 0, 2]

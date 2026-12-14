@@ -83,6 +83,7 @@ Every exam metric has a plain label, a one-line description and a better directi
 | `fire_on_target` | Shots on target at fire time | ↑ | Share of the rounds fired in sight at the moving target that the simulator scored as hits |
 | `bad_reload_seconds` | Badly timed gun seconds in sight | ↓ | Mean seconds per episode of avoidable bad gun timing with the enemy in sight: the firing time of the rounds a reload begun with rounds still in the clip threw away, and the time empty with no reload begun. Move-and-shoot only, on the full gun model |
 | `lead` | Lead on moving targets | ↑ | Degrees the view is ahead of the moving target, mean over the steps where it moved (observed only: bullets are hitscan) |
+| `sight_after_hold_over_limit` | Peeks over the sight limit after the hold | ↓ | Share of ordered peeks that failed or left the bot in the target's sight longer than the limit after the hold (per kind: `KIND gait only`) |
 | `exposed_seconds` | Seconds in sight | ↓ | Mean seconds the bot stood in the target's line of sight (per kind: `KIND scenario only`) |
 | `success` | Throws on target | ↑ | Share of grenade throws that went off close to the target (per kind: `KIND throws only`) |
 | `error` | Landing error | ↓ | Mean distance in map units from where the grenade went off to the target (per kind: `KIND throws only`) |

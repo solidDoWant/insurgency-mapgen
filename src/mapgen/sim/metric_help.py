@@ -127,6 +127,14 @@ FAMILIES: Final[tuple[Family, ...]] = (
         "higher",
     ),
     Family(
+        "sight_after_hold_over_limit",
+        "Peeks over the sight limit after the hold",
+        "Share of ordered peeks that failed or left the bot in the target's sight longer than the limit"
+        " after the hold{scope}",
+        "lower",
+        ", {kind} gait only",
+    ),
+    Family(
         "exposed_seconds",
         "Seconds in sight",
         "Mean seconds the bot stood in the target's line of sight{scope}",
