@@ -357,6 +357,10 @@ class Level0Config:
     # so it never plays (the target's weapon plays where opponents shoot, in level 1). Off: every episode plays
     # `weapon`, racked, for `episode_seconds`.
     weapon_draw: bool = False
+    # With `draws_weapon`: the held-out weapon (`level0draw.DrawConfig.held_out`) every episode's learner plays, in
+    # place of its draw. The factors, the target's draw and every other key stay as the draw makes them, so the exam
+    # of a held-out weapon differs from the training draw's in the weapon alone. None: the drawn weapon.
+    exam_weapon: str | None = None
     # The hit group the learner's view line is taken to aim at (a scripted bot aims at the chest centre).
     aim_group: str = "chest"
     # Give each episode an urgency, the level-0 command's weight of time against risk: a number in [0, 1] (0: take
@@ -397,11 +401,17 @@ class Level0Config:
                 f"a run with orders has no tactic terms in its reward; remove {named} from reward_weights"
             )
 
+    def _check_exam_weapon(self) -> None:
+        if self.exam_weapon is not None and self.exam_weapon not in level0weapons.held_out():
+            held = list(level0weapons.held_out())
+            raise Level0EnvError(f"exam_weapon must be one of {held}, not {self.exam_weapon!r}")
+
     def __post_init__(self) -> None:
         if self.episode_loadout and not self.target_health:
             raise Level0EnvError("episode_loadout needs target_health")
         if self.weapon_draw and not self.episode_loadout:
             raise Level0EnvError("weapon_draw needs episode_loadout")
+        self._check_exam_weapon()
         if sorted(self.knob_ranges) != sorted(KNOBS):
             raise Level0EnvError(f"knob_ranges must name exactly {list(KNOBS)}")
         for name, (low, high) in self.knob_ranges.items():
@@ -461,6 +471,8 @@ class Level0Config:
         episode plays a drawn gun (`draws_weapon`), which starts unracked and cannot fire before its rack time."""
         if not self.draws_weapon:
             return self.episode_seconds
+        if self.exam_weapon is not None:
+            return self.episode_seconds + level0weapons.rack_seconds(self.exam_weapon)
         return self.episode_seconds + level0weapons.mean_rack_seconds()
 
     @property
@@ -1542,7 +1554,11 @@ def _weapon_draws(config: Level0Config, key: jax.Array) -> tuple[tuple[Any, Any]
     """Each episode's learner and target (weapon index, factors) with `weapon_draw`, else None."""
     if not config.draws_weapon:
         return None
-    return level0weapons.draws(jax.random.fold_in(key, WEAPON_STREAM), config.batch)
+    own, target = level0weapons.draws(jax.random.fold_in(key, WEAPON_STREAM), config.batch)
+    if config.exam_weapon is not None:
+        index = jnp.full_like(own[0], level0weapons.catalogue_index(config.exam_weapon))
+        own = (index, own[1])
+    return own, target
 
 
 def _gun_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> dict[str, Any]:
