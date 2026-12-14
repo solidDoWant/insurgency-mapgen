@@ -486,6 +486,9 @@ class TrainConfig(BaseModel):
     # health, so this turns that on too) and show the bot its own ammo and its read of the target's armour: the input
     # grows by `LOADOUT_FEATURES`, so a run with it does not load a checkpoint without. Off by default.
     episode_loadout: bool = False
+    # With `episode_loadout` and a gun: each episode plays a weapon drawn from the pool of `mapgen.sim.level0draw`,
+    # perturbed (`Level0Config.weapon_draw`), and the bot reads that gun's stat vector. Off by default.
+    weapon_draw: bool = False
     # Draw each episode's urgency (`Level0Config.urgency`): the bot sees it, every stage's `time` reward term is
     # multiplied by it, and the positional stage gets a time term (`reward_positional_time`). The input grows by
     # `URGENCY_FEATURES`, so a run with it does not load a checkpoint without. Off by default.
@@ -1282,6 +1285,7 @@ class Trainer:
             weapon_lowering=c.weapon_lowering,
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
+            weapon_draw=c.weapon_draw,
             urgency=c.urgency,
             orders=c.orders,
             order_stage="movement" if c.stage == "movement" else "aim",
@@ -1326,6 +1330,7 @@ class Trainer:
             weapon_lowering=c.weapon_lowering,
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
+            weapon_draw=c.weapon_draw,
             urgency=c.urgency,
             orders=c.orders,
             order_stage="movement" if c.stage == "movement" else "aim",
@@ -1411,6 +1416,7 @@ class Trainer:
             weapon_lowering=c.weapon_lowering,
             episode_loadout=c.episode_loadout,
             target_health=c.episode_loadout,
+            weapon_draw=c.weapon_draw,
             urgency=c.urgency,
             orders=c.orders,
             order_stage="movement" if c.stage == "movement" else "aim",

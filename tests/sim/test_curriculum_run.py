@@ -269,3 +269,15 @@ def test_a_level0_run_with_orders_trains_every_stage_on_the_order_input(tmp_path
         sidecar = json.loads((folder / "checkpoints" / f"step-{step:08d}.fingerprint.json").read_text())
         assert sidecar["layout"]["order_interface"] == 1
         assert sidecar["layout"]["observation"]["orders"] is True
+
+
+@pytest.mark.xdist_group("curriculum_run")
+def test_a_level0_run_with_the_weapon_draw_plays_the_drawn_gun_on_the_gun_stages(tmp_path: Path) -> None:
+    folder = tmp_path / "weapon_draw"
+    folder.mkdir()
+    (folder / "source.yaml").write_text(CONFIG + "episode_loadout: true\nweapon_draw: true\n", encoding="utf-8")
+    run = train_curriculum(folder, config=folder / "source.yaml")
+    assert len(run.results) == 5
+    for step in (10, 14, 18):
+        sidecar = json.loads((folder / "checkpoints" / f"step-{step:08d}.fingerprint.json").read_text())
+        assert sidecar["layout"]["observation"]["weapon_draw"] == "drawn_gun", step
