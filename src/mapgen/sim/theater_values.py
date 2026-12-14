@@ -26,6 +26,13 @@ The rows of `weapon_ak74` were added without a new report: its ammunition rows a
 ``545x39``), and its weapon rows come from the reports of the last full run, with ``spread_frac_lean`` as that run's
 `weapon_aks74u` row reads it. Regenerate the file from fresh reports to replace them.
 
+The rows of the 45 weapons that only the TUG theater defines (the weapons of `mapgen.sim.guns.TUG_TIMES` that the stock
+theater lacks) were added the same way: `document` ran on the stock report and a `theater-records` report of
+``theater_tug_39_default_checkpoint.theater`` with the TUG weapon content, and only the rows of those weapons were
+kept. The recorded theater hashes and every other row are unchanged. Their stock cells are ``absent`` (the stock report
+does not read ``spread_frac_lean``, so `document` writes ``not_read`` there). Regenerate the file from fresh reports
+to replace the splice.
+
 ``python -m mapgen.sim.theater_values <page>`` rewrites the table in ``<page>`` from the committed
 `VALUES_FILE`; ``make docs-check`` runs it and fails when the page changes.
 """

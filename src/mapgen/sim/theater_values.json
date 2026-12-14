@@ -20165,7 +20165,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_acr/ballistics/spread_frac_lean",
@@ -20301,7 +20301,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_ak12u/ballistics/spread_frac_lean",
@@ -20932,7 +20932,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_c96carbine/ballistics/spread_frac_lean",
@@ -21068,7 +21068,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_car15/ballistics/spread_frac_lean",
@@ -21204,7 +21204,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_cm901/ballistics/spread_frac_lean",
@@ -21340,7 +21340,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_colt9mm/ballistics/spread_frac_lean",
@@ -21476,7 +21476,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_dragunovsvu/ballistics/spread_frac_lean",
@@ -21612,7 +21612,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_f2000/ballistics/spread_frac_lean",
@@ -21913,7 +21913,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_famas/ballistics/spread_frac_lean",
@@ -22049,7 +22049,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_g33/ballistics/spread_frac_lean",
@@ -22185,7 +22185,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_g36c/ballistics/spread_frac_lean",
@@ -22486,7 +22486,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_hk417/ballistics/spread_frac_lean",
@@ -22622,7 +22622,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_honeybadger/ballistics/spread_frac_lean",
@@ -22758,7 +22758,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_krissvector/ballistics/spread_frac_lean",
@@ -23059,7 +23059,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_l85a2/ballistics/spread_frac_lean",
@@ -23195,7 +23195,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_m107/ballistics/spread_frac_lean",
@@ -23496,7 +23496,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_m16a1/ballistics/spread_frac_lean",
@@ -23797,7 +23797,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_m1918bar/ballistics/spread_frac_lean",
@@ -24098,7 +24098,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_m1asocom16/ballistics/spread_frac_lean",
@@ -24234,7 +24234,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_m1garand/ballistics/spread_frac_lean",
@@ -24370,7 +24370,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_m240/ballistics/spread_frac_lean",
@@ -25005,7 +25005,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_m4a1sopmod/ballistics/spread_frac_lean",
@@ -25314,7 +25314,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_m60/ballistics/spread_frac_lean",
@@ -25467,7 +25467,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_mac10/ballistics/spread_frac_lean",
@@ -25603,7 +25603,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_mg42/ballistics/spread_frac_lean",
@@ -26069,7 +26069,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_mk46/ballistics/spread_frac_lean",
@@ -26704,7 +26704,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_mp5a4/ballistics/spread_frac_lean",
@@ -26840,7 +26840,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_mp7/ballistics/spread_frac_lean",
@@ -26976,7 +26976,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_ots33/ballistics/spread_frac_lean",
@@ -27112,7 +27112,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_p90/ballistics/spread_frac_lean",
@@ -27248,7 +27248,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_pecheneg/ballistics/spread_frac_lean",
@@ -27384,7 +27384,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_ppsh41/ballistics/spread_frac_lean",
@@ -27685,7 +27685,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_sandstorm_m110/ballistics/spread_frac_lean",
@@ -27821,7 +27821,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_sandstorm_sig_mcx/ballistics/spread_frac_lean",
@@ -27957,7 +27957,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_scar/ballistics/spread_frac_lean",
@@ -28093,7 +28093,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_scarl/ballistics/spread_frac_lean",
@@ -28229,7 +28229,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_sig553/ballistics/spread_frac_lean",
@@ -28530,7 +28530,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_spectre/ballistics/spread_frac_lean",
@@ -28666,7 +28666,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_sr25/ballistics/spread_frac_lean",
@@ -28802,7 +28802,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_sten/ballistics/spread_frac_lean",
@@ -29103,7 +29103,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_steyraug/ballistics/spread_frac_lean",
@@ -29239,7 +29239,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_stg44/ballistics/spread_frac_lean",
@@ -29375,7 +29375,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_svd/ballistics/spread_frac_lean",
@@ -29511,7 +29511,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_thompson/ballistics/spread_frac_lean",
@@ -29985,7 +29985,7 @@
       "key": "ballistics/spread_frac_lean",
       "section": "weapons",
       "stock": {
-        "state": "not_read"
+        "state": "absent"
       },
       "tug": {
         "key": "weapons/weapon_uzi/ballistics/spread_frac_lean",
