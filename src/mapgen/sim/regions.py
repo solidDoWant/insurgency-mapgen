@@ -352,12 +352,16 @@ class RegionSource:
 
 def held_out_maps(names: Collection[str] | None = None) -> frozenset[str]:
     """The maps the bot training regions hold out: the pinned set, or, for an explicit list of `names`, the
-    seeded split of that list."""
+    pinned maps among them (the seeded split of the list when it holds none of them, or only them)."""
     if names is None:
         return REGION_HELD_OUT_MAPS
-    from mapgen.sim.calibrate import HELD_OUT, SPLIT_SEED, split  # noqa: PLC0415 - heavy import, needed only here
+    pinned = REGION_HELD_OUT_MAPS & set(names)
+    if pinned and set(names) - pinned:
+        return frozenset(pinned)
+    from mapgen.sim.calibrate import HELD_OUT, SPLIT_SEED  # noqa: PLC0415 - heavy import, needed only here
 
-    return frozenset(split(sorted(names), SPLIT_SEED, HELD_OUT)[1])
+    order = [str(n) for n in np.random.default_rng(SPLIT_SEED).permutation(sorted(names))]
+    return frozenset(order[: min(HELD_OUT, max(len(order) - 1, 0))])
 
 
 def _region(

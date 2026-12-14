@@ -13,6 +13,7 @@ import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import regions as regions_module
+from mapgen.sim.calibrate import HELD_OUT, SPLIT_SEED, split
 from mapgen.sim.level0env import Level0Config, reset, rollout, scores, scripted_policy
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
@@ -97,9 +98,12 @@ def test_each_pinned_held_out_set_equals_the_seeded_split_it_replaces() -> None:
 
 
 def test_adding_a_corpus_map_does_not_change_the_held_out_maps() -> None:
-    before = held_out_maps()
-    assert held_out_maps() == before
-    assert not set(WORKSHOP_MAPS) & (set(STOCK_MAPS) | before | CALIBRATION_HELD_OUT_MAPS)
+    grown = [*STOCK_MAPS, *WORKSHOP_MAPS]
+    assert held_out_maps(grown) == held_out_maps(list(STOCK_MAPS)) == REGION_HELD_OUT_MAPS
+    assert held_out_maps() == REGION_HELD_OUT_MAPS
+    twelve = [n for n in STOCK_MAPS if n != "buhriz_coop"]
+    assert split([*twelve, *WORKSHOP_MAPS], SPLIT_SEED, HELD_OUT)[1] == sorted(CALIBRATION_HELD_OUT_MAPS)
+    assert not set(WORKSHOP_MAPS) & (set(STOCK_MAPS) | REGION_HELD_OUT_MAPS | CALIBRATION_HELD_OUT_MAPS)
 
 
 def test_a_region_has_height_differences_and_stairs() -> None:
