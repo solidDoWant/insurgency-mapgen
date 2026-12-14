@@ -82,6 +82,19 @@ LEAN_DEAD: Final = 0.01
 LEAN_GAIN: Final = 1.0101
 
 
+# The recoil number keys of a weapon and the engine's default for a key the theater leaves unset
+# (`weaponDefinition_t::Clear`).
+NUMBER_DEFAULTS: Final[dict[str, float]] = {
+    "recoil/recoil_punch_additive_factor": 1.0,
+    "recoil/recoil_punch_additive_max": 0.0,
+    "recoil/recoil_rest_rate": 3.0,
+    "recoil/recoil_additional_rest_per_shot": 0.0,
+    "recoil/recoil_rest_max_shots": -1.0,
+    "recoil/recoil_rest_delay": 0.0,
+    "recoil/recoil_shot_reset_time": 0.2,
+}
+
+
 class WeightFactors(NamedTuple):
     """The `Recoil*FracByWeight` curves of a weapon, each read at the weight the player carries."""
 
@@ -124,9 +137,9 @@ def _range(values: dict[str, Any], key: str) -> list[float]:
     return [float(got[0]), float(got[-1])]
 
 
-def _number(values: dict[str, Any], key: str, default: float) -> float:
+def _number(values: dict[str, Any], key: str) -> float:
     entry = values.get(key)
-    return float(entry["value"]) if entry is not None else default
+    return float(entry["value"]) if entry is not None else NUMBER_DEFAULTS[key]
 
 
 def _gun_replaced(weapon: str) -> float:
@@ -172,13 +185,13 @@ def table_of(
         vertical=jnp.asarray(_range(values, "recoil/recoil_vertical_range"), f),
         lateral=jnp.asarray(_range(values, "recoil/recoil_lateral_range"), f),
         aim_punch=jnp.asarray(_range(values, "recoil/recoil_aim_punch"), f),
-        additive_factor=f(_number(values, "recoil/recoil_punch_additive_factor", 1.0)),
-        additive_max=f(_number(values, "recoil/recoil_punch_additive_max", 0.0)),
-        rest_rate=f(_number(values, "recoil/recoil_rest_rate", 3.0)),
-        rest_add=f(_number(values, "recoil/recoil_additional_rest_per_shot", 0.0)),
-        rest_max_shots=f(_number(values, "recoil/recoil_rest_max_shots", -1.0)),
-        rest_delay=f(_number(values, "recoil/recoil_rest_delay", 0.0)),
-        reset_time=f(_number(values, "recoil/recoil_shot_reset_time", 0.2)),
+        additive_factor=f(_number(values, "recoil/recoil_punch_additive_factor")),
+        additive_max=f(_number(values, "recoil/recoil_punch_additive_max")),
+        rest_rate=f(_number(values, "recoil/recoil_rest_rate")),
+        rest_add=f(_number(values, "recoil/recoil_additional_rest_per_shot")),
+        rest_max_shots=f(_number(values, "recoil/recoil_rest_max_shots")),
+        rest_delay=f(_number(values, "recoil/recoil_rest_delay")),
+        reset_time=f(_number(values, "recoil/recoil_shot_reset_time")),
         spread=f(cone),
         replaced=f(replaced_turn(cycle) if cycle is not None else _gun_replaced(weapon)),
         by_weight=None if weight is None else weight_factors(values, weight),
@@ -276,6 +289,7 @@ __all__ = [
     "KICK_REPLACED",
     "MAX_SHOTS",
     "MOVE_FULL_SPEED",
+    "NUMBER_DEFAULTS",
     "RecoilState",
     "RecoilTable",
     "WeightFactors",

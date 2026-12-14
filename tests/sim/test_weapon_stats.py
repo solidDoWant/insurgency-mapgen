@@ -1,0 +1,806 @@
+"""The weapon stat table read from a theater, and the stat vector of a configured weapon."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from mapgen.analyze.output import dumps
+from mapgen.build import theater as theater_files
+from mapgen.sim import weapon_stats as ws
+
+# The base file holds the ball round; the entry file imports it into the AP round, whose damage curve has other
+# distances, so the AP curve must replace the imported one whole.
+BASE = """
+"theater"
+{
+    "ammo"
+    {
+        "test_ball"
+        {
+            "damage"
+            {
+                "0" "100"
+                "4000" "40"
+            }
+            "penetrationpower"
+            {
+                "0" "500"
+                "8000" "50"
+            }
+            "damagehitgroups"
+            {
+                "HITGROUP_HEAD" "2"
+                "HITGROUP_CHEST" "1"
+                "HITGROUP_STOMACH" "1"
+            }
+        }
+    }
+}
+"""
+
+THEATER = """
+"#base" "base.theater"
+"theater"
+{
+    "weapons"
+    {
+        "weapon_base"
+        {
+            "IsBase" "1"
+            "weapon_type" "ballistic"
+            "recoil"
+            {
+                "recoil_vertical_range" "2 4"
+                "recoil_lateral_range" "-1 1.5"
+                "recoil_aim_punch" "0.4 0.6"
+            }
+        }
+        "weapon_testrifle"
+        {
+            "import" "weapon_base"
+            "weapon_class" "rifle_automatic_fire"
+            "rounds_per_minute" "600"
+            "fov"
+            {
+                "fov_plr_ironsight" "-20"
+            }
+            "ballistics"
+            {
+                "spread" "0.2 0.3 0.4"
+                "FireModes" "semi, full"
+            }
+            "recoil"
+            {
+                "recoil_rest_rate" "6"
+                "RecoilCrouchFracByWeight"
+                {
+                    "0" "1"
+                    "400" "0.9"
+                    "640" "0.8"
+                }
+            }
+            "ammo_clip"
+            {
+                "ammo_type" "test_ball"
+                "clip_max_rounds" "30"
+                "clip_default" "4"
+            }
+        }
+        "weapon_testsmg"
+        {
+            "import" "weapon_base"
+            "weapon_class" "smg"
+            "rounds_per_minute" "900"
+            "fov"
+            {
+                "fov_plr_ironsight" "-10"
+            }
+            "ballistics"
+            {
+                "spread" "0.5 0.5"
+                "FireModes"
+                {
+                    "0" "full"
+                }
+            }
+            "ammo_clip"
+            {
+                "ammo_type" "test_ball"
+                "clip_max_rounds" "20"
+                "clip_default" "3"
+            }
+        }
+        "weapon_testpump"
+        {
+            "import" "weapon_base"
+            "weapon_class" "shotgun"
+            "ballistics"
+            {
+                "spread" "2 2"
+                "FireModes" "semi"
+                "singleReload" "1"
+            }
+            "ammo_clip"
+            {
+                "ammo_type" "test_ball"
+                "clip_max_rounds" "6"
+                "clip_default" "24"
+            }
+        }
+        "weapon_testauto"
+        {
+            "import" "weapon_base"
+            "weapon_class" "shotgun"
+            "rounds_per_minute" "300"
+            "ballistics"
+            {
+                "spread" "2 2"
+                "FireModes" "semi, full"
+            }
+            "ammo_clip"
+            {
+                "ammo_type" "test_ball"
+                "clip_max_rounds" "8"
+                "clip_default" "5"
+            }
+        }
+        "weapon_m4a1"
+        {
+            "import" "weapon_base"
+            "weapon_class" "rifle_automatic_fire"
+            "rounds_per_minute" "750"
+            "ballistics"
+            {
+                "spread" "0.2 0.2"
+                "FireModes" "semi, full"
+            }
+            "ammo_clip"
+            {
+                "ammo_type" "test_ball"
+                "clip_max_rounds" "30"
+                "clip_default" "4"
+            }
+        }
+        "weapon_testknife"
+        {
+            "weapon_class" "melee"
+            "weapon_type" "melee"
+            "ammo_clip"
+            {
+                "ammo_type" "test_unused"
+                "clip_max_rounds" "-1"
+            }
+        }
+        "weapon_m14"
+        {
+            "import" "weapon_base"
+            "weapon_class" "rifle_controlled_fire"
+            "rounds_per_minute" "710"
+            "ballistics"
+            {
+                "spread" "0.1 0.1"
+                "FireModes" "semi"
+            }
+            "ammo_clip"
+            {
+                "ammo_type" "test_ball"
+                "clip_max_rounds" "20"
+                "clip_default" "3"
+            }
+        }
+        "weapon_m1a1"
+        {
+            "import" "weapon_base"
+            "weapon_class" "rifle_controlled_fire"
+            "rounds_per_minute" "600"
+            "ballistics"
+            {
+                "spread" "0.3 0.3"
+                "FireModes" "semi"
+            }
+            "ammo_clip"
+            {
+                "ammo_type" "test_ball"
+                "clip_max_rounds" "15"
+                "clip_default" "3"
+            }
+        }
+    }
+    "ammo"
+    {
+        "test_ap"
+        {
+            "import" "test_ball"
+            "damage"
+            {
+                "0" "60"
+                "2000" "50"
+            }
+        }
+        "test_unused"
+        {
+            "damage"
+            {
+                "0" "10"
+            }
+        }
+    }
+    "weapon_upgrades"
+    {
+        "optic_test"
+        {
+            "upgrade_slot" "optics"
+            "optics_fov_override"
+            {
+                "fov_wpn_scope" "30"
+                "weapon_testrifle"
+                {
+                    "fov_wpn_scope" "20"
+                }
+            }
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testrifle"
+                "weapon" "weapon_testsmg"
+            }
+        }
+        "magazine_test"
+        {
+            "upgrade_slot" "magazine"
+            "magsize_override" "45"
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testrifle"
+            }
+        }
+        "ammo_ap_test"
+        {
+            "upgrade_slot" "ammo"
+            "ammo_type_override" "test_ap"
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testrifle"
+            }
+        }
+        "ammo_slug_test"
+        {
+            "upgrade_slot" "ammo"
+            "ammo_type_override" "test_ap"
+            "excluded_upgrades"
+            {
+                "0" "magazine_test"
+            }
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testrifle"
+            }
+        }
+        "perk_quick_reload"
+        {
+            "upgrade_slot" "aesthetic"
+            "reload_speed" "1.5"
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testsmg"
+                "weapon" "weapon_testpump"
+            }
+        }
+        "weapon_mod_speed_reload"
+        {
+            "upgrade_slot" "aesthetic"
+            "reload_speed" "2.0"
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testsmg"
+            }
+        }
+        "skin_fast_test"
+        {
+            "upgrade_slot" "aesthetic"
+            "reload_speed" "1.5"
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testsmg"
+            }
+        }
+        "underbarrel_test"
+        {
+            "upgrade_slot" "underbarrel"
+            "attach_weapon" "weapon_testlauncher"
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testrifle"
+            }
+        }
+        "compensator_test"
+        {
+            "upgrade_slot" "barrel"
+            "lock_slot" "underbarrel"
+            "recoil_vertical_frac" "0.5"
+            "allowed_weapons"
+            {
+                "weapon" "weapon_testrifle"
+            }
+        }
+        "magazine_everywhere_test"
+        {
+            "upgrade_slot" "magazine"
+            "magsize_override" "60"
+        }
+    }
+    "player_gear"
+    {
+        "sec_light_armor"
+        {
+            "penetration_power_loss" "100"
+            "damagehitgroups"
+            {
+                "HITGROUP_CHEST" "0.5"
+                "HITGROUP_STOMACH" "0.5"
+                "HITGROUP_HEAD" "1"
+            }
+        }
+        "sec_heavy_armor"
+        {
+            "penetration_power_loss" "300"
+            "damagehitgroups"
+            {
+                "HITGROUP_CHEST" "0.2"
+                "HITGROUP_STOMACH" "0.2"
+                "HITGROUP_HEAD" "1"
+            }
+        }
+    }
+    "player_settings"
+    {
+        "damage"
+        {
+            "DamageHitgroups"
+            {
+                "HITGROUP_HEAD" "1"
+                "HITGROUP_CHEST" "1"
+                "HITGROUP_STOMACH" "1"
+                "HITGROUP_LEFTLEG" "0.5"
+            }
+        }
+    }
+}
+"""
+
+LAYOUT = (
+    "class_rifle_automatic_fire",
+    "class_rifle_controlled_fire",
+    "class_smg",
+    "class_lmg",
+    "class_sniper_rifle",
+    "class_shotgun",
+    "class_pistol",
+    "class_launcher",
+    "damage_chest_none_10",
+    "damage_chest_none_500",
+    "damage_chest_none_1000",
+    "damage_chest_none_2000",
+    "damage_chest_none_4000",
+    "damage_chest_none_8000",
+    "damage_chest_light_10",
+    "damage_chest_light_500",
+    "damage_chest_light_1000",
+    "damage_chest_light_2000",
+    "damage_chest_light_4000",
+    "damage_chest_light_8000",
+    "damage_chest_heavy_10",
+    "damage_chest_heavy_500",
+    "damage_chest_heavy_1000",
+    "damage_chest_heavy_2000",
+    "damage_chest_heavy_4000",
+    "damage_chest_heavy_8000",
+    "damage_head_10",
+    "damage_head_4000",
+    "fire_cycle",
+    "magazine",
+    "spare_magazines",
+    "reload_empty",
+    "reload_tactical",
+    "spread",
+    "recoil_vertical_lo",
+    "recoil_vertical_hi",
+    "recoil_lateral_lo",
+    "recoil_lateral_hi",
+    "recoil_aim_punch_lo",
+    "recoil_aim_punch_hi",
+    "recoil_additive_factor",
+    "recoil_rest_rate",
+    "recoil_rest_per_shot",
+    "recoil_rest_delay",
+    "recoil_reset_time",
+    "recoil_crouch_at_200",
+    "recoil_crouch_at_400",
+    "recoil_crouch_at_640",
+    "aimed_zoom",
+    "rack",
+    "fire_semi",
+    "fire_full",
+    "chamber",
+    "drop_partial",
+    "projectile_travels",
+    "projectile_muzzle_speed",
+    "projectile_gravity",
+    "projectile_pellets",
+    "payload_blast",
+    "payload_detonate_damage",
+    "payload_detonate_radius",
+    "payload_detonate_penetration_radius",
+    "payload_arming_distance",
+    "payload_dud",
+    "payload_impact_damage",
+    "payload_smoke",
+    "payload_incendiary",
+    "payload_flash",
+    "carriage_underbarrel",
+    "carriage_switch_to",
+    "carriage_switch_back",
+    "carriage_ammo_shared",
+    "carriage_one_shot",
+    "carriage_reloadable",
+    "carriage_rounds_carried",
+    "cycling_automatic",
+    "cycling_semi",
+    "cycling_burst",
+    "cycling_burst_count",
+    "cycling_burst_delay",
+    "cycling_bolt",
+    "cycling_pump",
+    "cycling_round_by_round",
+    "cycling_closed_bolt",
+)
+
+
+def _theater(text: str = THEATER) -> theater_files.Theater:
+    files = {"default.theater": text.encode("latin-1"), "base.theater": BASE.encode("latin-1")}
+    return theater_files.load(files.get, "default.theater")
+
+
+@pytest.fixture(scope="module")
+def doc() -> dict[str, Any]:
+    return ws.table(_theater())
+
+
+def _at(vector: np.ndarray, name: str) -> float:
+    return float(vector[ws.LAYOUT.index(name)])
+
+
+def _raw(doc: dict[str, Any], weapon: str, upgrades: list[str] | None = None) -> dict[str, float]:
+    return ws.raw_values(doc, ws.configure(doc, weapon, upgrades or []))
+
+
+def _log_scaled(x: float, lo: float, hi: float) -> float:
+    return 2 * (math.log1p(x) - math.log1p(lo)) / (math.log1p(hi) - math.log1p(lo)) - 1
+
+
+def test_the_layout_names_every_value_in_order() -> None:
+    assert ws.LAYOUT == LAYOUT
+    assert ws.ARMOUR_LAYOUT == ("armour_chest", "armour_stomach", "armour_head")
+
+
+def test_an_upgrade_changes_the_magazine_and_the_aimed_zoom(doc: dict[str, Any]) -> None:
+    bare = _raw(doc, "weapon_testrifle")
+    upgraded = _raw(doc, "weapon_testrifle", ["magazine_test", "optic_test"])
+    assert bare["magazine"] == 30
+    assert upgraded["magazine"] == 45
+    # Iron sights: 90 - 20 = 70 degrees aimed; the optic: its scope FOV of 20 degrees for this weapon.
+    assert bare["aimed_zoom"] == pytest.approx(1 / math.tan(math.radians(35)))
+    assert upgraded["aimed_zoom"] == pytest.approx(1 / math.tan(math.radians(10)))
+    # The magazine range over the table is the pump's 6 to the upgraded rifle's 45.
+    assert doc["scales"]["magazine"] == {"kind": "log1p", "lo": 6.0, "hi": 45.0}
+    plain = ws.vector(doc, "weapon_testrifle")
+    both = ws.vector(doc, "weapon_testrifle", ["magazine_test", "optic_test"])
+    assert _at(plain, "magazine") == pytest.approx(_log_scaled(30, 6, 45), abs=1e-6)
+    assert _at(both, "magazine") == pytest.approx(1.0)
+    assert _at(both, "aimed_zoom") == pytest.approx(1.0)
+    assert _at(plain, "aimed_zoom") < _at(both, "aimed_zoom")
+
+
+def test_an_optic_takes_its_scope_for_the_weapon_or_else_its_own(doc: dict[str, Any]) -> None:
+    assert _raw(doc, "weapon_testrifle", ["optic_test"])["aimed_zoom"] == pytest.approx(1 / math.tan(math.radians(10)))
+    assert _raw(doc, "weapon_testsmg", ["optic_test"])["aimed_zoom"] == pytest.approx(1 / math.tan(math.radians(15)))
+
+
+def test_an_ammo_override_changes_the_damage_samples(doc: dict[str, Any]) -> None:
+    ball = ws.vector(doc, "weapon_testrifle")
+    ap = ws.vector(doc, "weapon_testrifle", ["ammo_ap_test"])
+    # The ball round from the base file: 100 health at 10 units, 40 at 4000.
+    assert _at(ball, "damage_chest_none_10") == pytest.approx(1.0)
+    assert _at(ball, "damage_chest_none_4000") == pytest.approx(40 / 100 * 2 - 1)
+    # The AP round's own curve, 60 at 0 and 50 at 2000, replaces the imported one: 50 at 4000, not 40.
+    assert _at(ap, "damage_chest_none_10") == pytest.approx(60 / 100 * 2 - 1)
+    assert _at(ap, "damage_chest_none_2000") == pytest.approx(50 / 100 * 2 - 1)
+    assert _at(ap, "damage_chest_none_4000") == pytest.approx(50 / 100 * 2 - 1)
+    # Head: twice the chest, capped at full health.
+    assert _at(ap, "damage_head_4000") == pytest.approx(1.0)
+
+
+def test_armour_scales_chest_damage_and_stops_a_bullet_without_the_power(doc: dict[str, Any]) -> None:
+    ball = ws.vector(doc, "weapon_testrifle")
+    # Light armour halves the chest hit: 40 at 4000 units becomes 20.
+    assert _at(ball, "damage_chest_light_4000") == pytest.approx(20 / 100 * 2 - 1)
+    # Penetration power 500 at 0 falls to 50 at 8000; heavy armour's loss of 300 stops it from about 5,000 units.
+    assert _at(ball, "damage_chest_heavy_8000") == pytest.approx(-1.0)
+    assert _at(ball, "damage_chest_heavy_10") > -1.0
+
+
+def test_the_armour_vector_holds_the_hit_group_factors(doc: dict[str, Any]) -> None:
+    np.testing.assert_allclose(ws.armour_vector(doc, "sec_light_armor"), [0.0, 0.0, 1.0])
+    np.testing.assert_allclose(ws.armour_vector(doc, "sec_heavy_armor"), [-0.6, -0.6, 1.0], atol=1e-6)
+    np.testing.assert_allclose(ws.armour_vector(doc, None), [1.0, 1.0, 1.0])
+
+
+def test_a_weapon_without_its_own_reloads_takes_the_class_stand_in(doc: dict[str, Any]) -> None:
+    # The smg is in no stand-in list: the interim table gives it the measured ump45's reloads and rack.
+    assert ws.stand_in(doc, "weapon_testsmg") == ws.INTERIM_STAND_INS["smg"] == "weapon_ump45"
+    smg = _raw(doc, "weapon_testsmg")
+    assert (smg["reload_empty"], smg["reload_tactical"], smg["rack"]) == (2.546, 2.546, 1.1718)
+    assert smg["spare_magazines"] == 3
+
+
+def test_the_kit_stand_in_comes_before_the_class_one(doc: dict[str, Any]) -> None:
+    # The m1a1's class would give the m4a1; the kits' stand-in is the ump45.
+    assert ws.stand_in(doc, "weapon_m1a1") == "weapon_ump45"
+    m1a1 = _raw(doc, "weapon_m1a1")
+    assert (m1a1["reload_empty"], m1a1["reload_tactical"], m1a1["rack"]) == (2.546, 2.546, 1.1718)
+
+
+def test_a_stand_in_fills_only_the_fields_a_weapon_lacks(doc: dict[str, Any]) -> None:
+    # The m14 has its own empty reload and rack; its tactical reload and chamber come from the m4a1.
+    played = ws.gun(doc, ws.configure(doc, "weapon_m14"))
+    assert (played.empty, played.tactical, played.chamber, played.rack) == (3.015, 2.843, False, 1.5)
+    m14 = _raw(doc, "weapon_m14")
+    assert (m14["reload_empty"], m14["reload_tactical"], m14["rack"]) == (3.015, 2.843, 1.5)
+    assert _at(ws.vector(doc, "weapon_m14"), "chamber") == -1.0
+
+
+def test_the_theater_gives_cycle_magazine_and_spares_and_the_measured_row_the_reloads(doc: dict[str, Any]) -> None:
+    # The measured m4a1 row carries 3 spares at 740 rounds a minute; this theater gives 4 at 750.
+    m4 = ws.gun(doc, ws.configure(doc, "weapon_m4a1"))
+    assert (m4.cycle, m4.magazine, m4.spares) == (60 / 750, 30, 4)
+    assert (m4.tactical, m4.empty, m4.rack) == (2.843, 2.843, 2.25)
+    assert _raw(doc, "weapon_m4a1")["spare_magazines"] == 4.0
+
+
+def test_a_theater_that_loads_a_measured_weapon_the_other_way_is_refused() -> None:
+    text = THEATER.replace('"spread" "0.2 0.2"', '"spread" "0.2 0.2"\n                "singleReload" "1"')
+    assert text != THEATER
+    with pytest.raises(ws.WeaponStatsError, match="different ways"):
+        ws.table(_theater(text))
+
+
+def test_a_magazine_fed_shotgun_reloads_by_magazine(doc: dict[str, Any]) -> None:
+    # Its class stand-in, the m590, loads round by round; without singleReload it takes a magazine stand-in.
+    assert not ws.single_reload(doc, "weapon_testauto")
+    assert ws.stand_in(doc, "weapon_testauto") == ws.INTERIM_BY_FEED[False] == "weapon_m4a1"
+    played = ws.gun(doc, ws.configure(doc, "weapon_testauto"))
+    assert (played.round_by_round, played.magazine, played.spares) == (False, 8, 5)
+    auto = _raw(doc, "weapon_testauto")
+    assert (auto["reload_empty"], auto["reload_tactical"], auto["spare_magazines"]) == (2.843, 2.843, 5.0)
+    assert auto["fire_cycle"] == pytest.approx(60 / 300)
+
+
+def test_a_round_by_round_weapon_takes_the_stand_in_cycle_and_loading_times(doc: dict[str, Any]) -> None:
+    # The pump has no rounds_per_minute: the m590's measured cycle, loading times and rack.
+    pump = _raw(doc, "weapon_testpump")
+    assert pump["fire_cycle"] == 0.9201
+    assert pump["reload_empty"] == pytest.approx(1.125 + 0.7343 * 5)
+    assert pump["reload_tactical"] == pytest.approx(1.125 + 0.7343 * 5)
+    assert pump["rack"] == 2.1718
+    # Its 24 spares are loose rounds, not magazines.
+    assert pump["spare_magazines"] == 0.0
+    # A reload upgrade speeds up magazine reloads only, as the simulator plays it.
+    assert _raw(doc, "weapon_testpump", ["perk_quick_reload"])["reload_empty"] == pump["reload_empty"]
+
+
+def test_reload_upgrades_divide_the_reloads_and_speed_reload_drops_the_magazine(doc: dict[str, Any]) -> None:
+    quick = _raw(doc, "weapon_testsmg", ["perk_quick_reload"])
+    speed = _raw(doc, "weapon_testsmg", ["weapon_mod_speed_reload"])
+    assert (quick["reload_empty"], quick["reload_tactical"]) == (2.546 / 1.5, 2.546 / 1.5)
+    assert (speed["reload_empty"], speed["reload_tactical"]) == (2.546 / 2, 2.546 / 2)
+    assert _at(ws.vector(doc, "weapon_testsmg", ["perk_quick_reload"]), "drop_partial") == -1.0
+    assert _at(ws.vector(doc, "weapon_testsmg", ["weapon_mod_speed_reload"]), "drop_partial") == 1.0
+
+
+def test_a_reload_speed_the_simulator_does_not_play_changes_nothing(doc: dict[str, Any]) -> None:
+    # A weapon skin that loads faster is legal, and the simulator plays its weapon at the stock reload.
+    assert ws.configure(doc, "weapon_testsmg", ["skin_fast_test"]).reload_upgrades == ()
+    np.testing.assert_array_equal(
+        ws.vector(doc, "weapon_testsmg", ["skin_fast_test"]), ws.vector(doc, "weapon_testsmg")
+    )
+
+
+def test_spread_and_recoil_come_from_the_simulator_recoil_table(doc: dict[str, Any]) -> None:
+    rifle = _raw(doc, "weapon_testrifle")
+    # The first of the three spread angles, as the simulator reads it.
+    assert rifle["spread"] == pytest.approx(0.2)
+    got = [rifle[f"recoil_{n}_{e}"] for n in ("vertical", "lateral", "aim_punch") for e in ("lo", "hi")]
+    assert got == pytest.approx([2.0, 4.0, -1.0, 1.5, 0.4, 0.6])
+    # The rest rate the theater sets, and the engine's defaults for the rest.
+    assert rifle["recoil_rest_rate"] == 6.0
+    assert rifle["recoil_additive_factor"] == 1.0
+    assert rifle["recoil_reset_time"] == pytest.approx(0.2)
+
+
+def test_recoil_curves_are_read_at_fixed_carried_weights(doc: dict[str, Any]) -> None:
+    rifle = _raw(doc, "weapon_testrifle")
+    assert [rifle[f"recoil_crouch_at_{w}"] for w in ws.RECOIL_WEIGHTS] == pytest.approx([0.95, 0.9, 0.8])
+    # A curve the theater leaves empty is 1.
+    smg = _raw(doc, "weapon_testsmg")
+    assert [smg[f"recoil_crouch_at_{w}"] for w in ws.RECOIL_WEIGHTS] == [1.0, 1.0, 1.0]
+
+
+def test_the_class_one_hot_and_fire_flags_come_from_the_theater(doc: dict[str, Any]) -> None:
+    smg = ws.vector(doc, "weapon_testsmg")
+    hot = [name for name in ws.LAYOUT if name.startswith("class_") and _at(smg, name) == 1.0]
+    assert hot == ["class_smg"]
+    assert (_at(smg, "fire_semi"), _at(smg, "fire_full")) == (-1.0, 1.0)
+    rifle = ws.vector(doc, "weapon_testrifle")
+    assert (_at(rifle, "fire_semi"), _at(rifle, "fire_full")) == (1.0, 1.0)
+    assert _raw(doc, "weapon_testsmg")["fire_cycle"] == pytest.approx(60 / 900)
+
+
+def test_the_mechanic_descriptors_are_in_the_layout_and_zero(doc: dict[str, Any]) -> None:
+    configured = ws.configure(doc, "weapon_testrifle", ["underbarrel_test"])
+    assert configured.underbarrel == "weapon_testlauncher"
+    vector = ws.vector(doc, "weapon_testrifle", ["underbarrel_test"])
+    for block, names in ws.DESCRIPTOR_BLOCKS:
+        for name in names:
+            assert _at(vector, f"{block}_{name}") == 0.0
+    assert len(vector) == len(ws.LAYOUT) == len(set(ws.LAYOUT))
+
+
+def test_an_upgrade_without_vector_keys_changes_nothing(doc: dict[str, Any]) -> None:
+    np.testing.assert_array_equal(
+        ws.vector(doc, "weapon_testrifle", ["compensator_test"]), ws.vector(doc, "weapon_testrifle")
+    )
+
+
+def test_an_illegal_configuration_is_refused(doc: dict[str, Any]) -> None:
+    with pytest.raises(ws.WeaponStatsError, match="does not fit"):
+        ws.configure(doc, "weapon_testsmg", ["magazine_test"])
+    # Only firearms are in the table.
+    with pytest.raises(ws.WeaponStatsError, match="no firearm"):
+        ws.configure(doc, "weapon_testknife")
+    with pytest.raises(ws.WeaponStatsError, match="no upgrade"):
+        ws.configure(doc, "weapon_testrifle", ["optic_missing"])
+    # An empty allowed_weapons list fits no weapon.
+    with pytest.raises(ws.WeaponStatsError, match="does not fit"):
+        ws.configure(doc, "weapon_testrifle", ["magazine_everywhere_test"])
+    with pytest.raises(ws.WeaponStatsError, match="same slot"):
+        ws.configure(doc, "weapon_testsmg", ["perk_quick_reload", "weapon_mod_speed_reload"])
+    with pytest.raises(ws.WeaponStatsError, match="locks the slot"):
+        ws.configure(doc, "weapon_testrifle", ["underbarrel_test", "compensator_test"])
+    with pytest.raises(ws.WeaponStatsError, match="excludes"):
+        ws.configure(doc, "weapon_testrifle", ["magazine_test", "ammo_slug_test"])
+    ws.configure(doc, "weapon_testrifle", ["magazine_test", "ammo_ap_test", "optic_test", "compensator_test"])
+
+
+def test_the_scales_cover_legal_pairs_of_upgrades(doc: dict[str, Any]) -> None:
+    configured = {(c.weapon, c.magazine, c.ammo, c.scope_fov) for c in ws.configurations(doc)}
+    # The magazine and the AP round together, and the magazine and the optic together.
+    assert ("weapon_testrifle", 45, "test_ap", 0.0) in configured
+    assert ("weapon_testrifle", 45, "test_ball", 20.0) in configured
+    assert all("skin_fast_test" not in c.upgrades for c in ws.configurations(doc))
+
+
+def test_the_table_regenerates_byte_identically(tmp_path: Path) -> None:
+    assert ws.table_json(_theater()) == ws.table_json(_theater())
+    loaded = ws.table(_theater())
+    assert loaded["schema_version"] == ws.SCHEMA_VERSION
+    # The firearms only: the knife is left out, and so is its round.
+    assert sorted(loaded["weapons"]) == [
+        "weapon_m14",
+        "weapon_m1a1",
+        "weapon_m4a1",
+        "weapon_testauto",
+        "weapon_testpump",
+        "weapon_testrifle",
+        "weapon_testsmg",
+    ]
+    # Only the rounds a weapon or an upgrade uses, and only the three hit groups the vector reads.
+    assert sorted(loaded["ammo"]) == ["test_ap", "test_ball"]
+    assert sorted(loaded["player"]) == [f"damage/damagehitgroups/hitgroup_{g}" for g in ("chest", "head", "stomach")]
+    assert "compensator_test" in loaded["upgrades"]
+
+
+def _reordered(text: str, sections: tuple[str, ...] = ("weapons", "ammo", "weapon_upgrades")) -> str:
+    """`text` with the definitions of each of `sections`, and the weapons of each ``allowed_weapons`` list, in
+    reverse order."""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if line.strip() == '"allowed_weapons"':
+            end = lines.index(line.replace('"allowed_weapons"', "}"), i)
+            lines[i + 2 : end] = reversed(lines[i + 2 : end])
+    for section in sections:
+        start = lines.index(f'    "{section}"') + 2
+        end = lines.index("    }", start)
+        blocks: list[list[str]] = []
+        for line in lines[start:end]:
+            starts = line.startswith('        "') and not line.startswith("         ")
+            if starts and (not blocks or blocks[-1][-1] == "        }"):
+                blocks.append([])
+            blocks[-1].append(line)
+        lines[start:end] = [line for block in reversed(blocks) for line in block]
+    return "\n".join(lines)
+
+
+def test_a_reordered_theater_gives_the_same_bytes() -> None:
+    reordered = _reordered(THEATER)
+    assert reordered != THEATER
+    assert sorted(reordered.split("\n")) == sorted(THEATER.split("\n"))
+
+    # Only the hash of the merged theater, which names the source text, may differ.
+    def stats(theater: theater_files.Theater) -> bytes:
+        return dumps({k: v for k, v in ws.table(theater).items() if k != "theater"})
+
+    assert stats(_theater(reordered)) == stats(_theater())
+
+
+def test_a_nearly_constant_range_counts_as_constant(doc: dict[str, Any]) -> None:
+    def flagged(lo: float, hi: float) -> bool:
+        scales = {**doc["scales"], "spread": {"kind": "log1p", "lo": lo, "hi": hi}}
+        return "spread" in ws.constant_scales({**doc, "scales": scales})
+
+    # A spread of a thousandth of the size or less would stretch a rounding difference over -1 to 1.
+    assert flagged(1.0, 1.0003)
+    assert flagged(1000.0, 1001.0)
+    assert not flagged(1000.0, 1001.5)
+    assert flagged(0.0, 0.0)
+
+
+def test_regeneration_refuses_a_slot_that_always_reads_zero(tmp_path: Path) -> None:
+    # The small theater sets no rest delay, so that value is the same for every weapon.
+    (tmp_path / "default.theater").write_text(THEATER, encoding="latin-1")
+    (tmp_path / "base.theater").write_text(BASE, encoding="latin-1")
+    assert "recoil_rest_delay" in ws.constant_scales(ws.table(_theater()))
+    assert ws.main([str(tmp_path / "default.theater"), str(tmp_path / "out.json")]) == 1
+    assert not (tmp_path / "out.json").exists()
+
+
+def test_the_fingerprint_follows_the_layout_and_the_scales(doc: dict[str, Any]) -> None:
+    other = {**doc, "scales": {**doc["scales"], "magazine": {"kind": "log1p", "lo": 6.0, "hi": 46.0}}}
+    assert ws.fingerprint(doc) == ws.fingerprint(dict(doc))
+    assert ws.fingerprint(doc) != ws.fingerprint(other)
+    assert doc["layout"] == {"version": ws.LAYOUT_VERSION, "weapon": list(LAYOUT), "armour": list(ws.ARMOUR_LAYOUT)}
+
+
+def test_the_table_holds_no_theater_text(doc: dict[str, Any]) -> None:
+    def leaves(node: object) -> list[object]:
+        if isinstance(node, dict):
+            return [x for v in node.values() for x in leaves(v)]
+        if isinstance(node, list):
+            return [x for v in node for x in leaves(v)]
+        return [node]
+
+    text = [v for v in leaves({k: v for k, v in doc.items() if k != "theater"}) if isinstance(v, str)]
+    assert all(" " not in v for v in text)
+    assert "#weapon" not in "".join(text)
+
+
+def test_every_vector_of_the_committed_table_is_within_bounds() -> None:
+    doc = ws.load()
+    # The committed scales are what regeneration writes for the committed table.
+    assert json.loads(dumps({"scales": ws.scales(doc)}))["scales"] == doc["scales"]
+    assert ws.constant_scales(doc) == []
+    count = 0
+    for configured in ws.configurations(doc):
+        vector = ws.vector(doc, configured.weapon, configured.upgrades)
+        assert np.all(np.abs(vector) <= 1.5), configured
+        count += 1
+    for item in [None, *sorted(doc["gear"])]:
+        assert np.all(np.abs(ws.armour_vector(doc, item)) <= 1.5)
+    # The firearms of the TUG theater: grenades, melee, explosives, the healthkit and the defibrillator are not.
+    assert len(doc["weapons"]) == 110
+    assert {w["class"] for w in doc["weapons"].values()} == set(ws.CLASSES)
+    assert count > 2 * len(doc["weapons"])
