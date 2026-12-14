@@ -18,6 +18,7 @@ VERSIONS = {
     "ladders": model_versions.LADDERS_VERSION,
     "turn_aim_limits": model_versions.TURN_AIM_LIMITS_VERSION,
     "weapon_lowering": model_versions.WEAPON_LOWERING_VERSION,
+    "pickup": model_versions.PICKUP_VERSION,
 }
 
 
