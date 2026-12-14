@@ -363,7 +363,7 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
     out.update(_ladder_counts(episodes))
     out.update(_order_scores(episodes))
     out["reach_radius"] = REACH_RADIUS
-    if with_blocks or any("gait" in e or "ladders" in e for e in episodes):
+    if with_blocks or any("gait" in e for e in episodes):
         out["schema_version"] = float(SCHEMA_VERSION)
     ranged = ranges.summarise(
         [ranges.RangeEpisode(e["start_distance"], reached=e["reached"]) for e in episodes if "start_distance" in e],
