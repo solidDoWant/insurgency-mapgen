@@ -11,7 +11,7 @@ import jax
 import numpy as np
 import pytest
 
-from mapgen.sim import loadout, weapon_stats
+from mapgen.sim import loadout
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.features import Features
 from mapgen.sim.guns import GUNS, Gun
@@ -202,15 +202,6 @@ def test_the_measured_tug_weapons_play_with_their_measured_reloads_and_racks() -
     racks = report_block()["racks"]
     assert isinstance(racks, dict)
     assert not set(weapons) & set(racks)
-
-
-def test_a_tug_only_weapon_keeps_its_class_stand_in_times() -> None:
-    doc = weapon_stats.load()
-    weapon = "weapon_acr"
-    assert weapon not in TUG_MEASURED
-    played = weapon_stats.gun(doc, weapon_stats.configure(doc, weapon))
-    source = GUNS["weapon_m4a1"]
-    assert (played.empty, played.tactical, played.rack) == (source.empty, source.tactical, source.rack)
 
 
 def test_the_rack_times_of_the_golden_weapons_are_their_measured_ready_times_after_a_give_and_a_resupply() -> None:

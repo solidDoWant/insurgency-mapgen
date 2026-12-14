@@ -45,13 +45,12 @@ def test_sampler_draws_from_the_stock_classes_of_each_team() -> None:
     assert set(loadout.stock_classes("insurgents")) == INSURGENT_CLASSES
 
 
-def test_stand_ins_cover_every_kit_primary_without_reloads() -> None:
+def test_every_kit_primary_has_reloads_and_a_measured_weapon_takes_no_stand_in() -> None:
     block = report_block()
     reloads = block["reloads"]
     assert isinstance(reloads, dict)
     for weapon in ("weapon_fal", "weapon_sks", "weapon_aks74u", "weapon_m1a1", "weapon_mp40"):
-        assert weapon in reloads
-        assert reloads[weapon]["status"] == "stand-in"
+        assert weapon not in reloads
     for weapon in kit_primaries():
         gun = kit_guns([weapon])[0]
         if not gun.round_by_round:

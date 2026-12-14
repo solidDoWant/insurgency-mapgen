@@ -20,7 +20,7 @@ Sources of the filled values:
 * ``choice``: ``next_magazine.rule`` (one rule for every weapon in the measurement).
 * ``rack``: ``rack[]`` with variant ``wait``, source ``give``: the ready time of the weapon's first draw after
   the game gives it. The five first measured weapons took it from ``tests/fixtures/engine_golden.json``
-  (``rack.<weapon>.give.wait.ready``, stock theater). The 19 weapons of `TUG_TIMES` have the reloads and the
+  (``rack.<weapon>.give.wait.ready``, stock theater). The weapons of `TUG_TIMES` have the reloads and the
   rack of the operator's TUG theater run (``/workspace/ops-logs/3143/``); under TUG the SMGs do not rack, so
   their rack is their redraw. `weapon_m590` and `weapon_m40a1` keep their stock-theater rack. A weapon with no
   measured rack keeps ``None`` and plays with a stand-in's (`mapgen.sim.kits.rack_stand_ins`); with racking on, a
@@ -153,10 +153,14 @@ def _measured(**fields: Any) -> Gun:
 # The empty reload, the tactical reload and the rack (``give``, ``wait``, ``ready``) of the weapons that the
 # operator measured with the TUG theater (8 engine checks, their build ids and builders listed at
 # https://github.com/solidDoWant/insurgency-mapgen/issues/3143#issuecomment-7688949946;
-# files ``/workspace/ops-logs/3143/check-1..8/``). The TUG-only weapons were measured later and are not used yet.
+# files ``/workspace/ops-logs/3143/check-1..8/``), and of the 45 TUG-only weapons that were measured later with the
+# TUG weapon content installed (``/workspace/ops-logs/3143/tug/check-tug1..6/``). The weapon names are the theater's
+# (the theater defines ``weapon_m107`` in lower case; the engine compares names without case).
 # The reloads equal the stock theater's, and the base reload is not scaled by the theater's ``reload_speed``
 # (only `with_upgrade` scales it). The SMGs do not rack under TUG (the rack is the redraw), unlike the stock
-# theater, where `weapon_ump45` and `weapon_mp5` racked in 1.1718 s and `weapon_sterling` in 2.6718 s. A
+# theater, where `weapon_ump45` and `weapon_mp5` racked in 1.1718 s and `weapon_sterling` in 2.6718 s.
+# `weapon_c96carbine` and `weapon_sten` measured the rack ready before the redraw ready (a negative extra): they do
+# not rack, and their rack is the redraw. A
 # `chamber` of False is the tactical reload of a weapon that gives no extra round, as the first measured weapons.
 TUG_TIMES: Final[Mapping[str, tuple[float, float, float]]] = {
     "weapon_ak74": (2.281, 2.281, 2.1875),
@@ -178,6 +182,51 @@ TUG_TIMES: Final[Mapping[str, tuple[float, float, float]]] = {
     "weapon_mp5": (2.343, 2.343, 0.6562),
     "weapon_sterling": (3.218, 2.453, 0.7343),
     "weapon_ump45": (2.546, 2.546, 0.6562),
+    "weapon_acr": (2.312, 2.312, 2.1406),
+    "weapon_ak12u": (2.046, 2.046, 1.9687),
+    "weapon_c96carbine": (2.265, 2.265, 1.0156),
+    "weapon_car15": (2.281, 2.281, 1.5468),
+    "weapon_cm901": (2.703, 2.703, 2.25),
+    "weapon_colt9mm": (2.703, 2.703, 0.7187),
+    "weapon_dragunovsvu": (2.343, 2.343, 2.2812),
+    "weapon_f2000": (2.906, 2.906, 2.25),
+    "weapon_m107": (2.734, 2.734, 1.5),
+    "weapon_famas": (2.0, 2.0, 1.8281),
+    "weapon_g33": (2.234, 2.234, 1.8125),
+    "weapon_g36c": (2.312, 2.312, 2.1406),
+    "weapon_hk417": (2.703, 2.703, 2.25),
+    "weapon_honeybadger": (2.703, 2.703, 2.25),
+    "weapon_krissvector": (2.109, 2.109, 0.625),
+    "weapon_l85a2": (2.843, 2.843, 2.25),
+    "weapon_m16a1": (2.281, 2.281, 1.5468),
+    "weapon_m1918bar": (4.921, 3.546, 2.4062),
+    "weapon_m1asocom16": (2.14, 2.14, 1.5),
+    "weapon_m1garand": (2.171, 3.593, 1.875),
+    "weapon_m240": (9.281, 7.187, 2.6093),
+    "weapon_m4a1sopmod": (2.703, 2.703, 2.25),
+    "weapon_m60": (9.281, 7.187, 2.6093),
+    "weapon_mac10": (4.203, 2.437, 0.75),
+    "weapon_mg42": (6.906, 6.156, 3.1406),
+    "weapon_mk46": (4.765, 5.906, 2.6093),
+    "weapon_mp5a4": (1.296, 1.296, 0.5468),
+    "weapon_mp7": (2.015, 2.015, 0.8437),
+    "weapon_ots33": (3.218, 2.453, 0.7343),
+    "weapon_p90": (2.343, 2.343, 0.6562),
+    "weapon_pecheneg": (9.281, 7.187, 2.6093),
+    "weapon_ppsh41": (4.171, 3.078, 0.6875),
+    "weapon_sandstorm_m110": (2.812, 2.812, 2.25),
+    "weapon_sandstorm_sig_mcx": (2.89, 2.89, 2.1875),
+    "weapon_scar": (2.703, 2.703, 2.25),
+    "weapon_scarl": (3.296, 3.296, 2.25),
+    "weapon_sig553": (2.171, 2.171, 2.0468),
+    "weapon_spectre": (1.171, 1.171, 0.8437),
+    "weapon_sr25": (3.015, 3.015, 1.9062),
+    "weapon_sten": (2.437, 2.437, 0.8593),
+    "weapon_steyraug": (2.328, 2.328, 1.5),
+    "weapon_stg44": (2.234, 2.234, 1.8125),
+    "weapon_svd": (2.281, 2.281, 1.6406),
+    "weapon_thompson": (3.781, 2.453, 0.7187),
+    "weapon_uzi": (4.203, 2.437, 0.75),
 }
 
 # The engine-measured fields of each weapon the puppet measured, and nothing else: the theater holds the fire
@@ -244,6 +293,51 @@ _DRAWS: Final[Mapping[str, float]] = {
     "weapon_m249": 0.9062,
     "weapon_rpk": 0.9375,
     "weapon_ak74": 0.7187,
+    "weapon_acr": 0.6093,
+    "weapon_ak12u": 0.7187,
+    "weapon_c96carbine": 1.0156,
+    "weapon_car15": 0.7343,
+    "weapon_cm901": 0.7187,
+    "weapon_colt9mm": 0.7187,
+    "weapon_dragunovsvu": 0.7343,
+    "weapon_f2000": 0.7187,
+    "weapon_m107": 0.7187,
+    "weapon_famas": 0.7187,
+    "weapon_g33": 0.7187,
+    "weapon_g36c": 0.6093,
+    "weapon_hk417": 0.7187,
+    "weapon_honeybadger": 0.7187,
+    "weapon_krissvector": 0.625,
+    "weapon_l85a2": 0.7187,
+    "weapon_m16a1": 0.7343,
+    "weapon_m1918bar": 0.8125,
+    "weapon_m1asocom16": 0.7343,
+    "weapon_m1garand": 1.2031,
+    "weapon_m240": 0.9062,
+    "weapon_m4a1sopmod": 0.7187,
+    "weapon_m60": 0.9062,
+    "weapon_mac10": 0.75,
+    "weapon_mg42": 0.9062,
+    "weapon_mk46": 0.9062,
+    "weapon_mp5a4": 0.5468,
+    "weapon_mp7": 0.8437,
+    "weapon_ots33": 0.7343,
+    "weapon_p90": 0.6562,
+    "weapon_pecheneg": 0.9062,
+    "weapon_ppsh41": 0.6875,
+    "weapon_sandstorm_m110": 1.2187,
+    "weapon_sandstorm_sig_mcx": 1.2187,
+    "weapon_scar": 0.7187,
+    "weapon_scarl": 0.7187,
+    "weapon_sig553": 0.7187,
+    "weapon_spectre": 0.8437,
+    "weapon_sr25": 0.7187,
+    "weapon_sten": 0.8593,
+    "weapon_steyraug": 0.4843,
+    "weapon_stg44": 0.7187,
+    "weapon_svd": 0.6875,
+    "weapon_thompson": 0.7187,
+    "weapon_uzi": 0.75,
 }
 MEASURED.update({weapon: replace(gun, draw=_DRAWS[weapon]) for weapon, gun in MEASURED.items() if weapon in _DRAWS})
 

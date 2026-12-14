@@ -189,8 +189,13 @@ def test_the_numpy_core_with_the_switch_on_takes_read_health_and_kills_at_zero()
 
 @pytest.mark.parametrize("theater", ["stock", "tug"])
 def test_every_weapon_of_the_gun_table_has_a_damage_curve_and_hit_group_factors(theater: str) -> None:
-
-    table = bh.damage_table(sorted(GUNS), theater)
+    weapons = sorted(GUNS)
+    if theater == "stock":
+        # The stock theater has no definition of the TUG-only weapons.
+        values = tv.load()
+        weapons = [w for w in weapons if bd.ammo_curve(values, w, "stock")]
+        assert len(GUNS) - len(weapons) == 45
+    table = bh.damage_table(weapons, theater)
     assert (table.damages > 0).all()
     assert (table.factors > 0).all()
 
@@ -199,5 +204,6 @@ def test_every_weapon_of_the_gun_table_has_a_damage_curve_and_hit_group_factors(
 def test_every_weapon_with_tug_times_has_a_damage_curve_in_the_theater_values(theater: str) -> None:
     values = tv.load()
     missing = [w for w in sorted(TUG_TIMES) if not bd.ammo_curve(values, w, theater)]
-    assert missing == []
+    # The stock theater lacks the TUG-only weapons and nothing else.
+    assert len(missing) == (45 if theater == "stock" else 0)
     assert set(TUG_TIMES) <= set(tv.GUN_WEAPONS)

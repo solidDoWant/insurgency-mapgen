@@ -1,0 +1,100 @@
+"""The 45 weapons that only the TUG theater defines play with the reloads and racks the operator measured."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+import pytest
+
+from mapgen.sim import weapon_stats as ws
+from mapgen.sim.guns import GUNS
+
+# The operator's measurement of the TUG-only weapons (empty reload, tactical reload, rack ready of the first
+# draw, redraw ready), copied from the measurement summary, not read from the gun table.
+MEASURED_TIMES: Mapping[str, tuple[float, float, float, float]] = {
+    "weapon_acr": (2.312, 2.312, 2.1406, 0.6093),
+    "weapon_ak12u": (2.046, 2.046, 1.9687, 0.7187),
+    "weapon_c96carbine": (2.265, 2.265, 0.8437, 1.0156),
+    "weapon_car15": (2.281, 2.281, 1.5468, 0.7343),
+    "weapon_cm901": (2.703, 2.703, 2.25, 0.7187),
+    "weapon_colt9mm": (2.703, 2.703, 0.7187, 0.7187),
+    "weapon_dragunovsvu": (2.343, 2.343, 2.2812, 0.7343),
+    "weapon_f2000": (2.906, 2.906, 2.25, 0.7187),
+    "weapon_m107": (2.734, 2.734, 1.5, 0.7187),
+    "weapon_famas": (2.0, 2.0, 1.8281, 0.7187),
+    "weapon_g33": (2.234, 2.234, 1.8125, 0.7187),
+    "weapon_g36c": (2.312, 2.312, 2.1406, 0.6093),
+    "weapon_hk417": (2.703, 2.703, 2.25, 0.7187),
+    "weapon_honeybadger": (2.703, 2.703, 2.25, 0.7187),
+    "weapon_krissvector": (2.109, 2.109, 0.625, 0.625),
+    "weapon_l85a2": (2.843, 2.843, 2.25, 0.7187),
+    "weapon_m16a1": (2.281, 2.281, 1.5468, 0.7343),
+    "weapon_m1918bar": (4.921, 3.546, 2.4062, 0.8125),
+    "weapon_m1asocom16": (2.14, 2.14, 1.5, 0.7343),
+    "weapon_m1garand": (2.171, 3.593, 1.875, 1.2031),
+    "weapon_m240": (9.281, 7.187, 2.6093, 0.9062),
+    "weapon_m4a1sopmod": (2.703, 2.703, 2.25, 0.7187),
+    "weapon_m60": (9.281, 7.187, 2.6093, 0.9062),
+    "weapon_mac10": (4.203, 2.437, 0.75, 0.75),
+    "weapon_mg42": (6.906, 6.156, 3.1406, 0.9062),
+    "weapon_mk46": (4.765, 5.906, 2.6093, 0.9062),
+    "weapon_mp5a4": (1.296, 1.296, 0.5468, 0.5468),
+    "weapon_mp7": (2.015, 2.015, 0.8437, 0.8437),
+    "weapon_ots33": (3.218, 2.453, 0.7343, 0.7343),
+    "weapon_p90": (2.343, 2.343, 0.6562, 0.6562),
+    "weapon_pecheneg": (9.281, 7.187, 2.6093, 0.9062),
+    "weapon_ppsh41": (4.171, 3.078, 0.6875, 0.6875),
+    "weapon_sandstorm_m110": (2.812, 2.812, 2.25, 1.2187),
+    "weapon_sandstorm_sig_mcx": (2.89, 2.89, 2.1875, 1.2187),
+    "weapon_scar": (2.703, 2.703, 2.25, 0.7187),
+    "weapon_scarl": (3.296, 3.296, 2.25, 0.7187),
+    "weapon_sig553": (2.171, 2.171, 2.0468, 0.7187),
+    "weapon_spectre": (1.171, 1.171, 0.8437, 0.8437),
+    "weapon_sr25": (3.015, 3.015, 1.9062, 0.7187),
+    "weapon_sten": (2.437, 2.437, 0.6718, 0.8593),
+    "weapon_steyraug": (2.328, 2.328, 1.5, 0.4843),
+    "weapon_stg44": (2.234, 2.234, 1.8125, 0.7187),
+    "weapon_svd": (2.281, 2.281, 1.6406, 0.6875),
+    "weapon_thompson": (3.781, 2.453, 0.7187, 0.7187),
+    "weapon_uzi": (4.203, 2.437, 0.75, 0.75),
+}
+
+# These two read a rack ready before the redraw ready: no rack, so the rack is the redraw.
+NO_RACK = {"weapon_c96carbine", "weapon_sten"}
+
+
+def test_there_are_45_tug_only_weapons() -> None:
+    assert len(MEASURED_TIMES) == 45
+
+
+@pytest.mark.parametrize("weapon", sorted(MEASURED_TIMES))
+def test_a_tug_only_weapon_plays_with_its_measured_reloads_and_rack(weapon: str) -> None:
+    empty, tactical, rack, redraw = MEASURED_TIMES[weapon]
+    gun = GUNS[weapon]
+    assert gun.empty == empty
+    assert gun.tactical == tactical
+    assert gun.rack == (redraw if weapon in NO_RACK else rack)
+    assert gun.draw == redraw
+    assert gun.missing() == ()
+
+
+@pytest.mark.parametrize("weapon", sorted(MEASURED_TIMES))
+def test_the_played_gun_of_a_tug_only_weapon_takes_no_stand_in_value(weapon: str) -> None:
+    empty, tactical, rack, redraw = MEASURED_TIMES[weapon]
+    doc = ws.load()
+    played = ws.gun(doc, ws.configure(doc, weapon))
+    assert (played.empty, played.tactical) == (empty, tactical)
+    assert played.rack == (redraw if weapon in NO_RACK else rack)
+
+
+@pytest.mark.parametrize("weapon", ["weapon_m1garand", "weapon_mk46"])
+def test_a_tactical_reload_longer_than_the_empty_one_is_kept_as_measured(weapon: str) -> None:
+    gun = GUNS[weapon]
+    assert gun.empty is not None
+    assert gun.tactical is not None
+    assert gun.tactical > gun.empty
+
+
+def test_a_negative_rack_extra_is_no_rack() -> None:
+    for weapon in NO_RACK:
+        assert GUNS[weapon].rack == GUNS[weapon].draw
