@@ -1600,15 +1600,21 @@ def test_a_grenade_try_waits_for_a_clear_station_before_it_goes_there() -> None:
     )
     grenade = (SOURCEMOD / "mapgen_grenade.inc").read_text()
     body = _function_body(grenade, "bool GrenadeWaitClear(int client, float now)")
-    assert "if (!GrenadeKind(g_tryKind[t]))" in body
-    assert "bool near = GrenadeNear(g_tryStation[t]);" in body
+    assert "if (!GrenadeKind(g_tryKind[t]) && !ReloadPressThrows(t))" in body
+    assert (
+        "bool near = GrenadeNear(g_tryStation[t], false,"
+        " ReloadPressThrows(t) ? RELOAD_PRESS_CLEAR : MEASURE_GRENADE_CLEAR);" in body
+    )
     assert "if (near && waited < MEASURE_GRENADE_CLEAR_LIMIT)" in body
     assert body.index("if (near && waited < MEASURE_GRENADE_CLEAR_LIMIT)") < body.index(
         "mapgen_puppet measure_clear uid=%d weapon=%s seconds=%.4f clear=%d"
     )
-    near = _function_body(grenade, "bool GrenadeNear(const float point[3], bool grenadesOnly = false)")
+    near = _function_body(
+        grenade,
+        "bool GrenadeNear(const float point[3], bool grenadesOnly = false, float radius = MEASURE_GRENADE_CLEAR)",
+    )
     assert 'StrContains(name, "grenade_") != 0 && (grenadesOnly || !GrenadeFireName(name))' in near
-    assert "GetVectorDistance(origin, point) <= MEASURE_GRENADE_CLEAR" in near
+    assert "GetVectorDistance(origin, point) <= radius" in near
     assert "g_grenadeClearSince = -1.0;" in _function_body(grenade, "void GrenadeAddTries()")
     readme = (SOURCEMOD / "README.md").read_text()
     assert "`mapgen_puppet measure_clear uid=U weapon=W seconds=S clear=C`" in readme
@@ -1650,7 +1656,10 @@ def test_a_death_try_sees_the_fire_of_an_incendiary_that_burns_as_its_grenade() 
     burning = "bool burning = detonated && GrenadeNear(g_grenadePointKnown ? g_grenadePoint : g_grenadeBody, true);"
     assert burning in death
     assert "fire = GrenadeFires() > g_grenadeFiresBefore || burning ? 1 : 0;" in death
-    near = _function_body(grenade, "bool GrenadeNear(const float point[3], bool grenadesOnly = false)")
+    near = _function_body(
+        grenade,
+        "bool GrenadeNear(const float point[3], bool grenadesOnly = false, float radius = MEASURE_GRENADE_CLEAR)",
+    )
     assert 'StrContains(name, "grenade_") != 0 && (grenadesOnly || !GrenadeFireName(name))' in near
 
 
@@ -1860,7 +1869,8 @@ def test_the_last_try_of_each_step_logs_the_step_with_its_status_and_reason() ->
         ' "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot",'
         ' "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage",'
         ' "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup",'
-        ' "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim"};' in measure
+        ' "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim",'
+        ' "reload_fire", "reload_throw", "sprint_throw", "sprint_reload"};' in measure
     )
     of = _function_body(measure, "int MeasureStepOf(int kind, int input)")
     assert "return MEASURE_STEP_RELOAD + input;" in of
