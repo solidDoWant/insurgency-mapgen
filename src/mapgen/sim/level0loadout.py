@@ -1,19 +1,25 @@
 """The shooter's ammo and the target's armour of a level-0 episode, and what the learner sees of them.
 
 Each episode draws the shooter's ammo (the damage curve and hit-group factors of one of the theater's kit
-primaries) and the target's armour class from the episode's key. The shooter knows its own ammo exactly. It sees the
-target's armour class only through a noisy glance: the chance of reading the wrong class grows with the range. The
-target's ammo is never observed.
+primaries) and the target's armour class from the episode's key. The shooter knows its own weapon exactly. It sees
+the target's armour class only through a noisy glance: the chance of reading the wrong class grows with the range.
+The target's ammo is never observed.
+
+The learner never reads a weapon or armour name or index. It reads the weapon's stat vector and the armour vector
+of the class it reads (`mapgen.sim.weapon_stats.vector` and `armour_vector` on the committed stat table), so a gun
+it has not trained with reads as its stats.
 """
 
 from __future__ import annotations
 
+from functools import cache
 from typing import Any, Final
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
-from mapgen.sim import kits
+from mapgen.sim import kits, weapon_stats
 
 # The armour classes the stock theater models, and the `player_gear` item each stands for ("none": no armour).
 # The theater has no helmet item.
@@ -34,6 +40,33 @@ _GLANCE_STREAM: Final = 3
 def ammo_types() -> list[str]:
     """The ammo each episode may draw: the primaries of the stock class kits, as the weapon of each."""
     return kits.kit_primaries()
+
+
+@cache
+def weapon_vectors() -> np.ndarray:
+    """The stat vector of each weapon of `ammo_types()`, one row each, in `weapon_stats.LAYOUT` order."""
+    doc = weapon_stats.load()
+    # The first call may come while a step is traced; the table is constant, so compute it as plain numbers.
+    with jax.ensure_compile_time_eval():
+        return np.stack([weapon_stats.vector(doc, weapon) for weapon in ammo_types()])
+
+
+@cache
+def armour_vectors() -> np.ndarray:
+    """The armour vector of each class of `ARMOUR_CLASSES`, one row each, in `weapon_stats.ARMOUR_LAYOUT` order."""
+    doc = weapon_stats.load()
+    return np.stack([weapon_stats.armour_vector(doc, None if item == "none" else item) for item in ARMOUR_ITEMS])
+
+
+def own_weapon(ammo: Any) -> Any:
+    """The stat vector of the drawn weapon `ammo` (an index of `ammo_types()`)."""
+    return jnp.asarray(weapon_vectors())[ammo]
+
+
+def armour_seen(read: Any) -> Any:
+    """The armour vector of the class `read` off the target, all 0 when it reads `NOT_SEEN`."""
+    rows = jnp.asarray(armour_vectors())[jnp.maximum(read, 0)]
+    return jnp.where((read != NOT_SEEN)[..., None], rows, 0.0).astype(jnp.float32)
 
 
 def draw(key: jax.Array, batch: int, ammo_count: int) -> tuple[jax.Array, jax.Array]:

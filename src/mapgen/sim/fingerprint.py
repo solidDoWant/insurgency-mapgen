@@ -79,7 +79,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
     With the saved `params`, it also records the input width the network really has, so an input added without
     a change to the config still reads as a layout change. `throw_head` is for the grenade stage, whose checkpoint
     also holds the throw outputs."""
-    from mapgen.sim import grenadestage, human_limits, level0exam, rays, settings, trainer  # noqa: PLC0415
+    from mapgen.sim import grenadestage, human_limits, level0exam, rays, settings, trainer, weapon_stats  # noqa: PLC0415
 
     layout: dict[str, Any] = {
         "observation": {
@@ -111,6 +111,9 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             "crouch": trainer.CROUCH_CHOICES,
         },
     }
+    if config.episode_loadout:
+        # The loadout inputs are the weapon and armour stat vectors: their layout and their scales are the input's.
+        layout["observation"]["weapon_stats"] = weapon_stats.fingerprint(weapon_stats.load())
     if throw_head:
         layout["action_heads"]["throw"] = {"outputs": grenadestage.ACTIONS, "features": grenadestage.THROW_FEATURES}
     if params is not None:

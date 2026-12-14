@@ -760,3 +760,20 @@ def test_a_sliced_rollout_plays_each_slice_with_its_own_key(tmp_path: Path, epis
                 rtol=1e-5,
                 atol=1e-5,
             )
+
+
+def test_a_run_with_the_episode_loadout_trains_on_the_weapon_and_armour_stat_vectors(tmp_path: Path) -> None:
+    from mapgen.sim import fingerprint, weapon_stats  # noqa: PLC0415
+
+    folder = tmp_path / "run"
+    folder.mkdir()
+    config = CONFIG.replace("bc_steps: 10", "bc_steps: 2").replace("ppo_iterations: 10", "ppo_iterations: 1")
+    (folder / "config.yaml").write_text(config + "episode_loadout: true\n", encoding="utf-8")
+    run = trainer.Trainer(folder)
+    state = run._initial()
+    state, _, _ = run.train_steps(state, jax.random.key(0), 3)
+    width = trainer.feature_count(episode_loadout=True)
+    assert width == trainer.feature_count() + len(weapon_stats.LAYOUT) + len(weapon_stats.ARMOUR_LAYOUT)
+    assert fingerprint.level0_input_width(state.params) == width
+    document = fingerprint.level0_fingerprint(run.config, state.params)
+    assert document["layout"]["observation"]["weapon_stats"] == weapon_stats.fingerprint(weapon_stats.load())

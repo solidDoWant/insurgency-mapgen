@@ -247,3 +247,23 @@ def test_the_stage_team_sizes_change_the_level1_layout() -> None:
     assert sized.team_sizes() != other.team_sizes()
     verdict = compare(fingerprint.level1_fingerprint(sized), fingerprint.level1_fingerprint(other))
     assert verdict == Verdict("retrain", ("observation",))
+
+
+def test_the_loadout_layout_records_the_weapon_stat_vector_layout(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    config = TrainConfig(episode_loadout=True)
+    stored = fingerprint.level0_fingerprint(config)
+    doc = weapon_stats.load()
+    assert stored["layout"]["observation"]["weapon_stats"] == weapon_stats.fingerprint(doc)
+    # A checkpoint trained before the stat vectors (no weapon-stat layout) cannot read the new input.
+    older = copy.deepcopy(stored)
+    del older["layout"]["observation"]["weapon_stats"]
+    assert compare(older, stored) == Verdict("retrain", ("observation",))
+    # A new vector layout or new scales mean retrain too.
+    rescaled = copy.deepcopy(doc)
+    rescaled["scales"]["fire_cycle"]["hi"] = float(rescaled["scales"]["fire_cycle"]["hi"]) * 2
+    monkeypatch.setattr(weapon_stats, "load", lambda *_: rescaled)
+    assert compare(stored, fingerprint.level0_fingerprint(config)) == Verdict("retrain", ("observation",))
+    # Without the loadout the layout does not depend on the stat table.
+    assert "weapon_stats" not in fingerprint.level0_fingerprint(TrainConfig())["layout"]["observation"]

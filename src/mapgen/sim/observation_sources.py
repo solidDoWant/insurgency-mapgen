@@ -70,10 +70,13 @@ LEVEL0: Final[dict[str, Source]] = {
     "recoil_settled": OWN,
     "magazines": OWN,
     "weapon_wait": OWN,
-    "own_ammo": OWN,
-    # A glance at the target's model: the armour class, misread more often with range, and never the target's ammo.
-    # The misread curve is interim (`level0loadout.MISREAD_CURVE`).
-    "armour_read": P,
+    # The stat vector of its own weapon, from the theater's weapon, ammo and upgrade values
+    # (`weapon_stats.vector` on the committed TUG table): what a player knows of the gun in hand.
+    "own_weapon": OWN,
+    # A glance at the target's model: the armour vector (`weapon_stats.armour_vector`, the theater's gear hit-group
+    # factors) of the class read, misread more often with range, and never the target's ammo. The misread curve is
+    # interim (`level0loadout.MISREAD_CURVE`).
+    "armour_seen": P,
     # The level-0 command's weight of time against risk: level 1 sets it, as it sets the route.
     "urgency": K,
 }

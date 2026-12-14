@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import jax
@@ -53,18 +54,92 @@ def test_the_same_key_draws_the_same_loadouts_and_other_keys_differ() -> None:
     assert len(set(np.asarray(a.loadout_ammo).tolist())) > 1
 
 
-def test_the_own_ammo_is_exact_and_the_observation_has_no_target_ammo() -> None:
+def _stats_table() -> dict[str, Any]:
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    return weapon_stats.load()
+
+
+def test_the_own_weapon_is_its_exact_stat_vector_and_the_observation_has_no_target_ammo() -> None:
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
     state, obs = reset(jax.random.key(1), _config())
-    assert np.asarray(obs.own_ammo).tolist() == np.asarray(state.loadout_ammo).tolist()
+    doc, weapons = _stats_table(), level0loadout.ammo_types()
+    expected = [weapon_stats.vector(doc, weapons[i]).tolist() for i in np.asarray(state.loadout_ammo)]
+    assert np.asarray(obs.own_weapon).tolist() == expected
     ammo_fields = [f for f in obs._fields if "ammo" in f]
-    assert sorted(ammo_fields) == ["ammo_estimate", "own_ammo"]
+    assert sorted(ammo_fields) == ["ammo_estimate"]
     assert not any(f for f in obs._fields if "target" in f and "ammo" in f)
+
+
+def test_the_loadout_fields_are_stat_vectors_with_no_weapon_name_or_index() -> None:
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    _, on = reset(jax.random.key(1), _config())
+    _, off = reset(jax.random.key(1), _config(loadout=False))
+    added = sorted(f for f in on._fields if getattr(off, f) is None and getattr(on, f) is not None)
+    assert added == ["armour_seen", "own_weapon"]
+    widths = {"own_weapon": len(weapon_stats.LAYOUT), "armour_seen": len(weapon_stats.ARMOUR_LAYOUT)}
+    for name in added:
+        value = np.asarray(getattr(on, name))
+        assert value.dtype == np.float32, name
+        assert value.shape == (BATCH, widths[name]), name
+    # Nothing in the observation is a weapon or armour name or index.
+    assert not any(word in f for f in on._fields for word in ("own_ammo", "armour_read", "weapon_index", "name"))
+
+
+def test_two_guns_with_different_stats_give_different_inputs() -> None:
+    from mapgen.sim import trainer  # noqa: PLC0415
+    from mapgen.sim.level0env import _observe as observe_one  # noqa: PLC0415
+    from mapgen.sim.level0env import map_episodes  # noqa: PLC0415
+
+    weapons = level0loadout.ammo_types()
+    state, _ = reset(jax.random.key(2), replace(_config(), batch=2))
+    picked = jnp.asarray([weapons.index("weapon_akm"), weapons.index("weapon_mp5")], jnp.int32)
+    state = state._replace(loadout_ammo=picked)
+    block = np.asarray(trainer.features(map_episodes(observe_one, state)))[:, trainer.FEATURES :]
+    rifle, smg = block[0], block[1]
+    assert rifle.shape == (trainer.LOADOUT_FEATURES,)
+    assert not np.array_equal(rifle, smg)
+    # Each block starts with the weapon's own stat vector.
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    width = len(weapon_stats.LAYOUT)
+    assert rifle[:width].tolist() == weapon_stats.vector(_stats_table(), "weapon_akm").tolist()
+    assert smg[:width].tolist() == weapon_stats.vector(_stats_table(), "weapon_mp5").tolist()
+
+
+def test_the_armour_input_is_the_armour_vector_of_the_class_read_and_zero_out_of_sight() -> None:
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    doc = _stats_table()
+    expected = [
+        weapon_stats.armour_vector(doc, None if item == "none" else item).tolist()
+        for item in level0loadout.ARMOUR_ITEMS
+    ]
+    reads = jnp.asarray([0, 1, 2, level0loadout.NOT_SEEN], jnp.int32)
+    got = np.asarray(level0loadout.armour_seen(reads)).tolist()
+    assert got == [*expected, [0.0] * len(weapon_stats.ARMOUR_LAYOUT)]
+    assert len({tuple(v) for v in expected}) == len(expected)
+
+
+def test_the_rest_of_the_input_does_not_change_with_the_loadout() -> None:
+    from mapgen.sim import trainer  # noqa: PLC0415
+    from mapgen.sim.level0env import _observe as observe_one  # noqa: PLC0415
+    from mapgen.sim.level0env import map_episodes  # noqa: PLC0415
+
+    on, _ = reset(jax.random.key(2), replace(_config(), batch=4))
+    off, _ = reset(jax.random.key(2), replace(_config(loadout=False), batch=4))
+    with_loadout = np.asarray(trainer.features(map_episodes(observe_one, on)))
+    without = np.asarray(trainer.features(map_episodes(observe_one, off)))
+    assert with_loadout.shape[-1] == without.shape[-1] + trainer.LOADOUT_FEATURES
+    assert with_loadout[:, : trainer.FEATURES].tobytes() == without.tobytes()
 
 
 def test_the_observation_does_not_change_with_the_loadout_off() -> None:
     state, obs = reset(jax.random.key(1), _config(loadout=False))
-    assert obs.own_ammo is None
-    assert obs.armour_read is None
+    assert obs.own_weapon is None
+    assert obs.armour_seen is None
     assert state.loadout_ammo is None
     assert state.loadout_armour is None
 
@@ -136,7 +211,6 @@ def test_a_target_out_of_sight_reads_as_not_seen() -> None:
 
 
 def test_the_network_input_grows_by_the_loadout_features_only_with_the_switch_on() -> None:
-    from dataclasses import replace  # noqa: PLC0415
 
     from mapgen.sim import trainer  # noqa: PLC0415
     from mapgen.sim.level0env import _observe as observe_one  # noqa: PLC0415
@@ -150,12 +224,11 @@ def test_the_network_input_grows_by_the_loadout_features_only_with_the_switch_on
     plain, _ = reset(jax.random.key(2), replace(_config(loadout=False), batch=2))
     off = map_episodes(observe_one, plain)
     assert trainer.features(off).shape[-1] == trainer.feature_count()
-    own = trainer.features(obs)[:, trainer.FEATURES : trainer.FEATURES + len(level0loadout.ammo_types())]
-    assert np.asarray(own.argmax(axis=-1)).tolist() == np.asarray(obs.own_ammo).tolist()
+    own = trainer.features(obs)[:, trainer.FEATURES :]
+    assert np.asarray(own).tolist() == np.concatenate([obs.own_weapon, obs.armour_seen], axis=-1).tolist()
 
 
 def _open_corridor_config() -> Level0Config:
-    from dataclasses import replace  # noqa: PLC0415
 
     from tests.sim.test_sight_episodes import _region  # noqa: PLC0415
 

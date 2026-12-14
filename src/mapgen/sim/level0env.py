@@ -323,8 +323,8 @@ class Level0Config:
     # Draw the shooter's ammo and the target's armour class for each episode from the episode's key
     # (`mapgen.sim.level0loadout`), in place of the fixed `weapon` ammo and `target_armour`. Needs `target_health`.
     # Off: no episode has a loadout and the state, the steps and the observation are as before. On: the
-    # observation also holds the learner's own ammo (`own_ammo`) and its glance at the target's armour class
-    # (`armour_read`), which misreads more often with range.
+    # observation also holds the stat vector of the learner's own weapon (`own_weapon`) and the armour vector of its
+    # glance at the target's armour class (`armour_seen`), which misreads more often with range.
     episode_loadout: bool = False
     # The hit group the learner's view line is taken to aim at (a scripted bot aims at the chest centre).
     aim_group: str = "chest"
@@ -470,10 +470,11 @@ class Observation(NamedTuple):
     # positive value is a lowered weapon: the bot sees its own view model down, as a player does.
     weapon_wait: Any = None
     # With `episode_loadout` (else None):
-    own_ammo: Any = None  # the index of the learner's own ammo in `level0loadout.ammo_types()`, known exactly
-    # The armour class the learner reads off the target now, an index of `level0loadout.ARMOUR_CLASSES` (-1: the
-    # target is not in sight). A wrong reading becomes likelier with range; the target's ammo is never given.
-    armour_read: Any = None
+    # The stat vector of the learner's own weapon (`weapon_stats.LAYOUT`), known exactly; never its name or index.
+    own_weapon: Any = None
+    # The armour vector (`weapon_stats.ARMOUR_LAYOUT`) of the class the learner reads off the target now, all 0 when
+    # the target is not in sight. A wrong reading becomes likelier with range; the target's ammo is never given.
+    armour_seen: Any = None
     # With `Level0Config.urgency` (else None): the episode's urgency in [0, 1], the weight of time against risk.
     urgency: Any = None
     # With `Level0Config.ladder_training` (else None): 4 numbers about the link the route takes next: 1 when it is a
@@ -1213,7 +1214,7 @@ class OwnState(NamedTuple):
     last_choices: Any
     gun: dict[str, Any]
     weapon_wait: Any = None
-    ammo: Any = None  # the index of its own ammo (None without `episode_loadout`)
+    weapon: Any = None  # the stat vector of its own weapon (None without `episode_loadout`)
 
 
 class Perception(NamedTuple):
@@ -1223,7 +1224,7 @@ class Perception(NamedTuple):
     ray_floor: Any
     ray_low: Any
     exposure: Any
-    armour_class: Any = None  # the armour class read off the target now (None without `episode_loadout`)
+    armour: Any = None  # the armour vector of the class read off the target now (None without `episode_loadout`)
 
 
 class Memory(NamedTuple):
@@ -1286,14 +1287,14 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             weapon_wait=None
             if learner.weapon_ready_at is None
             else jnp.maximum(learner.weapon_ready_at - state.time, 0.0).astype(jnp.float32),
-            ammo=state.loadout_ammo,
+            weapon=None if state.loadout_ammo is None else level0loadout.own_weapon(state.loadout_ammo),
         ),
         perception=Perception(
             ray_dist=state.ray_dist,
             ray_floor=state.ray_floor,
             ray_low=state.ray_low,
             exposure=_exposure(state) if exposed else jnp.zeros((), jnp.float32),
-            armour_class=state.armour_read,
+            armour=None if state.armour_read is None else level0loadout.armour_seen(state.armour_read),
         ),
         memory=Memory(seen_times=state.seen_times, seen_points=state.seen_points),
         map=MapKnowledge(
@@ -1363,8 +1364,8 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         ray_dist=seen.ray_dist,
         ray_floor=seen.ray_floor,
         ray_low=seen.ray_low,
-        own_ammo=own.ammo,
-        armour_read=seen.armour_class,
+        own_weapon=own.weapon,
+        armour_seen=seen.armour,
         **own.gun,
         weapon_wait=own.weapon_wait,
         urgency=ground.urgency,
