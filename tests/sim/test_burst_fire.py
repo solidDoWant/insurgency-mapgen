@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal
 
 import jax
 import jax.numpy as jnp
@@ -303,7 +303,8 @@ def test_the_drawn_gun_table_holds_the_perturbed_burst_values() -> None:
     factors[names.index("cycling_burst_delay")] = 2.0
     table = level0weapons.episode_guns(index, jnp.asarray(factors))
     # 3 rounds times 1.5 is 4.5, which rounds half to even; 0.1 s times 2.
-    assert (int(table.burst_rounds[0]), float(table.burst_delay[0])) == (4, pytest.approx(0.2))
+    assert int(table.burst_rounds[0]) == 4
+    assert float(table.burst_delay[0]) == pytest.approx(0.2)
     assert bool(table.burst_only[0])
     plain = level0weapons.episode_guns(index, jnp.ones(len(names), jnp.float32))
     assert int(plain.burst_rounds[0]) == 3
@@ -335,7 +336,7 @@ def test_a_drawn_burst_only_weapon_fires_bursts_in_the_environment() -> None:
 def test_the_plays_bursts_rule_is_shared_by_the_environment_and_the_fingerprint() -> None:
     from mapgen.sim import fingerprint  # noqa: PLC0415
 
-    cases = (
+    cases: tuple[tuple[Literal["off", "aim", "full"], bool, bool, bool], ...] = (
         # guns, weapon_draw, fire_mode -> plays bursts
         ("full", True, False, True),
         ("full", False, True, True),
@@ -379,7 +380,6 @@ def test_the_behaviour_cloning_labels_are_as_wide_as_the_choices_with_the_burst_
     train = trainer.TrainConfig(crouch=True, fire_mode=True)
     assert label.shape[-1] == trainer.ACTION + trainer.extra_choices(train)
     assert not np.any(np.asarray(label[..., -trainer.FIRE_MODE_CHOICES :]))
-    plain = trainer.teacher_actions(
-        *(lambda s, o: (s, o, scripted_policy(o, jax.random.key(0))))(*reset(jax.random.key(3), _config()))
-    )
+    plain_state, plain_obs = reset(jax.random.key(3), _config())
+    plain = trainer.teacher_actions(plain_state, plain_obs, scripted_policy(plain_obs, jax.random.key(0)))
     assert plain.shape[-1] == trainer.ACTION

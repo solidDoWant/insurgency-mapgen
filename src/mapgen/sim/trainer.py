@@ -215,7 +215,8 @@ def feature_count(
 ) -> int:
     """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`, the
     ammo and armour inputs when `episode_loadout`, the urgency input when `urgency` and the next link's inputs when
-    `ladders` and the order's inputs when `orders` and the launcher's when `launcher` and the fire mode's when `fire_mode`."""
+    `ladders` and the order's inputs when `orders` and the launcher's when `launcher` and the fire mode's when
+    `fire_mode`."""
     return (
         FEATURES
         + (SENSE_FEATURES if senses else 0)
