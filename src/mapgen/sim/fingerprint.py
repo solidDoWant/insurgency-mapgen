@@ -257,7 +257,9 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     }
     if params is not None:
         layout["input_width"] = _rows(_network(params), "Dense_1")
-    return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": {}}
+    # With guns on, the bots fire the gun rows, so a new gun model means re-examining the checkpoint.
+    models = {"gun": mv.GUN_VERSION} if config.guns else {}
+    return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 
 
 def compare(stored: Mapping[str, Any] | None, current: Mapping[str, Any]) -> Verdict:
