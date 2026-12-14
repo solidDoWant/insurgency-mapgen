@@ -62,10 +62,8 @@ def test_a_target_outside_the_region_is_refused() -> None:
         ScriptedLevel1Policy(env, max(a.id for a in env.sim_map.areas) + 1)
 
 
-def _ordered(order: GoalOrder) -> tuple[Action, Level1Env, int]:
-    env = Level1Env(_region_map(), _config(0, contract=True), 3, explosive_tables=_tables())
-    env.set_order(order)
-    return ScriptedLevel1Policy(env)(env.observation()), env, int(np.asarray(env.observation().area)[0, 0])
+def _env_with(**kw: Any) -> Level1Env:
+    return Level1Env(_region_map(), _config(0, contract=True, **kw), 3, explosive_tables=_tables())
 
 
 def _two_away(env: Level1Env, start: int) -> int:
@@ -74,11 +72,11 @@ def _two_away(env: Level1Env, start: int) -> int:
 
 
 def _any_area(order_kind: str, **kw: Any) -> tuple[Action, Level1Env, int, int]:
-    probe = Level1Env(_region_map(), _config(0, contract=True), 3, explosive_tables=_tables())
-    start = int(np.asarray(probe.observation().area)[0, 0])
-    goal = _two_away(probe, start)
-    action, env, _ = _ordered(GoalOrder(order_kind, goal, **kw))
-    return action, env, start, goal
+    env = _env_with()
+    start = int(np.asarray(env.observation().area)[0, 0])
+    goal = _two_away(env, start)
+    env.set_order(GoalOrder(order_kind, goal, **kw))
+    return ScriptedLevel1Policy(env)(env.observation()), env, start, goal
 
 
 def test_a_move_order_plays_move_to_on_its_area() -> None:
@@ -109,9 +107,72 @@ def test_a_hold_order_without_a_watch_looks_the_default_way() -> None:
 
 
 def test_a_leave_order_plays_fall_back() -> None:
-    action, _, _, goal = _any_area("leave")
+    action, env, _, goal = _any_area("leave")
+    centers = {a.id: np.asarray(a.center, np.float64) for a in env.sim_map.areas}
+    nearest = min((a for a in centers if a != goal), key=lambda a: (np.linalg.norm(centers[a] - centers[goal]), a))
     assert (np.asarray(action.kind) == FALL_BACK).all()
-    assert (np.asarray(action.area) == goal).all()
+    assert (np.asarray(action.area) == nearest).all()
+
+
+def test_a_bot_that_is_left_a_leave_order_ends_outside_the_area() -> None:
+    env = _env_with()
+    start = int(np.asarray(env.observation().area)[0, 0])
+    env.set_order(GoalOrder("leave", start))
+    env.play(ScriptedLevel1Policy(env), seconds=3.0)
+    assert (np.asarray(env.observation().area) != start).all()
+
+
+def test_a_take_order_with_a_longer_route_follows_that_route() -> None:
+    env = _env_with()
+    start = int(np.asarray(env.observation().area)[0, 0])
+    graph = env.sim_map.graph()
+    found = None
+    for goal in sorted(graph.nodes):
+        if goal == start:
+            continue
+        shortest = nx.shortest_path(graph, start, goal, weight="distance")
+        longer = [p for p in nx.all_simple_paths(graph, start, goal, cutoff=6) if p != shortest and len(p) >= 5]
+        if longer:
+            found = (goal, shortest, longer[0])
+            break
+    assert found is not None, "the fixture region has no detour"
+    goal, shortest, detour = found
+    env.set_order(GoalOrder("take", goal, route=tuple(detour[1:])))
+    action = ScriptedLevel1Policy(env)(env.observation())
+    got = [int(a) for a in np.asarray(action.waypoints)[0, 0] if a >= 0]
+    assert any(got == detour[k : k + 3] for k in range(1, len(detour) - 2))
+    assert got != shortest[1:4]
+
+
+def _throw_of(action: Action) -> tuple[int, int, bool]:
+    o = action.orders
+    return (
+        int(np.asarray(o.throw_kind)[0, 0]),
+        int(np.asarray(o.throw_area)[0, 0]),
+        bool(np.asarray(o.throw_only)[0, 0]),
+    )
+
+
+@pytest.mark.parametrize(("utility", "code"), [("frag", 0), ("smoke", 1), ("flash", 3)])
+def test_a_utility_order_is_thrown_once_at_y_on_the_first_decision(utility: str, code: int) -> None:
+    env = _env_with(heads=True, area_rows=6)
+    start = int(np.asarray(env.observation().area)[0, 0])
+    y = _two_away(env, start)
+    env.set_order(GoalOrder("move", start, utility_kind=utility, utility_area=y))
+    policy = ScriptedLevel1Policy(env)
+    assert _throw_of(policy(env.observation())) == (code, y, True)
+    assert _throw_of(policy(env.observation())) == (-1, -1, False)
+    env.play(policy, seconds=0.5)
+    env.set_order(GoalOrder("move", start, utility_kind=utility, utility_area=y))
+    assert _throw_of(policy(env.observation())) == (code, y, True)
+
+
+def test_a_utility_order_plays_through_the_env() -> None:
+    env = _env_with(heads=True, area_rows=6)
+    start = int(np.asarray(env.observation().area)[0, 0])
+    env.set_order(GoalOrder("hold", start, utility_kind="smoke", utility_area=_two_away(env, start)))
+    env.play(ScriptedLevel1Policy(env), seconds=1.0)
+    assert env.time == pytest.approx(1.0, abs=0.11)
 
 
 @pytest.mark.parametrize("kind", level1order.GOALS)

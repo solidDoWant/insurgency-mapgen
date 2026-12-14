@@ -9,9 +9,11 @@ urgency switch on, every order carries the urgency 0.5 (level 0's scripted contr
 is unchanged).
 With `Level1Config.contract` on and an order held, each learner plays the goal of its order instead, read from the
 observation: move is `MOVE_TO`, take is `FOLLOW_ROUTE` on the order's waypoints, hold is `HOLD_ANGLE` at X looking at
-the watch point (the stage's default look, a zero point, with no watch), and leave is `FALL_BACK`. It never plays
-`CLEAR_ROOM`, ignores the urgency, and keeps today's play for a utility order (the skills throw at the next
-decision). A learner with no order keeps the standing move.
+the watch point, and leave is `FALL_BACK` to the area nearest X that is not X. A level-1 stage has no objective point,
+so a hold with no watch looks at the zero point, the fallback of the stage's default look. It never plays
+`CLEAR_ROOM` and ignores the urgency. A utility order is carried out once: with the heads switch on, the learner
+throws the ordered kind at Y at the first decision after the order arrives (the throw head's orders replace only the
+skills' throw intent). A learner with no order keeps the standing move.
 It is the warm-start source and the benchmark opponent of a learned policy, and either can be passed to
 `Level1Env.play` or `Level1Env.step` in place of the other.
 """
@@ -26,7 +28,7 @@ import numpy as np
 
 from mapgen.sim.jaxskills import FALL_BACK, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO
 from mapgen.sim.level1env import ROUTE_WIDTH, SCRIPTED_URGENCY, Action, Level1Env, Level1EnvError, Observation
-from mapgen.sim.level1heads import orders_from_choices, scripted_choices
+from mapgen.sim.level1heads import THROW_KINDS, orders_from_choices, scripted_choices
 from mapgen.sim.level1order import GOALS
 from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_LEAVE, GOAL_MOVE, GOAL_NAMES, GOAL_TAKE
 
@@ -54,6 +56,8 @@ class ScriptedLevel1Policy:
         areas = sorted(env.sim_map.areas, key=lambda a: a.id)
         self._ids = np.asarray([a.id for a in areas], np.int64)
         self._centers = np.asarray([a.center for a in areas], np.float64)
+        self._thrown: np.ndarray[Any, Any] | None = None
+        self._last_age: np.ndarray[Any, Any] | None = None
         self.target = middle_area(env) if target is None else target
         if self.target not in ids:
             raise Level1EnvError(f"area {self.target} is not in the region")
@@ -73,6 +77,8 @@ class ScriptedLevel1Policy:
         route = np.full((rounds, learners, ROUTE_WIDTH), -1, np.int32)
         if obs.order_kind is not None:
             self._play_orders(obs, kind, area, point, route)
+            if orders is not None:
+                orders = self._throw_ordered(obs, orders)
         return Action(
             jnp.asarray(kind),
             jnp.asarray(area),
@@ -85,6 +91,41 @@ class ScriptedLevel1Policy:
     def _area_at(self, point: np.ndarray[Any, Any]) -> int:
         """The id of the area whose center is nearest `point` (an order names its areas by their centers)."""
         return int(self._ids[int(np.argmin(np.linalg.norm(self._centers - point, axis=1)))])
+
+    def _outside(self, x: int) -> int:
+        """The area nearest X by centre that is not X (X itself on a one-area map)."""
+        centre = self._centers[self._ids == x][0]
+        gap = np.linalg.norm(self._centers - centre, axis=1)
+        gap[self._ids == x] = np.inf
+        return int(self._ids[int(np.argmin(gap))]) if np.isfinite(gap).any() else x
+
+    def _throw_ordered(self, obs: Observation, orders: Any) -> Any:
+        """`orders` with the one-shot throw of each learner whose utility order has not been thrown yet."""
+        utility = np.asarray(obs.utility_kind)
+        age = np.asarray(obs.utility_age)
+        shape = age.shape
+        if self._thrown is None or self._thrown.shape != shape or self._last_age is None:
+            self._thrown = np.zeros(shape, bool)
+            self._last_age = np.full(shape, np.inf)
+        # An age that went back down is a new order: it gets its own throw.
+        self._thrown &= age >= self._last_age
+        has_order = utility.any(axis=-1)
+        self._last_age = np.where(has_order, age, np.inf)
+        self._thrown &= has_order
+        fire = has_order & ~self._thrown
+        self._thrown |= fire
+        here = np.asarray(obs.position, np.float64)
+        centers = np.asarray(obs.utility_center, np.float64)
+        kind = np.full(shape, -1, np.int32)
+        where = np.full(shape, -1, np.int32)
+        for r, i in zip(*np.nonzero(fire), strict=True):
+            kind[r, i] = THROW_KINDS[int(utility[r, i].argmax())]
+            where[r, i] = self._area_at(here[r, i] + centers[r, i])
+        return orders._replace(
+            throw_kind=jnp.asarray(kind),
+            throw_area=jnp.asarray(where),
+            throw_only=jnp.asarray(fire),
+        )
 
     def _play_orders(
         self,
@@ -104,7 +145,8 @@ class ScriptedLevel1Policy:
         for r, i in zip(*np.nonzero(goal.any(axis=-1)), strict=True):
             goal_kind = GOAL_NAMES.index(GOALS[int(goal[r, i].argmax())])
             kind[r, i] = _SKILL_OF_GOAL[goal_kind]
-            area[r, i] = self._area_at(here[r, i] + center[r, i])
+            x = self._area_at(here[r, i] + center[r, i])
+            area[r, i] = self._outside(x) if goal_kind == GOAL_LEAVE else x
             if goal_kind == GOAL_TAKE:
                 ids = [self._area_at(here[r, i] + w) for w in waypoints[r, i]]
                 ahead = [a for n, a in enumerate(ids) if n == 0 or a != ids[n - 1]][:ROUTE_WIDTH]
