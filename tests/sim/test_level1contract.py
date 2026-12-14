@@ -51,7 +51,7 @@ def test_the_area_rows_gain_the_resupply_and_ally_goal_columns_at_zero() -> None
 def test_without_the_switch_none_of_the_reserved_fields_exist_and_the_input_keeps_its_width() -> None:
     off = _env(1, area_rows=ROWS).observation()
     on = _env(1, contract=True, area_rows=ROWS).observation()
-    for name in level1contract.FIELDS:
+    for name in (*level1contract.FIELDS, *level1order.FIELDS):
         assert getattr(off, name) is None, name
         assert getattr(on, name) is not None, name
     contract_fields = {*level1contract.FIELDS, *level1order.FIELDS, "area_features"}

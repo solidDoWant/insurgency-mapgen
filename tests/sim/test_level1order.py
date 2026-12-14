@@ -10,6 +10,7 @@ import networkx as nx
 import numpy as np
 import pytest
 
+from mapgen.sim import level1order
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
@@ -229,6 +230,8 @@ def test_a_task_sampled_urgency_is_uniform_on_zero_to_one_and_reproducible() -> 
     quarters = np.histogram(draws, bins=4, range=(0.0, 1.0))[0]
     assert all(60 <= q <= 140 for q in quarters), quarters
     assert task_order(task, 7, 0).urgency != task_order(task, 7, 1).urgency
+    stream = np.random.default_rng(np.random.SeedSequence([7, level1order.URGENCY_STREAM, 1]))
+    assert task_order(task, 7, 1).urgency == stream.uniform(0.0, 1.0)
 
 
 def test_a_task_fixed_urgency_is_kept() -> None:
