@@ -11,7 +11,7 @@ MAX_UNNAMED_SIM_FILES = 45
 
 def _named_files() -> set[str]:
     text = (sc.ROOT / "Makefile").read_text()
-    names = re.findall(r"^((?:SIM_\w+_TESTS)|UNIT_TESTS_IN_SPLIT_DIRS) := ", text, re.MULTILINE)
+    names = set(re.findall(r"^((?:SIM_\w+_TESTS)|UNIT_TESTS_IN_SPLIT_DIRS) (?::=|\+=)", text, re.MULTILINE))
     named: set[str] = set()
     for variable in names:
         if variable == "SIM_TESTS":

@@ -16,9 +16,9 @@ PACKAGE_ROOTS = {"mapgen": "src", "mapgen_trace": "packages/mapgen-trace/src"}
 
 def makefile_tests(variable: str) -> list[str]:
     """The test paths a Makefile variable such as SIM_TESTS lists."""
-    match = re.search(rf"^{variable} := (.*)$", (ROOT / "Makefile").read_text(), re.MULTILINE)
-    assert match, variable
-    return match.group(1).split()
+    matches = re.findall(rf"^{variable} (?::=|\+=)[ \t]*(.*)$", (ROOT / "Makefile").read_text(), re.MULTILINE)
+    assert matches, variable
+    return [path for line in matches for path in line.split()]
 
 
 def _module_file(module: str) -> Path | None:
