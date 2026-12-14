@@ -230,6 +230,34 @@ def _curve(rows: list[dict[str, Any]], key: str) -> dict[str, Any] | None:
     }
 
 
+_BADGES: Final = {"retrain": "stale", "reexamined": "re-examined"}
+
+
+def _read_level0(folder: Path) -> dict[str, str] | None:
+    """The lower-level checkpoint the run used, from `run.json` only: its short sha256, its fingerprint and a badge
+    (`stale` when the layout differed, `re-examined` when the model differed and the exams passed, else none)."""
+    path = folder / "run.json"
+    if not path.is_file():
+        return None
+    try:
+        info = json.loads(_read_text(path))
+    except (ValueError, UnicodeDecodeError) as error:
+        raise DashboardError(f"{path}: {error}") from error
+    record = info.get("level0") if isinstance(info, dict) else None
+    if not isinstance(record, dict):
+        return None
+    digest = record.get("sha256")
+    models = record.get("models_changed")
+    check = record.get("check")
+    return {
+        "source": str(record.get("source", "")),
+        "sha256": digest[:12] if isinstance(digest, str) else "",
+        "fingerprint": json.dumps(record["fingerprint"], sort_keys=True) if "fingerprint" in record else "",
+        "badge": _BADGES.get(check, "") if isinstance(check, str) else "",
+        "changed": ", ".join(str(m) for m in models) if isinstance(models, list) else "",
+    }
+
+
 def dashboard_html(folder: Path, page_folder: Path | None = None) -> str:
     """The page for one run folder; `page_folder` is where the page will be written (for relative links)."""
     if not folder.is_dir():
@@ -253,6 +281,7 @@ def dashboard_html(folder: Path, page_folder: Path | None = None) -> str:
     return _ENVIRONMENT.get_template("dashboard.html").render(
         title=str(config.get("name", folder.resolve().name)),
         summary=summary,
+        level0=_read_level0(folder),
         config=[(k, json.dumps(v, sort_keys=True, default=str)) for k, v in sorted(config.items())],
         curves=curves,
         speed=speed,

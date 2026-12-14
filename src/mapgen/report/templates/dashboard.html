@@ -7,6 +7,12 @@
 <tr><th>Steps</th><td>{{ summary.steps or "none yet" }}</td></tr>
 <tr><th>Rounds per minute</th><td>{{ summary.rounds_per_minute or "not known" }}</td></tr>
 <tr><th>Workers</th><td>{{ summary.workers or "not known" }}</td></tr>
+{% if level0 %}
+<tr><th>Lower-level checkpoint</th><td>{% if level0.sha256 %}sha256 <code>{{ level0.sha256 }}</code>{% else %}{{ level0.source or "not known" }}{% endif %}{% if level0.badge %} <strong>[{{ level0.badge }}]</strong>{% endif %}</td></tr>
+{% if level0.fingerprint %}
+<tr><th>Checkpoint fingerprint</th><td><code>{{ level0.fingerprint }}</code>{% if level0.changed %}<br>changed: {{ level0.changed }}{% endif %}</td></tr>
+{% endif %}
+{% endif %}
 </table>
 
 <h2>Exam scores</h2>

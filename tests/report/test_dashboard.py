@@ -98,3 +98,43 @@ def test_dashboard_command_writes_the_page(tmp_path: Path, capsys: pytest.Captur
     assert (run / "dashboard.html").is_file()
     assert main(["sim", "dashboard", str(tmp_path / "missing")]) == 1
     assert "mapgen:" in capsys.readouterr().err
+
+
+def _page_with_level0(tmp_path: Path, record: dict[str, object]) -> str:
+    run = _run_folder(tmp_path)
+    (run / "run.json").write_text(json.dumps({"level0": record}), encoding="utf-8")
+    return write_dashboard(run).read_text(encoding="utf-8")
+
+
+def test_page_shows_no_badge_for_a_current_lower_checkpoint(tmp_path: Path) -> None:
+    page = _page_with_level0(
+        tmp_path, {"source": "checkpoint", "sha256": "ab" * 32, "fingerprint": {"v": 1}, "check": "ok"}
+    )
+    assert "<code>abababababab</code>" in page
+    assert "&#34;v&#34;: 1" in page
+    assert "[stale]" not in page
+    assert "[re-examined]" not in page
+
+
+def test_page_badges_a_stale_lower_checkpoint(tmp_path: Path) -> None:
+    page = _page_with_level0(
+        tmp_path, {"source": "checkpoint", "sha256": "cd" * 32, "fingerprint": {"a": 1}, "check": "retrain"}
+    )
+    assert "[stale]" in page
+    assert "[re-examined]" not in page
+
+
+def test_page_badges_a_re_examined_lower_checkpoint(tmp_path: Path) -> None:
+    page = _page_with_level0(
+        tmp_path,
+        {
+            "source": "checkpoint",
+            "sha256": "ef" * 32,
+            "fingerprint": {"a": 1},
+            "check": "reexamined",
+            "models_changed": ["gun"],
+        },
+    )
+    assert "[re-examined]" in page
+    assert "changed: gun" in page
+    assert "[stale]" not in page
