@@ -580,6 +580,9 @@ class TrainConfig(BaseModel):
     # The level-1 run (`curriculum: level1`): the fields of `Level1Config` and `Level1TrainConfig` that a config may
     # set (`mapgen.sim.level1run`); the regions come from `corpus` or `region_files` as at level 0.
     level1: dict[str, Any] = Field(default_factory=dict)
+    # The level-2 run (`curriculum: level2`): the lower levels it plays over, `level1` and `level0`, each `scripted` or
+    # a mapping with the `path` and `sha256` of a checkpoint (`mapgen.sim.level2pin`).
+    level2: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _one_region_folder(self) -> TrainConfig:
@@ -595,6 +598,12 @@ class TrainConfig(BaseModel):
             raise ValueError("orders and urgency cannot both be on: urgency stops at level 1, the order has no urgency")
         if max(self.level2_attackers, self.level2_defenders) > self.max_team_bots:
             raise ValueError(f"level2_attackers and level2_defenders are at most max_team_bots ({self.max_team_bots})")
+        if self.level2 and self.curriculum != "level2":
+            raise ValueError("the level2 settings need curriculum: level2")
+        if self.level2:
+            from mapgen.sim.level2pin import parse_lower_levels  # noqa: PLC0415
+
+            parse_lower_levels(self.level2)
         if self.curriculum == "level1" or self.level1:
             if self.curriculum != "level1":
                 raise ValueError("the level1 settings need curriculum: level1")

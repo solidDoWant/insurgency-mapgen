@@ -5,6 +5,7 @@ the file and refuses a different hash. It then compares the fingerprint beside t
 of the current code (`mapgen.sim.fingerprint`):
 
 - a layout field differs: refuse, naming the field (retrain level 0);
+- the network has no order input (it was trained with `orders` off): refuse, because level 1 sends orders to level 0;
 - only model versions differ: run the level-0 exams on the checkpoint, and continue only when every stage still
   retains its result; otherwise stop with the failing rules and the suggested action (fine-tune from it, and retrain
   only if the fine-tune fails);

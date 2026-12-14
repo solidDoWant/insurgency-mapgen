@@ -17,6 +17,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+from mapgen.sim import level2pin
 from mapgen.sim.aimstage import AimEnvironment
 from mapgen.sim.curriculum import (
     CURRICULUM,
@@ -88,6 +89,15 @@ def train_curriculum(
     settings = read_config(run_dir / "config.yaml")
     if settings.curriculum is None:
         raise TrainerError("the config does not name a curriculum")
+    if settings.curriculum == "level2":
+        # The lower levels are checked before anything plays; both records go to `run.json`.
+        records = level2pin.pin_lower_levels(level2pin.parse_lower_levels(settings.level2))
+        level2pin.record_lower_levels(run_dir, records)
+        if any(r["source"] != "scripted" for r in records.values()):
+            raise level2pin.Level2PinError(
+                "the lower-level checkpoints passed their checks, but the level-2 environment plays the scripted "
+                "skills and motor only: no function reads a lower-level network there yet"
+            )
     trainer = CurriculumTrainer(
         run_dir,
         environments(settings, run_dir),
