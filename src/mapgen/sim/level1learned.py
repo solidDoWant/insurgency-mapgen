@@ -13,6 +13,7 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim import level1contract
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.fire import MAX_FLAMES
 from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL
@@ -134,6 +135,9 @@ def flat_input(obs: Observation) -> Any:
         # scaled to about -1 to 1.
         parts.append(own(obs.own_kit))
         parts.append(own(obs.enemy_kit))
+    if obs.allowed_items is not None:
+        # Only with the contract switch on, so the input keeps its width with it off. All 0 until they are filled.
+        parts += [own(getattr(obs, name)) for name in level1contract.FIELDS]
     if obs.own_speed is not None:
         # Only with the level-0 state switch on, so the input keeps its width with it off.
         parts += [
