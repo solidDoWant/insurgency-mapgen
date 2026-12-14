@@ -713,6 +713,22 @@ class SelectTest(unittest.TestCase):
         self.assertEqual([j.key for j in chosen], ["worker:9"])
         self.assertEqual(status["worker:1"], "new-work cap (1 slots)")
 
+    def test_a_draft_answered_after_a_question_handoff_is_a_rework(self):
+        # The worker handed back a question on its draft; the issue is todo again. The draft is still a rework
+        # of a PR already written, so it goes ahead of new work and outside the new-work cap.
+        sn = snap([issue(n) for n in (1, 9)], [pr(19, 9, draft=True)])
+        sessions = {"worker:9": {"role": "issue-worker", "issue": 9, "handoff": {"state": "question"}}}
+        state = {"sessions": sessions,
+                 "running": {"a": {"key": "worker:7", "claims": [], "locks": [], "tier": 5}}}
+        capped = s.deep_merge(CFG, {"max_new_work_slots": 1})
+        plan = plan_for(sn, state, cfg=capped)
+        self.assertEqual(keys(plan)[0], "worker:9")
+        self.assertEqual(plan.jobs[0].tier, 4)
+        self.assertIn("sent back", plan.jobs[0].reason)
+        self.assertIn("handed back `question`", plan.jobs[0].trigger)
+        chosen, _ = s.select_jobs(plan, state, capped, 2, {}, NOW)
+        self.assertEqual([j.key for j in chosen], ["worker:9"])
+
     def test_second_send_back_on_an_unchanged_draft_still_runs(self):
         # The worker handed back pr-ready on this exact head, body and reason; the review then sent it back by
         # comment only, so the fingerprint is unchanged. The rework must still run.
