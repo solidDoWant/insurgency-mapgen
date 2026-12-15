@@ -1,5 +1,6 @@
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -160,9 +161,9 @@ def test_replay_refuses_a_policy_that_returns_the_wrong_number_of_commands() -> 
 
 
 def test_written_documents_carry_the_schema_version() -> None:
-    assert b'"schema_version": 3' in write_observations(_stream())
-    assert b'"schema_version": 3' in write_commands([[Command()]])
-    assert Command().to_dict()["schema_version"] == 3
+    assert b'"schema_version": 4' in write_observations(_stream())
+    assert b'"schema_version": 4' in write_commands([[Command()]])
+    assert Command().to_dict()["schema_version"] == 4
 
 
 def test_wrong_schema_version_is_refused() -> None:
@@ -184,7 +185,7 @@ def test_unknown_stance_is_refused() -> None:
 
 def _written(**overrides: object) -> bytes:
     command = Command().to_dict() | overrides
-    return json.dumps({"schema_version": 3, "steps": [[command]]}).encode()
+    return json.dumps({"schema_version": 4, "steps": [[command]]}).encode()
 
 
 @pytest.mark.parametrize(
@@ -215,3 +216,11 @@ def test_wellformed_written_command_reads_back() -> None:
     assert read_commands(_written(move={"area": 4}, aim={"agent": 2})) == [
         [Command(move=PathToArea(4), aim=AimAgent(2))]
     ]
+
+
+def test_an_observation_carries_whether_the_map_has_fog_and_no_numbers() -> None:
+    observation = replace(_stream()[0][0], fog_present=True)
+    document = observation.to_dict()
+    assert document["fog_present"] is True
+    assert Observation.from_dict(document) == observation
+    assert _stream()[0][0].to_dict()["fog_present"] is False

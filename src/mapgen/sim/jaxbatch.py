@@ -99,6 +99,7 @@ from mapgen.sim.explosive_use import (
     stand_in_yaw,
     turned_view,
 )
+from mapgen.sim.fogsight import master_fog, see_chance
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import HULL_HALF_WIDTH, STANCE_HEIGHTS, drop_damage
 from mapgen.sim.jaxbullets import BulletHits
@@ -619,6 +620,7 @@ class JaxBatch:
         """The map's per-edge and per-area arrays on the device, padded to their buckets when the batch pads."""
         g = self.geometry
         n = len(sim_map.areas)
+        self._fog = master_fog(sim_map)
         # Edge tables, with one blank edge so a map without edges still indexes. Padded edges are blank too:
         # no route or walk names them.
         f = jnp.float32
@@ -952,6 +954,12 @@ class JaxBatch:
             eyes = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
             smoked = smoke_blocks(jnp, eyes, s["smoke_center"], s["smoke_until"], radius=self.smoke_radius, tick=tick)
             candidates = candidates & ~smoked
+        if self._fog is not None:
+            eyes = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None]], axis=-1)
+            distance = jnp.sqrt(((eyes[None, :, :] - eyes[:, None, :]) ** 2).sum(-1))
+            chance = see_chance(jnp, distance, *self._fog)
+            draws = jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(FOG_SEED), tick), chance.shape)
+            candidates = candidates & (draws < chance)
         if "blind_peak" in s:
             # A blinded agent detects another agent with the chance `1 - strength`. The draws depend on the tick and
             # the agent, so they are the same in every round of a batch.
@@ -1129,8 +1137,9 @@ class JaxBatch:
     def _loop_key(self, recorded: Hashable, chunked: bool, args: Any) -> Hashable | None:
         """The key a compiled loop of this batch is kept under, or None when a hook does not name its trace.
 
-        The map is not part of the key: every value the trace reads from the map is a loop input, so batches
-        on other maps with the same input shapes and hook trace keys share the loop."""
+        The map is not part of the key, except its fog (the trace holds the fog numbers as constants): every other
+        value the trace reads from the map is a loop input, so batches on other maps with the same input shapes and
+        hook trace keys share the loop."""
         statics = [_trace_key(h) for h in self.hooks if isinstance(h, JaxHook)]
         if any(k is None for k in statics):
             return None
@@ -1138,6 +1147,7 @@ class JaxBatch:
             type(self),
             self.ends_on_arrival,
             self.block_enemies,
+            self._fog,
             tuple(statics),
             recorded,
             chunked,
@@ -1847,6 +1857,8 @@ _GUN: Final = "gun_"
 
 # The seed of the draws that decide whether a blinded agent detects an enemy.
 DETECT_SEED: Final = 7
+# The seed of the draws that decide whether fog lets an agent see an enemy.
+FOG_SEED: Final = 11
 
 
 # The age of a hit that never came (or a life that began since).
