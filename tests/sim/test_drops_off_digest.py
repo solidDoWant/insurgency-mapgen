@@ -1,0 +1,74 @@
+"""With the drops switch off, the engine and the level-1 environment play the runs they played before drops existed."""
+
+from __future__ import annotations
+
+import hashlib
+from typing import Any
+
+import jax
+import numpy as np
+
+from mapgen.sim.core import AgentSpec
+from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.guns import Gun
+from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
+from mapgen.sim.level1env import Level1Config, Level1Env
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+from tests.sim.test_level1env import _goto, _region_map, _tables
+
+RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0)
+
+# The digests of the same runs before the drops switch was played by any engine path.
+ENGINE_DIGEST = "0c9a0d691bef356138564f20a7f53c407019b1b1212dbbf8fcadd38f1f11f915"
+LEVEL1_DIGEST = "99741554d5bf73e9888b0c06b1562ca68d3f8873f598f801244938d4a0962730"
+LEVEL1_CONTRACT_DIGEST = "102bdec2a2b46bd8cb31669fed88625d545f8b331a109e28b86981d6d725830f"
+
+
+def _digest(leaves: list[Any]) -> str:
+    """Floats rounded to 4 places (two compiled programs may differ in the last bits); ints and bools raw."""
+    sha = hashlib.sha256()
+    for leaf in leaves:
+        value = np.asarray(leaf)
+        if np.issubdtype(value.dtype, np.floating):
+            value = np.round(value.astype(np.float64), 4)
+        sha.update(str(value.dtype).encode())
+        sha.update(value.tobytes())
+    return sha.hexdigest()
+
+
+def _engine_run() -> str:
+    """Two rifles a side in a corridor, shooting until the time limit: kills, reloads and the end state."""
+    agents = [AgentSpec(ATTACK, ((1, 10),))] * 2 + [AgentSpec(DEFEND, ((10, 1),))] * 2
+    engagement = JaxEngagement(["rifle"] * 4, reactions=[0.2] * 4, guns=[RIFLE] * 4)
+    batch = JaxBatch(corridor_map(), agents, seed=5, rounds=3, time_limit=20.0, hooks=(engagement,))
+    batch.run()
+    state = {k: batch.state[k] for k in sorted(batch.state)}
+    own = {k: batch.hook_state[0][k] for k in sorted(batch.hook_state[0])}
+    return _digest([*state.values(), *own.values()])
+
+
+def _level1_run(*, contract: bool) -> str:
+    """A second of the level-1 stage with teammates, every learner sent to the farthest area."""
+    config = Level1Config(
+        stage=LEVEL1[1].stage,
+        learners=2,
+        opponents_count=2,
+        rounds=2,
+        episode_seconds=3.0,
+        contract=contract,
+        area_rows=6,
+    )
+    env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+    target = max(a.id for a in env.sim_map.areas)
+    env.play(lambda obs: _goto(env, target), seconds=1.0)
+    obs = env.observation()
+    return _digest([*jax.tree_util.tree_leaves(obs), env.batch.positions])
+
+
+def test_with_drops_off_the_engine_plays_the_run_it_played_before() -> None:
+    assert _engine_run() == ENGINE_DIGEST
+
+
+def test_with_drops_off_the_level1_environment_plays_the_run_it_played_before() -> None:
+    assert _level1_run(contract=False) == LEVEL1_DIGEST
+    assert _level1_run(contract=True) == LEVEL1_CONTRACT_DIGEST
