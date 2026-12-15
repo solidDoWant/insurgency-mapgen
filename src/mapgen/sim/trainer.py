@@ -173,8 +173,8 @@ VELOCITY_SCALE: Final = RUN_SPEED
 VIEW_RATE_SCALE: Final = 360.0
 FEATURES: Final = 3 * 3 + 5 + len(level0env.KNOBS) + 3 + 2 + 3 + 2
 # The extra inputs of `TrainConfig.senses`: speed, on-ground flag, target exposure, the last choice bits and the
-# gun (rounds, reloading, magazines, time to the next shot).
-SENSE_FEATURES: Final = 1 + 1 + 1 + 4 + 4
+# gun (rounds, reloading, magazines, time to the next shot, whether the aim punch has settled).
+SENSE_FEATURES: Final = 1 + 1 + 1 + 4 + 5
 # The extra inputs of `TrainConfig.weapon_lowering`: the weapon is lowered, and the seconds until it is ready.
 WEAPON_FEATURES: Final = 2
 # The extra inputs of `TrainConfig.episode_loadout`: the stat vector of the bot's own weapon, and the armour vector of
@@ -761,15 +761,19 @@ def _loadout_features(obs: Observation) -> list[Any]:
 
 
 def _gun_features(obs: Observation) -> list[Any]:
-    """The bot's own gun as inputs: its estimate of the rounds, whether it reloads, the magazines it carries and the
-    time to the next shot. All zero where the stage plays no gun."""
+    """The bot's own gun as inputs: its estimate of the rounds, whether it reloads, the magazines it carries, the
+    time to the next shot and whether its aim punch has settled (the scripted shooter fires only then, so a policy
+    that cannot feel it fires every step and kicks its own view off the target). All zero where the stage plays no
+    gun."""
     if obs.ammo_estimate is None:
-        return [jnp.zeros((*obs.time.shape, 4), jnp.float32)]
+        return [jnp.zeros((*obs.time.shape, 5), jnp.float32)]
+    settled = jnp.ones(obs.time.shape, jnp.float32) if obs.recoil_settled is None else obs.recoil_settled
     return [
         (obs.ammo_estimate / AMMO_SCALE)[..., None],
         obs.reloading.astype(jnp.float32)[..., None],
         (obs.magazines / MAGAZINE_SCALE)[..., None],
         (jnp.minimum(obs.shot_wait, SHOT_WAIT_CAP) / SHOT_WAIT_CAP)[..., None],
+        jnp.asarray(settled, jnp.float32)[..., None],
     ]
 
 
