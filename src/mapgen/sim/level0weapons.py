@@ -98,12 +98,10 @@ def _catalogue() -> Catalogue:
     doc = weapon_stats.load()
     weapons = catalogue_weapons()
     guns = [weapon_stats.gun(doc, weapon_stats.configure(doc, w)) for w in weapons]
-    if any(g.round_by_round for g in guns):
-        raise ValueError("a round-by-round weapon is in the draw; its reload is not perturbed")
     tables = gun_tables(guns)
     # Room for the most spare magazines a factor can give.
     high = level0draw.DrawConfig().perturbation[1]
-    slots = max(int(np.ceil(int(g.spares or 0) * high)) for g in guns) + 1
+    slots = max(int(np.ceil(int(g.spares or 0) * high)) for g in guns if not g.round_by_round) + 1
     mags = np.zeros((len(guns), slots), np.int32)
     mags[:, : tables.start_mags.shape[1]] = np.asarray(tables.start_mags)
     tables = tables._replace(start_mags=jnp.asarray(mags))
@@ -161,8 +159,8 @@ def _raw(values: Any, name: str) -> Any:
 
 def episode_guns(index: Any, factors: Any) -> GunTables:
     """The one-row gun table of an episode that drew pool weapon `index` with `factors`: the fire cycle, the
-    magazine, the spare magazines, the two reloads and the rack time scaled, the counts as `perturbed_raw`
-    rounds them."""
+    magazine, the spare magazines, the two reloads (a round-by-round gun's loading times) and the rack time scaled,
+    the counts as `perturbed_raw` rounds them."""
     cat = catalogue()
     row: GunTables = jax.tree.map(lambda a: jnp.asarray(a)[index][None], cat.guns)
     values = perturbed_raw(index, factors)
@@ -170,15 +168,27 @@ def episode_guns(index: Any, factors: Any) -> GunTables:
     spares = _raw(values, "spare_magazines").astype(jnp.int32)
     slots = row.start_mags.shape[1]
     mags = jnp.where(jnp.arange(slots) < spares, magazine, 0).astype(jnp.int32)
+    empty, tactical = _raw(values, "reload_empty"), _raw(values, "reload_tactical")
+    # A round-by-round gun's loose rounds are not perturbed. Its loading times scale together so that loading the
+    # perturbed tube takes the perturbed tactical reload, and an empty load the perturbed empty reload (the two
+    # values of the stat vector); a fire press stops the load after the same scaled time.
+    by_round = row.by_round[0]
+    unscaled = row.first_round[0] + row.per_round[0] * (magazine - 1)
+    scale = jnp.where(by_round, tactical / jnp.maximum(unscaled, 1e-6), 1.0)
+    chamber = jnp.where(row.chamber_time[0] > 0, jnp.maximum(empty - tactical, 0.0), 0.0)
     return row._replace(
         cycle=_raw(values, "fire_cycle")[None],
         magazine=magazine[None],
-        empty=_raw(values, "reload_empty")[None],
-        tactical=_raw(values, "reload_tactical")[None],
+        empty=empty[None],
+        tactical=tactical[None],
+        first_round=(row.first_round[0] * scale)[None],
+        per_round=(row.per_round[0] * scale)[None],
+        chamber_time=jnp.where(by_round, chamber, row.chamber_time[0])[None],
+        interrupt=(row.interrupt[0] * scale)[None],
         rack=_raw(values, "rack")[None],
         burst_rounds=_raw(values, "cycling_burst_count").astype(jnp.int32)[None],
         burst_delay=_raw(values, "cycling_burst_delay")[None],
-        start_mags=mags[None],
+        start_mags=jnp.where(by_round, row.start_mags[0], mags)[None],
     )
 
 

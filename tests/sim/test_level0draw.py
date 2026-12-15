@@ -30,7 +30,8 @@ def test_class_shares_match_over_many_draws(drawn: d.Pool, many: tuple[np.ndarra
     classes = np.array([DOC["weapons"][drawn.weapons[i]]["class"] for i in index])
     rifle = np.isin(classes, d.RIFLE_CLASSES).mean()
     # 3 standard deviations of a share at 20000 draws is below 0.011.
-    assert rifle == pytest.approx(0.50, abs=0.015)
+    assert rifle == pytest.approx(0.35, abs=0.015)
+    assert (classes == "sniper_rifle").mean() == pytest.approx(0.15, abs=0.015)
     assert (classes == "shotgun").mean() == pytest.approx(0.05, abs=0.015)
     assert (classes == "smg").mean() == pytest.approx(0.30, abs=0.015)
     assert (classes == "lmg").mean() == pytest.approx(0.15, abs=0.015)
@@ -41,8 +42,16 @@ def test_every_rifle_and_smg_has_an_equal_part_of_its_share(drawn: d.Pool) -> No
     rifles = [w for w in chance if DOC["weapons"][w]["class"] in d.RIFLE_CLASSES]
     smgs = [w for w in chance if DOC["weapons"][w]["class"] == "smg"]
     assert (len(rifles), len(smgs)) == (39, 18)
-    assert [chance[w] for w in rifles] == pytest.approx([0.50 / 39] * 39)
+    assert [chance[w] for w in rifles] == pytest.approx([0.35 / 39] * 39)
     assert [chance[w] for w in smgs] == pytest.approx([0.30 / 18] * 18)
+
+
+def test_the_bolt_rifles_share_their_part_and_the_launchers_stay_out(drawn: d.Pool) -> None:
+    bolts = [w for w in drawn.weapons if DOC["weapons"][w]["class"] == "sniper_rifle"]
+    assert bolts == ["weapon_enfield", "weapon_gol", "weapon_m40a1", "weapon_mosin", "weapon_remingtonmsr"]
+    chance = dict(zip(drawn.weapons, drawn.chances, strict=True))
+    assert [chance[w] for w in bolts] == pytest.approx([0.15 / 5] * 5)
+    assert "weapon_m79" not in drawn.weapons
 
 
 def test_the_burst_only_weapon_is_in_the_draw(drawn: d.Pool) -> None:
@@ -58,10 +67,10 @@ def test_weapons_of_a_class_are_equally_likely(drawn: d.Pool) -> None:
 
 def test_held_out_and_excluded_weapons_are_never_drawn(drawn: d.Pool, many: tuple[np.ndarray, np.ndarray]) -> None:
     seen = {drawn.weapons[i] for i in many[0]}
-    for weapon in ("weapon_l85a2", "weapon_sr25", "weapon_mk46", "weapon_p90"):
+    for weapon in ("weapon_l85a2", "weapon_sr25", "weapon_mk46", "weapon_p90", "weapon_kar98"):
         assert weapon not in drawn.weapons
         assert weapon not in seen
-    for out in ("weapon_glock17", "weapon_m590", "weapon_m1014", "weapon_kar98", "weapon_rpg7"):
+    for out in ("weapon_glock17", "weapon_m590", "weapon_m1014", "weapon_rpg7"):
         assert out not in drawn.weapons
     # Semi-only rifles are in at the theater rate.
     assert {"weapon_sks", "weapon_m1garand"} <= set(drawn.weapons)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -176,7 +177,9 @@ def test_rounds_with_guns_give_the_same_bytes_for_the_same_seed() -> None:
 
 
 def test_the_weapon_table_marks_what_is_not_measured_yet() -> None:
-    assert GUNS["weapon_toz"].missing() == ("cycle", "first_round", "per_round", "chamber_time", "interrupt")
+    bare = Gun(cycle=None, magazine=None, spares=None, round_by_round=True)
+    assert bare.missing() == ("cycle", "magazine", "spares", "first_round", "per_round", "chamber_time", "interrupt")
+    assert GUNS["weapon_toz"].missing() == ()
     assert GUNS["weapon_m4a1"].missing() == ()
 
 
@@ -238,3 +241,12 @@ def test_a_player_who_reloads_often_ends_up_carrying_partial_magazines() -> None
         batch.hook_state[0]["gun_estimate"][:] = 12
     mags = states[-1]["mags"][0]
     assert any(0 < m < RIFLE.magazine for m in mags.tolist())
+
+
+def test_a_load_that_a_fire_press_cannot_stop_runs_to_a_full_magazine() -> None:
+    states = _steps(_duel([replace(BOLT, no_interrupt=True), BOLT], seconds=60.0), 400)
+    loading = [i for i, s in enumerate(states) if s["kind"][0] == 3]
+    assert loading
+    ends = [i for i in loading if states[i + 1]["kind"][0] == 0]
+    assert ends
+    assert all(states[i + 1]["clip"][0] == BOLT.magazine for i in ends)

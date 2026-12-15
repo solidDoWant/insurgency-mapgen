@@ -955,7 +955,6 @@ def test_every_gun_row_plays_as_the_stat_table_gun_once_its_stand_in_fills_it() 
         played = ws.gun(doc, ws.configure(doc, weapon))
         # A pump or bolt weapon with no rate in the theater and no measured cycle takes its stand-in's cycle.
         if row.cycle is None:
-            assert weapon in {"weapon_toz", "weapon_mosin"}, weapon
             assert played.cycle == MEASURED[source].cycle, weapon
             filled = replace(filled, cycle=played.cycle)
         assert filled == played, weapon

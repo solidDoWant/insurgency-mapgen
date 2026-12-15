@@ -322,6 +322,8 @@ def test_a_drawn_burst_only_weapon_fires_bursts_in_the_environment() -> None:
     gun = {
         **state.gun,
         "clip": jnp.broadcast_to(table.magazine, state.gun["clip"].shape).astype(state.gun["clip"].dtype),
+        # The weapon the reset drew may still be racking; the replaced gun starts ready.
+        "wait": jnp.zeros_like(state.gun["wait"]),
     }
     state = state._replace(drawn_gun_table=table, gun=gun)
     total = 0

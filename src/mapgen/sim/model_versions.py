@@ -10,15 +10,15 @@ from typing import Final
 # Walking, running, jumping, crouching, stairs and slopes.
 MOVEMENT_VERSION: Final = 9
 # The gun's fire rate, magazine, reload and ammunition rules.
-GUN_VERSION: Final = 12
+GUN_VERSION: Final = 13
 # Recoil, aim punch and weapon spread.
 RECOIL_VERSION: Final = 3
 # Where a bullet lands and what it hits.
-HIT_MODEL_VERSION: Final = 11
+HIT_MODEL_VERSION: Final = 12
 # Climbing and leaving ladders.
 LADDERS_VERSION: Final = 1
 # The turn and aim limits of a human player (`turning.py`, `limits.py`, `theater_values.json`).
-TURN_AIM_LIMITS_VERSION: Final = 5
+TURN_AIM_LIMITS_VERSION: Final = 6
 # The weapon lowered near a wall, and the time until it is ready.
 WEAPON_LOWERING_VERSION: Final = 7
 # Which dropped item a use press picks up (`jaxdrops.py`): the reach, the aim rule and the item's box.

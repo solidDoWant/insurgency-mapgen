@@ -94,7 +94,9 @@ def test_the_simulator_and_the_input_see_the_same_perturbed_stats() -> None:
         # What the simulator plays.
         assert float(table.cycle[0]) == pytest.approx(expected["fire_cycle"], rel=1e-5)
         assert int(table.magazine[0]) == expected["magazine"]
-        assert int(np.count_nonzero(np.asarray(table.start_mags[0]))) == expected["spare_magazines"]
+        slots = int(np.count_nonzero(np.asarray(table.start_mags[0])))
+        # A round-by-round gun carries its loose rounds in one slot; the vector's spare magazines read 0.
+        assert slots == (1 if bool(table.by_round[0]) else expected["spare_magazines"])
         assert float(table.empty[0]) == pytest.approx(expected["reload_empty"], rel=1e-5)
         assert float(table.tactical[0]) == pytest.approx(expected["reload_tactical"], rel=1e-5)
         assert int(state.gun["clip"][i, 0]) <= expected["magazine"]

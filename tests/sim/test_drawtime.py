@@ -56,7 +56,8 @@ def test_a_weapon_with_no_measured_draw_takes_its_stand_ins_time() -> None:
     (gun,) = kit_guns(["weapon_akm"], table)
     assert gun.draw == GUNS["weapon_m4a1"].draw
     # No stand-in and no measurement: nothing is invented here.
-    assert kit_guns(["weapon_mosin"])[0].draw is None
+    unmeasured = {**GUNS, "weapon_mosin": replace(GUNS["weapon_mosin"], draw=None)}
+    assert kit_guns(["weapon_mosin"], unmeasured)[0].draw is None
 
 
 def _after_a_throw(seconds: float) -> Level0Carry:
