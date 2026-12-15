@@ -23,7 +23,7 @@ import numpy.typing as npt
 from mapgen.analyze.output import dumps
 from mapgen.sim.map import SimMap
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 3
 
 # Game seconds between two calls of a policy.
 DECISION_STEP = 0.1
@@ -247,16 +247,12 @@ class Observation:
     objective: ObjectiveState | None = None
     events: tuple[Event, ...] = ()
     loadout: LoadoutView | None = None  # None where the world gives the player no known kit
-    # True when the map has fog. A player sees it drawn on screen, so this is public knowledge; the fog's start,
-    # end and density are not given.
-    fog_present: bool = False
 
     def to_dict(self) -> dict[str, object]:
         return {
             "allies": [c.to_dict() for c in self.allies],
             "enemies": [c.to_dict() for c in self.enemies],
             "events": [e.to_dict() for e in self.events],
-            "fog_present": self.fog_present,
             "health": self.health,
             "loadout": None if self.loadout is None else self.loadout.to_dict(),
             "nav_area": self.nav_area,
@@ -291,7 +287,6 @@ class Observation:
             objective=None if objective is None else ObjectiveState.from_dict(objective, f"{where}.objective"),
             events=tuple(Event.from_dict(e, f"{where}.events") for e in _list(d.get("events"), f"{where}.events")),
             loadout=None if loadout is None else LoadoutView.from_dict(loadout, f"{where}.loadout"),
-            fog_present=bool(d.get("fog_present", False)),
         )
 
 

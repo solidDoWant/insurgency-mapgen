@@ -2875,8 +2875,6 @@ What a human player can see through fog is a render effect (the client draws fog
 
 Consequence for modelling fog like smoke: it would be a new rule of this project, not a copy of a game rule. The data to feed it (start, end, density per map) is in the table above.
 
-The owner chose to build it. The simulator rule is in `docs/dev/sim-core.md` (Fog). It is a project rule, not a game measurement.
-
 ## Fire support
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
