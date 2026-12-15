@@ -15,6 +15,7 @@ runs the ones that reach a change (`--stage`). The tests in tests/ci always run.
 import fnmatch
 import functools
 import json
+import math
 import re
 import subprocess
 import sys
@@ -259,6 +260,9 @@ SECONDS_PER_TEST = 6.5
 STAGE_SECONDS = 45.0
 # Measured seconds per test file, from the "test file times" lines of CI logs; refresh with `--record LOG`.
 FILE_SECONDS_TABLE = Path(__file__).with_name("file_seconds.json")
+# One pytest worker per this many measured seconds of test files: a selection a worker can finish in about
+# this long needs no more, and a longer one splits across workers (up to the stage's cap).
+WORKER_SECONDS = 90.0
 _TIME_LINE = re.compile(r"^\s*(\d+(?:\.\d+)?)s (tests/\S+\.py)\s*$")
 
 
@@ -355,9 +359,25 @@ def count_tests(files: list[str]) -> int:
     return total
 
 
-def workers(test_count: int, limit: int = MAX_WORKERS) -> int:
-    """pytest-xdist workers for a selection: one per 100 tests, from 1 to `limit` (at most MAX_WORKERS)."""
-    return max(1, min(MAX_WORKERS, limit, -(-test_count // 100)))
+def measured_total(files: list[str], measured: dict[str, float] | None = None) -> float:
+    """The summed measured seconds of the test files (a directory counts its test files; unmeasured files count 0)."""
+    table = measured_seconds() if measured is None else measured
+    total = 0.0
+    for entry in files:
+        target = sc.ROOT / entry
+        for path in sorted(target.rglob("*.py")) if target.is_dir() else [target]:
+            total += table.get(str(path.relative_to(sc.ROOT)), 0.0)
+    return total
+
+
+def workers(test_count: int, limit: int = MAX_WORKERS, seconds: float = 0.0) -> int:
+    """pytest-xdist workers for a selection, from 1 to `limit` (at most MAX_WORKERS).
+
+    One worker per 100 tests, and one per `WORKER_SECONDS` of measured test time: few slow tests need
+    workers as much as many fast ones. The larger of the two counts wins.
+    """
+    wanted = max(-(-test_count // 100), math.ceil(seconds / WORKER_SECONDS))
+    return max(1, min(MAX_WORKERS, limit, wanted))
 
 
 def changed_files(base: str) -> list[str]:
@@ -400,6 +420,6 @@ if __name__ == "__main__":
         raise SystemExit(0)
     selected = affected(changed_files(next((a for a in args if not a.startswith("--")), "origin/master")))
     if "--workers" in args:
-        print(workers(count_tests(selected)))
+        print(workers(count_tests(selected), seconds=measured_total(selected)))
     else:
         print("\n".join(selected))

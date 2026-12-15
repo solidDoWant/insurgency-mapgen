@@ -273,3 +273,19 @@ def test_the_plan_leaves_files_to_master_when_only_the_stage_costs_push_it_over_
     assert skipped
     stages = {st.file_stage(f) for f in run}
     assert sum(st.file_cost(f, table) for f in run) + st.STAGE_SECONDS * len(stages) <= int(files_only) + 1
+
+
+def test_workers_follow_the_measured_seconds_of_the_files() -> None:
+    assert [st.workers(10, seconds=s) for s in (0, 90, 90.5, 180, 180.5, 1000)] == [1, 1, 2, 2, 3, 4]
+    assert [st.workers(10, limit=2, seconds=s) for s in (90, 91, 1000)] == [1, 2, 2]
+
+
+def test_the_tests_ci_files_get_more_than_one_worker_under_the_unit_cap() -> None:
+    files = sorted(str(p.relative_to(sc.ROOT)) for p in (sc.ROOT / "tests/ci").glob("test_*.py"))
+    # 99 test functions are one worker by count alone; their measured seconds ask for the second.
+    assert st.workers(99, limit=2, seconds=st.measured_total(files)) == 2
+
+
+def test_a_file_with_no_measured_time_adds_no_seconds() -> None:
+    assert st.measured_total(["tests/ci/test_select_tests.py"], {"tests/ci/test_select_tests.py": 92.0}) == 92.0
+    assert st.measured_total(["tests/ci/test_select_tests.py"], {}) == 0.0
