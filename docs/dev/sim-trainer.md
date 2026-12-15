@@ -444,6 +444,11 @@ The full exam also plays a level 0 (`level0=`, the scripted one by default) behi
 | `no_throw_in_a_sprint` | A throw ordered in a sprint is refused and the sprint speed stays. |
 | `committed_throw` | A pressed throw is released at the next step, whatever the new order asks. |
 
+### Pickup check
+
+`mapgen.sim.pickupexam.run(policy, training=...)` checks that level 0 carries out a pickup order. For each stage whose order can carry a pickup (movement, aim and move-and-shoot; the positional stage always holds a primitive, so its pickup waits), it draws the stage's orders on the hold-out maps, adds an item on the floor at the goal, and plays the policy for the episode. The item counts as picked up when the use search finds it, as in the `pickup_done` reward term. The report has, for each stage, the success rate and the mean seconds to pick up (the search limit when the item is never taken). A stage passes when the policy's success rate is at most `SUCCESS_MARGIN` (0.1) under the reference's and its time is at most `TIME_MARGIN` (1 s) over it. The reference, `pickupexam.following_policy`, walks to the item and looks at it. A policy that ignores the pickup order fails every stage. The margins are first values, not corpus-measured. The results are deterministic JSON (`pickup_exam`, with a schema version).
+
+
 ## Light replay records and re-simulation
 
 The trainer records nothing per tick while it trains. At each checkpoint it writes one light record for each exam episode (above). The exam plays the greedy policy with its move offset snapped to a grid of 1/256 of an area spacing (and clipped to plus or minus 2 spacings). `mapgen.sim.episode_record` packs one action into one integer, so the record holds the exact action. A bot with no chosen action (the passive target) records 0.
