@@ -804,6 +804,10 @@ class StepInfo(NamedTuple):
     hit_sight: Any = None
     # With a gun (else None): a reload is under way at the end of the step with the target in sight.
     reloading: Any = None
+    # With a gun and an order (else None): the order, after the conflict rows, asks for a reload at the start of the
+    # step; and with a gun (else None): a reload is under way at the end of the step, in sight or not.
+    reload_asked: Any = None
+    reload_running: Any = None
 
 
 class StepResult(NamedTuple):
@@ -2418,6 +2422,8 @@ def _play_step(
             (applied.fire if shots is None else shots).astype(jnp.float32),
             in_sight,
             reloading=None if gun is None else (gun["kind"][0] != 0) & in_sight,
+            reload_asked=None if gun is None or state.order is None else resolved_order(state)[0].reload,
+            reload_running=None if gun is None else gun["kind"][0] != 0,
         ),
     )
 
