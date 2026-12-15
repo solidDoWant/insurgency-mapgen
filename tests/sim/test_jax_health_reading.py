@@ -1,4 +1,4 @@
-"""The health a player believes it has: exact at a showing, uncertain after a hit until the next showing."""
+"""The health a player knows it has: full, with only the seconds since the last hit (the flash) as a sign."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ from typing import Any
 
 import numpy as np
 
-from mapgen.sim.core import AgentSpec
-from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
+from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.jaxbatch import NO_HIT_AGO, JaxBatch, JaxEngagement
 from mapgen.sim.settings import HealthNoise
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
@@ -30,27 +30,41 @@ def _hit(batch: JaxBatch, to: float) -> None:
     batch.state["health"] = health
 
 
-def test_the_reading_is_the_true_health_at_a_showing_and_off_after_a_hit_until_the_next() -> None:
-    batch = _batch(HealthNoise(interval=5.0, hit_sigma=0.3, per_second=4.0))
-    batch.step()
-    assert np.all(_own(batch)["health_belief"] == 100.0)
-    _hit(batch, 60.0)
-    batch.step()
-    wrong = _own(batch)["health_belief"][:, 0]
-    assert np.mean(wrong != 60.0) > 0.9
-    assert np.std(wrong) > 0.0
-    assert abs(np.mean(wrong) - 60.0) < 8.0
-    # The error grows with the seconds since the hit,
-    for _ in range(20):
+def test_two_hits_of_different_size_give_the_same_reading() -> None:
+    small, large = _batch(HealthNoise()), _batch(HealthNoise())
+    for batch in (small, large):
         batch.step()
-    later = np.std(_own(batch)["health_belief"][:, 0] - 60.0)
-    assert later > np.std(wrong - 60.0)
-    # and the next showing gives the true value back.
-    for _ in range(100):
+    _hit(small, 95.0)
+    _hit(large, 50.0)
+    small.step()
+    large.step()
+    for name in ("health_estimate",):
+        assert np.array_equal(np.asarray(small.state[name]), np.asarray(large.state[name]))
+    assert np.array_equal(_own(small)["health_age"], _own(large)["health_age"])
+    assert np.all(_own(small)["health_age"][:, 0] == TICK)
+
+
+def test_health_alone_changes_nothing_between_hits() -> None:
+    batch = _batch(HealthNoise())
+    batch.step()
+    before = {k: v.copy() for k, v in _own(batch).items() if k.startswith("health_")}
+    assert np.all(np.asarray(batch.state["health_estimate"]) == 100.0)
+    assert np.all(before["health_age"] == NO_HIT_AGO)
+    batch.step()
+    assert np.all(np.asarray(batch.state["health_estimate"]) == 100.0)
+    assert np.all(_own(batch)["health_age"] == NO_HIT_AGO)
+
+
+def test_the_hit_age_counts_on_after_the_hit_and_a_new_life_clears_it() -> None:
+    batch = _batch(HealthNoise())
+    batch.step()
+    _hit(batch, 70.0)
+    for _ in range(5):
         batch.step()
-        if np.all(_own(batch)["health_belief"][:, 0] == 60.0):
-            break
-    assert np.all(_own(batch)["health_belief"][:, 0] == 60.0)
+    assert np.allclose(_own(batch)["health_age"][:, 0], 5 * TICK)
+    _hit(batch, 100.0)
+    batch.step()
+    assert np.all(_own(batch)["health_age"][:, 0] == NO_HIT_AGO)
 
 
 def test_the_reading_is_absent_and_the_state_is_the_same_without_the_switch() -> None:
@@ -60,6 +74,6 @@ def test_the_reading_is_absent_and_the_state_is_the_same_without_the_switch() ->
     for _ in range(10):
         off.step()
         again.step()
-    assert "health_belief" not in _own(off)
+    assert "health_age" not in _own(off)
     assert "health_estimate" not in off.state
     assert np.array_equal(np.asarray(off.state["positions"]), np.asarray(again.state["positions"]))

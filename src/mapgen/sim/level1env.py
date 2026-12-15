@@ -211,7 +211,7 @@ class Level1Config:
     # With combat, the measured weapons get their spread cone and pellets (`mapgen.sim.guns.measured_spreads`).
     weapon_spread: bool = False
     settings: GameSettings = ROUND_SERVER
-    # When set, the health in the observation is a belief (`mapgen.sim.settings.HealthNoise`); off, the true value.
+    # When set, the health in the observation is only what the game shows (`HealthNoise`); off, the true value.
     health_noise: HealthNoise | None = None
     # When set, the enemy positions the bots observe carry an error (`mapgen.sim.settings.PositionNoise`) that
     # also grows with the seconds since the enemy was last seen; off, the last seen position is exact.
@@ -457,8 +457,9 @@ class Observation(NamedTuple):
     enemy_seen_ago: Any
     enemy_known: Any
     enemy_in_sight: Any  # the learner itself sees that enemy now
-    # R x L: the learner's health as it believes it, 0 to 100 (0 when dead), and the seconds since the last
-    # showing of the true value. With `Level1Config.health_noise` off, the belief is the true health and the age 0.
+    # R x L: the learner's health as it believes it, 0 to 100 (0 when dead), and the seconds since the last hit
+    # while the hit flash lasts (else 0). With `Level1Config.health_noise` on, the health is full while alive (the
+    # game shows none); off, it is the true health and the age 0.
     health: Any
     health_age: Any
     # R x L x `Level1Config.area_rows` (x `areafeatures.FEATURES`): the areas each learner reads, nearest by path
@@ -2100,14 +2101,17 @@ class Level1Env:
         return int(self.batch.team[players[0]])
 
     def _health_reading(self, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """The health of `players` as each believes it, and the seconds since its last showing."""
+        """The health of `players` as each believes it (full while alive), and the seconds since the last hit while
+        its flash lasts (else 0). The game shows no health."""
         state = self.batch.state
         belief = np.asarray(state["health_estimate"] if "health_estimate" in state else state["health"])
         if self.config.health_noise is None:
             age = np.zeros(belief[:, players].shape, np.float32)
         else:
             own = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
-            age = np.asarray(own["health_age"])[:, players].astype(np.float32)
+            since = np.asarray(own["health_age"])[:, players].astype(np.float32)
+            # The flash is the only sign of a hit: once it fades the reading is 0.
+            age = np.where(since <= self.config.health_noise.flash + 1e-6, since, 0.0).astype(np.float32)
         health = np.where(alive, np.clip(belief[:, players], 0.0, 100.0), 0.0).astype(np.float32)
         return {"health": jnp.asarray(health), "health_age": jnp.asarray(age)}
 

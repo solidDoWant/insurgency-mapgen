@@ -344,17 +344,23 @@ def test_with_the_health_noise_off_a_bot_reads_its_true_health_with_age_zero() -
     assert (np.asarray(obs.health_age) == 0.0).all()
 
 
-def test_with_the_health_noise_on_a_bot_reads_a_belief_and_the_seconds_since_its_showing() -> None:
+def test_with_the_health_noise_on_a_bot_reads_full_health_and_only_the_flash_of_a_hit() -> None:
     env = _env(MANY, health_noise=HealthNoise())
     env.play(None, seconds=1.0)
+    obs = env.observation()
+    assert (np.asarray(obs.health)[:, 0] == 100.0).all()
+    assert (np.asarray(obs.health_age) == 0.0).all()
     _set_health(env, 0, 60.0)
     env.step(None)
     obs = env.observation()
-    belief, age = np.asarray(obs.health)[:, 0], np.asarray(obs.health_age)
-    assert (belief < 100.0).all()
-    assert not np.allclose(belief, 60.0)
-    assert (age[:, 0] > 0.9).all()
-    assert (age[:, 0] < HealthNoise().interval).all()
+    assert (np.asarray(obs.health)[:, 0] == 100.0).all()
+    assert (np.asarray(obs.health_age)[:, 0] > 0.0).all()
+    assert (np.asarray(obs.health_age)[:, 0] <= HealthNoise().flash).all()
+    assert (np.asarray(obs.health_age)[:, 1] == 0.0).all()
+    env.play(None, seconds=HealthNoise().flash + 0.5)
+    obs = env.observation()
+    assert (np.asarray(obs.health)[:, 0] == 100.0).all()
+    assert (np.asarray(obs.health_age) == 0.0).all()
 
 
 def test_a_dead_bot_reads_no_health() -> None:

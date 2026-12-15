@@ -1834,6 +1834,10 @@ _GUN: Final = "gun_"
 DETECT_SEED: Final = 7
 
 
+# The age of a hit that never came (or a life that began since).
+NO_HIT_AGO: Final = 600.0
+
+
 class JaxEngagement:
     """The engagement model of `mapgen.sim.engagement` as a JAX hook, with every target fully exposed.
 
@@ -1996,12 +2000,9 @@ class JaxEngagement:
                 [2 if spec.gait == "prone" else int(spec.gait == "crouch") for spec in batch.agents]
             )
         if self.health_noise is not None:
-            # The true health last tick, the health the player believes, the seconds since the last showing
-            # and whether a hit has happened since it.
+            # The true health last tick (to see a hit) and the seconds since the last hit.
             own["health_prev"] = np.full((rounds, count), FULL_HEALTH, dtype=np.float32)
-            own["health_belief"] = np.full((rounds, count), FULL_HEALTH, dtype=np.float32)
-            own["health_age"] = np.zeros((rounds, count), dtype=np.float32)
-            own["health_hit"] = np.zeros((rounds, count), dtype=np.bool_)
+            own["health_age"] = np.full((rounds, count), NO_HIT_AGO, dtype=np.float32)
         return own
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
@@ -2012,33 +2013,17 @@ class JaxEngagement:
         return core, after
 
     def _health_reading(self, core: State, own: State, key: Any) -> tuple[State, State]:
-        """The health each player believes it has, published as ``health_estimate`` for the observation. At a
-        showing (every `interval` seconds, and at a spawn, when the health rises) the belief is the true
-        health; a hit lowers it by the loss times an uncertain factor; after a hit the belief drifts by an
-        error each second until the next showing. The errors come from a stream of their own."""
-        noise = self.health_noise
-        assert noise is not None
-        f = jnp.float32
+        """What each player knows of its health, published as ``health_estimate`` for the observation: full
+        health (the game shows no health), and in ``health_age`` the seconds since its last hit, which the
+        observation shows only while the hit flash lasts. The flash does not depend on the size of the hit."""
+        del key
         true, alive = core["health"], core["alive"]
-        lost = jnp.maximum(own["health_prev"] - true, 0.0)
-        reset = true > own["health_prev"]
-        age = own["health_age"] + TICK
-        shown = reset | (age >= noise.interval - TICK / 2) | ~alive
-        k_hit, k_drift = jax.random.split(key)
-        factor = 1.0 + noise.hit_sigma * jax.random.normal(k_hit, true.shape, f)
-        belief = own["health_belief"] - lost * jnp.maximum(factor, 0.0)
-        hit = own["health_hit"] | (lost > 0.0)
-        drift = noise.per_second * TICK**0.5 * jax.random.normal(k_drift, true.shape, f)
-        belief = jnp.where(hit, belief + drift, belief)
-        belief = jnp.clip(belief, 0.0, FULL_HEALTH)
-        belief = jnp.where(shown, true, belief)
-        reading = {
-            "health_prev": true,
-            "health_belief": belief,
-            "health_age": jnp.where(shown, 0.0, age),
-            "health_hit": jnp.where(shown, False, hit),
-        }
-        return {**core, "health_estimate": belief}, reading
+        hit = (true < own["health_prev"]) & alive
+        fresh = (true > own["health_prev"]) | ~alive
+        age = jnp.where(hit, TICK, jnp.minimum(own["health_age"] + TICK, NO_HIT_AGO))
+        age = jnp.where(fresh & ~hit, NO_HIT_AGO, age)
+        reading = {"health_prev": true, "health_age": age}
+        return {**core, "health_estimate": jnp.full_like(true, FULL_HEALTH)}, reading
 
     def _fight(  # noqa: PLR0915
         self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any
