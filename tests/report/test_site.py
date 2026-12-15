@@ -771,3 +771,24 @@ def test_stage_page_escapes_the_pin_record(tmp_path: Path, record: dict[str, str
 
 def test_stage_page_without_a_pin_has_no_pinned_section(built: Path) -> None:
     assert "Pinned lower-level" not in _text(built / f"stage-{site.slug(_curriculum()[0]['name'])}.html")
+
+
+def test_the_strip_labels_do_not_wrap_and_replay_is_an_icon(built: Path) -> None:
+    html = _text(built / "checkpoints.html")
+    css = _text(built / "site.css")
+    assert re.search(r"\.tl-node \.lbl \{[^}]*white-space: nowrap", css)
+    assert re.search(r"\.tl-node \.ep \{[^}]*white-space: nowrap", css)
+    assert re.search(r"\.timeline \{[^}]*minmax\(var\(--col\), 1fr\)", css)
+    assert "▸ replay" not in html
+    assert ">replay<" not in html
+
+
+def test_a_long_run_marks_only_main_metric_regressions_in_the_strip(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    shutil.copytree(FIXTURE, run)
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    html = _text(out / "checkpoints.html")
+    strip = re.findall(r'<a class="tl-node[^"]*regression[^"]*"[^>]*href="#ckpt-(\d+)"', html)
+    cards = re.findall(r'<section class="ckpt regression" id="ckpt-(\d+)"', html)
+    assert set(strip) <= set(cards)

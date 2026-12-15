@@ -1607,6 +1607,12 @@ def _replay_files(run: Run, stem: str) -> list[str]:
     return links
 
 
+def _main_regression_steps(run: Run) -> set[int]:
+    """Steps where a stage's main metric fell below that stage's best so far: the marks of the strip."""
+    main = {d["name"]: d["rules"][0]["metric"] for d in run.stages if d["rules"]}
+    return {r.step for r in _regressions(run) if main.get(r.stage) == r.key}
+
+
 def _checkpoint_timeline(run: Run, bad: set[int]) -> str:
     """One column per checkpoint, with the stage bands spanning the columns of their checkpoints."""
     if not run.exams:
@@ -1628,9 +1634,14 @@ def _checkpoint_timeline(run: Run, bad: set[int]) -> str:
         step = int(exam["step"])
         cls = "tl-node" + (" regression" if step in bad else "") + (" latest" if k == len(run.exams) - 1 else "")
         label = f"{step} ✘" if step in bad else str(step)
-        replay = "▸ replay" if step in run.replay_steps else "&nbsp;"
+        replay = (
+            '<span title="This checkpoint has a replay" aria-label="replay">▶</span>'
+            if step in run.replay_steps
+            else ""
+        )
         nodes.append(
-            f'<a class="{cls}" style="grid-column:{k + 1}" href="#ckpt-{step}"><span class="pt"></span>'
+            f'<a class="{cls}" style="grid-column:{k + 1}" href="#ckpt-{step}" title="step {step}">'
+            '<span class="pt"></span>'
             f'<span class="lbl">{label}</span><span class="ep">{replay}</span></a>'
         )
     return (
@@ -1712,7 +1723,7 @@ def _checkpoints(run: Run) -> str:
     body = (
         '<div class="page-head"><span class="eyebrow">Checkpoint explorer</span><h1>Checkpoints</h1>'
         '<p class="lede">Tick two or more checkpoints to compare them. A red mark is a regression.</p></div>'
-        f"{_checkpoint_timeline(run, bad)}{gap_section}"
+        f"{_checkpoint_timeline(run, _main_regression_steps(run))}{gap_section}"
         '<div class="compare-bar"><span class="status">Showing all checkpoints.</span>'
         '<button id="clear-picks" class="btn" type="button">Show all</button></div>'
         f'<div class="ckpts">{"".join(cards)}</div>'
