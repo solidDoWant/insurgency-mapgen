@@ -37,7 +37,7 @@ from mapgen.sim.curriculum import (
     TIME_MARGIN,
 )
 from mapgen.sim.hullfield import FATAL_DROP, HULL_HALF_WIDTH, SAFE_DROP
-from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
+from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, SLACK, SLIDE_DISTANCE, SLIDE_SECONDS, STAND_EYE_HEIGHT
 from mapgen.sim.level0env import FALL_DEPTH, LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.movement import CROUCH_WALK_SPEED, WALK_SPEED
@@ -496,6 +496,78 @@ def _order_scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
     return out
 
 
+# How far a measured slide may stray from the game's (`SLIDE_DISTANCE`), as a share, and how many seconds its length may
+# stray from `SLIDE_SECONDS`: one level-0 step, as the sampled positions are one step apart.
+SLIDE_DISTANCE_TOLERANCE: Final = 0.1
+SLIDE_SECONDS_TOLERANCE: Final = 0.1
+
+
+def slide_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, float]:
+    """The slides `policy` makes on the episodes of `config` (which needs the `slide` switch on, else no bot slides).
+    Per episode, the first slide is read from the learner's positions: its distance is how far the bot is from where
+    the slide began (horizontally) when the measured slide time has passed, and its seconds are how long the bot took
+    to cover 99% of that distance. Reports `slide_started` (the share of episodes with a slide), `slide_distance`
+    and `slide_seconds` (means over the slides that ran their whole length), `slide_distance_error` (the mean
+    share by which their distances differ from `SLIDE_DISTANCE`) and `slide_seconds_error` (the mean seconds by
+    which their lengths differ from `SLIDE_SECONDS`). Without a slide only `slide_started` (0) is reported."""
+    k_reset, k_policy = jax.random.split(jax.random.key(seed))
+    state, obs = level0env.reset(k_reset, config)
+    times, positions, starts, origins = [], [], [], []
+    for k in jax.random.split(k_policy, config.steps):
+        result = level0env.step(state, policy(obs, k))
+        state, obs = result.state, result.observation
+        motor = jax.tree.map(lambda a: a[:, LEARNER], state.motors)
+        times.append(float(np.asarray(state.time)[0]))
+        positions.append(np.asarray(motor.position))
+        starts.append(np.asarray(motor.slide_since))
+        origins.append(np.asarray(motor.slide_origin))
+    return _slide_notes(np.array(times), np.stack(positions), np.stack(starts), np.stack(origins))
+
+
+def _slide_notes(times: np.ndarray, positions: np.ndarray, starts: np.ndarray, origins: np.ndarray) -> dict[str, float]:
+    """`slide_scores` from the post-step times (steps), positions (steps x episodes x 3), slide start times and slide
+    origins (steps x episodes x 3) of a rollout."""
+    episodes = positions.shape[1]
+    distances: list[float] = []
+    seconds: list[float] = []
+    started = 0
+    for i in range(episodes):
+        begun = np.flatnonzero(np.isfinite(starts[:, i]))
+        if not begun.size:
+            continue
+        started += 1
+        began = float(starts[begun[0], i])
+        origin = origins[begun[0], i]
+        covered = np.linalg.norm((positions[:, i] - origin)[:, :2], axis=-1)
+        done = np.flatnonzero(times >= began + SLIDE_SECONDS - SLACK)
+        if not done.size:
+            continue  # the episode ended inside the slide
+        total = float(covered[done[0]])
+        reach = np.flatnonzero((times > began) & (covered >= 0.99 * total))
+        distances.append(total)
+        seconds.append(float(times[reach[0]]) - began)
+    out = {"slide_started": round(started / max(episodes, 1), 4)}
+    if distances:
+        out["slide_distance"] = round(float(np.mean(distances)), 4)
+        out["slide_seconds"] = round(float(np.mean(seconds)), 4)
+        out["slide_distance_error"] = round(
+            float(np.mean([abs(d - SLIDE_DISTANCE) / SLIDE_DISTANCE for d in distances])), 4
+        )
+        out["slide_seconds_error"] = round(float(np.mean([abs(t - SLIDE_SECONDS) for t in seconds])), 4)
+    return out
+
+
+def slide_matches_measured(scores: dict[str, float]) -> bool:
+    """Whether the slides in `scores` (from `slide_scores`) are the measured one: at least one slide ran its whole
+    length, its distance is within `SLIDE_DISTANCE_TOLERANCE` of the game's and its seconds within
+    `SLIDE_SECONDS_TOLERANCE`."""
+    return (
+        "slide_distance_error" in scores
+        and scores["slide_distance_error"] <= SLIDE_DISTANCE_TOLERANCE
+        and scores["slide_seconds_error"] <= SLIDE_SECONDS_TOLERANCE
+    )
+
+
 # The share of exam episodes that start on a ladder edge with `ladder_training`: for a 256-episode exam the mean is
 # well above `LADDER_MIN_EPISODES`.
 LADDER_EXAM_SHARE = 0.35
@@ -542,4 +614,6 @@ __all__ = [
     "route_terrain",
     "scores",
     "sit",
+    "slide_matches_measured",
+    "slide_scores",
 ]
