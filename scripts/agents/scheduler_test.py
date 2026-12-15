@@ -2596,6 +2596,26 @@ class MasterGuardTest(unittest.TestCase):
         self.assertNotIn("`unit`", gh.writes[0][2])
         self.assertIn(run, gh.writes[0][2])
 
+    def test_stages_whose_failure_line_was_cut_short_are_test_failures_even_when_the_run_hit_its_limit(self):
+        run = "insurgency-mapgen-push-fgvbl"
+        stopped = "ci-stages: stopped after its limit: the run's time limit\n"
+        runs = [push_run(1, "failure", run),
+                stage_run(2, "sim-5", "failure", "FAILED tes", run),
+                stage_run(3, "sim-9", "failure", "FAILED tes", run),
+                stage_run(4, "sim-pipeline", "failure", stopped, run)]
+        for r in runs[1:3]:
+            r["output"]["summary"] = r["output"]["title"] = r["name"].removeprefix("stage: ") + " failed in 1887s"
+        verdict = s.master_guard.classify(runs)
+        self.assertEqual(verdict["kind"], "test")
+        self.assertEqual([st["name"] for st in verdict["stages"]], ["sim-5", "sim-9"])
+        self.assertEqual([st["tests"] for st in verdict["stages"]], [[], []])
+
+    def test_a_report_ending_in_other_text_is_not_a_cut_failure_line(self):
+        for text in ("FAILED tes\nmore", "ERROR something broke", "lint FAILED", "FAILED other/x"):
+            self.assertFalse(s.master_guard.has_cut_failure_line(text), text)
+        for text in ("x\nFAILED tes", "FAILED tests/sim/test_a", "ERROR tests/a.p"):
+            self.assertTrue(s.master_guard.has_cut_failure_line(text), text)
+
     def test_a_summary_printed_by_a_stage_cut_by_the_run_stop_is_not_a_test_failure(self):
         run = "insurgency-mapgen-push-66hfj"
         stopped = "ci-stages: stopped after its limit: the run's time limit\n"

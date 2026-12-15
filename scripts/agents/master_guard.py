@@ -62,6 +62,8 @@ TIME_LIMIT_RE = re.compile(r"\bstopped after its (?:hang guard|limit)\b|\b(?:han
 # The line a stage prints when the stage, its container or the docker client was killed or crashed (a signal such
 # as 9 or 11, exit 137 or 139). Such a stage did not stop at a time limit, even in a stopped run.
 CRASH_RE = re.compile(r"ended with status 1[3-9]\d\b|killed or crashed")
+# A report that ends inside a `FAILED` or `ERROR` line, before the test ID is complete.
+CUT_FAILURE_RE = re.compile(r"(?:^|\s)(?:FAILED|ERROR) (\S*)\Z")
 SLOW_STAGES_TITLE = "ci: master stages stopped at their time limit"
 REVERT_WAIT_SECONDS = 6 * 3600
 REVERT_BUG_TITLE = "ci: automatic revert of a red master commit failed"
@@ -119,9 +121,21 @@ def failing_tests(text: str) -> list[str]:
     return list(dict.fromkeys(NODE_ID_RE.findall(text)))
 
 
+def has_cut_failure_line(text: str) -> bool:
+    """True when a report ends inside a `FAILED` or `ERROR` line, so its test ID was cut off.
+
+    CI cuts a stage report to fit the size limit of a task result; the test IDs of the failing tests are then
+    cut too (`FAILED tes`). The line still shows that pytest failed a test, but not which."""
+    match = CUT_FAILURE_RE.search(text)
+    if not match:
+        return False
+    token = match.group(1)
+    return "tests/".startswith(token) or token.startswith("tests/")
+
+
 def has_test_result(text: str) -> bool:
-    """True when a stage report shows pytest ran and failed: a named failing test, a collection error or a failure summary line."""
-    return bool(failing_tests(text) or PYTEST_FAIL_SUMMARY_RE.search(text))
+    """True when a stage report shows pytest ran and failed: a named failing test, a collection error, a failure summary line or a failure line cut off at the end."""
+    return bool(failing_tests(text) or PYTEST_FAIL_SUMMARY_RE.search(text) or has_cut_failure_line(text))
 
 
 def latest_by_name(runs: list[dict]) -> dict[str, dict]:
