@@ -139,7 +139,13 @@ class PositionalEnvironment(Rehearsing):
                 -1,
                 obs.ray_dist.shape[-1] * 3
                 + feature_count(
-                    c.senses, c.weapon_lowering, c.episode_loadout, c.urgency, c.ladder_training, orders=c.orders
+                    c.senses,
+                    c.weapon_lowering,
+                    c.episode_loadout,
+                    c.urgency,
+                    c.ladder_training,
+                    orders=c.orders,
+                    health=c.falling,
                 ),
             ),
             actions.reshape(-1, actions.shape[-1]),

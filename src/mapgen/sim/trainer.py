@@ -188,9 +188,10 @@ LADDER_FEATURES: Final = 4
 ORDER_FEATURES: Final = level0orderinput.ORDER_FEATURES
 # The switches whose inputs level 1 cannot give level 0, so a run with `orders` refuses them: `senses` reads the
 # target's share in sight and the gun's magazines and shot wait, `episode_loadout` the target's armour, and
+# `falling` the bot's own health (level 0 under level 1 reads no health), and
 # `urgency` is refused on its own. `ladder_training` is not refused: level 1's order has a route, so level 0 reads its
 # next link (`level0io.next_link_input`).
-ORDER_REFUSED_SWITCHES: Final = ("senses", "episode_loadout")
+ORDER_REFUSED_SWITCHES: Final = ("senses", "episode_loadout", "falling")
 # The inputs of `ladder_training` with `orders`: the order's next link (`level0io.NEXT_LINK_FEATURES`).
 NEXT_LINK_FEATURES: Final = level0io.NEXT_LINK_FEATURES
 # The gun inputs' scales: rounds, spare magazines and seconds of wait (a longer wait reads the same).
@@ -541,6 +542,10 @@ class TrainConfig(BaseModel):
     # Let the learner and the target block each other as enemy players do (`Level0Config.bot_collision`). Off by
     # default.
     bot_collision: bool = False
+    # Let a bot that walks off a ledge fall over time and lose health on landing (`Level0Config.falling`), and show the
+    # bot its own health: the input grows by `HEALTH_FEATURES`, so a run with it does not load a checkpoint
+    # without. Off by default; `orders` refuses it.
+    falling: bool = False
     # Let the bot crouch (`Level0Config.crouch`): the network gets the `LEAN_CHOICES` and `CROUCH_CHOICES` more
     # choices. Off by default.
     crouch: bool = False
@@ -1325,7 +1330,8 @@ def level0_net(c: TrainConfig) -> Level0Net:
             + (LADDER_FEATURES if c.ladder_training else 0)
         )
         + (LAUNCHER_FEATURES if c.launcher is not None else 0)
-        + (FIRE_MODE_FEATURES if c.fire_mode else 0),
+        + (FIRE_MODE_FEATURES if c.fire_mode else 0)
+        + (HEALTH_FEATURES if c.falling else 0),
         ring_encoder=c.ring_encoder,
         extra_choices=extra_choices(c),
     )
@@ -1342,6 +1348,7 @@ def initial_params(net: Level0Net, c: TrainConfig) -> Any:
         orders=c.orders,
         launcher=c.launcher is not None,
         fire_mode=c.fire_mode,
+        health=c.falling,
     )
     return net.init(jax.random.key(c.seed), jnp.zeros((1, width + rays.ray_features(c.rays))))
 
@@ -1460,6 +1467,7 @@ class Trainer:
             orders=c.orders,
             order_stage="movement" if c.stage == "movement" else "aim",
             bot_collision=c.bot_collision,
+            falling=c.falling,
             urgency_value=self.exam_urgency,
             crouch=c.crouch,
             fire_mode=c.fire_mode,
@@ -1507,6 +1515,7 @@ class Trainer:
             orders=c.orders,
             order_stage="movement" if c.stage == "movement" else "aim",
             bot_collision=c.bot_collision,
+            falling=c.falling,
             crouch=c.crouch,
             fire_mode=c.fire_mode,
             low_cover=c.low_cover,
@@ -1595,6 +1604,7 @@ class Trainer:
             orders=c.orders,
             order_stage="movement" if c.stage == "movement" else "aim",
             bot_collision=c.bot_collision,
+            falling=c.falling,
             crouch=c.crouch,
             fire_mode=c.fire_mode,
             low_cover=c.low_cover,

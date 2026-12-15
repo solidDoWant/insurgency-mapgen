@@ -118,6 +118,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
                 orders=config.orders,
                 launcher=config.launcher is not None,
                 fire_mode=config.fire_mode,
+                health=config.falling,
             ),
             "senses": config.senses,
             "weapon_lowering": config.weapon_lowering,
@@ -130,6 +131,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             **({"launcher": True} if config.launcher is not None else {}),
             # And the fire-mode inputs (mode asked, share of the burst left).
             **({"fire_mode": True} if config.fire_mode else {}),
+            # And the health input.
+            **({"falling": True} if config.falling else {}),
         },
         "rays": {
             "inputs": rays.ray_features(config.rays),
