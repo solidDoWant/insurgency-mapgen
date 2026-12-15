@@ -297,7 +297,15 @@ def _gate_config(**fields: Any) -> TrainConfig:
     from mapgen.sim.trainer import read_yaml_mapping  # noqa: PLC0415 - only these tests read the file
 
     return TrainConfig(
-        **{**read_yaml_mapping(CONFIG_YAML), "hidden": 8, "rollout_episodes": 4, "exam_rewards": True, **fields}
+        **{
+            **read_yaml_mapping(CONFIG_YAML),
+            "hidden": 8,
+            "rollout_episodes": 4,
+            "exam_rewards": True,
+            # These tests grade the tactic terms (exposure, the miss cost), which only a run without orders has.
+            "orders": False,
+            **fields,
+        }
     )
 
 
