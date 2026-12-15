@@ -385,7 +385,7 @@ SIM_PIPELINE_TESTS += tests/sim/test_xlaflags.py
 UNIT_TESTS_IN_SPLIT_DIRS := tests/sim/test_metric_help.py
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=$(t))
 # Files split off `sim` and `sim-10` run in `sim-11`. Files in no group stay in `sim`;
-# tests/ci/test_sim_catch_all.py caps how many may.
+# tests/ci/test_sim_catch_all.py allows only a fixed list of them.
 SIM_11_TESTS :=
 SIM_11_TESTS += tests/sim/test_bolt_pump.py
 SIM_11_TESTS += tests/sim/test_level0_order_time.py
