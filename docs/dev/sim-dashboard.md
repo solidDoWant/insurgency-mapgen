@@ -85,9 +85,6 @@ Every exam metric has a plain label, a one-line description and a better directi
 | `episodes` | Episodes | ↑ | Number of exam episodes behind the other values (per kind: `KIND only`) |
 | `setups_rejected` | Setups rejected | ↓ | Exam setups redrawn because the target was in sight for too little of the route (per kind: `KIND targets only`) |
 | `fire_on_target` | Shots on target at fire time | ↑ | Share of the rounds fired in sight at the moving target that the simulator scored as hits |
-| `fire_on_target_run` | Shots on target at run speed | ↑ | Share of the rounds fired in sight at a ground speed of at least 125 units per second that the simulator scored as hits, in a run with orders |
-| `ordered_fire_rate` | Fire rate under a fire order | ↑ | Rounds per second in the steps in sight where the order says fire = yes, leaving out the steps with the weapon lowered, in a run with orders |
-| `rounds_against_order` | Rounds against the order | ↓ | Mean rounds per episode fired while the order says fire = no, or while a sprint drops fire, in a run with orders |
 | `bad_reload_seconds` | Badly timed gun seconds in sight | ↓ | Mean seconds per episode of avoidable bad gun timing with the enemy in sight: the firing time of the rounds a reload begun with rounds still in the clip threw away, and the time empty with no reload begun. Move-and-shoot only, on the full gun model |
 | `lead` | Lead on moving targets | ↑ | Degrees the view is ahead of the moving target, mean over the steps where it moved (observed only: bullets are hitscan) |
 | `sight_after_hold_over_limit` | Peeks over the sight limit after the hold | ↓ | Share of ordered peeks that failed or left the bot in the target's sight longer than the limit after the hold (per kind: `KIND gait only`) |

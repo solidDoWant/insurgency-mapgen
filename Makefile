@@ -95,7 +95,6 @@ SIM_SLOW_2_TESTS :=
 SIM_SLOW_2_TESTS += tests/sim/test_curriculum_command.py
 SIM_SLOW_2_TESTS += tests/sim/test_rehearsed_hand_over.py
 SIM_SLOW_2_TESTS += tests/sim/test_level1blast.py
-SIM_SLOW_2_TESTS += tests/sim/test_order_fire_scores.py
 # Half of the other simulator files run in a fourth stage (`sim-2`), so that each stage ends well before its limit.
 SIM_2_TESTS :=
 SIM_2_TESTS += tests/sim/test_bench_explosives.py
