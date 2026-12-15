@@ -59,6 +59,17 @@ def _look_away(base: Policy) -> Policy:
     return policy
 
 
+def _track_the_route_and_hold_fire(base: Policy) -> Policy:
+    """Walks to the route's point of the moment (no lag behind it) and never fires: the best mover that avoids the
+    shooting."""
+
+    def policy(obs: Observation, key: jax.Array) -> IntentArrays:
+        intent = base(obs, key)
+        return intent._replace(move_point=obs.route_point, fire=jnp.zeros(obs.time.shape[0], jnp.bool_))
+
+    return policy
+
+
 def _stay_hidden(obs: Observation, key: jax.Array) -> IntentArrays:
     """Sits where it is with the target in aim and never leaves cover or fires."""
     return _still(obs, key)._replace(aim_at=jnp.full(obs.time.shape[0], TARGET, jnp.int32))
@@ -95,6 +106,7 @@ def _shooting(scripted: Policy, *, guns: bool, fires_every_step: bool) -> dict[s
         "stand still and fire": _with(_still, fire=True),
         "look away": _look_away(scripted),
         "stay hidden": _stay_hidden,
+        "track the route and hold fire": _track_the_route_and_hold_fire(scripted),
     }
     if guns:  # without a gun model a reload changes nothing
         named["hold reload"] = _with(scripted, reload=True)
@@ -179,9 +191,16 @@ def _returns(config: Level0Config, stage: Stage, policy: Policy) -> float:
     return float(np.mean(np.asarray(played.rewards).sum(axis=0)))
 
 
+TRACK_AND_HOLD_FIRE = (
+    "the scripted policy lags the route's point of the moment, and what the path term charges for that lag is "
+    "several times what its hits pay, so a bot that tracks the route closely and never fires out-earns it"
+)
+
 # A pair where today's reward does not yet pay the scripted policy more. The test stays strict, so the day the
 # reward is fixed it fails as "unexpectedly passed" and the mark goes.
 KNOWN_TO_FAIL = {
+    ("aim", "track the route and hold fire"): TRACK_AND_HOLD_FIRE,
+    ("move-and-shoot", "track the route and hold fire"): TRACK_AND_HOLD_FIRE,
     ("aim", "fire continuously"): (
         "the aim shot cost and the skill-scaled miss cost stay small next to the hits a spray lands, so spraying "
         "out-earns waiting for the aim to settle"
@@ -317,6 +336,8 @@ def test_the_gate_config_file_keeps_the_scripted_policy_ahead_in_the_move_and_po
             config = _pinned_spread(config, SPREAD_FACTOR[name])
         scripted = _returns(config, stage, stage.scripted)
         for policy_name, policy in stage.degenerate.items():
+            if (name, policy_name) in KNOWN_TO_FAIL:  # the strict marks of the pairs above hold these
+                continue
             assert scripted > _returns(config, stage, policy) + MARGIN, f"{name}: {policy_name}"
 
 
@@ -347,7 +368,15 @@ def _aim_at_warm_start() -> tuple[Level0Config, float]:
     return replace(config, reward_weights={**config.reward_weights, "miss_extra": cost}), float(skill)
 
 
-@pytest.mark.parametrize("name", STAGES["aim"].degenerate)
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=TRACK_AND_HOLD_FIRE))
+        if n == "track the route and hold fire"
+        else n
+        for n in STAGES["aim"].degenerate
+    ],
+)
 def test_the_gate_config_file_keeps_the_scripted_aim_ahead_at_the_warm_start_skill(name: str) -> None:
     """With the config file's weights and the miss cost the trainer charges at a 1-3% hit share, firing at the
     target must still beat each degenerate policy, spraying included."""
