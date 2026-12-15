@@ -362,6 +362,8 @@ SIM_10_TESTS += tests/sim/test_stage_step_cost.py
 SIM_10_TESTS += tests/sim/test_trainer.py
 SIM_10_TESTS += tests/sim/test_weapon_exams.py
 SIM_10_TESTS += tests/sim/test_reload_order_exam.py
+SIM_10_TESTS += tests/sim/test_fog.py
+SIM_10_TESTS += tests/sim/test_fog_sight.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
 # The whole-pipeline tests, the heaviest level-2 and curriculum tests (they only need spare workers: the stage runs alone, last) and the calibration smoke test run in a master-only stage (`sim-pipeline`).
