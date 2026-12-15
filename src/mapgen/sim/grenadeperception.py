@@ -13,9 +13,9 @@ it goes off.
   a noisy distance (the noise of heard fire) and never the kind or the thrower.
 * **Launcher rounds** (with launchers on, `round_events`). A round in flight is a seen row of kind `launcher` at
   its place now, which is on the line from the muzzle to where it stops; it is seen from the area under that
-  place. The firing is a heard row at the muzzle, at `LAUNCHER_DB`, from the firing tick. The impact is a heard
-  row at the stop point (`LAUNCHER_DB`, or `DUD_DB` for a round that stops before it arms) and, for an armed round
-  only, a seen row for `IMPACT_SEEN_SECONDS`. Nothing keeps the aim point, so no row can show it.
+  place. The firing is a heard row at the muzzle, at `LAUNCHER_DB` for its weapon, from the firing tick. The
+  impact is a heard row at the stop point (`IMPACT_DB`, or `DUD_DB` for a round that stops before it arms) and,
+  for an armed round only, a seen row for `IMPACT_SEEN_SECONDS`. Nothing keeps the aim point, so no row can show it.
 * **Called.** The sight of any grenade is what a teammate calls out; the environment delivers it after the share
   delay (`mapgen.sim.teamchannels.CHANNELS`), as a flag per teammate and with no position.
 
@@ -37,20 +37,30 @@ from mapgen.sim.fireperception import (
     DISTANCE_NOISE,
     FIELD_OF_VIEW,
     RECENT_SECONDS,
-    UNSILENCED_DB,
     hearing_range,
 )
 
 # The sound level of a grenade that lands, dB. Interim: the sound scripts of the grenades are not read yet, so it
 # takes the level of the physics impact and footstep sounds (`docs/design/game-mechanics.md`, sound table).
 LANDING_DB: Final = 90.0
-# The sound level of a launcher's firing and of an armed round's impact, dB. Interim: the level of unsilenced
-# gunfire, until the operator's measurement returns (the open request "Measure launcher firing, impact and dud
-# sound levels and impact sight time").
-LAUNCHER_DB: Final = UNSILENCED_DB
-# A dud makes no blast, so its impact is only a landing sound and is not seen. Interim, same measurement.
-DUD_DB: Final = LANDING_DB
-# How long the impact of an armed round stays in sight after it stops, seconds. Interim, same measurement.
+# The sound level of each launcher's firing, dB, as other players hear it (not the distant variant: the hearing
+# range, `hearing_range`, already models distance). Source: the operator's read of the server's sound scripts
+# (TUG 3.9 with the server's overrides), https://github.com/solidDoWant/insurgency-mapgen/issues/3236#issuecomment-7712244195.
+# Keyed by the round's entity, as the launcher table keys it. The M79 has no script entry of its own: the M203
+# level stands in for it.
+LAUNCHER_DB: Final[dict[str, float]] = {
+    "rocket_rpg7": 140.0,
+    "rocket_at4": 140.0,
+    "grenade_m203_he": 90.0,
+    "grenade_gp25_he": 90.0,
+    "grenade_m79": 90.0,
+    "grenade_rifle_enfield": 90.0,
+}
+# The explosion of an armed round (a rocket or a 40 mm HE round), dB. Same source.
+IMPACT_DB: Final = 140.0
+# A dud or the bounce of a launcher round, dB. Same source. Whether a dud is seen is interim.
+DUD_DB: Final = 80.0
+# How long the impact of an armed round stays in sight after it stops, seconds. Interim: not measured yet.
 IMPACT_SEEN_SECONDS: Final = 1.0
 # The layout of the launcher rows in the grenade rows. The network input has the same width with and without them,
 # so a checkpoint records this value (`mapgen.sim.fingerprint`) and one trained without launcher rows is retrained.
@@ -284,6 +294,6 @@ def round_events(
         impact_where=stop,
         impact=landed,
         impact_live=landed & recent & armed,
-        impact_db=np.where(armed, LAUNCHER_DB, DUD_DB).astype(np.float32),
+        impact_db=np.where(armed, IMPACT_DB, DUD_DB).astype(np.float32),
         impact_tick=impact_tick,
     )

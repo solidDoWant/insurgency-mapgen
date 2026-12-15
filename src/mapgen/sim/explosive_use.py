@@ -345,6 +345,7 @@ class ExplosiveSettings:
             raise SimCoreError(f"aim_spread gives {len(spreads)} agents, the counts {len(counts)}")
         self.aim_spread = tuple(float(v) for v in spreads)
         self.launcher_spread = (0.0, 0.0, 0.0)
+        self.launcher_entity = definitions["launcher"]
         self.round = round_values(definitions["launcher"]) if self.features.launcher else None
         if self.features.launcher:
             if launcher_spread is None:

@@ -12,7 +12,7 @@ from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import GONE_OFF, KINDS, PENDING
 from mapgen.sim.fireperception import hearing_range
-from mapgen.sim.grenadeperception import DUD_DB, IMPACT_SECONDS_TICKS, LAUNCHER_DB
+from mapgen.sim.grenadeperception import DUD_DB, IMPACT_DB, IMPACT_SECONDS_TICKS, LAUNCHER_DB
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.level1env import Level1Env
 from tests.sim.support import BACKENDS
@@ -116,7 +116,7 @@ def test_a_round_behind_the_bot_is_not_seen() -> None:
 def test_the_firing_is_heard_by_everyone_but_the_shooter_inside_its_range() -> None:
     env = _env()
     spot = np.asarray(_hook_tables(env)["centers"])[0]
-    reach = float(hearing_range(LAUNCHER_DB))
+    reach = float(hearing_range(LAUNCHER_DB["rocket_rpg7"]))
     _round(env, shooter=0, origin=spot, stop=_offset(spot, 400.0), fired_ago=2, flight=10)
     _stand(env, 0, _offset(spot, 0.0), 0.0, 0)
     _stand(env, 1, _offset(spot, -500.0), 180.0, 0)  # behind it, heard but not seen
@@ -131,7 +131,7 @@ def test_the_firing_is_heard_by_everyone_but_the_shooter_inside_its_range() -> N
 def test_the_firing_is_not_heard_past_its_range() -> None:
     env = _env()
     spot = np.asarray(_hook_tables(env)["centers"])[0]
-    reach = float(hearing_range(LAUNCHER_DB))
+    reach = float(hearing_range(LAUNCHER_DB["rocket_rpg7"]))
     _round(env, shooter=2, origin=spot, stop=_offset(spot, 400.0), fired_ago=2, flight=10)
     _stand(env, 0, _offset(spot, -(reach + 1.0)), 180.0, 0)
     _stand(env, 1, _offset(spot, -(reach - 1.0)), 180.0, 0)
@@ -169,7 +169,7 @@ def test_a_dud_is_heard_at_the_landing_level_and_never_seen() -> None:
     spot = np.asarray(_hook_tables(env)["centers"])[0]
     # Past the landing sound's range but inside the firing's: only an armed round's impact reaches the listener.
     gap = float(hearing_range(DUD_DB)) + 100.0
-    assert gap < float(hearing_range(LAUNCHER_DB))
+    assert gap < float(hearing_range(IMPACT_DB))
     for armed in (True, False):
         env = _env()
         _round(env, shooter=2, origin=spot, stop=_offset(spot, 400.0), fired_ago=12, flight=10, armed=armed)
@@ -231,3 +231,28 @@ def test_the_round_state_keeps_where_the_round_stopped_and_never_the_aim_point(b
     own = _own(backend, *_fired(backend, 6, sight=3))
     assert int(own["command_target"][0]) == 3
     assert float(own["launch_point"][0][0]) < 400.0
+
+
+@pytest.mark.parametrize(
+    ("entity", "db"),
+    [
+        ("rocket_rpg7", 140.0),
+        ("rocket_at4", 140.0),
+        ("grenade_m203_he", 90.0),
+        ("grenade_gp25_he", 90.0),
+        ("grenade_m79", 90.0),
+        ("grenade_rifle_enfield", 90.0),
+    ],
+)
+def test_each_launcher_has_its_measured_firing_level(entity: str, db: float) -> None:
+    assert LAUNCHER_DB[entity] == db
+
+
+def test_the_armed_impact_is_140_and_a_dud_is_80_decibels() -> None:
+    assert IMPACT_DB == 140.0
+    assert DUD_DB == 80.0
+
+
+@pytest.mark.parametrize(("db", "radius"), [(80.0, 3000.0), (90.0, 4000.0), (140.0, 9000.0)])
+def test_the_hearing_radius_is_100_times_the_decibels_over_50(db: float, radius: float) -> None:
+    assert float(hearing_range(db)) == radius
