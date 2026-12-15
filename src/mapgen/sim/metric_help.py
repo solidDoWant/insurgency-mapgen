@@ -145,6 +145,27 @@ FAMILIES: Final[tuple[Family, ...]] = (
         "higher",
     ),
     Family(
+        "fire_on_target_run",
+        "Shots on target at run speed",
+        "Share of the rounds fired in sight at a ground speed of at least 125 units per second that the simulator"
+        " scored as hits, in a run with orders{scope}",
+        "higher",
+    ),
+    Family(
+        "ordered_fire_rate",
+        "Fire rate under a fire order",
+        "Rounds per second in the steps in sight where the order says fire = yes, leaving out the steps with the"
+        " weapon lowered, in a run with orders{scope}",
+        "higher",
+    ),
+    Family(
+        "rounds_against_order",
+        "Rounds against the order",
+        "Mean rounds per episode fired while the order says fire = no, or while a sprint drops fire, in a run with"
+        " orders{scope}",
+        "lower",
+    ),
+    Family(
         "bad_reload_seconds",
         "Badly timed gun seconds in sight",
         "Mean seconds per episode of avoidable bad gun timing with the enemy in sight: the firing time of the rounds"
