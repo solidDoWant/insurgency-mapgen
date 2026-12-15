@@ -320,3 +320,35 @@ def test_own_return_scores_only_the_stage_own_episodes_of_a_mixed_batch(tmp_path
         state.params, trainer.ppo_optimizer.init(state.params), env_state, obs, jax.random.key(2)
     )
     assert float(whole["own_return"]) == pytest.approx(float(whole["return"]))
+
+
+def test_stages_with_and_without_a_scenario_setup_mix_with_orders_on() -> None:
+    # The aim stage draws its episodes through a scenario setup and the movement stage does not: both must give
+    # every per-episode field the same structure, or the mix cannot concatenate them.
+    from mapgen.sim import aimexam  # noqa: PLC0415
+
+    aim_config = aimexam.aim_config(_config(AIM_WEIGHTS, orders=True, order_stage="aim"))
+
+    @dataclass
+    class SetupSource(Source):
+        def draw_episodes(self, key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
+            kinds = jax.numpy.arange(config.batch) % len(aimexam.KINDS)
+            return aimexam.reset_kinds(key, replace(self.config, batch=config.batch, guns=config.guns), kinds)
+
+    own = SetupSource(aim_config)
+    movement = Source(_config(MOVEMENT_WEIGHTS, orders=True, order_stage="movement", guns="aim"))
+    state, obs, _ = mix_episodes(own, [movement], 0.25, jax.random.key(3))
+    assert state.placed_side.shape == (8,)
+    assert state.step.shape[0] == obs.time.shape[0] == 8
+
+
+def test_a_field_one_stage_leaves_off_is_named_when_the_stages_cannot_mix() -> None:
+    @dataclass
+    class Bare(Source):
+        def draw_episodes(self, key: jax.Array, config: Level0Config) -> tuple[Level0State, Observation]:
+            state, obs = level0env.reset(key, config)
+            return state._replace(placed_side=None), obs
+
+    own = Source(_config(AIM_WEIGHTS, orders=True))
+    with pytest.raises(ValueError, match="placed_side"):
+        mix_episodes(own, [Bare(_config(MOVEMENT_WEIGHTS, orders=True))], 0.25, jax.random.key(3))

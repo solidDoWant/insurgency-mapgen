@@ -175,6 +175,9 @@ def mix_episodes(
         shapes = {_layout(getattr(s, name)) for s in states}
         if len(shapes) != 1:
             raise ValueError(f"the stages do not play the same maps (the shapes of {name} differ)")
+    for name in Level0State._fields:  # a per-episode field that is None in one stage and an array in another
+        if name not in level0env.SHARED_FIELDS and len({_layout(getattr(s, name))[0] for s in states}) != 1:
+            raise ValueError(f"the stages do not draw the same fields (the structure of {name} differs)")
     state = level0env.episode_leaves(lambda *leaves: jnp.concatenate(leaves), *states)
     obs = _stack([p[1] for p in parts])
     return state, obs, None if all(c.steps == steps for c in configs) else steps
