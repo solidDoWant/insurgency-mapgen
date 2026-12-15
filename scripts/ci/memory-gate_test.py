@@ -55,8 +55,9 @@ class MemoryGate(unittest.TestCase):
 
     def test_the_stage_with_more_memory_times_seconds_goes_first_even_when_smaller(self) -> None:
         # Budget is 800 MiB: 500 and 400 together do not fit; 400 MiB for 900 s outweighs 500 MiB for 100 s.
-        big = self.launch("big", 500, seconds=100)
-        long = self.launch("long", 400, seconds=900)
+        # A long settle keeps the order independent of how fast each gate process starts on a loaded node.
+        big = self.launch("big", 500, seconds=100, settle="4")
+        long = self.launch("long", 400, seconds=900, settle="4")
         for p in (big, long):
             p.communicate(timeout=60)
         self.assertEqual(self.events(), ["start long", "end long", "start big", "end big"])
