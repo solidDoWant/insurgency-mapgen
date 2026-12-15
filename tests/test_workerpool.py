@@ -27,7 +27,8 @@ def _alive(pid: int) -> bool:
     """Whether `pid` runs: a zombie (state Z) that nobody has reaped yet is dead."""
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # The process can end between the open and the read of its /proc entry (ESRCH).
         return False
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
