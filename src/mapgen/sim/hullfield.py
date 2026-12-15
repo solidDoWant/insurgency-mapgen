@@ -908,6 +908,8 @@ FATAL_DROP: Final = FATAL_FALL_SPEED**2 / (2 * GRAVITY)
 # (`mp_fall_damage_threshold` "0" drops no damage). A landing at the fatal speed costs a full health.
 SAFE_FALL_SPEED: Final = 560.0
 FALL_FULL_HEALTH: Final = 100.0
+# The highest drop that costs no health: landing at the safe speed.
+SAFE_DROP: Final = SAFE_FALL_SPEED**2 / (2 * GRAVITY)
 
 
 def fall_damage(speed: Any) -> jax.Array:
