@@ -264,9 +264,12 @@ def test_the_plan_charges_each_split_stage_its_fixed_cost_once() -> None:
     assert sum(st.file_cost(f, table) for f in full) <= int(total) - 1 - st.STAGE_SECONDS * (len(stages) - 1)
 
 
-def test_the_plan_spends_the_pull_request_time_on_files_and_stage_costs() -> None:
-    run, skipped = st.pull_request_plan(["src/mapgen/sim/level0env.py"])
-    assert skipped
+def test_the_plan_leaves_files_to_master_when_only_the_stage_costs_push_it_over_the_time() -> None:
+    changed = ["src/mapgen/sim/level0env.py"]
+    full, _ = st.pull_request_plan(changed, seconds=10**9)
     table = st.measured_seconds()
-    spent = sum(st.file_cost(f, table) for f in run) + st.STAGE_SECONDS * len({st.file_stage(f) for f in run})
-    assert spent <= st.PR_SECONDS
+    files_only = sum(st.file_cost(f, table) for f in full)
+    run, skipped = st.pull_request_plan(changed, seconds=int(files_only) + 1)
+    assert skipped
+    stages = {st.file_stage(f) for f in run}
+    assert sum(st.file_cost(f, table) for f in run) + st.STAGE_SECONDS * len(stages) <= int(files_only) + 1
