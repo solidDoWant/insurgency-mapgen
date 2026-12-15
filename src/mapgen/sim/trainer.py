@@ -1422,6 +1422,7 @@ class Trainer:
         self._dataset: tuple[Any, Any, Any] | None = None
         self._policy_rounds = 0
         self._ppo_compiled = False
+        self._tables: level0env.MapTables | None = None
         self.episodes_per_minute: float | None = None
 
     def _reward_weights(self) -> dict[str, float]:
@@ -2075,6 +2076,13 @@ class Trainer:
         done: tuple[Any, ...] = jax.lax.fori_loop(1, count, one, iteration(params, opt_state, first, skill))
         return done
 
+    def _map_tables(self) -> level0env.MapTables:
+        """The training env's map tables, looked up once: `level0env.map_tables` hashes every map's arrays to find
+        them again, which is host work the device would wait for before each call."""
+        if self._tables is None:
+            self._tables = level0env.map_tables(self.env)
+        return self._tables
+
     def train_steps(self, state: _State, base: Any, count: int) -> tuple[_State, dict[str, Any], int]:
         """`count` steps from `state`, in one device call per part (behaviour cloning, PPO) they cover.
 
@@ -2104,7 +2112,7 @@ class Trainer:
                 first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
                 skill = jnp.float32(-1.0) if aim_skill is None else aim_skill
                 params, opt_state, logged = self._ppo_steps(
-                    state.params, opt_state, base, first, many, level0env.map_tables(self.env), skill
+                    state.params, opt_state, base, first, many, self._map_tables(), skill
                 )
                 aim_skill = logged["aim_skill"]
                 if not self._ppo_compiled:

@@ -778,3 +778,20 @@ def test_a_run_with_the_episode_loadout_trains_on_the_weapon_and_armour_stat_vec
     assert fingerprint.level0_input_width(state.params) == width
     document = fingerprint.level0_fingerprint(run.config, state.params)
     assert document["layout"]["observation"]["weapon_stats"] == weapon_stats.fingerprint(weapon_stats.load())
+
+
+def test_ppo_calls_look_the_map_tables_up_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = trainer.Trainer(_run_dir(tmp_path, "run"))
+    base = jax.random.key(run.config.seed + 1)
+    state, _, _ = run.train_steps(run._initial(), base, run.config.bc_steps + 1)
+    lookups: list[int] = []
+    real = level0env.map_tables
+
+    def counted(env: Any) -> Any:
+        lookups.append(1)
+        return real(env)
+
+    monkeypatch.setattr(level0env, "map_tables", counted)
+    for _ in range(3):
+        state, _, _ = run.train_steps(state, base, 2)
+    assert len(lookups) <= 1
