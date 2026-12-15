@@ -186,12 +186,12 @@ URGENCY_FEATURES: Final = 1
 LADDER_FEATURES: Final = 4
 # The inputs of `orders`: the episode's order (`mapgen.sim.level0orderinput.order_features`).
 ORDER_FEATURES: Final = level0orderinput.ORDER_FEATURES
-# The switches whose inputs level 1 cannot give level 0, so a run with `orders` refuses them: `senses` reads the
-# target's share in sight and the gun's magazines and shot wait, `episode_loadout` the target's armour, and
-# `falling` the bot's own health (level 0 under level 1 reads no health), and
-# `urgency` is refused on its own. `ladder_training` is not refused: level 1's order has a route, so level 0 reads its
-# next link (`level0io.next_link_input`).
-ORDER_REFUSED_SWITCHES: Final = ("senses", "episode_loadout", "falling")
+# The switches whose inputs level 1 cannot give level 0, so a run with `orders` refuses them: `episode_loadout` reads
+# the target's armour. `urgency` is refused on its own. `senses` and `falling` are not refused: with `orders` the
+# input is level 0's own one, which holds none of their inputs (the sense inputs, the bot's health), so they change
+# only what the environment does (a fall still costs health). `ladder_training` is not refused: level 1's order has
+# a route, so level 0 reads its next link (`level0io.next_link_input`).
+ORDER_REFUSED_SWITCHES: Final = ("episode_loadout",)
 # The inputs of `ladder_training` with `orders`: the order's next link (`level0io.NEXT_LINK_FEATURES`).
 NEXT_LINK_FEATURES: Final = level0io.NEXT_LINK_FEATURES
 # The gun inputs' scales: rounds, spare magazines and seconds of wait (a longer wait reads the same).
@@ -544,7 +544,7 @@ class TrainConfig(BaseModel):
     bot_collision: bool = False
     # Let a bot that walks off a ledge fall over time and lose health on landing (`Level0Config.falling`), and show the
     # bot its own health: the input grows by `HEALTH_FEATURES`, so a run with it does not load a checkpoint
-    # without. Off by default; `orders` refuses it.
+    # without (not with `orders`, whose input has no health). Off by default.
     falling: bool = False
     # Let the bot crouch (`Level0Config.crouch`): the network gets the `LEAN_CHOICES` and `CROUCH_CHOICES` more
     # choices. Off by default.
@@ -1335,7 +1335,7 @@ def level0_net(c: TrainConfig) -> Level0Net:
         )
         + (LAUNCHER_FEATURES if c.launcher is not None else 0)
         + (FIRE_MODE_FEATURES if c.fire_mode else 0)
-        + (HEALTH_FEATURES if c.falling else 0),
+        + (HEALTH_FEATURES if c.falling and not c.orders else 0),
         ring_encoder=c.ring_encoder,
         extra_choices=extra_choices(c),
     )
@@ -1352,7 +1352,7 @@ def initial_params(net: Level0Net, c: TrainConfig) -> Any:
         orders=c.orders,
         launcher=c.launcher is not None,
         fire_mode=c.fire_mode,
-        health=c.falling,
+        health=c.falling and not c.orders,
     )
     return net.init(jax.random.key(c.seed), jnp.zeros((1, width + rays.ray_features(c.rays))))
 

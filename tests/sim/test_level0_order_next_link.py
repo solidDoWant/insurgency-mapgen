@@ -42,10 +42,10 @@ def test_the_builder_gives_a_walk_between_the_two_area_centres_and_nothing_at_th
     assert (ended == 0.0).all()
 
 
-def test_a_run_with_orders_and_ladder_training_is_accepted_and_still_refuses_senses() -> None:
+def test_a_run_with_orders_and_ladder_training_is_accepted_and_still_refuses_the_target_armour() -> None:
     assert TrainConfig(orders=True, ladder_training=True).ladder_training
-    with pytest.raises(ValueError, match="senses"):
-        TrainConfig(orders=True, senses=True)
+    with pytest.raises(ValueError, match="episode_loadout"):
+        TrainConfig(orders=True, episode_loadout=True)
 
 
 def test_the_orders_input_holds_the_next_link_only_with_ladder_training() -> None:

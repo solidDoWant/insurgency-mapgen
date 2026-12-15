@@ -326,8 +326,9 @@ AIM_WARM_START_SPREAD_FACTOR = 16.0
 @functools.cache
 def _aim_at_warm_start() -> tuple[Level0Config, float]:
     """The gate's aim stage with the target's health on and the aim spread pinned so the scripted aim hits 1-3% of
-    the rounds it fires in sight, and the miss cost the trainer charges at the skill it measures from that aim."""
-    gate = _gate_config()
+    the rounds it fires in sight, and the miss cost the trainer charges at the skill it measures from that aim. The miss
+    cost is a tactic term, which a run with orders does not charge, so this plays the gate's settings without orders."""
+    gate = _gate_config(orders=False)
     config = _pinned_spread(
         replace(exam_config(AimEnvironment(gate).train_config, "low", BATCH), target_health=True),
         AIM_WARM_START_SPREAD_FACTOR,

@@ -24,7 +24,15 @@ from mapgen.sim.level0io import (
     LEAN_CHOICES,
     SWITCH_CHOICES,
 )
-from mapgen.sim.trainer import TrainConfig, feature_count, features, teacher_actions, to_intent
+from mapgen.sim.trainer import (
+    TrainConfig,
+    feature_count,
+    features,
+    initial_params,
+    level0_net,
+    teacher_actions,
+    to_intent,
+)
 
 ORDERED = Level0Config(batch=4, episode_seconds=1.0, map_seeds=2, orders=True, rays=8, guns="full", crouch=True)
 PLAIN = Level0Config(batch=4, episode_seconds=1.0, map_seeds=2, rays=8)
@@ -142,11 +150,20 @@ def test_with_orders_and_the_fire_mode_the_input_carries_the_mode_and_both_decod
         assert np.asarray(hooked_intents.burst).tobytes() == np.asarray(decoded.burst[bot]).tobytes(), bot
 
 
-@pytest.mark.parametrize("switch", ["senses", "episode_loadout"])
-def test_orders_refuse_a_switch_whose_input_level1_cannot_give(switch: str) -> None:
-    TrainConfig.model_validate({switch: True})
-    with pytest.raises(ValueError, match=switch):
-        TrainConfig.model_validate({"orders": True, switch: True})
+def test_orders_refuse_a_switch_whose_input_level1_cannot_give() -> None:
+    TrainConfig.model_validate({"episode_loadout": True})
+    with pytest.raises(ValueError, match="episode_loadout"):
+        TrainConfig.model_validate({"orders": True, "episode_loadout": True})
+
+
+def test_orders_accept_senses_and_falling_and_give_them_no_input() -> None:
+    plain = TrainConfig(orders=True, hidden=8)
+    both = TrainConfig(orders=True, senses=True, falling=True, hidden=8)
+    width = fingerprint.level0_fingerprint(plain)["layout"]["observation"]["features"]
+    assert fingerprint.level0_fingerprint(both)["layout"]["observation"]["features"] == width
+    assert "falling" not in fingerprint.level0_fingerprint(both)["layout"]["observation"]
+    net_in = initial_params(level0_net(both), both)
+    assert jax.tree.map(jnp.shape, net_in) == jax.tree.map(jnp.shape, initial_params(level0_net(plain), plain))
 
 
 def test_orders_keep_the_switches_the_level1_hook_plays() -> None:

@@ -264,7 +264,7 @@ def test_the_command_runs_the_curriculum_config(tmp_path_factory: pytest.TempPat
 def test_a_level0_run_with_orders_trains_every_stage_on_the_order_input(tmp_path: Path) -> None:
     folder = tmp_path / "orders"
     folder.mkdir()
-    (folder / "source.yaml").write_text(CONFIG + "orders: true\n", encoding="utf-8")
+    (folder / "source.yaml").write_text(CONFIG + "orders: true\nsenses: true\nfalling: true\n", encoding="utf-8")
     run = train_curriculum(folder, config=folder / "source.yaml")
     assert len(run.results) == 5
     for step in (3, 10, 14, 18, 22):

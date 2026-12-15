@@ -11,11 +11,12 @@
 seed: 1
 curriculum: level0
 hidden: 64
-# The network reads its own gun, including whether its aim punch has settled: the aim stage's scripted shooter fires
-# only then, and a policy that cannot feel it fires every step and kicks its own view off the target.
+# Each episode has an order, and the network reads level 0's own input and the order, so level 1 can pin the
+# checkpoint. This is the input level 0 has under level 1.
+orders: true
+# The environment's gun senses (the aim punch settling gates the scripted shooter's fire).
 senses: true
-# Bots fall and lose health, and the policy sees its health. Measured on the movement stage: no speed cost and
-# about 7% more device memory.
+# Bots fall and lose health. With `orders` the network does not read its health: level 0 under level 1 has none.
 falling: true
 # A short warm start: in the gate runs the return stayed flat through all 5,000 cloning steps and PPO did the
 # learning. 0 is allowed (PPO from a random policy).
@@ -59,7 +60,8 @@ log_every: 10
 exam_episodes: 256
 # Level-0 reward weights (outcomes only; docs/dev/sim-trainer.md). path_error, time, fall, exposed and bad_reload
 # are per second. With `orders` on, reward_exposed, reward_bad_reload, reward_aim_miss_share and reward_aim_miss_cap
-# are refused: no reward term grades a tactic. These are the defaults; a sweep trial sets them.
+# are refused (no reward term grades a tactic), so this file leaves them out. These are the defaults; a sweep trial
+# sets them.
 reward_goal: 5.0
 reward_fall: 20.0
 reward_path_error: 0.1
@@ -67,14 +69,7 @@ reward_time: 0.5
 reward_hit: 1.0
 reward_shot: 0.02
 reward_aim_shot: 0.003
-# The aim stage also charges each round that does not hit this share of the reward it now earns per round missed in
-# sight beyond the base cost, up to the cap, so firing at a visible target always pays and spraying gets dearer as
-# aim improves.
-reward_aim_miss_share: 0.25
-reward_aim_miss_cap: 0.1
 reward_positional_shot: 0.003
-reward_bad_reload: 0.2
-reward_exposed: 0.2
 # true: the aim, move-and-shoot and positional stages train on every term their exam checks (shot, bad_reload,
 # exposed, ...; with `orders` on, outcome terms only). false: they keep the earlier reward (hits and the path term;
 # hits and a fixed exposure cost, which `orders` drops).
