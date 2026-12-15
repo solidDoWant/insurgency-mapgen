@@ -2235,6 +2235,25 @@ class MasterGuardTest(unittest.TestCase):
         guard.step()
         self.assertEqual(gh.writes, [])
 
+    def test_no_revert_when_a_newer_run_passes_the_failing_tests_but_fails_other_stages(self):
+        e = "e" * 40
+        newer = [push_run(40, "cancelled", "run-e"), stage_run(41, "unit", "success", "unit passed", "run-e"),
+                 stage_run(42, "scripts", "failure", TIME_LIMIT, "run-e")]
+        gh = FakeGuardGitHub([e, self.A], {self.A: red(1, "run-a"), e: newer})
+        guard, state = self.guard(gh)
+        guard.step()
+        self.assertEqual(gh.writes, [])
+        self.assertEqual(self.decisions(), ["run-a: no action: fixed on a newer commit " + "e" * 10])
+
+    def test_a_newer_run_where_the_failed_stage_was_stopped_is_not_a_fix(self):
+        e = "e" * 40
+        newer = [push_run(40, "cancelled", "run-e"), stage_run(41, "unit", "failure", TIME_LIMIT, "run-e")]
+        gh = FakeGuardGitHub([e, self.A], {self.A: red(1, "run-a"), e: newer})
+        gh.changes[e] = (self.A, ["docs/user/x.md"])
+        guard, _ = self.guard(gh)
+        guard.step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.A))
+
     def test_newer_commits_that_are_pending_cancelled_or_red_do_not_hide_the_revert(self):
         e = "e" * 40
         gh = FakeGuardGitHub([e, self.D, self.C, self.A],
