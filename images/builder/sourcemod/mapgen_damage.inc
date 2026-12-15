@@ -202,23 +202,7 @@ bool DamageSetTarget(int client, int t)
         MeasureFail(client, "no_teammate");
         return false;
     }
-    if (g_damageFriendlyFire == -1)
-    {
-        ConVar friendly = FindConVar("mp_friendlyfire");
-        ConVar scale = FindConVar("mp_friendlyfire_damage");
-        g_damageFriendlyFire = friendly == null ? 0 : friendly.IntValue;
-        g_damageFriendlyScale = scale == null ? 1.0 : scale.FloatValue;
-        if (friendly != null)
-        {
-            friendly.IntValue = 1;
-        }
-        if (scale != null)
-        {
-            scale.FloatValue = 1.0;
-        }
-        LogToGame("mapgen_puppet measure_damage_setup uid=%d friendlyfire=%d friendlyfire_damage=%.4f",
-            GetClientUserId(client), friendly == null ? -1 : friendly.IntValue, scale == null ? -1.0 : scale.FloatValue);
-    }
+    DamageFriendlyFireOn(client);
     DamagePlaceTarget();
     if (g_removeAllGear == null || g_gearInSlot == null)
     {
@@ -321,6 +305,30 @@ void DamageView(int client, float angles[3])
     }
     angles[0] = view[0];
     angles[1] = view[1];
+}
+
+// Turns friendly fire on at full damage for a step that hurts a teammate, once; DamageRestore puts the
+// game's values back after it.
+void DamageFriendlyFireOn(int client)
+{
+    if (g_damageFriendlyFire != -1)
+    {
+        return;
+    }
+    ConVar friendly = FindConVar("mp_friendlyfire");
+    ConVar scale = FindConVar("mp_friendlyfire_damage");
+    g_damageFriendlyFire = friendly == null ? 0 : friendly.IntValue;
+    g_damageFriendlyScale = scale == null ? 1.0 : scale.FloatValue;
+    if (friendly != null)
+    {
+        friendly.IntValue = 1;
+    }
+    if (scale != null)
+    {
+        scale.FloatValue = 1.0;
+    }
+    LogToGame("mapgen_puppet measure_damage_setup uid=%d friendlyfire=%d friendlyfire_damage=%.4f",
+        GetClientUserId(client), friendly == null ? -1 : friendly.IntValue, scale == null ? -1.0 : scale.FloatValue);
 }
 
 // Clears the running damage try.

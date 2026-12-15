@@ -207,6 +207,8 @@
 // The reload-press tries (fire or a throw during a reload, a throw or a reload while sprinting) are in
 // mapgen_magazine.inc.
 #define MEASURE_RELOAD_PRESS 31
+// The launcher tries are in mapgen_pickup.inc, after the pickup tries.
+#define MEASURE_LAUNCHER 32
 // The variants of a reload-press try, each its own step.
 #define RELOAD_PRESS_FIRE 0
 #define RELOAD_PRESS_THROW 1
@@ -221,8 +223,8 @@
 #define MEASURE_RELOAD_EMPTY 1
 #define MEASURE_RELOAD_INTERRUPT 2
 // Room for every try of a measurement run: its weapons, the body steps, every planned gap try and the
-// off-aim pickup tries (174 of them).
-#define MEASURE_MAX_TRIES 768
+// off-aim pickup tries (174 of them), and the launcher tries (67 for each launcher).
+#define MEASURE_MAX_TRIES 1536
 #define MEASURE_MAX_WEAPONS 8
 #define MEASURE_JUMP_TRIES 5
 #define MEASURE_RELOAD_TRIES 3
@@ -388,7 +390,9 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_PICKUP_AIM 32
 // The reload-press steps, in the order of their variants (RELOAD_PRESS_FIRE and on, mapgen_magazine.inc).
 #define MEASURE_STEP_RELOAD_FIRE 33
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim", "reload_fire", "reload_throw", "sprint_throw", "sprint_reload"};
+// After the four reload-press steps.
+#define MEASURE_STEP_LAUNCHER_FIRE 37
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim", "reload_fire", "reload_throw", "sprint_throw", "sprint_reload", "launcher_fire"};
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -663,7 +667,7 @@ void MeasureCreateConVars()
     g_measureAimSights = CreateConVar("mapgen_puppet_measure_aim_range_sights", "0", "The iron sights the aim-distance test takes, separated by commas: 0 hip fire, 1 iron sights");
     g_measureAimLevels = CreateConVar("mapgen_puppet_measure_aim_range_levels", "", "The suppression levels the aim-distance test holds, separated by commas: 0, 50, 100; empty holds none");
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
-    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light, cache, suppression, stance, pickup_aim, reload_fire, reload_throw, sprint_throw, sprint_reload); empty runs every step");
+    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light, cache, suppression, stance, pickup_aim, reload_fire, reload_throw, sprint_throw, sprint_reload, launcher_fire); empty runs every step");
     GrenadeCreateConVars();
     FlashCreateConVars();
     CacheCreateConVars();
@@ -671,6 +675,7 @@ void MeasureCreateConVars()
     DamageCreateConVars();
     PickupCreateConVars();
     MagazineCreateConVars();
+    LauncherCreateConVars();
 }
 
 // Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
@@ -932,6 +937,10 @@ int MeasureStepOf(int kind, int input)
     if (kind == MEASURE_RELOAD_PRESS)
     {
         return MEASURE_STEP_RELOAD_FIRE + input;
+    }
+    if (kind == MEASURE_LAUNCHER)
+    {
+        return MEASURE_STEP_LAUNCHER_FIRE;
     }
     return MEASURE_STEP_WALL;
 }
@@ -1282,6 +1291,7 @@ void MeasureBegin(int client)
         LadderAddTries();
         LeanAddTries();
         HitGroupAddTries();
+        LauncherAddTries();
         if (MeasureStation("measure_reload", station))
         {
             MagazineAddTries(station, firstWeapon);
@@ -1395,7 +1405,7 @@ void MeasureNext(int client)
         || g_tryKind[t] == MEASURE_RACK || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT
         || BreakGivesWeapon(t) || PickupKind(g_tryKind[t]) || DamageKind(g_tryKind[t])
         || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE || CacheGivesWeapon(t) || SuppressionKind(g_tryKind[t])
-        || StanceKind(g_tryKind[t]) || ReloadPressKind(g_tryKind[t]);
+        || StanceKind(g_tryKind[t]) || ReloadPressKind(g_tryKind[t]) || LauncherKind(g_tryKind[t]);
     MeasureDropWeapon(client);
     if (gave)
     {
@@ -1419,7 +1429,8 @@ void MeasureNext(int client)
     {
         MeasureEndStep(client, t);
     }
-    if (DamageKind(g_tryKind[t]) && (next >= g_measureTries || !DamageKind(g_tryKind[next])))
+    // Friendly fire stays on through a run of damage or launcher tries and goes back after it.
+    if ((DamageKind(g_tryKind[t]) || LauncherKind(g_tryKind[t])) && (next >= g_measureTries || g_tryKind[next] != g_tryKind[t]))
     {
         DamageRestore();
     }
@@ -1440,6 +1451,11 @@ void MeasureFail(int client, const char[] reason)
     if (CacheKind(g_tryKind[g_measureTry]))
     {
         CacheRemove();
+    }
+    // A launcher try that fails removes its wall and puts the puppets' health back.
+    if (LauncherKind(g_tryKind[g_measureTry]))
+    {
+        LauncherCleanup(client);
     }
     // A suppression try that fails puts its target's team back.
     if (SuppressionKind(g_tryKind[g_measureTry]))
@@ -2004,6 +2020,10 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     {
         PickupView(client, angles);
     }
+    if (client == g_measureClient && g_measureState != MEASURE_DONE && LauncherKind(g_tryKind[g_measureTry]))
+    {
+        LauncherView(client, angles);
+    }
     if (client == g_measureClient && g_measureState != MEASURE_DONE && g_tryKind[g_measureTry] == MEASURE_FLASH)
     {
         FlashView(client, angles);
@@ -2059,7 +2079,8 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
             || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT || BreakGivesWeapon(t)
             || DamageKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE || CacheGivesWeapon(t)
-            || SuppressionKind(g_tryKind[t]) || StanceKind(g_tryKind[t]) || ReloadPressKind(g_tryKind[t]))
+            || SuppressionKind(g_tryKind[t]) || StanceKind(g_tryKind[t]) || ReloadPressKind(g_tryKind[t])
+            || LauncherKind(g_tryKind[t]))
         {
             g_measureClipBefore = -1;
             g_measureReserveBefore = -1;
@@ -2123,6 +2144,11 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         {
             PickupPrepare(client, t);
         }
+        // A launcher try settles where the fire of an earlier incendiary round may still burn.
+        if (LauncherKind(g_tryKind[t]))
+        {
+            LauncherRaiseHealth(client);
+        }
         else if (LadderKind(g_tryKind[t]))
         {
             LadderPrepare(client);
@@ -2183,7 +2209,8 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
         if (g_tryKind[t] == MEASURE_RELOAD || g_tryKind[t] == MEASURE_WALL || g_tryKind[t] == MEASURE_SLIDE
             || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT || BreakGivesWeapon(t)
             || DamageKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE || CacheGivesWeapon(t)
-            || SuppressionKind(g_tryKind[t]) || StanceKind(g_tryKind[t]) || ReloadPressKind(g_tryKind[t]))
+            || SuppressionKind(g_tryKind[t]) || StanceKind(g_tryKind[t]) || ReloadPressKind(g_tryKind[t])
+            || LauncherKind(g_tryKind[t]))
         {
             int weapon = EntRefToEntIndex(g_measureWeapon);
             bool active = weapon != INVALID_ENT_REFERENCE && GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == weapon;
@@ -2417,6 +2444,12 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     if (DamageKind(g_tryKind[t]))
     {
         DamageAct(client, buttons, now);
+        return Plugin_Changed;
+    }
+
+    if (LauncherKind(g_tryKind[t]))
+    {
+        LauncherAct(client, buttons, vel, now);
         return Plugin_Changed;
     }
 
