@@ -187,14 +187,29 @@ def test_the_numpy_core_with_the_switch_on_takes_read_health_and_kills_at_zero()
     assert _numpy_duel(4) == _numpy_duel(4)
 
 
+_TUG_ONLY_BOLT_AND_PUMP = (
+    "weapon_enfield",
+    "weapon_gol",
+    "weapon_kar98",
+    "weapon_ksg",
+    "weapon_m500",
+    "weapon_nova",
+    "weapon_remingtonmsr",
+    "weapon_spas12",
+)
+
+
 @pytest.mark.parametrize("theater", ["stock", "tug"])
 def test_every_weapon_of_the_gun_table_has_a_damage_curve_and_hit_group_factors(theater: str) -> None:
     weapons = sorted(GUNS)
     if theater == "stock":
         # The stock theater has no definition of the TUG-only weapons.
         values = tv.load()
-        weapons = [w for w in weapons if bd.ammo_curve(values, w, "stock")]
-        assert len(GUNS) - len(weapons) == 45
+        held_out = [w for w in weapons if not bd.ammo_curve(values, w, "stock")]
+        # The 45 weapons with TUG times and the eight bolt and pump weapons exist only in the TUG theater.
+        assert set(_TUG_ONLY_BOLT_AND_PUMP) <= set(held_out)
+        assert len(held_out) == 45 + len(_TUG_ONLY_BOLT_AND_PUMP)
+        weapons = [w for w in weapons if w not in held_out]
     table = bh.damage_table(weapons, theater)
     assert (table.damages > 0).all()
     assert (table.factors > 0).all()
