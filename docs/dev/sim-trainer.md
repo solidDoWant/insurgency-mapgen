@@ -430,6 +430,20 @@ The stage passes (`level0-5-grenades` in `mapgen.sim.curriculum`) when, for each
 
 and the return on the training maps beats the warm start. `grenadeexam.run(policy, benchmark=..., warm_start=...)` is the full exam on the hold-out maps. Its results are deterministic JSON (`grenade_exam`, with a schema version).
 
+`JaxBatch(block_enemies=True)` makes enemy players block each other, as in the engine. The default is `False`, and then the output is the same as without the option. After each tick's move, a player that now stands within a hull's width (`2 * HULL_HALF_WIDTH` in 2D, from `mapgen.sim.hullfield`) of a living enemy, with less than a standing hull's height between their z values, is cut back along its own edge to the point of contact. The cut is found by halving the tick's progress (`CONTACT_STEPS` times). Players are settled in index order. A player is checked against the lower-index players where they now stand and the higher-index ones where they stood before the tick. So the result is the same on CPU and GPU. Teammates never block. Players on different floors do not block. A pair that already touches before a move blocks neither player, so no player is stuck. These batches model no spawn zone, so no player gets an exception for standing in one. The switch is part of the compiled loop's key. `tests/sim/test_jaxblocking.py` tests the rule. On the CPU with 2 × 16 players on a corridor map, the switch cuts movement-only steps from about 7,200 to about 1,300 round-steps per second.
+
+The full exam also plays a level 0 (`level0=`, the scripted one by default) behind the order rules through the throw, reload and draw-time checks of `mapgen.sim.grenadeconflicts`, and `passed` needs all of them. Each check is a short order sequence, one 0.1 s step each, and reports a verdict and the number it graded:
+
+| Check | The rule it grades |
+|---|---|
+| `throw_pressed_and_released` | A throw ordered with fire is pressed at once, with no round that step, and released at the next step. |
+| `first_round_after_draw` | The first round after the release comes no sooner than the gun's draw time after it. The draw time is the interim stand-in (`draw_seconds_interim`) until each weapon's is measured. |
+| `throw_over_reload` | A throw ordered during a reload cancels the reload and is pressed in the same step. |
+| `throw_while_moving` | A throw with a peek keeps the peek, takes the view and fires no round. |
+| `speed_held_while_throwing` | The ordered run speed and move point stay through a throw. |
+| `no_throw_in_a_sprint` | A throw ordered in a sprint is refused and the sprint speed stays. |
+| `committed_throw` | A pressed throw is released at the next step, whatever the new order asks. |
+
 ## Light replay records and re-simulation
 
 The trainer records nothing per tick while it trains. At each checkpoint it writes one light record for each exam episode (above). The exam plays the greedy policy with its move offset snapped to a grid of 1/256 of an area spacing (and clipped to plus or minus 2 spacings). `mapgen.sim.episode_record` packs one action into one integer, so the record holds the exact action. A bot with no chosen action (the passive target) records 0.

@@ -8,7 +8,9 @@ lay on the ground before it went off and the mean return. The stage passes when 
 - for every kind and geometry, the success rate is no more than `SUCCESS_MARGIN` below the scripted benchmark's;
 - for every kind and geometry, the landing error is at most `ERROR_MARGIN` units above the benchmark's;
 - for every kind and geometry, the seconds on the ground are at most `DWELL_MARGIN` above the benchmark's;
-- for every kind and geometry, the return beats the warm start's.
+- for every kind and geometry, the return beats the warm start's;
+- the level 0 behind the order rules passes every throw, reload and draw-time check of `mapgen.sim.grenadeconflicts`
+  (the draw time is an interim stand-in until the weapon's is measured).
 """
 
 from __future__ import annotations
@@ -20,14 +22,16 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import grenadeenv
+from mapgen.sim import grenadeconflicts, grenadeenv
 from mapgen.sim.curriculum import THROW_DWELL_MARGIN, THROW_ERROR_MARGIN, THROW_KINDS, THROW_SUCCESS_MARGIN
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, SUCCESS_RADIUS, Policy
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.level0exam import ExamError
+from mapgen.sim.level0hook import Level0, scripted_level0
+from mapgen.sim.level0order import DRAW_SECONDS
 
 SCHEMA_NAME: Final = "grenade_exam"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 RESULTS_NAME: Final = "grenade_exam.json"
 EXAM_SEED: Final = 20263
 DEFAULT_BATCH: Final = 64
@@ -66,7 +70,8 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
         for g in THROW_KINDS
     }
     beats = {g: bool(policy[g]["return"] > warm[g]["return"]) for g in THROW_KINDS}
-    return {"near_benchmark": near, "beats_warm_start": beats}
+    conflicts = {name: bool(r["passed"]) for name, r in results["conflicts"].items()}
+    return {"near_benchmark": near, "beats_warm_start": beats, "conflict_checks": conflicts}
 
 
 def run(
@@ -77,8 +82,10 @@ def run(
     training: Level0Config | None = None,
     batch: int = DEFAULT_BATCH,
     seed: int = EXAM_SEED,
+    level0: Level0 = scripted_level0,
 ) -> dict[str, Any]:
-    """Throw `policy` at every geometry of the hold-out maps against the frozen `benchmark` and the warm start."""
+    """Throw `policy` at every geometry of the hold-out maps against the frozen `benchmark` and the warm start, and
+    play `level0` (the scripted one by default) through the throw, reload and draw-time checks."""
     if batch < 1:
         raise ExamError("batch must be at least 1")
     config = replace(training or Level0Config(), batch=batch, holdout=True)
@@ -86,6 +93,7 @@ def run(
         "policy": _scores(policy, config, seed),
         "benchmark": _scores(benchmark, config, seed),
         "warm_start": _scores(warm_start, config, seed),
+        "conflicts": grenadeconflicts.check(level0),
     }
     rules = _rules(results)
     return {
@@ -100,6 +108,7 @@ def run(
             "error_margin_units": ERROR_MARGIN,
             "dwell_margin_seconds": DWELL_MARGIN,
             "success_radius_units": SUCCESS_RADIUS,
+            "draw_seconds_interim": DRAW_SECONDS,
         },
         "results": results,
         **rules,
