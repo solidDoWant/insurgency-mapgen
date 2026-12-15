@@ -1944,6 +1944,7 @@ void KitChangeAct(int client, float now, const char[] map, int uid)
     {
         MeasureFail(client, "no_kit");
     }
+}
 
 // The drop_settle tries: how far a dropped weapon or a thrown
 // grenade travels on flat ground and on a ramp. The line format is the contract with
