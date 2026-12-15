@@ -101,13 +101,13 @@ EDGE = 1.5 * SPACING
 LADDER_EDGE = 120.0
 
 
-def _ledge_yard(ladder: bool = False) -> RegionSource:
+def _ledge_yard(ladder: bool = False, top: float = PLATEAU) -> RegionSource:
     """A yard of `SIDE` x `SIDE` nav areas whose first two columns stand on a plateau `PLATEAU` high, with a drop
     from the plateau to the ground beside it."""
     half = SPACING / 2
     areas, edges = [], []
     for i, (x, y) in enumerate(itertools.product(range(SIDE), range(SIDE))):
-        cx, cy, z = x * SPACING, y * SPACING, PLATEAU if x < 2 else 0.0
+        cx, cy, z = x * SPACING, y * SPACING, top if x < 2 else 0.0
         corners = (
             (cx - half, cy - half, z),
             (cx + half, cy - half, z),
@@ -125,7 +125,7 @@ def _ledge_yard(ladder: bool = False) -> RegionSource:
     nav = SimMap("ledge_coop", None, tuple(areas), tuple(edges), visibility_matrix([a.id for a in areas], everyone), ())
     ground = (-200.0, -200.0, -20.0, SIDE * SPACING + 100.0, SIDE * SPACING + 100.0, 0.0)
     # With a ladder the plateau ends short of the ladder's foot, which hangs in the open over the ground.
-    plateau = (-200.0, -200.0, 0.0, LADDER_EDGE if ladder else EDGE, SIDE * SPACING + 100.0, PLATEAU)
+    plateau = (-200.0, -200.0, 0.0, LADDER_EDGE if ladder else EDGE, SIDE * SPACING + 100.0, top)
     return RegionSource(nav, _box_mesh([ground, plateau]))
 
 
@@ -278,3 +278,57 @@ def test_with_falling_off_the_state_has_no_fall_fields() -> None:
     state, _ = level0env.reset(jax.random.key(3), level0env.Level0Config(batch=4, episode_seconds=2.0, map_seeds=2))
     assert state.fall_speed is None
     assert state.fall_lost is None
+
+
+def _drop_run(height: float, steps: int = 70) -> tuple[list[float], list[bool], list[float]]:
+    """The learner's lost health (in full healths), done flag and own-health input at each tick of a walk off a
+    plateau `height` high on the ledge yard."""
+    config = replace(
+        level0env.Level0Config(batch=2, episode_seconds=12.0, falling=True),
+        region_sources={"ledge_coop": _ledge_yard(top=height)},
+        region_count=1,
+        held_out=(),
+    )
+    state, obs = level0env.reset(jax.random.key(3), config)
+    position = state.motors.position.at[:, 0].set(jnp.array((SPACING, 0.0, height), jnp.float32))
+    state = state._replace(motors=state.motors._replace(position=position))
+    stepper = jax.jit(level0env.step)
+    lost, done, health = [], [], []
+    for k in range(steps):
+        action = level0env.scripted_policy(obs, jax.random.key(k))
+        action = action._replace(move_point=jnp.tile(jnp.array((400.0, 0.0, 0.0), jnp.float32), (2, 1)))
+        result = stepper(state, action)
+        state, obs = result.state, result.observation
+        lost.append(float(np.asarray(state.fall_lost)[0, 0]))
+        done.append(bool(np.asarray(result.done)[0]))
+        health.append(float(np.asarray(obs.health)[0]))
+    return lost, done, health
+
+
+def test_a_250_unit_drop_takes_the_engines_damage_from_the_learners_health() -> None:
+    lost, done, health = _drop_run(250.0)
+    expected = 100.0 * (math.sqrt(2.0 * GRAVITY * 250.0) - 560.0) / (720.0 - 560.0)
+    assert lost[-1] == pytest.approx(expected, rel=1e-4)
+    assert health[0] == 1.0
+    assert health[-1] == pytest.approx(1.0 - expected / 100.0, rel=1e-4)
+    assert not any(done[:-1])
+
+
+def test_a_drop_above_the_fatal_height_ends_the_episode_as_a_death() -> None:
+    _, done, health = _drop_run(330.0)
+    assert health[-1] == 0.0
+    first = done.index(True)
+    assert first < 40  # long before the episode's own end
+    assert all(done[first:])
+
+
+def test_a_drop_of_the_safe_height_costs_no_health() -> None:
+    lost, done, health = _drop_run(196.0)
+    assert lost[-1] == 0.0
+    assert health[-1] == 1.0
+    assert not any(done)
+
+
+def test_with_falling_off_the_observation_has_no_health() -> None:
+    _, obs = level0env.reset(jax.random.key(3), level0env.Level0Config(batch=4, episode_seconds=2.0, map_seeds=2))
+    assert obs.health is None

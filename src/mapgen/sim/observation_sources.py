@@ -94,6 +94,8 @@ LEVEL0: Final[dict[str, Source]] = {
     # With orders, the bot's own velocity and stance, which level 0 also reads under level 1.
     "velocity": OWN,
     "crouched": OWN,
+    # The bot's own health, which its falls take: it feels its own hurt.
+    "health": OWN,
 }
 
 LEVEL1: Final[dict[str, Source]] = {
