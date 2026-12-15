@@ -23,7 +23,11 @@ DOC: dict[str, object] = {
         "upgrade_cost": {"optic": entry(10)},
         "gear_cost": {"vest": entry(40), "rig": entry(30)},
     },
-    "supply_budget": {"mp_supply_token_base": entry(100), "mp_supply_token_bot_base": entry(120)},
+    "supply_budget": {
+        "mp_supply_token_base": entry(100),
+        "mp_supply_token_bot_base": entry(999),
+        "sm_supply_bot_tokens": entry(120),
+    },
 }
 LIMITS = cc.SquadLimits.from_document(DOC, "security")
 NAMES = ["rifle", "medic", "gunner", "sniper"]
@@ -54,7 +58,7 @@ def test_a_kit_costing_exactly_the_budget_fits_and_one_point_more_does_not() -> 
     # 5 + 50 + 10 + 40 + 30 = 135: over 120 by 15; without the 30-point rig it is 105.
     assert cc.kit_cost(DOC, ITEMS) == 135
     assert cc.fit_kit(DOC, ITEMS[:4]) == tuple(ITEMS[:4])  # 105
-    tight = {**DOC, "supply_budget": {**DOC["supply_budget"], "mp_supply_token_bot_base": entry(104)}}  # type: ignore[dict-item]
+    tight = {**DOC, "supply_budget": {**DOC["supply_budget"], "sm_supply_bot_tokens": entry(104)}}  # type: ignore[dict-item]
     assert cc.fit_kit(tight, ITEMS[:4]) == tuple(ITEMS[:3])  # the vest (40) would make 105
 
 

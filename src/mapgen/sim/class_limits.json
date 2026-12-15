@@ -1810,7 +1810,7 @@
       }
     }
   },
-  "schema_version": 1,
+  "schema_version": 2,
   "squads": {
     "insurgents": [
       [
@@ -2116,6 +2116,11 @@
       "file": "insurgency/cfg/server_checkpoint.cfg",
       "key": "mp_supply_token_bot_base",
       "value": 120
+    },
+    "sm_supply_bot_tokens": {
+      "file": "gg2_supply plugin cvar (main server, read over rcon)",
+      "key": "sm_supply_bot_tokens",
+      "value": 35
     }
   },
   "theater_sha256": "8e911b5d572ae39f2052594a1b621f7f138606d5d14faa547ddf56bcb20c7be3"

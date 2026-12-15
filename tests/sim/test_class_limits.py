@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from mapgen.build import theater as th
+from mapgen.sim import class_choice
 from mapgen.sim import class_limits as limits
 from tests.build.test_theater_upgrades import lines
 
@@ -61,8 +62,10 @@ def test_the_document_holds_slots_costs_and_budget_each_with_file_and_key() -> N
     assert {k: (v["value"], v["key"]) for k, v in budget.items()} == {  # type: ignore[attr-defined]
         "mp_supply_token_base": (120, "mp_supply_token_base"),
         "mp_supply_token_bot_base": (120, "mp_supply_token_bot_base"),
+        "sm_supply_bot_tokens": (35, "sm_supply_bot_tokens"),
     }
-    assert all(v["file"].endswith("server_checkpoint.cfg") for v in budget.values())  # type: ignore[attr-defined]
+    assert "gg2_supply" in budget["sm_supply_bot_tokens"]["file"]  # type: ignore[index]
+    assert budget["mp_supply_token_base"]["file"].endswith("server_checkpoint.cfg")  # type: ignore[index]
 
 
 def test_the_document_reads_back_byte_identical(tmp_path: Path) -> None:
@@ -177,3 +180,9 @@ def test_a_theater_that_imports_a_base_gives_the_merged_list_with_each_file() ->
     allowed = limits.document(json.loads(th.report_json(theater)) | {"squads": report()["squads"]})["allowed_items"]
     assert [(r["value"], r["file"]) for r in allowed["template_rifleman"]] == [("weapon:weapon_akm", "top.theater")]  # type: ignore[index]
     assert [(r["value"], r["file"]) for r in allowed["template_gunner"]] == [("weapon:weapon_m249", "base.theater")]  # type: ignore[index]
+
+
+def test_the_committed_limits_give_a_bot_the_plugin_budget_and_a_player_the_engine_budget() -> None:
+    doc = limits.load()
+    assert (class_choice.budget(doc, "player"), class_choice.budget(doc, "bot")) == (120, 35)
+    assert doc["supply_budget"]["mp_supply_token_bot_base"]["value"] == 120  # type: ignore[index]
