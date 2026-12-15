@@ -1,0 +1,165 @@
+"""The "route with an optional drop" cell of the level-1 exam: does level 1 choose its way by what a drop costs?
+
+With `Level1Config.contract` on, the exam adds this cell. It plays a map of this project's own: the learner starts
+at the top of a ledge and its goal is the area below it. Two ways lead there: a drop of one edge, and a walk
+around it of three. The drop saves time. How much health it costs depends on its height, by the fall rule of the
+engine (`mapgen.sim.hullfield.drop_damage`). Three cases are played, with the same seeds:
+
+- `safe_drop`: a drop that costs no health, with a move order to the goal. The rule: the bot takes the drop.
+- `damaging_drop`: a drop that costs health, with the same move order. The rule: the bot walks around.
+- `ordered_drop`: the same damaging drop, with a take order whose route is the drop. The rule: the bot takes it.
+
+Each round is counted by the way the learner went (it entered a detour area or it did not) and the health it lost
+to the fall. The report gives the share of rounds that took each way and the mean health lost, for each case. No
+opponent can see the learner on this map, so a fall is the only damage. Every seed is fixed, so the same policy
+gives the same bytes.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import replace
+from typing import Any, Final
+
+import numpy as np
+
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim.explosives import ExplosiveTables, build_tables
+from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1EnvError, Level1Episode
+from mapgen.sim.level1exam import (
+    PolicyFactory,
+    Task,
+    give_orders,
+    scripted_benchmark,
+    skill_knobs,
+)
+from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.settings import GameSettings
+
+ATTACK, DEFEND = 2, 3
+START: Final = 1
+DETOUR: Final = (2, 3)
+GOAL: Final = 4
+# The height of the ledge in each case: 150 units costs no health, 250 units costs about 45.
+SAFE_HEIGHT: Final = 150.0
+DAMAGING_HEIGHT: Final = 250.0
+# A rule holds when at least this share of the rounds went the right way.
+MIN_SHARE: Final = 0.9
+# Rounds a case plays: a quarter of them start the learner on the ledge, the rest are not counted.
+MIN_ROUNDS: Final = 64
+MAX_ROUNDS: Final = 256
+STEP_SECONDS: Final = 100.0 / 220.0
+SIDE: Final = 100.0
+RULES: Final = ("safe_drop_is_taken", "damaging_drop_is_avoided", "ordered_drop_is_taken")
+
+
+def _area(ident: int, x: float, y: float, z: float) -> SimArea:
+    corners = ((x, y, z), (x + SIDE, y, z), (x + SIDE, y + SIDE, z), (x, y + SIDE, z))
+    return SimArea(ident, (x + SIDE / 2, y + SIDE / 2, z), 0, corners, None)
+
+
+def ledge_map(height: float) -> SimMap:
+    """Areas 1 to 4 round a square: 1 on a ledge `height` units above 4, a one-way drop edge from 1 to 4, and a
+    walk round by 2 and 3 on the slope between. Nobody sees anybody, so a fall is the only damage."""
+    places = {1: (0.0, 0.0, height), 2: (SIDE, 0.0, height * 2 / 3), 3: (SIDE, SIDE, height / 3), 4: (0.0, SIDE, 0.0)}
+    areas = tuple(_area(i, *places[i]) for i in sorted(places))
+    pairs = [(1, 2), (2, 3), (3, 4)]
+    walks = [SimEdge(a, b, SIDE, STEP_SECONDS, "walk") for a, b in pairs]
+    walks += [SimEdge(b, a, SIDE, STEP_SECONDS, "walk") for a, b in pairs]
+    edges = (*walks, SimEdge(START, GOAL, SIDE, STEP_SECONDS, "drop"))
+
+    def centre(area: int) -> tuple[float, float, float]:
+        return next(a.center for a in areas if a.id == area)
+
+    stage = SimStage(
+        0,
+        SimObjective("capture_zone", centre(GOAL), (GOAL,)),
+        SimZone("a", ATTACK, (centre(START),), (START,)),
+        SimZone("d", DEFEND, (centre(GOAL),), (GOAL,)),
+    )
+    ids = [a.id for a in areas]
+    sim = SimMap("ledge_map", ATTACK, areas, edges, visibility_matrix(ids, {i: [] for i in ids}), (stage,))
+    return replace(sim, ray_visibility=sim.visibility.copy())
+
+
+def _config(config: Level1Config, rounds: int) -> Level1Config:
+    return replace(config, contract=True, opponents="goals", learners=1, opponents_count=1, rounds=rounds)
+
+
+def _tables(config: Level1Config, sim_map: SimMap) -> ExplosiveTables | None:
+    """The explosive tables of the ledge map when the stage throws: the map has no walls, so the mesh is empty."""
+    features = config.stage.features
+    if not any(replace(features.explosives, flash=features.flash).enabled()):
+        return None
+    return build_tables(sim_map, CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
+
+
+def play_case(
+    config: Level1Config,
+    policy: PolicyFactory,
+    height: float,
+    task: Task,
+    seed: int,
+    *,
+    settings: GameSettings,
+) -> dict[str, float]:
+    """The rounds of `policy` on `task` on a ledge of `height`: the share that took the drop, the share that
+    walked round, and the mean health lost to the fall."""
+    sim_map = ledge_map(height)
+    knobs = (*skill_knobs("mid", 1, seed), *skill_knobs("mid", 1, seed + 1))
+    env = Level1Env(
+        sim_map, config, seed, episode=Level1Episode(knobs, settings), explosive_tables=_tables(config, sim_map)
+    )
+    tasks = (task, Task("hold", START, 0.0))
+    give_orders(env, tasks, seed)
+    own, enemy = policy(env, tasks[0]), scripted_benchmark(env, tasks[1])
+    members = np.asarray(env.batch.team) == LEARNER_TEAM
+    start = np.asarray(env.batch.state["health"])[:, members].sum(axis=1)
+    # Bots start in areas the seed draws; only the rounds where the learner starts on the ledge are a choice.
+    on_ledge = (np.asarray(env.batch.area_ids)[:, members] == START).any(axis=1)
+    walked = np.zeros(config.rounds, np.bool_)
+    arrived = np.zeros(config.rounds, np.bool_)
+    while not env.done:
+        env.step(own(env.observation()), enemy(env.observation(OPPONENT_TEAM)))
+        ids = np.asarray(env.batch.area_ids)[:, members]
+        walked |= np.isin(ids, DETOUR).any(axis=1)
+        arrived |= (ids == GOAL).any(axis=1)
+    lost = start - np.asarray(env.batch.state["health"])[:, members].sum(axis=1)
+    if not on_ledge.any():
+        raise Level1EnvError(f"no round of {config.rounds} started the learner on the ledge")
+    return {
+        "rounds": float(on_ledge.sum()),
+        "drop_share": float(np.mean((arrived & ~walked)[on_ledge])),
+        "detour_share": float(np.mean(walked[on_ledge])),
+        "fall_health_lost": float(np.mean(lost[on_ledge])),
+    }
+
+
+def route_choice(
+    policy: PolicyFactory,
+    config: Level1Config,
+    *,
+    settings: GameSettings,
+    games: int,
+    seed: int,
+) -> dict[str, Any]:
+    """The cell's report: the three cases and the three rules."""
+    config = _config(config, min(max(games, MIN_ROUNDS), MAX_ROUNDS))
+    cases = {
+        "safe_drop": (SAFE_HEIGHT, Task("move", GOAL, 0.5)),
+        "damaging_drop": (DAMAGING_HEIGHT, Task("move", GOAL, 0.5)),
+        "ordered_drop": (DAMAGING_HEIGHT, Task("take", GOAL, 0.5, (START, GOAL))),
+    }
+    played = {
+        name: play_case(config, policy, height, task, seed, settings=settings) for name, (height, task) in cases.items()
+    }
+    return {"cases": played, "rules": rules(played)}
+
+
+def rules(cases: Mapping[str, Mapping[str, float]]) -> dict[str, bool]:
+    """The three rules from the shares of the three cases."""
+    return {
+        RULES[0]: cases["safe_drop"]["drop_share"] >= MIN_SHARE - 1e-9,
+        RULES[1]: cases["damaging_drop"]["detour_share"] >= MIN_SHARE - 1e-9,
+        RULES[2]: cases["ordered_drop"]["drop_share"] >= MIN_SHARE - 1e-9,
+    }
