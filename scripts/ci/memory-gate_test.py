@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Tests scripts/ci/memory-gate.sh: stages whose peaks do not fit the budget run one after another."""
 
+import json
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 import time
@@ -203,6 +205,25 @@ class MemoryGate(unittest.TestCase):
     def test_master_keeps_its_plan(self) -> None:
         self.assertIn("expected 2752 MiB", self.plan_of("sim-9", ""))
         self.assertIn("expected 3136 MiB", self.plan_of("sim-4", ""))
+
+    def test_a_stage_plans_no_less_than_half_the_recorded_times_of_its_files(self) -> None:
+        root = SCRIPT.parents[2]
+        recorded = json.loads((root / "tests/ci/file_seconds.json").read_text())
+        makefile = (root / "Makefile").read_text()
+        stages = {"sim-slow": "SIM_SLOW_1_TESTS", "sim-slow-2": "SIM_SLOW_2_TESTS", "sim-slow-3": "SIM_SLOW_3_TESTS"}
+        stages.update({f"sim-{n}": f"SIM_{n}_TESTS" for n in range(2, 12)})
+        stages["sim-pipeline"] = "SIM_PIPELINE_TESTS"
+        checked = 0
+        for label, var in stages.items():
+            files = re.findall(rf"^{var} \+= (\S+\.py)$", makefile, re.M)
+            if not files:
+                continue
+            checked += 1
+            total = sum(recorded.get(f, 0) for f in files)
+            plan = self.plan_of(label, "")
+            planned = int(plan.split("planned run ")[1].split(" s")[0])
+            self.assertGreaterEqual(planned * 2, total, f"{label} plans {planned} s, its files recorded {total} s")
+        self.assertGreater(checked, 8)
 
 
 if __name__ == "__main__":
