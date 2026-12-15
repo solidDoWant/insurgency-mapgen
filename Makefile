@@ -382,6 +382,7 @@ SIM_11_TESTS :=
 SIM_11_TESTS += tests/sim/test_bolt_pump.py
 SIM_11_TESTS += tests/sim/test_level0_order_time.py
 SIM_11_TESTS += tests/sim/test_hull_fall_corpus.py
+SIM_11_TESTS += tests/sim/test_dropfall.py
 SIM_11_TESTS += tests/sim/test_hullfall.py
 SIM_11_TESTS += tests/sim/test_ladder_fall_count.py
 SIM_11_TESTS += tests/sim/test_ladder_heading.py
