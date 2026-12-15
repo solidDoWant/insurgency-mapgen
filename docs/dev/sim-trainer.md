@@ -324,7 +324,7 @@ A kind that has no episodes in the exam does not pass. `Level0Config.fixed_maps`
 
 ## The aim sub-stage
 
-The aim stage clones the scripted controller before its PPO, because the movement stage never shows a target. A new aim stage clones for `aim_bc_steps` steps (default: four times `bc_steps`; 0 skips it) from the weights it is handed, then frees the cloning data. A stage resumed from its own checkpoint does not clone again. These steps are not counted in the stage's steps.
+The aim stage clones the scripted controller before its PPO, because the movement stage never shows a target. A new aim stage clones for `aim_bc_steps` steps (default: four times `bc_steps`; 0 skips it) from the weights it is handed, then frees the cloning data. After the clone the noise of the move and view heads is set back to `initial_log_std`: the cloning loss reads only their means, so the noise of an earlier PPO stage would otherwise carry over. A stage resumed from its own checkpoint does not clone again. These steps are not counted in the stage's steps.
 
 `mapgen.sim.aimexam` and `mapgen.sim.aimstage` are the second level-0 sub-stage. `aimstage.AimEnvironment(train_config)` is its `StageEnvironment` for the curriculum trainer. It trains the level-0 network with PPO on the level-0 environment. One episode in four has each target kind:
 

@@ -141,7 +141,15 @@ class AimEnvironment(Rehearsing):
                     break
         # The cloning data and programs are of no use to PPO, which reads none of them.
         trainer._release_cloning_data()
-        return cloned.params
+        return self._with_initial_noise(cloned.params)
+
+    def _with_initial_noise(self, params: Any) -> Any:
+        """`params` with the noise of every Gaussian head (the move and the view) at its initial value. The cloning
+        loss reads only the heads' means, so the noise the movement stage's PPO left in them would otherwise reach
+        the aim stage: a view head noisy enough to turn at the limit every tick never finds the target."""
+        log_std = params["params"]["log_std"]
+        fresh = jnp.full_like(log_std, self.config.initial_log_std)
+        return {**params, "params": {**params["params"], "log_std": fresh}}
 
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)

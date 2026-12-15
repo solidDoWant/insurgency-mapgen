@@ -48,3 +48,14 @@ def test_the_aim_cloning_stops_early_when_the_plateau_rule_fires(monkeypatch: py
     env.start(None)
     assert counts == [2, 2]  # stopped after the second exam, not run to 6
     assert "flat" in env.exam(env.start(None))["warm_up_stop"]
+
+
+def test_the_aim_clone_hands_ppo_the_initial_noise_not_the_movement_stage_noise() -> None:
+    # The cloning loss reads only the mean, so the noise a long movement run left in the heads would carry over.
+    env = AimEnvironment(SMALL)
+    initial = env.trainer._initial().params
+    noisy = jax.tree.map(lambda x: x, initial)
+    noisy = {"params": {**noisy["params"], "log_std": noisy["params"]["log_std"] + 1.5}}
+    cloned = env.warm_start(noisy)
+    expected = np.full(5, env.config.initial_log_std, np.float32)
+    assert np.allclose(np.asarray(cloned["params"]["log_std"]), expected)
