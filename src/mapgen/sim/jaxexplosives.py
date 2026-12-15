@@ -363,6 +363,10 @@ class JaxExplosives(ExplosiveSettings):
         if self.policy_throws:
             own = self._take_requests(core, own, tick)
         count, state, blast_tick = own["count"], own["command_state"], own["blast_tick"]
+        gain = core.get("grenade_gain")
+        if gain is not None:
+            # The grenades the engagement hook's drops gave by pickup since this hook last ran.
+            count = count + gain
         resupplied = core.get("resupplied")
         if resupplied is not None:
             count = jnp.where(resupplied[:, None] & ~core["round_over"], self._start, count)

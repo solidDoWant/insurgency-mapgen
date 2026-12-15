@@ -81,6 +81,7 @@ from mapgen.sim.jaxbatch import (
     JaxTeam,
     round_keys,
 )
+from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
@@ -112,7 +113,7 @@ from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1hints import EnemyHints
-from mapgen.sim.level1items import CLASS_WIDTH, FILL_PRIOR, KnownItems
+from mapgen.sim.level1items import CLASS_WIDTH, FILL_PRIOR, GRENADE_KINDS, KnownItems
 from mapgen.sim.level1items import FIELDS as ITEM_FIELDS
 from mapgen.sim.level1order import FIELDS as ORDER_FIELDS
 from mapgen.sim.level1order import (
@@ -613,8 +614,8 @@ class Observation(NamedTuple):
     # relative to the bot over `level1items.POSITION_SCALE` (x 3; for an item it saw fall, where the owner fell); the
     # seconds since; whether it sees the item now; the kind (x 2: firearm, grenade); a firearm's class row
     # (x `level1items.CLASS_WIDTH`) and believed fill; a grenade's kind (x 3, one-hot over frag, smoke, flash) and
-    # count; and the `not found` mark of level 0's pickup. Empty slots are all 0. The level-1 environment plays no
-    # drops yet, so every slot stays empty there.
+    # count; and the `not found` mark of level 0's pickup. Empty slots are all 0. With `Features.drops` off, no drop is
+    # played, so every slot stays empty.
     item_known: Any = None
     item_position: Any = None
     item_seen_ago: Any = None
@@ -1132,6 +1133,8 @@ class Level1Env:
         weapons = attacker_weapons(len(agents))
         self._weapons = weapons
         guns = kit_guns(weapons, weapon_spread=config.weapon_spread) if config.combat else None
+        if features.drops and guns is None:
+            raise Level1EnvError("a stage with drops on needs combat: a dropped item is a gun of the catalogue")
         self._kits = (
             weapon_stats.played_kit_vectors(
                 weapon_stats.load(),
@@ -1153,6 +1156,7 @@ class Level1Env:
             bullet_weapons=weapons if config.bullet_damage else None,
             team_kill_credit=config.combat,
             count_rounds=level0 is not None,
+            drops=features.drops,
         )
         hooks.append(self._engagement)
         self._areas = area_features(self.sim_map) if config.area_rows > 0 else None
@@ -1168,9 +1172,12 @@ class Level1Env:
         # Each team's orders as they were given: (game second, held orders), oldest first. A teammate's plan shows
         # in the ally rows `SHARE_DELAY` after the order was given.
         self._order_log: dict[int, list[tuple[float, list[list[HeldOrder | None]]]]] = {}
-        # With the contract on: each team's memory of the dropped items its bots saw. No drops are played here yet, so
-        # nothing feeds it and it has no gun catalogue.
+        # With the contract on: each team's memory of the dropped items its bots saw, fed each tick when the drops
+        # switch plays drops (`_feed_items`).
         self._known_items: dict[int, KnownItems] = {}
+        self._feeds_items = config.contract and features.drops
+        # With it, each team's R x L x A count of the rounds each bot saw each agent fire since it saw it reload.
+        self._seen_fired: dict[int, np.ndarray[Any, Any]] = {}
         self._memory = JaxSightMemory(publish_view=config.position_noise is not None)
         hooks.append(self._memory)
         if features.respawns:
@@ -2454,15 +2461,86 @@ class Level1Env:
         if not self.config.contract:
             raise Level1EnvError("the known items need the contract switch")
         if team not in self._known_items:
+            class_rows, magazines = self._item_catalogue()
             self._known_items[team] = KnownItems(
                 self.config.rounds,
                 len(self._team_players(team)),
-                np.zeros((0, CLASS_WIDTH), np.float32),
-                np.zeros(0, np.int32),
-                (),
+                class_rows,
+                magazines,
+                tuple(k if k in GRENADE_KINDS else None for k in self.explosives.kinds()),
                 FILL_PRIOR,
             )
         return self._known_items[team]
+
+    def _item_catalogue(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+        """The class row (engagement class, then the kit block or zeros without kit stats) and the magazine of each
+        gun of the engagement's catalogue, which is one gun per agent; empty without guns."""
+        tables = self._engagement._guns
+        if tables is None:
+            return np.zeros((0, CLASS_WIDTH), np.float32), np.zeros(0, np.int32)
+        count = len(self._weapons)
+        rows = np.zeros((count, CLASS_WIDTH), np.float32)
+        for i, weapon in enumerate(self._weapons):
+            rows[i, ENGAGEMENT_CLASSES.index(ENGAGEMENT_CLASS[weapon])] = 1.0
+        if self._kits is not None:
+            rows[:, len(ENGAGEMENT_CLASSES) :] = self._kits[:count]
+        return rows, np.asarray(tables.magazine, np.int32)[:count]
+
+    def _world_items(self) -> dict[str, np.ndarray[Any, Any]]:
+        """The engagement's item state (`mapgen.sim.jaxdrops.initial_items`), R rows, on the host."""
+        own = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
+        return {k: np.asarray(v).copy() for k, v in own.items() if k.startswith(ITEM)}
+
+    def _feed_items(self, before: dict[str, np.ndarray[Any, Any]]) -> None:
+        """Each team's item memory after one tick of drops: a bot that sees where an agent dropped items this tick
+        (a death or a swap) gets them as a drop it saw (its own when it swapped), then every living bot sees the
+        items in sight of its eye (`mapgen.sim.jaxdrops.items_in_sight`). Each bot counts the rounds it saw each agent
+        fire since it last saw that agent reload, by the same sight test, for the fill of a gun it saw dropped."""
+        after = self._world_items()
+        items = ItemTables(*(after[ITEM + name] for name in ItemTables._fields))
+        state = self.batch.state
+        area, alive = np.asarray(state["area_index"]), np.asarray(state["alive"], bool)
+        positions = np.asarray(state["positions"], np.float64)
+        vis = np.asarray(self.batch._vis)
+        sees = np.asarray(items_in_sight(vis, area, after[ITEM + "area"]))
+        watches = np.asarray(items_in_sight(vis, area, area))
+        own = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
+        shots = np.asarray(own["gun_shots"], np.int64) if "gun_shots" in own else np.zeros(area.shape, np.int64)
+        reloading = np.asarray(state["reloading"], bool) if "reloading" in state else np.zeros(area.shape, bool)
+        fresh = (after[ITEM + "kind"] != FREE) & (
+            (before[ITEM + "kind"] == FREE) | (after[ITEM + "pos"] != before[ITEM + "pos"]).any(axis=-1)
+        )
+        # The agent that dropped each new item stood at its position.
+        drops: dict[tuple[int, int], list[int]] = {}
+        for r, n in np.argwhere(fresh).tolist():
+            gap = ((positions[r] - after[ITEM + "pos"][r, n]) ** 2).sum(axis=-1)
+            drops.setdefault((r, int(np.argmin(gap))), []).append(n)
+        for team in (LEARNER_TEAM, OPPONENT_TEAM):
+            players = self._team_players(team)
+            if players.size == 0:
+                continue
+            memory = self.known_items(team)
+            visible = sees[:, players] & alive[:, players, None]
+            watch = watches[:, players] & alive[:, players, None]
+            fired = self._seen_fired.setdefault(team, np.zeros(watch.shape, np.int64))
+            fired += np.where(watch, shots[:, None, :], 0)
+            fired[watch & reloading[:, None, :]] = 0
+            for (r, dropper), dropped in sorted(drops.items()):
+                for i, p in enumerate(players.tolist()):
+                    if visible[r, i, dropped[0]]:
+                        where = after[ITEM + "pos"][r, dropped[0]]
+                        memory.see_drop(
+                            r,
+                            i,
+                            dropped,
+                            items=items,
+                            where=where,
+                            now=self.time,
+                            here=positions[r, p],
+                            own=p == dropper,
+                            rounds_seen_fired=int(fired[r, i, dropper]),
+                        )
+            memory.see_items(items, visible, positions[:, players], self.time)
 
     def _item_reading(self, team: int, position: Any) -> dict[str, Any]:
         rows = self.known_items(team).rows(np.asarray(position), self.time)
@@ -2514,6 +2592,7 @@ class Level1Env:
                 break
             before = self._before_tick()
             kills, mates = self._credit_counts()
+            items_before = self._world_items() if self._feeds_items else None
             self.batch.step()
             if self.blast_watch is not None:
                 self.blast_watch.after_tick()
@@ -2521,6 +2600,8 @@ class Level1Env:
             died |= tick_died
             self._credit_tick(credit, kills, mates)
             self._log_killers(tick_died)
+            if items_before is not None:
+                self._feed_items(items_before)
         if self._utility:
             self._watch_utility()
         if self.config.level0_state:
