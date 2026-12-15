@@ -18,7 +18,7 @@ PREFIX = "L 12/15/2026 - 10:00:00: "
 
 
 def _source() -> str:
-    return (SOURCEMOD / "mapgen_kit_change.inc").read_text()
+    return (SOURCEMOD / "mapgen_pickup.inc").read_text()
 
 
 def _format() -> str:
@@ -170,7 +170,7 @@ def test_the_plugin_runs_the_kit_change_step_by_default_at_the_checkpoint_delay(
     assert [float(w) for w in waits.group(1).split(",")] == [1.0, 5.0, 10.0, 15.0, 16.0, 20.0]
     assert tries.group(1) == "3"
     assert delay.group(1) == "15"
-    assert '#include "mapgen_kit_change.inc"' in (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    assert "void KitChangeTook(" in _source()
 
 
 def test_the_kit_change_step_line_reads() -> None:

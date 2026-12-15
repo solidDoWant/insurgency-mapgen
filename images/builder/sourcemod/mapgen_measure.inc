@@ -209,7 +209,7 @@
 #define MEASURE_RELOAD_PRESS 31
 // The launcher tries are in mapgen_pickup.inc, after the pickup tries.
 #define MEASURE_LAUNCHER 32
-// The kit-change tries are in mapgen_kit_change.inc.
+// The kit-change tries are in mapgen_pickup.inc, after the pickup tries.
 #define MEASURE_KIT_CHANGE 33
 // The variants of a reload-press try, each its own step.
 #define RELOAD_PRESS_FIRE 0
