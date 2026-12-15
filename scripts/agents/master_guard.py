@@ -416,26 +416,38 @@ class MasterGuard:
             self.decide(name, f"no action: {verdict['kind']}")
 
     def fixed_on_newer(self, commits: list[str], sha: str, verdict: dict) -> str | None:
-        """The newest commit above `sha` whose push run shows the failure fixed, or None.
+        """The newest commit above `sha` whose push run shows the failing tests fixed, or None.
 
-        A newer commit fixes it when its run succeeded, or when it has no failed stage and every stage that
-        failed on `sha` has passed there (its push check can still be running). Pending, cancelled, superseded
-        and red runs prove nothing."""
-        failed = {STAGE_PREFIX + stage["name"] for stage in verdict["stages"]}
+        A newer commit fixes them when its run succeeded, or when every stage that failed on `sha` has either
+        passed there (its push check can still be running) or failed there on named tests that are none of the
+        tests that failed on `sha`. Other failures on the newer run are that commit's own to handle. Pending,
+        cancelled, superseded and unnamed failures prove nothing."""
+        failed = {STAGE_PREFIX + stage["name"]: set(stage["tests"]) for stage in verdict["stages"]}
         for newer in commits[: commits.index(sha)]:
             runs = self.gh.commit_check_runs(newer)
             if is_selective(runs):
                 continue
-            if classify(runs)["kind"] == "success":
+            newer_verdict = classify(runs)
+            if newer_verdict["kind"] == "success":
                 return newer
             latest = latest_by_name(runs)
             stages = {n: r for n, r in latest.items() if n.startswith(STAGE_PREFIX)}
+            now_failing = {
+                STAGE_PREFIX + stage["name"]: set(stage["tests"])
+                for stage in (newer_verdict["stages"] if newer_verdict["kind"] == "test" else [])
+            }
+
+            def cleared(name: str) -> bool:
+                if (stages[name].get("conclusion") or "").lower() == "success":
+                    return True
+                tests = now_failing.get(name)
+                return bool(tests) and bool(failed[name]) and not tests & failed[name]
+
             if (
                 failed
-                and failed <= stages.keys()
+                and failed.keys() <= stages.keys()
                 and not all_stages_superseded(latest)
-                and all((stages[n].get("conclusion") or "").lower() == "success" for n in failed)
-                and not any((r.get("conclusion") or "").lower() in FAILED for r in latest.values())
+                and all(cleared(n) for n in failed)
             ):
                 return newer
         return None
