@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level1env, level1exam, level1progress
+from mapgen.sim import level1env, level1exam, level1progress, level1route
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.level1env import (
@@ -210,11 +210,16 @@ def _stand_in_games(sim_map: Any, config: Any, learner: Any, other: Any, *args: 
     return win, win * 2, 1.0 - win
 
 
-def _exam(config: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+_ROUTE_RULES = {"safe_drop_is_taken": True, "damaging_drop_is_avoided": True, "ordered_drop_is_taken": True}
+
+
+def _exam(config: Any, monkeypatch: pytest.MonkeyPatch, route_rules: dict[str, bool] | None = None) -> dict[str, Any]:
     """The exam's report, with every cell but the utility orders played by cheap stand-ins."""
     monkeypatch.setattr(level1exam, "play_group", _stand_in_games)
     monkeypatch.setattr(level1exam, "play_setup", lambda *a, **k: (np.ones(config.rounds), np.ones(config.rounds)))
     monkeypatch.setattr(level1progress, "progress_under_fire", lambda *a, **k: {})
+    cell = {"cases": {}, "rules": route_rules or _ROUTE_RULES}
+    monkeypatch.setattr(level1route, "route_choice", lambda *a, **k: cell)
     return level1exam.run(
         _Scripted(1.0),
         warm_start=_Scripted(0.0),
@@ -235,6 +240,20 @@ def test_the_exam_reports_utility_orders_only_with_the_contract_switch(monkeypat
     assert on[UTILITY_KEY]["done"] == on[UTILITY_KEY]["orders"]
     off = _exam(replace(CONTRACT, contract=False, heads=False), monkeypatch)
     assert UTILITY_KEY not in off
+
+
+def test_the_exam_carries_the_route_rules_with_the_contract_switch_and_fails_on_one_that_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    on = _exam(CONTRACT, monkeypatch)
+    assert {k: on["rules"][k] for k in _ROUTE_RULES} == _ROUTE_RULES
+    assert level1exam.ROUTE_KEY in on
+    failing = _exam(CONTRACT, monkeypatch, {**_ROUTE_RULES, "damaging_drop_is_avoided": False})
+    assert not failing["rules"]["damaging_drop_is_avoided"]
+    assert not failing["passed"]
+    off = _exam(replace(CONTRACT, contract=False, heads=False), monkeypatch)
+    assert level1exam.ROUTE_KEY not in off
+    assert "safe_drop_is_taken" not in off["rules"]
 
 
 def test_an_order_for_smoke_fails_at_once_for_a_bot_that_carries_none() -> None:

@@ -30,7 +30,10 @@ The pass rules (`pass_rules` lists them with the numbers; none depends on a name
    `SWEEP_DROP` under the win rate at the centre of the ranges;
 7. the inference benchmark found p99 per tick under the budget;
 8. with the contract switch on, the two rules of the "progress under fire" cell (`mapgen.sim.level1progress`):
-   urgency 1 makes more progress than urgency 0, and urgency 1 does not refuse the goal.
+   urgency 1 makes more progress than urgency 0, and urgency 1 does not refuse the goal;
+9. with the contract switch on, the three rules of the route-choice cell (`mapgen.sim.level1route`): the bot takes a
+   drop that costs no health, walks round a drop that costs health unless its order names the drop, and takes the
+   drop when ordered.
 
 Every seed is fixed, so the same policies give the same bytes.
 """
@@ -73,7 +76,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
 
 SCHEMA_NAME: Final = "level1_exam"
-SCHEMA_VERSION: Final = 7
+SCHEMA_VERSION: Final = 8
 RESULTS_NAME: Final = "level1_exam.json"
 EXAM_SEED: Final = 20261
 WARM_START_NAME: Final = "warm_start"
@@ -96,6 +99,8 @@ SWEEP_DROP: Final = 0.10
 WILSON_Z: Final = 1.96
 # The report key of the "progress under fire" cell, present only with the contract switch on.
 PROGRESS_KEY: Final = "progress_under_fire"
+# The report key of the route-choice cell (`mapgen.sim.level1route`), present only with the contract switch on.
+ROUTE_KEY: Final = "route_choice"
 # The report key of the utility orders (`mapgen.sim.level1utility`), present only with the contract switch on.
 UTILITY_KEY: Final = "utility_orders"
 # The knob ends that are the worst and the best of the training range.
@@ -610,6 +615,8 @@ def pass_rules(report: Mapping[str, Any], budget_ms: float) -> dict[str, bool]:
         "within_inference_budget": report["inference"]["p99_ms"] < budget_ms,
         # With the contract switch: the rules of the "progress under fire" cell (`mapgen.sim.level1progress`).
         **report.get(PROGRESS_KEY, {}).get("rules", {}),
+        # With the contract switch: the rules of the route-choice cell (`mapgen.sim.level1route`).
+        **report.get(ROUTE_KEY, {}).get("rules", {}),
     }
 
 
@@ -722,7 +729,7 @@ def run(
         balance = setup_balance(
             benchmark, regions, config, settings=centre, games=elo_games, seed=seed, tables_for=tables_for
         )
-        progress = utility = None
+        progress = route = utility = None
         if config.contract:
             from mapgen.sim.level1progress import progress_under_fire  # noqa: PLC0415 (it imports this module)
 
@@ -736,6 +743,9 @@ def run(
                 benchmark=benchmark,
                 tables_for=tables_for,
             )
+            from mapgen.sim.level1route import route_choice  # noqa: PLC0415 (it imports this module)
+
+            route = route_choice(policy, config, settings=centre, games=episodes, seed=seed)
             from mapgen.sim.level1utility import utility_orders  # noqa: PLC0415 (it imports this module)
 
             utility = utility_orders(
@@ -777,6 +787,7 @@ def run(
         "elo": {k: round(v, 3) for k, v in sorted(ratings.items())},
         "inference": {"p99_ms": inference_p99_ms, "budget_ms": budget_ms},
         **({PROGRESS_KEY: progress} if progress is not None else {}),
+        **({ROUTE_KEY: route} if route is not None else {}),
         # With the contract switch, information only: no pass rule reads it (`mapgen.sim.level1utility`).
         **({UTILITY_KEY: utility} if utility is not None else {}),
     }
