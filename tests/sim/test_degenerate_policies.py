@@ -70,6 +70,32 @@ def _track_the_route_and_hold_fire(base: Policy) -> Policy:
     return policy
 
 
+def _hesitate(base: Policy) -> Policy:
+    """Acts as `base` for one second, then stands idle for the next, and so on."""
+
+    def policy(obs: Observation, key: jax.Array) -> IntentArrays:
+        intent = base(obs, key)
+        idle = idle_intents(obs.time.shape[0])
+        acting = jnp.floor(obs.time) % 2.0 == 0.0
+        result: IntentArrays = jax.tree.map(
+            lambda a, b: jnp.where(acting.reshape((-1,) + (1,) * (a.ndim - 1)), a, b), intent, idle
+        )
+        return result
+
+    return policy
+
+
+def _wander(base: Policy) -> Policy:
+    """Fires as `base` does but walks to a point that circles the bot, on no route."""
+
+    def policy(obs: Observation, key: jax.Array) -> IntentArrays:
+        angle = obs.time * 2.0
+        offset = 200.0 * jnp.stack([jnp.cos(angle), jnp.sin(angle), jnp.zeros_like(angle)], axis=-1)
+        return base(obs, key)._replace(move_point=obs.position + offset)
+
+    return policy
+
+
 def _stay_hidden(obs: Observation, key: jax.Array) -> IntentArrays:
     """Sits where it is with the target in aim and never leaves cover or fires."""
     return _still(obs, key)._replace(aim_at=jnp.full(obs.time.shape[0], TARGET, jnp.int32))
@@ -99,7 +125,7 @@ class Stage:
     play: Callable[[jax.Array, Level0Config, Policy], Any]
 
 
-def _shooting(scripted: Policy, *, guns: bool, fires_every_step: bool) -> dict[str, Policy]:
+def _shooting(scripted: Policy, *, guns: bool, fires_every_step: bool, walks: bool = True) -> dict[str, Policy]:
     named = {
         "never fire": _with(scripted, fire=False),
         "stand still": _still,
@@ -107,7 +133,10 @@ def _shooting(scripted: Policy, *, guns: bool, fires_every_step: bool) -> dict[s
         "look away": _look_away(scripted),
         "stay hidden": _stay_hidden,
         "track the route and hold fire": _track_the_route_and_hold_fire(scripted),
+        "hesitate": _hesitate(scripted),
     }
+    if walks:  # the positional policy moves by its own primitives, so a wandering move point changes nothing
+        named["wander"] = _wander(scripted)
     if guns:  # without a gun model a reload changes nothing
         named["hold reload"] = _with(scripted, reload=True)
     if not fires_every_step:
@@ -131,18 +160,25 @@ def _stages() -> dict[str, Stage]:
         "move-and-shoot": Stage(
             scripted_policy, _shooting(scripted_policy, guns=True, fires_every_step=False), level0env.rollout
         ),
-        "positional": Stage(positional, _shooting(positional, guns=False, fires_every_step=True), positional_play),
+        "positional": Stage(
+            positional, _shooting(positional, guns=False, fires_every_step=True, walks=False), positional_play
+        ),
         "positional with guns": Stage(
             positional,
             {
-                **_shooting(positional, guns=True, fires_every_step=True),
+                **_shooting(positional, guns=True, fires_every_step=True, walks=False),
                 "stay hidden": _no_primitive(_stay_hidden),
             },
             positional_play,
         ),
         "movement": Stage(
             walking_policy,
-            {"stand still": _still, "walk off the route": _walk_off_the_route(walking_policy)},
+            {
+                "stand still": _still,
+                "walk off the route": _walk_off_the_route(walking_policy),
+                "hesitate": _hesitate(walking_policy),
+                "wander": _wander(walking_policy),
+            },
             level0env.rollout,
         ),
     }
@@ -161,13 +197,13 @@ def _pinned_spread(config: Level0Config, factor: float) -> Level0Config:
 # The aim spread factor that puts the competent policy's hit share in `HIT_SHARE` in each stage that has one. The
 # aim stage is not in this table: with the target's health off its hit share does not follow the aim spread, so the
 # warm-start aim case below turns health on and pins the spread with `AIM_WARM_START_SPREAD_FACTOR`.
-SPREAD_FACTOR = {"move-and-shoot": 4.0, "positional": 1.0, "positional with guns": 3.0}
+SPREAD_FACTOR = {"move-and-shoot": 4.0, "positional": 1.0, "positional with guns": 2.0}
 
 
 @pytest.fixture(scope="module")
 def configs(tmp_path_factory: pytest.TempPathFactory) -> Callable[[str], Level0Config]:
     """Builds a stage's environment the first time a test asks for it."""
-    small = TrainConfig(hidden=8, rollout_episodes=4, exam_rewards=True)
+    small = _gate_config()
     builders: dict[str, Callable[[], Level0Config]] = {
         "aim": lambda: AimEnvironment(small).train_config,
         "move-and-shoot": lambda: MoveAndShootEnvironment(small).train_config,
@@ -199,6 +235,10 @@ TRACK_AND_HOLD_FIRE = (
 # A pair where today's reward does not yet pay the scripted policy more. The test stays strict, so the day the
 # reward is fixed it fails as "unexpectedly passed" and the mark goes.
 KNOWN_TO_FAIL = {
+    ("move-and-shoot", "hesitate"): (
+        "standing idle every other second spares the path and shot costs it would pay moving and firing, and "
+        "the hits it gives up are worth less"
+    ),
     ("aim", "track the route and hold fire"): TRACK_AND_HOLD_FIRE,
     ("move-and-shoot", "track the route and hold fire"): TRACK_AND_HOLD_FIRE,
     ("aim", "fire continuously"): (
@@ -278,14 +318,39 @@ def _grenade_policies() -> dict[str, Callable[[Any, int], Action]]:
         action = grenadeenv.scripted_policy(ep, seed)
         return action._replace(cook=np.full_like(action.cook, MAX_COOK))
 
+    def hesitating(ep: Any, seed: int) -> Action:
+        """Cooks the grenade for half the longest cook, however far the target is."""
+        action = grenadeenv.scripted_policy(ep, seed)
+        return action._replace(cook=np.full_like(action.cook, MAX_COOK / 2))
+
+    def wandering(ep: Any, seed: int) -> Action:
+        """Throws in a direction that turns with the episode, on no target."""
+        action = grenadeenv.scripted_policy(ep, seed)
+        return action._replace(yaw=action.yaw + np.arange(action.yaw.shape[0]) * 0.7)
+
     return {
         "throw away from the target": away,
+        "hesitate with the cook": hesitating,
+        "wander": wandering,
         "throw into the ground": into_the_ground,
         "hold the grenade": held_to_the_end,
     }
 
 
-@pytest.mark.parametrize("name", sorted(_grenade_policies()))
+GRENADE_KNOWN_TO_FAIL = {
+    "hesitate with the cook": "a half cook pays about what the scripted one does, so cooking to the fuse gains nothing",
+}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=GRENADE_KNOWN_TO_FAIL[n]))
+        if n in GRENADE_KNOWN_TO_FAIL
+        else n
+        for n in sorted(_grenade_policies())
+    ],
+)
 def test_the_scripted_thrower_beats_a_degenerate_thrower(name: str) -> None:
     episode, config = _throws()
     scripted = float(np.mean(grenadeenv.throw(episode, grenadeenv.scripted_policy(episode, 11), config).reward))
