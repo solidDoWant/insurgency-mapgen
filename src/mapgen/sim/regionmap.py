@@ -56,4 +56,6 @@ def region_sim_map(source: SimMap, region: Region) -> SimMap:
         climb_areas=tuple(a for a in source.climb_areas if a.id in wanted),
         climb_edges=tuple(e for e in source.climb_edges if inside(e)),
         blocked_links=frozenset(link for link in source.blocked_links if link[0] in wanted and link[1] in wanted),
+        fog_controllers=source.fog_controllers,
+        fog_volumes=source.fog_volumes,
     )
