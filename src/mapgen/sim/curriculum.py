@@ -698,6 +698,18 @@ _MOVEMENT_METRICS: Final = tuple(
         StageMetric(f"fall_rate_{kind}", f"Fall rate on {kind}", "lower"),
     )
 )
+# With `falling` the exam also reports the health the learner's falls cost on routes with a drop
+# (`movementexam.drop_case`). The learner must lose no more than the scripted mover: none on a safe drop or a
+# route around a damaging one, and no more than the drop costs over a damaging one. The rules are in the stage only
+# when it is built with `falling` (`movement_stage`); the stage's `Level0Config` has no such switch yet.
+FALL_HEALTH_CASES: Final = ("safe_drop", "around_drop", "damaging_drop")
+_FALL_HEALTH_METRICS: Final = tuple(
+    StageMetric(f"fall_health_{case}", f"Fall health lost, {case.replace('_', ' ')} routes", "lower")
+    for case in FALL_HEALTH_CASES
+)
+_FALL_HEALTH_RULES: Final = tuple(
+    ExamRule(f"fall_health_{case}", "scripted", 0.0, count_key=f"episodes_fall_{case}") for case in FALL_HEALTH_CASES
+)
 # The stock maps have no ladder and the generator places none, so the ladder rules do not gate level 0 unless
 # ladder training is on (`Level0Config.ladder_training`); then they are ordinary rules that need
 # `LADDER_MIN_EPISODES` episodes of the kind: a ladder rate on a handful of episodes is inside the noise band.
@@ -726,13 +738,14 @@ def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
     )
 
 
-def movement_stage(ladder_training: bool = False) -> StageDeclaration:
-    """The movement stage; with `ladder_training` the ladder rules gate it like the other terrain kinds."""
+def movement_stage(ladder_training: bool = False, falling: bool = False) -> StageDeclaration:
+    """The movement stage; with `ladder_training` the ladder rules gate it like the other terrain kinds, and with
+    `falling` the fall-health rules judge the routes with a drop."""
     return _level0(
         "level0-1-movement",
         None,
-        (*_MOVEMENT_METRICS, _RETURN),
-        (*_movement_rules(ladder_training), _RETURN_RULE),
+        (*_MOVEMENT_METRICS, *(_FALL_HEALTH_METRICS if falling else ()), _RETURN),
+        (*_movement_rules(ladder_training), *(_FALL_HEALTH_RULES if falling else ()), _RETURN_RULE),
         ("position",),
         main_metric="time_flat",
     )
