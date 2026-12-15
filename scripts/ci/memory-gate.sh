@@ -60,13 +60,14 @@ expected_mib() {
 }
 
 # Expected run time of each stage in seconds, not counting its wait at this gate: it orders the
-# queue only. Measured on master run push-5kkvj (wall minus queued seconds); a value stays when it is
+# queue only. Measured on master runs (wall minus queued seconds; `sim-8` on push-bv6xh, the rest on push-5kkvj); a value stays when it is
 # within 2 times of that measurement. `sim-5`, `sim-slow` and `sim-slow-2` hold the estimated times of their files after two
 # files moved between them (measured on a slow node: wall minus queued seconds, then summed); a master run replaces them.
+# `sim-pipeline` holds the summed times of its files in tests/ci/file_seconds.json.
 expected_seconds() {
 	case $1 in
 	sim-5) echo 1200 ;;
-	sim-8) echo 253 ;;
+	sim-8) echo 1175 ;;
 	sim) echo 420 ;;
 	sim-9) echo 667 ;;
 	sim-4) echo 349 ;;
@@ -78,7 +79,7 @@ expected_seconds() {
 	sim-10) echo 920 ;;
 	sim-11) echo 405 ;;
 	sim-slow-2) echo 830 ;;
-	sim-pipeline) echo 345 ;;
+	sim-pipeline) echo 974 ;;
 	sim-slow) echo 1320 ;;
 	unit) echo 135 ;;
 	solve) echo 75 ;;
@@ -205,7 +206,7 @@ while true; do
 done
 # The seconds spent waiting, for the stage's table line (MEMORY_GATE_WAITED_FILE), so a slow stage can be told from a queued one.
 [ -z "${MEMORY_GATE_WAITED_FILE:-}" ] || echo "$((SECONDS - started))" >"$MEMORY_GATE_WAITED_FILE" 2>/dev/null || true
-echo "::: memory plan of $label: expected $mine MiB, budget $budget MiB, running $running MiB, waited $((SECONDS - started)) s" >&2
+echo "::: memory plan of $label: expected $mine MiB, budget $budget MiB, running $running MiB, waited $((SECONDS - started)) s, planned run $mysecs s" >&2
 
 (
 	while true; do
