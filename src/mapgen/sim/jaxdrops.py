@@ -181,6 +181,13 @@ def _use_search(items: ItemTables, eye: Any, view: Any, sees: Any) -> tuple[Any,
     return found, score
 
 
+def use_finds(items: ItemTables, eye: Any, view: Any) -> Any:
+    """Whether the use search of one agent (eye position and unit view) finds each item of `items`, with no wall
+    test: the items the use press of this tick would take if nothing else were nearer."""
+    found, _ = _use_search(items, jnp.asarray(eye, jnp.float32), jnp.asarray(view, jnp.float32), jnp.bool_(True))
+    return found
+
+
 def pickup_tick(
     items: ItemTables,
     g: dict[str, Any],
@@ -262,4 +269,5 @@ __all__ = [
     "drop_on_death",
     "no_items",
     "pickup_tick",
+    "use_finds",
 ]
