@@ -173,8 +173,9 @@ def _digest(*arrays: Any) -> str:
     return hasher.hexdigest()
 
 
-# What the trainer read and decoded without orders before the order-mode input existed.
-PLAIN_DIGEST = "c33ad802acdfdaf01de2ff138729671da346319c727e59a2fa3be1549f8780ad"
+# What the trainer reads and decodes without orders. The input gained the "aim punch has settled" feature (790ac96d7),
+# so the digest was refreshed.
+PLAIN_DIGEST = "3c4502723349c77eda84bf947d02e0c0742dd97e997cab7f6c8c4c6863f36ab4"
 
 
 def test_without_orders_the_trainer_input_and_decode_are_unchanged() -> None:
