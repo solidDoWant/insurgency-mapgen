@@ -23,7 +23,7 @@ from typing import Final
 # A kit item: (kind, name), the kind being ``weapon``, ``weapon_upgrade`` or ``gear``.
 Item = tuple[str, str]
 COST_SECTION: Final = {"weapon": "weapon_cost", "weapon_upgrade": "upgrade_cost", "gear": "gear_cost"}
-BUDGET_KEYS: Final = {"player": "mp_supply_token_base", "bot": "mp_supply_token_bot_base"}
+BUDGET_KEYS: Final = {"player": "mp_supply_token_base", "bot": "sm_supply_bot_tokens"}
 
 
 @dataclass(frozen=True)
@@ -89,7 +89,7 @@ def kit_cost(doc: Mapping[str, object], items: Sequence[Item]) -> int:
 
 
 def budget(doc: Mapping[str, object], who: str = "bot") -> int:
-    """The supply points of a player or a bot (the checkpoint cfg keys of `BUDGET_KEYS`)."""
+    """The supply points of a player or a bot (`BUDGET_KEYS`; a bot gets the plugin value, not the engine's)."""
     table = doc["supply_budget"]
     assert isinstance(table, Mapping)
     return int(table[BUDGET_KEYS[who]]["value"])
