@@ -243,6 +243,7 @@ SIM_6_TESTS += tests/sim/test_recent_fire_summary.py
 SIM_6_TESTS += tests/sim/test_region_export.py
 SIM_6_TESTS += tests/sim/test_reload_timing.py
 SIM_6_TESTS += tests/sim/test_measured_reload_conflicts.py
+SIM_6_TESTS += tests/sim/test_grenadeconflicts.py
 SIM_6_TESTS += tests/sim/test_sight_memory_walls.py
 SIM_6_TESTS += tests/sim/test_stage_compare.py
 SIM_6_TESTS += tests/sim/test_sweep.py
@@ -418,6 +419,7 @@ SIM_11_TESTS += tests/sim/test_ring_encoder.py
 SIM_11_TESTS += tests/sim/test_shootexam.py
 SIM_11_TESTS += tests/sim/test_suppression.py
 SIM_11_TESTS += tests/sim/test_trace_report.py
+SIM_11_TESTS += tests/sim/test_level1_pickup_head.py
 SIM_11_TESTS += tests/sim/test_view_change.py
 SIM_FAST_IGNORE := $(foreach t,$(UNIT_TESTS_IN_SPLIT_DIRS) $(SIM_SLOW_TESTS) $(SIM_2_TESTS) $(SIM_3_TESTS) $(SIM_4_TESTS) $(SIM_5_TESTS) $(SIM_6_TESTS) $(SIM_7_TESTS) $(SIM_8_TESTS) $(SIM_9_TESTS) $(SIM_10_TESTS) $(SIM_11_TESTS) $(SIM_PIPELINE_TESTS),--ignore=$(t))
 PYTEST_DIST ?= worksteal
