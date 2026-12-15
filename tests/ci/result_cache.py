@@ -139,7 +139,7 @@ def main(argv: list[str]) -> int:
     elif command == "workers":
         # A master run starts every test stage at once in one pod, so it caps each stage's workers.
         limit = int(os.environ.get("MAPGEN_MAX_PYTEST_WORKERS") or st.MAX_WORKERS)
-        print(st.workers(st.count_tests(argv[1:]), limit))
+        print(st.workers(st.count_tests(argv[1:]), limit, st.measured_total(argv[1:])))
     elif command == "inputs" and len(argv) >= 2:
         # Another checkout (a past commit) is read with this checkout's code.
         sc.ROOT = Path(argv[1]).resolve()
