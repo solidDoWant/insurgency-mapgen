@@ -21,7 +21,8 @@ from mapgen.sim import exam_replays, level0env, regions, trainer
 from mapgen.sim.examcache import clear_shared_scores
 
 # The three biggest files of their stage (2 to 3.5 GiB each) share one group, so no two run on the workers at once.
-pytestmark = pytest.mark.xdist_group("heavy-sim-files")
+# Each test compiles its own programs; kept until the module ends they pile up past the stage memory budget.
+pytestmark = [pytest.mark.xdist_group("heavy-sim-files"), pytest.mark.usefixtures("free_compiled_loops_each_test")]
 
 CONFIG = """seed: 3
 hidden: 8
