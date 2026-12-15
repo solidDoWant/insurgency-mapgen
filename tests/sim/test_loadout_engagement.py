@@ -18,8 +18,6 @@ from mapgen.sim.screen import load_sim_map
 from tests.sim.test_observed_loadout import PLAYED_SHA256
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
-# The stock classes whose primary has no measured fire cycle yet: the sapper's TOZ and the sniper's Mosin.
-UNPLAYED = {"template_sapper_insurgent", "template_sniper_insurgent"}
 
 
 def _policies(sim: SimMap) -> Any:
@@ -71,7 +69,7 @@ def test_with_loadout_variety_on_agents_play_sampled_class_kits() -> None:
 
 def test_loadout_variety_samples_only_classes_whose_gun_can_be_played() -> None:
     played = set(loadout.played_classes("insurgents"))
-    assert played == set(loadout.stock_classes("insurgents")) - UNPLAYED
+    assert played == set(loadout.stock_classes("insurgents"))
     assert set(loadout.played_classes("security")) == set(loadout.stock_classes("security"))
     drawn = {k.template for seed in range(40) for k in sampled_loadouts(0, 8, seed)}
     assert drawn == played
