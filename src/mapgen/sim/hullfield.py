@@ -917,6 +917,14 @@ def fall_damage(speed: Any) -> jax.Array:
     return jnp.maximum(speed - SAFE_FALL_SPEED, 0.0) * (FALL_FULL_HEALTH / (FATAL_FALL_SPEED - SAFE_FALL_SPEED))
 
 
+def drop_damage(drop: Any) -> jax.Array:
+    """The health a player loses falling `drop` units from rest and landing at once (the rule of `fall_step`
+    without the time in the air): none for a drop of a stair step or less, else `fall_damage` at the speed of
+    contact, `sqrt(2 * GRAVITY * drop)`."""
+    height = jnp.maximum(drop, 0.0)
+    return jnp.where(height > STEP_HEIGHT, fall_damage(jnp.sqrt(2.0 * GRAVITY * height)), 0.0)
+
+
 def fall_step(z: Any, speed: Any, floor: Any, dt: Any) -> tuple[jax.Array, jax.Array, jax.Array]:
     """One tick of a hull's fall: its feet at height `z`, falling at `speed` (downward, units a second, 0 on the
     ground), with the ground `floor` under the place the move ended (the mover's height). Returns the feet height,

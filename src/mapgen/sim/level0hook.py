@@ -42,7 +42,7 @@ import numpy as np
 
 from mapgen.sim import rays as ray_ring
 from mapgen.sim.core import TICK
-from mapgen.sim.hullfield import STANCE_HEIGHTS, HullField, hull_move_substeps, hull_sight
+from mapgen.sim.hullfield import STANCE_HEIGHTS, HullField, drop_damage, hull_move_substeps, hull_sight
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
@@ -506,7 +506,7 @@ class Level0Hook:
         head_from = positions.at[p].set(head)
         view = core["view"].at[p].set(jnp.stack([moved.yaw, moved.pitch], axis=-1))
         core = {
-            **core,
+            **self._land(core, positions[p, 2] - new_position[:, 2], live),
             "positions": positions.at[p].set(new_position),
             "shot_from": positions.at[p].set(shot),
             "fire_hold": hold,
@@ -520,6 +520,12 @@ class Level0Hook:
         leaves = jax.tree_util.tree_leaves(tree)
         out = {**rest, **dict(zip(names, leaves, strict=True))}
         return core, out
+
+    def _land(self, core: State, drop: Any, live: Any) -> State:
+        """`core` with each live learner's fall of `drop` units this tick paid for: the health it costs like any
+        other damage, and a death when none is left."""
+        health = jnp.maximum(core["health"].at[self._players].add(-jnp.where(live, drop_damage(drop), 0.0)), 0.0)
+        return {**core, "health": health, "alive": core["alive"] & (health > 0.0)}
 
     def _next_links(self, batch: JaxBatch, positions: Any, move_to: Any) -> Any:
         """P x `NEXT_LINK_FEATURES`: the next link of each learner's route, from the area it stands in to the area

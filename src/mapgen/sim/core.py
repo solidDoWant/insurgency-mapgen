@@ -183,7 +183,7 @@ class _Geometry:
             points[:, 2, 2] = np.where(stay, np.where(self.ladder, entry_z, exit_z), entry_z)
             # A ladder's last leg is the walk from the top of the climb to the middle of the area it reaches.
             points[:, 3] = np.where(stay[:, None] & ~self.ladder[:, None], points[:, 2], self.centers[self.target])
-        self.points = points
+        self.points, self.fall = points, self._drop_heights(sim_map)
         legs = np.sqrt(((points[:, 1:] - points[:, :-1]) ** 2).sum(axis=2)) if count else np.zeros((0, 3))
         self.legs = legs
         # Each ladder edge is timed leg by leg: walk to the foot, mount, climb at the ladder speed, dismount,
@@ -209,6 +209,17 @@ class _Geometry:
             self.distance_knots[ladder, 1:] = moved[ladder]
             seconds = np.where(ladder, times[:, -1], seconds)
         self.seconds = seconds
+
+    def _drop_heights(self, sim_map: SimMap) -> Floats:
+        """How far each drop edge falls: the height of the area it leaves above the one it reaches (0 for any
+        other edge)."""
+        fall = [
+            max(self.centers[self.index[e.source], 2] - self.centers[self.index[e.target], 2], 0.0)
+            if e.kind == "drop"
+            else 0.0
+            for e in sim_map.edges
+        ]
+        return np.array(fall, dtype=np.float64)
 
     def height_at(self, areas: Ints, xy: Floats) -> Floats:
         """Surface height of each area at its (x, y), bilinear between the corners."""
