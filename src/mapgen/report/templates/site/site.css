@@ -390,7 +390,7 @@ td.num, th.num { text-align: right; font-family: var(--f-mono); }
 
 /* ---------- checkpoint explorer ---------- */
 .timeline-wrap { overflow-x: auto; padding-bottom: .3rem; }
-.timeline { --n: 10; min-width: 600px; display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); row-gap: .4rem; }
+.timeline { --n: 10; --col: 5rem; min-width: 600px; display: grid; grid-template-columns: repeat(var(--n), minmax(var(--col), 1fr)); row-gap: .4rem; }
 .tl-band {
   grid-row: 1; font: 600 .7rem/1.2 var(--f-mono); color: var(--ink-2); padding: .35rem .5rem; margin: 0 2px;
   border-radius: 6px 6px 0 0; background: var(--panel-2); border: 1px solid var(--line); border-bottom: 0;
@@ -402,8 +402,8 @@ td.num, th.num { text-align: right; font-family: var(--f-mono); }
 .tl-node:first-of-type::before { left: 50%; }
 .tl-node:last-of-type::before { right: 50%; }
 .tl-node .pt { position: relative; width: 18px; height: 18px; border-radius: 50%; background: var(--panel); border: 3px solid var(--ink-2); }
-.tl-node .lbl { font: 600 .78rem var(--f-mono); }
-.tl-node .ep { font: .66rem var(--f-mono); color: var(--muted); }
+.tl-node .lbl { font: 600 .78rem var(--f-mono); white-space: nowrap; }
+.tl-node .ep { font: .66rem var(--f-mono); color: var(--muted); white-space: nowrap; min-height: 1em; }
 .tl-node.regression .pt { background: var(--bad); border-color: var(--bad); box-shadow: 0 0 0 4px var(--bad-bg); }
 .tl-node.regression .lbl { color: var(--bad); }
 .tl-node.latest .pt { background: var(--signal); border-color: var(--ink); }
