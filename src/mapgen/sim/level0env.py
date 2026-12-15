@@ -94,6 +94,7 @@ from mapgen.sim.level0tables import (
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import EYE_HEIGHT, LADDER_REACH
 from mapgen.sim.micromaps import JITTER, LADDER_SIZES, SPACING, MicroMap, micro_maps, split
+from mapgen.sim.movement import WALK_SPEED
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES
 from mapgen.sim.regions import MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
@@ -804,6 +805,11 @@ class StepInfo(NamedTuple):
     hit_sight: Any = None
     # With a gun (else None): a reload is under way at the end of the step with the target in sight.
     reloading: Any = None
+    # With `orders` (else None): the order's fire after the conflict rows (a sprint drops it), whether the weapon was
+    # lowered this step (it fired no round whatever the trigger), and the learner's ground speed over the step.
+    order_fire: Any = None
+    lowered: Any = None
+    speed: Any = None
     # With a gun and an order (else None): the order, after the conflict rows, asks for a reload at the start of the
     # step; and with a gun (else None): a reload is under way at the end of the step, in sight or not.
     reload_asked: Any = None
@@ -2422,6 +2428,9 @@ def _play_step(
             (applied.fire if shots is None else shots).astype(jnp.float32),
             in_sight,
             reloading=None if gun is None else (gun["kind"][0] != 0) & in_sight,
+            order_fire=None if state.order is None else resolved_order(state)[0].fire,
+            lowered=None if state.order is None or ready_at is None else ready_at > now + state.dt + SLACK,
+            speed=None if state.order is None else jnp.linalg.norm(velocity[:2]),
             reload_asked=None if gun is None or state.order is None else resolved_order(state)[0].reload,
             reload_running=None if gun is None else gun["kind"][0] != 0,
         ),
@@ -3350,6 +3359,43 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
     return Rollout(stack(observations), stack(actions), jnp.stack(rewards), stack(infos), lengths, goal, goal_tick)
 
 
+# The ground speed (units per second) from which a step counts as a run: halfway between the walk and the run speed.
+RUN_FLOOR: Final = (WALK_SPEED + RUN_SPEED) / 2
+
+
+# The keys `order_fire_scores` can report.
+ORDER_FIRE_KEYS: Final = ("fire_on_target_run", "ordered_fire_rate", "rounds_against_order")
+
+
+def order_fire_scores(info: StepInfo, dt: float) -> dict[str, float]:
+    """How the fire matches the order (empty without `orders`; steps are the first axis).
+
+    `rounds_against_order` is the mean rounds per episode fired while the order, after the conflict rows, says
+    fire = no (a sprint order says it too). `ordered_fire_rate` is the rounds per second over the counted steps in
+    sight where the order says fire = yes, leaving out the steps with the weapon lowered: a lowered weapon fires
+    nothing whatever the bot does, so those steps say nothing of it (left out when no step qualifies).
+    `fire_on_target_run` is the share of the rounds fired in sight at a ground speed of at least `RUN_FLOOR` that the
+    simulator scored as hits (left out when there is none): a bot may shoot at the ordered run speed."""
+    if info.order_fire is None or info.fired is None:
+        return {}
+    fired = np.asarray(info.fired, np.float64)
+    ordered = np.asarray(info.order_fire, np.bool_)
+    out = {"rounds_against_order": float((fired * ~ordered).sum() / max(fired.shape[1], 1))}
+    lowered = np.zeros_like(ordered) if info.lowered is None else np.asarray(info.lowered, np.bool_)
+    steps = np.asarray(info.counted) & np.asarray(info.in_sight) & ordered & ~lowered
+    running = (
+        np.asarray(info.counted)
+        & np.asarray(info.in_sight)
+        & (fired > 0)
+        & (np.asarray(info.speed, np.float64) >= RUN_FLOOR)
+    )
+    if running.any():
+        out["fire_on_target_run"] = float(np.asarray(info.hit)[running].mean())
+    if steps.any():
+        out["ordered_fire_rate"] = float((fired * steps).sum() / (steps.sum() * dt))
+    return out
+
+
 def sight_scores(info: StepInfo, dt: float) -> dict[str, float]:
     """The hit measures that leave out the steps with the target out of sight (steps are the first axis).
 
@@ -3368,6 +3414,7 @@ def sight_scores(info: StepInfo, dt: float) -> dict[str, float]:
         fire["fire_rate"] = float((np.asarray(info.fired, np.float64) * seen).sum() / max(visible * dt, 1e-9))
     return {
         **fire,
+        **order_fire_scores(info, dt),
         "hit_rate_in_sight": float(hits.sum() / max(visible, 1)),
         "hits_per_visible_second": float(hits.sum() / max(visible * dt, 1e-9)),
         "sight_share": float(visible / max(int(counted.sum()), 1)),
@@ -3412,6 +3459,7 @@ __all__ = [
     "LEVEL0_STAGE",
     "LINE_DIRECTIONS",
     "LINE_RANGE",
+    "ORDER_FIRE_KEYS",
     "TARGET",
     "Level0Config",
     "Level0EnvError",
@@ -3425,6 +3473,7 @@ __all__ = [
     "StepResult",
     "kill_scores",
     "map_tables",
+    "order_fire_scores",
     "peek_line_point",
     "placed",
     "reset",
