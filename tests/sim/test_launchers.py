@@ -244,7 +244,7 @@ def test_the_settled_launcher_facts_cite_the_static_read_and_no_gap_is_closed_by
     assert grenade["projectile"]["gravity"]["value"] == 800
     assert "interim" not in grenade["projectile"]["gravity"]
     assert "7681618175" in grenade["projectile"]["gravity"]["source"]
-    for gap in ("arming_from_launch", "grenade_drag", "inside_arming_distance", "switch_time", "reload_time"):
+    for gap in ("arming_from_launch", "grenade_drag", "inside_arming_distance"):
         assert grenade["gaps"][gap]["ops_issue"] == 3114
 
 
@@ -310,3 +310,53 @@ def test_the_committed_table_is_what_the_theater_files_give() -> None:
     read = launchers.theater_reader([entry.parent, THEATERS / "vendor/tug-scripts-3.9"])
 
     assert dumps(document(load(read, entry.name))) == launchers.TABLE_FILE.read_bytes()
+
+
+_MEASURED = {
+    "weapon_m203_he+underbarrel_m203_he": (0.794, 3.867),
+    "weapon_m203_he+underbarrel_ugl_he": (0.794, 3.867),
+    "weapon_m203_incid+underbarrel_m203_incid": (0.794, 3.867),
+    "weapon_m203_smoke+underbarrel_m203_smoke": (0.794, 3.867),
+    "weapon_m203_smoke+underbarrel_ugl_smoke": (0.794, 3.867),
+    "weapon_m203_he+underbarrel_gp25_he": (0.636, 2.806),
+    "weapon_m203_smoke+underbarrel_gp25_smoke": (0.636, 2.806),
+    "weapon_rifle_grenade+underbarrel_rifle_grenade": (4.507, 6.060),
+    "weapon_m79": (1.000, 4.600),
+    "weapon_m79+magazine_m79_smoke": (1.000, 4.600),
+    "weapon_m79+magazine_m79_napalm": (1.000, 4.600),
+    "weapon_rpg7": (1.143, 4.800),
+}
+
+
+def test_the_measured_switch_and_reload_times_fill_the_committed_table() -> None:
+    table = load_table()
+    for name, (switch, reload) in _MEASURED.items():
+        timing = table[name]["timing"]
+        assert timing["switch_time"]["value"] == switch
+        assert timing["reload_time"]["value"] == reload
+        assert "7712179570" in timing["switch_time"]["source"]
+        assert "sha-b876e473e6e1" in timing["reload_time"]["source"]
+    assert table["weapon_at4"]["timing"]["switch_time"]["value"] == 0.967
+
+
+def test_the_switch_out_time_is_in_the_note_and_the_enfield_has_its_empty_time() -> None:
+    table = load_table()
+    assert "0.889" in table["weapon_m203_he+underbarrel_m203_he"]["timing"]["switch_time"]["note"]
+    assert "0.788" in table["weapon_m203_he+underbarrel_gp25_he"]["timing"]["switch_time"]["note"]
+    note = table["weapon_rifle_grenade+underbarrel_rifle_grenade"]["timing"]["switch_time"]["note"]
+    assert "4.328" in note
+    assert "2.361" in note
+
+
+def test_no_switch_or_reload_gap_is_left_and_the_at4_is_single_use() -> None:
+    table = load_table()
+    for name, row in table.items():
+        assert "switch_time" not in row["gaps"], name
+        assert "reload_time" not in row["gaps"], name
+        assert set(row["interim"]) == {"spread_angle"}, name
+        assert "spread_angle" in row["gaps"], name
+    at4 = table["weapon_at4"]
+    assert at4["timing"]["reload_time"]["single_use"] is True
+    assert "value" not in at4["timing"]["reload_time"]
+    assert at4["rounds"]["used_up"] is True
+    assert "single_use" not in table["weapon_rpg7"]["timing"]["reload_time"]
