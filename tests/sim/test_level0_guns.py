@@ -160,8 +160,9 @@ def test_a_gun_stage_feeds_its_state_to_the_network_input_and_no_gun_feeds_zeros
     wide, narrow = features(obs, True), features(obs)
     assert np.array_equal(np.asarray(wide[..., : narrow.shape[-1]]), np.asarray(narrow))
     gun = np.asarray(wide[..., FEATURES + 7 :])
-    assert gun.shape[-1] == 4
+    assert gun.shape[-1] == 5
     assert np.allclose(gun[..., 0], np.asarray(obs.ammo_estimate) / 30.0)
     assert np.array_equal(gun[..., 1], np.asarray(obs.reloading).astype(np.float32))
+    assert np.array_equal(gun[..., 4], np.asarray(obs.recoil_settled).astype(np.float32))
     bare = reset(jax.random.key(0), Level0Config(batch=2, episode_seconds=1.0))[1]
-    assert (np.asarray(features(bare, True)[..., FEATURES + 7 :]) == jnp.zeros(4)).all()
+    assert (np.asarray(features(bare, True)[..., FEATURES + 7 :]) == jnp.zeros(5)).all()
