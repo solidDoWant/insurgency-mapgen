@@ -706,3 +706,16 @@ def test_the_kit_switch_off_leaves_the_kit_fields_empty() -> None:
     obs = _env(MANY).observation()
     assert obs.own_kit is None
     assert obs.enemy_kit is None
+
+
+def test_with_the_health_noise_on_the_direction_mark_lasts_one_second() -> None:
+    env = _env(MANY, health_noise=HealthNoise())
+    env.play(None, seconds=3.0)
+    # The view points along +y; the source lies to the left of it.
+    _struck(env, 1, offset=(-100.0, 0.0), view_degrees=90.0, tick_back=int(HealthNoise().mark / TICK))
+    obs = env.observation()
+    assert (np.asarray(obs.hit_direction)[:, 1] == HIT_LEFT).all()
+    _struck(env, 1, offset=(-100.0, 0.0), view_degrees=90.0, tick_back=int(HealthNoise().mark / TICK) + 1)
+    obs = env.observation()
+    assert (np.asarray(obs.hit_direction)[:, 1] == HIT_NONE).all()
+    assert (np.asarray(obs.hit_ago)[:, 1] == 0.0).all()

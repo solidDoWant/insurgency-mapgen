@@ -2156,12 +2156,28 @@ class JaxEngagement:
             killer=self._killer_of(direct | (fired[:, None] & strays), core["alive"], alive, own["killer"]),
             **self._mate_credit(own, reached, core["alive"] & ~(direct | strays).any(axis=0)),
         )
+        if self.health_noise is not None and self._bullets is not None and "blast_hit_tick" in core:
+            core = self._mark_gunfire_hits(core, direct | strays, tick)
         return {
             **core,
             "alive": alive,
             "friendly_kills": core["friendly_kills"] + killed,
             "reached": direct | strays,
         }, after
+
+    @staticmethod
+    def _mark_gunfire_hits(core: State, hit: Any, tick: Any) -> State:
+        """Records where a round that hit an agent came from, in the place a blast's source goes
+        (``blast_from``, ``blast_hit_tick``), so the damage mark has a side for gunfire too. `hit` (S x J) is
+        which shooter's rounds hit which agent; with several shooters the lowest-numbered one counts. Only the
+        place is kept, never who it was."""
+        struck = hit.any(axis=0) & core["alive"]
+        shooter = jnp.argmax(hit, axis=0)
+        return {
+            **core,
+            "blast_from": jnp.where(struck[:, None], core["positions"][shooter], core["blast_from"]),
+            "blast_hit_tick": jnp.where(struck, tick, core["blast_hit_tick"]),
+        }
 
     @staticmethod
     def _round_totals(own: State, fired: Any, landed: Any) -> State:
