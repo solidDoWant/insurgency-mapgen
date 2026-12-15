@@ -2802,8 +2802,7 @@ def reset_counted(
         walks = walks & apart
         # Every episode carries the placement fields with `orders`, set up or not, so stages stack in one batch.
         drawn = _with_placed_defaults(drawn, config)
-        if setup is not None:
-            drawn = setup(drawn, jax.random.fold_in(k, 1))
+        drawn = drawn if setup is None else setup(drawn, jax.random.fold_in(k, 1))
         drawn = with_orders(drawn, config, k)
         good = valid(drawn) & walks
         if carry is None:
