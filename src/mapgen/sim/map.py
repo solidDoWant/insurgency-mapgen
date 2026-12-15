@@ -73,12 +73,11 @@ from mapgen.model.navgraph import (
 from mapgen.model.objectives import VERTICAL_TOLERANCE, ObjectiveGraph, SpawnZone, build_objective_graph
 from mapgen.sim import walks
 from mapgen.sim.breaks import bsp_brush_reader, stage_broken_areas
-from mapgen.sim.fog import FogController, FogVolume, area_fog_volume, read_fog
 from mapgen.sim.lighting import LightSource, area_lighting
 from mapgen.sim.movement import RUN_SPEED, area_speed
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 12
+SCHEMA_VERSION: Final = 11
 # Older map files are refused: their edge times are at the old speeds, so they need a
 # rebuild with `mapgen sim map`.
 _READABLE_VERSIONS: Final = (SCHEMA_VERSION,)
@@ -128,8 +127,6 @@ class SimArea:
     light: float = 0.0
     # The strongest light sources a viewer in the area faces, strongest first.
     glare: tuple[LightSource, ...] = ()
-    # The index into the map's `fog_volumes` of the first volume that holds the area's center; None when none does.
-    fog_volume: int | None = None
 
 
 @dataclass(frozen=True)
@@ -324,10 +321,6 @@ class SimMap:
     # The links (source, target area ids) the player's hull cannot pass (`mapgen.sim.hullroutes`): no route
     # of any movement class takes them. Empty for a map whose links were not checked.
     blocked_links: frozenset[tuple[int, int]] = frozenset()
-    # The map's fog (`mapgen.sim.fog`): every `env_fog_controller` and `fog_volume`, in entity order. Empty for a
-    # map without fog.
-    fog_controllers: tuple[FogController, ...] = ()
-    fog_volumes: tuple[FogVolume, ...] = ()
 
     @property
     def inferred_link_count(self) -> int:
@@ -617,7 +610,7 @@ def build_sim_map(
     mesh = load_collision_mesh(bsp_path)
     ladders = read_ladders(bsp_path)
     match_nav_ladders(ladders, nav)
-    lit = with_fog(replace(with_lighting(sim, BSP(bsp_path), mesh), doors=read_doors(bsp_path, nav)), bsp_path)
+    lit = replace(with_lighting(sim, BSP(bsp_path), mesh), doors=read_doors(bsp_path, nav))
     from mapgen.sim.inferlinks import inference_enabled, with_inferred_walk_links  # noqa: PLC0415 - builds on this module
     from mapgen.sim.reach import with_reachable_objectives  # noqa: PLC0415 - reach builds on this module
 
@@ -736,13 +729,6 @@ def with_lighting(sim: SimMap, bsp: BSP, mesh: CollisionMesh) -> SimMap:
     levels, glare = area_lighting(bsp, mesh, eyes)
     areas = tuple(replace(a, light=level, glare=g) for a, level, g in zip(sim.areas, levels, glare, strict=True))
     return replace(sim, areas=areas)
-
-
-def with_fog(sim: SimMap, bsp_path: Path) -> SimMap:
-    """A copy that holds the fog of the BSP, and for each area the fog volume that holds its center."""
-    controllers, volumes = read_fog(bsp_path)
-    areas = tuple(replace(a, fog_volume=area_fog_volume(volumes, a.center)) for a in sim.areas)
-    return replace(sim, areas=areas, fog_controllers=controllers, fog_volumes=volumes)
 
 
 def read_doors(bsp_path: Path, nav: NavMesh) -> tuple[SimDoor, ...]:
@@ -910,7 +896,6 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
             "place": a.place,
             "light": a.light,
             "glare": [{"kind": g.kind, "position": list(g.position), "light": g.light} for g in a.glare],
-            "fog_volume": a.fog_volume,
         }
 
     def edge(e: SimEdge) -> object:
@@ -966,13 +951,6 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
         ],
         "climb_areas": [area(a) for a in sim.climb_areas],
         "climb_edges": [edge(e) for e in sim.climb_edges],
-        "fog": {
-            "controllers": [
-                {"name": c.name, "start": c.start, "end": c.end, "max_density": c.max_density}
-                for c in sim.fog_controllers
-            ],
-            "volumes": [{"fog_name": v.fog_name, "mins": list(v.mins), "maxs": list(v.maxs)} for v in sim.fog_volumes],
-        },
     }
 
 
@@ -1066,7 +1044,6 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
                 a["place"],
                 float(a["light"]),
                 tuple(LightSource(g["kind"], vec(g["position"]), float(g["light"])) for g in a["glare"]),
-                None if a["fog_volume"] is None else int(a["fog_volume"]),
             )
 
         def edge(e: dict[str, Any]) -> SimEdge:
@@ -1143,11 +1120,6 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
             doors,
             climb_areas,
             climb_edges,
-            fog_controllers=tuple(
-                FogController(c["name"], float(c["start"]), float(c["end"]), float(c["max_density"]))
-                for c in doc["fog"]["controllers"]
-            ),
-            fog_volumes=tuple(FogVolume(v["fog_name"], vec(v["mins"]), vec(v["maxs"])) for v in doc["fog"]["volumes"]),
         )
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
         raise SimMapError(f"{path}: not a simulator map file ({error!r})") from error
@@ -1163,7 +1135,7 @@ def _source_stamp_path(target: Path) -> Path:
 
 # Changes with every change to how `build_sim_map` makes a map (its edges, areas, doors), so a map kept by an
 # older build is built again instead of read.
-BUILD_REVISION: Final = "fog-in-map"
+BUILD_REVISION: Final = "climb-surfaces-on-faces"
 
 
 def source_stamp(bsp_path: Path, models_root: Path | None = None) -> dict[str, str]:
