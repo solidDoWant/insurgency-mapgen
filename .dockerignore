@@ -32,6 +32,7 @@
 !images/builder/sourcemod/mapgen_magazine.inc
 !images/builder/sourcemod/mapgen_lean.inc
 !images/builder/sourcemod/mapgen_hitgroup.inc
+!images/builder/sourcemod/mapgen_kit_change.inc
 **/*.bsp
 **/*.nav
 **/*.vpk
