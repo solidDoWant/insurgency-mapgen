@@ -1726,7 +1726,7 @@ class Level1Env:
         )
         level = (
             np.full(kind.shape, grenades.LANDING_DB, np.float32),
-            np.full(kind.shape, grenades.LAUNCHER_DB, np.float32),
+            np.full(kind.shape, grenades.LAUNCHER_DB[hook.launcher_entity], np.float32),
             ev.impact_db,
         )
         return {
