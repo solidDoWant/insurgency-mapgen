@@ -154,6 +154,7 @@ class GrenadeEnvironment:
             self.config.urgency,
             self.config.ladder_training,
             orders=self.config.orders,
+            health=self.config.falling,
         )
         padded = jnp.zeros((x.shape[0], width + rays.ray_features(self.config.rays)), jnp.float32)
         padded = padded.at[:, :THROW_FEATURES].set(x[:, :THROW_FEATURES])

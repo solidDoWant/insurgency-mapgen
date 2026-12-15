@@ -324,3 +324,14 @@ def test_an_interrupt_or_terminate_signal_asks_the_run_to_stop_even_when_the_pro
     finally:
         signal.signal(signum, before)
     assert seen == [True]
+
+
+@pytest.mark.xdist_group("curriculum_run")
+def test_a_level0_run_with_falling_trains_every_stage_on_the_health_input(tmp_path: Path) -> None:
+    folder = tmp_path / "falling"
+    folder.mkdir()
+    (folder / "source.yaml").write_text(CONFIG + "falling: true\n", encoding="utf-8")
+    run = train_curriculum(folder, config=folder / "source.yaml")
+    assert len(run.results) == 5
+    sidecar = json.loads((folder / "checkpoints" / "step-00000003.fingerprint.json").read_text())
+    assert sidecar["layout"]["observation"]["falling"] is True

@@ -1575,7 +1575,11 @@ def observe(known: Knowledge, host: HostView) -> Observation:
 
 def _observe(state: Level0State, exposed: bool = True) -> Observation:
     """What the agent sees: its knowledge, and the host's fields (`host_view`)."""
-    return observe(knowledge(state, exposed), host_view(state))
+    seen = observe(knowledge(state, exposed), host_view(state))
+    if state.fall_lost is None:
+        return seen
+    # The reset's observation holds the health too, so the first action reads the same inputs as every other.
+    return seen._replace(health=_health(state.fall_lost))
 
 
 def _gun_observation(state: Level0State) -> dict[str, Any]:
