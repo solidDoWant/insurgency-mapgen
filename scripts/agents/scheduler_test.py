@@ -2334,6 +2334,21 @@ class MasterGuardTest(unittest.TestCase):
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
+    def test_a_merge_below_a_selective_run_that_passed_the_failing_stage_is_not_blamed(self):
+        # The stage passed on X; a cancelled run sits between X and the red head. Both the merge below X and the
+        # merge above it change the failing test's file: only the one above X can have broken it.
+        x, below = "e" * 40, "f" * 40
+        gh = FakeGuardGitHub([self.D, self.C, x, below, self.A],
+                             {self.D: red(30, "run-d"), self.C: [push_run(20, "cancelled", "run-c")],
+                              x: self.selective_green(10, "run-x"), below: red(5, "run-below"),
+                              self.A: green(1, "run-a")})
+        gh.changes[self.D] = (self.C, ["docs/user/x.md"])
+        gh.changes[self.C] = (x, ["tests/sim/test_walk.py"])
+        gh.changes[x] = (below, ["docs/user/x.md"])
+        gh.changes[below] = (self.A, ["tests/sim/test_walk.py"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
     def test_a_green_selective_run_that_changed_no_input_of_the_failing_test_is_not_reverted(self):
         gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: self.selective_green(10, "run-c"),
                                                         self.B: green(1, "run-b")})
