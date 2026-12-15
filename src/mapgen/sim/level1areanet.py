@@ -36,6 +36,16 @@ def critic_width_of(params: Any) -> int:
     return int(layers["value"]["kernel"].shape[0]) - HIDDEN
 
 
+def head_on(name: str, *, urgency: bool, pickup: bool) -> bool:
+    """Whether a net with action heads has the head `name`: the urgency head only with `urgency`, the pickup head
+    only with `pickup`, every other head always."""
+    if name == "urgency":
+        return urgency
+    if name == "pickup":
+        return pickup
+    return True
+
+
 class AreaNet(nn.Module):
     """Scores for the rows of the area set (R x L x rows) and a value (R x L)."""
 
@@ -47,6 +57,8 @@ class AreaNet(nn.Module):
     # Adds the heads of `mapgen.sim.level1heads` (speed, stance, aim, fire, primitive, reload, throw and, with
     # `urgency`, urgency): the third output is then a dict of logits by head name, in place of the urgency array.
     action_heads: bool = False
+    # With `action_heads`: adds the pickup head of `mapgen.sim.level1heads` (`Level1Config.contract`).
+    pickup: bool = False
     # The width of the critic's team input (0: none). The value head then reads it next to the hidden layer, so the
     # value head has more input rows; the policy heads read the hidden layer only.
     critic_width: int = 0
@@ -73,11 +85,11 @@ class AreaNet(nn.Module):
             value = nn.Dense(1, name="value")(h)[..., 0]
         scored = jnp.where(mask, scores, MASKED)
         if self.action_heads:
-            names = [n for n in HEAD_SIZES if n != "urgency" or self.urgency]
+            names = [n for n in HEAD_SIZES if head_on(n, urgency=self.urgency, pickup=self.pickup)]
             return scored, value, {n: nn.Dense(HEAD_SIZES[n], name=f"head_{n}")(h) for n in names}
         if self.urgency:
             return scored, value, nn.Dense(URGENCY_CHOICES, name="urgency")(h)
         return scored, value
 
 
-__all__ = ["HEADS", "HIDDEN", "MASKED", "URGENCY_CHOICES", "WIDTH", "AreaNet", "critic_width_of"]
+__all__ = ["HEADS", "HIDDEN", "MASKED", "URGENCY_CHOICES", "WIDTH", "AreaNet", "critic_width_of", "head_on"]

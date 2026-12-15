@@ -44,7 +44,7 @@ from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.league import WARM_START_NAME, League, LeagueConfig
-from mapgen.sim.level1areanet import AreaNet
+from mapgen.sim.level1areanet import AreaNet, head_on
 from mapgen.sim.level1concentration import Concentration
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
@@ -1128,7 +1128,7 @@ class TrainResult:
 def _head_layers(net: AreaNet) -> list[str]:
     """The names of the output layers that `net`'s switches add to the plain network."""
     if net.action_heads:
-        return [f"head_{n}" for n in HEAD_SIZES if n != "urgency" or net.urgency]
+        return [f"head_{n}" for n in HEAD_SIZES if head_on(n, urgency=net.urgency, pickup=net.pickup)]
     return ["urgency"] if net.urgency else []
 
 
@@ -1188,9 +1188,20 @@ def train(
     every league game (none: the batch's own walk). Each checkpoint's fingerprint file and the resume file record
     which level 0 that is (`level0_identity`); a resume over another level 0 raises `Level1InputError`."""
     _check_inputs(regions, level1, run_dir, resume)
-    net = net or AreaNet(urgency=level1.urgency, action_heads=level1.heads, critic_width=level1.critic_width())
-    if level1.heads != net.action_heads or (level1.urgency and not net.urgency):
-        raise Level1TrainError("Level1Config.heads and urgency must match the network's heads and urgency")
+    net = net or AreaNet(
+        urgency=level1.urgency,
+        action_heads=level1.heads,
+        pickup=level1.heads and level1.contract,
+        critic_width=level1.critic_width(),
+    )
+    if (
+        level1.heads != net.action_heads
+        or (level1.urgency and not net.urgency)
+        or (level1.heads and level1.contract) != net.pickup
+    ):
+        raise Level1TrainError(
+            "Level1Config.heads, urgency and contract must match the network's heads, urgency and pickup head"
+        )
     if run_dir is not None:
         (run_dir / CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
     trainer = _Trainer(config, level1, run_dir, net, level0)
