@@ -524,9 +524,14 @@ class MasterGuard:
             older_runs = self.gh.commit_check_runs(sha)
             older = classify(older_runs)
             if older["kind"] == "success" or passed_once(older_runs):
-                if not is_selective(older_runs) and ran_green(older_runs, failed):
-                    break
                 older = {"kind": "selective"}
+                if not is_selective(older_runs) and ran_green(older_runs, failed):
+                    break  # a full run proves its whole history
+                if ran_green(older_runs, failed):
+                    # A selective run covers every merge since its base for the tests those merges reach, so
+                    # each tied merge below it passed. Its own merge stays a candidate.
+                    row.append((sha, older))
+                    break
             row.append((sha, older))
         cancelled = [sha for sha, v in row if v["kind"] == "cancelled"]
         infra = [sha for sha, v in row if v["kind"] == "infra"]
