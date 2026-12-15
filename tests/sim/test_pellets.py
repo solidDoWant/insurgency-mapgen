@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 from typing import Any
 
@@ -112,13 +113,23 @@ def test_the_table_reads_the_pellets_of_the_ammo() -> None:
     assert weapon_stats.vector(doc, "weapon_doi2ins_m1897")[column] < shot
 
 
-def test_only_the_magazine_fed_shotgun_is_drawn_with_its_share() -> None:
+def test_the_measured_pump_shotguns_and_the_magazine_fed_one_share_the_shotgun_class() -> None:
     doc = weapon_stats.load()
     drawn = level0draw.pool(doc)
     shotguns = [w for w in drawn.weapons if doc["weapons"][w]["class"] == "shotgun"]
-    assert shotguns == ["weapon_saiga12auto"]
-    assert dict(zip(drawn.weapons, drawn.chances, strict=True))["weapon_saiga12auto"] == pytest.approx(0.05)
-    assert level0weapons.catalogue().pellets[drawn.weapons.index("weapon_saiga12auto")] == 25
+    assert shotguns == [
+        "weapon_ksg",
+        "weapon_m500",
+        "weapon_m590",
+        "weapon_nova",
+        "weapon_saiga12auto",
+        "weapon_spas12",
+        "weapon_toz",
+    ]
+    chance = dict(zip(drawn.weapons, drawn.chances, strict=True))
+    assert [chance[w] for w in shotguns] == pytest.approx([0.05 / 7] * 7)
+    for weapon in shotguns:
+        assert level0weapons.catalogue().pellets[drawn.weapons.index(weapon)] == 25
 
 
 def test_an_episode_fires_the_pellets_of_its_drawn_weapon() -> None:
@@ -160,7 +171,7 @@ def test_a_drawn_shotgun_takes_far_more_health_per_round_than_a_rifle_through_th
         episode_loadout=True,
         weapon_draw=True,
     )
-    state, obs = reset(jax.random.key(6), config)
+    state, obs = reset(jax.random.key(9), config)
     weapons = level0weapons.pool().weapons
 
     def lost(name: str, spread: float = 1.0) -> np.ndarray:
@@ -203,3 +214,54 @@ def test_a_drawn_shotgun_takes_far_more_health_per_round_than_a_rifle_through_th
     jax.clear_caches()  # type: ignore[no-untyped-call]
     np.testing.assert_array_equal(lost(WEAPON, 150.0), rifle)
     assert shotgun.sum() > 5 * rifle.sum()
+
+
+def test_a_drawn_pump_shotgun_fires_at_its_pump_cycle_and_reloads_round_by_round() -> None:
+    """Stepped through the environment: the gun starts with two rounds, fires them, then loads rounds one at a time."""
+    config = Level0Config(
+        batch=2,
+        episode_seconds=12.0,
+        knob_ranges={
+            "reaction_time": (0.0, 0.0),
+            "aim_spread": (0.0, 0.0),
+            "tracking_lag": (0.0, 0.0),
+            "decision_noise": (0.0, 0.0),
+        },
+        guns="full",
+        map_seeds=1,
+        target_health=True,
+        episode_loadout=True,
+        weapon_draw=True,
+    )
+    state, obs = reset(jax.random.key(7), config)
+    weapons = level0weapons.pool().weapons
+    index = weapons.index("weapon_toz")
+    row = level0weapons.episode_guns(index, jnp.ones(len(level0draw.FACTOR_NAMES), jnp.float32))
+    table = jax.tree.map(lambda a: jnp.broadcast_to(a[None], (2, *a.shape)), row)
+    gun = state.gun
+    state = state._replace(
+        loadout_ammo=jnp.full(2, index, jnp.int32),
+        drawn_gun_table=table,
+        gun={
+            **gun,
+            "wait": jnp.zeros_like(gun["wait"]),
+            "clip": jnp.full_like(gun["clip"], 2),
+            "estimate": jnp.full_like(gun["estimate"], 2.0),
+        },
+    )
+    kinds, clips = [], []
+    for i in range(110):
+        result = step(state, scripted_policy(obs, jax.random.key(i)))
+        state, obs = result.state, result.observation
+        kinds.append(int(np.asarray(state.gun["kind"])[0, 0]))
+        clips.append(int(np.asarray(state.gun["clip"])[0, 0]))
+    assert 3 in kinds  # jaxguns.ROUNDS: loading round by round
+    loaded = [b - a for a, b in itertools.pairwise(clips) if b > a]
+    assert loaded
+    assert set(loaded) == {1}
+    # The pump cycle (0.92 s, seen to within one 0.1 s step) spaces the shots.
+    held = [2, *clips]  # the gun's two rounds before the first step
+    shots = [i for i, (a, b) in enumerate(itertools.pairwise(held)) if b < a]
+    assert len(shots) >= 2
+    assert shots[0] == 0
+    assert min(b - a for a, b in itertools.pairwise(shots)) * config.dt >= 0.92 - config.dt
