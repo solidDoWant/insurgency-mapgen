@@ -110,6 +110,7 @@ SIM_2_TESTS += tests/sim/test_level1pin.py
 SIM_2_TESTS += tests/sim/test_level2pin.py
 SIM_2_TESTS += tests/sim/test_model_versions.py
 SIM_2_TESTS += tests/sim/test_play.py
+SIM_2_TESTS += tests/sim/test_pickupexam.py
 SIM_2_TESTS += tests/sim/test_sweep_driver.py
 SIM_2_TESTS += tests/sim/test_trainprofile.py
 SIM_2_TESTS += tests/sim/test_ladder_sample_size.py
