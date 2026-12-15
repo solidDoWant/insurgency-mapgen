@@ -237,6 +237,7 @@ bool GrenadeGiveOther(int client)
 void GrenadeThrown(int client)
 {
     ReloadPressThrown(client);
+    DropThrown(client);
     if (client == 0 || client != g_measureClient || g_measureState != MEASURE_ACT || !GrenadeKind(g_tryKind[g_measureTry]))
     {
         return;

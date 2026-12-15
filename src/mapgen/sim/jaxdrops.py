@@ -53,6 +53,7 @@ from __future__ import annotations
 from typing import Any, Final, NamedTuple
 
 import jax.numpy as jnp
+import numpy as np
 
 from mapgen.sim.jaxguns import NONE
 
@@ -244,10 +245,100 @@ def pickup_tick(
     return items, g, grenades[:, 0] if flat else grenades
 
 
+# The prefix of the item state an engine hook keeps for the drops (`initial_items`, `play_tick`).
+ITEM: Final = "item_"
+
+
+def initial_items(alive: Any, capacity: int = MIN_ITEM_LIMIT) -> dict[str, np.ndarray[Any, Any]]:
+    """The item state of the rounds x agents `alive` (who is alive at the start) with an empty world: the
+    `ItemTables` fields with a round axis, ``item_area`` (the area index each item lies in) and ``item_alive`` (who
+    was alive at the end of the last tick, so the next tick sees who died)."""
+    alive = np.asarray(alive, bool)
+    rounds = alive.shape[0]
+    empty = no_items(capacity)
+    state = {ITEM + name: np.repeat(np.asarray(value)[None], rounds, axis=0) for name, value in empty._asdict().items()}
+    state[ITEM + "area"] = np.zeros((rounds, capacity), np.int32)
+    state[ITEM + "alive"] = alive.copy()
+    return state
+
+
+def view_directions(view: Any) -> tuple[Any, Any]:
+    """A x 3 unit view directions from A x 2 (yaw, pitch) in degrees, pitch up positive, and which rows have a view
+    (a NaN row: an agent no motor turns, which cannot aim a use)."""
+    yaw, pitch = jnp.radians(view[:, 0]), jnp.radians(view[:, 1])
+    has = jnp.isfinite(yaw) & jnp.isfinite(pitch)
+    yaw, pitch = jnp.where(has, yaw, 0.0), jnp.where(has, pitch, 0.0)
+    flat = jnp.cos(pitch)
+    return jnp.stack([flat * jnp.cos(yaw), flat * jnp.sin(yaw), jnp.sin(pitch)], axis=-1), has
+
+
+def items_in_sight(sees_area: Any, area: Any, item_area: Any) -> Any:
+    """... x A x capacity: whether the eye of each agent (its area index in `area`, ... x A) sees each item (its area
+    index in `item_area`, ... x capacity) by the engine's sight test between areas, `sees_area`. An item in the
+    agent's own area is in sight. Works on NumPy and JAX arrays, with or without a round axis."""
+    mine, theirs = area[..., :, None], item_area[..., None, :]
+    return sees_area[mine, theirs] | (mine == theirs)
+
+
+def _areas_of(items: ItemTables, before: ItemTables, item_area: Any, positions: Any, area: Any) -> Any:
+    """The area of each item: an item that appeared or moved this tick lies where an agent stood (its death or its
+    swap), so it takes the area of the agent at its position; the others keep theirs."""
+    changed = (items.kind != FREE) & ((before.kind == FREE) | (items.pos != before.pos).any(axis=1))
+    gap = ((items.pos[:, None, :] - positions[None, :, :]) ** 2).sum(axis=-1)
+    return jnp.where(changed, area[jnp.argmin(gap, axis=1)], item_area)
+
+
+def play_tick(
+    own: dict[str, Any],
+    g: dict[str, Any],
+    grenades: Any,
+    *,
+    positions: Any,
+    eyes: Any,
+    view: Any,
+    alive: Any,
+    live: Any,
+    area: Any,
+    want: Any,
+    sees_area: Any,
+) -> tuple[dict[str, Any], dict[str, Any], Any, Any]:
+    """One tick of drops and pickups for one round, on the item state of `initial_items` (`own`, without the round
+    axis). The agents alive last tick and dead now (`alive`) drop at their positions; then the agents in `want` that
+    are alive and `live` (the round is played) use, from `eyes` along `view` (A x 2 degrees, after the turn
+    limits). An item is hidden from an eye when the area of the eye does not see the area of the item in
+    `sees_area`, the engine's sight test between areas. Returns the item state, the gun state, the grenade counts
+    after the drops and the grenades each agent picked up (same shape as `grenades`)."""
+    items = ItemTables(*(own[ITEM + name] for name in ItemTables._fields))
+    died = own[ITEM + "alive"] & ~alive
+    start = items
+    items, g, kept = drop_on_death(items, g, grenades, positions, died)
+    item_area = _areas_of(items, start, own[ITEM + "area"], positions, area)
+    directions, has_view = view_directions(view)
+    blocked = ~items_in_sight(sees_area, area, item_area)
+    before = items
+    items, g, got = pickup_tick(
+        items,
+        g,
+        kept,
+        positions,
+        eyes=eyes,
+        views=directions,
+        alive=alive & live,
+        want=want & has_view,
+        blocked=blocked,
+    )
+    item_area = _areas_of(items, before, item_area, positions, area)
+    new = {ITEM + name: value for name, value in items._asdict().items()}
+    new[ITEM + "area"] = item_area
+    new[ITEM + "alive"] = alive
+    return new, g, kept, got - kept
+
+
 __all__ = [
     "FIREARM",
     "FREE",
     "GRENADE",
+    "ITEM",
     "ITEM_CENTRE_HEIGHT",
     "ITEM_HALF_SIZE",
     "MIN_ITEM_LIFE",
@@ -260,6 +351,10 @@ __all__ = [
     "RAY_TOLERANCE",
     "ItemTables",
     "drop_on_death",
+    "initial_items",
+    "items_in_sight",
     "no_items",
     "pickup_tick",
+    "play_tick",
+    "view_directions",
 ]

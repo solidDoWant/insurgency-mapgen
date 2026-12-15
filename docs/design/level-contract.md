@@ -15,7 +15,7 @@ The contract replaces these behaviours:
 - Nothing from level 2 sets the urgency of level 1. No goal status goes up.
 - `sees_enemy` is a latch. `seen_enemy` is set at the first sight in the round and never cleared. It holds no position.
 - `_allowed_utility` checks the true item count of each bot.
-- `jaxdrops.py` turns the held gun and the grenades of a dead bot into items at the death position. A pickup takes the item the use search finds from the eye and view. A grenade item has a count but no kind. No stage turns `drops` on.
+- `jaxdrops.py` turns the held gun and the grenades of a dead bot into items at the death position. A pickup takes the item the use search finds from the eye and view. A grenade item has a count and a kind. With `Features.drops` on, the engagement hook (`JaxEngagement`) plays the drops and the pickups: the use press is `use_press` in the core state, the view is level 0's view after the turn limits, and an item hidden from the eye by the area sight test is not found. No stage turns `drops` on yet.
 
 ## 1. The order: level 2 to level 1
 

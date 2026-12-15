@@ -287,6 +287,8 @@ class Level2Config:
             raise Level2EnvError(f"learner must be one of {list(SIDES)}")
         if self.kit_stats and not self.guns:
             raise Level2EnvError("kit_stats needs guns: a kit block must describe a gun the simulator plays")
+        if self.stage.features.drops and not self.guns:
+            raise Level2EnvError("a stage with drops on needs guns: a dropped item is a gun of the catalogue")
         if self.stock_defenders and (self.learner != "attack" or self.opponent_commanded):
             raise Level2EnvError("stock defenders are an uncommanded opponent of the attack learner")
         if self.attackers < 1 or self.defenders < 1 or self.rounds < 1:
@@ -1017,6 +1019,7 @@ class Level2Env:
             reactions=[reaction_of(s) for s in self.episode.skill],
             guns=guns,
             team_kill_credit=config.guns,
+            drops=features.drops,
         )
         self.batch = JaxBatch(
             self.sim_map,

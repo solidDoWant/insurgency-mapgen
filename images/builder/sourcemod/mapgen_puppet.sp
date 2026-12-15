@@ -680,6 +680,7 @@ public void OnClientDisconnect(int client)
     ForgetSquad(client);
     MeasureForget(client);
     CacheForget(client);
+    DropForget(client);
     for (int i = 0; i < g_puppetCount; i++)
     {
         if (g_puppets[i] == client)

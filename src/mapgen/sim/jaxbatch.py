@@ -102,6 +102,7 @@ from mapgen.sim.explosive_use import (
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import HULL_HALF_WIDTH, STANCE_HEIGHTS, drop_damage
 from mapgen.sim.jaxbullets import BulletHits
+from mapgen.sim.jaxdrops import ITEM, initial_items, play_tick
 from mapgen.sim.jaxguns import (
     BODY_RADIUS,
     GunTables,
@@ -1884,7 +1885,15 @@ class JaxEngagement:
 
     `optics`, one optic name per agent (``none`` for iron sights), is taken from the agents' loadouts. The
     model does not change its result for any optic yet: what an optic changes in the engine (the aimed field
-    of view and the spread or sway while aimed) is not read from the game files yet."""
+    of view and the spread or sway while aimed) is not read from the game files yet.
+
+    `drops` (the curriculum's drops switch, `mapgen.sim.jaxdrops`) makes a dead agent's gun, with its loaded rounds,
+    and its grenades items at its death position, and lets an agent pick one up: it presses use with ``use_press``
+    (A, in the core state, which a policy or level 0 writes), aims with ``view`` (the yaw and pitch after the turn
+    limits that level 0 publishes; an agent with no view cannot use) from its eye, and an item the engine's area
+    sight test hides from the eye is not found. The items are ``item_*`` in the hook state. Grenades drop only when
+    the explosives hook comes before this one (its ``explosive_count``), and a picked-up grenade reaches that hook
+    as ``grenade_gain``. Drops need guns."""
 
     def __init__(
         self,
@@ -1906,6 +1915,7 @@ class JaxEngagement:
         suppression: bool = False,
         team_kill_credit: bool = False,
         count_rounds: bool = False,
+        drops: bool = False,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
@@ -1924,6 +1934,9 @@ class JaxEngagement:
                 raise ValueError(f"the engagement model needs one of {name} for each agent")
         if team_kill_credit and guns is None:
             raise ValueError("crediting teammate kills needs guns")
+        if drops and guns is None:
+            raise ValueError("drops need guns")
+        self.drops = drops
         # With it, the hook state counts the teammates each agent's stray rounds killed (``team_kills``). Off, the
         # state and the step function are those without the count.
         self.team_kill_credit = team_kill_credit
@@ -2013,6 +2026,11 @@ class JaxEngagement:
             self._stance = jnp.asarray(
                 [2 if spec.gait == "prone" else int(spec.gait == "crouch") for spec in batch.agents]
             )
+        if self.drops:
+            own.update(initial_items(batch.state["alive"]))
+            batch.state.setdefault("use_press", np.zeros((rounds, count), dtype=bool))
+            if "explosive_count" in batch.state:
+                batch.state["grenade_gain"] = np.zeros_like(batch.state["explosive_count"])
         if self.health_noise is not None:
             # The true health last tick (to see a hit) and the seconds since the last hit.
             own["health_prev"] = np.full((rounds, count), FULL_HEALTH, dtype=np.float32)
@@ -2021,10 +2039,47 @@ class JaxEngagement:
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         core, after = self._fight(batch, core, own, sight=sight, key=key, tick=tick)
+        if self.drops:
+            core, after = self._drops(batch, core, own, after)
         if self.health_noise is not None:
             core, reading = self._health_reading(core, own, jax.random.fold_in(key, 3))
             after = {**after, **reading}
         return core, after
+
+    def _drops(self, batch: JaxBatch, core: State, own: State, after: State) -> tuple[State, State]:
+        """This tick's drops and pickups (`mapgen.sim.jaxdrops.play_tick`) after the kills, with the gun state the
+        fight left and the observed ammunition and magazines made again from it."""
+        assert self._guns is not None
+        g = {k[len(_GUN) :]: v for k, v in after.items() if k.startswith(_GUN)}
+        count = core["alive"].shape[0]
+        nades = core.get("explosive_count")
+        held = jnp.zeros((count, 1), jnp.int32) if nades is None else nades
+        view = core.get("view")
+        eyes = jnp.concatenate([core["positions"][:, :2], core["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
+        items, g, kept, gained = play_tick(
+            {k: v for k, v in own.items() if k.startswith(ITEM)},
+            g,
+            held,
+            positions=core["positions"],
+            eyes=eyes,
+            view=jnp.full((count, 2), jnp.nan, jnp.float32) if view is None else view,
+            alive=core["alive"],
+            live=~core["round_over"],
+            area=core["area_index"],
+            want=core["use_press"],
+            sees_area=batch._vis,
+        )
+        tables = agent_tables(self._guns, g["kit"])
+        core = {
+            **core,
+            "ammo_estimate": g["estimate"],
+            "magazines": magazines_carried(tables, g),
+            "round_by_round": jnp.asarray(tables.by_round, jnp.bool_),
+            "draw_seconds": tables.draw,
+        }
+        if nades is not None and "grenade_gain" in core:
+            core = {**core, "explosive_count": kept + gained, "grenade_gain": gained}
+        return core, {**after, **items, **{_GUN + k: v for k, v in g.items()}}
 
     def _health_reading(self, core: State, own: State, key: Any) -> tuple[State, State]:
         """What each player knows of its health, published as ``health_estimate`` for the observation: full
@@ -2330,6 +2385,7 @@ class JaxEngagement:
             self.suppression,
             self.team_kill_credit,
             *(() if self.health_noise is None else (self.health_noise,)),
+            *(("drops",) if self.drops else ()),
         )
 
 

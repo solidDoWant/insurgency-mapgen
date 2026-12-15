@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import trimesh
 from srctools import Keyvalues, Vec
-from srctools.vmf import VMF, Entity, Solid
+from srctools.vmf import VMF, Entity, Side, Solid
 
 SRC = Path(__file__).parent / "fixtures" / "src"
 NAMES = ["fixture_box", "fixture_rooms", "fixture_checkpoint", "fixture_ladder", "fixture_slope", "fixture_measure"]
@@ -151,6 +151,8 @@ def test_measure_fixture_has_one_station_for_each_ledge_height_in_front_of_a_led
             ),
             "measure_flash_bang",
             *(f"measure_flash_{d}{end}" for d in (200, 600, 1200) for end in ("", "_blocked")),
+            "measure_drop_flat",
+            *(f"measure_drop_{angle}_{way}" for angle in (30, 40) for way in ("up", "down")),
         ]
     )
     boxes = [b.get_bbox() for b in vmf.brushes]
@@ -300,6 +302,52 @@ def test_measure_fixture_has_a_clear_slide_lane_and_a_ramp_to_slide_up_and_down(
     assert down.get_origin().z == 16 + 160 + 8
 
 
+def _slope_degrees(side: Side) -> float:
+    normal = side.normal()
+    return math.degrees(math.acos(abs(normal.z) / normal.mag()))
+
+
+def _in_lane(solid: Solid, y: float) -> bool:
+    """`solid` crosses the line along x at `y` between the floor and the ceiling."""
+    low, high = solid.get_bbox()
+    return low.y < y < high.y and high.z > 0 and low.z < MEASURE_CEILING
+
+
+@pytest.mark.parametrize("angle", [30, 40])
+def test_measure_fixture_has_a_drop_ramp_of_each_angle_with_flat_floor_before_and_after_it(angle: int) -> None:
+    vmf = load_vmf("fixture_measure")
+    up, down = _station(vmf, f"measure_drop_{angle}_up"), _station(vmf, f"measure_drop_{angle}_down")
+    assert up.y == down.y
+    lane = [b for b in vmf.brushes if _in_lane(b, up.y)]
+    sloped = [(b, s) for b in lane for s in b.sides if 0.1 < _slope_degrees(s) < 89.9]
+    assert len(sloped) == 1, "one sloped face crosses the lane"
+    ramp, face = sloped[0]
+    assert abs(_slope_degrees(face) - angle) < 0.01
+    low, high = ramp.get_bbox()
+    platform = [b for b in lane if b.get_bbox()[0].x == high.x]
+    assert len(platform) == 1
+    p_low, p_high = platform[0].get_bbox()
+    assert p_high.z == high.z, "the platform is level with the ramp's top"
+    assert p_high.x - p_low.x >= 512, "an item thrown up the ramp has flat ground to settle on"
+    assert up.x < low.x
+    assert up.z == 8
+    assert p_low.x < down.x < p_high.x
+    assert down.z == p_high.z + 8
+    # The floor west of the ramp's foot is clear for an item thrown or rolling down the ramp.
+    clear = [b for b in lane if b.get_bbox()[1].x > low.x - 768 and b.get_bbox()[0].x < low.x]
+    assert not clear
+
+
+def test_measure_fixture_has_a_flat_drop_lane_clear_both_ways() -> None:
+    vmf = load_vmf("fixture_measure")
+    flat = _station(vmf, "measure_drop_flat")
+    assert flat.z == 8
+    for low, high in (b.get_bbox() for b in vmf.brushes):
+        crosses = low.x < flat.x + 768 and high.x > flat.x - 768 and low.y < flat.y + 128 and high.y > flat.y - 128
+        assert not (crosses and high.z > 0 and low.z < 128)
+
+
+MEASURE_CEILING = 400
 DOOR_SPAWNFLAGS = {"use": 256, "touch": 1024}
 
 
