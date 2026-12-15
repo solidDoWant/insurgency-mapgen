@@ -26,7 +26,14 @@ def _sources(monkeypatch: pytest.MonkeyPatch) -> None:
 def _config(folder: Path, mode: str) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "config.yaml"
-    level1 = {**LEVEL1, **TRAINER, "rewards": {"share_mode": mode}}
+    level1 = {
+        **LEVEL1,
+        **TRAINER,
+        "stage": "level1-2-many-v-many",
+        "learners": 2,
+        "opponents_count": 2,
+        "rewards": {"share_mode": mode},
+    }
     path.write_text(
         json.dumps({"curriculum": "level1", "region_files": str(folder), "region_count": 2, "level1": level1}),
         encoding="utf-8",
