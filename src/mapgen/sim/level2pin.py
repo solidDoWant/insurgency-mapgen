@@ -203,7 +203,12 @@ def examine_level1(checkpoint: Path) -> list[str]:
         drawn = sample_regions(sources, settings.region_count, trainer.seed, holdout=True)
         regions = [(region_sim_map(sources[r.map_name].sim, r), sources[r.map_name]) for r in drawn]
         warm = checkpoint.with_name(f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")
-        net = AreaNet(urgency=level1.urgency, action_heads=level1.heads, critic_width=level1.critic_width())
+        net = AreaNet(
+            urgency=level1.urgency,
+            action_heads=level1.heads,
+            pickup=level1.heads and level1.contract,
+            critic_width=level1.critic_width(),
+        )
         level0 = _live_level0(run_dir, drawn, regions)
         difference = level0_difference(checkpoint_level0(checkpoint), level0_identity(level0))
         if difference is not None:

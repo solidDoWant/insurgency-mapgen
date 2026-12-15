@@ -24,6 +24,8 @@ import jax.numpy as jnp
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.jaxmotor import NO_PRIMITIVE
 from mapgen.sim.level1env import SCRIPTED_URGENCY, URGENCIES, HeadOrders, Observation
+from mapgen.sim.level1items import POSITION_SCALE
+from mapgen.sim.level1items import SLOTS as ITEM_SLOTS
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 
 SLOTS: Final = 4  # the enemy slots the aim and throw heads can name
@@ -39,7 +41,18 @@ PRIMITIVES: Final = 1 + 3 * 2  # none, then pie / peek / strafe each to the left
 
 HOLD_SECONDS: Final = (0.4, 1.0, 2.0, 4.0)  # how long a primitive holds its spot
 # The order the heads are chosen in: a mask may read the heads before it, and none reads one after it.
-CHOICE_ORDER: Final = ("speed", "stance", "aim", "fire", "primitive", "primitive_hold", "reload", "throw", "urgency")
+CHOICE_ORDER: Final = (
+    "speed",
+    "stance",
+    "aim",
+    "fire",
+    "primitive",
+    "primitive_hold",
+    "reload",
+    "throw",
+    "urgency",
+    "pickup",
+)
 AIM_NONE, AIM_GOAL, AIM_MOVE = 0, 1 + SLOTS, 2 + SLOTS  # the slots are choices 1 to SLOTS
 HEAD_SIZES: Final = {
     "speed": 3,  # walk, run, sprint (reserved: always masked)
@@ -51,7 +64,10 @@ HEAD_SIZES: Final = {
     "reload": 2,
     "throw": 1 + len(THROW_KINDS) * THROW_TARGETS,
     "urgency": len(URGENCIES),
+    # none, then one of the known-item slots (`mapgen.sim.level1items`); only with `Level1Config.contract`
+    "pickup": 1 + ITEM_SLOTS,
 }
+PICKUP_NONE: Final = 0  # the index of "none" in the pickup head; slot k is choice 1 + k
 RUN: Final = 1  # the index of "run" in the speed head
 SPRINT: Final = 2  # the index of "sprint" in the speed head, masked until stamina exists
 _REL = FEATURES.index("rel_x")
@@ -72,6 +88,7 @@ class Choices(NamedTuple):
     reload: Any
     throw: Any
     urgency: Any
+    pickup: Any = None  # with the pickup head (`Level1Config.contract`), else None
 
 
 def _slots(x: Any) -> Any:
@@ -162,11 +179,22 @@ def hold_mask(primitive: Any) -> Any:
     return jnp.where(on[..., None], True, first)
 
 
-def pickup_mask(item_known: Any) -> Any:
+def pickup_mask(item_known: Any, item_not_found: Any = None) -> Any:
     """R x L x (1 + items): a pickup head's choices, "none" then each item slot, with an empty slot (`item_known`
-    false, R x L x items) removed."""
+    false, R x L x items) removed. A slot marked `not found` (`item_not_found`, R x L x items) is removed too: the
+    decision that reads the mark removes the slot (`mapgen.sim.level1items.KnownItems.decide`), so it names no item
+    to pick up."""
     known = jnp.asarray(item_known, jnp.bool_)
+    if item_not_found is not None:
+        known = known & ~(jnp.asarray(item_not_found) > 0.5)
     return jnp.concatenate([jnp.ones((*known.shape[:-1], 1), jnp.bool_), known], axis=-1)
+
+
+def _pickup_head_mask(obs: Observation, shape: tuple[int, ...]) -> Any:
+    """R x L x (1 + items): the pickup head's mask; with no known items in the observation, only "none"."""
+    if obs.item_known is None:
+        return jnp.broadcast_to(jnp.arange(HEAD_SIZES["pickup"]) == PICKUP_NONE, (*shape, HEAD_SIZES["pickup"]))
+    return pickup_mask(obs.item_known, obs.item_not_found)
 
 
 def head_masks(obs: Observation) -> dict[str, Any]:
@@ -202,6 +230,7 @@ def head_masks(obs: Observation) -> dict[str, Any]:
         "reload": reload,
         "throw": jnp.concatenate([yes, throw], axis=-1),
         "urgency": full(HEAD_SIZES["urgency"]),
+        "pickup": _pickup_head_mask(obs, shape),
     }
 
 
@@ -260,6 +289,7 @@ def scripted_choices(obs: Observation) -> Choices:
         reload=jnp.asarray(intent.reload, jnp.int32),
         throw=jnp.where(thrown, 1 + kind_index * THROW_TARGETS + target, 0).astype(jnp.int32),
         urgency=zero + URGENCIES.index(SCRIPTED_URGENCY),
+        pickup=zero + PICKUP_NONE,
     )
 
 
@@ -298,7 +328,7 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
     thrown = throw > 0
     speed_choice = jnp.asarray(choices.speed)
     kinds = jnp.asarray(THROW_KINDS, jnp.int32)
-    return HeadOrders(
+    orders = HeadOrders(
         speed=jnp.where(
             speed_choice == SPRINT, SPRINT_SPEED, jnp.where(speed_choice == RUN, RUN_SPEED, WALK_SPEED)
         ).astype(jnp.float32),
@@ -317,6 +347,27 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
         active=jnp.ones(aim.shape, jnp.bool_),
         throw_only=jnp.zeros(aim.shape, jnp.bool_),
     )
+    if obs.item_known is None:
+        return orders
+    return orders._replace(**_pickup_orders(obs, choices.pickup, position))
+
+
+def _pickup_orders(obs: Observation, choice: Any, position: Any) -> dict[str, Any]:
+    """The pickup fields of `HeadOrders` for the pickup head's `choice` (R x L; None is "none"): the slot named
+    (-1 for none or an empty slot), whether there is a pickup, and the world point where the bot last saw the
+    item."""
+    known = jnp.asarray(obs.item_known, jnp.bool_)
+    choice = jnp.full(known.shape[:-1], PICKUP_NONE, jnp.int32) if choice is None else jnp.asarray(choice, jnp.int32)
+    slot = jnp.clip(choice - 1, 0, ITEM_SLOTS - 1)
+    named = (choice != PICKUP_NONE) & jnp.take_along_axis(known, slot[..., None], axis=-1)[..., 0]
+    relative = jnp.take_along_axis(jnp.asarray(obs.item_position, jnp.float32), slot[..., None, None], axis=-2)[
+        ..., 0, :
+    ]
+    return {
+        "pickup_slot": jnp.where(named, slot, -1).astype(jnp.int32),
+        "has_pickup": named,
+        "pickup_point": jnp.where(named[..., None], position + relative * POSITION_SCALE, 0.0).astype(jnp.float32),
+    }
 
 
 MASKED_LOGIT: Final = -1e9
@@ -364,6 +415,7 @@ def choose(obs: Observation, logits: dict[str, Any], key: Any = None) -> Choices
     shape = jnp.asarray(obs.alive).shape
     picked.setdefault("urgency", jnp.full(shape, URGENCIES.index(SCRIPTED_URGENCY), jnp.int32))
     picked.setdefault("primitive_hold", jnp.zeros(shape, jnp.int32))
+    picked.setdefault("pickup", jnp.full(shape, PICKUP_NONE, jnp.int32))
     return Choices(**picked)
 
 
@@ -373,7 +425,14 @@ _OFFSETS: Final = {n: sum(HEAD_SIZES[m] for m in HEAD_NAMES[:i]) for i, n in enu
 
 def pack_choices(c: Choices) -> Any:
     """R x L x len(HEAD_NAMES): the choices side by side, in the order of `HEAD_SIZES`."""
-    return jnp.stack([jnp.asarray(getattr(c, n), jnp.int32) for n in HEAD_NAMES], axis=-1)
+    shape = jnp.asarray(c.aim).shape
+    return jnp.stack(
+        [
+            jnp.zeros(shape, jnp.int32) if getattr(c, n) is None else jnp.asarray(getattr(c, n), jnp.int32)
+            for n in HEAD_NAMES
+        ],
+        axis=-1,
+    )
 
 
 def pack_masks(masks: dict[str, Any]) -> Any:
@@ -442,6 +501,7 @@ __all__ = [
     "HOLD_SECONDS",
     "MASKED_LOGIT",
     "NEARBY",
+    "PICKUP_NONE",
     "PRIMITIVES",
     "RUN",
     "SLOTS",

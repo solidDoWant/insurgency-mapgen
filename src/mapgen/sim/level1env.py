@@ -109,6 +109,7 @@ from mapgen.sim.level0hook import (
     under_order_rules,
 )
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
+from mapgen.sim.level0order import PICKUP_DONE, PICKUP_NOT_FOUND
 from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1hints import EnemyHints
@@ -372,6 +373,12 @@ class HeadOrders(NamedTuple):
     active: Any  # true: these orders replace the skills' intents; false: the skills' intents stay
     # true: only the throw replaces the skills' throw intent (a one-shot throw order of the scripted stand-in)
     throw_only: Any
+    # With the pickup head (`Level1Config.contract`, else None): the known-item slot named (-1 for none), whether
+    # there is a pickup, and the world point where the bot last saw the item (3). The host keeps them: they never
+    # enter the batch's state (`Level1Env.pickup_orders`).
+    pickup_slot: Any = None
+    has_pickup: Any = None
+    pickup_point: Any = None
 
 
 def no_orders(players: int) -> HeadOrders:
@@ -1171,6 +1178,9 @@ class Level1Env:
         # With the contract on: each team's memory of the dropped items its bots saw. No drops are played here yet, so
         # nothing feeds it and it has no gun catalogue.
         self._known_items: dict[int, KnownItems] = {}
+        # With the contract on: each team's pickup orders, as the item handles (R x L lists, None for none), whether
+        # each bot holds one (R x L) and the point level 0 goes to (R x L x 3).
+        self._pickups: dict[int, tuple[list[list[tuple[int, int] | None]], Any, Any]] = {}
         self._memory = JaxSightMemory(publish_view=config.position_noise is not None)
         hooks.append(self._memory)
         if features.respawns:
@@ -2302,8 +2312,13 @@ class Level1Env:
             raise Level1EnvError("action.urgency is set exactly when Level1Config.urgency is on")
         if (action.orders is not None) != self.config.heads:
             raise Level1EnvError("action.orders is set exactly when Level1Config.heads is on")
+        pickup = None
         if action.orders is not None:
-            action = action._replace(orders=self._resolve_slots(action.orders, team))
+            pickup = action.orders.pickup_slot, action.orders.has_pickup, action.orders.pickup_point
+            if pickup[0] is not None and not self.config.contract:
+                raise Level1EnvError("a pickup order needs the contract switch")
+            orders = action.orders._replace(pickup_slot=None, has_pickup=None, pickup_point=None)
+            action = action._replace(orders=self._resolve_slots(orders, team))
             if team == LEARNER_TEAM:
                 self._orders = action.orders
         leaves = jax.tree_util.tree_flatten_with_path(action)[0]
@@ -2320,6 +2335,45 @@ class Level1Env:
             own[f"state.{team}.{k}"] = new.astype(leaf.dtype)
         if team in self._known_items:
             self._known_items[team].decide()
+        if pickup is not None and pickup[0] is not None:
+            self._hold_pickups(team, *pickup)
+
+    def _hold_pickups(self, team: int, slot: Any, has_pickup: Any, point: Any) -> None:
+        """Keep each bot's pickup order: the handle of the item in the slot it named, as the decision saw the slots
+        (`KnownItems.ordered_item`), and the point level 0 goes to. A bot with no pickup holds none."""
+        items = self.known_items(team)
+        slot, has_pickup = np.asarray(slot), np.asarray(has_pickup, bool)
+        handles = [
+            [items.ordered_item(r, i, int(slot[r, i])) if has_pickup[r, i] else None for i in range(slot.shape[1])]
+            for r in range(slot.shape[0])
+        ]
+        held = np.asarray([[h is not None for h in row] for row in handles], bool).reshape(slot.shape)
+        self._pickups[team] = (handles, held, np.where(held[..., None], np.asarray(point, np.float32), 0.0))
+
+    def pickup_orders(self, team: int = LEARNER_TEAM) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
+        """R x L `has_pickup` and R x L x 3 `pickup_point` of each bot of `team`: the pickup order its pickup head
+        gave level 0 (`mapgen.sim.level0order.Order`), none before the first or after `not found`."""
+        shape = (self.config.rounds, len(self._team_players(team)))
+        if team not in self._pickups:
+            return np.zeros(shape, bool), np.zeros((*shape, 3), np.float32)
+        _, held, point = self._pickups[team]
+        return held.copy(), point.copy()
+
+    def report_pickup_status(self, status: Any, team: int = LEARNER_TEAM) -> None:
+        """Level 0's `pickup_status` (R x L, `mapgen.sim.level0order` PICKUP_*) for `team`'s bots: a `not found`
+        marks the ordered item in the bot's memory (`KnownItems.mark_not_found`), so the next decision removes its
+        slot unless the bot sees the item again first; a `not found` or a `done` ends the bot's pickup order."""
+        if team not in self._pickups:
+            return
+        handles, held, point = self._pickups[team]
+        status = np.asarray(status)
+        items = self.known_items(team)
+        for r, i in zip(*np.nonzero(held & np.isin(status, (PICKUP_NOT_FOUND, PICKUP_DONE))), strict=True):
+            if status[r, i] == PICKUP_NOT_FOUND:
+                items.mark_not_found(int(r), int(i), handles[r][i])
+            handles[r][i] = None
+            held[r, i] = False
+            point[r, i] = 0.0
 
     def _resolve_slots(self, orders: HeadOrders, team: int) -> HeadOrders:
         """`orders` with `aim_agent` the agent in each `aim_slot`, as the enemy slots of the learners stand now."""

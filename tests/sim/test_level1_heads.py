@@ -92,6 +92,7 @@ def test_head_sizes_match_the_design_table() -> None:
         "reload": 2,
         "throw": 1 + 4 * 12,
         "urgency": 3,
+        "pickup": 5,
     }
 
 
@@ -289,7 +290,7 @@ def test_a_sampled_sprint_never_fires(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_net_has_a_head_for_each_choice_and_none_with_the_switch_off() -> None:
     obs = _obs()
     flat = flat_input(obs)
-    net = AreaNet(action_heads=True, urgency=True)
+    net = AreaNet(action_heads=True, urgency=True, pickup=True)
     params = net.init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, flat)
     out: Any = net.apply(params, obs.area_features, obs.area_mask, flat)
     logits = out[2]
@@ -302,6 +303,7 @@ def test_the_net_has_a_head_for_each_choice_and_none_with_the_switch_off() -> No
         flat,
     )
     assert "urgency" not in plain_out[2]
+    assert "pickup" not in plain_out[2]
 
 
 def test_the_learned_policy_sends_orders_that_the_environment_takes() -> None:
