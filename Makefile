@@ -398,6 +398,7 @@ SIM_11_TESTS += tests/sim/test_level0_parked_target_cost.py
 SIM_11_TESTS += tests/sim/test_level0_recoil.py
 SIM_11_TESTS += tests/sim/test_level1_time_price.py
 SIM_11_TESTS += tests/sim/test_level1progress.py
+SIM_11_TESTS += tests/sim/test_level1route.py
 SIM_11_TESTS += tests/sim/test_level0_stage_rewards.py
 SIM_11_TESTS += tests/sim/test_level0_orders_reward.py
 SIM_11_TESTS += tests/sim/test_level0order.py
