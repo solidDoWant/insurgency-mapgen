@@ -248,3 +248,28 @@ def test_the_plan_adds_up_a_measured_file_time_not_the_test_count() -> None:
 def test_file_times_are_read_from_a_ci_log() -> None:
     log = "===== test file times =====\n  974.10s tests/sim/test_a.py\n    3.00s tests/x/test_b.py\nother line\n"
     assert st.parse_file_times(log) == {"tests/sim/test_a.py": 974.1, "tests/x/test_b.py": 3.0}
+
+
+def test_the_plan_charges_each_split_stage_its_fixed_cost_once() -> None:
+    changed = ["src/mapgen/sim/level0env.py"]
+    full, _ = st.pull_request_plan(changed, seconds=10**9)
+    stages = {st.file_stage(f) for f in full}
+    assert len(stages) >= 3
+    table = st.measured_seconds()
+    total = sum(st.file_cost(f, table) for f in full) + st.STAGE_SECONDS * len(stages)
+    # A budget of exactly the total keeps every file; one second less drops at least one.
+    assert st.pull_request_plan(changed, seconds=int(total) + 1)[1] == []
+    assert st.pull_request_plan(changed, seconds=int(total) - 1)[1] != []
+    # Without the stage cost the files alone would fit that smaller budget.
+    assert sum(st.file_cost(f, table) for f in full) <= int(total) - 1 - st.STAGE_SECONDS * (len(stages) - 1)
+
+
+def test_the_plan_leaves_files_to_master_when_only_the_stage_costs_push_it_over_the_time() -> None:
+    changed = ["src/mapgen/sim/level0env.py"]
+    full, _ = st.pull_request_plan(changed, seconds=10**9)
+    table = st.measured_seconds()
+    files_only = sum(st.file_cost(f, table) for f in full)
+    run, skipped = st.pull_request_plan(changed, seconds=int(files_only) + 1)
+    assert skipped
+    stages = {st.file_stage(f) for f in run}
+    assert sum(st.file_cost(f, table) for f in run) + st.STAGE_SECONDS * len(stages) <= int(files_only) + 1
