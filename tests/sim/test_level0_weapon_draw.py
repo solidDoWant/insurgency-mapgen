@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import bullet_hits, level0draw, level0weapons, weapon_stats
+from mapgen.sim import bullet_hits, level0draw, level0guns, level0weapons, weapon_stats
 from mapgen.sim.core import TICK
 from mapgen.sim.jaxmotor import landing_damage
 from mapgen.sim.level0env import (
@@ -257,10 +257,12 @@ def test_the_order_sampler_reads_the_drawn_magazine() -> None:
         estimate = jnp.broadcast_to(rounds.astype(jnp.float32)[:, None], state.gun["estimate"].shape)
         return state._replace(gun={**state.gun, "estimate": estimate})
 
-    # One round short of the drawn magazine, with spares: it can load; a full drawn magazine cannot.
+    # One round short of the drawn magazine it can load when the gun carries a spare; a full drawn magazine cannot.
+    spare = np.asarray(jax.vmap(lambda t, g: level0guns.observe(t, g)[2])(drawn, state.gun))
+    assert (spare > 0).any()
     short = _placed(with_estimate(magazines - 1), config)
     full = _placed(with_estimate(magazines), config)
-    assert np.asarray(short.can_load).all()
+    assert np.asarray(short.can_load).tolist() == (spare > 0).tolist()
     assert not np.asarray(full.can_load).any()
     assert np.asarray(full.round_by_round).tolist() == np.asarray(drawn.by_round[:, 0]).tolist()
 
@@ -363,10 +365,13 @@ def test_the_recorded_played_columns_are_exactly_the_columns_the_drawn_gun_fills
     columns = recorded["layout"]["observation"]["weapon_played_columns"][guns]
     damage = {n for n in weapon_stats.LAYOUT if n.startswith("damage_")}
     assert set(columns) - damage == played
-    state, _ = reset(jax.random.key(11), _config(guns=guns))
-    observed = np.asarray(map_episodes(_observe, state).own_weapon)
     layout = np.asarray(weapon_stats.LAYOUT)
-    filled = set(layout[np.any(observed != 0.0, axis=0)].tolist())
+    filled: set[str] = set()
+    # A few keys: a column only some guns fill (the pellet count) shows only when one of them is drawn.
+    for seed in (11, 12, 13):
+        state, _ = reset(jax.random.key(seed), _config(guns=guns))
+        observed = np.asarray(map_episodes(_observe, state).own_weapon)
+        filled |= set(layout[np.any(observed != 0.0, axis=0)].tolist())
     # Every column the input fills is a recorded one, and every recorded stat column is filled in some episode.
     assert filled <= set(columns)
     assert played <= filled

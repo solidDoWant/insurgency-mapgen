@@ -31,7 +31,9 @@ SEEN = positionalexam.ROUTE_KINDS.index("route_seen") + len(positionalexam.KINDS
 # a change of the float rounding of the numeric library does not move it. It moved once since, at 78384539: the
 # reward weights gained the aim stage's miss term, one more number (zero here) in every state's weights.
 # It moved again when the motor state gained `primitive_hold`, one more leaf the digest hashes.
-MASTER_DRAW_DIGEST = "ff2fbc8cb90114361e77ac34b501a4d145e59360f7e8383be0433ad21f9459e7"
+# It moved again when the state gained `picked` and `pickup_search` and the reward weights gained `pickup_done`:
+# more leaves, all zero or None with the switch off.
+MASTER_DRAW_DIGEST = "ff186435b9fb338f17b842b3880f4c14359af9928e1371ce7939750a5e0236bb"
 
 
 def _draw_digest(state: Level0State, obs: Observation) -> str:
