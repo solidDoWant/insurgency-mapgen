@@ -2,9 +2,10 @@
 
 `pool` reads the stat table (``mapgen.sim.weapon_stats``) into the weapons that can be drawn and the chance of each.
 A weapon is drawable when it is an automatic or controlled rifle, an SMG, an LMG, a bolt rifle (a sniper rifle with
-a bolt mode) or a magazine-fed shotgun that has a full or semi mode (a semi-only rifle is drawn at the theater's
+a bolt mode) or a shotgun (a magazine-fed one with a full or semi mode, or a pump one with a measured cycle and
+loading times) (a semi-only rifle is drawn at the theater's
 rate; a weapon with a burst mode plays bursts when the bot asks for them, and a burst-only weapon always does).
-Pistols, round-by-round shotguns and launchers are out, and so is every weapon of the config's held-out set.
+Pistols, unmeasured round-by-round shotguns and launchers are out, and so is every weapon of the config's held-out set.
 The class shares are `DrawConfig.shares`, and a weapon takes an equal part of its group's share. A bolt rifle
 plays the cycle, the round-by-round load and the rack measured for it (`mapgen.sim.guns.MEASURED`).
 
@@ -30,6 +31,7 @@ import numpy as np
 
 from mapgen.sim import weapon_stats
 from mapgen.sim.bullet_damage import FULL_HEALTH
+from mapgen.sim.guns import MEASURED
 from mapgen.sim.weapon_stats import CONTINUOUS
 
 # Whole-number values of the gun: the game plays a whole count, so the perturbed value is rounded.
@@ -54,8 +56,7 @@ BOLT_CLASS: Final = "sniper_rifle"
 DRAWN_CLASSES: Final = (*RIFLE_CLASSES, BOLT_CLASS, "smg", "lmg", "shotgun")
 
 
-# INTERIM value: the design gives shotguns a share once the simulator plays them, without a number. It comes out of
-# the rifles' share.
+# INTERIM value: the design gives shotguns a share without a number. It comes out of the rifles' share.
 SHOTGUN_SHARE: Final = 0.05
 
 
@@ -92,9 +93,14 @@ def drawable(doc: Mapping[str, Any], weapon: str) -> bool:
     modes = entry["fire_modes"]
     if entry["class"] == BOLT_CLASS:
         return "bolt" in modes
-    if entry["class"] not in DRAWN_CLASSES or not any(mode in ("full", "semi", "burst") for mode in modes):
+    if entry["class"] not in DRAWN_CLASSES:
         return False
-    # A shotgun that loads round by round needs the pump and the round-by-round reload, which are not played.
+    if entry["class"] == "shotgun" and weapon in MEASURED and MEASURED[weapon].round_by_round:
+        return True
+    if not any(mode in ("full", "semi", "burst") for mode in modes):
+        return False
+    # A shotgun that loads round by round is drawn only with a measured pump cycle and round-by-round loading times
+    # (its row of `guns.MEASURED`, above): a stand-in's times would make up the weapon's cycle.
     return entry["class"] != "shotgun" or not weapon_stats.gun(doc, weapon_stats.configure(doc, weapon)).round_by_round
 
 

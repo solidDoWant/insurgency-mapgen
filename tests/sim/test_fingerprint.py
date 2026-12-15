@@ -403,3 +403,13 @@ def test_the_contract_layout_is_recorded_and_a_changed_width_reads_retrain() -> 
     patched = copy.deepcopy(on)
     patched["layout"]["observation"]["contract"]["ally_kit"] = [99]
     assert compare(patched, on) == Verdict("retrain", ("observation",))
+
+
+def test_a_checkpoint_from_a_pool_without_the_pump_shotguns_reads_retrain() -> None:
+    config = TrainConfig(episode_loadout=True, guns="full", weapon_draw=True)
+    current = fingerprint.level0_fingerprint(config)
+    pool = current["layout"]["observation"]["weapon_pool"]
+    assert {"weapon_m590", "weapon_toz", "weapon_saiga12auto"} <= set(pool)
+    older = copy.deepcopy(current)
+    older["layout"]["observation"]["weapon_pool"] = [w for w in pool if w not in ("weapon_m590", "weapon_toz")]
+    assert compare(older, current) == Verdict("retrain", ("observation",))
