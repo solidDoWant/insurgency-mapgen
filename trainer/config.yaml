@@ -14,6 +14,9 @@ hidden: 64
 # The network reads its own gun, including whether its aim punch has settled: the aim stage's scripted shooter fires
 # only then, and a policy that cannot feel it fires every step and kicks its own view off the target.
 senses: true
+# Bots fall and lose health, and the policy sees its health. Measured on the movement stage: no speed cost and
+# about 7% more device memory.
+falling: true
 # A short warm start: in the gate runs the return stayed flat through all 5,000 cloning steps and PPO did the
 # learning. 0 is allowed (PPO from a random policy).
 bc_steps: 1000
