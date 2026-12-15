@@ -168,7 +168,7 @@ def test_a_dead_target_or_one_on_another_floor_does_not_block() -> None:
 # With `bot_collision` off, the movement stage's cloning labels (the teacher's fire bit among them), the labels of the
 # policy's own states, the rewards (per-second weights) and the exam's JSON are these bytes. Re-pin when the movement
 # reward units change on purpose.
-MOVEMENT_STAGE_WITHOUT_COLLISION = "a9c71b3fbdf3669718d1df6711f1a9f82b2c38fc9d5eb5fa491c9712214f9dba"
+MOVEMENT_STAGE_WITHOUT_COLLISION = "521aae3ae61e8e8ac6ec032ef10935c4b2b580c98adf290bb02e42dcb6d384f2"
 
 
 def _movement_trainer(tmp_path: Path, collision: bool) -> Trainer:

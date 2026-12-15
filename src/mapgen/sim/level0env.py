@@ -734,6 +734,10 @@ class Level0State(NamedTuple):
     # the episode within which a pickup is paid (`Level0Config.pickup_search`), one per episode.
     picked: Any = None
     pickup_search: Any = None
+    # What the path term has charged the episode so far (a positive sum). An episode that ends at its goal is paid
+    # it back on the goal step, so reaching the goal never costs path error: a bot that reaches it always ends
+    # above one that does not.
+    path_paid: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -2237,6 +2241,18 @@ def _time_paid(state: Level0State) -> Any:
     return (state.weights[3] * state.urgency) * state.dt
 
 
+def _path_paid(state: Level0State, path_error: Any) -> Any:
+    """What the path term has charged the episode once this step is paid (a positive sum)."""
+    return state.path_paid + state.weights[0] * state.dt * path_error
+
+
+def _path_reward(state: Level0State, path_error: Any, reached_now: Any) -> Any:
+    """The path term of a step. The charges of an episode that ends at its goal are paid back on the step it gets
+    there, so path error never makes reaching the goal cost more than missing it."""
+    paid = _path_paid(state, path_error)
+    return state.path_paid - paid + jnp.where(reached_now & state.ends_at_goal, paid, 0.0)
+
+
 def _shot_cost(state: Level0State, fired: Any) -> Any:
     """The rounds the `shot` term charges: all of them, but with an order only those fired while it says fire = no
     (under fire = yes accuracy is paid through `hit`)."""
@@ -2369,7 +2385,7 @@ def _play_step(
     # The hit term pays the hit count; with target health it pays the health removed, as a share of a full health.
     paid = hit.astype(jnp.float32) if target_health is None else removed / bullet_damage.FULL_HEALTH
     reward = (
-        -state.weights[0] * state.dt * path_error
+        _path_reward(state, path_error, reached_now)
         + state.weights[1] * paid
         + state.weights[2] * reached_now.astype(jnp.float32)
         - _time_paid(state) * (~state.reached).astype(jnp.float32)
@@ -2395,6 +2411,7 @@ def _play_step(
         history=history,
         lag=lag,
         reached=state.reached | near,
+        path_paid=_path_paid(state, path_error),
         velocity=velocity,
         view_rate=view_rate.astype(jnp.float32),
         gun=gun,
@@ -3040,6 +3057,7 @@ def _draw(
         fall_lost=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
         picked=jnp.zeros(batch, jnp.bool_) if config.orders else None,
         pickup_search=jnp.full(batch, config.pickup_search, jnp.float32) if config.orders else None,
+        path_paid=jnp.zeros(batch, jnp.float32),
     )
     if config.ladder_training:
         state = state._replace(

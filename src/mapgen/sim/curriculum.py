@@ -687,7 +687,8 @@ FALL_MARGIN: Final = 0.0
 # The movement reward (`Level0Config.reward_weights`). Every time-based weight is per second: the env multiplies it
 # by `dt` once where it sums the reward. Minus path_error x the distance in units from the route's point of that
 # moment, per second; plus goal on the step the bot first reaches the goal; minus time x each second before it has;
-# minus fall x each second it is fallen. No term names a place or a move.
+# minus fall x each second it is fallen. An episode that ends at its goal gets its path charges back on that step.
+# No term names a place or a move.
 MOVEMENT_REWARD: Final = {"path_error": 0.1, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 20.0}
 _MOVEMENT_METRICS: Final = tuple(
     metric
