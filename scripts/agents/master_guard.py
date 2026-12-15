@@ -64,6 +64,15 @@ TIME_LIMIT_RE = re.compile(r"\bstopped after its (?:hang guard|limit)\b|\b(?:han
 CRASH_RE = re.compile(r"ended with status 1[3-9]\d\b|killed or crashed")
 # A report that ends inside a `FAILED` or `ERROR` line, before the test ID is complete.
 CUT_FAILURE_RE = re.compile(r"(?:^|\s)(?:FAILED|ERROR) (\S*)\Z")
+# A failed stage check run whose whole report is its title, e.g. "sim-5 failed in 1248s": the report task did not
+# post the stage's output, so the guard has no test result to read.
+TITLE_ONLY_RE = re.compile(r"(?:[\w.-]+ failed in \d+s\s*)+")
+MISSING_REPORT_REASON = "stage report missing (no test result in the stage check run)"
+MISSING_REPORT_NOTE = (
+    "The failed stage check runs carry no report text, so the guard could not tell a test failure from a "
+    "killed stage. The cause is the CI report task, which does not post the stage output; the fix is in the "
+    "shared CI tools, not in this repository."
+)
 SLOW_STAGES_TITLE = "ci: master stages stopped at their time limit"
 REVERT_WAIT_SECONDS = 6 * 3600
 REVERT_BUG_TITLE = "ci: automatic revert of a red master commit failed"
@@ -244,6 +253,8 @@ def classify(runs: list[dict]) -> dict:
                     for r in stopped
                 ],
             }
+        if any(TITLE_ONLY_RE.fullmatch(report_text(r).strip().replace("\n", " ")) for r in failed_stages):
+            return {"kind": "infra", "reason": MISSING_REPORT_REASON, **base}
         return {"kind": "infra", "reason": "failed stages show no test result (killed or stopped)", **base}
     return {
         "kind": "test",
@@ -543,6 +554,8 @@ class MasterGuard:
             f"Master's push run failed twice on {sha[:10]} for infrastructure reasons ({verdict['reason']}), "
             f"so it is not retried again and not reverted.\n\n" + "\n".join(f"- run `{name}`" for name in failed)
         )
+        if verdict["reason"] == MISSING_REPORT_REASON:
+            body += "\n\n" + MISSING_REPORT_NOTE
         self.act(
             f"file or update the bug issue for {sha[:10]}",
             lambda: self.gh.file_or_update_issue(INFRA_BUG_TITLE, body, ["bug", "ci-health"]),

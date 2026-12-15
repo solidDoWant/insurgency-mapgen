@@ -2649,6 +2649,37 @@ class MasterGuardTest(unittest.TestCase):
                 stage_run(3, "sim-3", "failure", "....\n" + self.STOP_LINE.replace("limit:", "limit (not started):"), run)]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "slow")
 
+    def title_only_stage(self, id_, name, run):
+        r = stage_run(id_, name, "failure", "", run)
+        r["output"]["title"] = r["output"]["summary"] = f"{name} failed in 1248s"
+        return r
+
+    def test_a_failed_stage_with_only_a_title_has_its_own_infrastructure_reason(self):
+        run = "insurgency-mapgen-push-gf4m7"
+        runs = [push_run(1, "failure", run), self.title_only_stage(2, "sim-5", run)]
+        verdict = s.master_guard.classify(runs)
+        self.assertEqual(verdict["kind"], "infra")
+        self.assertEqual(verdict["reason"], "stage report missing (no test result in the stage check run)")
+
+    def test_a_stage_with_a_stop_line_keeps_the_stopped_reason_next_to_a_title_only_one(self):
+        run = "insurgency-mapgen-push-gf4m7"
+        runs = [push_run(1, "failure", run), stage_run(2, "sim", "failure", "....\nsim stage was killed or crashed\n", run)]
+        verdict = s.master_guard.classify(runs)
+        self.assertEqual(verdict["kind"], "infra")
+        self.assertEqual(verdict["reason"], "a stage was killed or crashed")
+        runs = [push_run(1, "failure", run), stage_run(2, "lint", "failure", "ruff: 3 errors\n", run)]
+        self.assertEqual(s.master_guard.classify(runs)["reason"], "failed stages show no test result (killed or stopped)")
+
+    def test_the_bug_issue_for_a_repeated_missing_stage_report_names_the_case(self):
+        gh = FakeGuardGitHub([self.C], {self.C: [push_run(10, "failure", "run-1"), self.title_only_stage(11, "sim-5", "run-1")]})
+        guard, _ = self.guard(gh)
+        guard.step()
+        gh.runs[self.C] = [push_run(20, "failure", "run-2"), self.title_only_stage(21, "sim-5", "run-2")]
+        guard.step()
+        body = next(w[2] for w in gh.writes if w[0] == "issue")
+        self.assertIn("stage report missing", body)
+        self.assertIn("carry no report text", body)
+
     def test_a_stage_the_docker_client_reports_killed_in_a_stopped_run_is_infrastructure(self):
         run = "insurgency-mapgen-push-66hfj"
         runs = [push_run(1, "failure", run, text=self.STOP_LINE),
