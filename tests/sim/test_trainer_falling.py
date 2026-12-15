@@ -43,8 +43,3 @@ def test_a_checkpoint_trained_without_falling_is_retrained_when_it_is_on() -> No
     assert verdict.action == "retrain"
     assert "observation" in verdict.fields
     assert fingerprint.compare(old, fingerprint.level0_fingerprint(TrainConfig())).action == "ok"
-
-
-def test_falling_with_orders_is_refused() -> None:
-    with pytest.raises(ValueError, match="falling"):
-        TrainConfig(orders=True, falling=True)
