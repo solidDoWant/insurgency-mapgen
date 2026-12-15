@@ -303,6 +303,7 @@ SIM_8_TESTS += tests/sim/test_jax_resupply.py
 SIM_8_TESTS += tests/sim/test_jax_spread.py
 SIM_8_TESTS += tests/sim/test_movementexam.py
 SIM_8_TESTS += tests/sim/test_movementexam_orders.py
+SIM_8_TESTS += tests/sim/test_movementexam_fall_health.py
 SIM_8_TESTS += tests/sim/test_positionalexam.py
 SIM_8_TESTS += tests/sim/test_positionalhold.py
 SIM_9_TESTS :=
