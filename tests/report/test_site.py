@@ -783,12 +783,18 @@ def test_the_strip_labels_do_not_wrap_and_replay_is_an_icon(built: Path) -> None
     assert ">replay<" not in html
 
 
-def test_a_long_run_marks_only_main_metric_regressions_in_the_strip(tmp_path: Path) -> None:
+def test_a_regression_in_a_side_metric_is_marked_on_its_card_but_not_in_the_strip(tmp_path: Path) -> None:
     run = tmp_path / "run"
     shutil.copytree(FIXTURE, run)
+    document = json.loads(_text(run / "exams.json"))
+    first = document["exams"][0]
+    assert first["step"] == 500
+    first["training"]["policy"]["hit_rate"] = 0.95  # the side metric falls at step 1000; path_error keeps improving
+    (run / "exams.json").write_text(json.dumps(document), encoding="utf-8")
     out = tmp_path / "site"
     site.write_site(run, out)
     html = _text(out / "checkpoints.html")
-    strip = re.findall(r'<a class="tl-node[^"]*regression[^"]*"[^>]*href="#ckpt-(\d+)"', html)
     cards = re.findall(r'<section class="ckpt regression" id="ckpt-(\d+)"', html)
-    assert set(strip) <= set(cards)
+    strip = re.findall(r'<a class="tl-node[^"]*regression[^"]*"[^>]*href="#ckpt-(\d+)"', html)
+    assert "1000" in cards
+    assert "1000" not in strip
