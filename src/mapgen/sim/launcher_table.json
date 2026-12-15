@@ -35,40 +35,18 @@
       "entity": "rocket_at4",
       "entity_class": "rocket",
       "gaps": {
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds from a shot to the next possible shot"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "interim": {
-        "reload_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
-          "unit": "seconds",
-          "value": 1.25
-        },
         "spread_angle": {
           "interim": true,
           "ops_issue": 3114,
           "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
           "unit": "degrees",
           "value": 0.0
-        },
-        "switch_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
-          "unit": "seconds",
-          "value": 2.25
         }
       },
       "projectile": {
@@ -120,6 +98,19 @@
           "value": 0
         },
         "used_up": true
+      },
+      "timing": {
+        "reload_time": {
+          "note": "single use: the launcher is not reloaded",
+          "single_use": true,
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570"
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 0.967
+        }
       },
       "weapon": "weapon_at4"
     },
@@ -197,40 +188,18 @@
           "ops_issue": 3114,
           "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds from a shot to the next possible shot"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "interim": {
-        "reload_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
-          "unit": "seconds",
-          "value": 1.25
-        },
         "spread_angle": {
           "interim": true,
           "ops_issue": 3114,
           "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
           "unit": "degrees",
           "value": 0.0
-        },
-        "switch_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
-          "unit": "seconds",
-          "value": 2.25
         }
       },
       "projectile": {
@@ -272,6 +241,19 @@
           "value": 5
         },
         "used_up": false
+      },
+      "timing": {
+        "reload_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 2.806
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.788 s",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 0.636
+        }
       },
       "weapon": "weapon_m203_he"
     },
@@ -352,40 +334,18 @@
           "ops_issue": 3114,
           "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds from a shot to the next possible shot"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "interim": {
-        "reload_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
-          "unit": "seconds",
-          "value": 1.25
-        },
         "spread_angle": {
           "interim": true,
           "ops_issue": 3114,
           "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
           "unit": "degrees",
           "value": 0.0
-        },
-        "switch_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
-          "unit": "seconds",
-          "value": 2.25
         }
       },
       "projectile": {
@@ -427,6 +387,19 @@
           "value": 5
         },
         "used_up": false
+      },
+      "timing": {
+        "reload_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 3.867
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 0.794
+        }
       },
       "weapon": "weapon_m203_he"
     },
@@ -503,40 +476,18 @@
           "ops_issue": 3114,
           "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds from a shot to the next possible shot"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "interim": {
-        "reload_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
-          "unit": "seconds",
-          "value": 1.25
-        },
         "spread_angle": {
           "interim": true,
           "ops_issue": 3114,
           "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
           "unit": "degrees",
           "value": 0.0
-        },
-        "switch_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
-          "unit": "seconds",
-          "value": 2.25
         }
       },
       "projectile": {
@@ -578,6 +529,19 @@
           "value": 5
         },
         "used_up": false
+      },
+      "timing": {
+        "reload_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 3.867
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 0.794
+        }
       },
       "weapon": "weapon_m203_he"
     },
@@ -688,40 +652,18 @@
           "ops_issue": 3114,
           "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds from a shot to the next possible shot"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "interim": {
-        "reload_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
-          "unit": "seconds",
-          "value": 1.25
-        },
         "spread_angle": {
           "interim": true,
           "ops_issue": 3114,
           "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
           "unit": "degrees",
           "value": 0.0
-        },
-        "switch_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
-          "unit": "seconds",
-          "value": 2.25
         }
       },
       "projectile": {
@@ -763,6 +705,19 @@
           "value": 3
         },
         "used_up": false
+      },
+      "timing": {
+        "reload_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 3.867
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 0.794
+        }
       },
       "weapon": "weapon_m203_incid"
     },
@@ -825,40 +780,18 @@
           "ops_issue": 3114,
           "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds from a shot to the next possible shot"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "interim": {
-        "reload_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
-          "unit": "seconds",
-          "value": 1.25
-        },
         "spread_angle": {
           "interim": true,
           "ops_issue": 3114,
           "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
           "unit": "degrees",
           "value": 0.0
-        },
-        "switch_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
-          "unit": "seconds",
-          "value": 2.25
         }
       },
       "projectile": {
@@ -900,6 +833,19 @@
           "value": 5
         },
         "used_up": false
+      },
+      "timing": {
+        "reload_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 2.806
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.788 s",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 0.636
+        }
       },
       "weapon": "weapon_m203_smoke"
     },
@@ -965,40 +911,18 @@
           "ops_issue": 3114,
           "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds from a shot to the next possible shot"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "interim": {
-        "reload_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
-          "unit": "seconds",
-          "value": 1.25
-        },
         "spread_angle": {
           "interim": true,
           "ops_issue": 3114,
           "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
           "unit": "degrees",
           "value": 0.0
-        },
-        "switch_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
-          "unit": "seconds",
-          "value": 2.25
         }
       },
       "projectile": {
@@ -1040,6 +964,19 @@
           "value": 5
         },
         "used_up": false
+      },
+      "timing": {
+        "reload_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 3.867
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 0.794
+        }
       },
       "weapon": "weapon_m203_smoke"
     },
@@ -1101,40 +1038,18 @@
           "ops_issue": 3114,
           "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds from a shot to the next possible shot"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "interim": {
-        "reload_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
-          "unit": "seconds",
-          "value": 1.25
-        },
         "spread_angle": {
           "interim": true,
           "ops_issue": 3114,
           "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
           "unit": "degrees",
           "value": 0.0
-        },
-        "switch_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
-          "unit": "seconds",
-          "value": 2.25
         }
       },
       "projectile": {
@@ -1176,6 +1091,19 @@
           "value": 5
         },
         "used_up": false
+      },
+      "timing": {
+        "reload_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 3.867
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 0.794
+        }
       },
       "weapon": "weapon_m203_smoke"
     },
@@ -1250,40 +1178,18 @@
           "ops_issue": 3114,
           "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds from a shot to the next possible shot"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "interim": {
-        "reload_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
-          "unit": "seconds",
-          "value": 1.25
-        },
         "spread_angle": {
           "interim": true,
           "ops_issue": 3114,
           "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
           "unit": "degrees",
           "value": 0.0
-        },
-        "switch_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
-          "unit": "seconds",
-          "value": 2.25
         }
       },
       "projectile": {
@@ -1330,6 +1236,19 @@
           "value": 9
         },
         "used_up": false
+      },
+      "timing": {
+        "reload_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 4.6
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 1.0
+        }
       },
       "weapon": "weapon_m79"
     },
@@ -1436,40 +1355,18 @@
           "ops_issue": 3114,
           "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds from a shot to the next possible shot"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "interim": {
-        "reload_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
-          "unit": "seconds",
-          "value": 1.25
-        },
         "spread_angle": {
           "interim": true,
           "ops_issue": 3114,
           "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
           "unit": "degrees",
           "value": 0.0
-        },
-        "switch_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
-          "unit": "seconds",
-          "value": 2.25
         }
       },
       "projectile": {
@@ -1516,6 +1413,19 @@
           "value": 9
         },
         "used_up": false
+      },
+      "timing": {
+        "reload_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 4.6
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 1.0
+        }
       },
       "weapon": "weapon_m79"
     },
@@ -1577,40 +1487,18 @@
           "ops_issue": 3114,
           "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds from a shot to the next possible shot"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "interim": {
-        "reload_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
-          "unit": "seconds",
-          "value": 1.25
-        },
         "spread_angle": {
           "interim": true,
           "ops_issue": 3114,
           "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
           "unit": "degrees",
           "value": 0.0
-        },
-        "switch_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
-          "unit": "seconds",
-          "value": 2.25
         }
       },
       "projectile": {
@@ -1657,6 +1545,19 @@
           "value": 9
         },
         "used_up": false
+      },
+      "timing": {
+        "reload_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 4.6
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 1.0
+        }
       },
       "weapon": "weapon_m79"
     },
@@ -1733,40 +1634,18 @@
           "ops_issue": 3114,
           "reason": "not confirmed yet: what a round that hits before it is armed does"
         },
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds from a shot to the next possible shot"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "interim": {
-        "reload_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
-          "unit": "seconds",
-          "value": 1.25
-        },
         "spread_angle": {
           "interim": true,
           "ops_issue": 3114,
           "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
           "unit": "degrees",
           "value": 0.0
-        },
-        "switch_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
-          "unit": "seconds",
-          "value": 2.25
         }
       },
       "projectile": {
@@ -1809,6 +1688,19 @@
         },
         "used_up": false
       },
+      "timing": {
+        "reload_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 6.06
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): 4.328 s (2.361 s when the launcher is empty)",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 4.507
+        }
+      },
       "weapon": "weapon_rifle_grenade"
     },
     "weapon_rpg7": {
@@ -1846,40 +1738,18 @@
       "entity": "rocket_rpg7",
       "entity_class": "rocket",
       "gaps": {
-        "reload_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds from a shot to the next possible shot"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
-        },
-        "switch_time": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: seconds to switch to or from the launcher"
         }
       },
       "interim": {
-        "reload_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-round load of weapon_m40a1, the closest measured single-round load",
-          "unit": "seconds",
-          "value": 1.25
-        },
         "spread_angle": {
           "interim": true,
           "ops_issue": 3114,
           "source": "no source: no theater key and no measured launcher cone, so the only error is the shooter's own aim",
           "unit": "degrees",
           "value": 0.0
-        },
-        "switch_time": {
-          "interim": true,
-          "ops_issue": 3114,
-          "source": "no theater key; the measured first-draw time of weapon_m4a1, the closest measured weapon switch",
-          "unit": "seconds",
-          "value": 2.25
         }
       },
       "projectile": {
@@ -1931,6 +1801,19 @@
           "value": 0
         },
         "used_up": true
+      },
+      "timing": {
+        "reload_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 4.8
+        },
+        "switch_time": {
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "unit": "seconds",
+          "value": 1.143
+        }
       },
       "weapon": "weapon_rpg7"
     }

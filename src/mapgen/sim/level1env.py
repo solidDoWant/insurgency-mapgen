@@ -2003,8 +2003,12 @@ class Level1Env:
         side = np.where(
             np.abs(off) <= HIT_QUARTER, HIT_FRONT, np.where(np.abs(off) >= 180.0 - HIT_QUARTER, HIT_BEHIND, side)
         )
-        direction = np.where(struck, side, HIT_NONE).astype(np.int32)
         ago = np.where(struck, (int(self.batch.tick) - hit_tick) * TICK, 0.0).astype(np.float32)
+        if self.config.health_noise is not None:
+            # The game shows the mark only for a while; after that the player has no side.
+            struck = struck & (ago <= self.config.health_noise.mark + 1e-6)
+            ago = np.where(struck, ago, 0.0).astype(np.float32)
+        direction = np.where(struck, side, HIT_NONE).astype(np.int32)
         return {"hit_direction": jnp.asarray(direction), "hit_ago": jnp.asarray(ago)}
 
     def _heard_fire(self, team: int) -> dict[str, Any]:

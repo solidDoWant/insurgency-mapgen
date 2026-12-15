@@ -36,7 +36,7 @@ from mapgen.sim.curriculum import (
     TERRAIN_KINDS,
     TIME_MARGIN,
 )
-from mapgen.sim.hullfield import HULL_HALF_WIDTH, SAFE_DROP
+from mapgen.sim.hullfield import FATAL_DROP, HULL_HALF_WIDTH, SAFE_DROP
 from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.level0env import FALL_DEPTH, LEARNER, REACH_RADIUS, Level0Config, Policy, within_reach
 from mapgen.sim.limits import RUN_SPEED
@@ -106,6 +106,36 @@ def route_terrain(region: Any, areas: list[int]) -> str:
     return max(found, key=TERRAIN_KINDS.index)
 
 
+# The routes with a drop that the fall-health numbers are reported for (`drop_case`).
+DROP_CASES: Final = ("safe_drop", "around_drop", "damaging_drop")
+
+
+def drop_case(region: Any, areas: list[int]) -> str | None:
+    """How the route over `areas` meets a drop, or None when it meets none.
+
+    `damaging_drop`: it takes a drop of more than `SAFE_DROP` (and under `FATAL_DROP`, which is no route).
+    `around_drop`: it takes no such drop, though a damaging one leaves an area it crosses (the bot may leave the
+    route over it). `safe_drop`: it takes a drop of `SAFE_DROP` or less, and no damaging one is on offer."""
+    kinds = getattr(region, "edge_kinds", {})
+    centers = np.asarray(region.centers, float)
+    taken = list(itertools.pairwise(areas))
+    walked = {(a, b) for a, b in taken if a != b}
+    heights = [centers[a][2] - centers[b][2] for a, b in walked if kinds.get((a, b)) == "drop"]
+    if any(SAFE_DROP < h < FATAL_DROP for h in heights):
+        return "damaging_drop"
+    crossed = set(areas)
+    offered = any(
+        kind == "drop"
+        and a in crossed
+        and (a, b) not in walked
+        and SAFE_DROP < centers[a][2] - centers[b][2] < FATAL_DROP
+        for (a, b), kind in kinds.items()
+    )
+    if offered:
+        return "around_drop"
+    return "safe_drop" if any(0.0 < h <= SAFE_DROP for h in heights) else None
+
+
 def map_label(region: Any) -> str:
     """The name a map's ladders are counted under: a region's stock map, or `micro` for a micro-map."""
     return str(region.map_name) if isinstance(region, Region) else "micro"
@@ -159,6 +189,24 @@ def stopping_distances(distances: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return distances[last, np.arange(distances.shape[1])], np.nanmin(distances, axis=0)
 
 
+def _ladder_floors(
+    state: level0env.Level0State, config: Level0Config, kinds: list[str], goal_index: np.ndarray, before: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Which episodes are ladder episodes, and the height below which each has fallen (infinite for the others)."""
+    maps = config.maps()
+    map_ids = np.asarray(state.map_id)
+    route = np.asarray(state.route)
+    batch = route.shape[0]
+    ladder = np.array([k == "ladder" for k in kinds])
+    low = np.full(batch, np.inf)
+    if ladder.any() and state.ladder_ends is not None and np.asarray(state.ladder_ends).ndim == 5:
+        walks = [
+            _area_walk(maps[int(map_ids[i])], route[i, : goal_index[i] + 1]) if ladder[i] else [] for i in range(batch)
+        ]
+        low = np.where(ladder, ladder_floors(state, walks, before), np.inf)
+    return ladder, low
+
+
 def play(
     policy: Policy,
     config: Level0Config,
@@ -198,17 +246,13 @@ def play(
     blocked_steps = np.zeros(batch, int)
     gaps = np.full(batch, np.inf)
     before = np.asarray(state.motors.position)[:, LEARNER]
+    # With `falling`: the health the learner's falls have cost, up to the end of each episode.
+    lost = np.zeros(batch)
     # With orders: per episode the steps counted, those that held the ordered speed and those in the ordered stance.
     tally = np.zeros((3, batch), int) if state.order is not None else None
     # A ladder episode counts a fall only below the start and both ends of its ladders (a bot still at the foot while
     # the pace point climbs has not fallen); the other kinds count it against the pace point alone.
-    ladder = np.array([k == "ladder" for k in kinds])
-    low = np.full(batch, np.inf)
-    if ladder.any() and state.ladder_ends is not None and np.asarray(state.ladder_ends).ndim == 5:
-        walks = [
-            _area_walk(maps[int(map_ids[i])], route[i, : goal_index[i] + 1]) if ladder[i] else [] for i in range(batch)
-        ]
-        low = np.where(ladder, ladder_floors(state, walks, before), np.inf)
+    ladder, low = _ladder_floors(state, config, kinds, goal_index, before)
     for index, k in enumerate(jax.random.split(k_policy, config.steps)):
         result = level0env.step(state, policy(obs, k))
         state, obs = result.state, result.observation
@@ -235,6 +279,8 @@ def play(
             | (ladder & dropped_past_safe_height(before, position))
         ) & playing
         before = position
+        if state.fall_lost is not None:
+            lost = np.where(playing, np.asarray(state.fall_lost)[:, LEARNER], lost)
     final, closest = stopping_distances(np.stack(distances))
     order_notes = None if tally is None else _order_notes(state, tally, goal_distances)
     return [
@@ -258,6 +304,16 @@ def play(
             "final_distance": float(final[i]),
             "closest_distance": float(closest[i]),
             **({} if order_notes is None else order_notes[i]),
+            **(
+                {
+                    "fall_lost": float(lost[i]),
+                    "drop_case": drop_case(
+                        maps[int(map_ids[i])], _area_walk(maps[int(map_ids[i])], route[i, : goal_index[i] + 1])
+                    ),
+                }
+                if state.fall_lost is not None
+                else {}
+            ),
             **(
                 {
                     "blocked_steps": int(blocked_steps[i]),
@@ -370,6 +426,7 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
                 out[f"reach_rate_{suffix}"] = round(sum(e["reached"] for e in chosen) / len(chosen), 4)
     out.update(_ladder_counts(episodes))
     out.update(_order_scores(episodes))
+    out.update(_fall_health_scores(episodes))
     out["reach_radius"] = REACH_RADIUS
     if with_blocks or any("gait" in e or "ladders" in e for e in episodes):
         out["schema_version"] = float(SCHEMA_VERSION)
@@ -393,6 +450,22 @@ def _ladder_counts(episodes: list[dict[str, Any]]) -> dict[str, float]:
     out = {"ladders_distinct": float(len(keys)), "ladder_small_sample": float(len(keys) < LADDER_MIN_DISTINCT)}
     for label in sorted({k.split(":", 1)[0] for k in keys}):
         out[f"ladders_{label}"] = float(sum(k.startswith(f"{label}:") for k in keys))
+    return out
+
+
+def _fall_health_scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
+    """For episodes played with `falling`: `fall_health`, the mean health the learner's falls cost per episode (in
+    health points, 100 is a full health), and the same for the routes of each `DROP_CASES` entry as
+    `fall_health_<case>`, with `episodes_fall_<case>` counting them. A case with no episode has no entry."""
+    played = [e for e in episodes if "fall_lost" in e]
+    if not played:
+        return {}
+    out = {"fall_health": round(sum(e["fall_lost"] for e in played) / len(played), 4)}
+    for case in DROP_CASES:
+        chosen = [e for e in played if e["drop_case"] == case]
+        if chosen:
+            out[f"fall_health_{case}"] = round(sum(e["fall_lost"] for e in chosen) / len(chosen), 4)
+            out[f"episodes_fall_{case}"] = float(len(chosen))
     return out
 
 
@@ -454,6 +527,7 @@ def sit(
 
 
 __all__ = [
+    "DROP_CASES",
     "FALL_MARGIN",
     "LADDER_EXAM_SHARE",
     "LADDER_MIN_DISTINCT",

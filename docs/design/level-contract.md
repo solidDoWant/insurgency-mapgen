@@ -110,7 +110,7 @@ Implementation choices:
 |---|---|---|---|
 | Squad slots and class templates | per team, in slot order | `class_limits.json`, `squads` (stock theater) | In code. The theater of the owner's servers is open (see below). |
 | Item costs | per item | `class_limits.json`, `costs` | In code. |
-| Supply budget | 120 for players, 120 for bots | `server_checkpoint.cfg` (`class_limits.SUPPLY_BUDGET`) | Interim. |
+| Supply budget | 120 for players, 35 for bots (the `gg2_supply` plugin overrides the engine's 120) | `server_checkpoint.cfg` and the plugin cvar `sm_supply_bot_tokens` (`class_limits.SUPPLY_BUDGET`, `BOT_PLUGIN_BUDGET`) | Interim. |
 | Items that a class may buy | `allowed_items` per template | The theater report (`theater.TEMPLATE_FIELDS`) | Not yet in `class_limits.json`. |
 | Resupply delay | 15 s | The checkpoint configuration (`jaxresupply.RESUPPLY_DELAY`) | In code. |
 | A kit change waits for a respawn or a resupply | | `KitState` | In code. |

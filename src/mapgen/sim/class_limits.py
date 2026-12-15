@@ -21,12 +21,17 @@ from typing import Final
 
 from mapgen.analyze.output import dumps
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 LIMITS_FILE: Final = Path(__file__).with_name("class_limits.json")
 REPORT_SCHEMA: Final = 3
 CHECKPOINT_CFG: Final = "insurgency/cfg/server_checkpoint.cfg"
-# The checkpoint cfg sets both budgets to 120 (the game mechanics design page, settings profile table).
+# The checkpoint cfg sets both engine budgets to 120 (the game mechanics design page, settings profile table).
+# The main server's ``gg2_supply`` plugin then sets each bot's tokens from its cvar ``sm_supply_bot_tokens``
+# (35, read over rcon by the operator), on round start and when a bot joins a team. It runs after the engine,
+# so a bot gets 35 and the engine value 120 is kept only to show what the plugin overrides.
+PLUGIN_CFG: Final = "gg2_supply plugin cvar (main server, read over rcon)"
 SUPPLY_BUDGET: Final = {"mp_supply_token_base": 120, "mp_supply_token_bot_base": 120}
+BOT_PLUGIN_BUDGET: Final = {"sm_supply_bot_tokens": 35}
 # (report section, cost key, document section)
 COSTS: Final = (
     ("weapons", "weapon_cost", "weapon_cost"),
@@ -112,7 +117,14 @@ def document(report: Mapping[str, object]) -> dict[str, object]:
         "allowed_items": _allowed_items(report),
         "costs": {name: _costs(report, section, key) for section, key, name in COSTS},
         "supply_budget": {
-            key: {"file": CHECKPOINT_CFG, "key": key, "value": value} for key, value in sorted(SUPPLY_BUDGET.items())
+            **{
+                key: {"file": CHECKPOINT_CFG, "key": key, "value": value}
+                for key, value in sorted(SUPPLY_BUDGET.items())
+            },
+            **{
+                key: {"file": PLUGIN_CFG, "key": key, "value": value}
+                for key, value in sorted(BOT_PLUGIN_BUDGET.items())
+            },
         },
     }
 

@@ -245,15 +245,19 @@ class HealthNoise:
     The client never shows health: no number, no bar, for the player or for others (measured in the live
     client). A player knows only that each life starts at full health. A hit gives it one event, a full-screen
     flash that is the same for every size of hit, so it carries no size. A hit that has a direction also gives
-    the direction mark (`Observation.hit_direction`, `hit_ago`). The reading is therefore full health while
-    alive, plus the seconds since the last hit for as long as the flash lasts. A low-health cue is not
-    modelled until one is measured.
+    the direction mark for `mark` seconds (`Observation.hit_direction`, `hit_ago`), whether the hit was
+    gunfire or a blast. The reading is therefore full health while alive, plus the seconds since the last hit
+    for as long as the flash lasts. A low-health cue is not modelled until one is measured.
     """
 
     # Seconds the hit flash lasts: it starts within one frame and fades in about this long.
     flash: float = 0.5
+    # Seconds the direction mark lasts (`cl_hud_damageindicator_time`, the client default).
+    mark: float = 1.0
 
     def __post_init__(self) -> None:
+        if not (math.isfinite(self.mark) and self.mark > 0.0):
+            raise SettingsError(f"mark must be a finite number above 0, not {self.mark!r}")
         if not (math.isfinite(self.flash) and self.flash > 0.0):
             raise SettingsError(f"flash must be a finite number above 0, not {self.flash!r}")
 
