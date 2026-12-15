@@ -14,6 +14,11 @@ hidden: 64
 # A short warm start: in the gate runs the return stayed flat through all 5,000 cloning steps and PPO did the
 # learning. 0 is allowed (PPO from a random policy).
 bc_steps: 1000
+# The movement warm start ends early when its exams stop improving (1000 is the cap). On the same seed and 600 PPO
+# iterations, with no early end the full clone never passed the movement rules and ended at return -107.8, while
+# 3 flat exams ended it at step 200 and the run reached the no-warm-up result (14 of 16 rules, return -33.4).
+# 0 turns the rule off. The aim stage's own clone has `aim_bc_plateau_exams` (0: off).
+bc_plateau_exams: 3
 bc_episodes: 1024
 bc_batch: 4096
 ppo_iterations: 5000
