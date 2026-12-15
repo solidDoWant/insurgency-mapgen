@@ -53,7 +53,10 @@ def _tables() -> explosives.ExplosiveTables:
 HEADS = replace(LEVEL1, heads=True, urgency=True)
 # The one-v-one stage holds no explosives, so its throw mask leaves only "none" and its loss is 0 from the start.
 # The skills start no primitive there, and the primitive mask leaves only "none" while the aim is none.
-TRAINED = [n for n in HEAD_NAMES if n not in ("throw", "primitive", "primitive_hold")]  # the scripted skills never hold
+# The pickup head exists only with the contract switch, which this run has off.
+TRAINED = [
+    n for n in HEAD_NAMES if n not in ("throw", "primitive", "primitive_hold", "pickup")
+]  # the skills never hold
 
 
 def _run(level1: Level1Config, config: Level1TrainConfig, run: Path) -> list[dict[str, Any]]:

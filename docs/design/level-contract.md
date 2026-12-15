@@ -163,7 +163,7 @@ Two leak tests apply. If the test changes an item that the bot cannot see (kind,
 
 ### 4.2 The pickup head
 
-Level 1 has a `pickup` head with the choices none, or one of the 4 slots. The mask removes only empty slots. The head chooses only which item. Through the order input of level 0, level 0 carries out "pick up the item at Y". It moves within `PICKUP_RANGE`, turns the view onto the item under the human turn limits, and presses use when the game's use search finds the item (`jaxdrops`: the view ray hits its box, or it is near and in front).
+Level 1 has a `pickup` head with the choices none, or one of the 4 slots. The mask removes empty slots, and a slot marked `not found`, because the decision that reads the mark removes that slot (section 4.3). The head chooses only which item. Through the order input of level 0, level 0 carries out "pick up the item at Y". It moves within `PICKUP_RANGE`, turns the view onto the item under the human turn limits, and presses use when the game's use search finds the item (`jaxdrops`: the view ray hits its box, or it is near and in front).
 
 The use search is measured (`docs/design/game-mechanics.md`, "Drops and pickups"). A wall blocks it, and the simulator takes the wall mask from the caller.
 
