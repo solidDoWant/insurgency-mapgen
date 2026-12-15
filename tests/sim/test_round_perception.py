@@ -29,6 +29,13 @@ def _env() -> Level1Env:
     return Level1Env(_region_map(), config, 3, explosive_tables=_tables())
 
 
+def _hook(env: Level1Env) -> JaxExplosives:
+    for hook in env.batch.hooks:
+        if isinstance(hook, JaxExplosives):
+            return hook
+    raise AssertionError("no explosives hook")
+
+
 def _hook_state(env: Level1Env) -> dict[str, Any]:
     for hook, own in zip(env.batch.hooks, env.batch.hook_state, strict=True):
         if isinstance(hook, JaxExplosives):
@@ -164,10 +171,10 @@ def test_an_impact_stays_in_sight_for_one_second_and_no_longer(since: int, seen:
     assert bool(np.asarray(env.observation().grenade_known)[:, 0, 0].all()) is seen
 
 
-def test_a_dud_is_heard_at_the_landing_level_and_never_seen() -> None:
+def test_a_dud_is_heard_at_its_own_level_and_never_seen() -> None:
     env = _env()
     spot = np.asarray(_hook_tables(env)["centers"])[0]
-    # Past the landing sound's range but inside the firing's: only an armed round's impact reaches the listener.
+    # Past the dud's range but inside an armed impact's: only an armed round's impact reaches the listener.
     gap = float(hearing_range(DUD_DB)) + 100.0
     assert gap < float(hearing_range(IMPACT_DB))
     for armed in (True, False):
@@ -256,3 +263,18 @@ def test_the_armed_impact_is_140_and_a_dud_is_80_decibels() -> None:
 @pytest.mark.parametrize(("db", "radius"), [(80.0, 3000.0), (90.0, 4000.0), (140.0, 9000.0)])
 def test_the_hearing_radius_is_100_times_the_decibels_over_50(db: float, radius: float) -> None:
     assert float(hearing_range(db)) == radius
+
+
+@pytest.mark.parametrize(("entity", "db"), [("rocket_rpg7", 140.0), ("grenade_m203_he", 90.0)])
+def test_the_firing_is_heard_at_the_level_of_the_launcher_the_environment_plays(entity: str, db: float) -> None:
+    reach = float(hearing_range(db))
+    other = float(hearing_range(230.0 - db))  # the other launcher's range: 4000 for 90 dB, 9000 for 140 dB
+    assert other != reach
+    for distance, heard in ((reach - 1.0, True), (reach + 1.0, False)):
+        env = _env()
+        _hook(env).launcher_entity = entity
+        spot = np.asarray(_hook_tables(env)["centers"])[0]
+        _round(env, shooter=2, origin=spot, stop=_offset(spot, 400.0), fired_ago=2, flight=10)
+        _stand(env, 0, _offset(spot, -distance), 180.0, 0)
+        known = np.asarray(env.observation().grenade_heard_known)[:, 0]
+        assert bool(known[:, 0].all()) == heard
