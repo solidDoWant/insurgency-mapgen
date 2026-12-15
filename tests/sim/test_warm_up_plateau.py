@@ -149,3 +149,14 @@ def test_the_default_applies_the_rule_to_the_movement_stage_only(tmp_path: Path)
     assert config.aim_bc_plateau_exams == 0
     small = config.model_copy(update={"hidden": 8, "bc_steps": 2, "exam_episodes": 4, "rollout_episodes": 4})
     assert AimEnvironment(small).trainer.config.bc_plateau_exams == 0
+
+
+def test_a_plain_aim_run_ignores_the_rule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = tmp_path / "run"
+    folder.mkdir()
+    (folder / "config.yaml").write_text(CONFIG.replace("stage: movement", "stage: aim"), encoding="utf-8")
+    monkeypatch.setattr(trainer, "warm_up_plateau", lambda exams, checks, bc_steps: "flat" if checks else None)
+    trainer.train(folder)
+    exams = json.loads((folder / "exams.json").read_text())["exams"]
+    assert not [e for e in exams if "warm_up_stop" in e]
+    assert [e["step"] for e in exams if e["step"] <= 40] == [0, 5, 10, 15, 20, 25, 30, 35, 40]
