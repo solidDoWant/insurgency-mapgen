@@ -1910,7 +1910,50 @@ class SchedulerTest(unittest.TestCase):
         open_pr.body = "Refs #4\n\n## After merge (operator)\n- Run the compile.\n"
         self.refs_poll([issue(4, status="status:in-review")], [open_pr])
         self.refs_poll([issue(4, status="status:in-review")], [], merged={9})
-        self.assertEqual(self.refs_reasons(), ["PR #9 merged with Refs #4: ask the operator for the check"])
+        self.assertEqual(self.refs_reasons(), [
+            "PR #9 merged with Refs #4: decide from the design whether it is done; "
+            "ask the operator only for a check the design cannot settle"])
+
+    def test_merged_refs_pr_reason_lists_the_open_issues_it_blocks(self):
+        open_pr = pr(9, 4)
+        open_pr.body = "Refs #4\n\n## After merge (operator)\n- Run the compile.\n"
+        blocked = [issue(4, status="status:in-review"), issue(5, blocked_by=[(4, "OPEN")]),
+                   issue(6, blocked_by=[(4, "OPEN")]), issue(7, blocked_by=[(4, "CLOSED")])]
+        self.refs_poll(blocked, [open_pr])
+        self.refs_poll(blocked, [], merged={9})
+        self.assertIn("it blocks #5 #6:", self.refs_reasons()[0])
+
+    def stalled_reasons(self):
+        return [r for r in self.sched.state["planner"].get("pending", []) if "in-review with no open PR" in r]
+
+    def stalled_poll(self, issues, prs, minutes):
+        t0 = s.parse_iso("2026-12-15T00:00:00Z")
+        self.sched.stalled_review_triggers(snap(issues, prs), t0 + dt.timedelta(minutes=minutes))
+
+    def test_in_review_issue_without_pr_that_blocks_work_is_reported_after_an_hour(self):
+        issues = [issue(4, status="status:in-review"), issue(5, blocked_by=[(4, "OPEN")])]
+        self.stalled_poll(issues, [], 0)
+        self.stalled_poll(issues, [], 59)
+        self.assertEqual(self.stalled_reasons(), [])
+        self.stalled_poll(issues, [], 90)
+        self.assertEqual(len(self.stalled_reasons()), 1)
+        self.assertIn("#4 in-review with no open PR for 1.5h; it blocks #5:", self.stalled_reasons()[0])
+
+    def test_stalled_in_review_report_repeats_only_after_six_hours(self):
+        issues = [issue(4, status="status:in-review"), issue(5, blocked_by=[(4, "OPEN")])]
+        self.stalled_poll(issues, [], 0)
+        self.stalled_poll(issues, [], 61)
+        self.stalled_poll(issues, [], 61 + 359)
+        self.assertEqual(len(self.stalled_reasons()), 1)
+        self.stalled_poll(issues, [], 61 + 360)
+        self.assertEqual(len(self.stalled_reasons()), 2)
+
+    def test_in_review_issue_with_open_pr_or_no_blocked_issue_is_not_reported(self):
+        blocking = [issue(4, status="status:in-review"), issue(5, blocked_by=[(4, "OPEN")])]
+        for issues, prs in ((blocking, [pr(9, 4)]), ([issue(4, status="status:in-review"), issue(5)], [])):
+            self.stalled_poll(issues, prs, 0)
+            self.stalled_poll(issues, prs, 600)
+        self.assertEqual(self.stalled_reasons(), [])
         self.sched.state["planner"]["pending"] = []
         self.refs_poll([issue(4, status="status:in-review")], [], merged={9})
         self.assertEqual(self.refs_reasons(), [])
