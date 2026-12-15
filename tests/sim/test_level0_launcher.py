@@ -66,7 +66,8 @@ def _first(shots: np.ndarray[Any, Any], start: int = 0) -> int:
 
 
 def _entry(row: str, name: str) -> float:
-    return float(load_table()[row]["interim"][name]["value"])
+    entry = load_table()[row]
+    return float(({**entry["interim"], **entry["timing"]})[name]["value"])
 
 
 def test_the_launcher_gun_takes_its_numbers_from_the_table() -> None:
@@ -109,7 +110,9 @@ def test_the_rpg_has_one_round() -> None:
     assert _shots().sum(axis=0).max() == 1
 
 
-def test_switching_away_stops_fire_and_switching_back_charges_the_time() -> None:
+def test_switching_away_stops_fire_and_switching_back_charges_the_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A reload shorter than the switch, so the switch is what the bot waits for after it comes back.
+    _with_table(monkeypatch, UNDERBARREL, reload_time=0.3)
     plain = _shots(launcher=UNDERBARREL)
     first = _first(plain)
     away_at = first + 1
@@ -129,6 +132,8 @@ def _with_table(monkeypatch: pytest.MonkeyPatch, row: str, **edits: Any) -> None
     for name, value in edits.items():
         if name == "spread_angle":
             entry["interim"][name]["value"] = value
+        elif name == "reload_time":
+            entry["timing"][name]["value"] = value
         else:
             entry["rounds"][name] = {"value": value}
     monkeypatch.setattr(level0guns, "load_table", lambda: table)

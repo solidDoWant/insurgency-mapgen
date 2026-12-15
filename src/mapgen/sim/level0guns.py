@@ -39,7 +39,9 @@ _NOISE: Final = replace(DEFAULT_AMMO_NOISE, under_fire=0.0)
 def launcher_values(row: str) -> dict[str, float]:
     """The numbers level 0 plays a launcher with, from its row of the launcher table: ``switch_time`` and
     ``reload_time`` (seconds), ``spread_angle`` (degrees) and ``rounds`` (clips given at spawn and carried, at
-    least one). The timing and the spread are the table's interim values until a live run measures them."""
+    least one). The switch and reload times are the measured `timing` of the row (the "in" switch time; a single-use
+    launcher has no reload, so its `reload_time` is 0 and never used, as it has no spare round). What a row has not
+    measured, and the spread, are its interim values until a live run measures them."""
     rows = load_table()
     if row not in rows:
         raise ValueError(f"unknown launcher {row!r}; the table has {', '.join(sorted(rows))}")
@@ -49,8 +51,12 @@ def launcher_values(row: str) -> dict[str, float]:
     # A player never holds more clips than the weapon's maximum.
     if "clips_max" in rounds:
         held = min(held, int(rounds["clips_max"]["value"]))
+    timing = {name: cell for name, cell in entry["timing"].items() if "value" in cell}
+    values = {name: float(cell["value"]) for name, cell in {**entry["interim"], **timing}.items()}
+    if entry["timing"].get("reload_time", {}).get("single_use"):
+        values["reload_time"] = 0.0
     return {
-        **{name: float(cell["value"]) for name, cell in entry["interim"].items()},
+        **values,
         "rounds": float(max(held, 1)),
     }
 

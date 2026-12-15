@@ -24,9 +24,15 @@ a live run on that issue must still confirm. The table holds no sway or free aim
 them. The document holds numbers, names and key paths, never theater text
 (principle 1), and the same theater gives the same bytes.
 
+``timing``: the operator's measured ``switch_time`` (seconds to bring the launcher out, the "in" time) and
+``reload_time`` (seconds from a shot to the next possible shot) of the rows in `MEASURED_TIMING`, each with its
+source (`TIMING_SOURCE`). The launcher's "out" time goes in the source note of ``switch_time``, because the
+simulator has one switch time. A single-use launcher has ``reload_time`` with ``single_use`` and no value. A
+measured value is no gap and no interim.
+
 ``interim``: stand-in ``switch_time``, ``reload_time`` and ``spread_angle`` (`INTERIM_TIMING`, each with its
-source and the operator issue), which level 0 plays a launcher with until the live run measures them. The gap
-rows stay.
+source and the operator issue) for what is not measured yet, which level 0 plays a launcher with until the live
+run measures them. The gap rows of those stay.
 
 ``python -m mapgen.sim.launchers <entry theater> [<base dir> ...]`` rewrites `TABLE_FILE`; the entry's own
 directory and each base directory are searched for the ``#base`` files.
@@ -46,7 +52,7 @@ from mapgen.build.theater import Node, Reader, Theater, load, resolve_imports
 SCHEMA_VERSION: Final = 1
 TABLE_FILE: Final = Path(__file__).with_name("launcher_table.json")
 OPS_ISSUE: Final = 3114
-ROW_SECTIONS: Final = ("carry", "rounds", "projectile", "blast", "arming", "gaps", "interim")
+ROW_SECTIONS: Final = ("carry", "rounds", "projectile", "blast", "arming", "timing", "gaps", "interim")
 PROJECTILE_KEYS: Final = (
     "rocketstartspeed",
     "rockettopspeed",
@@ -85,6 +91,64 @@ GAPS: Final = {
 }
 
 
+TIMING_SOURCE: Final = (
+    "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s "
+    "where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 "
+    "comment 7712179570"
+)
+_M203: Final = (0.794, 0.889, 3.867)
+_GP25: Final = (0.636, 0.788, 2.806)
+_M79: Final = (1.000, None, 4.600)
+# Row name -> (switch in, switch out, reload) in seconds. `None` for out: the next weapon's own draw. `None` for
+# reload: the launcher is single use.
+MEASURED_TIMING: Final[dict[str, tuple[float, float | None, float | None]]] = {
+    "weapon_at4": (0.967, None, None),
+    "weapon_m203_he+underbarrel_gp25_he": _GP25,
+    "weapon_m203_he+underbarrel_m203_he": _M203,
+    "weapon_m203_he+underbarrel_ugl_he": _M203,
+    "weapon_m203_incid+underbarrel_m203_incid": _M203,
+    "weapon_m203_smoke+underbarrel_gp25_smoke": _GP25,
+    "weapon_m203_smoke+underbarrel_m203_smoke": _M203,
+    "weapon_m203_smoke+underbarrel_ugl_smoke": _M203,
+    "weapon_m79": _M79,
+    "weapon_m79+magazine_m79_napalm": _M79,
+    "weapon_m79+magazine_m79_smoke": _M79,
+    "weapon_rifle_grenade+underbarrel_rifle_grenade": (4.507, 4.328, 6.060),
+    "weapon_rpg7": (1.143, None, 4.800),
+}
+
+
+def _measured_timing(name: str) -> dict[str, Any]:
+    """The `timing` section of row `name`: empty for a row that is not measured."""
+    if name not in MEASURED_TIMING:
+        return {}
+    switch_in, switch_out, reload = MEASURED_TIMING[name]
+    out_note = (
+        "out (launcher back to the rifle): the next weapon's own draw"
+        if switch_out is None
+        else f"out (launcher back to the rifle): {switch_out} s"
+    )
+    if name.startswith("weapon_rifle_grenade"):
+        out_note += " (2.361 s when the launcher is empty)"
+    timing: dict[str, Any] = {
+        "switch_time": {
+            "value": switch_in,
+            "unit": "seconds",
+            "source": TIMING_SOURCE,
+            "note": f"in (rifle to the launcher); {out_note}",
+        }
+    }
+    if reload is None:
+        timing["reload_time"] = {
+            "single_use": True,
+            "source": TIMING_SOURCE,
+            "note": "single use: the launcher is not reloaded",
+        }
+    else:
+        timing["reload_time"] = {"value": reload, "unit": "seconds", "source": TIMING_SOURCE}
+    return timing
+
+
 # Stand-in values for the three gaps that level 0 needs to play a launcher, each with where it comes from. They
 # replace nothing: the gap rows stay until a live run (`OPS_ISSUE`) measures the number, and the follow-up swaps
 # these for it. The theater holds none of them.
@@ -107,10 +171,11 @@ INTERIM_TIMING: Final = {
 }
 
 
-def _interim_timing() -> dict[str, Any]:
+def _interim_timing(measured: Mapping[str, Any]) -> dict[str, Any]:
     return {
         name: {"value": value, "unit": unit, "source": source, "interim": True, "ops_issue": OPS_ISSUE}
         for name, (value, unit, source) in sorted(INTERIM_TIMING.items())
+        if name not in measured
     }
 
 
@@ -213,6 +278,7 @@ def _arming(entity: Node | None, projectile: dict[str, object], gaps: dict[str, 
 
 
 def _row(
+    row_name: str,
     weapon: Node,
     upgrade: Node | None,
     explosives: Mapping[str, Node],
@@ -254,6 +320,9 @@ def _row(
     projectile = _numbers(entity, PROJECTILE_KEYS)
     gaps = {name: {"reason": reason, "ops_issue": OPS_ISSUE} for name, reason in GAPS.items()}
     arming = _arming(entity, projectile, gaps)
+    timing = _measured_timing(row_name)
+    for measured in timing:
+        del gaps[measured]
     blast = _numbers(entity, BLAST_KEYS)
     impact = entity.child("impactdamage") if entity is not None else None
     if impact is not None:
@@ -267,8 +336,9 @@ def _row(
         "projectile": dict(sorted(projectile.items())),
         "blast": dict(sorted(blast.items())),
         "arming": dict(sorted(arming.items())),
+        "timing": timing,
         "gaps": dict(sorted(gaps.items())),
-        "interim": _interim_timing(),
+        "interim": _interim_timing(timing),
     }
 
 
@@ -286,14 +356,14 @@ def document(theater: Theater) -> dict[str, Any]:
         target = _lower(upgrade.leaf("attach_weapon"))
         if target in launchers:
             attached.add(target)
-            rows[f"{target}+{uname}"] = _row(launchers[target], upgrade, explosives, ammo)
+            rows[f"{target}+{uname}"] = _row(f"{target}+{uname}", launchers[target], upgrade, explosives, ammo)
         elif any(upgrade.child(k) is not None for k in OVERRIDE_KEYS):
             for name in _allowed(upgrade):
                 if name in launchers:
-                    rows[f"{name}+{uname}"] = _row(launchers[name], upgrade, explosives, ammo)
+                    rows[f"{name}+{uname}"] = _row(f"{name}+{uname}", launchers[name], upgrade, explosives, ammo)
     for name, weapon in launchers.items():
         if name not in attached:
-            rows[name] = _row(weapon, None, explosives, ammo)
+            rows[name] = _row(name, weapon, None, explosives, ammo)
     if not rows:
         raise LauncherTableError("the theater defines no launcher")
     return {
