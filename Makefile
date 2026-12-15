@@ -308,6 +308,7 @@ SIM_8_TESTS += tests/sim/test_movementexam_orders.py
 SIM_8_TESTS += tests/sim/test_movementexam_fall_health.py
 SIM_8_TESTS += tests/sim/test_positionalexam.py
 SIM_8_TESTS += tests/sim/test_positionalhold.py
+SIM_8_TESTS += tests/sim/test_movementexam_slide.py
 SIM_9_TESTS :=
 SIM_9_TESTS += tests/generate/test_sim_screen.py
 SIM_9_TESTS += tests/sim/test_aot.py
@@ -360,6 +361,7 @@ SIM_10_TESTS += tests/sim/test_level2exam.py
 SIM_10_TESTS += tests/sim/test_stage_step_cost.py
 SIM_10_TESTS += tests/sim/test_trainer.py
 SIM_10_TESTS += tests/sim/test_weapon_exams.py
+SIM_10_TESTS += tests/sim/test_reload_order_exam.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
 # The whole-pipeline tests, the heaviest level-2 and curriculum tests (they only need spare workers: the stage runs alone, last) and the calibration smoke test run in a master-only stage (`sim-pipeline`).
