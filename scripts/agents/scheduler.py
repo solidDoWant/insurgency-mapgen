@@ -2415,6 +2415,7 @@ class Scheduler:
                 if closed_issue_needs_planner(info.get(str(n)), snap):
                     self.planner_reason(f"#{n} closed: re-check the issues it blocked and the phase")
         self.refs_merge_triggers(snap)
+        self.stalled_review_triggers(snap)
         p["open_issues"] = sorted(snap.issues)
         p["open_info"] = {
             str(i.number): {"milestone": i.milestone,
@@ -2458,9 +2459,45 @@ class Scheduler:
             open_refs = [n for n in issues if n in snap.issues]
             if open_refs and self.github.pr_merged(int(pr_s)):
                 for n in open_refs:
-                    self.planner_reason(f"PR #{pr_s} merged with Refs #{n}: ask the operator for the check")
+                    blocks = sorted(o.number for o in snap.issues.values() if n in o.open_blockers())
+                    note = f"; it blocks {' '.join(f'#{b}' for b in blocks)}" if blocks else ""
+                    self.planner_reason(f"PR #{pr_s} merged with Refs #{n}{note}: decide from the design whether it is "
+                                        "done; ask the operator only for a check the design cannot settle")
         p["open_prs"] = {str(pr.number): refs_only_issues(pr.body) for pr in snap.prs.values()
                          if refs_only_issues(pr.body) and has_operator_step(pr.body)}
+
+    def stalled_review_triggers(self, snap: Snapshot, now: dt.datetime | None = None) -> None:
+        """An issue that is in review with no open PR and blocks open issues holds that work up until someone moves it.
+        The wait is measured from the first poll that saw it in that state, which is within one poll of the PR merge.
+        The planner is told once the wait passes `stalled_review_after_s`, and again after `stalled_review_repeat_s`."""
+        p = self.state["planner"]
+        now = now or now_utc()
+        pr_issues = {n for pr in snap.prs.values() for n in [*pr.closing, *refs_only_issues(pr.body)]}
+        since = p.get("review_stalled_since", {})
+        told = p.get("review_stalled_told", {})
+        keep_since, keep_told = {}, {}
+        for issue in sorted(snap.issues.values(), key=lambda i: i.number):
+            blocks = sorted(o.number for o in snap.issues.values() if issue.number in o.open_blockers())
+            if issue.status != "status:in-review" or issue.number in pr_issues or not blocks:
+                continue
+            key = str(issue.number)
+            start = parse_iso(since.get(key)) or now
+            keep_since[key] = iso(start)
+            waited = (now - start).total_seconds()
+            last = parse_iso(told.get(key))
+            if last:
+                keep_told[key] = told[key]
+            if waited < self.cfg["planner"].get("stalled_review_after_s", 3600):
+                continue
+            if last and (now - last).total_seconds() < self.cfg["planner"].get("stalled_review_repeat_s", 21600):
+                continue
+            self.planner_reason(
+                f"#{issue.number} in-review with no open PR for {waited / 3600:.1f}h; it blocks "
+                f"{' '.join(f'#{b}' for b in blocks)}: close it from the design, set it todo with the next task, "
+                "or record the operator check it waits for")
+            keep_told[key] = iso(now)
+        p["review_stalled_since"] = keep_since
+        p["review_stalled_told"] = keep_told
 
     def planner_job(self, reasons: list) -> Job:
         status = self.status_text(brief=True)

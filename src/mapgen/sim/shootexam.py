@@ -37,7 +37,7 @@ from mapgen.sim.level0env import Level0Config, Policy, rollout, scores
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 
 SCHEMA_NAME: Final = "move_and_shoot_exam"
-SCHEMA_VERSION: Final = 10
+SCHEMA_VERSION: Final = 11
 RESULTS_NAME: Final = "move_and_shoot_exam.json"
 EXAM_SEED: Final = 20263
 DEFAULT_BATCH: Final = 64
@@ -48,6 +48,8 @@ PATH_MARGIN: Final = 5.0
 # per round may fall below it (health).
 KILL_TIME_MARGIN: Final = 0.5
 DAMAGE_MARGIN: Final = 2.0
+# The most seconds an ordered reload may take beyond the benchmark's (one level-0 step).
+RELOAD_MARGIN: Final = 0.1
 
 
 def reload_scores(played: Any, dt: float) -> dict[str, float]:
@@ -62,6 +64,37 @@ def reload_scores(played: Any, dt: float) -> dict[str, float]:
     return {"bad_reload_seconds": float(np.asarray(bad).sum(axis=0).mean())}
 
 
+def reload_order_scores(played: Any, dt: float) -> dict[str, float]:
+    """For the episodes whose order asks for a reload (the order after the conflict rows): `reload_order_done`, the
+    share whose reload ran to its end, and `reload_order_seconds`, the mean seconds from the first step that asked
+    for it to the step that ended it, over those that ended. A policy that fires a magazine reload away, drops the
+    reload or lets another action stop it ends later or never. Empty without a gun model or without orders."""
+    asked, running = played.info.reload_asked, played.info.reload_running
+    if asked is None or running is None:
+        return {}
+    asked, running = np.asarray(asked), np.asarray(running)
+    steps = asked.shape[0]
+    live = np.ones_like(asked) if played.lengths is None else np.arange(steps)[:, None] < np.asarray(played.lengths)
+    asked = asked & live
+    seconds: list[float] = []
+    ordered = 0
+    for i in np.flatnonzero(asked.any(axis=0)):
+        ordered += 1
+        first = int(np.argmax(asked[:, i]))
+        started = False
+        for t in range(first, steps):
+            started = started or bool(running[t, i])
+            if started and not running[t, i]:
+                seconds.append((t - first + 1) * dt)
+                break
+    if not ordered:
+        return {}
+    out = {"reload_order_done": round(len(seconds) / ordered, 4)}
+    if seconds:
+        out["reload_order_seconds"] = round(float(np.mean(seconds)), 4)
+    return out
+
+
 def play_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, Any]:
     """The hit rate, the path error (units) and the mean return of `policy` on `config`."""
     played = rollout(jax.random.key(seed), config, policy)
@@ -69,6 +102,7 @@ def play_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, An
     return {
         **scores(played, config.dt),
         **reload_scores(played, config.dt),
+        **reload_order_scores(played, config.dt),
         **level0env.setup_totals(rejected),
         **level0env.fallbacks_by_map(rejected, config),
         **ranges.summarise(ranges.from_rollout(played, config.dt, rejected.fell), config.steps * config.dt, reach=True),
@@ -102,6 +136,14 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
         for s in SETTINGS
         if "bad_reload_seconds" in policy[s] and "bad_reload_seconds" in bench[s]
     }
+    # With orders and a gun model: the ordered reload runs to its end as often as the benchmark's, and no later than the
+    # benchmark's plus `RELOAD_MARGIN` seconds.
+    ordered_reload = {
+        s: policy[s]["reload_order_done"] >= bench[s]["reload_order_done"]
+        and policy[s].get("reload_order_seconds", 0.0) <= bench[s].get("reload_order_seconds", 0.0) + RELOAD_MARGIN
+        for s in SETTINGS
+        if "reload_order_done" in policy[s] and "reload_order_done" in bench[s]
+    }
     # With a target that can die: the time to kill is at most the benchmark's (plus a margin) and the damage per
     # round at least its (less a margin) at every setting.
     killing = {
@@ -116,6 +158,7 @@ def _rules(results: dict[str, Any]) -> dict[str, Any]:
     }
     return {
         **({"bad_reload_seconds": reload_rule} if reload_rule else {}),
+        **({"reload_order": ordered_reload} if ordered_reload else {}),
         **({"kills_fast": killing, "damage_per_round": damage} if killing else {}),
         "reaches_goal": reaches_goal,
         "near_benchmark": near_benchmark,
@@ -158,6 +201,7 @@ def run(
         and rules["beats_warm_start"]
         and rules["monotone"]
         and all(rules.get("bad_reload_seconds", {}).values())
+        and all(rules.get("reload_order", {}).values())
         and all(rules.get("kills_fast", {}).values())
         and all(rules.get("damage_per_round", {}).values()),
     }
