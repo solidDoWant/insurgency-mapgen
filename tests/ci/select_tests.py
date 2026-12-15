@@ -254,6 +254,9 @@ PR_SECONDS = 480
 # The cost of a file with no measured time: its number of test functions times this. A heavy JAX file
 # costs far more (one compile can take minutes), so a measured time in `FILE_SECONDS_TABLE` wins.
 SECONDS_PER_TEST = 6.5
+# What each split stage costs before its first test: container start, venv sync, JAX import and collection.
+# A stage with no files took 42 to 60 s in pull request runs; the plan charges it once per stage it uses.
+STAGE_SECONDS = 45.0
 # Measured seconds per test file, from the "test file times" lines of CI logs; refresh with `--record LOG`.
 FILE_SECONDS_TABLE = Path(__file__).with_name("file_seconds.json")
 _TIME_LINE = re.compile(r"^\s*(\d+(?:\.\d+)?)s (tests/\S+\.py)\s*$")
@@ -306,22 +309,30 @@ def _direct_tests(changed: list[str]) -> list[str]:
     return own + imported
 
 
+def file_stage(file: str) -> str | None:
+    """The split stage that runs a file (None when no split stage does)."""
+    return next((s for s in SPLIT_STAGES if _in_stage(file, s)), None)
+
+
 def pull_request_plan(changed: list[str], seconds: int = PR_SECONDS) -> tuple[list[str], list[str]]:
     """(run, skipped) split-stage test files of a pull request.
 
     A file is run when it changed or imports a changed file itself. Its cost is its measured time, else an
-    estimate; files run
-    in that order (changed test files first) until the time is used, and the rest are left to master.
+    estimate, plus `STAGE_SECONDS` the first time a file of its stage is picked. Files run in that order
+    (changed test files first) until the time is used, and the rest are left to master.
     """
     picked = [f for f in _direct_tests(changed) if any(_in_stage(f, s) for s in SPLIT_STAGES)]
     run: list[str] = []
     skipped: list[str] = []
     used = 0.0
     table = measured_seconds()
+    started: set[str | None] = set()
     for f in picked:
-        cost = file_cost(f, table)
+        stage = file_stage(f)
+        cost = file_cost(f, table) + (0.0 if stage in started else STAGE_SECONDS)
         if used + cost <= seconds or (not run and f in changed):
             run.append(f)
+            started.add(stage)
             used += cost
         else:
             skipped.append(f)

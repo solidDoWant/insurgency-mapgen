@@ -100,7 +100,7 @@ from mapgen.sim.explosive_use import (
     turned_view,
 )
 from mapgen.sim.guns import Gun
-from mapgen.sim.hullfield import HULL_HALF_WIDTH, STANCE_HEIGHTS
+from mapgen.sim.hullfield import HULL_HALF_WIDTH, STANCE_HEIGHTS, drop_damage
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxguns import (
     BODY_RADIUS,
@@ -633,6 +633,7 @@ class JaxBatch:
         self._distance_knots = edges(g.distance_knots.reshape(-1, 6))
         self._crossing = edges(g.crossing, jnp.bool_)
         self._ladder = edges(g.ladder, jnp.bool_)
+        self._fall = edges(g.fall)
         self._target = edges(g.target, jnp.int32)
         self._source = edges(g.source, jnp.int32)
         # Padded areas sit at the origin with an empty rectangle; no edge leads to them.
@@ -817,9 +818,11 @@ class JaxBatch:
             return jnp.any(act & (prog >= duration))
 
         def advance(c: tuple[Any, ...]) -> tuple[Any, ...]:
-            step, prog, arrived_tick, rest, act, start = c
+            step, prog, arrived_tick, rest, act, start, lost = c
             edge, duration = self._current({**s, "step_index": step, "walk_from": start})
             over = act & (prog >= duration)
+            # An agent that finishes a drop edge lands: the fall costs health like any other damage.
+            lost = lost + jnp.where(over, drop_damage(self._fall[edge]), 0.0)
             prog = jnp.where(over, prog - duration, prog)
             step = jnp.where(over, step + 1, step)
             start = jnp.where(over & walking, self._target[edge], start)
@@ -827,18 +830,29 @@ class JaxBatch:
             arrived_tick = jnp.where(arrived, tick, arrived_tick)
             rest = jnp.where(arrived, prog, rest)
             prog = jnp.where(arrived, 0.0, prog)
-            return step, prog, arrived_tick, rest, act & ~arrived, start
+            return step, prog, arrived_tick, rest, act & ~arrived, start, lost
 
-        carry = (s["step_index"], progress, s["arrived_tick"], s["arrived_rest"], active, s["walk_from"])
+        carry = (
+            s["step_index"],
+            progress,
+            s["arrived_tick"],
+            s["arrived_rest"],
+            active,
+            s["walk_from"],
+            jnp.zeros_like(s["health"]),
+        )
         if passes is None:
             carry, left = jax.lax.while_loop(pending, advance, carry), jnp.asarray(False)
         else:
             for _ in range(passes):
                 carry = advance(carry)
             left = pending(carry)
-        step, progress, arrived_tick, rest, _, start = carry
+        step, progress, arrived_tick, rest, _, start, fall_lost = carry
+        health = jnp.maximum(s["health"] - fall_lost, 0.0)
         s = {
             **s,
+            "health": health,
+            "alive": s["alive"] & (health > 0.0),
             "step_index": step,
             "progress": progress,
             "arrived_tick": arrived_tick,

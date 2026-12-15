@@ -70,7 +70,7 @@ def test_held_out_and_excluded_weapons_are_never_drawn(drawn: d.Pool, many: tupl
     for weapon in ("weapon_l85a2", "weapon_sr25", "weapon_mk46", "weapon_p90", "weapon_kar98"):
         assert weapon not in drawn.weapons
         assert weapon not in seen
-    for out in ("weapon_glock17", "weapon_m590", "weapon_m1014", "weapon_rpg7"):
+    for out in ("weapon_glock17", "weapon_doi2ins_m1897", "weapon_m1014", "weapon_rpg7"):
         assert out not in drawn.weapons
     # Semi-only rifles are in at the theater rate.
     assert {"weapon_sks", "weapon_m1garand"} <= set(drawn.weapons)
