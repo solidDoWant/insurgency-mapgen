@@ -187,6 +187,7 @@ class PolicyDriver:
                             objective=objective,
                             events=events,
                             loadout=batch.agents[a].loadout,
+                            fog_present=batch.fog is not None,
                         )
                     )
                 commands: list[Command] = list(self.policy(r, team, batch.seed + batch.first_round).act(observations))

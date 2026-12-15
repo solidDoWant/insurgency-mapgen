@@ -54,6 +54,7 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import LADDER_SPEED
 from mapgen.sim import ladders
+from mapgen.sim.fogsight import master_fog, see_chance
 from mapgen.sim.map import Movement, SimArea, SimMap
 from mapgen.sim.movement import GAIT_SPEEDS, RUN_SPEED
 from mapgen.sim.policy import LoadoutView
@@ -318,6 +319,8 @@ class Batch:
         # With the checkpoint rules the round ends on the objectives or the time limit, not on arrival.
         self.ends_on_arrival = ends_on_arrival
         self.geometry = _Geometry(sim_map)
+        # The master fog (start, end, max density) when the map has fog; sight then needs a draw below its chance.
+        self.fog = master_fog(sim_map)
         self.generators = [np.random.default_rng(s) for s in _round_seeds(seed, first_round, rounds)]
         self.tick = 0
         # Set by the explosives hook (`mapgen.sim.explosive_use`) when it is switched on: the smoke clouds (R x C
@@ -553,6 +556,12 @@ class Batch:
                 # One draw for each agent and tick, from the round's own generator.
                 detects = self.generators[r].random(len(self.agents)) < 1.0 - strength[r]
                 candidates[r] &= detects[:, None]
+        if self.fog is not None:
+            gap = self.sight_positions[:, None, :, :] - self.sight_positions[:, :, None, :]
+            chance = see_chance(np, np.sqrt((gap**2).sum(-1)), *self.fog)
+            for r in range(len(candidates)):
+                # One draw for each pair and tick, from the round's own generator.
+                candidates[r] &= self.generators[r].random(chance[r].shape) < chance[r]
         sight = self.refine_sight(self.sim_map, self.sight_positions, self.area_index, candidates)
         new = sight.any(axis=2) & np.isnan(self.first_seen_time)
         self.first_seen_time = np.where(new, now, self.first_seen_time)

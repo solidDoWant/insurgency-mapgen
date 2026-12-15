@@ -102,7 +102,7 @@ def test_the_observation_holds_every_item_of_the_agents_kit() -> None:
 def test_an_observation_with_a_loadout_reads_back_to_the_same_bytes() -> None:
     steps = [[_observation(_full_kit()), _observation(None)]]
     written = write_observations(steps)
-    assert b'"schema_version": 3' in written
+    assert b'"schema_version": 4' in written
     read = read_observations(written)
     assert read[0][0].loadout is not None
     assert read[0][1].loadout is None
