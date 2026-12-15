@@ -167,6 +167,9 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   detonated and how long it flew; ``launcher_spread``: for each launcher weapon and spread try
   (``spread_still`` or ``spread_move``), the angle between the view and the round's launch and its impact;
   see ``mapgen.build.measure_launcher``.
+- ``kit_change_at``: for each resupply delay, wait after a resupply and pair of primaries, the tries of a kit
+  change, what gave the new weapon (a buy, a resupply or a respawn) and the seconds until the puppet held
+  it; see ``mapgen.build.measure_kit_change``.
 - ``reload_fire``, ``reload_throw``, ``sprint_throw`` and ``sprint_reload``: present only when the run
   logged lines of that kind. Fire or a throw pressed partway through a magazine reload (when the shot
   came, whether the reload finished, and whether a throw was refused, waited for the reload or cancelled
@@ -223,6 +226,9 @@ from mapgen.build.measure_damage import FIELDS as DAMAGE_FIELDS
 from mapgen.build.measure_damage import Damage, DamageError
 from mapgen.build.measure_hitgroup import FIELDS as HITGROUP_FIELDS
 from mapgen.build.measure_hitgroup import HitGroupError, HitGroups
+from mapgen.build.measure_kit_change import FIELDS as KIT_CHANGE_FIELDS
+from mapgen.build.measure_kit_change import KIND as KIT_CHANGE_KIND
+from mapgen.build.measure_kit_change import KitChange, KitChangeError
 from mapgen.build.measure_launcher import FIELDS as LAUNCHER_FIELDS
 from mapgen.build.measure_launcher import KINDS as LAUNCHER_KINDS
 from mapgen.build.measure_launcher import Launcher, LauncherError
@@ -247,7 +253,7 @@ from mapgen.build.measure_suppression import FIELDS as SUPPRESSION_FIELDS
 from mapgen.build.measure_suppression import KINDS as SUPPRESSION_KINDS
 from mapgen.build.measure_suppression import Suppression, SuppressionError
 
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 STEP_NAMES = (
     "jump",
     "mantle",
@@ -285,6 +291,7 @@ STEP_NAMES = (
     "pickup_aim",
     *RELOAD_PRESS_KINDS,
     "launcher_fire",
+    KIT_CHANGE_KIND,
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -432,6 +439,7 @@ _FIELDS = {
     **{kind: set(fields) for kind, fields in LIGHT_FIELDS.items()},
     CACHE_KIND: set(CACHE_FIELDS),
     PICKUP_AIM_KIND: set(PICKUP_AIM_FIELDS),
+    KIT_CHANGE_KIND: set(KIT_CHANGE_FIELDS),
     **{kind: set(fields) for kind, fields in SUPPRESSION_FIELDS.items()},
     **{kind: set(fields) for kind, fields in RELOAD_PRESS_FIELDS.items()},
     **{kind: set(fields) for kind, fields in LAUNCHER_FIELDS.items()},
@@ -1023,6 +1031,8 @@ _UNCLASSED_STEPS = (
     "sprint_throw",
     # Launchers fire rounds, not bullets: the class table of the firearms does not list them.
     "launcher_fire",
+    # A kit_change_at step names the old primary of mapgen_puppet_measure_kit_change_weapons, any primary.
+    KIT_CHANGE_KIND,
 )
 # The weapon slots of a player's inventory, numbered from 0.
 MAX_SLOT = 5
@@ -1699,6 +1709,13 @@ def _add_launcher(launcher: Launcher, kind: str, fields: Mapping[str, str]) -> N
         raise MeasureError(str(exc)) from exc
 
 
+def _add_kit_change(kit_change: KitChange, fields: Mapping[str, str]) -> None:
+    try:
+        kit_change.add(fields)
+    except KitChangeError as exc:
+        raise MeasureError(str(exc)) from exc
+
+
 def _add_reload_press(reload_press: ReloadPress, kind: str, fields: Mapping[str, str]) -> None:
     try:
         reload_press.add(kind, fields)
@@ -1782,8 +1799,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     # The ticks of each lean_ticks line by puppet, stance and lean, until the lean line after it.
     lean_ticks: dict[tuple[str, str, str, str], str] = {}
     stance_ticks = StanceTicks()
-    pickup_aim = PickupAim()
-    reload_press = ReloadPress()
+    pickup_aim, kit_change, reload_press = PickupAim(), KitChange(), ReloadPress()
     launcher = Launcher()
     # The kinds of line that name no firearm.
     by_kind: dict[str, Callable[[str, Mapping[str, str]], None]] = {
@@ -1799,6 +1815,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         **dict.fromkeys(LIGHT_KINDS, lambda kind, fields: _add_light(light, kind, fields)),
         CACHE_KIND: lambda _, fields: _add_cache(cache, fields),
         PICKUP_AIM_KIND: lambda _, fields: _add_pickup_aim(pickup_aim, fields),
+        KIT_CHANGE_KIND: lambda _, fields: _add_kit_change(kit_change, fields),
         **dict.fromkeys(SUPPRESSION_KINDS, lambda kind, fields: _add_suppression(suppression, kind, fields)),
         **dict.fromkeys(RELOAD_PRESS_KINDS, lambda kind, fields: _add_reload_press(reload_press, kind, fields)),
         **dict.fromkeys(LAUNCHER_KINDS, lambda kind, fields: _add_launcher(launcher, kind, fields)),
@@ -1934,6 +1951,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         "pickup_aim_cone": pickup_aim.cone(),
         "launcher": launcher.rows(),
         "launcher_spread": launcher.spread_rows(),
+        "kit_change_at": kit_change.rows(),
         "cache_health": cache.health(),
         "suppression": suppression.rows(),
         "suppression_decay": suppression.decay(),

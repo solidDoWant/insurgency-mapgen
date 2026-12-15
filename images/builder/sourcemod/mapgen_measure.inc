@@ -209,6 +209,8 @@
 #define MEASURE_RELOAD_PRESS 31
 // The launcher tries are in mapgen_pickup.inc, after the pickup tries.
 #define MEASURE_LAUNCHER 32
+// The kit-change tries are in mapgen_pickup.inc, after the pickup tries.
+#define MEASURE_KIT_CHANGE 33
 // The variants of a reload-press try, each its own step.
 #define RELOAD_PRESS_FIRE 0
 #define RELOAD_PRESS_THROW 1
@@ -392,7 +394,8 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_RELOAD_FIRE 33
 // After the four reload-press steps.
 #define MEASURE_STEP_LAUNCHER_FIRE 37
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim", "reload_fire", "reload_throw", "sprint_throw", "sprint_reload", "launcher_fire"};
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim", "reload_fire", "reload_throw", "sprint_throw", "sprint_reload", "launcher_fire", "kit_change_at"};
+#define MEASURE_STEP_KIT_CHANGE 38
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -667,13 +670,14 @@ void MeasureCreateConVars()
     g_measureAimSights = CreateConVar("mapgen_puppet_measure_aim_range_sights", "0", "The iron sights the aim-distance test takes, separated by commas: 0 hip fire, 1 iron sights");
     g_measureAimLevels = CreateConVar("mapgen_puppet_measure_aim_range_levels", "", "The suppression levels the aim-distance test holds, separated by commas: 0, 50, 100; empty holds none");
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
-    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light, cache, suppression, stance, pickup_aim, reload_fire, reload_throw, sprint_throw, sprint_reload, launcher_fire); empty runs every step");
+    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light, cache, suppression, stance, pickup_aim, reload_fire, reload_throw, sprint_throw, sprint_reload, launcher_fire, kit_change_at); empty runs every step");
     GrenadeCreateConVars();
     FlashCreateConVars();
     CacheCreateConVars();
     SuppressionCreateConVars();
     DamageCreateConVars();
     PickupCreateConVars();
+    KitChangeCreateConVars();
     MagazineCreateConVars();
     LauncherCreateConVars();
 }
@@ -941,6 +945,10 @@ int MeasureStepOf(int kind, int input)
     if (kind == MEASURE_LAUNCHER)
     {
         return MEASURE_STEP_LAUNCHER_FIRE;
+    }
+    if (kind == MEASURE_KIT_CHANGE)
+    {
+        return MEASURE_STEP_KIT_CHANGE;
     }
     return MEASURE_STEP_WALL;
 }
@@ -1292,6 +1300,7 @@ void MeasureBegin(int client)
         LeanAddTries();
         HitGroupAddTries();
         LauncherAddTries();
+        KitChangeAddTries(zone);
         if (MeasureStation("measure_reload", station))
         {
             MagazineAddTries(station, firstWeapon);
@@ -1405,7 +1414,11 @@ void MeasureNext(int client)
         || g_tryKind[t] == MEASURE_RACK || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT
         || BreakGivesWeapon(t) || PickupKind(g_tryKind[t]) || DamageKind(g_tryKind[t])
         || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE || CacheGivesWeapon(t) || SuppressionKind(g_tryKind[t])
-        || StanceKind(g_tryKind[t]) || ReloadPressKind(g_tryKind[t]) || LauncherKind(g_tryKind[t]);
+        || StanceKind(g_tryKind[t]) || ReloadPressKind(g_tryKind[t]) || LauncherKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_KIT_CHANGE;
+    if (g_tryKind[t] == MEASURE_KIT_CHANGE)
+    {
+        KitChangeEnd();
+    }
     MeasureDropWeapon(client);
     if (gave)
     {
@@ -2384,6 +2397,12 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     if (g_tryKind[t] == MEASURE_RACK_KIT)
     {
         MeasureKitAct(client, now, map, uid);
+        return Plugin_Changed;
+    }
+
+    if (g_tryKind[t] == MEASURE_KIT_CHANGE)
+    {
+        KitChangeAct(client, now, map, uid);
         return Plugin_Changed;
     }
 
