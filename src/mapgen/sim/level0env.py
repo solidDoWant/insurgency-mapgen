@@ -51,6 +51,7 @@ from mapgen.sim import (
     bullet_damage,
     hullfield,
     jaxcache,
+    jaxdrops,
     jaxguns,
     kit_values,
     ladders,
@@ -168,7 +169,18 @@ NEEDLESS_RELOAD_WEIGHT: Final = 4.0
 # is a weight per second, scaled by the step length once where the reward is summed (with `orders` `time` is instead
 # the step's share of `ideal_seconds`); goal, hit and shot pay events.
 # Only the first two are required; the rest default to 0.
-REWARD_TERMS: Final = ("path_error", "hit", "goal", "time", "fall", "exposed", "shot", "bad_reload", "miss_extra")
+REWARD_TERMS: Final = (
+    "path_error",
+    "hit",
+    "goal",
+    "time",
+    "fall",
+    "exposed",
+    "shot",
+    "bad_reload",
+    "miss_extra",
+    "pickup_done",
+)
 # An episode is playable when the target is in sight from the scripted route for at least this share of the steps.
 MIN_SIGHT_SHARE: Final = 0.3
 # A setup that fails its validity rule is drawn again this many times at most, then the last draw is kept.
@@ -383,6 +395,9 @@ class Level0Config:
     # sampler of `order_stage`. Off: no episode has an order and the state, the steps and the observation are as before.
     orders: bool = False
     order_stage: str = "aim"
+    # With `orders`: the seconds from the start of an episode within which picking up the ordered item is paid by the
+    # `pickup_done` term; a pickup after them pays nothing.
+    pickup_search: float = 10.0
     # The theater's `allow_reload_sprint` for the conflict rows: False is the stock engine default (a reload pressed
     # in a sprint is dropped), True is TUG's (it runs, at a capped speed).
     allow_reload_sprint: bool = False
@@ -714,6 +729,10 @@ class Level0State(NamedTuple):
     # the health its falls have cost it so far.
     fall_speed: Any = None
     fall_lost: Any = None
+    # With `orders` (else None): whether the bot has picked up the ordered item, and the seconds from the start of
+    # the episode within which a pickup is paid (`Level0Config.pickup_search`), one per episode.
+    picked: Any = None
+    pickup_search: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -2224,6 +2243,28 @@ def _fallen(state: Level0State, position: jax.Array, route_now: jax.Array) -> ja
     return result
 
 
+def _picks_up(state: Level0State, learner: MotorState, time: Any) -> Any:
+    """Whether the bot picks up the ordered item this step: the order (after the conflict rows) asks for a pickup, the
+    item is not yet taken, the step ends within the search limit, and the game's use search from the bot's eye along
+    its view finds the item (`jaxdrops._use_search`, the use search of `pickup_tick`). Always False without `orders`."""
+    if state.picked is None:
+        return jnp.bool_(False)
+    order = resolved_order(state)[0]
+    item = jaxdrops.ItemTables(
+        kind=jnp.full(1, jaxdrops.GRENADE, jnp.int32),
+        pos=jnp.asarray(order.pickup_point, jnp.float32)[None],
+        gun=jnp.zeros(1, jnp.int32),
+        rounds=jnp.zeros(1, jnp.int32),
+        count=jnp.ones(1, jnp.int32),
+        grenade_kind=jnp.zeros(1, jnp.int32),
+    )
+    yaw, pitch = jnp.radians(learner.yaw), jnp.radians(learner.pitch)
+    view = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)])
+    eye = learner.position + jnp.array([0.0, 0.0, 1.0]) * eye_height(learner)
+    found = jaxdrops._use_search(item, eye, view, jnp.ones(1, jnp.bool_))[0][0]
+    return order.has_pickup & ~state.picked & (time <= state.pickup_search + SLACK) & found
+
+
 def _play_step(
     state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array, targets: jax.Array
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
@@ -2328,6 +2369,7 @@ def _play_step(
         * _shot_cost(state, (applied.fire if shots is None else shots).astype(jnp.float32))
         * (~hit).astype(jnp.float32)
         - state.weights[8] * (applied.fire if shots is None else shots).astype(jnp.float32) * (~hit).astype(jnp.float32)
+        + state.weights[9] * _picks_up(state, learner, time).astype(jnp.float32)
     )
     if shots is not None:
         reward = reward - state.weights[7] * jnp.where(seen, charged, 0.0).astype(jnp.float32)
@@ -2349,6 +2391,7 @@ def _play_step(
         recoil=recoil if gun is not None else None,
         target_health=target_health,
         has_target=has_target,
+        picked=None if state.picked is None else state.picked | _picks_up(state, learner, time),
     )
     new = _remember(new, seen)
     return (
@@ -2979,6 +3022,8 @@ def _draw(
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
         fall_speed=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
         fall_lost=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
+        picked=jnp.zeros(batch, jnp.bool_) if config.orders else None,
+        pickup_search=jnp.full(batch, config.pickup_search, jnp.float32) if config.orders else None,
     )
     if config.ladder_training:
         state = state._replace(
