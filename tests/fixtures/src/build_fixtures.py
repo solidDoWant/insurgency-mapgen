@@ -597,6 +597,39 @@ def door(vmf: VMF, name: str, classname: str, spawnflags: int, y: float) -> None
     near.add_out(Output("OnStartTouch", name, "Open", comma_sep=True))
 
 
+# The drop lanes, in the free north-west part of the hall beyond the damage line: one flat lane and one
+# lane per ramp angle, all along +x. A drop ramp is a wedge from DROP_RAMP_X0 up DROP_RAMP_RISE over
+# DROP_RAMP_RUN units to a platform DROP_PLATFORM long; the rise and the run are whole units whose slope
+# is within 0.01 degrees of the angle. The floor west of the ramp's foot and the platform give an item
+# room to settle. `measure_drop_flat` stands on the flat lane facing east; `measure_drop_<angle>_up` stands
+# on the floor DROP_STAND units west of the foot, facing east (up the ramp), and `measure_drop_<angle>_down`
+# on the platform DROP_STAND units east of the top, facing west (down the ramp).
+DROP_FLAT = (-1000, 5200)
+DROP_RAMPS = ((30, 5700, 194, 336), (40, 6200, 198, 236))
+DROP_RAMP_X0 = -1000
+DROP_RAMP_HALF_WIDTH = 128
+DROP_PLATFORM = 512
+DROP_STAND = 64
+
+
+def drop_lanes(vmf: VMF) -> None:
+    """The drop stations, and each drop ramp (a wedge on a 16-unit slab) with the platform at its top."""
+    x, y = DROP_FLAT
+    vmf.create_ent("info_target", origin=f"{x} {y} 8", angles="0 0 0", targetname="measure_drop_flat")
+    for angle, y, rise, run in DROP_RAMPS:
+        y0, y1 = y - DROP_RAMP_HALF_WIDTH, y + DROP_RAMP_HALF_WIDTH
+        x0, x1 = DROP_RAMP_X0, DROP_RAMP_X0 + run
+        top = 16 + rise
+        prism = vmf.make_prism(Vec(x0, y0, 0), Vec(x1, y1, top), mat=WALL)
+        prism.top.planes = [Vec(p.x, p.y, 16 + rise * (p.x - x0) / run) for p in prism.top.planes]
+        vmf.add_brush(prism.solid)
+        box(vmf, (x1, y0, 0), (x1 + DROP_PLATFORM, y1, top))
+        up = f"{x0 - DROP_STAND} {y} 8"
+        vmf.create_ent("info_target", origin=up, angles="0 0 0", targetname=f"measure_drop_{angle}_up")
+        down = f"{x1 + DROP_STAND} {y} {top + 8}"
+        vmf.create_ent("info_target", origin=down, angles="0 180 0", targetname=f"measure_drop_{angle}_down")
+
+
 def breakables(vmf: VMF) -> None:
     """The copies of the wooden crate (`func_breakable`) and of the glass window (`func_breakable_surf`),
     and the station `measure_<name>_<n>` of each copy."""
@@ -641,6 +674,7 @@ def measure_room() -> tuple[VMF, str]:
     The door lanes (`DOORS`) and the breakables (`breakables`) stand north of the slide lanes.
     The ladder (`ladder`) and the low gaps (`low_gaps`) stand in the north-west corner of the hall.
     The light rooms (`light_rooms`) and the flashbang lane (`flash_lane`) stand in the east strip of the hall.
+    The drop lanes (`drop_lanes`) stand in the north-west part of the hall, beyond the damage line.
     """
     vmf = new_map((-2048, -1248, 0), (MEASURE_EAST_X1, LIGHT_ROOMS_END, MEASURE_CEILING))
     vmf.create_ent("info_target", origin="-448 0 8", angles="0 0 0", targetname="measure_jump")
@@ -667,6 +701,7 @@ def measure_room() -> tuple[VMF, str]:
     low_gaps(vmf)
     light_rooms(vmf)
     flash_lane(vmf)
+    drop_lanes(vmf)
     for i, height in enumerate(MEASURE_LEDGES):
         y = -1200 + 96 * i
         box(vmf, (-128, y - 32, 0), (0, y + 32, height))

@@ -170,6 +170,10 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
 - ``kit_change_at``: for each resupply delay, wait after a resupply and pair of primaries, the tries of a kit
   change, what gave the new weapon (a buy, a resupply or a respawn) and the seconds until the puppet held
   it; see ``mapgen.build.measure_kit_change``.
+- ``drop_settle`` and ``drop_settle_cases``: present only when the run logged ``drop_settle`` lines. For each
+  dropped or thrown item, surface (flat, or up or down a 30 or 40 degree ramp), speed and try, where the
+  item came to rest and how far it travelled; for each item, surface and speed, the median, lowest and
+  highest distance over the tries; see ``mapgen.build.measure_drop_settle``.
 - ``reload_fire``, ``reload_throw``, ``sprint_throw`` and ``sprint_reload``: present only when the run
   logged lines of that kind. Fire or a throw pressed partway through a magazine reload (when the shot
   came, whether the reload finished, and whether a throw was refused, waited for the reload or cancelled
@@ -224,6 +228,9 @@ from mapgen.build.measure_cache import KIND as CACHE_KIND
 from mapgen.build.measure_cache import Cache, CacheError
 from mapgen.build.measure_damage import FIELDS as DAMAGE_FIELDS
 from mapgen.build.measure_damage import Damage, DamageError
+from mapgen.build.measure_drop_settle import FIELDS as DROP_SETTLE_FIELDS
+from mapgen.build.measure_drop_settle import KIND as DROP_SETTLE_KIND
+from mapgen.build.measure_drop_settle import DropSettle, DropSettleError
 from mapgen.build.measure_hitgroup import FIELDS as HITGROUP_FIELDS
 from mapgen.build.measure_hitgroup import HitGroupError, HitGroups
 from mapgen.build.measure_kit_change import FIELDS as KIT_CHANGE_FIELDS
@@ -292,6 +299,7 @@ STEP_NAMES = (
     *RELOAD_PRESS_KINDS,
     "launcher_fire",
     KIT_CHANGE_KIND,
+    "drop_settle",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -440,6 +448,7 @@ _FIELDS = {
     CACHE_KIND: set(CACHE_FIELDS),
     PICKUP_AIM_KIND: set(PICKUP_AIM_FIELDS),
     KIT_CHANGE_KIND: set(KIT_CHANGE_FIELDS),
+    DROP_SETTLE_KIND: set(DROP_SETTLE_FIELDS),
     **{kind: set(fields) for kind, fields in SUPPRESSION_FIELDS.items()},
     **{kind: set(fields) for kind, fields in RELOAD_PRESS_FIELDS.items()},
     **{kind: set(fields) for kind, fields in LAUNCHER_FIELDS.items()},
@@ -1027,6 +1036,8 @@ _UNCLASSED_STEPS = (
     CACHE_KIND,
     "suppression",
     PICKUP_AIM_KIND,
+    # A drop_settle step names no weapon of the class table: its lines name a dropped or thrown item.
+    DROP_SETTLE_KIND,
     # The weapon of a sprint_throw step is a throwable.
     "sprint_throw",
     # Launchers fire rounds, not bullets: the class table of the firearms does not list them.
@@ -1716,6 +1727,13 @@ def _add_kit_change(kit_change: KitChange, fields: Mapping[str, str]) -> None:
         raise MeasureError(str(exc)) from exc
 
 
+def _add_drop_settle(drop_settle: DropSettle, fields: Mapping[str, str]) -> None:
+    try:
+        drop_settle.add(fields)
+    except DropSettleError as exc:
+        raise MeasureError(str(exc)) from exc
+
+
 def _add_reload_press(reload_press: ReloadPress, kind: str, fields: Mapping[str, str]) -> None:
     try:
         reload_press.add(kind, fields)
@@ -1784,7 +1802,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     weapons = per_weapon.weapons
     kits = _Kits()
     grenades = _Grenades()
-    obstacles, pickups, damage, crouch, lean, light, hitgroups, sequences, cache, suppression = (
+    obstacles, pickups, damage, crouch, lean, light, hitgroups, sequences, cache, suppression, drop_settle = (
         _Obstacles(),
         _Pickups(),
         Damage(),
@@ -1795,6 +1813,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         Sequences(),
         Cache(),
         Suppression(),
+        DropSettle(),
     )
     # The ticks of each lean_ticks line by puppet, stance and lean, until the lean line after it.
     lean_ticks: dict[tuple[str, str, str, str], str] = {}
@@ -1816,6 +1835,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
         CACHE_KIND: lambda _, fields: _add_cache(cache, fields),
         PICKUP_AIM_KIND: lambda _, fields: _add_pickup_aim(pickup_aim, fields),
         KIT_CHANGE_KIND: lambda _, fields: _add_kit_change(kit_change, fields),
+        DROP_SETTLE_KIND: lambda _, fields: _add_drop_settle(drop_settle, fields),
         **dict.fromkeys(SUPPRESSION_KINDS, lambda kind, fields: _add_suppression(suppression, kind, fields)),
         **dict.fromkeys(RELOAD_PRESS_KINDS, lambda kind, fields: _add_reload_press(reload_press, kind, fields)),
         **dict.fromkeys(LAUNCHER_KINDS, lambda kind, fields: _add_launcher(launcher, kind, fields)),
@@ -1861,7 +1881,8 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     rack = per_weapon.rack_rows(classes)
     # A reload-press section is in the document only when the run logged its lines, so a run without
     # those steps gives the document it gave before the steps existed.
-    pressed = {kind: reload_press.rows(kind) for kind in reload_press.kinds()}
+    # The drop_settle sections, too, are there only when the run logged their lines.
+    pressed = {kind: reload_press.rows(kind) for kind in reload_press.kinds()} | drop_settle.sections()
     return pressed | {
         "schema_version": SCHEMA_VERSION,
         "map": next(iter(maps), None),
