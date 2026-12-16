@@ -22,7 +22,7 @@ from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, level0_checkpoint
+from mapgen.sim.trainer import TrainConfig, Trainer, _State, level0_checkpoint
 
 
 class MovementEnvironment:
