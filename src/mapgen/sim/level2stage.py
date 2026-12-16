@@ -31,6 +31,7 @@ import functools
 import json
 import multiprocessing
 import time
+import weakref
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
@@ -281,6 +282,9 @@ _WORKER: Level2Environment | None = None
 def _worker_init(config: TrainConfig, run_dir: Path, index: int) -> None:
     """A rollout worker holds its own copy of the stage."""
     global _WORKER  # noqa: PLW0603 - one stage per worker process
+    # The workers run on the CPU, whatever the host has: the parent keeps the GPU for the update, and the envs
+    # copy the game state to the host every tick. Set before this process starts a backend.
+    jax.config.update("jax_platforms", "cpu")
     _WORKER = Level2Environment(config, run_dir, index)
 
 
@@ -539,6 +543,13 @@ class Level2Environment:
         # Plain arrays, so a worker can send them to the parent.
         return {k: np.asarray(v) for k, v in rows_of.items()}, roll.outcomes
 
+    def close(self) -> None:
+        """Stop the rollout workers, if any started."""
+        if self._pool is not None:
+            self._pool.terminate()
+            self._pool.join()
+            self._pool = None
+
     def _rollouts(
         self, state: _State, step: int, spirit: float
     ) -> list[tuple[dict[str, Any] | None, dict[str, float]]]:
@@ -568,6 +579,8 @@ class Level2Environment:
             self._pool = multiprocessing.get_context("spawn").Pool(
                 self.config.rollout_workers, _worker_init, (self.config, self.run_dir, self.index)
             )
+            # The workers end with this stage, or with the run if nothing closed it before.
+            weakref.finalize(self, self._pool.terminate)
         sent = _State(jax.device_get(state.params), None, state.step, jax.device_get(state.hall))
         pending = self._pool.imap(_play_job, [(sent, step, i, spirit) for i in range(count)])
         while len(out) < count:
