@@ -1414,6 +1414,8 @@ class SchedulerTest(unittest.TestCase):
             self.repo, github=self.gh, claude_bin=str(fake), log_dir=root / "logs", out=io.StringIO()
         )
         self.sched.housekeeping = lambda: None
+        # The real precheck runs the repository's tests: tests that finish runs stub it.
+        self.sched.precheck_failures = lambda run: []
         self.scratch = root / "scratch"
         self.scratch.mkdir()
         self.sched.cfg["scratch_root"] = str(self.scratch)
@@ -1762,9 +1764,11 @@ class SchedulerTest(unittest.TestCase):
         wt = Path(self.tmp.name) / "wt"
         wt.mkdir()
         (wt / "Makefile").write_text("precheck:\n\t@echo 'PASS: a'; echo 'FAIL: b - why'; exit 1\n")
-        self.assertEqual(self.sched.precheck_failures({"key": "k", "worktree": str(wt)}), ["FAIL: b - why"])
+        self.assertEqual(
+            s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)}), ["FAIL: b - why"]
+        )
         (wt / "Makefile").write_text("precheck:\n\t@echo 'PASS: a'\n")
-        self.assertEqual(self.sched.precheck_failures({"key": "k", "worktree": str(wt)}), [])
+        self.assertEqual(s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)}), [])
 
     def test_pr_ready_hand_back_on_a_draft_pr_marks_it_ready(self):
         self.gh.draft_prs = (10,)
