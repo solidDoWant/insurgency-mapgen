@@ -743,6 +743,17 @@ def _play_seats_together(  # noqa: PLR0917
     return [totals[2 * i : 2 * i + 2] for i in range(len(groups))]
 
 
+def _serial_reason(
+    observed: Counts | None, concentrated: Concentration | None, blasts: BlastTally | None, level0: LiveLevel0 | None
+) -> str | None:
+    """Why a call must play in this process, or None when worker processes may play it."""
+    if observed or concentrated or blasts:
+        return "the call collects exam tallies"
+    if level0 is not None and level0.checkpoint is None:
+        return "its level 0 has no pinned checkpoint for a worker to load"
+    return None
+
+
 def play_cell(
     regions: Sequence[SimMap],
     config: Level1Config,
@@ -785,11 +796,7 @@ def play_cell(
         ticker(finished_games * rounds, total_rounds)
 
     results: Iterator[tuple[int, list[tuple[float, float, float]]]]
-    serial_reason = None
-    if observed or concentrated or blasts:
-        serial_reason = "the call collects exam tallies"
-    elif level0 is not None and level0.checkpoint is None:
-        serial_reason = "its level 0 has no pinned checkpoint for a worker to load"
+    serial_reason = _serial_reason(observed, concentrated, blasts, level0)
     if pool is not None and pool.workers > 1 and groups > 1 and serial_reason is not None:
         print(
             f"mapgen: {groups} groups play in this process, not in {pool.workers} workers: {serial_reason}",
