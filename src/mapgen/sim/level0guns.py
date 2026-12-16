@@ -58,8 +58,11 @@ def launcher_values(row: str) -> dict[str, float]:
     values.setdefault("switch_out_time", values["switch_time"])
     if entry["timing"].get("reload_time", {}).get("single_use"):
         values["reload_time"] = 0.0
+    arming = entry["arming"].get("distance", {}).get("value", 0.0)
     return {
         **values,
+        # Units a round flies before it is armed: 0 for a rocket, which explodes on any touch.
+        "arming_distance": float(arming),
         "rounds": float(max(held, 1)),
     }
 
@@ -133,6 +136,38 @@ def with_launcher(g: dict[str, Any], row: str) -> dict[str, Any]:
     }
 
 
+def mixed(
+    rifle: Gun, rows: tuple[str, ...], share: float, key: Any, batch: int
+) -> tuple[GunTables, dict[str, Any], Any, Any]:
+    """The guns of a batch in which a `share` of the episodes play a launcher (one of table `rows`, drawn evenly) and
+    the rest play `rifle`: each episode's own one-row gun table, its gun state (a rifle episode has the launcher keys
+    too, with `armed` unset, so every state has one layout), the episode's catalogue index (0: the rifle, k: row k - 1)
+    and the table rows' arming distances (index 0: the rifle's, 0)."""
+    guns = [rifle, *(launcher_gun(row) for row in rows)]
+    with jax.ensure_compile_time_eval():
+        catalogue = gun_tables(guns)
+        start = {k: jnp.asarray(v) for k, v in gun_state(guns, catalogue, 1, bursting=True).items()}
+        switch = jnp.asarray([0.0, *(launcher_values(row)["switch_time"] for row in rows)], jnp.float32)
+    k_use, k_row = jax.random.split(key)
+    use = jax.random.uniform(k_use, (batch,)) < share
+    pick = jnp.where(use, 1 + jax.random.randint(k_row, (batch,), 0, len(rows)), 0)
+    tables = jax.tree.map(lambda a: jnp.asarray(a)[pick][:, None], catalogue)
+    gun = {k: v[0][pick][:, None] for k, v in start.items()}
+    armed = (pick > 0)[:, None]
+    seconds = switch[pick][:, None]
+    gun = {
+        **gun,
+        "kit": jnp.zeros_like(gun["kit"]),
+        "wait": jnp.where(armed, seconds, gun["wait"]),
+        "out": jnp.ones((batch, 1), jnp.bool_),
+        "armed": armed,
+        "switch_seconds": seconds,
+        "switch_left": seconds,
+    }
+    arming = jnp.asarray([0.0, *(launcher_values(row)["arming_distance"] for row in rows)], jnp.float32)
+    return tables, gun, pick, arming
+
+
 def partial_start(tables: GunTables, g: dict[str, Any], share: float, key: Any, full: Any = None) -> dict[str, Any]:
     """`g` with the clip of a `share` of the episodes drawn uniformly from 1 to the magazine size (`full`, one per
     episode and agent, when each episode has its own table); the bot's estimate starts at the true count."""
@@ -184,9 +219,14 @@ def tick(
             "switch_out_seconds": g["switch_out_seconds"],
             "switch_left": g["switch_left"],
         }
+        if "armed" in g:
+            extra["armed"] = g["armed"]
         g = {k: v for k, v in g.items() if k not in extra}
         was_out = extra["out"][0]
         wanted = was_out if switch is None else jnp.asarray(switch)
+        if "armed" in extra:
+            # In a mix of rifle and launcher episodes, only a launcher episode can put its weapon away.
+            wanted = jnp.where(extra["armed"][0], wanted, was_out)
         firing = firing & was_out & wanted
         reload = reload & was_out & wanted
     one = jnp.ones(1, jnp.bool_)
@@ -228,6 +268,7 @@ def tick(
             "switch_seconds": extra["switch_seconds"],
             "switch_out_seconds": extra["switch_out_seconds"],
             "switch_left": jnp.where(changed, switch_seconds, jnp.maximum(extra["switch_left"][0] - TICK, 0.0))[None],
+            **({"armed": extra["armed"]} if "armed" in extra else {}),
         }
         shots = jnp.where(was_out, shots, 0)
     return kept, shots
@@ -248,6 +289,9 @@ def observe_burst(tables: GunTables, g: dict[str, Any]) -> Any:
 
 def observe_launcher(g: dict[str, Any]) -> tuple[Any, Any]:
     """What the bot knows of its launcher: whether it is out, and whether a switch is still under way."""
+    if "armed" in g:
+        # A rifle episode of a mix shows zeros, so the bot can tell which weapon it plays.
+        return g["out"][0] & g["armed"][0], (g["switch_left"][0] > 0.0) & g["armed"][0]
     return g["out"][0], g["switch_left"][0] > 0.0
 
 
@@ -266,6 +310,7 @@ __all__ = [
     "launcher_recoil",
     "launcher_values",
     "learner_gun",
+    "mixed",
     "observe",
     "observe_burst",
     "observe_launcher",

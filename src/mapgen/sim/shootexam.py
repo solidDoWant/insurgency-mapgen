@@ -103,6 +103,7 @@ def play_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, An
         **scores(played, config.dt),
         **reload_scores(played, config.dt),
         **reload_order_scores(played, config.dt),
+        **level0env.launcher_scores(played, config),
         **level0env.setup_totals(rejected),
         **level0env.fallbacks_by_map(rejected, config),
         **ranges.summarise(ranges.from_rollout(played, config.dt, rejected.fell), config.steps * config.dt, reach=True),

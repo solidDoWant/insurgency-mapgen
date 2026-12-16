@@ -18,6 +18,10 @@ orders: true
 senses: true
 # Bots fall and lose health. With `orders` the network does not read its health: level 0 under level 1 has none.
 falling: true
+# A mix of rifle and launcher episodes in the aim and move-and-shoot stages (docs/dev/sim-trainer.md). Off here: it
+# changes the network input, and level 1 cannot pin a network with the launcher input yet. To train it, uncomment:
+# launcher_mix: [weapon_m203_he+underbarrel_m203_he, weapon_rpg7]
+# launcher_share: 0.25
 ppo_iterations: 5000
 # The stage caps are safety limits: a stage normally ends when its held-out exam stops improving.
 aim_iterations: 10000

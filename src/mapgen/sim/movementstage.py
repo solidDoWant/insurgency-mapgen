@@ -31,7 +31,7 @@ class MovementEnvironment:
     name = LEVEL0_MOVEMENT.name
 
     def __init__(self, config: TrainConfig, run_dir: Path) -> None:
-        self.trainer = Trainer(run_dir, config.model_copy(update={"stage": "movement"}))
+        self.trainer = Trainer(run_dir, config.model_copy(update={"stage": "movement", "launcher_share": 0.0}))
         self.base = jax.random.key(self.trainer.config.seed + 1)
         self._played: level0env.Rollout | None = None
         self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))

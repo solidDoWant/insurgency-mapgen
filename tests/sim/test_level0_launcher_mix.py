@@ -1,0 +1,129 @@
+"""A share of level-0 episodes play a launcher in place of the rifle, and the exam reports launcher diagnostics."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim import level0guns
+from mapgen.sim.launchers import load_table
+from mapgen.sim.level0env import (
+    Level0Config,
+    Level0EnvError,
+    launcher_scores,
+    reset,
+    rollout,
+    scripted_policy,
+    step,
+)
+
+NO_ERROR = {
+    "reaction_time": (0.0, 0.0),
+    "aim_spread": (0.0, 0.0),
+    "tracking_lag": (0.0, 0.0),
+    "decision_noise": (0.0, 0.0),
+}
+ROWS = ("weapon_m203_he+underbarrel_m203_he", "weapon_rpg7")
+BATCH = 64
+STEPS = 60
+
+
+def _config(share: float = 0.25, **extra: Any) -> Level0Config:
+    return Level0Config(
+        batch=BATCH,
+        episode_seconds=STEPS / 10,
+        knob_ranges=NO_ERROR,
+        guns="full",
+        launcher_mix=ROWS,
+        launcher_share=share,
+        map_seeds=1,
+        **extra,
+    )
+
+
+def test_the_share_of_launcher_episodes_follows_the_config() -> None:
+    state, _ = reset(jax.random.key(1), _config(0.25))
+    kind = np.asarray(state.launcher_kind)
+    assert (kind > 0).sum() == 16
+    assert set(kind[kind > 0]) == {1, 2}
+    none, _ = reset(jax.random.key(1), _config(0.0))
+    assert not (np.asarray(none.launcher_kind) > 0).any()
+
+
+def test_a_launcher_episode_plays_the_launcher_and_a_rifle_episode_the_rifle() -> None:
+    config = _config(0.5)
+    state, obs = reset(jax.random.key(2), config)
+    kind = np.asarray(state.launcher_kind)
+    magazine = np.asarray(state.drawn_gun_table.magazine)[:, 0]
+    rifle = level0guns.learner_gun(config.weapon, None)
+    assert (magazine[kind == 0] == rifle.magazine).all()
+    assert (magazine[kind > 0] == 1).all()
+    # The bot reads the launcher inputs: out on a launcher episode, zeros on a rifle episode.
+    assert np.asarray(obs.launcher_out)[kind > 0].all()
+    assert not np.asarray(obs.launcher_out)[kind == 0].any()
+    # The launcher waits its draw time before the first round; the rifle has no wait.
+    switch = level0guns.launcher_values(ROWS[0])["switch_time"]
+    wait = np.asarray(state.gun["wait"])[:, 0]
+    assert wait[kind == 1] == pytest.approx(switch)
+    assert (wait[kind == 0] == 0).all()
+
+
+def test_only_a_launcher_episode_can_put_its_weapon_away() -> None:
+    config = _config(0.5)
+    state, obs = reset(jax.random.key(3), config)
+    kind = np.asarray(state.launcher_kind)
+    for k in range(STEPS):
+        action = scripted_policy(obs, jax.random.key(k))
+        result = step(state, action._replace(fire=jnp.ones_like(action.fire), switch=jnp.zeros_like(action.fire)))
+        state, obs = result.state, result.observation
+    out = np.asarray(state.gun["out"])[:, 0]
+    assert out[kind == 0].all()
+    assert not out[kind > 0].any()
+
+
+def test_a_mix_needs_rows_and_refuses_a_whole_run_launcher() -> None:
+    with pytest.raises(Level0EnvError, match="launcher_mix"):
+        Level0Config(guns="full", launcher_share=0.5)
+    with pytest.raises(Level0EnvError, match="exclusive"):
+        Level0Config(guns="full", launcher="weapon_rpg7", launcher_mix=ROWS)
+    with pytest.raises(Level0EnvError, match="share"):
+        Level0Config(guns="full", launcher_mix=ROWS, launcher_share=1.5)
+
+
+def test_a_stage_with_no_gun_reads_zero_launcher_inputs() -> None:
+    config = Level0Config(batch=4, episode_seconds=1.0, guns="off", launcher_mix=ROWS, map_seeds=1)
+    _, obs = reset(jax.random.key(1), config)
+    assert np.asarray(obs.launcher_out).shape == (4,)
+    assert not np.asarray(obs.launcher_out).any()
+
+
+def test_the_launcher_diagnostics_count_rounds_by_range_and_inside_arming() -> None:
+    config = _config(1.0, rays=0)
+    played = rollout(jax.random.key(4), config, scripted_policy)
+    found = launcher_scores(played, config)
+    kind = np.asarray(played.info.launcher_kind)
+    fired = np.asarray(played.info.fired) > 0
+    rounds = fired & (kind > 0)
+    assert rounds.any()
+    buckets = sum(found[f"launcher_rounds_{n}"] or 0.0 for n in ("close", "mid", "long"))
+    distance = np.asarray(played.info.launcher_range)
+    assert buckets == (rounds & (distance < 3000.0)).sum()
+    arming = load_table()[ROWS[0]]["arming"]["distance"]["value"]
+    expected = (rounds & (kind == 1) & (distance < arming)).sum()
+    assert found["launcher_rounds_inside_arming"] == expected
+    for name in ("close", "mid", "long"):
+        rate = found[f"launcher_hit_rate_{name}"]
+        assert rate is None or 0.0 <= rate <= 1.0
+    plain = Level0Config(batch=4, episode_seconds=1.0, guns="full", map_seeds=1)
+    assert launcher_scores(rollout(jax.random.key(4), plain, scripted_policy), plain) == {}
+
+
+def test_the_same_seed_gives_the_same_launcher_results() -> None:
+    config = _config(0.5)
+    first = launcher_scores(rollout(jax.random.key(5), config, scripted_policy), config)
+    second = launcher_scores(rollout(jax.random.key(5), config, scripted_policy), config)
+    assert first == second

@@ -48,7 +48,9 @@ class PositionalEnvironment(Rehearsing):
         self._scripted = ScriptedReference()
         self.config = config
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
+            (Path(folder) / "config.yaml").write_text(
+                config.model_copy(update={"launcher_share": 0.0}).model_dump_json(), encoding="utf-8"
+            )
             self.trainer = Trainer(
                 Path(folder),
                 lr_decay=config.positional_lr_decay_iterations,
