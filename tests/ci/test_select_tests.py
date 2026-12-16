@@ -127,17 +127,28 @@ def test_a_docs_change_runs_no_simulator_or_solver_stage_on_master() -> None:
         assert st.master_selection(stage, ["docs/user/loop.md", "SPEC.md"]) == []
 
 
+def _stage_of(file: str) -> str:
+    """The one split stage that runs the file; the shards decide it, so tests ask instead of naming a stage."""
+    stages = [s for s in st.SPLIT_STAGES if st._in_stage(file, s)]
+    assert len(stages) == 1, (file, stages)
+    return stages[0]
+
+
 def test_a_change_to_a_module_selects_the_stages_whose_tests_reach_it() -> None:
-    # tests/sim/test_play.py is a `sim-2` file and imports the simulator core.
-    assert "tests/sim/test_play.py" in (st.master_selection("sim-2", ["src/mapgen/sim/core.py"]) or [])
+    # tests/sim/test_play.py imports the simulator core.
+    assert "tests/sim/test_play.py" in (
+        st.master_selection(_stage_of("tests/sim/test_play.py"), ["src/mapgen/sim/core.py"]) or []
+    )
     assert st.master_selection("solve", ["src/mapgen/sim/core.py"]) == []
 
 
-def test_a_sim_file_no_other_stage_takes_belongs_to_the_sim_stage_only() -> None:
+def test_a_sim_file_belongs_to_its_own_stage_only() -> None:
     changed = ["tests/sim/test_core.py"]
-    assert st.master_selection("sim", changed) == ["tests/sim/test_core.py"]
-    assert st.master_selection("sim-2", changed) == []
-    assert st.master_selection("sim-5", changed) == []
+    own = _stage_of("tests/sim/test_core.py")
+    assert st.master_selection(own, changed) == ["tests/sim/test_core.py"]
+    for stage in st.SPLIT_STAGES:
+        if stage != own:
+            assert st.master_selection(stage, changed) == []
 
 
 @pytest.mark.parametrize(
@@ -165,10 +176,10 @@ def test_the_unit_stage_of_a_selective_master_run_gets_the_pull_request_selectio
 
 def test_a_page_a_test_reads_selects_the_tests_that_name_it() -> None:
     changed = ["docs/design/game-mechanics.md"]
-    assert st.master_selection("sim", changed) == [
-        "tests/sim/test_mechanics_inventory.py",
-        "tests/sim/test_theater_values.py",
-    ]
+    picked = {f for stage in st.SPLIT_STAGES for f in st.master_selection(stage, changed) or []}
+    assert {"tests/sim/test_mechanics_inventory.py", "tests/sim/test_theater_values.py"} <= picked
+    for file in ("tests/sim/test_mechanics_inventory.py", "tests/sim/test_theater_values.py"):
+        assert file in (st.master_selection(_stage_of(file), changed) or [])
     assert "tests/build/test_puppet_protocol.py" in st.affected(["docs/dev/puppet-protocol.md"])
 
 
@@ -185,16 +196,18 @@ def test_a_page_no_test_reads_stays_not_code() -> None:
 
 
 def test_a_pull_request_runs_the_split_stage_test_that_imports_a_changed_module() -> None:
-    # tests/sim/test_grenadeexam.py runs in sim-4 and imports the grenade exam itself. Few tests import that
+    # tests/sim/test_grenadeexam.py imports the grenade exam itself. Few tests import that
     # module, so the pull request time budget keeps the file.
-    picked = st.pull_request_selection("sim-4", ["src/mapgen/sim/grenadeexam.py"])
+    stage = _stage_of("tests/sim/test_grenadeexam.py")
+    picked = st.pull_request_selection(stage, ["src/mapgen/sim/grenadeexam.py"])
     assert "tests/sim/test_grenadeexam.py" in picked
-    assert all(st._in_stage(f, "sim-4") for f in picked)
+    assert all(st._in_stage(f, stage) for f in picked)
 
 
 def test_a_pull_request_runs_a_split_stage_test_only_in_its_own_stage() -> None:
     changed = ["src/mapgen/sim/level0env.py"]
-    assert "tests/sim/test_grenadeexam.py" not in st.pull_request_selection("sim-3", changed)
+    other = next(s for s in st.SPLIT_STAGES if s.startswith("sim") and s != _stage_of("tests/sim/test_grenadeexam.py"))
+    assert "tests/sim/test_grenadeexam.py" not in st.pull_request_selection(other, changed)
     assert "tests/sim/test_grenadeexam.py" not in st.affected(changed)
 
 

@@ -4,6 +4,8 @@ import ast
 import re
 from pathlib import Path
 
+from tests.ci import sim_groups
+
 ROOT = Path(__file__).resolve().parents[2]
 
 # Files that change what every stage installs or runs, besides imports.
@@ -15,7 +17,10 @@ PACKAGE_ROOTS = {"mapgen": "src", "mapgen_trace": "packages/mapgen-trace/src"}
 
 
 def makefile_tests(variable: str) -> list[str]:
-    """The test paths a Makefile variable such as SIM_TESTS lists."""
+    """The test paths a Makefile variable such as SIM_TESTS lists; a sharded `SIM_<n>_TESTS` comes from `sim_groups`."""
+    sharded = re.fullmatch(r"SIM_(\d+)_TESTS", variable)
+    if sharded:
+        return sim_groups.group(int(sharded.group(1)), ROOT)
     matches = re.findall(rf"^{variable} (?::=|\+=)[ \t]*(.*)$", (ROOT / "Makefile").read_text(), re.MULTILINE)
     assert matches, variable
     return [path for line in matches for path in line.split()]

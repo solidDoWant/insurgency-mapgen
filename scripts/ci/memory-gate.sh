@@ -34,25 +34,28 @@ shift
 # was split off another, or gave files to one, starts its window again; a stage no run has measured yet
 # plans the highest peak of the stages its files came from. Lower values let stages start together whose
 # real peaks add up past the dind limit; the sidecar then stalls and every stage runs into its hang guard.
+# `sim` and `sim-2` to `sim-11` are sharded by file time (tests/ci/sim_groups.py), so no run measured them. Each plans the highest
+# value above of the stages its files ran in before the shards (a file in no list ran in `sim`), the highest peak any of its
+# files was measured at; tests/ci/test_sim_groups.py checks that every such plan fits the pod. The first runs of the shards replace them.
 # The runs: push-8hkvf, push-bdklr and push-5kkvj (2026-12-13 12:18Z to 16:01Z), the last three after the files moved between stages.
 # docs/dev/ci-fast-lane.md says how to refresh this table.
 expected_mib() {
 	case $1 in
-	sim-4) echo 3136 ;;
+	sim-4) echo 3328 ;;
 	sim-pipeline) echo 3648 ;;
 	sim-slow-2) echo 2496 ;;
-	sim) echo 2560 ;;
-	sim-7) echo 2176 ;;
+	sim) echo 3136 ;;
+	sim-7) echo 3136 ;;
 	sim-slow-3) echo 2304 ;;
-	sim-2) echo 2240 ;;
+	sim-2) echo 3136 ;;
 	sim-slow) echo 2496 ;;
-	sim-8) echo 1536 ;;
-	sim-3) echo 1920 ;;
-	sim-5) echo 1984 ;;
+	sim-8) echo 3136 ;;
+	sim-3) echo 3136 ;;
+	sim-5) echo 3136 ;;
 	sim-10) echo 3328 ;;
-	sim-11) echo 3136 ;;
-	sim-6) echo 2048 ;;
-	sim-9) echo 2752 ;;
+	sim-11) echo 3328 ;;
+	sim-6) echo 3328 ;;
+	sim-9) echo 3328 ;;
 	unit) echo 2368 ;;
 	solve) echo 448 ;;
 	*) echo 0 ;;
@@ -63,21 +66,23 @@ expected_mib() {
 # queue only. Measured on master runs (wall minus queued seconds; `sim-8` on push-bv6xh, the rest on push-5kkvj); a value stays when it is
 # within 2 times of that measurement. `sim-5`, `sim-slow` and `sim-slow-2` hold the estimated times of their files after two
 # files moved between them (measured on a slow node: wall minus queued seconds, then summed); a master run replaces them.
+# `sim` and `sim-2` to `sim-11` are sharded from the file times (tests/ci/sim_groups.py), so each holds 1260 s, the bound the shards
+# plan under (each plans about 1,205 s, the 45 s fixed cost included); tests/ci/test_sim_groups.py bounds the plan and this value.
 # `sim-pipeline` holds the summed times of its files in tests/ci/file_seconds.json.
 expected_seconds() {
 	case $1 in
-	sim-5) echo 1200 ;;
-	sim-8) echo 1175 ;;
-	sim) echo 420 ;;
-	sim-9) echo 667 ;;
-	sim-4) echo 349 ;;
-	sim-2) echo 1230 ;;
-	sim-7) echo 391 ;;
-	sim-6) echo 529 ;;
+	sim-5) echo 1260 ;;
+	sim-8) echo 1260 ;;
+	sim) echo 1260 ;;
+	sim-9) echo 1260 ;;
+	sim-4) echo 1260 ;;
+	sim-2) echo 1260 ;;
+	sim-7) echo 1260 ;;
+	sim-6) echo 1260 ;;
 	sim-slow-3) echo 1130 ;;
-	sim-3) echo 990 ;;
-	sim-10) echo 920 ;;
-	sim-11) echo 405 ;;
+	sim-3) echo 1260 ;;
+	sim-10) echo 1260 ;;
+	sim-11) echo 1260 ;;
 	sim-slow-2) echo 830 ;;
 	sim-pipeline) echo 974 ;;
 	sim-slow) echo 1320 ;;
@@ -96,21 +101,21 @@ expected_seconds() {
 # `insurgency-mapgen-pull-request-` runs from 2026-12-14 04:26Z to 10:05Z. docs/dev/ci-fast-lane.md says how to refresh this table.
 pull_request_mib() {
 	case $1 in
-	sim) echo 2360 ;;
+	sim) echo 3161 ;;
 	sim-4) echo 2823 ;;
-	sim-5) echo 1848 ;;
-	sim-6) echo 1492 ;;
-	sim-7) echo 2204 ;;
+	sim-5) echo 2823 ;;
+	sim-6) echo 2823 ;;
+	sim-7) echo 3161 ;;
 	sim-8) echo 3161 ;;
-	sim-9) echo 812 ;;
-	sim-10) echo 1689 ;;
-	sim-11) echo 1390 ;;
+	sim-9) echo 3161 ;;
+	sim-10) echo 3161 ;;
+	sim-11) echo 3161 ;;
 	sim-pipeline) echo 2653 ;;
 	sim-slow) echo 1719 ;;
 	sim-slow-2) echo 2332 ;;
 	sim-slow-3) echo 2382 ;;
-	sim-2) echo 659 ;;
-	sim-3) echo 594 ;;
+	sim-2) echo 3161 ;;
+	sim-3) echo 3161 ;;
 	unit) echo 2706 ;;
 	*) echo 0 ;;
 	esac
