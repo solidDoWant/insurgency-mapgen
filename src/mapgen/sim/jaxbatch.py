@@ -104,6 +104,7 @@ from mapgen.sim.explosive_use import (
     stand_in_yaw,
     turned_view,
 )
+from mapgen.sim.firesight import backlit, fire_extent, flames_block
 from mapgen.sim.fogsight import master_fog, see_chance
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import HULL_HALF_WIDTH, STANCE_HEIGHTS, drop_damage
@@ -399,6 +400,9 @@ class JaxBatch:
     # The radius of a smoke cloud when an explosives hook throws smoke (`mapgen.sim.jaxexplosives`); its
     # setup sets it and adds the clouds to the state, and `_sight` then lets no line through a cloud.
     smoke_radius: float | None = None
+    # With fire on (`mapgen.sim.jaxexplosives`), the tables by fire kind its setup sets: lifetime in ticks, spread
+    # seconds, start radius and radius. The sight then follows `mapgen.sim.firesight`.
+    fire_sight: tuple[Any, Any, Any, Any] | None = None
     # R x A x A: who saw whom (viewer, then the seen agent) at the last `step`; None before the first.
     sight: Any = None
 
@@ -998,12 +1002,24 @@ class JaxBatch:
             eyes = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
             smoked = smoke_blocks(jnp, eyes, s["smoke_center"], s["smoke_until"], radius=self.smoke_radius, tick=tick)
             candidates = candidates & ~smoked
+        lit: Any = False
+        if self.fire_sight is not None and "fire_start" in s:
+            eyes = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
+            fires = s["fire_start"].size
+            live, radius = fire_extent(
+                jnp, tick, s["fire_start"].reshape(-1), s["fire_kind"].reshape(-1), *self.fire_sight
+            )
+            centres = s["fire_center"].reshape(fires, 3)
+            candidates = candidates & ~flames_block(jnp, eyes, centres, radius, live)
+            burning = (s["flame_until"] > tick).any(-1)
+            lit = backlit(jnp, eyes, s["positions"], centres, radius, live, burning)
         if self._fog is not None:
             eyes = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None]], axis=-1)
             distance = jnp.sqrt(((eyes[None, :, :] - eyes[:, None, :]) ** 2).sum(-1))
             chance = see_chance(jnp, distance, *self._fog)
             draws = jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(FOG_SEED), tick), chance.shape)
-            candidates = candidates & (draws < chance)
+            # A silhouette is seen at any range inside the view distance, with no fog chance.
+            candidates = candidates & ((draws < chance) | (lit & (distance < self._fog[1])))
         if "blind_peak" in s:
             # A blinded agent detects another agent with the chance `1 - strength`. The draws depend on the tick and
             # the agent, so they are the same in every round of a batch.
