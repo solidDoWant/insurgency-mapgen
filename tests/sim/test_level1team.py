@@ -295,3 +295,17 @@ def test_the_team_exam_keeps_a_checkpoint_with_no_level0_record_as_scripted(tmp_
     assert LEVEL0_CHECKPOINT_KEY not in stored
     assert checkpoint_level0(path) == {"source": "scripted"}
     level1team.confirm_fingerprint(path, stored, Level1Config(), None)
+
+
+def test_a_pool_returns_each_games_scores_in_the_serial_game_order() -> None:
+    config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=2, episode_seconds=4.0)
+    sim = load_sim_map(BSP)
+    shipped = level1team.Shipped([sim], [None], config, None, None, True)
+    serial: list[Any] = []
+    pooled: list[Any] = []
+    kwargs: dict[str, Any] = {"share_mode": "none", "games": 16, "tables_for": level1fights._tables}
+    level1team.run([sim], config, scripted_benchmark, games_out=serial, **kwargs)
+    level1team.run([sim], config, scripted_benchmark, workers=2, shipped=shipped, games_out=pooled, **kwargs)
+    assert len(serial) == 8
+    assert len({repr(game) for game in serial}) > 1  # the games differ, so a changed order shows
+    assert pooled == serial

@@ -24,8 +24,10 @@ from __future__ import annotations
 import functools
 import math
 import multiprocessing
-from collections.abc import Iterable, Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
@@ -313,6 +315,49 @@ def _play_task(
     )
 
 
+Game = tuple[list[RoundScore], list[RoundScore]]
+
+
+def _play_pooled(
+    jobs: Sequence[tuple[int, bool, Level1Episode, int, tuple[Task, Task], float]],
+    workers: int,
+    shipped: Shipped,
+    progress: _Progress,
+) -> list[Game | None]:
+    """The games of `jobs` played by `workers` spawn processes, in the order of `jobs`."""
+    played: list[Game | None] = [None] * len(jobs)
+    with ProcessPoolExecutor(
+        min(workers, len(jobs)),
+        mp_context=multiprocessing.get_context("spawn"),
+        initializer=functools.partial(_init_worker, shipped),
+    ) as pool:
+        futures = {pool.submit(_play_task, job): number for number, job in enumerate(jobs)}
+        for future in as_completed(futures):
+            played[futures[future]] = future.result()
+            progress.done()
+    return played
+
+
+def _check_workers(workers: int, shipped: Shipped | None) -> None:
+    if workers < 1:
+        raise ExamError(f"workers must be at least 1, not {workers}")
+    if workers > 1 and shipped is None:
+        raise ExamError("a pool of workers needs `shipped`, what each worker is started with")
+
+
+class _Progress:
+    """Prints `games k/N` and the time left, from the pace so far, to standard error after each game."""
+
+    def __init__(self, total: int) -> None:
+        self.total, self.finished, self.start = total, 0, time.monotonic()
+
+    def done(self) -> None:
+        self.finished += 1
+        elapsed = time.monotonic() - self.start
+        left = elapsed / self.finished * (self.total - self.finished)
+        print(f"team exam: games {self.finished}/{self.total}, about {left:.0f} s left", file=sys.stderr, flush=True)
+
+
 def run(
     regions: Sequence[SimMap],
     config: Level1Config,
@@ -328,17 +373,17 @@ def run(
     benchmark: PolicyFactory = level1exam.scripted_benchmark,
     workers: int = 1,
     shipped: Shipped | None = None,
+    games_out: list[Game] | None = None,
 ) -> dict[str, Any]:
     """The team exam of `policy` trained under `share_mode`: at least `games` games against the benchmark, seat-swapped
     (a setup is two games of `rounds` rounds), at a skill setting of the policy's bots.
 
     With `workers` above 1 the games are played by that many `spawn` processes, each started with `shipped` (the
     regions, config and weights, which `policy`, `tables_for` and the scripted benchmark are made from). The games
-    and seeds are the serial ones, and their rounds are added in the serial order, so the report is the same bytes."""
-    if workers < 1:
-        raise ExamError(f"workers must be at least 1, not {workers}")
-    if workers > 1 and shipped is None:
-        raise ExamError("a pool of workers needs `shipped`, what each worker is started with")
+    and seeds are the serial ones, and their rounds are added in the serial order, so the report is the same bytes.
+    Progress (`games k/N` and the time left) goes to standard error. With `games_out`, the scored rounds of each game
+    (the policy's team, the benchmark's) are appended to it in game order."""
+    _check_workers(workers, shipped)
     Rewards(share_mode=share_mode)  # refuses an unknown mode
     if min(config.team_sizes()) < 2:
         raise ExamError("the team exam needs a team of two or more on each side")
@@ -356,17 +401,14 @@ def run(
             knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
             episode = Level1Episode(knobs, settings)
             jobs.append((group % len(regions), swapped, episode, group_seed, tasks, window_seconds))
-    played: Iterable[tuple[list[RoundScore], list[RoundScore]]]
+    progress = _Progress(len(jobs))
+    played: list[Game | None]
     if workers > 1 and shipped is not None:
-        with ProcessPoolExecutor(
-            min(workers, len(jobs)),
-            mp_context=multiprocessing.get_context("spawn"),
-            initializer=functools.partial(_init_worker, shipped),
-        ) as pool:
-            played = list(pool.map(_play_task, jobs))
+        played = _play_pooled(jobs, workers, shipped, progress)
     else:
-        played = (
-            play_team_game(
+        played = [None] * len(jobs)
+        for number, (index, swapped, episode, group_seed, tasks, window) in enumerate(jobs):
+            played[number] = play_team_game(
                 regions[index],
                 config,
                 policy,
@@ -378,9 +420,11 @@ def run(
                 swapped=swapped,
                 window_seconds=window,
             )
-            for index, swapped, episode, group_seed, tasks, window in jobs
-        )
-    for mine_rounds, their_rounds in played:
+            progress.done()
+    ordered = [game for game in played if game is not None]
+    if games_out is not None:
+        games_out.extend(ordered)
+    for mine_rounds, their_rounds in ordered:
         for scored in mine_rounds:
             add_scored(counts, scored)
         for scored in their_rounds:
