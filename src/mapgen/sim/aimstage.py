@@ -58,7 +58,9 @@ class AimEnvironment(Rehearsing):
         own = config.model_copy(
             update={
                 "bc_steps": cloning,
-                **shooting_gun(config),
+                # The full gun, but the configured episode length: a longer one would cost every aim rollout and
+                # exam more steps, and a magazine still runs dry within it.
+                **{k: v for k, v in shooting_gun(config).items() if k != "episode_seconds"},
                 "bc_plateau_exams": config.aim_bc_plateau_exams,
             }
         )

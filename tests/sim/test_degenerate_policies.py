@@ -413,7 +413,7 @@ def test_the_gate_config_file_keeps_the_scripted_policy_ahead_in_the_move_and_po
             assert scripted > _returns(config, stage, policy) + MARGIN, f"{name}: {policy_name}"
 
 
-AIM_WARM_START_SPREAD_FACTOR = 16.0
+AIM_WARM_START_SPREAD_FACTOR = 12.0
 
 
 @functools.cache
