@@ -272,6 +272,28 @@ def clear_loop_cache() -> None:
         _map_tables_owner.clear()
 
 
+class _InputsMemo:
+    """`_device_inputs` of some owners and `_shapes` of the result, kept while the owners' attributes are the same
+    objects as at the last call: the scan then costs one identity check for each attribute."""
+
+    def __init__(self, owners: Sequence[object]) -> None:
+        self.owners = owners
+        self._seen: list[list[Any]] | None = None
+        self.inputs: list[dict[str, Any]] = []
+        self.shapes: tuple[Any, ...] = ()
+
+    def refresh(self) -> None:
+        seen = [list(vars(owner).values()) for owner in self.owners]
+        old = self._seen
+        if old is not None and all(
+            len(a) == len(b) and all(x is y for x, y in zip(a, b, strict=True)) for a, b in zip(seen, old, strict=True)
+        ):
+            return
+        self.inputs = [_device_inputs(owner) for owner in self.owners]
+        self.shapes = _shapes(self.inputs)
+        self._seen = seen
+
+
 def _is_device_tree(value: Any) -> bool:
     leaves = jax.tree_util.tree_leaves(value)
     return bool(leaves) and all(isinstance(leaf, jax.Array) for leaf in leaves)
@@ -593,14 +615,15 @@ class JaxBatch:
                 return jax.vmap(build(), in_axes=in_axes)(*args)
 
         jitted = jax.jit(bound)
+        memo = _InputsMemo(owners)
 
         def call(*args: Any) -> Any:
-            inputs = [_device_inputs(owner) for owner in owners]
-            key = ("step", name, statics, _shapes((inputs, args)))
+            memo.refresh()
+            key = ("step", name, statics, memo.shapes, _shapes(args))
             fn = _kept_step(key)
             if fn is None:
                 fn = _keep_step(key, jitted)
-            return fn(inputs, *args)
+            return fn(memo.inputs, *args)
 
         return call
 
@@ -685,7 +708,12 @@ class JaxBatch:
 
     @staticmethod
     def _host(state: State) -> State:
-        return {name: np.array(value) for name, value in state.items()}
+        return {name: np.array(value) for name, value in jax.device_get(state).items()}
+
+    @staticmethod
+    def _hosts(*trees: Any) -> Any:
+        """Copy several state trees to writable host arrays with one device transfer."""
+        return jax.tree_util.tree_map(np.array, jax.device_get(trees))
 
     @property
     def time(self) -> float:
@@ -1060,15 +1088,24 @@ class JaxBatch:
         keys = jnp.asarray(self.keys)
         state, sight, _ = self._jit_sense(self.state, self.tick)
         self.sight = sight
+        pending: dict[int, State] = {}  # hook states still on the device, by hook index
+
+        def flush(device_state: State) -> State:
+            """One transfer for the state and every hook state computed since the last one."""
+            host_state, host_own = self._hosts(device_state, pending)
+            for i, own in host_own.items():
+                self.hook_state[i] = own
+            pending.clear()
+            return cast(State, host_state)
+
         for i, hook in enumerate(self.hooks):
             if isinstance(hook, JaxHook):
-                state, own = self._jit_hooks[i](state, self.hook_state[i], sight, keys, self.tick)
-                self.hook_state[i] = self._host(own)
+                state, pending[i] = self._jit_hooks[i](state, self.hook_state[i], sight, keys, self.tick)
             else:
-                self.state = self._host(state)
+                self.state = flush(state)
                 hook(self, np.asarray(sight))
                 state = self.state
-        self.state = self._host(self._jit_finish(state, self.tick))
+        self.state = flush(self._jit_finish(state, self.tick))
 
     def run(
         self,
