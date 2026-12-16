@@ -106,7 +106,7 @@ def test_a_run_refuses_to_resume_from_a_checkpoint_of_the_older_network_layout(t
     (run / trainer.CONFIG_NAME).write_text(CONFIG.model_dump_json(), encoding="utf-8")
     t = trainer.Trainer(run)
     params = _old_params()
-    data = serialization.to_bytes({"params": params, "opt_state": t.bc_optimizer.init(params), "step": 0})
+    data = serialization.to_bytes({"params": params, "opt_state": t.ppo_optimizer.init(params), "step": 0})
     (run / trainer.CHECKPOINT_DIR / "step-00000000.msgpack").write_bytes(data)
     with pytest.raises(trainer.TrainerError, match="another network layout"):
         t.run()

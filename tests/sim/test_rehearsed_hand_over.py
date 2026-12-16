@@ -38,7 +38,7 @@ SMALL = (
     .replace("aim_iterations: 4", "aim_iterations: 1")
     .replace("exam_episodes: 8", "exam_episodes: 4")
     .replace("checkpoint_every: 3", "checkpoint_every: 1")
-    + "aim_bc_steps: 0\nforce_pass: true\nrehearsal_share: 0.5\n"
+    + "force_pass: true\nrehearsal_share: 0.5\n"
 )
 
 

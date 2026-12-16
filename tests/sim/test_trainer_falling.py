@@ -24,7 +24,6 @@ def test_the_environment_and_the_network_input_follow_the_falling_switch(tmp_pat
     trainer = _trainer(tmp_path, falling=falling)
     env = trainer._env(4)
     assert env.falling is falling
-    assert trainer._bc_env().falling is falling
     _, obs = level0env.reset(jax.random.key(1), env)
     assert (obs.health is not None) is falling
     width = features(obs).shape[-1]

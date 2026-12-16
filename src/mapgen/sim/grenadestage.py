@@ -12,9 +12,8 @@ trained the earlier sub-stages; the checkpoint of this stage holds the trunk and
 sub-stages never change here.
 
 The reward counts outcomes only (the blast's damage at the target, less the seconds the grenade lay on the ground).
-A head that starts new is warmed up by behaviour cloning on the scripted throwers; training is then a policy
-gradient with the mean reward of the batch as the baseline. Throws of the four kinds (frag and smoke, open and over
-cover) come in turn.
+Training is a policy gradient with the mean reward of the batch as the baseline. Throws of the four kinds (frag and
+smoke, open and over cover) come in turn.
 
 The exam throws the greedy policy (the mean action) and the scripted throwers on the training and hold-out maps.
 `spread` is the difference between two exams of the same policy with different seeds.
@@ -41,7 +40,6 @@ from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripte
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.trainer import (
     ORDER_FEATURES,
-    STAGE_CLONING,
     TrainConfig,
     Trainer,
     _State,
@@ -89,19 +87,6 @@ def to_action(raw: Any) -> Action:
     )
 
 
-def from_action(action: Action) -> Any:
-    """The network output that gives `action` (the target of behaviour cloning)."""
-    return jnp.stack(
-        [
-            jnp.asarray(action.yaw) / YAW_SCALE,
-            (jnp.asarray(action.pitch) - PITCH_OFFSET) / PITCH_SCALE,
-            (jnp.asarray(action.cook) - COOK_OFFSET) / COOK_SCALE,
-            jnp.asarray(action.underhand).astype(jnp.float32),
-        ],
-        axis=-1,
-    )
-
-
 class ThrowHead(linen.Module):
     """The throw outputs: the trunk's hidden layer and the throw in, the mean of each output and its log-std out."""
 
@@ -130,23 +115,16 @@ class GrenadeEnvironment:
                 Path(folder),
                 lr_decay=config.grenade_lr_decay_iterations,
                 stage_name=LEVEL0_GRENADES.name,
-                cloning=STAGE_CLONING,
             )
         self.train_config: Level0Config = replace(self.trainer.env, batch=config.rollout_episodes, holdout=False)
         self.head = ThrowHead(config.hidden)
-        self.optimizer = optax.chain(
-            optax.clip_by_global_norm(config.max_grad_norm), optax.adam(config.ppo_learning_rate)
-        )
-        # Cloning keeps the constant rate; the policy updates follow the stage's decay from their first iteration.
         self.update_optimizer = optax.chain(
             optax.clip_by_global_norm(config.max_grad_norm),
             optax.adam(self.trainer.ppo_schedule),
         )
         self.base = config.seed + 2
-        self.warm_start_seed = config.seed + 3
         self._sample = jax.jit(self._sampled)
         self._update = jax.jit(self._gradient_step)
-        self._clone = jax.jit(self._clone_step)
         self._greedy = jax.jit(lambda params, x: to_action(self._apply(params, x)[0]))
 
     def _trunk(self, level0: Any, x: Any) -> Any:
@@ -184,15 +162,6 @@ class GrenadeEnvironment:
         count = np.arange(config.batch)
         geometries = (count // len(GRENADES)) % len(GEOMETRIES)
         return grenadeenv.reset(seed, config, geometries.astype(np.int64), (count % len(GRENADES)).astype(np.int64))
-
-    def _clone_step(self, params: Any, opt_state: Any, x: Any, target: Any) -> tuple[Any, Any]:
-        def loss(p: Any) -> Any:
-            mean, _ = self._apply({"level0": params["level0"], "throw": p}, x)
-            return jnp.mean((mean - target) ** 2)
-
-        grads = jax.grad(loss)(params["throw"])
-        updates, opt_state = self.optimizer.update(grads, opt_state, params["throw"])
-        return {"level0": params["level0"], "throw": optax.apply_updates(params["throw"], updates)}, opt_state
 
     def _sampled(self, params: Any, x: Any, key: jax.Array) -> Any:
         mean, log_std = self._apply(params, x)
@@ -241,11 +210,6 @@ class GrenadeEnvironment:
                 return _State(params, self.update_optimizer.init(params["throw"]), 0)
             level0 = self.trainer.params_from_bytes(checkpoint)
         params = {"level0": level0, "throw": self._fresh_head()}
-        opt_state = self.optimizer.init(params["throw"])
-        for index in range(self.trainer.cloning.steps):
-            ep = self._episodes(self.warm_start_seed + index, self.train_config)
-            target = from_action(scripted_policy(ep, 0))
-            params, opt_state = self._clone(params, opt_state, jnp.asarray(features(ep, self.config.orders)), target)
         return _State(params, self.update_optimizer.init(params["throw"]), 0)
 
     def step(self, state: _State, step: int) -> _State:

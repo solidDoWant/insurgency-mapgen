@@ -17,7 +17,6 @@ run-to-run noise. Every result depends on its inputs and the seeds only.
 
 from __future__ import annotations
 
-import sys
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -36,14 +35,12 @@ from mapgen.sim.level0exam import exam_config
 from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix
 from mapgen.sim.shootstage import shooting_gun
 from mapgen.sim.trainer import (
-    STAGE_CLONING,
     TrainConfig,
     Trainer,
     _State,
     level0_checkpoint,
     stage_checkpoint,
     stage_start,
-    warm_up_plateau,
 )
 
 
@@ -53,13 +50,6 @@ class AimEnvironment(Rehearsing):
     def __init__(self, config: TrainConfig) -> None:
         self._scripted = ScriptedReference()
         self.config = config
-        self.warm_up_stop: str | None = None
-        # The stage's own trainer clones for `aim_bc_steps`.
-        cloning = replace(
-            STAGE_CLONING,
-            steps=4 * STAGE_CLONING.steps if config.aim_bc_steps is None else config.aim_bc_steps,
-            plateau_exams=config.aim_bc_plateau_exams,
-        )
         own = config.model_copy(
             update={
                 # The full gun, but the configured episode length: a longer one would cost every aim rollout and
@@ -69,9 +59,7 @@ class AimEnvironment(Rehearsing):
         )
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.yaml").write_text(own.model_dump_json(), encoding="utf-8")
-            self.trainer = Trainer(
-                Path(folder), lr_decay=config.aim_lr_decay_iterations, stage_name=LEVEL0_AIM.name, cloning=cloning
-            )
+            self.trainer = Trainer(Path(folder), lr_decay=config.aim_lr_decay_iterations, stage_name=LEVEL0_AIM.name)
         self.train_config = aimexam.aim_config(self.trainer.env)
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
         self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))
@@ -130,37 +118,12 @@ class AimEnvironment(Rehearsing):
         return level0env.with_tables(drawn[0], tables), drawn[1]
 
     def start(self, checkpoint: bytes | None) -> _State:
-        return stage_start(self.trainer, "aim", checkpoint, self.warm_start)
-
-    def warm_start(self, params: Any) -> Any:
-        """`params` after `aim_bc_steps` cloning steps on the scripted teacher's episodes of every target kind: the
-        stages before aim never show a target, so aim learns to turn to it and fire by cloning, as movement
-        learns to walk the route. A stage resumed from its own checkpoint skips this (`stage_start`)."""
-        trainer = self.trainer
-        steps = trainer.cloning.steps
-        if steps == 0:
-            return params
-        # The trainer's own cloning: scripted episodes, then rounds on the policy's own states.
-        cloned = _State(params, trainer.bc_optimizer.init(params), 0)
-        exams: list[dict[str, Any]] = []
-        every = trainer.config.checkpoint_every if trainer.cloning.plateau_exams else steps
-        while cloned.step < steps:
-            cloned, _, _ = trainer.train_steps(cloned, self.base, min(every, steps - cloned.step))
-            if trainer.cloning.plateau_exams and cloned.step < steps:
-                exams.append({"step": cloned.step, **self.exam(cloned)})
-                reason = warm_up_plateau(exams, trainer.cloning.plateau_exams, steps)
-                if reason is not None:
-                    self.warm_up_stop = f"step {cloned.step}: {reason}"
-                    print(f"trainer: aim cloning stopped at {self.warm_up_stop}", file=sys.stderr)
-                    break
-        # The cloning data and programs are of no use to PPO, which reads none of them.
-        trainer._release_cloning_data()
-        return self._with_initial_noise(cloned.params)
+        return stage_start(self.trainer, "aim", checkpoint, self._with_initial_noise)
 
     def _with_initial_noise(self, params: Any) -> Any:
-        """`params` with the noise of every Gaussian head (the move and the view) at its initial value. The cloning
-        loss reads only the heads' means, so the noise the movement stage's PPO left in them would otherwise reach
-        the aim stage: a view head noisy enough to turn at the limit every tick never finds the target."""
+        """`params` with the noise of every Gaussian head (the move and the view) at its initial value. Without it
+        the noise the movement stage's PPO left in them would reach the aim stage: a view head noisy enough to turn
+        at the limit every tick never finds the target."""
         log_std = params["params"]["log_std"]
         fresh = jnp.full_like(log_std, self.config.initial_log_std)
         return {**params, "params": {**params["params"], "log_std": fresh}}
@@ -256,7 +219,7 @@ class AimEnvironment(Rehearsing):
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in any stage's checkpoint, without training it."""
         params = self.trainer.params_from_bytes(level0_checkpoint(checkpoint))
-        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), self.trainer.cloning.steps + 1))
+        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), 1))
 
     def _benchmark(self, holdout: bool, seed: int) -> dict[str, float]:
         stopping = self._score(aimexam.stop_and_aim_policy, holdout, seed)
@@ -279,10 +242,6 @@ class AimEnvironment(Rehearsing):
                 "scripted": self._scripted.get(split, self._benchmark, holdout, seed, context=stage_context(self)),
                 "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
             }
-        if self.warm_up_stop is not None:
-            # Only the stage's first exam carries the reason, as a resumed run (which skips the warm start) writes it.
-            out["warm_up_stop"] = self.warm_up_stop
-            self.warm_up_stop = None
         return out
 
 

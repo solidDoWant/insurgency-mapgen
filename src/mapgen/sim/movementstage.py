@@ -130,11 +130,11 @@ class MovementEnvironment:
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in any stage's checkpoint, without training it."""
         params = self.trainer.params_from_bytes(level0_checkpoint(checkpoint))
-        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), self.trainer.cloning.steps + 1))
+        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), 1))
 
     def exam(self, state: Any) -> dict[str, Any]:
         trainer = self.trainer
-        entry, self._played = trainer._exam(state, [], spread=False)
+        entry, self._played = trainer._exam(state, [])
 
         def policy(obs: Observation, _key: Any) -> IntentArrays:
             return trainer._intent(state.params, obs)

@@ -86,7 +86,6 @@ SIM_SLOW_TESTS = $(SIM_SLOW_1_TESTS) $(SIM_SLOW_2_TESTS) $(SIM_SLOW_3_TESTS)
 # `sim-slow-2` also runs the curriculum command tests, which play their own short runs, so `sim-pipeline`
 # (2 workers on push, 12 files) keeps only the shared runs of `test_curriculum_run.py`.
 SIM_SLOW_1_TESTS :=
-SIM_SLOW_1_TESTS += tests/sim/test_bc_aim_warm_start.py
 SIM_SLOW_1_TESTS += tests/sim/test_calibrate.py
 SIM_SLOW_1_TESTS += tests/sim/test_level0exam.py
 SIM_SLOW_1_TESTS += tests/sim/test_level1exam.py
@@ -103,7 +102,6 @@ SIM_SLOW_3_TESTS += tests/sim/test_movementstage.py
 SIM_SLOW_3_TESTS += tests/sim/test_network_shape.py
 SIM_SLOW_3_TESTS += tests/sim/test_resim.py
 SIM_SLOW_3_TESTS += tests/sim/test_slide.py
-SIM_SLOW_3_TESTS += tests/sim/test_warm_up_plateau.py
 # The slow solver property tests run in their own stage (`solve`), in parallel with `unit`.
 SOLVE_TESTS := tests/generate/test_solvers.py tests/generate/test_held_territory.py
 # The whole-pipeline tests, the heaviest level-2 and curriculum tests (they only need spare workers: the stage runs alone, last) and the calibration smoke test run in a master-only stage (`sim-pipeline`).

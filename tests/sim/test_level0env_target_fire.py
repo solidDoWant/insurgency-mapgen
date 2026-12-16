@@ -112,7 +112,6 @@ def test_the_trainer_charges_taken_in_the_shooting_stages_only_with_the_switch()
 def test_a_trainer_environment_has_a_firing_target_only_where_there_is_a_gun(tmp_path: Any) -> None:
     on = Trainer(tmp_path, TrainConfig(stage="aim", guns="aim", falling=True, target_fires=True))
     assert on._env(4).target_fires
-    assert on._bc_env().target_fires
     assert on._reward_weights()["taken"] > 0.0
     movement = Trainer(tmp_path / "m", TrainConfig(stage="movement", falling=True, target_fires=True))
     assert not movement._env(4).target_fires

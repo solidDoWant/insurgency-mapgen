@@ -181,7 +181,7 @@ class MoveAndShootEnvironment(Rehearsing):
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in any stage's checkpoint, without training it."""
         params = self.trainer.params_from_bytes(level0_checkpoint(checkpoint))
-        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), self.trainer.cloning.steps + 1))
+        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), 1))
 
     def exam(self, state: _State) -> dict[str, Any]:
         policy = self._policy(state)
