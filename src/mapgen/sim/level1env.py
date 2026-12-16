@@ -1865,29 +1865,14 @@ class Level1Env:
             eyes = np.concatenate(
                 [np.asarray(state["positions"])[..., :2], np.asarray(state["eye_z"])[..., None] + EYE_HEIGHT], axis=-1
             )
-            for r in range(clear.shape[0]):
-                points = np.concatenate([eyes[r], where[r]], axis=0)
-                centers, until = np.asarray(state["smoke_center"])[r], np.asarray(state["smoke_until"])[r]
-                if not fire:
-                    blocked = smoke_blocks(np, points, centers, until, radius=radius, tick=tick)
+            centers_all, until_all = np.asarray(state["smoke_center"]), np.asarray(state["smoke_until"])
+            if fire:
+                clear &= self._fire_clear_of_smoke(eyes, where, centers_all, until_all, radius=radius, tick=tick)
+            else:
+                for r in range(clear.shape[0]):
+                    points = np.concatenate([eyes[r], where[r]], axis=0)
+                    blocked = smoke_blocks(np, points, centers_all[r], until_all[r], radius=radius, tick=tick)
                     clear[r] &= ~blocked[:agents, agents:]
-                    continue
-                key = jax.random.fold_in(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), 1 + r)
-                draws = np.asarray(jax.random.uniform(key, (agents, where.shape[1])))
-                for c in range(where.shape[1]):
-                    covers = ((centers - where[r, c]) ** 2).sum(-1) <= radius**2
-                    open_until = np.where(covers, 0, until)
-                    through = smoke_blocks(
-                        np,
-                        np.concatenate([eyes[r], where[r, c : c + 1]]),
-                        centers,
-                        open_until,
-                        radius=radius,
-                        tick=tick,
-                    )[:agents, agents]
-                    distance = np.linalg.norm(eyes[r] - where[r, c], axis=-1)
-                    hidden = 1.0 - smoked_fire_seen_chance(distance)
-                    clear[r, :, c] &= ~(through & (draws[:, c] < hidden))
         if "blind_peak" in state:
             strength = blind_strength(
                 np,
@@ -1899,6 +1884,26 @@ class Level1Env:
             draws = np.asarray(jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), (agents,)))
             clear &= (draws[None, :] < 1.0 - strength)[..., None]
         return clear
+
+    def _fire_clear_of_smoke(
+        self, eyes: Any, where: Any, centers: Any, until: Any, *, radius: float, tick: int
+    ) -> np.ndarray[Any, Any]:
+        """R x A x C: which eyes see each fire (`where`, R x C x 3) past the clouds (`centers` R x K x 3, `until`
+        R x K) up at `tick`. A cloud holding a fire does not count for it; any other cloud on the sight line
+        hides it with the chance `1 - smoked_fire_seen_chance(range)`. One draw of the tick's seeded key covers
+        every round, eye and fire."""
+        up = (tick < until)[:, None, :] & ~(((centers[:, None] - where[:, :, None]) ** 2).sum(-1) <= radius**2)
+        start = eyes[:, :, None, None, :]  # R x A x 1 x 1 x 3
+        line = where[:, None, :, None, :] - start  # R x A x C x 1 x 3
+        length = np.maximum((line**2).sum(-1), 1e-6)
+        along = np.clip(((centers[:, None, None] - start) * line).sum(-1) / length, 0.0, 1.0)  # R x A x C x K
+        nearest = start + along[..., None] * line
+        near = ((nearest - centers[:, None, None]) ** 2).sum(-1) <= radius**2
+        through = (near & up[:, None]).any(-1)  # R x A x C
+        hidden = 1.0 - smoked_fire_seen_chance(np.sqrt(length[..., 0]))
+        key = jax.random.fold_in(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), 1)
+        draws = np.asarray(jax.random.uniform(key, through.shape))
+        return np.asarray(~(through & (draws < hidden)))
 
     def _grenade_reading(self, team: int, players: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The `Observation.grenade_*` fields of `team`'s players: grenades in sight now and landings heard."""
