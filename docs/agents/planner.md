@@ -111,6 +111,18 @@ When a bug or cost has a suspected cause (a memory or time figure far off what t
 - A code read changes no code, so it is never `status:blocked` behind other work: schedule it now.
 - **Memory cap.** Every Python or benchmark run on the VM goes through `./scripts/agents/pytest-capped.sh` (pytest) or `./scripts/agents/run-capped.sh <command…>` (anything else); never bare `uv run python` or `python` for anything that imports the sim, JAX or the trainer. An uncapped run takes the VM down with every worker.
 
+## Performance rules
+
+Performance is an acceptance criterion. When you write or check an issue on a sim, training, exam or analyzer path, require these (the reason follows each):
+
+- Batch over agents and episodes with numpy/JAX instead of per-tick Python loops: the loop is orders of magnitude slower.
+- Play games across processes when they can't be batched: one process uses one core.
+- Print progress every 30 s in any job that can run longer than a minute: a silent job looks hung.
+- Size default game counts to the statistic they measure: extra games only cost time.
+- Quote measured timings on realistic sizes in the PR body (`## Timings`): toy sizes say nothing about the real run.
+
+The operator's reviewer playbook is outside this repository: ask the operator to add the same rules there.
+
 ## Judgment calls
 
 You may make judgment calls without waiting for the human: ambiguous acceptance criteria, library choices the spec leaves open, sequencing, scope splits, whether a bug-hunt finding must be fixed before the phase closes. Record each one **before** acting on it: product-level and top-level architecture decisions on the `pm:decisions` issue (format above); everything else as a short comment on the affected issue or PR. Prefer reversible choices. Never resolve a judgment call by weakening a `SPEC.md` principle: that requires the human.
