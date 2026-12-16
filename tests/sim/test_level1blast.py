@@ -272,16 +272,13 @@ def test_training_envs_keep_no_blast_damage() -> None:
 
 def test_the_exam_reports_both_blast_numbers_for_the_policy_in_both_seatings(monkeypatch: pytest.MonkeyPatch) -> None:
     reached: list[tuple[bool, bool]] = []
-    real = level1exam._simulate
+    real = level1exam.play_groups
 
-    def spy(*args: Any, **kwargs: Any) -> Any:
-        # (sim_map, config, learner, other, tasks, episode, seed, tables, observed, swapped, ...)
-        blasts = kwargs.get("blasts")
-        if blasts is not None:
-            reached.append((args[9], True))
-        return real(*args, **kwargs)
+    def spy(games: Any) -> Any:
+        reached.extend((game.swapped, True) for game in games if game.blasts is not None)
+        return real(games)
 
-    monkeypatch.setattr(level1exam, "_simulate", spy)
+    monkeypatch.setattr(level1exam, "play_groups", spy)
     config = Level1Config(stage=LEVEL1[1].stage, rounds=2, episode_seconds=2.0, live_grenades=True)
     report = level1exam.run(
         level1exam.scripted_benchmark,

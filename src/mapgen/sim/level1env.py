@@ -196,6 +196,23 @@ class Level0Plug(NamedTuple):
     switches: Level0Switches = Level0Switches()
 
 
+_PLUGGED: dict[int, tuple[Level0Plug, Callable[..., Any]]] = {}
+_PLUGGED_SIZE = 8
+
+
+def _plugged_level0(plug: Level0Plug) -> Callable[..., Any]:
+    """`plug`'s level 0 behind the order rules, with its parameters held fixed. The same plug gives the same
+    function object, so envs built from it share compiled ticks and can step together (`Level0Hook.trace_key`)."""
+    kept = _PLUGGED.get(id(plug))
+    if kept is not None and kept[0] is plug:
+        return kept[1]
+    fn = frozen_level0(under_order_rules(plug.level0), plug.params)
+    _PLUGGED[id(plug)] = (plug, fn)
+    while len(_PLUGGED) > _PLUGGED_SIZE:
+        del _PLUGGED[next(iter(_PLUGGED))]
+    return fn
+
+
 class Level1EnvError(ValueError):
     """A configuration the environment cannot run."""
 
@@ -1142,7 +1159,7 @@ class Level1Env:
             self._level0_hook = Level0Hook(
                 self._policy_hook,
                 LEARNER_TEAM,
-                frozen_level0(under_order_rules(level0.level0), level0.params),
+                _plugged_level0(level0),
                 level0_carry(level0.carry),
                 latency=latency_steps(config.order_latency, TICK),
                 knobs=self.episode.knobs[: self.learners],

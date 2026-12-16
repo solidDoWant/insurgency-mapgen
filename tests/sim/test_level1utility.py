@@ -32,6 +32,7 @@ from mapgen.sim.level1trainer import Demonstrator, Rewards, play_recorded
 from mapgen.sim.level1utility import NO_UTILITY, utility_orders
 from mapgen.sim.ordercontract import UTILITY_DEADLINE
 from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.level1stubs import per_game
 from tests.sim.test_level1env import _config, _region_map, _tables
 from tests.sim.test_level1policy import _two_away
 from tests.sim.test_level1trainer import LEVEL1, _sim
@@ -215,7 +216,7 @@ _ROUTE_RULES = {"safe_drop_is_taken": True, "damaging_drop_is_avoided": True, "o
 
 def _exam(config: Any, monkeypatch: pytest.MonkeyPatch, route_rules: dict[str, bool] | None = None) -> dict[str, Any]:
     """The exam's report, with every cell but the utility orders played by cheap stand-ins."""
-    monkeypatch.setattr(level1exam, "play_group", _stand_in_games)
+    monkeypatch.setattr(level1exam, "play_groups", per_game(_stand_in_games))
     monkeypatch.setattr(level1exam, "play_setup", lambda *a, **k: (np.ones(config.rounds), np.ones(config.rounds)))
     monkeypatch.setattr(level1progress, "progress_under_fire", lambda *a, **k: {})
     cell = {"cases": {}, "rules": route_rules or _ROUTE_RULES}

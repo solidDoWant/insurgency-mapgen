@@ -20,6 +20,7 @@ from mapgen.sim.level1observations import observations
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
+from tests.sim.level1stubs import per_game
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level1Config(stage=LEVEL1_1V1.stage, rounds=6, episode_seconds=3.0)
@@ -96,12 +97,12 @@ def _synthetic_games(  # noqa: PLR0917
 @functools.cache
 def _synthetic(strength: float, warm: float = 0.0) -> bytes:
     # The monkeypatch fixture is per test; apply the stand-in by hand for the cached run.
-    original = level1exam.play_group
-    level1exam.play_group = _synthetic_games
+    original = level1exam.play_groups
+    level1exam.play_groups = per_game(_synthetic_games)  # type: ignore[assignment]
     try:
         return _run(_Strength(strength), _Strength(warm), _Strength(0.0), 120, 60)
     finally:
-        level1exam.play_group = original
+        level1exam.play_groups = original
 
 
 @functools.cache
@@ -250,7 +251,7 @@ def test_the_setup_balance_simulates_each_setup_once_and_credits_the_goal_that_w
 
         return seat_zero_score(tasks), seat_zero_score((tasks[1], tasks[0]))
 
-    monkeypatch.setattr(level1exam, "play_group", _lopsided_games)
+    monkeypatch.setattr(level1exam, "play_groups", per_game(_lopsided_games))
     monkeypatch.setattr(level1exam, "play_setup", stub)
     scripted = level1exam.scripted_benchmark
     report = _load(_run(scripted, scripted, scripted, 6, 6))
@@ -282,7 +283,7 @@ def _lopsided_games(  # noqa: PLR0917
 
 
 def test_a_policy_that_plays_like_its_opponent_scores_half_on_a_lopsided_setup(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(level1exam, "play_group", _lopsided_games)
+    monkeypatch.setattr(level1exam, "play_groups", per_game(_lopsided_games))
     same = level1exam.scripted_benchmark
     cell = level1exam.play_cell(
         [_sim()],
@@ -361,7 +362,7 @@ def test_the_intent_limits_and_the_earlier_intent_error_reach_the_observations(m
         return real(counts, limits, previous)
 
     monkeypatch.setattr(level1exam, "observations", spy)
-    monkeypatch.setattr(level1exam, "play_group", _synthetic_games)
+    monkeypatch.setattr(level1exam, "play_groups", per_game(_synthetic_games))
     limits = {s: {"path_error": 50.0 + i} for i, s in enumerate(level1exam.SETTINGS_SKILLS)}
     earlier = {
         s: {"intent_error": {"path_error": 10.0 + i, "aim_error": 1.0 + i}}

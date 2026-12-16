@@ -75,6 +75,7 @@ from mapgen.sim.level1env import (
     Level1EnvError,
     Level1Episode,
 )
+from mapgen.sim.level1games import step_games
 from mapgen.sim.level1observations import Counts, Recorder, count_round, observations
 from mapgen.sim.level1order import URGENCY_STREAM, GoalOrder
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
@@ -393,46 +394,127 @@ def _simulate(  # noqa: PLR0917
 ) -> Outcome:
     """Play the rounds of one group and return what happened, ready to be scored. With `play_seed` the starts stay
     those of `seed` and the rest of the randomness of the rounds comes from `play_seed` (`Level1Env`)."""
-    config = replace(config, opponents="goals")
-    env = Level1Env(
-        sim_map,
-        config,
-        seed,
-        episode=episode,
-        explosive_tables=tables,
-        play_seed=play_seed,
-        record_blast_damage=blasts is not None,
-        **live_arguments(level0, sim_map),
-    )
-    give_orders(env, tasks, seed)
-    first, second = (other, learner) if swapped else (learner, other)
-    own, enemy = first(env, tasks[0]), second(env, tasks[1])
-    outcome = Outcome(env, *tasks)
-    if blasts is not None:
-        env.blast_watch = blasts.watch(env, OPPONENT_TEAM if swapped else LEARNER_TEAM)
-    mine = tasks[1] if swapped else tasks[0]
-    recorder = None
-    # The level 0 plays the first seat only, so a swapped game has no level-0 output of the policy to record.
-    if observed is not None and not (level0 is not None and swapped):
-        recorder = Recorder(env, OPPONENT_TEAM if swapped else LEARNER_TEAM, mine.kind, mine.area)
-    watch = None if concentrated is None else concentrated.watch(env, OPPONENT_TEAM if swapped else LEARNER_TEAM)
-    while not env.done:
-        a: Action = own(env.observation())
-        b: Action = enemy(env.observation(OPPONENT_TEAM))
-        if watch is not None:
-            watch.before()
-        env.step(a, b)
-        if watch is not None:
-            watch.after()
-        outcome.watch()
-        if recorder is not None:
-            recorder.step()
-    if watch is not None:
-        watch.finish()
-    if observed is not None and recorder is not None:
-        for recording in recorder.recordings():
-            count_round(observed, recording)
-    return outcome
+    game = GameSpec(
+        sim_map, config, learner, other, tasks, episode, seed, tables, observed, swapped, play_seed, concentrated,
+        blasts, level0,
+    )  # fmt: skip
+    live = _LiveGame(game)
+    while not live.env.done:
+        a, b = live.decide()
+        live.env.step(a, b)
+        live.after()
+    live.finish()
+    return live.outcome
+
+
+class GameSpec(NamedTuple):
+    """The arguments of `play_group`, for one group of rounds in one seating."""
+
+    sim_map: SimMap
+    config: Level1Config
+    learner: PolicyFactory
+    other: PolicyFactory
+    tasks: tuple[Task, Task]
+    episode: Level1Episode
+    seed: int
+    tables: ExplosiveTables | None = None
+    observed: Counts | None = None
+    swapped: bool = False
+    play_seed: int | None = None
+    concentrated: Concentration | None = None
+    blasts: BlastTally | None = None
+    level0: LiveLevel0 | None = None
+
+
+class _LiveGame:
+    """One game being played: its env, the two policies and the trackers that watch it. The serial loop of
+    `_simulate` and the lockstep loop of `play_groups` both drive it through `decide` and `after`, so the two read
+    and record the same things in the same order."""
+
+    def __init__(self, game: GameSpec) -> None:
+        self.game = game
+        swapped, tasks = game.swapped, game.tasks
+        config = replace(game.config, opponents="goals")
+        env = Level1Env(
+            game.sim_map,
+            config,
+            game.seed,
+            episode=game.episode,
+            explosive_tables=game.tables,
+            play_seed=game.play_seed,
+            record_blast_damage=game.blasts is not None,
+            **live_arguments(game.level0, game.sim_map),
+        )
+        self.env = env
+        give_orders(env, tasks, game.seed)
+        first, second = (game.other, game.learner) if swapped else (game.learner, game.other)
+        self.own, self.enemy = first(env, tasks[0]), second(env, tasks[1])
+        self.outcome = Outcome(env, *tasks)
+        team = OPPONENT_TEAM if swapped else LEARNER_TEAM
+        if game.blasts is not None:
+            env.blast_watch = game.blasts.watch(env, team)
+        mine = tasks[1] if swapped else tasks[0]
+        self.recorder = None
+        # The level 0 plays the first seat only, so a swapped game has no level-0 output of the policy to record.
+        if game.observed is not None and not (game.level0 is not None and swapped):
+            self.recorder = Recorder(env, team, mine.kind, mine.area)
+        self.watch = None if game.concentrated is None else game.concentrated.watch(env, team)
+
+    def decide(self) -> tuple[Action, Action]:
+        """Both seats' actions for the next step; the damage watch reads the state they act on."""
+        a: Action = self.own(self.env.observation())
+        b: Action = self.enemy(self.env.observation(OPPONENT_TEAM))
+        if self.watch is not None:
+            self.watch.before()
+        return a, b
+
+    def after(self) -> None:
+        if self.watch is not None:
+            self.watch.after()
+        self.outcome.watch()
+        if self.recorder is not None:
+            self.recorder.step()
+
+    def finish(self) -> None:
+        if self.watch is not None:
+            self.watch.finish()
+        if self.game.observed is not None and self.recorder is not None:
+            for recording in self.recorder.recordings():
+                count_round(self.game.observed, recording)
+
+
+def play_groups(
+    games: Sequence[GameSpec],
+) -> list[tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]]:
+    """The games of `play_group`, played in lockstep: at each step every game that is not done builds its
+    observations, calls its two policies, and the device ticks of all of them run together (`step_games`). The
+    result of each game is what `play_group` gives for it, byte for byte. Games on one region step together;
+    games on other regions are stepped as separate sets, so the device calls keep their shapes. Each policy is
+    called once per game and seat."""
+    live = [_LiveGame(game) for game in games]
+    sets: dict[int, list[_LiveGame]] = {}
+    for item in live:
+        sets.setdefault(id(item.game.sim_map), []).append(item)
+    for members in sets.values():
+        while True:
+            running = [m for m in members if not m.env.done]
+            if not running:
+                break
+            decided = [m.decide() for m in running]
+            step_games(
+                [m.env for m in running],
+                [a for a, _ in decided],
+                [b for _, b in decided],
+                [LEARNER_TEAM] * len(running),
+            )
+            for m in running:
+                m.after()
+    results = []
+    for item in live:
+        item.finish()
+        score, kills, deaths = item.outcome.scores()
+        results.append((1.0 - score, deaths, kills) if item.game.swapped else (score, kills, deaths))
+    return results
 
 
 def group_inputs(
@@ -460,6 +542,10 @@ class PlayPool:
     other: PolicyFactory
 
 
+# The most groups (two games each) that play in lockstep at once, which bounds the memory of the live envs.
+LOCKSTEP_GROUPS: Final = 8
+
+
 # What each worker holds, set once when it starts.
 _WORKER: dict[str, Any] = {}
 
@@ -479,20 +565,70 @@ def _start_play_worker(  # noqa: PLR0917
     )  # fmt: skip
 
 
-def _play_group_in_worker(
-    group: int, tables: ExplosiveTables | None, fields: Mapping[int, HullField | None] | None
-) -> list[tuple[float, float, float]]:
+def _play_groups_in_worker(
+    groups: Sequence[int],
+    tables: Mapping[int, ExplosiveTables | None],
+    fields: Mapping[int, HullField | None] | None,
+) -> list[list[tuple[float, float, float]]]:
+    """`groups` played in lockstep; `tables` and `fields` are by region index."""
     w = _WORKER
+    by_index = {id(sim): i for i, sim in enumerate(w["regions"])}
     level0 = None
     if w["checkpoint"] is not None:
         from mapgen.sim.level1pin import played_level0  # noqa: PLC0415 - only a pinned level 0 needs it
 
         by_map = {id(w["regions"][i]): f for i, f in (fields or {}).items()}
         level0 = played_level0(w["checkpoint"])._replace(hull_field_for=lambda sim: by_map.get(id(sim)))
-    return _play_seats(
-        group, w["regions"], w["config"], w["learner"], w["other"], w["skill"], w["settings"], w["seed"],
-        lambda _sim: tables, {} if level0 is None else {"level0": level0},
+    return _play_seats_together(
+        groups, w["regions"], w["config"], w["learner"], w["other"], w["skill"], w["settings"], w["seed"],
+        lambda sim: tables.get(by_index[id(sim)]), {} if level0 is None else {"level0": level0},
     )  # fmt: skip
+
+
+def _seat_games(  # noqa: PLR0917
+    group: int,
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    learner: PolicyFactory,
+    other: PolicyFactory,
+    skill: str,
+    settings: GameSettings,
+    seed: int,
+    tables_for: TablesFor,
+    extra: Mapping[str, Any],
+) -> list[GameSpec]:
+    """The two games of one group, one for each seating, in the order they are played."""
+    sim_map, tasks, group_seed = group_inputs(regions, config, group, seed)
+    learners, opponents = config.team_sizes()
+    games = []
+    for swapped in (False, True):
+        # The knobs are those of the seats in order; the skill setting is the learner's, whichever seat it has.
+        mine, theirs = (
+            skill_knobs(skill, opponents if swapped else learners, group_seed),
+            skill_knobs("mid", learners if swapped else opponents, group_seed + 1),
+        )
+        knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
+        games.append(
+            GameSpec(
+                sim_map,
+                config,
+                learner,
+                other,
+                tasks,
+                Level1Episode(knobs, settings),
+                group_seed,
+                tables_for(sim_map),
+                swapped=swapped,
+                **extra,
+            )
+        )
+    return games
+
+
+def _totals(
+    scored: Sequence[tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]],
+) -> list[tuple[float, float, float]]:
+    return [(float(score.sum()), float(k.sum()), float(d.sum())) for score, k, d in scored]
 
 
 def _play_seats(  # noqa: PLR0917
@@ -507,31 +643,52 @@ def _play_seats(  # noqa: PLR0917
     tables_for: TablesFor,
     extra: Mapping[str, Any],
 ) -> list[tuple[float, float, float]]:
-    """The score, kills and deaths of one group of rounds, once for each seating, in the order they are played."""
-    sim_map, tasks, group_seed = group_inputs(regions, config, group, seed)
-    learners, opponents = config.team_sizes()
-    seats = []
-    for swapped in (False, True):
-        # The knobs are those of the seats in order; the skill setting is the learner's, whichever seat it has.
-        mine, theirs = (
-            skill_knobs(skill, opponents if swapped else learners, group_seed),
-            skill_knobs("mid", learners if swapped else opponents, group_seed + 1),
-        )
-        knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
-        score, k, d = play_group(
-            sim_map,
-            config,
-            learner,
-            other,
-            tasks,
-            Level1Episode(knobs, settings),
-            group_seed,
-            tables_for(sim_map),
-            swapped=swapped,
-            **extra,
-        )
-        seats.append((float(score.sum()), float(k.sum()), float(d.sum())))
-    return seats
+    """The score, kills and deaths of one group of rounds, once for each seating, in the order they are played.
+    Each game is played alone (`play_group`); this is the reference that the lockstep path matches."""
+    games = _seat_games(group, regions, config, learner, other, skill, settings, seed, tables_for, extra)
+    return _totals([play_group(*game[:7], *game[7:10], concentrated=game.concentrated, blasts=game.blasts,
+                               level0=game.level0) for game in games])  # fmt: skip
+
+
+def _chunks(groups: int, size: int) -> list[range]:
+    return [range(start, min(start + size, groups)) for start in range(0, groups, size)]
+
+
+def _play_seats_each(  # noqa: PLR0917
+    groups: Sequence[int],
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    learner: PolicyFactory,
+    other: PolicyFactory,
+    skill: str,
+    settings: GameSettings,
+    seed: int,
+    tables_for: TablesFor,
+    extra: Mapping[str, Any],
+) -> list[list[tuple[float, float, float]]]:
+    return [_play_seats(g, regions, config, learner, other, skill, settings, seed, tables_for, extra) for g in groups]
+
+
+def _play_seats_together(  # noqa: PLR0917
+    groups: Sequence[int],
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    learner: PolicyFactory,
+    other: PolicyFactory,
+    skill: str,
+    settings: GameSettings,
+    seed: int,
+    tables_for: TablesFor,
+    extra: Mapping[str, Any],
+) -> list[list[tuple[float, float, float]]]:
+    """`_play_seats` for each of `groups`, with all their games played in lockstep (`play_groups`)."""
+    games = [
+        game
+        for group in groups
+        for game in _seat_games(group, regions, config, learner, other, skill, settings, seed, tables_for, extra)
+    ]
+    totals = _totals(play_groups(games))
+    return [totals[2 * i : 2 * i + 2] for i in range(len(groups))]
 
 
 def play_cell(
@@ -550,6 +707,7 @@ def play_cell(
     blasts: BlastTally | None = None,
     level0: LiveLevel0 | None = None,
     pool: PlayPool | None = None,
+    lockstep: bool = True,
 ) -> dict[str, float]:
     """At least `games` games of `learner` against `other` at a skill setting: win points, games, kills and deaths.
     Each setup is played as a pair, once with each seating, so the games come in twos of `rounds` rounds.
@@ -557,7 +715,10 @@ def play_cell(
 
     With a `pool` of two or more workers the groups are played in worker processes and added up in group order, the
     order of the serial loop, so the result is the same bytes; `learner` and `other` are then not called here (the
-    pool names them again for the workers)."""
+    pool names them again for the workers).
+
+    The games of up to `LOCKSTEP_GROUPS` groups play in lockstep (`play_groups`), in this process or in each
+    worker, which gives the same bytes as playing each alone; `lockstep=False` plays them one at a time."""
     rounds = config.rounds
     points = kills = deaths = 0.0
     groups = math.ceil(games / (2 * rounds))
@@ -586,9 +747,11 @@ def play_cell(
             extra["blasts"] = blasts
         if level0 is not None:
             extra["level0"] = level0
+        play = _play_seats_together if lockstep else _play_seats_each
         results = (
-            _play_seats(g, regions, config, learner, other, skill, settings, seed, tables_for, extra)
-            for g in range(groups)
+            seats
+            for chunk in _chunks(groups, LOCKSTEP_GROUPS)
+            for seats in play(chunk, regions, config, learner, other, skill, settings, seed, tables_for, extra)
         )
     played = 0
     for group, seats in enumerate(results):
@@ -625,10 +788,11 @@ def _pooled_groups(  # noqa: PLR0917
     checkpoint = None if level0 is None else level0.checkpoint
     index = {id(sim): i for i, sim in enumerate(regions)}
     jobs = []
-    for group in range(groups):
-        sim_map = group_inputs(regions, config, group, seed)[0]
-        field = None if level0 is None else {index[id(sim_map)]: level0.hull_field_for(sim_map)}
-        jobs.append((group, tables_for(sim_map), field))
+    for chunk in _chunks(groups, min(LOCKSTEP_GROUPS, math.ceil(groups / pool.workers))):
+        maps = [group_inputs(regions, config, group, seed)[0] for group in chunk]
+        tables = {index[id(sim_map)]: tables_for(sim_map) for sim_map in maps}
+        field = None if level0 is None else {index[id(m)]: level0.hull_field_for(m) for m in maps}
+        jobs.append((chunk, tables, field))
     context = multiprocessing.get_context("spawn")
     with worker_pool(
         ProcessPoolExecutor,
@@ -637,9 +801,9 @@ def _pooled_groups(  # noqa: PLR0917
         initializer=_start_play_worker,
         initargs=(regions, config, pool, skill, settings, seed, checkpoint),
     ) as executor:
-        futures = [executor.submit(_play_group_in_worker, *job) for job in jobs]
+        futures = [executor.submit(_play_groups_in_worker, *job) for job in jobs]
         for future in futures:
-            yield future.result()
+            yield from future.result()
 
 
 def setup_balance(
