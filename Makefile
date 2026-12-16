@@ -410,6 +410,7 @@ SIM_11_TESTS += tests/sim/test_dropfall.py
 SIM_11_TESTS += tests/sim/test_hullfall.py
 SIM_11_TESTS += tests/sim/test_trainer_falling.py
 SIM_11_TESTS += tests/sim/test_ladder_fall_count.py
+SIM_11_TESTS += tests/sim/test_ladder_metrics.py
 SIM_11_TESTS += tests/sim/test_ladder_heading.py
 SIM_11_TESTS += tests/sim/test_ladder_observation.py
 SIM_11_TESTS += tests/sim/test_ladderallowance.py
