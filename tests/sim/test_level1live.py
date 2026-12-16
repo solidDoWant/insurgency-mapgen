@@ -263,3 +263,34 @@ def test_the_setup_balance_prints_how_many_of_its_groups_it_has_played(
     lines = [x for x in capsys.readouterr().err.splitlines() if "setup balance groups played" in x]
     assert lines[0].endswith("0 of 6")
     assert lines[-1].endswith("5 of 6")
+
+
+def _balance(workers: int, calls: list[str] | None = None) -> bytes:
+    def tables_for(sim_map: Any) -> Any:
+        if calls is not None:
+            calls.append(sim_map.map_name)
+        return _tables()
+
+    result = level1exam.setup_balance(
+        level1exam.scripted_benchmark,
+        [_region_map()],
+        CONFIG,
+        settings=GameSettings(),
+        games=6,
+        seed=level1exam.EXAM_SEED,
+        tables_for=tables_for,
+        workers=workers,
+        makers={"scripted_benchmark": _scripted_maker},
+    )
+    return dumps(result)
+
+
+def test_the_setup_balance_over_two_workers_gives_the_bytes_of_one_process() -> None:
+    assert _balance(2) == _balance(1)
+
+
+def test_the_tables_of_a_region_are_built_once_for_all_groups_of_a_pooled_setup_balance() -> None:
+    calls: list[str] = []
+    _balance(2, calls)
+    # Six groups, one region: one build, however many tasks the workers play.
+    assert len(calls) == 1
