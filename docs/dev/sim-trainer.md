@@ -458,7 +458,7 @@ The reward counts outcomes only: the share of the blast's damage that reaches th
 
 The stage passes (`level0-5-grenades` in `mapgen.sim.curriculum`) when, for each thrown kind and geometry on the hold-out maps:
 
-- the share of throws that go off within 150 units of the target is at least the scripted thrower's;
+- the share of throws that go off within `grenadeenv.SUCCESS_RADIUS` (281.25 units: where a frag still deals 100 health) of the target is at least the scripted thrower's;
 - the mean distance of the blast to the target is at most the scripted thrower's;
 - the mean seconds on the ground before the blast are at most the scripted thrower's;
 
