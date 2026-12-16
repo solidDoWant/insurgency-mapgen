@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from mapgen.cli import main
-from mapgen.report import site
+from mapgen.report import player, site
 from mapgen.report.dashboard import natural_key
 from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, validate_light
 from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS, TERRAIN_KINDS, curriculum_json
@@ -773,3 +773,26 @@ def test_a_regression_in_a_side_metric_is_marked_on_its_card_but_not_in_the_stri
     strip = re.findall(r'<a class="tl-node[^"]*regression[^"]*"[^>]*href="#ckpt-(\d+)"', html)
     assert "1000" in cards
     assert "1000" not in strip
+
+
+def test_timeline_play_mark_links_to_the_player_only_for_steps_with_a_replay(tmp_path: Path) -> None:
+    folder = tmp_path / "run"
+    shutil.copytree(FIXTURE, folder)
+    ticks = 5
+    document = {
+        "step": 4000,
+        "time_step": 0.1,
+        "bot": [[[float(t), 0.0, 0.0] for t in range(ticks)]],
+        "target_track": [[[4.0, 0.0, 0.0] for _ in range(ticks)]],
+        "route_points": [[[4.0, 0.0, 0.0] for _ in range(ticks)]],
+        "hits": [[0] * ticks],
+    }
+    (folder / "replays" / "step-00004000.json").write_text(json.dumps(document), encoding="utf-8")
+    exam_steps = [e["step"] for e in json.loads(_text(folder / "exams.json"))["exams"]]
+    assert 4000 in exam_steps
+    assert len(exam_steps) > 1
+    out = tmp_path / "site"
+    site.write_site(folder, out)
+    html = _text(out / "checkpoints.html")
+    plays = re.findall(r'<a class="tl-play"[^>]*href="([^"]+)" title="Watch this checkpoint\'s replay"', html)
+    assert plays == [player.link(4000)]

@@ -16,11 +16,12 @@ import ast
 import hashlib
 import json
 import os
-import tempfile
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import mapgen
+from mapgen.atomic import write_bytes_atomic
+from mapgen.hashing import file_sha256
 
 CACHE_DIR_ENV = "MAPGEN_CACHE_DIR"
 NO_CACHE_ENV = "MAPGEN_NO_CACHE"
@@ -65,9 +66,7 @@ def store(cache: Path, key: str, data: bytes) -> None:
     target = _entry(cache, key)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False, suffix=".tmp") as stream:
-            stream.write(data)
-        Path(stream.name).replace(target)
+        write_bytes_atomic(target, data)
     except OSError:
         # A cache that can't be written only costs time on the next run.
         return
@@ -137,7 +136,7 @@ def code_hash(module_file: Path) -> str:
     for path in sorted(sources.values(), key=_label):
         digest.update(_label(path).encode())
         digest.update(b"\0")
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+        digest.update(bytes.fromhex(file_sha256(path)))
     return digest.hexdigest()
 
 

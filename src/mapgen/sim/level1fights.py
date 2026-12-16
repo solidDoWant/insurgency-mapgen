@@ -37,6 +37,7 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import STOCK_MAPS, sample_regions, shared_sources
 from mapgen.sim.screen import load_sim_map
+from mapgen.stats import quantile
 
 SCHEMA_NAME: Final = "level1_fight_lengths"
 SCHEMA_VERSION: Final = 3
@@ -81,7 +82,8 @@ def contact_to_end_seconds(rec: Recording) -> float | None:
 
 def percentile(values: Sequence[float], q: float = PERCENTILE) -> float:
     """The `q`-th percentile by linear interpolation (numpy), 0 for no values."""
-    return float(np.percentile(np.asarray(values, np.float64), q)) if values else 0.0
+    result = quantile(values, q / 100.0)
+    return 0.0 if result is None else result
 
 
 def measure(

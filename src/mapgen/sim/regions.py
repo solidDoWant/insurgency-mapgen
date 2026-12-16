@@ -30,11 +30,10 @@ import itertools
 import json
 import logging
 import multiprocessing
-import os
 import re
+import sys
 import time
-import warnings
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -44,6 +43,7 @@ import networkx as nx
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.atomic import write_bytes_atomic
 from mapgen.corpus.roles import STOCK_MAPS, WORKSHOP_MAPS
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import setuptiming
@@ -507,6 +507,7 @@ def _sample(
     max_areas: int = MAX_AREAS,
     min_height_span: float = 0.0,
     split_maps: Collection[str] = (),
+    cover_ladders: bool = False,
 ) -> tuple[Region, ...]:
     """`count` regions, drawn with `seed`: from the maps outside the held-out set for training, from the
     held-out maps alone when `holdout` is true. `held_out` defaults to the calibration's held-out maps.
@@ -514,6 +515,9 @@ def _sample(
     Each region has at least `min_height_span` units between its lowest and highest area centre.
     The maps in `split_maps` are split by ladder instead (`split_anchors`): such a map gives regions to both
     sides, and the regions of the two sides share no area.
+    With `cover_ladders` on a training draw, every ladder of the training side that no drawn region holds gets one
+    more region, added after the drawn ones in the order of map name and ladder; more than `MAX_LADDER_REGIONS`
+    added regions is an error.
     Raises `RegionError` when no region of the side of the split can be found."""
     if count < 1:
         raise RegionError("count must be at least 1")
@@ -563,36 +567,122 @@ def _sample(
                 break
         else:
             raise RegionError(f"no region of at least {min_height_span} units of height found in {TRIES} tries")
+    regions += _ladder_regions(
+        sources,
+        names,
+        regions,
+        side_areas,
+        cover=cover_ladders and not holdout,
+        radius=radius,
+        max_areas=max_areas,
+        min_height_span=min_height_span,
+    )
     return _complete_all(sources, regions)
 
 
-# The sources the worker processes of `_complete_all` read; set before they fork, so no source is pickled.
-_WORKER_SOURCES: Mapping[str, RegionSource] = {}
-# A set is built by several processes when it has at least this many regions with a collision mesh.
-POOL_MIN_REGIONS: Final = 4
-POOL_MAX_WORKERS: Final = 8
+# The most regions that covering the ladders may add to a draw.
+MAX_LADDER_REGIONS: Final = 64
 
 
-def _complete_one(shape: Region) -> Region:
-    return _complete(_WORKER_SOURCES[shape.map_name], shape)
+def _training_ladders(source: RegionSource, name: str, side: Sequence[int] | None) -> list[tuple[int, int]]:
+    """The ladders of one map's training side as sorted pairs of area ids. On a map split by ladder (`side` is its
+    training anchors), only the ladders the split keeps for training, with both ends among the anchors."""
+    found = {
+        (min(a, b), max(a, b))
+        for a, b, data in source._graph.edges(data=True)
+        if data.get("kind") == "ladder" and (side is None or (a in side and b in side))
+    }
+    return sorted(found)
+
+
+def _holds_ladder(region: Region, name: str, low: int, high: int) -> bool:
+    if region.map_name != name or low not in region.area_ids or high not in region.area_ids:
+        return False
+    pair = (region.area_ids.index(low), region.area_ids.index(high))
+    return region.edge_kinds.get(pair) == "ladder"
+
+
+def _ladder_regions(
+    sources: Mapping[str, RegionSource],
+    names: Sequence[str],
+    drawn: Sequence[Region],
+    side_areas: Mapping[str, list[int]],
+    *,
+    cover: bool,
+    radius: float,
+    max_areas: int,
+    min_height_span: float,
+) -> list[Region]:
+    """One region around each training ladder that no region of `drawn` holds, in the order of map name and area
+    ids; none when `cover` is off. A ladder no region can hold (the cap on areas cuts it off) is left out and
+    counted in the log."""
+    if not cover:
+        return []
+    added: list[Region] = []
+    available = held = 0
+    for name in names:
+        side = side_areas.get(name)
+        for low, high in _training_ladders(sources[name], name, side):
+            available += 1
+            if any(_holds_ladder(r, name, low, high) for r in drawn):
+                held += 1
+                continue
+            source = sources[name]
+            for anchor, other in ((low, high), (high, low)):
+                if not source._graph.has_edge(anchor, other):
+                    continue
+                region = _region(source, name, anchor, radius, max_areas, must_keep=(other,))
+                if (
+                    region is not None
+                    and _holds_ladder(region, name, low, high)
+                    and region.height_span >= min_height_span
+                ):
+                    added.append(region)
+                    break
+            else:
+                available -= 1
+    if len(added) > MAX_LADDER_REGIONS:
+        raise RegionError(
+            f"covering every training ladder needs {len(added)} more regions, over the limit of {MAX_LADDER_REGIONS}"
+        )
+    _LOG.info(
+        "training ladders: %d available, %d held by the drawn regions, %d regions added", available, held, len(added)
+    )
+    return added
+
+
+def training_ladder_total(
+    sources: Mapping[str, RegionSource],
+    *,
+    split_maps: Collection[str] = (),
+    held_out: Collection[str] | None = None,
+    radius: float = RADIUS,
+) -> int:
+    """The number of ladders on the training side of `sources`: what `cover_ladders` can reach."""
+    held = held_out_maps() if held_out is None else frozenset(held_out)
+    split = frozenset(split_maps)
+    side = {n: split_anchors(sources[n], n, radius, holdout=False) for n in sorted(split & set(sources))}
+    names = sorted([n for n in sources if n not in split and n not in held] + [n for n, ids in side.items() if ids])
+    return sum(len(_training_ladders(sources[n], n, side.get(n))) for n in names)
+
+
+def ladder_counts(regions: Sequence[Region]) -> tuple[int, int]:
+    """For a set of regions: the number of distinct ladders they hold and the regions that hold one."""
+    keys = {
+        (r.map_name, tuple(sorted((r.area_ids[i], r.area_ids[j]))))
+        for r in regions
+        for (i, j), kind in r.edge_kinds.items()
+        if kind == "ladder"
+    }
+    return len(keys), sum(any(k == "ladder" for k in r.edge_kinds.values()) for r in regions)
 
 
 def _complete_all(sources: Mapping[str, RegionSource], shapes: list[Region]) -> tuple[Region, ...]:
-    """`_complete` of each drawn shape, in draw order. A big set with a mesh is spread over processes: the draw
-    is finished before, and `map` keeps the order, so the regions are the same as when built one by one."""
-    workers = min(POOL_MAX_WORKERS, len(shapes), os.cpu_count() or 1)
-    if workers < 2 or len(shapes) < POOL_MIN_REGIONS or any(sources[r.map_name].mesh is None for r in shapes):
-        return tuple(_complete(sources[r.map_name], r) for r in shapes)
-    global _WORKER_SOURCES  # noqa: PLW0603 - read by the forked workers
-    _WORKER_SOURCES = sources
-    try:
-        with warnings.catch_warnings():
-            # The fork warning is about threads of this process; the workers use only numpy and the ray caster.
-            warnings.simplefilter("ignore", DeprecationWarning)
-            with worker_pool(ProcessPoolExecutor, workers, mp_context=multiprocessing.get_context("fork")) as pool:
-                return tuple(pool.map(_complete_one, shapes))
-    finally:
-        _WORKER_SOURCES = {}
+    """`_complete` of each drawn shape, in draw order, in this process. Measured on `ministry_coop` with its
+    collision mesh (a fresh process each, seconds), two spawn workers never beat one process: 64 regions 3.8 against
+    6.2, 128 regions 6.4 against 9.1, 256 regions 10.2 against 13.0. A fork is not an option: this process may already
+    hold JAX threads, which a fork would copy."""
+    return tuple(_complete(sources[r.map_name], r) for r in shapes)
 
 
 _MEMO: dict[str, tuple[Region, ...]] = {}
@@ -686,6 +776,7 @@ def sample_regions(
     min_height_span: float = 0.0,
     cache: Path | None = None,
     split_maps: Collection[str] = (),
+    cover_ladders: bool = False,
 ) -> tuple[Region, ...]:
     """`_sample` with a memory of what it drew: the same inputs return the regions already drawn in this
     process, or those saved in the `cache` folder, and a changed source, count, seed, split or limit draws
@@ -696,6 +787,8 @@ def sample_regions(
     inputs = [names, [sources[n].digest for n in names], count, seed, holdout, sorted(held), radius, max_areas]
     if split_maps:
         inputs.append([sorted(split_maps), SPLIT_HOLDOUT_SHARE])
+    if cover_ladders and not holdout:
+        inputs.append(["cover_ladders", MAX_LADDER_REGIONS])
     key = hashlib.sha256(json.dumps([*inputs, min_height_span, CACHE_VERSION]).encode()).hexdigest()
     if key in _MEMO:
         return _MEMO[key]
@@ -716,12 +809,11 @@ def sample_regions(
                 max_areas=max_areas,
                 min_height_span=min_height_span,
                 split_maps=split_maps,
+                cover_ladders=cover_ladders,
             )
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_suffix(".tmp")
-            temporary.write_bytes(_encode(regions, key))
-            temporary.replace(path)
+            write_bytes_atomic(path, _encode(regions, key))
     _MEMO[key] = regions
     return regions
 
@@ -798,7 +890,11 @@ def shared_sources(
     process: every caller gets the same sources, which nothing changes but their cache of cast sight lines."""
     key = ("exported" if exported else "corpus", str(folder.resolve()), tuple(sorted(names)))
     if key not in _SOURCES:
+        # Reading the maps and their collision meshes takes minutes on a big map and prints nothing else.
+        print(f"loading {len(names)} map(s) from {folder} (this takes a while)", file=sys.stderr, flush=True)
+        started = time.monotonic()
         _SOURCES[key] = (load_exported_sources if exported else load_sources)(folder, names)
+        print(f"loaded the maps in {time.monotonic() - started:.0f} s", file=sys.stderr, flush=True)
     return dict(_SOURCES[key])
 
 

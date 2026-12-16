@@ -24,6 +24,47 @@ def load(name: str, file: str) -> ModuleType:
 precheck = load("precheck", "precheck.py")
 model_hashes = load("model_hashes", "model-hashes.py")
 
+def test_precheck_accepts_a_timings_section_with_a_measured_time() -> None:
+    assert precheck.has_measured_timings("## Summary\nx\n## Timings\nstep_games 3.98 s vs 12 ms\n## Other\n")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "## Summary\nit took 3.98 s\n",
+        "## Timings\nfaster than before\n",
+        "## Timings\n\n## Other\n3.98 s\n",
+        "## Timings\nran 3 tests\n",
+        "## Timings\n3.98 s\n",
+        "",
+    ],
+)
+def test_precheck_rejects_a_body_without_a_measured_timings_section(body: str) -> None:
+    assert not precheck.has_measured_timings(body)
+
+
+def test_precheck_accepts_a_crlf_body_with_a_measured_timings_section() -> None:
+    body, _reason = precheck.read_pr_body(0, "## Summary\r\nx\r\n## Timings\r\nstep_games: 3.98 s\r\n", "")
+    assert body is not None
+    assert precheck.has_measured_timings(body)
+
+
+@pytest.mark.parametrize("unit", ["second", "seconds", "minute", "minutes", "hour", "hours", "ms", "min", "h"])
+def test_precheck_accepts_every_spelling_of_a_time_unit(unit: str) -> None:
+    assert precheck.has_measured_timings(f"## Timings\nstartup: 1 {unit}\n")
+
+
+def test_precheck_skips_with_gh_stderr_when_gh_pr_view_fails() -> None:
+    body, reason = precheck.read_pr_body(1, "", "error connecting to api.github.com\n")
+    assert body is None
+    assert "error connecting to api.github.com" in reason
+
+
+def test_precheck_says_no_open_pr_when_the_branch_has_none() -> None:
+    body, reason = precheck.read_pr_body(1, "", 'no pull requests found for branch "x"\n')
+    assert body is None
+    assert reason == "no open PR yet"
+
 
 def test_model_hashes_adds_the_current_version_and_keeps_older_ones(tmp_path: Path) -> None:
     sim = tmp_path / "sim"

@@ -259,6 +259,7 @@ from mapgen.build.measure_stance import StanceError, StanceTicks
 from mapgen.build.measure_suppression import FIELDS as SUPPRESSION_FIELDS
 from mapgen.build.measure_suppression import KINDS as SUPPRESSION_KINDS
 from mapgen.build.measure_suppression import Suppression, SuppressionError
+from mapgen.stats import median
 
 SCHEMA_VERSION = 33
 STEP_NAMES = (
@@ -705,9 +706,6 @@ def _yes_no(values: list[bool]) -> str | None:
 def _slide_row(key: tuple[str, str, str], weapon_class: str, tries: list[_SlideTry]) -> dict[str, object]:
     slid = [t for t in tries if t.slid]
 
-    def median(values: list[float]) -> float | None:
-        return round(statistics.median(values), 4) if values else None
-
     longest = max((len(t.speeds) for t in slid), default=0)
     return {
         "variant": key[0],
@@ -716,13 +714,13 @@ def _slide_row(key: tuple[str, str, str], weapon_class: str, tries: list[_SlideT
         "class": weapon_class,
         "tries": len(tries),
         "slid": len(slid),
-        "distance": median([t.distance for t in slid]),
-        "seconds": median([t.seconds for t in slid]),
-        "start_speed": median([t.start_speed for t in slid]),
-        "end_speed": median([t.end_speed for t in slid]),
-        "speeds": [median([t.speeds[i] for t in slid if i < len(t.speeds)]) for i in range(longest)],
-        "eye": median([t.eye for t in slid]),
-        "crouch_eye": median([t.crouch_eye for t in slid]),
+        "distance": _median([t.distance for t in slid]),
+        "seconds": _median([t.seconds for t in slid]),
+        "start_speed": _median([t.start_speed for t in slid]),
+        "end_speed": _median([t.end_speed for t in slid]),
+        "speeds": [_median([t.speeds[i] for t in slid if i < len(t.speeds)]) for i in range(longest)],
+        "eye": _median([t.eye for t in slid]),
+        "crouch_eye": _median([t.crouch_eye for t in slid]),
         "stance_end": _one([t.stance_end for t in slid]),
         "fires": _yes_no([t.shots > 0 for t in slid if t.shots is not None]),
         "aims": _yes_no([t.aim == 1 for t in slid if t.aim is not None]),
@@ -781,7 +779,8 @@ class _RackTry:
 
 
 def _median(values: list[float]) -> float | None:
-    return round(statistics.median(values), 4) if values else None
+    middle = median(values)
+    return None if middle is None else round(middle, 4)
 
 
 def _rack_row(key: tuple[str, str, str], weapon_class: str, tries: list[_RackTry]) -> dict[str, object]:
@@ -1559,7 +1558,7 @@ class _Weapons:
             self.cycles.setdefault(weapon, []).append(_positive(fields, "cycle", MAX_CYCLE))
 
     def _median(self, table: Mapping[tuple[str, str], list[float]], key: tuple[str, str]) -> float | None:
-        return statistics.median(table[key]) if key in table else None
+        return median(table[key]) if key in table else None
 
     def chamber(self, weapon: str) -> tuple[float | None, str | None]:
         """The chamber seconds of ``weapon``, or None and the reason it has none."""

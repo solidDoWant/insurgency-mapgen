@@ -12,9 +12,7 @@ not depend on where it was stopped.
 from __future__ import annotations
 
 import json
-import os
 import statistics
-import tempfile
 import threading
 import time
 import warnings
@@ -32,6 +30,7 @@ from optuna.storages import JournalStorage
 from optuna.storages.journal import JournalFileBackend, JournalFileOpenLock
 from optuna.trial import FrozenTrial, Trial, TrialState
 
+from mapgen.atomic import write_text_atomic
 from mapgen.sim.curriculum_run import environments as level0_environments
 from mapgen.sim.curriculum_trainer import EXAMS_NAME, STAGES_NAME, best_exam, read_exams_file
 from mapgen.sim.nvml import GpuReading, read_gpu
@@ -165,20 +164,6 @@ def _rank(decl: Any, exams: list[dict[str, Any]]) -> float:
     return UNRANKED if value is None else float(value)
 
 
-def _write_atomic(path: Path, text: str) -> None:
-    # Each write gets its own temporary name, so threads writing the same file never move each other's temporary.
-    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    temporary = Path(name)
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(text)
-        temporary.chmod(0o644)
-        temporary.replace(path)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-
-
 @dataclass
 class SweepDriver:
     """Runs (or continues) the sweep in `directory`. `run` returns when the sweep is done or stopped."""
@@ -200,7 +185,7 @@ class SweepDriver:
             if SweepConfig.from_json(config_path.read_text(encoding="utf-8")) != self.config:
                 raise SweepError(f"{config_path} differs from this sweep's settings; a sweep keeps its settings")
         else:
-            _write_atomic(config_path, self.config.to_json())
+            write_text_atomic(config_path, self.config.to_json())
         space = load_space(Path(self.config.space)) if self.config.space else load_space()
         self.space: dict[str, Setting] = (
             {n: s for n, s in space.items() if n not in SIZE_SETTINGS} if self.config.smoke else space
@@ -539,7 +524,7 @@ class SweepDriver:
         }
 
     def write_status(self) -> None:
-        _write_atomic(self.directory / STATUS_NAME, json.dumps(self.status(), sort_keys=True, indent=2) + "\n")
+        write_text_atomic(self.directory / STATUS_NAME, json.dumps(self.status(), sort_keys=True, indent=2) + "\n")
 
 
 def pause(directory: Path) -> None:

@@ -25,12 +25,13 @@ import functools
 import math
 import multiprocessing
 import sys
+import threading
 import time
 from collections.abc import Mapping, Sequence
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TextIO
 
 import jax
 import numpy as np
@@ -271,6 +272,8 @@ class Shipped:
     params: Any
     net: AreaNet | None
     explosives: bool
+    # What the progress and start-up lines of the run call themselves.
+    label: str = "team exam"
 
 
 _worker: dict[str, Any] = {}
@@ -291,7 +294,7 @@ def _init_worker(shipped: Shipped) -> None:
             built = time.monotonic()
             tables[id(sim)] = build_tables(sim, mesh or _NO_MESH)
             print(
-                f"team exam: worker built explosive tables in {time.monotonic() - built:.1f} s",
+                f"{shipped.label}: worker built explosive tables in {time.monotonic() - built:.1f} s",
                 file=sys.stderr,
                 flush=True,
             )
@@ -299,7 +302,7 @@ def _init_worker(shipped: Shipped) -> None:
 
     _worker["shipped"] = shipped
     _worker["tables_for"] = tables_for
-    print(f"team exam: worker ready after {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
+    print(f"{shipped.label}: worker ready after {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
     _worker["policy"] = (
         level1exam.scripted_benchmark if shipped.params is None else policy_factory(shipped.params, shipped.net)
     )
@@ -328,37 +331,50 @@ def _play_task(
 Game = tuple[list[RoundScore], list[RoundScore]]
 
 
+def start_pool(workers: int, shipped: Shipped) -> ProcessPoolExecutor:
+    """A pool of `workers` `spawn` processes, each started with `shipped` (`_init_worker`). Any run that plays games
+    in processes starts its pool here, so the team exam and level-1 training share one."""
+    return ProcessPoolExecutor(
+        workers,
+        mp_context=multiprocessing.get_context("spawn"),
+        initializer=functools.partial(_init_worker, shipped),
+    )
+
+
 def _play_pooled(
     jobs: Sequence[tuple[int, bool, Level1Episode, int, tuple[Task, Task], float]],
     workers: int,
     shipped: Shipped,
-    progress: _Progress,
+    progress: Progress,
 ) -> list[Game | None]:
     """The games of `jobs` played by `workers` spawn processes, in the order of `jobs`."""
-    played: list[Game | None] = [None] * len(jobs)
-    with ProcessPoolExecutor(
-        min(workers, len(jobs)),
-        mp_context=multiprocessing.get_context("spawn"),
-        initializer=functools.partial(_init_worker, shipped),
-    ) as pool:
+    with start_pool(min(workers, len(jobs)), shipped) as pool:
         print(
-            f"team exam: starting {min(workers, len(jobs))} workers (each imports JAX first)",
+            f"{shipped.label}: starting {min(workers, len(jobs))} workers (each imports JAX first)",
             file=sys.stderr,
             flush=True,
         )
-        futures = {pool.submit(_play_task, job): number for number, job in enumerate(jobs)}
-        waiting = set(futures)
-        while waiting:
-            finished, waiting = wait(waiting, timeout=HEARTBEAT_SECONDS, return_when=FIRST_COMPLETED)
-            if not finished:
-                print(
-                    f"team exam: still working, {progress.finished}/{progress.total} games done",
-                    file=sys.stderr,
-                    flush=True,
-                )
-            for future in sorted(finished, key=futures.__getitem__):
-                played[futures[future]] = future.result()
-                progress.done()
+        played = collect([pool.submit(_play_task, job) for job in jobs], progress)
+    return played
+
+
+def collect(futures: Sequence[Future[Any]], progress: Progress) -> list[Any]:
+    """The results of `futures`, in their order. Each finished game is counted in `progress`, and a heartbeat line says
+    the run is alive while none finishes (the workers start and compile first)."""
+    played: list[Any] = [None] * len(futures)
+    numbers = {future: number for number, future in enumerate(futures)}
+    waiting = set(futures)
+    while waiting:
+        finished, waiting = wait(waiting, timeout=HEARTBEAT_SECONDS, return_when=FIRST_COMPLETED)
+        if not finished:
+            print(
+                f"{progress.label}: still working, {progress.finished}/{progress.total} games done",
+                file=sys.stderr,
+                flush=True,
+            )
+        for future in sorted(finished, key=numbers.__getitem__):
+            played[numbers[future]] = future.result()
+            progress.done()
     return played
 
 
@@ -369,17 +385,57 @@ def _check_workers(workers: int, shipped: Shipped | None) -> None:
         raise ExamError("a pool of workers needs `shipped`, what each worker is started with")
 
 
-class _Progress:
-    """Prints `games k/N` and the time left, from the pace so far, to standard error after each game."""
+class Progress:
+    """Prints `games k/N` and the time left, from the pace so far, to standard error after each game. As a context
+    manager it also, with `beat`, prints a line every `interval` seconds while no game finishes (a serial run
+    plays one game for minutes), and a last line where a run that ends early stopped."""
 
-    def __init__(self, total: int) -> None:
-        self.total, self.finished, self.start = total, 0, time.monotonic()
+    def __init__(
+        self,
+        total: int,
+        label: str = "team exam",
+        *,
+        beat: bool = False,
+        interval: float = HEARTBEAT_SECONDS,
+        out: TextIO | None = None,
+    ) -> None:
+        self.total, self.finished, self.start, self.label = total, 0, time.monotonic(), label
+        self.beat, self.interval, self.out = beat, interval, out
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _print(self, line: str) -> None:
+        print(line, file=self.out or sys.stderr, flush=True)
 
     def done(self) -> None:
         self.finished += 1
         elapsed = time.monotonic() - self.start
         left = elapsed / self.finished * (self.total - self.finished)
-        print(f"team exam: games {self.finished}/{self.total}, about {left:.0f} s left", file=sys.stderr, flush=True)
+        self._print(f"{self.label}: games {self.finished}/{self.total}, about {left:.0f} s left")
+
+    def __enter__(self) -> Progress:
+        if self.beat:
+            self._thread = threading.Thread(target=self._beat, name="progress", daemon=True)
+            self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join()
+        if self.finished < self.total:
+            elapsed = time.monotonic() - self.start
+            self._print(f"{self.label}: stopped at {self.finished}/{self.total} games after {elapsed:.0f} s")
+
+    def _beat(self) -> None:
+        seen = self.finished
+        while not self._stop.wait(self.interval):
+            if self.finished == seen:
+                elapsed = time.monotonic() - self.start
+                self._print(
+                    f"{self.label}: still working, {self.finished}/{self.total} games done, {elapsed:.0f} s elapsed"
+                )
+            seen = self.finished
 
 
 def run(
@@ -425,26 +481,28 @@ def run(
             knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
             episode = Level1Episode(knobs, settings)
             jobs.append((group % len(regions), swapped, episode, group_seed, tasks, window_seconds))
-    progress = _Progress(len(jobs))
+    pooled = workers > 1 and shipped is not None
+    progress = Progress(len(jobs), beat=not pooled)
     played: list[Game | None]
-    if workers > 1 and shipped is not None:
-        played = _play_pooled(jobs, workers, shipped, progress)
-    else:
-        played = [None] * len(jobs)
-        for number, (index, swapped, episode, group_seed, tasks, window) in enumerate(jobs):
-            played[number] = play_team_game(
-                regions[index],
-                config,
-                policy,
-                benchmark,
-                tasks,
-                episode,
-                group_seed,
-                tables_for(regions[index]),
-                swapped=swapped,
-                window_seconds=window,
-            )
-            progress.done()
+    with progress:
+        if pooled:
+            played = _play_pooled(jobs, workers, shipped, progress)  # type: ignore[arg-type]
+        else:
+            played = [None] * len(jobs)
+            for number, (index, swapped, episode, group_seed, tasks, window) in enumerate(jobs):
+                played[number] = play_team_game(
+                    regions[index],
+                    config,
+                    policy,
+                    benchmark,
+                    tasks,
+                    episode,
+                    group_seed,
+                    tables_for(regions[index]),
+                    swapped=swapped,
+                    window_seconds=window,
+                )
+                progress.done()
     ordered = [game for game in played if game is not None]
     if games_out is not None:
         games_out.extend(ordered)

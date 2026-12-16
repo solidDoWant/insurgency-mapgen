@@ -1613,7 +1613,7 @@ def _checkpoint_timeline(run: Run, bad: set[int]) -> str:
     """One column per checkpoint, with the stage bands spanning the columns of their checkpoints."""
     if not run.exams:
         return ""
-    bands, nodes, i = [], [], 0
+    bands, nodes, plays, i = [], [], [], 0
     while i < len(run.exams):
         stage = str(run.exams[i].get("stage", ""))
         j = i
@@ -1630,19 +1630,20 @@ def _checkpoint_timeline(run: Run, bad: set[int]) -> str:
         step = int(exam["step"])
         cls = "tl-node" + (" regression" if step in bad else "") + (" latest" if k == len(run.exams) - 1 else "")
         label = f"{step} ✘" if step in bad else str(step)
-        replay = (
-            '<span title="This checkpoint has a replay" aria-label="replay">▶</span>'
-            if step in run.replay_steps
-            else ""
-        )
+        if step in run.replay_steps:  # a separate link: anchors cannot nest inside the node's anchor
+            plays.append(
+                f'<a class="tl-play" style="grid-column:{k + 1}" href="{player.link(step)}" '
+                f'title="Watch this checkpoint\'s replay" aria-label="Watch the replay of step {step}">▶</a>'
+            )
         nodes.append(
             f'<a class="{cls}" style="grid-column:{k + 1}" href="#ckpt-{step}" title="step {step}">'
             '<span class="pt"></span>'
-            f'<span class="lbl">{label}</span><span class="ep">{replay}</span></a>'
+            f'<span class="lbl">{label}</span><span class="ep"></span></a>'
         )
     return (
         '<div class="panel"><div class="timeline-wrap">'
-        f'<div class="timeline" style="--n:{len(run.exams)}">{"".join(bands)}{"".join(nodes)}</div></div></div>'
+        f'<div class="timeline" style="--n:{len(run.exams)}">'
+        f"{''.join(bands)}{''.join(plays)}{''.join(nodes)}</div></div></div>"
     )
 
 

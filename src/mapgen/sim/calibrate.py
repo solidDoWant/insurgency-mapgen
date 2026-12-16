@@ -53,6 +53,7 @@ from scipy.spatial.distance import cdist
 from scipy.stats import CensoredData, ecdf, kendalltau, wasserstein_distance
 
 from mapgen.analyze.output import dumps
+from mapgen.atomic import write_bytes_atomic
 from mapgen.build.models import GameRound, RoundResult
 from mapgen.build.playtest import ROUND_LOGS, game_rounds, round_file, without_leader
 from mapgen.build.rules import ROUND_SERVER, ServerRules, rule_mismatches, rule_values, sent_rules
@@ -1849,9 +1850,7 @@ def read_fit(document: object) -> dict[str, Any]:
 def write_fit(document: dict[str, object], path: Path) -> None:
     """Write a fit file atomically: a temporary file in the same folder, then a rename."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f"{path.name}.tmp")
-    temporary.write_bytes(dumps(document))
-    temporary.replace(path)
+    write_bytes_atomic(path, dumps(document))
 
 
 def fit_path(report: Path) -> Path:
