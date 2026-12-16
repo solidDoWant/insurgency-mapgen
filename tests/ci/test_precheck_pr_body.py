@@ -1,0 +1,45 @@
+"""The precheck's PR body check: a `Refs` body that undoes nothing and has no operator step is flagged."""
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+_spec = importlib.util.spec_from_file_location(
+    "precheck", Path(__file__).resolve().parents[2] / "scripts" / "agents" / "precheck.py"
+)
+assert _spec
+assert _spec.loader
+precheck = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(precheck)
+
+REFS_NOTHING = "Refs #12\n\n## Not done\n\nNothing\n\n## Tests\n\nran\n"
+
+
+def test_refs_with_nothing_undone_and_no_operator_step_is_flagged() -> None:
+    assert precheck.orphaning_refs(REFS_NOTHING) == ["12"]
+
+
+def test_refs_with_empty_operator_section_is_flagged() -> None:
+    assert precheck.orphaning_refs(REFS_NOTHING + "\n## After merge (operator)\n\nNothing\n") == ["12"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Refs #12\n\n## Not done\n\n- the second step\n",
+        REFS_NOTHING + "\n## After merge (operator)\n\n- run the compile\n",
+        "Fixes #12\n\n## Not done\n\nNothing\n",
+        "No issue link\n\n## Not done\n\nNothing\n",
+    ],
+)
+def test_other_bodies_pass(body: str) -> None:
+    assert precheck.orphaning_refs(body) == []
+
+
+def test_fixes_for_the_same_issue_passes() -> None:
+    assert precheck.orphaning_refs("Refs #12\nFixes #12\n\n## Not done\n\nNothing\n") == []
+
+
+def test_refs_beside_a_closing_keyword_for_another_issue_is_flagged() -> None:
+    assert precheck.orphaning_refs("Refs #12\nFixes #13\n\n## Not done\n\nNothing\n") == ["12"]
