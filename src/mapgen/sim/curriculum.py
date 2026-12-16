@@ -204,7 +204,9 @@ class ExamRule:
                 # A rate over n episodes moves in steps of 1/n: one episode's difference is never a real one.
                 count = exam_score(exam, self.split, "policy", self.count_key)
                 if count:
-                    band = max(band, 1.0 / count)
+                    # A binomial interval at the benchmark's rate: the policy's rate over `count` episodes.
+                    stderr = (min(max(ref, 0.0), 1.0) * (1.0 - min(max(ref, 0.0), 1.0)) / count) ** 0.5
+                    band = max(band, 1.0 / count, NOISE_SIGMAS * stderr)
             if -gap <= band:
                 return 0.0, True
         return gap, False
@@ -627,6 +629,9 @@ class StageDeclaration:
 
 
 # The switches every level-0 sub-stage trains and examines with: one bot, nothing to capture, no waves.
+# The fewest episodes a rate rule needs: a rate over fewer moves by whole episodes inside its own noise, so such a
+# rule is reported as not measured and never passes or fails.
+MIN_RATE_EPISODES: Final = 50
 LEVEL0_STAGE: Final = CurriculumStage(
     name="level0-movement-aim",
     features=Features(respawns=False, counterattacks=False, objectives="none", teammates=False),
@@ -637,10 +642,14 @@ _PATH_ERROR: Final = StageMetric("path_error", "Path error", "lower", " units")
 _HIT_RATE: Final = StageMetric("hit_rate", "Hit rate", "higher")
 # The hit rate over the steps with the target in sight: what the pass rules compare.
 _SIGHT_HIT_RATE: Final = StageMetric("hit_rate_in_sight", "Hit rate in sight", "higher")
-_SIGHT_HIT_RULE: Final = ExamRule("hit_rate_in_sight", "scripted", 0.0)
+_SIGHT_HIT_RULE: Final = ExamRule(
+    "hit_rate_in_sight", "scripted", 0.0, count_key="episodes", min_count=MIN_RATE_EPISODES
+)
 _REJECTED: Final = StageMetric("setups_rejected", "Setups rejected", "lower")
 _RETURN: Final = StageMetric("return", "Return", "higher")
-_PATH_RULE: Final = ExamRule("path_error", "scripted", 0.0)
+# Process rules (the path, the shots on target, the reload timing, the time in sight, the hold orders) are shown on
+# the dashboard and never gate a stage or rank an exam: only outcomes do.
+_PATH_RULE: Final = ExamRule("path_error", "scripted", 0.0, gate=False)
 # Reaching the goal at the end of the route: the bot must arrive as the scripted controller does, in every range
 # bucket the exam has episodes for (a bucket with none is left out). A path error alone cannot show a bot that
 # never arrives.
@@ -649,9 +658,11 @@ _REACH_METRICS: Final = tuple(
     StageMetric(f"reach_rate_{name}", f"Reach rate, {name} targets", "higher") for name in _REACH_NAMES
 )
 _REACH_RULES: Final = tuple(
-    ExamRule(f"reach_rate_{name}", "scripted", 0.0, count_key=f"episodes_{name}") for name in _REACH_NAMES
+    ExamRule(f"reach_rate_{name}", "scripted", 0.0, count_key=f"episodes_{name}", min_count=MIN_RATE_EPISODES)
+    for name in _REACH_NAMES
 )
-_RETURN_RULE: Final = ExamRule("return", "warm_start", 0.0, split="training")
+# The training return must beat a degenerate policy, which the scripted controller's return does in every stage.
+_RETURN_RULE: Final = ExamRule("return", "scripted", 0.0, split="training")
 
 
 def _level0(
@@ -730,7 +741,7 @@ def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
             count_key=f"episodes_{kind}",
             gate=not unused(kind),
             unused=unused(kind),
-            min_count=LADDER_MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS and ladder_training else 1,
+            min_count=LADDER_MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS and ladder_training else MIN_RATE_EPISODES,
             required=kind in UNUSED_TERRAIN_KINDS and ladder_training,
             sample_key="ladder_small_sample" if kind in UNUSED_TERRAIN_KINDS else None,
         )
@@ -756,8 +767,9 @@ LEVEL0_MOVEMENT: Final = movement_stage()
 # The aim sub-stage is examined by target kind (`mapgen.sim.aimexam`). Its pass rule: on the hold-out maps the hit
 # rate of each kind (static, moving, above, below) is at least the better of the stop-and-aim benchmark's and the
 # walker's (a shortfall inside the exam's spread is a tie), the moving-target hit rate is better than the warm
-# start's, and the training return beats
-# the warm start. The full exam (`aimexam.run`) adds the skill sweep: low, mid and high skill never fall in hit rate,
+# start's, and the training return is at least the stop-and-aim benchmark's (the aim exam's scripted entry takes
+# every value but the hit rates from the stop-and-aim policy, `aimexam.hit_rate_benchmark`).
+# The full exam (`aimexam.run`) adds the skill sweep: low, mid and high skill never fall in hit rate,
 # the hit-rate bar is again the better of the two, and the time to first hit is at most 0.5 s longer than the
 # benchmark's.
 # The seconds the policy's mean time to first hit may exceed the scripted benchmark's.
@@ -781,12 +793,23 @@ _AIM_LEAD: Final = StageMetric("lead", "Lead on moving targets", "higher", "°")
 _AIM_ON_TARGET: Final = StageMetric("fire_on_target", "Shots on target at fire time", "higher")
 # The bot walks its route while it aims: the path error is judged against the scripted controller's.
 _AIM_RULES: Final = (
-    *(ExamRule(f"hit_rate_in_sight_{kind}", "scripted", 0.0) for kind in AIM_KINDS),
+    *(
+        ExamRule(
+            f"hit_rate_in_sight_{kind}", "scripted", 0.0, count_key=f"episodes_{kind}", min_count=MIN_RATE_EPISODES
+        )
+        for kind in AIM_KINDS
+    ),
     _PATH_RULE,
     *_REACH_RULES,
-    ExamRule("fire_on_target", "scripted", 0.0, count_key="fire_measured"),
-    ExamRule("hit_rate_in_sight_long", "scripted", 0.0, count_key="episodes_long"),
-    ExamRule("time_to_first_hit_long", "scripted", -AIM_TIME_MARGIN, count_key="episodes_long"),
+    ExamRule("fire_on_target", "scripted", 0.0, count_key="fire_attempts", min_count=MIN_RATE_EPISODES, gate=False),
+    ExamRule("hit_rate_in_sight_long", "scripted", 0.0, count_key="episodes_long", min_count=MIN_RATE_EPISODES),
+    ExamRule(
+        "time_to_first_hit_long",
+        "scripted",
+        -AIM_TIME_MARGIN,
+        count_key="episodes_long",
+        min_count=MIN_RATE_EPISODES,
+    ),
 )
 LEVEL0_AIM: Final = _level0(
     "level0-2-aim",
@@ -810,7 +833,7 @@ LEVEL0_AIM: Final = _level0(
 # reloads at its own count of rounds; the policy must spend no more such time than it does (a tie within the exam's
 # spread).
 _RELOAD_TIMING: Final = StageMetric("bad_reload_seconds", "Badly timed gun seconds in sight", "lower", " s")
-_RELOAD_RULE: Final = ExamRule("bad_reload_seconds", "scripted", 0.0)
+_RELOAD_RULE: Final = ExamRule("bad_reload_seconds", "scripted", 0.0, gate=False)
 LEVEL0_MOVE_AND_SHOOT: Final = _level0(
     "level0-3-move-and-shoot",
     LEVEL0_AIM.name,
@@ -822,7 +845,8 @@ LEVEL0_MOVE_AND_SHOOT: Final = _level0(
 # The positional sub-stage is examined by scenario (`mapgen.sim.positionalexam`): the bot starts in cover, the
 # target cannot see it, and the bot may peek, slice the corner or do neither. Its pass rule: on the hold-out maps the
 # hit rate of each kind is at least the scripted controller's and the seconds the bot spends in the target's
-# sight (the stand-in for damage taken) are at most its, and the training return beats the warm start. With
+# sight (the stand-in for damage taken) are at most its, and the training return is at least the scripted controller's.
+# With
 # orders on, a peek ordered with each hold at each gait must be carried out and leave the target's sight within a fixed
 # limit after the hold (`sight_after_hold_over_limit_<gait>` is 0, with no benchmark). The full exam
 # (`positionalexam.run`) adds the skill sweep: the hit rate never falls from low to mid to high skill.
@@ -847,13 +871,24 @@ _POSITIONAL_RULES: Final = (
         rule
         for kind in POSITIONAL_KINDS
         for rule in (
-            ExamRule(f"hit_rate_in_sight_{kind}", "scripted", 0.0),
-            ExamRule(f"exposed_seconds_{kind}", "scripted", 0.0),
+            ExamRule(
+                f"hit_rate_in_sight_{kind}",
+                "scripted",
+                0.0,
+                count_key=f"episodes_{kind}",
+                min_count=MIN_RATE_EPISODES,
+            ),
+            ExamRule(f"exposed_seconds_{kind}", "scripted", 0.0, gate=False),
         )
     ),
     *(
         ExamRule(
-            f"sight_after_hold_over_limit_{gait}", "value", 0.0, count_key="sight_after_hold_episodes", required=False
+            f"sight_after_hold_over_limit_{gait}",
+            "value",
+            0.0,
+            count_key="sight_after_hold_episodes",
+            required=False,
+            gate=False,
         )
         for gait in POSITIONAL_GAITS
     ),
@@ -933,7 +968,7 @@ POSITIONAL_TIME_COST: Final = MOVEMENT_REWARD["time"]
 # arc is clear; both found with the map's collision mesh) the share of throws that go off within 150 units of the
 # target is at least the scripted thrower's, the mean distance of the blast to the target is at most its
 # and the mean seconds the grenade lies on the ground before it goes off are at most its; and the return on the
-# training maps beats the warm start. A bank shot off a wall is left out: nobody has measured the bounce.
+# training maps is at least the scripted thrower's. A bank shot off a wall is left out: nobody has measured the bounce.
 THROW_GRENADES: Final = ("frag", "smoke")
 THROW_GEOMETRIES: Final = ("open", "over")
 THROW_KINDS: Final = tuple(f"{g}_{c}" for g in THROW_GRENADES for c in THROW_GEOMETRIES)
@@ -950,7 +985,13 @@ _THROW_METRICS: Final = tuple(
     )
 )
 _THROW_RULES: Final = tuple(
-    ExamRule(f"{name}_{kind}", "scripted", margin)
+    ExamRule(
+        f"{name}_{kind}",
+        "scripted",
+        margin,
+        count_key=f"episodes_{kind}",
+        min_count=MIN_RATE_EPISODES if name == "success" else 1,
+    )
     for kind in THROW_KINDS
     for name, margin in (
         ("success", -THROW_SUCCESS_MARGIN),

@@ -99,7 +99,7 @@ def test_the_reload_timing_rule_fails_a_policy_that_is_worse_than_the_scripted_v
 def test_the_stage_reports_the_reload_timing_rule_against_the_scripted_controller() -> None:
     rule = next(r for r in LEVEL0_MOVE_AND_SHOOT.as_json()["rules"] if r["metric"] == "bad_reload_seconds")  # type: ignore[attr-defined]
     assert rule["reference"] == "scripted"
-    assert rule["gate"] is True
+    assert rule["gate"] is False  # a process diagnostic: shown, never gating
     assert "bad_reload_seconds" not in [r["metric"] for r in LEVEL0_AIM.as_json()["rules"]]  # type: ignore[attr-defined]
 
 

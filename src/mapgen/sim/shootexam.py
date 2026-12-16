@@ -13,7 +13,7 @@ these hold:
 - at every setting, the path error is no more than `PATH_MARGIN` units above the benchmark's;
 - at every setting, the reach rate in each range bucket with episodes is at least the benchmark's: a path error
   averaged over the episode cannot show a bot that never arrives;
-- the mixed-setting return beats the warm start's;
+- the mixed-setting return beats the warm start's (not the curriculum's return rule);
 - the hit rate never falls from low to mid to high skill;
 - with the gun model, the time the bot spends badly timed with its gun is no more than the benchmark's: a reload
   begun with an enemy in sight while the clip still held rounds, or a step spent dry with an enemy in sight

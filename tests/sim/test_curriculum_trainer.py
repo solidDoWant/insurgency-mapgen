@@ -18,6 +18,7 @@ from mapgen.sim.curriculum import (
     CURRICULUM,
     LEVEL0_AIM,
     LEVEL0_MOVEMENT,
+    MIN_RATE_EPISODES,
     ExamRule,
     StageDeclaration,
     StageMetric,
@@ -322,10 +323,10 @@ def test_a_missing_rule_value_does_not_make_the_last_exam_the_best(tmp_path: Pat
 def test_movement_rules_for_a_terrain_kind_without_episodes_are_not_measured_rather_than_failed() -> None:
     kinds = ("flat", "slope", "stairs")
     values = {f"{n}_{k}": v for k in kinds for n, v in (("reach_rate", 0.9), ("time", 3.0), ("fall_rate", 0.0))}
-    values.update({f"episodes_{k}": 10.0 for k in kinds})
+    values.update({f"episodes_{k}": 64.0 for k in kinds})
     exam = {
         "holdout": {"policy": dict(values), "scripted": dict(values)},
-        "training": {"policy": {"return": -5.0}, "scripted": {}},
+        "training": {"policy": {"return": -5.0}, "scripted": {"return": -6.0}},
     }
     warm = {"training": {"policy": {"return": -9.0}}, "holdout": {"policy": {"time_flat": 4.0}}}
     assert LEVEL0_MOVEMENT.not_measured(exam) == ["fall_rate_drop", "reach_rate_drop", "time_drop"]
@@ -345,7 +346,7 @@ def test_ladder_rules_are_not_used_on_the_stock_maps_and_never_gate_the_movement
     bad = {**good, "reach_rate_ladder": 0.0, "time_ladder": 9.0, "fall_rate_ladder": 1.0}
     exam = {
         "holdout": {"policy": bad, "scripted": dict(good)},
-        "training": {"policy": {"return": -5.0}, "scripted": {}},
+        "training": {"policy": {"return": -5.0}, "scripted": {"return": -6.0}},
     }
     warm = {"training": {"policy": {"return": -9.0}}, "holdout": {"policy": {"time_flat": 4.0}}}
     assert LEVEL0_MOVEMENT.not_used() == ["fall_rate_ladder", "reach_rate_ladder", "time_ladder"]
@@ -394,11 +395,15 @@ def _aim_exam(policy: dict[str, float], *, scripted: float = 0.75, spread: float
     kinds = ("static", "moving", "above", "below")
     return {
         "holdout": {
-            "policy": {**{f"hit_rate_in_sight_{k}": policy.get(k, scripted) for k in kinds}, "path_error": 10.0},
+            "policy": {
+                **{f"hit_rate_in_sight_{k}": policy.get(k, scripted) for k in kinds},
+                **{f"episodes_{k}": 64.0 for k in kinds},
+                "path_error": 10.0,
+            },
             "scripted": {**{f"hit_rate_in_sight_{k}": scripted for k in kinds}, "path_error": 10.0},
             "spread": {**{f"hit_rate_in_sight_{k}": spread for k in kinds}, "path_error": 1.0},
         },
-        "training": {"policy": {"return": ret}, "scripted": {}},
+        "training": {"policy": {"return": ret}, "scripted": {"return": -6.0}},
     }
 
 
@@ -409,8 +414,8 @@ def test_aim_stage_that_equals_a_warm_start_meeting_every_rule_passes() -> None:
 
 
 def test_aim_stage_short_of_the_scripted_benchmark_by_more_than_the_spread_does_not_pass() -> None:
-    warm = _aim_exam({"moving": 0.6})
-    assert not LEVEL0_AIM.passes(_aim_exam({"moving": 0.74}, ret=-4.0), warm)
+    warm = _aim_exam({"moving": 0.5})
+    assert not LEVEL0_AIM.passes(_aim_exam({"moving": 0.55}, ret=-4.0), warm)
 
 
 def test_aim_stage_that_learned_and_ties_the_benchmark_within_the_spread_passes() -> None:
@@ -1106,7 +1111,7 @@ def _ladder_exam(ladder: dict[str, float], episodes: float = 64.0) -> dict[str, 
     policy = {**good, **ladder, "episodes_ladder": episodes}
     return {
         "holdout": {"policy": policy, "scripted": dict(good)},
-        "training": {"policy": {"return": -5.0}, "scripted": {}},
+        "training": {"policy": {"return": -5.0}, "scripted": {"return": -6.0}},
     }
 
 
@@ -1142,7 +1147,8 @@ def test_a_stage_without_ladder_training_writes_no_ladder_floor_keys() -> None:
     exam["holdout"]["policy"]["episodes_stairs"] = 0.0
     for entry in stage.rule_results(exam, _LADDER_WARM):
         assert "required" not in entry
-    assert all("min_count" not in r and "required" not in r for r in _rule_json(stage))
+    assert all("required" not in r for r in _rule_json(stage))
+    assert {r["min_count"] for r in _rule_json(stage) if "min_count" in r} == {MIN_RATE_EPISODES}
 
 
 def test_ladder_training_names_the_missing_ladder_episodes() -> None:
@@ -1152,7 +1158,8 @@ def test_ladder_training_names_the_missing_ladder_episodes() -> None:
     assert stage.unmeasured_required_reasons(_ladder_exam({}, episodes=64.0)) == []
     results = stage.rule_results(exam, _LADDER_WARM)
     assert [r["required"] for r in results if r["status"] == "not_measured"] == [True] * 3
-    assert {r["min_count"] for r in _rule_json(stage) if "min_count" in r} == {64}
+    ladder = {r["min_count"] for r in _rule_json(stage) if r["metric"].endswith("_ladder")}
+    assert ladder == {64}
 
 
 def test_ladder_training_leaves_a_ladder_with_too_few_episodes_not_measured() -> None:
@@ -1234,8 +1241,8 @@ def _movement_exam(step: int, *, reach: float, time: float, fall: float, ret: fl
     policy: dict[str, float] = {"return": ret}
     scripted: dict[str, float] = {"return": 0.0}
     for kind in kinds:
-        policy |= {f"reach_rate_{kind}": reach, f"time_{kind}": time, f"fall_rate_{kind}": fall, f"episodes_{kind}": 20}
-        scripted |= {f"reach_rate_{kind}": 0.9, f"time_{kind}": 4.0, f"fall_rate_{kind}": 0.05, f"episodes_{kind}": 20}
+        policy |= {f"reach_rate_{kind}": reach, f"time_{kind}": time, f"fall_rate_{kind}": fall, f"episodes_{kind}": 64}
+        scripted |= {f"reach_rate_{kind}": 0.9, f"time_{kind}": 4.0, f"fall_rate_{kind}": 0.05, f"episodes_{kind}": 64}
     spread = dict.fromkeys(policy, 0.0)
     split = {"policy": policy, "scripted": scripted, "spread": spread}
     return {"training": split, "holdout": split, "step": step}

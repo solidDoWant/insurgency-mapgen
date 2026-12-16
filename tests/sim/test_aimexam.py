@@ -292,21 +292,25 @@ def test_the_lead_is_an_observation_and_the_shots_on_target_are_a_rule_within_no
     assert "lead" in [m["key"] for m in document["metrics"]]  # type: ignore[attr-defined]
     assert [r for r in document["rules"] if r["metric"] == "lead"] == []  # type: ignore[attr-defined]
     rule = next(r for r in document["rules"] if r["metric"] == "fire_on_target")  # type: ignore[attr-defined]
-    assert rule["gate"] is True
-    assert rule["count_key"] == "fire_measured"
+    assert rule["gate"] is False  # a diagnostic: it is shown with a verdict and never gates the stage
+    assert rule["count_key"] == "fire_attempts"
     # The stage also judges the path error against the scripted controller's: it ties here.
     rates = {**{f"hit_rate_in_sight_{kind}": 0.5 for kind in aimexam.KINDS}, "path_error": 10.0}
 
     def exam(share: float) -> dict[str, Any]:
-        policy = {**rates, "return": 1.0, "fire_on_target": share, "fire_measured": 1.0}
-        scripted = {**rates, "fire_on_target": 0.70, "fire_measured": 1.0}
+        policy = {**rates, "return": 1.0, "fire_on_target": share, "fire_attempts": 100.0}
+        scripted = {**rates, "return": 0.0, "fire_on_target": 0.70, "fire_attempts": 100.0}
         return {s: {"policy": policy, "scripted": scripted, "spread": {"fire_on_target": 0.05}} for s in SPLITS}
 
     warm = {s: {"policy": {"return": 0.0}} for s in SPLITS}
+
     # Exactly the exam's spread below the scripted share passes, and a hair more fails.
-    assert LEVEL0_AIM.margin(exam(0.65), warm) is not None
-    assert LEVEL0_AIM.margin(exam(0.65), warm) >= -1e-9  # type: ignore[operator]
-    assert LEVEL0_AIM.margin(exam(0.64), warm) < -1e-9  # type: ignore[operator]
+    def verdict(share: float) -> bool:
+        results = LEVEL0_AIM.rule_results(exam(share), warm)
+        return bool(next(r for r in results if r["metric"] == "fire_on_target")["ok"])
+
+    assert verdict(0.65)
+    assert not verdict(0.64)
 
 
 def _shots_trace(
@@ -460,7 +464,7 @@ def test_the_aim_stage_judges_the_path_error_against_the_scripted_controller() -
     document = LEVEL0_AIM.as_json()
     assert "path_error" in [m["key"] for m in document["metrics"]]  # type: ignore[attr-defined]
     rule = next(r for r in document["rules"] if r["metric"] == "path_error")  # type: ignore[attr-defined]
-    assert rule["gate"] is True
+    assert rule["gate"] is False  # a process diagnostic: shown, never gating
 
 
 @pytest.mark.parametrize("stage", [LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT])
