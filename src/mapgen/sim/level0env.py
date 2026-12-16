@@ -651,7 +651,6 @@ class Level0State(NamedTuple):
     route: Any  # R x 3
     route_arc: Any  # R: route length up to each point
     progress: Any  # the learner's next waypoint
-    followed: Any  # the next route point the learner has not passed within REACH_RADIUS (it counts the goal's walk)
     target_route: Any  # R x 3
     target_next: Any
     decision_noise: Any
@@ -1980,16 +1979,6 @@ def teacher_view(state: Level0State, action: IntentArrays) -> jax.Array:
     return result
 
 
-def _followed_to_goal(state: Level0State, progress: jax.Array) -> jax.Array:
-    """Whether the learner, whose route points are passed up to `progress` (`Level0State.followed`), has walked
-    the route up to the goal: being near the goal point is not enough when the route comes back to its start."""
-    distance = goal_distance(state)
-    last = state.route.shape[0] - 1
-    needed = jnp.minimum(jnp.searchsorted(state.route_arc, distance - 1e-3, side="left", method="compare_all"), last)
-    result: jax.Array = progress >= needed
-    return result
-
-
 def _over(state: Level0State) -> jax.Array:
     """Whether the episode (or each episode of a batch) has ended on its goal reward."""
     result: jax.Array = state.reached & state.ends_at_goal
@@ -2456,14 +2445,8 @@ def _play_step(  # noqa: PLR0915
     hit = learner.fired & in_sight
     target_health, has_target, removed = _after_hits(state, hit, learner.landing)
     counted = now >= learner.reaction_time
-    # The walk counts each route point passed within REACH_RADIUS, not within a waypoint's exact radius: a learner
-    # that follows the route by its pace point (or cuts a corner) walks it as much as one that lands on each point.
-    followed = jnp.where(
-        within_reach(learner.position, state.route[state.followed]),
-        jnp.minimum(state.followed + 1, last),
-        state.followed,
-    )
-    near = within_reach(learner.position, state.goal) & _followed_to_goal(state, followed)
+    # Arrival is outcome only: the bot is within reach of the goal, by whatever path it took.
+    near = within_reach(learner.position, state.goal)
     reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, ordered_pace(state) * time)
     fell = _fallen(state, learner.position, route_now)
@@ -2509,7 +2492,6 @@ def _play_step(  # noqa: PLR0915
             lambda a, b: jnp.stack([a, b]), learner._replace(landing=None), target._replace(landing=None)
         ),
         progress=progress,
-        followed=followed,
         target_next=target_next,
         history=history,
         lag=lag,
@@ -2874,6 +2856,12 @@ def _choose(take: jax.Array, new: Level0State, old: Level0State) -> Level0State:
     return episode_leaves(lambda n, o: jnp.where(take.reshape((-1,) + (1,) * (o.ndim - 1)), n, o), new, old)
 
 
+def _arrived_at_start(state: Level0State) -> Level0State:
+    """`state` with the episodes whose bot starts within reach of its goal (no draw made them valid) marked as
+    arrived: they are paid no goal and charged no time, rather than paid a goal for standing still."""
+    return state._replace(reached=within_reach(state.motors.position[:, LEARNER], state.goal))
+
+
 def reset_counted(
     key: jax.Array,
     config: Level0Config,
@@ -2962,6 +2950,8 @@ def reset_counted(
     _, state, fell, ok, kept, rejected, near = jax.lax.while_loop(more, advance, (jnp.int32(1), *first))
     if defer_ring:
         state = jax.vmap(lambda e: _sweep(e, True), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES)(state)
+    # A bot that starts within reach of its goal (an episode no draw made valid) has already arrived: it is paid no
+    # goal and charged no time, rather than paid a goal for standing still.
     unmet = jnp.zeros(maps, jnp.int32).at[state.map_id].add((~ok).astype(jnp.int32))
     fallbacks = jnp.zeros(maps, jnp.int32).at[state.map_id].add(fell.astype(jnp.int32))
     drawn_for = jnp.stack([(buckets == i).sum() for i in range(len(RANGE_NAMES))])
@@ -2970,7 +2960,7 @@ def reset_counted(
     for i in range(len(RANGE_NAMES)):
         by_map = by_map.at[state.map_id, i].add(((buckets == i) & fell).astype(jnp.int32))
     return (
-        state,
+        _arrived_at_start(state),
         map_episodes(_observe, state),
         Setups(kept, rejected, unmet, fallbacks, near, drawn_for, fell_for, fell, by_map),
     )
@@ -3118,7 +3108,6 @@ def _draw(
         route=route,
         route_arc=arc,
         progress=jnp.zeros(batch, jnp.int32),
-        followed=jnp.zeros(batch, jnp.int32),
         target_route=target_route,
         target_next=jnp.zeros(batch, jnp.int32),
         decision_noise=noise,

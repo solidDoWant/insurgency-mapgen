@@ -480,3 +480,19 @@ def test_the_movement_reward_breakdown_splits_the_return_into_goal_fall_and_the_
         ]
         > 0.0
     )
+
+
+def test_arriving_at_the_goal_by_any_path_pays_the_goal_and_ends_the_episode(
+    configs: Callable[[str], Level0Config],
+) -> None:
+    config = configs("movement")
+    state, _ = level0env.reset(jax.random.key(7), config)
+    assert not np.asarray(state.reached).any()  # no episode starts with its goal in reach
+    motors = state.motors
+    at_goal = motors.position.at[:, level0env.LEARNER].set(state.goal)
+    jumped = state._replace(motors=motors._replace(position=at_goal))
+    result = level0env.step(jumped, idle_intents(config.batch))
+    weights = config.reward_weights
+    assert bool(np.asarray(result.info.reached).all())
+    assert bool(np.asarray(result.info.goal_done).all())
+    assert (np.asarray(result.reward) > weights["goal"] - 1.0).all()
