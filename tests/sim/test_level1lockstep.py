@@ -10,7 +10,7 @@ import jax
 import pytest
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import level1exam
+from mapgen.sim import level1exam, startup
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.level0hook import scripted_level0
 from mapgen.sim.level1areanet import AreaNet
@@ -40,11 +40,16 @@ CONFIG = Level1Config(
 GAMES = 12  # three groups of two seatings, two rounds each
 
 
+_NET = AreaNet()
+_PARAMS: list[Any] = []
+
+
 def _learned(env: Level1Env, task: Task) -> Level1Policy:
-    obs = env.observation()
-    net = AreaNet()
-    params = net.init(jax.random.PRNGKey(3), obs.area_features, obs.area_mask, flat_input(obs))
-    return LearnedLevel1Policy(params, net)
+    """One parameter set for every game, as a checkpoint under test has."""
+    if not _PARAMS:
+        obs = env.observation()
+        _PARAMS.append(_NET.init(jax.random.PRNGKey(3), obs.area_features, obs.area_mask, flat_input(obs)))
+    return LearnedLevel1Policy(_PARAMS[0], _NET)
 
 
 def _live() -> LiveLevel0:
@@ -86,3 +91,33 @@ def test_lockstep_play_cell_matches_each_game_played_alone(learner: Callable[...
     together = _play(learner, live, lockstep=True)
     assert json.loads(alone)["cell"]["games"] == GAMES
     assert together == alone
+
+
+def test_a_learned_policy_decides_for_all_running_games_in_one_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    sizes: list[int] = []
+    real = LearnedLevel1Policy.act_many
+
+    def spy(self: LearnedLevel1Policy, observations: Any) -> Any:
+        sizes.append(len(observations))
+        return real(self, observations)
+
+    monkeypatch.setattr(LearnedLevel1Policy, "act_many", spy)
+    _play(_learned, False, lockstep=True)
+    # Three groups of two seatings: the learner sits in all six games, and the first step has all six running.
+    assert max(sizes) == 6
+
+
+def test_the_ticker_advances_once_per_finished_game(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[int, int]] = []
+
+    class Spy:
+        def __init__(self, _what: str) -> None:
+            pass
+
+        def __call__(self, done: int, total: int) -> None:
+            seen.append((done, total))
+
+    monkeypatch.setattr(startup, "Ticker", Spy)
+    _play(level1exam.scripted_benchmark, False, lockstep=True)
+    assert [d for d, _ in seen] == [2 * i for i in range(1, 7)]
+    assert {t for _, t in seen} == {12}

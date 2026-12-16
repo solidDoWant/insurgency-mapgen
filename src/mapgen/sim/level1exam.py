@@ -46,11 +46,11 @@ import multiprocessing
 import random
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple, cast
 
 import numpy as np
 
@@ -74,6 +74,7 @@ from mapgen.sim.level1env import (
     Level1Env,
     Level1EnvError,
     Level1Episode,
+    Observation,
 )
 from mapgen.sim.level1games import step_games
 from mapgen.sim.level1observations import Counts, Recorder, count_round, observations
@@ -460,8 +461,22 @@ class _LiveGame:
             self.recorder = Recorder(env, team, mine.kind, mine.area)
         self.watch = None if game.concentrated is None else game.concentrated.watch(env, team)
 
+    def prepare(self, deferred: list[tuple[_LiveGame, int, Observation]]) -> None:
+        """Build both seats's observations and take their actions, in the order of the serial loop. A seat whose
+        policy can decide for many games at once (`batch_key`) is not called here: its observation goes to
+        `deferred` and `act_together` fills the action. The damage watch reads the state they act on."""
+        self.actions: list[Action | None] = [None, None]
+        for seat, (policy, team) in enumerate(((self.own, LEARNER_TEAM), (self.enemy, OPPONENT_TEAM))):
+            obs = self.env.observation() if seat == 0 else self.env.observation(team)
+            if hasattr(policy, "act_many"):
+                deferred.append((self, seat, obs))
+            else:
+                self.actions[seat] = policy(obs)
+        if self.watch is not None:
+            self.watch.before()
+
     def decide(self) -> tuple[Action, Action]:
-        """Both seats' actions for the next step; the damage watch reads the state they act on."""
+        """Both seats' actions for the next step, one policy call each: the serial reference."""
         a: Action = self.own(self.env.observation())
         b: Action = self.enemy(self.env.observation(OPPONENT_TEAM))
         if self.watch is not None:
@@ -483,14 +498,30 @@ class _LiveGame:
                 count_round(self.game.observed, recording)
 
 
+def act_together(deferred: Sequence[tuple[_LiveGame, int, Observation]]) -> None:
+    """Fill the actions of the deferred seats: the seats that share a network and its parameters (`batch_key`) are
+    decided in one call over their observations."""
+    by_key: dict[Hashable, list[tuple[_LiveGame, int, Observation]]] = {}
+    for item in deferred:
+        policy: Any = item[0].own if item[1] == 0 else item[0].enemy
+        by_key.setdefault(policy.batch_key(), []).append(item)
+    for items in by_key.values():
+        first: Any = items[0][0].own if items[0][1] == 0 else items[0][0].enemy
+        actions = first.act_many([obs for _, _, obs in items])
+        for (game, seat, _), action in zip(items, actions, strict=True):
+            game.actions[seat] = action
+
+
 def play_groups(
     games: Sequence[GameSpec],
+    finished: Callable[[], None] | None = None,
 ) -> list[tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]]:
     """The games of `play_group`, played in lockstep: at each step every game that is not done builds its
     observations, calls its two policies, and the device ticks of all of them run together (`step_games`). The
     result of each game is what `play_group` gives for it, byte for byte. Games on one region step together;
-    games on other regions are stepped as separate sets, so the device calls keep their shapes. Each policy is
-    called once per game and seat."""
+    games on other regions are stepped as separate sets, so the device calls keep their shapes. A learned policy
+    (one with `act_many`) is called once over the observations of all the games where it sits; any other policy is
+    called once per game and seat. `finished` is called once as each game ends."""
     live = [_LiveGame(game) for game in games]
     sets: dict[int, list[_LiveGame]] = {}
     for item in live:
@@ -500,15 +531,20 @@ def play_groups(
             running = [m for m in members if not m.env.done]
             if not running:
                 break
-            decided = [m.decide() for m in running]
+            deferred: list[tuple[_LiveGame, int, Observation]] = []
+            for m in running:
+                m.prepare(deferred)
+            act_together(deferred)
             step_games(
                 [m.env for m in running],
-                [a for a, _ in decided],
-                [b for _, b in decided],
+                [cast(Action, m.actions[0]) for m in running],
+                [cast(Action, m.actions[1]) for m in running],
                 [LEARNER_TEAM] * len(running),
             )
             for m in running:
                 m.after()
+                if m.env.done and finished is not None:
+                    finished()
     results = []
     for item in live:
         item.finish()
@@ -665,8 +701,15 @@ def _play_seats_each(  # noqa: PLR0917
     seed: int,
     tables_for: TablesFor,
     extra: Mapping[str, Any],
+    finished: Callable[[], None] | None = None,
 ) -> list[list[tuple[float, float, float]]]:
-    return [_play_seats(g, regions, config, learner, other, skill, settings, seed, tables_for, extra) for g in groups]
+    out = []
+    for g in groups:
+        out.append(_play_seats(g, regions, config, learner, other, skill, settings, seed, tables_for, extra))
+        for _ in out[-1]:
+            if finished is not None:
+                finished()
+    return out
 
 
 def _play_seats_together(  # noqa: PLR0917
@@ -680,14 +723,16 @@ def _play_seats_together(  # noqa: PLR0917
     seed: int,
     tables_for: TablesFor,
     extra: Mapping[str, Any],
+    finished: Callable[[], None] | None = None,
 ) -> list[list[tuple[float, float, float]]]:
-    """`_play_seats` for each of `groups`, with all their games played in lockstep (`play_groups`)."""
+    """`_play_seats` for each of `groups`, with all their games played in lockstep (`play_groups`); `finished`
+    is called as each game ends."""
     games = [
         game
         for group in groups
         for game in _seat_games(group, regions, config, learner, other, skill, settings, seed, tables_for, extra)
     ]
-    totals = _totals(play_groups(games))
+    totals = _totals(play_groups(games, finished))
     return [totals[2 * i : 2 * i + 2] for i in range(len(groups))]
 
 
@@ -708,6 +753,7 @@ def play_cell(
     level0: LiveLevel0 | None = None,
     pool: PlayPool | None = None,
     lockstep: bool = True,
+    lockstep_groups: int = LOCKSTEP_GROUPS,
 ) -> dict[str, float]:
     """At least `games` games of `learner` against `other` at a skill setting: win points, games, kills and deaths.
     Each setup is played as a pair, once with each seating, so the games come in twos of `rounds` rounds.
@@ -717,12 +763,20 @@ def play_cell(
     order of the serial loop, so the result is the same bytes; `learner` and `other` are then not called here (the
     pool names them again for the workers).
 
-    The games of up to `LOCKSTEP_GROUPS` groups play in lockstep (`play_groups`), in this process or in each
+    The games of up to `lockstep_groups` groups play in lockstep (`play_groups`), in this process or in each
     worker, which gives the same bytes as playing each alone; `lockstep=False` plays them one at a time."""
     rounds = config.rounds
     points = kills = deaths = 0.0
     groups = math.ceil(games / (2 * rounds))
     ticker = startup.Ticker("games played")
+    total_rounds = groups * 2 * rounds
+    finished_games = 0
+
+    def game_finished() -> None:
+        nonlocal finished_games
+        finished_games += 1
+        ticker(finished_games * rounds, total_rounds)
+
     results: Iterator[list[tuple[float, float, float]]]
     serial_reason = None
     if observed or concentrated or blasts:
@@ -735,8 +789,11 @@ def play_cell(
             file=sys.stderr,
             flush=True,
         )
-    if pool is not None and pool.workers > 1 and groups > 1 and serial_reason is None:
-        results = _pooled_groups(regions, config, pool, skill, settings, seed, tables_for, level0, groups)
+    pooled = pool is not None and pool.workers > 1 and groups > 1 and serial_reason is None
+    if pool is not None and pooled:
+        results = _pooled_groups(
+            regions, config, pool, skill, settings, seed, tables_for, level0, groups, lockstep_groups
+        )
     else:
         extra: dict[str, Any] = {}
         if observed is not None:
@@ -750,12 +807,17 @@ def play_cell(
         play = _play_seats_together if lockstep else _play_seats_each
         results = (
             seats
-            for chunk in _chunks(groups, LOCKSTEP_GROUPS)
-            for seats in play(chunk, regions, config, learner, other, skill, settings, seed, tables_for, extra)
+            for chunk in _chunks(groups, lockstep_groups)
+            for seats in play(
+                chunk, regions, config, learner, other, skill, settings, seed, tables_for, extra, game_finished
+            )
         )
     played = 0
-    for group, seats in enumerate(results):
-        ticker(group * 2 * rounds, groups * 2 * rounds)
+    for seats in results:
+        if pooled:
+            # A worker's chunk of groups arrives whole, so the progress moves by chunk.
+            finished_games += len(seats)
+            ticker(finished_games * rounds, total_rounds)
         for score, k, d in seats:
             points += score
             kills += k
@@ -782,13 +844,14 @@ def _pooled_groups(  # noqa: PLR0917
     tables_for: TablesFor,
     level0: LiveLevel0 | None,
     groups: int,
+    lockstep_groups: int,
 ) -> Iterator[list[tuple[float, float, float]]]:
     """The seats of each group, in group order, played by `pool.workers` spawned processes (closed when the
     iterator ends or is dropped)."""
     checkpoint = None if level0 is None else level0.checkpoint
     index = {id(sim): i for i, sim in enumerate(regions)}
     jobs = []
-    for chunk in _chunks(groups, min(LOCKSTEP_GROUPS, math.ceil(groups / pool.workers))):
+    for chunk in _chunks(groups, min(lockstep_groups, math.ceil(groups / pool.workers))):
         maps = [group_inputs(regions, config, group, seed)[0] for group in chunk]
         tables = {index[id(sim_map)]: tables_for(sim_map) for sim_map in maps}
         field = None if level0 is None else {index[id(m)]: level0.hull_field_for(m) for m in maps}

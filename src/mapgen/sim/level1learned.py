@@ -11,10 +11,13 @@ policy trains elsewhere; this reads given weights.
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Hashable, Sequence
 from typing import Any, Final
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from mapgen.sim import level1contract, level1order
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
@@ -245,6 +248,24 @@ class LearnedLevel1Policy:
         action: Action = _act(self.net, self.params, obs)
         return action
 
+    def batch_key(self) -> Hashable:
+        """Policies with the same key are the same network on the same parameters, so `act_many` can decide for
+        all of their observations in one call."""
+        return (self.net, id(self.params))
+
+    def act_many(self, observations: Sequence[Observation]) -> list[Action]:
+        """`__call__` for each of `observations` (of games on one region), in one call over their stack. The stack
+        is padded to a power of two with copies of the last observation, so the compiled call is shared by every
+        count of games. Observations whose arrays differ in shape cannot be stacked and are decided one by one."""
+        flat = [jax.tree.flatten(o) for o in observations]
+        shapes = {(tree, tuple(np.shape(x) for x in leaves)) for leaves, tree in flat}
+        if len(observations) == 1 or len(shapes) != 1:
+            return [self(o) for o in observations]
+        padded = list(observations) + [observations[-1]] * (_next_power_of_two(len(observations)) - len(observations))
+        stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *padded)
+        out = _act_stacked(self.net, self.params, stacked)
+        return [jax.tree.map(lambda x, i=i: x[i], out) for i in range(len(observations))]
+
 
 def _act_eagerly(net: AreaNet, params: Any, obs: Observation) -> Action:
     scores, _, *extra = net.apply(params, obs.area_features, obs.area_mask, network_input(obs))  # no critic input
@@ -257,6 +278,17 @@ def _act_eagerly(net: AreaNet, params: Any, obs: Observation) -> Action:
 # One compiled step per net and observation shape, shared by every policy object, so a game loop pays the
 # per-op dispatch of the network once instead of at every decision step.
 _act = jax.jit(_act_eagerly, static_argnums=0)
+
+
+@functools.partial(jax.jit, static_argnums=0)
+def _act_stacked(net: AreaNet, params: Any, obs: Observation) -> Action:
+    """`_act_eagerly` for each game of a stack of observations (the leading axis)."""
+    action: Action = jax.vmap(lambda o: _act_eagerly(net, params, o))(obs)
+    return action
+
+
+def _next_power_of_two(n: int) -> int:
+    return 1 << max(n - 1, 0).bit_length()
 
 
 def action_with_heads(obs: Observation, row: Any, logits: dict[str, Any], key: Any = None) -> Action:
