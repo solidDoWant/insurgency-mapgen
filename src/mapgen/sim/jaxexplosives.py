@@ -167,6 +167,8 @@ class JaxExplosives(ExplosiveSettings):
             # The seconds between ticks in whole milliseconds, so the count of ticks in a simulation tick is exact.
             self._fire_every = column(lambda v: max(round(v.tick_seconds * 1000), 1), jnp.int32)
             self._fire_height = column(lambda v: v.height, f)
+            # The batch's sight reads these: flames block a line, and a burning or backlit player is seen.
+            batch.fire_sight = (self._fire_ticks, self._fire_spread, self._fire_start_radius, self._fire_radius)
             # Per command slot (the policy's slots included), a ring of `FIRE_RING` fires: where each burns, the area
             # and kind it started as and its first tick (-1: none), and which ring place the next one takes.
             slots = table["command_tick"].shape[1]

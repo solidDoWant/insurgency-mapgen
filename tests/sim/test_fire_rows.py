@@ -135,7 +135,7 @@ def test_a_fire_that_is_out_is_gone_from_the_rows() -> None:
 
 def test_a_fire_the_learner_does_not_see_is_heard_with_noise_and_not_seen() -> None:
     env = _env(hidden=True)
-    _light(env, (300.0, 0.0, 0.0), elsewhere=True)
+    _light(env, (500.0, 0.0, 0.0), elsewhere=True)
     obs = env.observation()
     assert not np.asarray(obs.flame_seen_known)[:, 0].any()
     assert np.asarray(obs.flame_heard_known)[:, 0, 0].all()
@@ -268,7 +268,7 @@ def test_a_learner_blinded_by_a_fresh_flash_does_not_see_the_fire() -> None:
 
 def test_the_heard_noise_of_a_fire_does_not_change_from_tick_to_tick() -> None:
     env = _env(hidden=True, lifetime=20.0)
-    _light(env, (300.0, 0.0, 0.0), elsewhere=True)
+    _light(env, (500.0, 0.0, 0.0), elsewhere=True)
     first = np.asarray(env.observation().flame_heard_bearing)[:, 0, 0]
     # Later, with nothing else moved, a policy must read the same error again, or it could average it away.
     env.batch.tick = int(env.batch.tick) + 3
@@ -306,7 +306,7 @@ def test_a_dead_learner_sees_and_hears_nothing() -> None:
 def test_the_rows_are_the_same_bytes_twice() -> None:
     def run() -> bytes:
         env = _env(hidden=True)
-        _light(env, (300.0, 0.0, 0.0), elsewhere=True)
+        _light(env, (500.0, 0.0, 0.0), elsewhere=True)
         obs = env.observation()
         return b"".join(np.asarray(getattr(obs, f)).tobytes() for f in FIELDS)
 
@@ -315,7 +315,7 @@ def test_the_rows_are_the_same_bytes_twice() -> None:
 
 def test_a_fire_in_another_area_is_seen_when_that_area_sees_it() -> None:
     env = _env()
-    _light(env, (300.0, 0.0, 0.0), elsewhere=True)
+    _light(env, (500.0, 0.0, 0.0), elsewhere=True)
     assert np.asarray(env.observation().flame_seen_known)[:, 0, 0].all()
 
 

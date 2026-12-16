@@ -47,8 +47,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import firesight, weapon_stats
 from mapgen.sim import grenadeperception as grenades
-from mapgen.sim import weapon_stats
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.concealment import cover_volumes, depth_through
@@ -97,7 +97,7 @@ from mapgen.sim.jaxskills import (
 )
 from mapgen.sim.kitreport import ALLIES, KitReports, kit_stats
 from mapgen.sim.kits import attacker_weapons, kit_guns
-from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_under
+from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_grid, area_under
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level0hook import (
     PICKUP_HAS,
@@ -1151,6 +1151,7 @@ class Level1Env:
         if config.live_grenades and not (throws and explosive_tables is not None):
             raise Level1EnvError("live grenades need a stage with explosives on")
         self._grenade_static: dict[str, Any] | None = None
+        self._area_tables: tuple[Any, Any, Any] | None = None
         self._policy_hook = self._policies(len(agents), None if level0 is not None else commands or scripted_commands)
         # An exam passes the episode it wants; training lets the seed draw one.
         self.episode = episode or sample_episode(config, seed, len(agents))
@@ -2023,7 +2024,7 @@ class Level1Env:
         kind = np.asarray(state["fire_kind"]).reshape(rounds, -1)
         lifetime = np.asarray([ticks(values[k].lifetime) for k in FIRE_KINDS])[kind - FIRE]
         burning = (start >= 0) & (tick - start < lifetime)  # R x F
-        looking = alive[:, :, None] & burning[:, None, :] & self._sees_points(players, centre, fire_area)
+        looking = alive[:, :, None] & burning[:, None, :] & self._sees_fires(players, centre, fire_area, start, kind)
         first, told = self._fire_memory(team, looking, start, burning, tick)
         gap = (centre[:, None, :, :] - position[:, :, None, :]).astype(np.float32)  # R x L x F x 3
         distance = np.linalg.norm(gap, axis=-1)
@@ -2064,6 +2065,46 @@ class Level1Env:
                 (np.asarray(state["flame_until"])[:, players] > tick).sum(axis=-1).astype(np.float32)
             ),
         }
+
+    def _sees_fires(self, players: np.ndarray[Any, Any], centre: Any, fire_area: Any, start: Any, kind: Any) -> Any:
+        """R x P x F: which of `players` see each fire: any of its flame points (`firesight.FLAME_POINTS`, spread over
+        the radius it has now) is in the sight of the player's area. A point in an area the nav mesh has under it is
+        judged by that area, so a wall or closed door hides a point behind it though the burning area reaches the player
+        through a door; a point over no area is judged by the fire's own."""
+        hook, _ = self._grenade_hook()
+        tick = int(self.batch.tick)
+        table = [
+            np.asarray(getattr(hook, name))
+            for name in ("_fire_ticks", "_fire_spread", "_fire_start_radius", "_fire_radius")
+        ]
+        _, radius = firesight.fire_extent(np, tick, start, kind, *table)  # R x F
+        rounds, fires = start.shape
+        offsets = firesight.flame_offsets()
+        points = np.broadcast_to(centre[:, :, None, :], (rounds, fires, len(offsets), 3)).copy()
+        points[..., :2] += radius[:, :, None, None] * offsets[None, None]
+        rects, heights, grid = self._area_lookup()
+        under, covered, _ = area_under(np, points.reshape(-1, 3).astype(np.float64), rects, heights, grid)
+        areas = np.where(
+            covered.reshape(points.shape[:3]), under.reshape(points.shape[:3]), np.asarray(fire_area)[:, :, None]
+        )
+        areas[:, :, 0] = fire_area  # the centre is always judged by the fire's own area
+        sight = self._grenade_tables(hook)["sight"]
+        mine = np.asarray(self.batch.state["area_index"])[:, players]  # R x P
+        theirs = areas.reshape(rounds, 1, fires, len(offsets))
+        in_sight = sight[mine[:, :, None, None], theirs] | (mine[:, :, None, None] == theirs)
+        # Smoke and flash judge the fire as a whole, by its centre, as before.
+        return in_sight.any(-1) & self._clear_of_smoke_and_flash(np.asarray(centre), fire=True)[:, players]
+
+    def _area_lookup(self) -> tuple[Any, Any, Any]:
+        """The area rectangles, floor heights and cell grid that find the nav area under a point (`area_under`)."""
+        if self._area_tables is None:
+            g = self.batch.geometry
+            self._area_tables = (
+                np.asarray(g.rects, np.float64),
+                np.asarray(g.heights, np.float64),
+                area_grid(g.rects),
+            )
+        return self._area_tables
 
     def _sees_points(self, players: np.ndarray[Any, Any], points: Any, point_area: Any) -> Any:
         """R x P x K: which of `players` see each of `points` (in the areas `point_area`) now: the area table of the
