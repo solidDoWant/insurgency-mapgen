@@ -100,6 +100,9 @@ from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_under
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level0hook import (
+    PICKUP_HAS,
+    PICKUP_KIND,
+    PICKUP_POINT,
     Level0,
     Level0Hook,
     Level0Switches,
@@ -1143,13 +1146,14 @@ class Level1Env:
                 self._policy_hook,
                 LEARNER_TEAM,
                 frozen_level0(under_order_rules(level0.level0), level0.params),
-                level0_carry(level0.carry),
+                level0_carry(level0.carry, pickups=config.contract),
                 latency=latency_steps(config.order_latency, TICK),
                 knobs=self.episode.knobs[: self.learners],
                 rays=rays,
                 field=hull_field,
                 switches=level0.switches,
                 slides=features.slide,
+                pickups=config.contract,
             )
             hooks = [self._level0_hook]
         self._explosives: JaxExplosives | None = None
@@ -1230,6 +1234,7 @@ class Level1Env:
         # With the contract on: each team's pickup orders, as the item handles (R x L lists, None for none), whether
         # each bot holds one (R x L) and the point level 0 goes to (R x L x 3).
         self._pickups: dict[int, tuple[list[list[tuple[int, int] | None]], Any, Any]] = {}
+        self._pickup_kinds: dict[int, Any] = {}
         self._feeds_items = config.contract and features.drops
         # With it, each team's R x L x A count of the rounds each bot saw each agent fire since it saw it reload.
         self._seen_fired: dict[int, np.ndarray[Any, Any]] = {}
@@ -2409,6 +2414,26 @@ class Level1Env:
         ]
         held = np.asarray([[h is not None for h in row] for row in handles], bool).reshape(slot.shape)
         self._pickups[team] = (handles, held, np.where(held[..., None], np.asarray(point, np.float32), 0.0))
+        kinds = np.asarray(
+            [
+                [-1 if h is None else items.ordered_kind(r, i, int(slot[r, i])) for i, h in enumerate(row)]
+                for r, row in enumerate(handles)
+            ],
+            np.int32,
+        ).reshape(slot.shape)
+        self._pickup_kinds[team] = kinds
+        self._write_pickups(team)
+
+    def _write_pickups(self, team: int) -> None:
+        """Put the held pickup orders of `team` into the hook's state, where level 0's order reads them (only the
+        learners' team, and only when a level 0 plays it)."""
+        own = self.batch.hook_state[0]
+        if team != LEARNER_TEAM or PICKUP_HAS not in own:
+            return
+        _, held, point = self._pickups[team]
+        own[PICKUP_HAS] = held.copy()
+        own[PICKUP_POINT] = point.copy()
+        own[PICKUP_KIND] = np.where(held, self._pickup_kinds[team], -1).astype(np.int32)
 
     def pickup_orders(self, team: int = LEARNER_TEAM) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         """R x L `has_pickup` and R x L x 3 `pickup_point` of each bot of `team`: the pickup order its pickup head
@@ -2437,6 +2462,7 @@ class Level1Env:
             handles[r][i] = None
             held[r, i] = False
             point[r, i] = 0.0
+        self._write_pickups(team)
 
     def _resolve_slots(self, orders: HeadOrders, team: int) -> HeadOrders:
         """`orders` with `aim_agent` the agent in each `aim_slot`, as the enemy slots of the learners stand now."""
