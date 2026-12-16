@@ -20,7 +20,7 @@ INPUTS=(
 
 # A shallow clone has no history to search.
 if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-  git fetch --quiet --unshallow origin
+  ./scripts/ci/git-fetch-retry.sh --quiet --unshallow origin
 fi
 rev=${1:-HEAD}
 commit=$(git log -1 --format=%H "$rev" -- "${INPUTS[@]}")

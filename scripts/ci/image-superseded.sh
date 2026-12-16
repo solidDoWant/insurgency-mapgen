@@ -11,7 +11,7 @@ set -u
 rev=$1
 shift
 
-git fetch --quiet --depth=1 origin master 2>/dev/null || exit 1
+sh "$(dirname "$0")/git-fetch-retry.sh" --quiet --depth=1 origin master 2>/dev/null || exit 1
 head=$(git rev-parse FETCH_HEAD) || exit 1
 [ "$head" != "$(git rev-parse "$rev")" ] || exit 1
 # Exit status 1 means "differs"; anything else (such as an unknown commit) builds as usual.

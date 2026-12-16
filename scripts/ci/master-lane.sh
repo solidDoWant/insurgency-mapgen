@@ -35,12 +35,12 @@ decide() {
 import fcntl, subprocess, sys
 with open(sys.argv[1], "a") as f:
     fcntl.flock(f, fcntl.LOCK_EX)
-    r = subprocess.run(["git", "fetch", "--quiet", "--unshallow", "origin", "master"], capture_output=True, text=True)
+    r = subprocess.run(["sh", sys.argv[2], "--quiet", "--unshallow", "origin", "master"], capture_output=True, text=True)
     if r.returncode != 0:
         shallow = subprocess.run(["git", "rev-parse", "--is-shallow-repository"], capture_output=True, text=True).stdout.strip()
         if shallow != "false":
             sys.exit((r.stderr.strip() or "git fetch failed") + "\n")
-' .git/master-lane.lock 2>&1) || { reason="no full history: ${err//$'\n'/ }"; return 1; }
+' .git/master-lane.lock "$(dirname "$0")/git-fetch-retry.sh" 2>&1) || { reason="no full history: ${err//$'\n'/ }"; return 1; }
   fi
   local count k
   count=$(git rev-list --count --first-parent HEAD) || { reason="cannot count commits"; return 1; }

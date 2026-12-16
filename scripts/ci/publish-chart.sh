@@ -12,7 +12,7 @@ cd "$(dirname "$0")/../.."
 
 # The commit count needs the full history; a shallow clone would count 1.
 if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-  git fetch --quiet --unshallow origin
+  ./scripts/ci/git-fetch-retry.sh --quiet --unshallow origin
 fi
 version="0.1.$(git rev-list --count HEAD)"
 work=$(mktemp -d)
