@@ -168,8 +168,8 @@ def test_a_level_2_stage_plays_drops_only_with_the_contract_and_guns() -> None:
     def _drops_of(env: Level2Env) -> bool:
         return any(isinstance(h, JaxEngagement) and h.drops for h in env.batch.hooks)
 
-    def plays(**switches: bool) -> bool:
-        config = Level2Config(stage=LEVEL2_STAGES[1], attackers=2, defenders=2, rounds=1, **switches)
+    def plays(*, contract: bool = False, guns: bool = False) -> bool:
+        config = Level2Config(stage=LEVEL2_STAGES[1], attackers=2, defenders=2, rounds=1, contract=contract, guns=guns)
         return _drops_of(Level2Env(_level2_sim(), config, 1))
 
     assert plays(contract=True, guns=True)
