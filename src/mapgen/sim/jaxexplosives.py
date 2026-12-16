@@ -118,7 +118,8 @@ class JaxExplosives(ExplosiveSettings):
         if self.policy_throws:
             table = self._with_victims(self._with_policy_slots(table, agents), agents)
             ids = g.ids.astype(np.int64)
-            lookup = np.full(int(ids.max()) + 1, -1, dtype=np.int32)
+            # Padded to the batch's bucket with -1 (no area), so regions whose nav ids end elsewhere share a shape.
+            lookup = np.full(batch.size(int(ids.max()) + 1), -1, dtype=np.int32)
             for area, i in g.index.items():
                 lookup[area] = i
             self._area_index = jnp.asarray(lookup)
