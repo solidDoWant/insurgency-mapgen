@@ -42,6 +42,11 @@ a padded edge, and the counts beside each table stop before its padded rows, so 
 rounds are the same bytes as without padding. The agent axis is never padded. Without `bucket` nothing is
 padded.
 
+Stepping together. `step_together(batches)` plays one tick of many batches whose inputs have the same shapes
+(maps of other sizes padded to the same buckets) as one call per program of `step`, `vmap`ped over a game axis.
+It keeps the separate programs of `step` (sense, each hook, finish) rather than the fused tick of `run`, so
+each batch gets the bytes it gets from `step` alone.
+
 Differences from the NumPy core, on purpose: floats are 32 bit, so times are kept
 as whole ticks (plus the part of a tick an agent arrived before its end), and
 floats in the documents are rounded to `TIME_DIGITS` decimals. Sight is the ray
@@ -579,7 +584,7 @@ class JaxBatch:
         statics = self._loop_key(None, False, ())
         if statics is None:
             return jax.jit(jax.vmap(build(), in_axes=in_axes))
-        owners = (self, *self.hooks)
+        owners = self._owners()
 
         def bound(inputs: list[dict[str, Any]], *args: Any) -> Any:
             with _cache_lock:
@@ -598,6 +603,16 @@ class JaxBatch:
             return fn(inputs, *args)
 
         return call
+
+    def _owners(self) -> tuple[object, ...]:
+        """The objects whose device arrays are inputs of the jitted steps and loops: the batch, its hooks and what
+        each hook plays through (its `inner_owners`, such as the policies a level 0 wraps)."""
+        owners: list[object] = [self]
+        for hook in self.hooks:
+            owners.append(hook)
+            inner = getattr(hook, "inner_owners", None)
+            owners.extend(inner() if inner is not None else ())
+        return tuple(owners)
 
     def size(self, n: int) -> int:
         """The length an axis of `n` entries is padded to: `n` itself without a bucket rule."""
@@ -643,7 +658,8 @@ class JaxBatch:
         self._centers, self._rects, self._heights = (
             jnp.asarray(self.padded(x, 0, (0,)), f) for x in (g.centers, g.rects, g.heights)
         )
-        self._real_areas = len(g.centers)
+        # An input, not a constant of the trace, so maps of other sizes in the same bucket share a program.
+        self._real_areas = jnp.asarray(len(g.centers), jnp.int32)
         self._edge_seconds = edges(g.seconds)
         self._edge_distance = edges(g.distance)
         self._agent_speeds = jnp.asarray(self.speeds, f)
@@ -1155,7 +1171,7 @@ class JaxBatch:
         )
 
     def _loop_args(self) -> tuple[list[dict[str, Any]], Any, tuple[Any, State, list[State]]]:
-        inputs = [_device_inputs(owner) for owner in (self, *self.hooks)]
+        inputs = [_device_inputs(owner) for owner in self._owners()]
         return inputs, jnp.asarray(self.keys), (jnp.asarray(self.tick, jnp.int32), self.state, self.hook_state)
 
     def loop_text(self) -> tuple[str, str]:
@@ -1187,7 +1203,7 @@ class JaxBatch:
         the result is the same as one tick per pass, byte for byte. Without `chunked`, a pass plays one tick
         with the exact movement loop.
         """
-        owners = (self, *self.hooks)
+        owners = self._owners()
         size = self.limit_ticks + 1 - self.tick
         hooks = [self._hook_fn(i) for i in range(len(self.hooks))]
         recording = chosen is not None
@@ -1410,6 +1426,124 @@ def run_together(batches: Sequence[JaxBatch]) -> None:
         b.loop_passes, b.exact_chunks = int(passes[k]), int(redone[k])
         b.state = b._host({name: value[k] for name, value in state.items()})
         b.hook_state = [b._host({name: value[k] for name, value in o.items()}) for o in own]
+
+
+def step_together(batches: Sequence[JaxBatch]) -> None:
+    """Advance each batch by one tick, as `step` does for each alone, with the batches stacked on a game axis.
+
+    Each program of `step` (sense, each hook's tick, finish) runs once for all batches, `vmap`ped over the game
+    axis, and each result is copied to the host once. These are the same per-hook programs as `step`, not the fused
+    tick of `run`, so the bytes stay those of `step`. A finished batch is masked: it still rides in the stacked
+    call, so the game axis keeps its size and the programs their shapes, but its tick, state and hook states are
+    left unchanged. The batches must have JAX hooks that name their trace, with equal trace keys and inputs of the
+    same shapes (built with the same `bucket`, maps of other sizes can qualify)."""
+    if not batches or all(b.finished for b in batches):
+        return
+    together = _StepTogether(batches)
+    live = [not b.finished for b in batches]
+    ticks = np.array([b.tick + 1 for b in batches], dtype=np.int32)
+    keys = np.stack([b.keys for b in batches])
+    state = _stack_states([b.state for b in batches])
+    state, sight, _ = together.call("sense", lambda: together.first._sense, (0, None), (state, ticks))
+    sight_host = np.asarray(jax.device_get(sight))
+    hooks = batches[0].hooks
+    owns: list[list[State] | None] = [None] * len(hooks)
+    for i in range(len(hooks)):
+        own = _stack_states([b.hook_state[i] for b in batches])
+        build = functools.partial(together.first._hook_fn, i)
+        state, own = together.call(("hook", i), build, (0, 0, 0, 0, None), (state, own, sight, keys, ticks))
+        owns[i] = _split_state(jax.device_get(own), len(batches))
+    final = _split_state(
+        jax.device_get(together.call("finish", lambda: together.first._finish, (0, None), (state, ticks))), len(batches)
+    )
+    for k, b in enumerate(batches):
+        if not live[k]:
+            continue
+        b.tick = int(ticks[k])
+        b.sight = sight_host[k].copy()
+        b.hook_state = [cast(list[State], o)[k] for o in owns]
+        b.state = final[k]
+
+
+def _stack_states(states: Sequence[State]) -> State:
+    return {name: np.stack([np.asarray(s[name]) for s in states]) for name in states[0]}
+
+
+def _split_state(state: State, games: int) -> list[State]:
+    return [{name: np.array(value[k]) for name, value in state.items()} for k in range(games)]
+
+
+# Device inputs of batches stepped together, stacked on the game axis: kept for the next tick of the same batches,
+# since their tables do not change between ticks. Each entry holds the leaves it was stacked from, so their ids
+# stay theirs.
+_STACKED_INPUTS_SIZE: Final = 8
+_stacked_inputs: collections.OrderedDict[tuple[int, ...], tuple[list[Any], list[Any]]] = collections.OrderedDict()
+
+
+class _StepTogether:
+    """The programs of `step` `vmap`ped over a game axis, for `step_together`: the batches' device inputs stacked
+    once, and each program traced on the first batch's objects with its inputs bound to the traced ones."""
+
+    def __init__(self, batches: Sequence[JaxBatch]) -> None:
+        self.first = batches[0]
+        if not all(isinstance(h, JaxHook) for b in batches for h in b.hooks):
+            raise ValueError("stepping batches together needs JAX hooks only")
+        self.statics = self.first._loop_key(None, False, ())
+        if self.statics is None:
+            raise ValueError("batches stepped together need hooks that name their trace")
+        self.owners = self.first._owners()
+        inputs = [[_device_inputs(o) for o in b._owners()] for b in batches]
+        trees = [jax.tree_util.tree_flatten(i) for i in inputs]
+        tree = trees[0][1]
+        shapes = _shapes((inputs[0], batches[0].state, batches[0].hook_state))
+        for b, i, (_, other) in zip(batches[1:], inputs[1:], trees[1:], strict=True):
+            if (
+                cast(Any, other) != tree
+                or b._loop_key(None, False, ()) != self.statics
+                or _shapes((i, b.state, b.hook_state)) != shapes
+            ):
+                raise ValueError("batches stepped together must have the same hooks, trace keys and input shapes")
+        columns = list(zip(*(leaves for leaves, _ in trees), strict=True))
+        varying = [any(leaf is not column[0] for leaf in column[1:]) for column in columns]
+        self.axes = jax.tree_util.tree_unflatten(tree, [0 if v else None for v in varying])
+        self.varying = tuple(varying)
+        self.inputs = jax.tree_util.tree_unflatten(tree, self._stacked(columns, varying))
+
+    @staticmethod
+    def _stacked(columns: Sequence[tuple[Any, ...]], varying: Sequence[bool]) -> list[Any]:
+        held = [leaf for column in columns for leaf in column]
+        key = tuple(id(leaf) for leaf in held)
+        with _cache_lock:
+            kept = _stacked_inputs.get(key)
+            if kept is not None:
+                _stacked_inputs.move_to_end(key)
+                return kept[1]
+        stacked = [jnp.stack(column) if v else column[0] for column, v in zip(columns, varying, strict=True)]
+        with _cache_lock:
+            _stacked_inputs[key] = (held, stacked)
+            while len(_stacked_inputs) > _STACKED_INPUTS_SIZE:
+                _stacked_inputs.popitem(last=False)
+        return stacked
+
+    def call(self, name: Hashable, build: Callable[[], Callable[..., Any]], in_axes: Any, args: tuple[Any, ...]) -> Any:
+        """`build()` (one round) `vmap`ped over the rounds with `in_axes`, as in `step`, then over the games; every
+        argument in `args` has the game axis first."""
+        key = ("step together", name, self.statics, self.varying, _shapes((self.inputs, args)))
+        fn = _kept_step(key)
+        if fn is None:
+            owners, axes = self.owners, self.axes
+
+            def one(inputs: list[dict[str, Any]], *game: Any) -> Any:
+                with _bound(owners, inputs):
+                    return jax.vmap(build(), in_axes=in_axes)(*game)
+
+            def mapped(inputs: list[dict[str, Any]], *games: Any) -> Any:
+                with _cache_lock:
+                    _traces["step"] += 1
+                return jax.vmap(one, in_axes=(axes, *([0] * len(games))))(inputs, *games)
+
+            fn = _keep_step(key, jax.jit(mapped))
+        return fn(self.inputs, *args)
 
 
 def loop_shape(batch: JaxBatch) -> Hashable | None:
@@ -3097,5 +3231,6 @@ __all__ = [
     "round_keys",
     "run_jax_batch",
     "shared_table",
+    "step_together",
     "step_traces",
 ]
