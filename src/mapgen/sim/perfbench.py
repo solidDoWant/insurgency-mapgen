@@ -100,7 +100,7 @@ def _level1_env(bsp: Path) -> Any:
 
 
 def _prepare_level1_round(bsp: Path) -> Callable[[], float]:
-    # An env plays its rounds once, so each repetition gets a fresh one, built here and not timed (the first is the warm-up).
+    # An env plays its rounds once: each repetition gets a fresh one, built here and not timed (one more for the warm-up).
     envs = [_level1_env(bsp) for _ in range(REPETITIONS + 1)]
 
     def play() -> float:
