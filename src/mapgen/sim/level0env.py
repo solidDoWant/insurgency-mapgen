@@ -694,6 +694,9 @@ class Level0State(NamedTuple):
     gun_unlimited: Any = None
     # With `orders`: the theater's `allow_reload_sprint` (`Level0Config.allow_reload_sprint`), one per episode.
     allow_reload_sprint: Any = None
+    # With `orders`: whether the order's move point is the route's next waypoint, issued again each step as the
+    # bot moves on (the movement stage's orders, the nearby points level 1 gives), one per episode.
+    route_order: Any = None
     # The learner's recoil (`mapgen.sim.level0recoil`) and the weapon's recoil table (shared); None with `guns` off.
     recoil: Any = None
     recoil_table: Any = None
@@ -2566,6 +2569,7 @@ def _play_step(  # noqa: PLR0915
             lambda a, b: jnp.stack([a, b]), learner._replace(landing=None), target._replace(landing=None)
         ),
         progress=progress,
+        order=_route_ordered(state, progress),
         target_next=target_next,
         history=history,
         lag=lag,
@@ -3323,6 +3327,15 @@ def _with_placed_defaults(state: Level0State, config: Level0Config) -> Level0Sta
     )
 
 
+def _route_ordered(state: Level0State, progress: Any) -> Any:
+    """One episode's order with its move point at the route's waypoint `progress` when the episode issues its order
+    along the route (`route_order`), else as it is."""
+    if state.route_order is None:
+        return state.order
+    point = jnp.where(state.route_order, state.route[progress], state.order.move_point)
+    return state.order._replace(move_point=point)
+
+
 def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Level0State:
     """`state` with each episode's order from the sampler of the config's stage, drawn from the placed bots, target
     and route: after an exam has moved them. Without `config.orders` the state is returned as it is."""
@@ -3335,7 +3348,12 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     state = state._replace(order=order, allow_reload_sprint=jnp.full(state.step.shape[0], config.allow_reload_sprint))
     state = state._replace(goal=jax.vmap(_route_point)(state.route, state.route_arc, goal_distance(state)))
     order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config), crouch=config.crouch)
-    return state._replace(order=order)
+    # A movement order points at the route's next waypoint, not at the far goal: the bot sees the order and no route,
+    # and walks straight to its move point, so a far goal behind a wall would leave it no way round. Arrival and time
+    # are still graded at the goal.
+    follows = jnp.full(state.step.shape[0], config.order_stage == "movement")
+    state = state._replace(order=order, route_order=follows)
+    return state._replace(order=jax.vmap(_route_ordered, in_axes=(EPISODE_AXES, 0))(state, state.progress))
 
 
 def _route_at(state: Level0State) -> jax.Array:
@@ -3523,11 +3541,13 @@ def scripted_reload(obs: Observation) -> jax.Array:
 
 
 def walking_policy(obs: Observation, key: jax.Array) -> IntentArrays:
-    """The scripted controller of the movement stage: walk to the route's next waypoint and look nowhere in
+    """The scripted controller of the movement stage: walk to the route's next waypoint (with orders, the order's
+    move point, which is that waypoint: the scripted bot and the learner follow the same orders) and look nowhere in
     particular, so a target on the map never pulls the view and nothing is fired."""
-    return scripted_policy(obs, key)._replace(
+    intents = scripted_policy(obs, key)._replace(
         aim_at=jnp.full(obs.time.shape[0], -1, jnp.int32), fire=jnp.zeros(obs.time.shape[0], jnp.bool_)
     )
+    return intents if obs.order is None else intents._replace(move_point=obs.order.move_point)
 
 
 # The policies that hold no state and close over nothing, so `rollout` can compile them into one scan (a policy
