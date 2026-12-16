@@ -194,24 +194,38 @@ def pickup_tick(
     g: dict[str, Any],
     grenades: Any,
     positions: Any,
+    **kwargs: Any,
+) -> tuple[ItemTables, dict[str, Any], Any]:
+    """`pickup_pass` without the kinds taken."""
+    items, g, grenades, _ = pickup_pass(items, g, grenades, positions, **kwargs)
+    return items, g, grenades
+
+
+def pickup_pass(
+    items: ItemTables,
+    g: dict[str, Any],
+    grenades: Any,
+    positions: Any,
     *,
     eyes: Any,
     views: Any,
     alive: Any,
     want: Any,
     blocked: Any = None,
-) -> tuple[ItemTables, dict[str, Any], Any]:
+) -> tuple[ItemTables, dict[str, Any], Any, Any]:
     """One tick of pickups for the agents in `want` (the pickup intent) that are alive. `eyes` are the eye
     positions and `views` the unit view directions of this tick, after the turn limits, one row per agent; the
     eye includes the stance height (standing: the 69 units of the measurement). `blocked` (agents x items,
-    optional) marks the items a wall hides from the eye. Returns the items, the gun state and the grenade
-    counts."""
+    optional) marks the items a wall hides from the eye. Returns the items, the gun state, the grenade
+    counts and each agent's kind of the item it took (`FIREARM` or `GRENADE`; -1: it took none)."""
     flat = grenades.ndim == 1
     if flat:
         grenades = grenades[:, None]
+    taken = []
     for a in range(positions.shape[0]):
         sees = jnp.ones(items.kind.shape[0], bool) if blocked is None else ~blocked[a]
         take, slot = use_pick(items, eyes[a], views[a], sees & want[a] & alive[a])
+        taken.append(jnp.where(take, items.kind[slot], -1).astype(jnp.int32))
         slot_hot = jnp.arange(items.kind.shape[0]) == slot
         is_gun = take & (items.kind[slot] == FIREARM)
         is_nade = take & (items.kind[slot] == GRENADE)
@@ -246,7 +260,7 @@ def pickup_tick(
             "reload": jnp.where(mine, 0.0, g["reload"]),
             "wait": jnp.where(mine, PICKUP_SECONDS, g["wait"]),
         }
-    return items, g, grenades[:, 0] if flat else grenades
+    return items, g, grenades[:, 0] if flat else grenades, jnp.stack(taken)
 
 
 # The prefix of the item state an engine hook keeps for the drops (`initial_items`, `play_tick`).
@@ -305,13 +319,14 @@ def play_tick(
     area: Any,
     want: Any,
     sees_area: Any,
-) -> tuple[dict[str, Any], dict[str, Any], Any, Any]:
+) -> tuple[dict[str, Any], dict[str, Any], Any, Any, Any]:
     """One tick of drops and pickups for one round, on the item state of `initial_items` (`own`, without the round
     axis). The agents alive last tick and dead now (`alive`) drop at their positions; then the agents in `want` that
     are alive and `live` (the round is played) use, from `eyes` along `view` (A x 2 degrees, after the turn
     limits). An item is hidden from an eye when the area of the eye does not see the area of the item in
     `sees_area`, the engine's sight test between areas. Returns the item state, the gun state, the grenade counts
-    after the drops and the grenades each agent picked up (same shape as `grenades`)."""
+    after the drops, the grenades each agent picked up (same shape as `grenades`) and the kind of the item each
+    agent took (-1: none)."""
     items = ItemTables(*(own[ITEM + name] for name in ItemTables._fields))
     died = own[ITEM + "alive"] & ~alive
     start = items
@@ -320,7 +335,7 @@ def play_tick(
     directions, has_view = view_directions(view)
     blocked = ~items_in_sight(sees_area, area, item_area)
     before = items
-    items, g, got = pickup_tick(
+    items, g, got, taken = pickup_pass(
         items,
         g,
         kept,
@@ -335,7 +350,7 @@ def play_tick(
     new = {ITEM + name: value for name, value in items._asdict().items()}
     new[ITEM + "area"] = item_area
     new[ITEM + "alive"] = alive
-    return new, g, kept, got - kept
+    return new, g, kept, got - kept, taken
 
 
 __all__ = [
@@ -358,6 +373,7 @@ __all__ = [
     "initial_items",
     "items_in_sight",
     "no_items",
+    "pickup_pass",
     "pickup_tick",
     "play_tick",
     "use_pick",

@@ -229,6 +229,12 @@ class KnownItems:
         handles = self.decided[r][i]
         return handles[slot] if 0 <= slot < len(handles) else None
 
+    def ordered_kind(self, r: int, i: int, handle: tuple[int, int] | None) -> int:
+        """The kind (`jaxdrops.FIREARM` or `GRENADE`) of the item with `handle` that bot `i` of round `r` remembers;
+        -1 (any kind) when it no longer remembers that item."""
+        slot = None if handle is None else self._find(r, i, handle[0])
+        return slot.kind if slot is not None and handle is not None and slot.gen == handle[1] else -1
+
     def mark_not_found(self, r: int, i: int, handle: tuple[int, int] | None) -> None:
         """Level 0 reports "not found" for the item with `handle` (from `ordered_item`) of bot `i` in round `r`. An
         item the bot no longer remembers, or whose world index now holds another item (another generation), is not

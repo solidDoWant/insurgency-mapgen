@@ -204,9 +204,9 @@ def pickup_progress(carry: Level0Carry, order: Order, own: Level0Input) -> tuple
 
     No pickup order: none. A new pickup order (none before, or a pickup point other than the last one's): under
     way, with no search begun. Under way, it is done when the item the bot's use took at the last step
-    (`Level0Input.picked_kind`) is of the ordered kind (`Order.pickup_kind`; any kind when it is None). Taking an
-    item of another kind leaves it under way, with no penalty. The search begins the first step the bot is within
-    `SEARCH_RADIUS` of the point; once more than `SEARCH_SECONDS` have passed since, it ends `not found`. Nothing
+    (`Level0Input.picked_kind`) is of the ordered kind (`Order.pickup_kind`; any kind when it is None or negative).
+    Taking an item of another kind leaves it under way, with no penalty. The search begins the first step the bot is
+    within `SEARCH_RADIUS` of the point; once more than `SEARCH_SECONDS` have passed since, it ends `not found`. Nothing
     here turns the view: level 0 learns to find the item. Done and not found hold while the order stays the same."""
     now = jnp.asarray(own.now, jnp.float32)
     has = jnp.asarray(order.has_pickup, jnp.bool_)
@@ -217,7 +217,10 @@ def pickup_progress(carry: Level0Carry, order: Order, own: Level0Input) -> tuple
     under_way = status == PICKUP_UNDER_WAY
     if own.picked_kind is not None:
         picked = jnp.asarray(own.picked_kind, jnp.int32)
-        right = picked >= 0 if order.pickup_kind is None else picked == jnp.asarray(order.pickup_kind, jnp.int32)
+        right = picked >= 0
+        if order.pickup_kind is not None:
+            kind = jnp.asarray(order.pickup_kind, jnp.int32)
+            right = right & ((kind < 0) | (picked == kind))
         status = jnp.where(under_way & right, PICKUP_DONE, status)
         under_way = status == PICKUP_UNDER_WAY
     near = jnp.linalg.norm(point - jnp.asarray(own.position, jnp.float32)) <= SEARCH_RADIUS
@@ -354,6 +357,7 @@ def learner_input(
     round_by_round: Any,
     throw_point: Any,
     draw_seconds: Any,
+    picked_kind: Any = None,
 ) -> Level0Input:
     """The `Level0Input` of a batch of learners from their motors (place, view, stance, sprint time and weapon
     raise), their velocity, their ray rings, the time `now` and their gun. The stance is `level0env.is_crouched`, the
@@ -376,6 +380,7 @@ def learner_input(
         round_by_round=round_by_round,
         throw_point=jnp.asarray(throw_point, jnp.float32),
         draw_seconds=jnp.where(draw > 0, draw, jnp.float32(DRAW_SECONDS)),
+        picked_kind=None if picked_kind is None else jnp.asarray(picked_kind, jnp.int32),
     )
 
 
@@ -387,7 +392,7 @@ def _order_of(intents: IntentArrays) -> Order:
         has_pickup=jnp.bool_(False),
         pickup_point=jnp.zeros(3, jnp.float32),
         pickup_status=jnp.int32(PICKUP_NONE),
-    )
+    )._replace(pickup_kind=jnp.int32(-1))
 
 
 class Level0Switches(NamedTuple):
@@ -491,10 +496,20 @@ class Level0Hook:
             "carry": _stack(self.carry, rounds, len(players)),
             "queue": _stack(one_queue, rounds, len(players)),
             "velocity": np.zeros((rounds, len(players), 3), np.float32),
+            # The pickup order each bot holds (level 1 writes it, `Level1Env.pickup_orders`): whether there is one,
+            # its point and the kind of the ordered item (-1: any).
+            "pickup": {
+                "has": np.zeros((rounds, len(players)), np.bool_),
+                "point": np.zeros((rounds, len(players), 3), np.float32),
+                "kind": np.full((rounds, len(players)), -1, np.int32),
+            },
             "respawns": np.asarray(batch.state["respawns"])[:, players].copy(),
         }
         leaves, self._tree = jax.tree_util.tree_flatten(tree)
         self._names = [f"level0.{k}" for k in range(len(leaves))]
+        # The name of each leaf of the hook's state, in the shape of the tree: how the host reaches the pickup order
+        # it writes and the pickup status level 0 reports.
+        self.named: Any = jax.tree_util.tree_unflatten(self._tree, self._names)
         own.update({f"level0.{k}": np.asarray(leaf) for k, leaf in enumerate(leaves)})
         return own
 
@@ -532,8 +547,7 @@ class Level0Hook:
         p = self._players
         positions = core["positions"]
         mine = self._renew(mine, core["respawns"][p], positions[p])
-        orders = jax.vmap(_order_of)(state.order)
-        orders, queue = jax.vmap(delayed_order)(mine["queue"], orders)
+        orders, queue = self._orders_in_force(mine, state)
         motors: MotorState = mine["motor"]._replace(position=positions[p])
         ammo = core["ammo_estimate"][p] if "ammo_estimate" in core else jnp.zeros(p.shape[0], jnp.float32)
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
@@ -552,6 +566,7 @@ class Level0Hook:
             round_by_round=core["round_by_round"][p],
             throw_point=throw_point,
             draw_seconds=measured,
+            picked_kind=core["picked_kind"][p] if "picked_kind" in core else None,
         )
         if self.switches.ladders:
             inputs = inputs._replace(next_link=self._next_links(batch, positions[p], orders.move_to))
@@ -589,12 +604,26 @@ class Level0Hook:
             "crouched": core["crouched"].at[p].set(crouched & live),
             "sight_hidden": self._hidden(batch, core, head_from, moved),
         }
-        core, rest = self._requests(core, rest, intents, live, tick)
+        core, rest = self._requests(core, rest, intents, live, tick, using=carry.last_order.has_pickup & live)
         velocity = jnp.where(live[:, None], (new_position - positions[p]) / TICK, 0.0)
-        tree = {"motor": moved, "carry": carry, "queue": queue, "velocity": velocity, "respawns": core["respawns"][p]}
+        tree = {
+            "motor": moved,
+            "carry": carry,
+            "queue": queue,
+            "velocity": velocity,
+            "respawns": core["respawns"][p],
+            "pickup": mine["pickup"],
+        }
         leaves = jax.tree_util.tree_leaves(tree)
         out = {**rest, **dict(zip(names, leaves, strict=True))}
         return core, out
+
+    def _orders_in_force(self, mine: dict[str, Any], state: Any) -> tuple[Order, Any]:
+        """Each learner's order after the latency and the order queue, with the pickup order level 1 holds (it does
+        not wait in the queue: level 1 writes it between steps)."""
+        orders, queue = jax.vmap(delayed_order)(mine["queue"], jax.vmap(_order_of)(state.order))
+        held = mine["pickup"]
+        return orders._replace(has_pickup=held["has"], pickup_point=held["point"], pickup_kind=held["kind"]), queue
 
     def _land(self, core: State, drop: Any, live: Any) -> State:
         """`core` with each live learner's fall of `drop` units this tick paid for: the health it costs like any
@@ -697,7 +726,9 @@ class Level0Hook:
             "queue": jax.tree.map(renew, queue0, mine["queue"]),
         }
 
-    def _requests(self, core: State, own: State, intents: IntentArrays, live: Any, tick: Any) -> tuple[State, State]:
+    def _requests(
+        self, core: State, own: State, intents: IntentArrays, live: Any, tick: Any, *, using: Any
+    ) -> tuple[State, State]:
         """The learners' reload, throw and aim requests and their team orders, from what level 0 carries out
         (after the latency and the conflict rules), never from level 1's order itself. A request is made at a
         decision step, as the policies make theirs."""
@@ -715,6 +746,9 @@ class Level0Hook:
             "throw_request_kind": core["throw_request_kind"].at[p].set(jnp.where(decide, kind, -1)),
             "throw_request_area": core["throw_request_area"].at[p].set(jnp.where(decide, area, -1)),
         }
+        if "use_press" in core:
+            # A bot whose pickup order stands (after the conflict rows) uses: the batch's use search takes the item.
+            core["use_press"] = core["use_press"].at[p].set(using)
         if "aim_request" in core and orders.aim_group is not None:
             aim = jnp.where(decide, orders.aim_group.astype(jnp.int32), core["aim_request"][p])
             core["aim_request"] = core["aim_request"].at[p].set(aim)

@@ -2409,6 +2409,31 @@ class Level1Env:
         ]
         held = np.asarray([[h is not None for h in row] for row in handles], bool).reshape(slot.shape)
         self._pickups[team] = (handles, held, np.where(held[..., None], np.asarray(point, np.float32), 0.0))
+        self._write_pickups(team)
+
+    def _write_pickups(self, team: int) -> None:
+        """Hand the pickup orders of `team` to the level-0 hook (its state holds them for the ticks): whether each bot
+        holds one, its point and the kind of the ordered item."""
+        hook = self._level0_hook
+        if hook is None or team != hook.team or team not in self._pickups:
+            return
+        handles, held, point = self._pickups[team]
+        items = self.known_items(team)
+        kind = np.asarray(
+            [[items.ordered_kind(r, i, h) for i, h in enumerate(row)] for r, row in enumerate(handles)], np.int32
+        ).reshape(held.shape)
+        own, named = self.batch.hook_state[0], hook.named["pickup"]
+        own[named["has"]] = held.copy()
+        own[named["point"]] = point.astype(np.float32)
+        own[named["kind"]] = kind
+
+    def _read_pickup_status(self) -> None:
+        """Take level 0's pickup status of the step's last tick into level 1 (`report_pickup_status`)."""
+        hook = self._level0_hook
+        if hook is None or hook.team not in self._pickups:
+            return
+        status = np.asarray(self.batch.hook_state[0][hook.named["carry"].pickup_status])
+        self.report_pickup_status(status, hook.team)
 
     def pickup_orders(self, team: int = LEARNER_TEAM) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         """R x L `has_pickup` and R x L x 3 `pickup_point` of each bot of `team`: the pickup order its pickup head
@@ -2437,6 +2462,7 @@ class Level1Env:
             handles[r][i] = None
             held[r, i] = False
             point[r, i] = 0.0
+        self._write_pickups(team)
 
     def _resolve_slots(self, orders: HeadOrders, team: int) -> HeadOrders:
         """`orders` with `aim_agent` the agent in each `aim_slot`, as the enemy slots of the learners stand now."""
@@ -2742,6 +2768,7 @@ class Level1Env:
         state = self.batch.state
         if self._utility:
             self._watch_utility()
+        self._read_pickup_status()
         if self.config.level0_state:
             moved = np.linalg.norm(np.asarray(state["positions"])[:, self._players, :2] - start.start, axis=-1)
             self._track.advance(self._orders, moved, self.time, self._ticks * TICK, died[:, self._players])

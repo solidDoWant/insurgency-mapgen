@@ -2225,6 +2225,7 @@ class JaxEngagement:
         if self.drops:
             own.update(initial_items(batch.state["alive"]))
             batch.state.setdefault("use_press", np.zeros((rounds, count), dtype=bool))
+            batch.state.setdefault("picked_kind", np.full((rounds, count), -1, dtype=np.int32))
             if "explosive_count" in batch.state:
                 batch.state["grenade_gain"] = np.zeros_like(batch.state["explosive_count"])
         if self.health_noise is not None:
@@ -2252,7 +2253,7 @@ class JaxEngagement:
         held = jnp.zeros((count, 1), jnp.int32) if nades is None else nades
         view = core.get("view")
         eyes = jnp.concatenate([core["positions"][:, :2], core["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
-        items, g, kept, gained = play_tick(
+        items, g, kept, gained, taken = play_tick(
             {k: v for k, v in own.items() if k.startswith(ITEM)},
             g,
             held,
@@ -2272,6 +2273,7 @@ class JaxEngagement:
             "magazines": magazines_carried(tables, g),
             "round_by_round": jnp.asarray(tables.by_round, jnp.bool_),
             "draw_seconds": tables.draw,
+            "picked_kind": taken,
         }
         if nades is not None and "grenade_gain" in core:
             core = {**core, "explosive_count": kept + gained, "grenade_gain": gained}
