@@ -39,3 +39,20 @@ def test_a_ticker_prints_once_each_thirty_seconds(capsys: pytest.CaptureFixture[
         "mapgen: startup: games played: 4 of 10",
         "mapgen: startup: games played: 6 of 10",
     ]
+
+
+GIB = 1024**3
+
+
+def test_auto_workers_take_the_fewer_of_the_cores_and_the_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(startup.WORKERS_ENV, raising=False)
+    assert startup.auto_workers(cores=6, budget=100 * GIB) == 6
+    assert startup.auto_workers(cores=16, budget=7 * GIB) == 3
+    assert startup.auto_workers(cores=16, budget=100 * GIB) == startup.MAX_AUTO_WORKERS
+
+
+def test_auto_workers_are_at_least_one_and_the_environment_names_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(startup.WORKERS_ENV, raising=False)
+    assert startup.auto_workers(cores=4, budget=0) == 1
+    monkeypatch.setenv(startup.WORKERS_ENV, "3")
+    assert startup.auto_workers(cores=1, budget=0) == 3

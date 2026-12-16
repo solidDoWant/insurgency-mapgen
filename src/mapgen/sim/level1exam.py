@@ -43,6 +43,7 @@ from __future__ import annotations
 import itertools
 import math
 import multiprocessing
+import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
@@ -560,13 +561,18 @@ def play_cell(
     groups = math.ceil(games / (2 * rounds))
     ticker = startup.Ticker("games played")
     results: Iterator[list[tuple[float, float, float]]]
-    if (
-        pool is not None
-        and pool.workers > 1
-        and groups > 1
-        and not (observed or concentrated or blasts)
-        and (level0 is None or level0.checkpoint is not None)
-    ):
+    serial_reason = None
+    if observed or concentrated or blasts:
+        serial_reason = "the call collects exam tallies"
+    elif level0 is not None and level0.checkpoint is None:
+        serial_reason = "its level 0 has no pinned checkpoint for a worker to load"
+    if pool is not None and pool.workers > 1 and groups > 1 and serial_reason is not None:
+        print(
+            f"mapgen: {groups} groups play in this process, not in {pool.workers} workers: {serial_reason}",
+            file=sys.stderr,
+            flush=True,
+        )
+    if pool is not None and pool.workers > 1 and groups > 1 and serial_reason is None:
         results = _pooled_groups(regions, config, pool, skill, settings, seed, tables_for, level0, groups)
     else:
         extra: dict[str, Any] = {}
