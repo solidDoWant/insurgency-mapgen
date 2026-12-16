@@ -1463,6 +1463,25 @@ class SchedulerTest(unittest.TestCase):
                                  sess, self.sched.new_comments_for(s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, 10, ()), sess))
         self.assertIn("/pm review failed", prompt)
 
+    def test_failed_precheck_on_a_pr_ready_hand_back_resumes_the_worker_and_leaves_the_pr_draft(self):
+        self.gh.draft_prs = (10,)
+        self.sched.precheck_failures = lambda run: ["FAIL: tests/ci consistency tests - test_stage_timeout_signal"]
+        sess = self.finish_pr_ready_run([])
+        self.assertEqual(sess["handoff"]["state"], "incomplete")
+        self.assertNotIn("pr_ready", sess)
+        self.assertNotIn(("ready", 10), self.gh.writes)
+        self.assertEqual(sess["precheck_failed"], ["FAIL: tests/ci consistency tests - test_stage_timeout_signal"])
+        events = self.events("precheck_failed")
+        self.assertEqual(events[0]["lines"], sess["precheck_failed"])
+
+    def test_precheck_failures_are_the_fail_lines_of_make_precheck(self):
+        wt = Path(self.tmp.name) / "wt"
+        wt.mkdir()
+        (wt / "Makefile").write_text("precheck:\n\t@echo 'PASS: a'; echo 'FAIL: b - why'; exit 1\n")
+        self.assertEqual(self.sched.precheck_failures({"key": "k", "worktree": str(wt)}), ["FAIL: b - why"])
+        (wt / "Makefile").write_text("precheck:\n\t@echo 'PASS: a'\n")
+        self.assertEqual(self.sched.precheck_failures({"key": "k", "worktree": str(wt)}), [])
+
     def test_pr_ready_hand_back_on_a_draft_pr_marks_it_ready(self):
         self.gh.draft_prs = (10,)
         self.finish_pr_ready_run([])

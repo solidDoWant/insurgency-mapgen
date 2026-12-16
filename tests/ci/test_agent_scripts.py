@@ -2,6 +2,8 @@
 
 import importlib.util
 import json
+
+import pytest
 from pathlib import Path
 from types import ModuleType
 
@@ -68,3 +70,21 @@ def test_model_hashes_agrees_with_the_version_test_on_the_committed_file(tmp_pat
         "pickup": mv.PICKUP_VERSION,
     }
     assert not model_hashes.rewrite(pins, versions, mv.MODEL_SOURCES, Path(mv.__file__).parent)
+
+
+@pytest.mark.parametrize(
+    ("changed", "added", "expected"),
+    [
+        (["ci.yaml"], [], True),
+        (["Makefile"], [], True),
+        ([".tekton/pipeline.yaml"], [], True),
+        (["scripts/ci/builder-image-tag.sh"], [], True),
+        (["src/mapgen/x.py"], ["tests/unit/test_new.py"], True),
+        (["src/mapgen/x.py", "tests/unit/test_old.py"], [], False),
+        (["scripts/cipher.py", "ci.yaml.bak"], [], False),
+    ],
+)
+def test_precheck_runs_the_ci_tests_only_for_ci_config_or_a_new_test_file(
+    changed: list[str], added: list[str], expected: bool
+) -> None:
+    assert precheck.needs_ci_tests(changed, added) is expected
