@@ -2333,10 +2333,13 @@ def _shot_cost(state: Level0State, fired: Any) -> Any:
     return jnp.where(state.order.fire, 0.0, fired)
 
 
-def _fallen(state: Level0State, position: jax.Array, route_now: jax.Array) -> jax.Array:
-    """Whether a bot at `position` is fallen: below the route's pace point by `FALL_DEPTH`, and on a route with a
-    ladder also below the ladder floor, so waiting at the foot while the pace point climbs is not a fall."""
-    lowest = route_now[2] if state.ladder_floor is None else jnp.minimum(route_now[2], state.ladder_floor)
+def _fallen(state: Level0State, position: jax.Array, route_now: jax.Array, waypoint: jax.Array) -> jax.Array:
+    """Whether a bot at `position` is fallen: below both the route's pace point and the route waypoint it heads for
+    by `FALL_DEPTH`, and on a route with a ladder also below the ladder floor, so waiting at the foot while the pace
+    point climbs is not a fall. A bot ahead of the pace point that has taken a drop of the route heads for the
+    waypoint at its foot, so the drop the route itself takes is not a fall."""
+    lowest = jnp.minimum(route_now[2], waypoint[2])
+    lowest = lowest if state.ladder_floor is None else jnp.minimum(lowest, state.ladder_floor)
     result: jax.Array = position[2] < lowest - FALL_DEPTH
     return result
 
@@ -2453,7 +2456,7 @@ def _play_step(  # noqa: PLR0915
     near = within_reach(learner.position, state.goal)
     reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, ordered_pace(state) * time)
-    fell = _fallen(state, learner.position, route_now)
+    fell = _fallen(state, learner.position, route_now, state.route[progress])
     exposed = state.has_target & seen_from(state, area_of(state, target.position), head)
     # The area table is coarser than the walls: the target's eye must also have a clear line to the learner's eye
     # in the hull field, whatever the stance switches, so a bot behind cover in a seen area is not exposed.
