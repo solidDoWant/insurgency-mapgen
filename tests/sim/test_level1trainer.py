@@ -26,7 +26,6 @@ from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.level1trainer import (
     Batch,
     Demonstrator,
-    Level1InputError,
     Level1TrainConfig,
     Level1TrainError,
     Rewards,
@@ -37,13 +36,12 @@ from mapgen.sim.level1trainer import (
     _returns,
     _Trainer,
     _update,
+    initial_params,
     load_params,
     param_bytes,
     play_recorded,
     policy_factory,
     train,
-    warm_check_games,
-    warm_start_ready,
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
@@ -55,11 +53,6 @@ BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_c
 LEVEL1 = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=1.0, area_rows=6)
 CONFIG = Level1TrainConfig(
     seed=5,
-    bc_groups=2,
-    bc_epochs=30,
-    bc_max_epochs=60,
-    warm_games=3,
-    warm_band=0.5,
     iterations=2,
     episodes_per_iteration=2,
     checkpoint_every=1,
@@ -98,14 +91,13 @@ def test_the_same_seed_writes_the_same_bytes(runs: tuple[Path, Path]) -> None:
     names = sorted(p.relative_to(a).as_posix() for p in a.rglob("*") if p.is_file())
     assert names == sorted(p.relative_to(b).as_posix() for p in b.rglob("*") if p.is_file())
     for written in (
-        "checkpoints/warm_start.msgpack",
-        "checkpoints/warm_start.fingerprint.json",
         "checkpoints/level1-00002.msgpack",
         "checkpoints/level1-00002.fingerprint.json",
         "exams/league.json",
     ):
         assert written in names
     assert "level1_train.json" in names
+    assert not [n for n in names if "warm_start" in n]
     for name in names:
         assert (a / name).read_bytes() == (b / name).read_bytes(), name
 
@@ -116,21 +108,28 @@ def test_a_different_seed_trains_a_different_policy(runs: tuple[Path, Path], tmp
     assert (tmp_path / final).read_bytes() != (runs[0] / final).read_bytes()
 
 
-def test_the_warm_start_loss_falls_and_each_update_is_logged(runs: tuple[Path, Path]) -> None:
+def test_a_run_starts_from_the_initialized_policy_and_logs_only_ppo_updates(runs: tuple[Path, Path]) -> None:
     lines = _lines(runs[0])
-    bc = [x for x in lines if x["phase"] == "bc"]
-    ppo = [x for x in lines if x["phase"] == "ppo"]
-    assert len(bc) == CONFIG.bc_epochs
-    assert bc[-1]["bc_loss"] < 0.5 * bc[0]["bc_loss"]
-    assert len(ppo) == CONFIG.iterations
-    assert all(x["examples"] > 0 for x in ppo)
+    assert {x["phase"] for x in lines} == {"ppo"}
+    assert len(lines) == CONFIG.iterations
+    assert all(x["examples"] > 0 for x in lines)
+    assert "warm_start" not in json.loads((runs[0] / "level1_train.json").read_text())
 
 
-def test_ppo_moves_the_weights_off_the_warm_start(runs: tuple[Path, Path]) -> None:
-    warm = load_params(runs[0] / "checkpoints" / "warm_start.msgpack")
+def test_the_first_update_starts_from_the_initialized_weights(runs: tuple[Path, Path]) -> None:
+    initial = initial_params([_sim()], LEVEL1, AreaNet(), CONFIG.seed, tables_for=lambda _m: _tables())
+    again = initial_params([_sim()], LEVEL1, AreaNet(), CONFIG.seed, tables_for=lambda _m: _tables())
+    other = initial_params([_sim()], LEVEL1, AreaNet(), CONFIG.seed + 1, tables_for=lambda _m: _tables())
+    first = load_params(runs[0] / "checkpoints" / "level1-00001.msgpack")
     final = load_params(runs[0] / "checkpoints" / "level1-00002.msgpack")
-    moved = [not np.array_equal(x, y) for x, y in zip(jax.tree.leaves(warm), jax.tree.leaves(final), strict=True)]
-    assert any(moved)
+    assert all(np.array_equal(x, y) for x, y in zip(jax.tree.leaves(initial), jax.tree.leaves(again), strict=True))
+    assert not all(np.array_equal(x, y) for x, y in zip(jax.tree.leaves(initial), jax.tree.leaves(other), strict=True))
+    # One PPO update with a small learning rate keeps every weight close to where it started.
+    spread = max(
+        float(np.abs(x - y).max()) for x, y in zip(jax.tree.leaves(initial), jax.tree.leaves(first), strict=True)
+    )
+    assert 0.0 < spread < 0.05
+    assert any(not np.array_equal(x, y) for x, y in zip(jax.tree.leaves(first), jax.tree.leaves(final), strict=True))
 
 
 def test_the_exam_plays_a_written_checkpoint(runs: tuple[Path, Path]) -> None:
@@ -153,7 +152,7 @@ def test_the_exam_plays_a_written_checkpoint(runs: tuple[Path, Path]) -> None:
 
 def test_the_pool_memory_is_the_parameter_bytes_of_each_member(runs: tuple[Path, Path]) -> None:
     summary = json.loads((runs[0] / "level1_train.json").read_text())
-    params = load_params(runs[0] / "checkpoints" / "warm_start.msgpack")
+    params = load_params(runs[0] / "checkpoints" / "level1-00002.msgpack")
     assert summary["param_bytes"] == param_bytes(params) > 0
 
 
@@ -244,7 +243,6 @@ class _StopAfter(threading.Event):
 
 
 RUN_FILES = [
-    "checkpoints/warm_start.msgpack",
     "checkpoints/level1-00001.msgpack",
     "checkpoints/level1-00002.msgpack",
     "exams/league.json",
@@ -261,28 +259,13 @@ def _stop_then_resume(tmp_path: Path, after: int) -> None:
     assert not done.stopped
 
 
-@pytest.mark.parametrize(
-    "after", [0, 12, CONFIG.bc_epochs + 1], ids=["warm-start-start", "warm-start-mid", "between-iterations"]
-)
+@pytest.mark.parametrize("after", [0, 1], ids=["before-the-first", "after-the-first"])
 def test_a_run_stopped_and_resumed_ends_in_the_state_of_an_unbroken_run(
     runs: tuple[Path, Path], tmp_path: Path, after: int
 ) -> None:
     _stop_then_resume(tmp_path, after)
     for name in RUN_FILES:
         assert (tmp_path / name).read_bytes() == (runs[0] / name).read_bytes(), name
-
-
-def test_a_resume_after_the_warm_start_does_not_clone_again(
-    runs: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    train([_sim()], LEVEL1, CONFIG, tmp_path, tables_for=lambda _m: _tables(), stop=_StopAfter(CONFIG.bc_epochs + 1))
-
-    def refuse(*_args: Any, **_kwargs: Any) -> bool:
-        raise AssertionError("the warm start was played again")
-
-    monkeypatch.setattr(_Trainer, "warm_start", refuse)
-    train([_sim()], LEVEL1, CONFIG, tmp_path, tables_for=lambda _m: _tables(), resume=True)
-    assert (tmp_path / "resume.msgpack").read_bytes() == (runs[0] / "resume.msgpack").read_bytes()
 
 
 def test_the_resume_file_is_written_only_every_checkpoint_interval(tmp_path: Path) -> None:
@@ -327,104 +310,6 @@ def test_padding_rows_change_neither_the_loss_nor_the_gradients() -> None:
         outs.append(logged)
     for key in ("loss", "grad_norm", "policy_loss", "value_loss", "entropy"):
         np.testing.assert_allclose(outs[0][key], outs[1][key], rtol=1e-5, atol=1e-6, err_msg=key)
-
-
-@pytest.mark.parametrize(
-    ("rate", "ready"),
-    [(0.5, True), (0.45, True), (0.55, True), (0.44, False), (0.56, False), (0.0, False), (1.0, False)],
-)
-def test_the_warm_start_is_ready_only_inside_the_band(rate: float, ready: bool) -> None:
-    assert warm_start_ready(rate, 0.5, 0.05) is ready
-
-
-def _rates(monkeypatch: pytest.MonkeyPatch, rates: list[float]) -> list[int]:
-    asked: list[int] = []
-
-    def fake(self: _Trainer, *_args: Any) -> tuple[float, int]:
-        asked.append(len(asked))
-        return rates[len(asked) - 1], 4
-
-    monkeypatch.setattr(_Trainer, "warm_win_rate", fake)
-    return asked
-
-
-def test_cloning_goes_on_until_the_win_rate_is_inside_the_band(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    asked = _rates(monkeypatch, [0.9, 0.52])
-    config = replace(CONFIG, warm_band=0.05, bc_max_epochs=90, iterations=1)
-    _train(LEVEL1, config, tmp_path)
-    assert len(asked) == 2
-    lines = _lines(tmp_path)
-    assert [x["step"] for x in lines if x["phase"] == "bc"] == list(range(60))
-    checks = [x for x in lines if x["phase"] == "warm_check"]
-    assert [(x["step"], x["win_rate"], x["ready"]) for x in checks] == [(30, 0.9, False), (60, 0.52, True)]
-    summary = json.loads((tmp_path / "level1_train.json").read_text())
-    assert summary["warm_start"] == {"bc_epochs": 60, "games": 4, "win_rate": 0.52}
-    assert any(x["phase"] == "ppo" for x in lines)
-
-
-def test_a_warm_start_that_never_reaches_the_band_stops_the_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    asked = _rates(monkeypatch, [0.9, 0.8, 0.7])
-    config = replace(CONFIG, warm_band=0.05, bc_max_epochs=60)
-    with pytest.raises(Level1TrainError, match=r"not within 0\.05 of 0\.5"):
-        _train(LEVEL1, config, tmp_path)
-    assert len(asked) == 2
-    assert not any(x["phase"] == "ppo" for x in _lines(tmp_path))
-
-
-def test_a_short_run_records_the_warm_start_win_rate(runs: tuple[Path, Path]) -> None:
-    checks = [x for x in _lines(runs[0]) if x["phase"] == "warm_check"]
-    assert len(checks) == 1
-    # 3 games round up to two whole groups of 2 rounds
-    assert checks[0]["games"] == 4
-    assert 0.0 <= checks[0]["win_rate"] <= 1.0
-    summary = json.loads((runs[0] / "level1_train.json").read_text())
-    assert summary["warm_start"]["win_rate"] == checks[0]["win_rate"]
-
-
-def test_a_cloning_limit_that_is_not_a_multiple_of_the_check_interval_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(Level1TrainError, match="multiple"):
-        _train(LEVEL1, replace(CONFIG, bc_epochs=20, bc_max_epochs=50), tmp_path)
-
-
-def test_the_default_warm_check_plays_the_games_its_band_needs() -> None:
-    config = Level1TrainConfig()
-    assert config.warm_games == 0
-    assert config.games_per_check() == 381
-
-
-def test_a_set_warm_games_keeps_its_value() -> None:
-    assert Level1TrainConfig(warm_games=7).games_per_check() == 7
-
-
-@pytest.mark.parametrize(("target", "band", "games"), [(0.5, 0.1, 93), (0.5, 0.05, 381), (0.3, 0.05, 350)])
-def test_the_computed_games_are_the_fewest_whose_interval_fits_the_band(target: float, band: float, games: int) -> None:
-    assert warm_check_games(target, band) == games
-
-
-def test_a_warm_band_of_zero_has_no_computed_games() -> None:
-    with pytest.raises(Level1InputError, match="warm_band"):
-        Level1TrainConfig(warm_band=0.0)
-
-
-def test_a_run_resumed_after_a_failed_check_ends_in_the_state_of_an_unbroken_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    config = replace(CONFIG, warm_band=0.05, bc_max_epochs=90, iterations=1)
-    _rates(monkeypatch, [0.9, 0.52])
-    whole = tmp_path / "whole"
-    _train(LEVEL1, config, whole)
-    _rates(monkeypatch, [0.9])
-    broken = tmp_path / "broken"
-    # Stop just after the first check failed (30 epochs cloned, then the check, then 5 more epochs).
-    stopped = train([_sim()], LEVEL1, config, broken, tables_for=lambda _m: _tables(), stop=_StopAfter(35))
-    assert stopped.stopped
-    assert [x["ready"] for x in _lines(broken) if x["phase"] == "warm_check"] == [False]
-    _rates(monkeypatch, [0.52])
-    train([_sim()], LEVEL1, config, broken, tables_for=lambda _m: _tables(), resume=True)
-    for name in ("checkpoints/warm_start.msgpack", "metrics.jsonl", "resume.msgpack", "level1_train.json"):
-        assert (broken / name).read_bytes() == (whole / name).read_bytes(), name
 
 
 def test_the_jitted_learner_plays_the_same_games_as_the_eager_one(runs: tuple[Path, Path]) -> None:
@@ -600,7 +485,8 @@ def test_league_games_played_by_worker_processes_give_the_serial_runs_rollouts_a
     from mapgen.sim.level1team import Shipped  # noqa: PLC0415
     from mapgen.sim.level1trainer import default_net  # noqa: PLC0415
 
-    # Three iterations, a checkpoint after each: the league can draw the warm start, a checkpoint and the benchmark.
+    # Three iterations, a checkpoint after each: the league can draw the initialized policy, a checkpoint or the
+    # benchmark.
     config = replace(CONFIG, iterations=3, episodes_per_iteration=4, league=LeagueConfig(pool_size=2))
     kept: list[Any] = []
     original = _Trainer.absorb

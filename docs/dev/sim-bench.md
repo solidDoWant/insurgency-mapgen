@@ -169,7 +169,7 @@ The timings change from machine to machine. The other fields (levels, team size,
 | `level0_env` | one scripted rollout of 8 episodes of 1 s | env steps/s |
 | `level1_round` | one 3 s level-1 round with the scripted policy | game seconds/s |
 | `level2_game` | one 6 s level-2 game with the scripted commander | game seconds/s |
-| `warm_check` | the games of the level-1 warm-start gate (`play_cell` on a region map, scripted policy in the warm start's place) | games/s |
+| `warm_check` | level-1 games (`play_cell` on a region map, scripted policy in a trained policy's place) | games/s |
 | `level0_exam` | one cell of the level-0 exam (mixed setting) | cells/s |
 | `level1_exam` | one cell of the level-1 exam (`play_cell`, no Elo) | games/s |
 | `level2_exam` | one cell of the level-2 exam (`play_cell`, first cross cell) | cells/s |
