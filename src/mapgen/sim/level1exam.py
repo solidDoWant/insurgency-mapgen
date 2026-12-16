@@ -642,6 +642,42 @@ def _pooled_groups(  # noqa: PLR0917
             yield future.result()
 
 
+def _setup_group(  # noqa: PLR0917
+    benchmark: PolicyFactory,
+    sim_map: SimMap,
+    config: Level1Config,
+    settings: GameSettings,
+    seed: int,
+    group: int,
+    tables: ExplosiveTables | None,
+) -> tuple[str, dict[str, float]]:
+    """One simulated group of a region's setup, scored under both goal orders: the pair's name and what each goal
+    and the draws gained, in rounds."""
+    learners, opponents = config.team_sizes()
+    sim_map, tasks, group_seed = group_inputs([sim_map], config, group, seed)
+    first, second = tasks[0].kind, tasks[1].kind
+    pair = next(f"{a} vs {b}" for a, b in GOAL_PAIRS if {first, second} == {a, b})
+    gained = {first: 0.0, second: 0.0, "draw": 0.0}
+    knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
+    # One simulated group, scored under both goal orders: the teams keep their seats and the goals change
+    # sides, so a team's own advantage shows apart from the goal's.
+    scores = play_setup(sim_map, config, benchmark, tasks, Level1Episode(knobs, settings), group_seed, tables)
+    for goals, score in zip((tasks, (tasks[1], tasks[0])), scores, strict=True):
+        # `score` is the first seat's: a win counts for the goal that seat has in this order.
+        gained[goals[0].kind] += float((score == 1.0).sum())
+        gained[goals[1].kind] += float((score == 0.0).sum())
+        gained["draw"] += float((score == 0.5).sum())
+    return pair, gained
+
+
+def _setup_group_in_worker(region: int, group: int) -> tuple[str, dict[str, float]]:
+    w = _WORKER
+    return _setup_group(
+        w["factories"][BENCHMARK_NAME], w["regions"][region], w["config"], w["settings"], w["seed"], group,
+        w["tables"][region],
+    )  # fmt: skip
+
+
 def setup_balance(
     benchmark: PolicyFactory,
     regions: Sequence[SimMap],
@@ -651,43 +687,68 @@ def setup_balance(
     games: int,
     seed: int,
     tables_for: TablesFor = _no_tables,
+    workers: int = 1,
+    makers: Mapping[str, Callable[[], PolicyFactory]] | None = None,
 ) -> dict[str, dict[str, dict[str, float]]]:
     """How lopsided each setup is: the scripted benchmark on both sides, per region and goal pair.
 
     The result maps region name to the pair's name (`take vs hold`) to the share of rounds each goal's side won
     (by goal name) and the share nobody won (`draw`), with the rounds played. Each pair is played with the goals on
     either team, at least `games` rounds in all. Nothing is filtered: a lopsided setup is only shown.
+
+    With `workers` of two or more and a picklable `makers` entry for the benchmark, the groups play in the worker
+    processes of the Elo games; the counts are whole rounds, so the result is the same bytes as one process.
     """
     rounds = config.rounds
     groups = len(GOALS) * max(1, math.ceil(games / (rounds * len(GOALS))))
-    learners, opponents = config.team_sizes()
-    balance: dict[str, dict[str, dict[str, float]]] = {}
+    ordered = sorted(regions, key=lambda m: m.map_name)
+    total = groups * len(ordered)
     ticker = startup.Ticker("setup balance groups played")
+    results: Iterator[tuple[str, dict[str, float]]]
+    if workers > 1 and makers is not None and BENCHMARK_NAME in makers and total > 1:
+        results = _pooled_setup_groups(ordered, config, settings, seed, tables_for, groups, workers, makers)
+    else:
+        results = (
+            _setup_group(benchmark, region, config, settings, seed, group, tables_for(region))
+            for region in ordered
+            for group in range(groups)
+        )
+    balance: dict[str, dict[str, dict[str, float]]] = {}
     played = 0
-    for region in sorted(regions, key=lambda m: m.map_name):
+    for region in ordered:
         counts: dict[str, dict[str, float]] = {f"{a} vs {b}": {a: 0.0, b: 0.0, "draw": 0.0} for a, b in GOAL_PAIRS}
-        for group in range(groups):
-            ticker(played, groups * len(regions))
+        for _group in range(groups):
+            ticker(played, total)
             played += 1
-            sim_map, tasks, group_seed = group_inputs([region], config, group, seed)
-            first, second = tasks[0].kind, tasks[1].kind
-            cell = counts[next(k for k in counts if {first, second} == set(k.split(" vs ")))]
-            knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
-            # One simulated group, scored under both goal orders: the teams keep their seats and the goals change
-            # sides, so a team's own advantage shows apart from the goal's.
-            scores = play_setup(
-                sim_map, config, benchmark, tasks, Level1Episode(knobs, settings), group_seed, tables_for(sim_map)
-            )
-            for goals, score in zip((tasks, (tasks[1], tasks[0])), scores, strict=True):
-                # `score` is the first seat's: a win counts for the goal that seat has in this order.
-                cell[goals[0].kind] += float((score == 1.0).sum())
-                cell[goals[1].kind] += float((score == 0.0).sum())
-                cell["draw"] += float((score == 0.5).sum())
+            pair, gained = next(results)
+            for kind, count in gained.items():
+                counts[pair][kind] += count
         balance[region.map_name] = {
             pair: {**{k: v / sum(cell.values()) for k, v in cell.items()}, "rounds": sum(cell.values()) / 2}
             for pair, cell in counts.items()
         }
     return balance
+
+
+def _pooled_setup_groups(  # noqa: PLR0917
+    ordered: Sequence[SimMap],
+    config: Level1Config,
+    settings: GameSettings,
+    seed: int,
+    tables_for: TablesFor,
+    groups: int,
+    workers: int,
+    makers: Mapping[str, Callable[[], PolicyFactory]],
+) -> Iterator[tuple[str, dict[str, float]]]:
+    """`_setup_group` of every group of every region, in region and group order, played by spawned workers."""
+    with _elo_executor(ordered, config, settings, seed, tables_for, workers, groups * len(ordered), makers) as pool:
+        futures = [
+            pool.submit(_setup_group_in_worker, region, group)
+            for region in range(len(ordered))
+            for group in range(groups)
+        ]
+        for future in futures:
+            yield future.result()
 
 
 class MadeFactory:
@@ -704,25 +765,49 @@ class MadeFactory:
         return self._factory(env, task)
 
 
-def _start_elo_worker(
+def _start_elo_worker(  # noqa: PLR0917
     regions: Sequence[SimMap],
     config: Level1Config,
     settings: GameSettings,
     makers: Mapping[str, Callable[[], PolicyFactory]],
+    tables: Sequence[ExplosiveTables | None],
+    seed: int,
 ) -> None:
     _WORKER.update(
-        regions=regions, config=config, settings=settings, factories={n: MadeFactory(m) for n, m in makers.items()}
-    )
+        regions=regions, config=config, settings=settings, factories={n: MadeFactory(m) for n, m in makers.items()},
+        tables=tables, seed=seed,
+    )  # fmt: skip
 
 
-def _play_elo_group(
-    pair: tuple[str, str], seed: int, group: int, tables: ExplosiveTables | None
-) -> list[tuple[float, float, float]]:
+def _play_elo_group(pair: tuple[str, str], seed: int, group: int) -> list[tuple[float, float, float]]:
     w = _WORKER
+    by_map = {id(sim): w["tables"][i] for i, sim in enumerate(w["regions"])}
     return _play_seats(
         group, w["regions"], w["config"], w["factories"][pair[0]], w["factories"][pair[1]], "mid", w["settings"],
-        seed, lambda _sim: tables, {},
+        seed, lambda sim: by_map[id(sim)], {},
     )  # fmt: skip
+
+
+def _elo_executor(  # noqa: PLR0917
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    settings: GameSettings,
+    seed: int,
+    tables_for: TablesFor,
+    workers: int,
+    tasks: int,
+    makers: Mapping[str, Callable[[], PolicyFactory]],
+) -> Any:
+    """Spawned workers that each hold the regions, the config, the policy makers and the tables of every region,
+    sent once when the worker starts (not with each task)."""
+    tables = [tables_for(sim) for sim in regions]
+    return worker_pool(
+        ProcessPoolExecutor,
+        max_workers=min(workers, tasks),
+        mp_context=multiprocessing.get_context("spawn"),
+        initializer=_start_elo_worker,
+        initargs=(regions, config, settings, makers, tables, seed),
+    )
 
 
 def _pooled_pairs(  # noqa: PLR0917
@@ -741,21 +826,8 @@ def _pooled_pairs(  # noqa: PLR0917
     `play_cell`)."""
     ticker = startup.Ticker("elo games played")
     total = len(pairs) * games
-    context = multiprocessing.get_context("spawn")
-    with worker_pool(
-        ProcessPoolExecutor,
-        max_workers=min(workers, total),
-        mp_context=context,
-        initializer=_start_elo_worker,
-        initargs=(regions, config, settings, makers),
-    ) as executor:
-        futures = []
-        for pair in pairs:
-            row = []
-            for group in range(games):
-                sim_map = group_inputs(regions, config, group, seeds[pair])[0]
-                row.append(executor.submit(_play_elo_group, pair, seeds[pair], group, tables_for(sim_map)))
-            futures.append(row)
+    with _elo_executor(regions, config, settings, 0, tables_for, workers, total, makers) as executor:
+        futures = [[executor.submit(_play_elo_group, pair, seeds[pair], g) for g in range(games)] for pair in pairs]
         finished = 0
         for pair, row in zip(pairs, futures, strict=True):
             points = 0.0
@@ -980,7 +1052,15 @@ def run(
             makers=elo_makers,
         )
         balance = setup_balance(
-            benchmark, regions, config, settings=centre, games=elo_games, seed=seed, tables_for=tables_for
+            benchmark,
+            regions,
+            config,
+            settings=centre,
+            games=elo_games,
+            seed=seed,
+            tables_for=tables_for,
+            workers=elo_workers,
+            makers=elo_makers,
         )
         progress = route = utility = None
         if config.contract:
