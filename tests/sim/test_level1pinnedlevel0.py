@@ -195,10 +195,6 @@ def test_a_level1_training_run_plays_every_game_with_the_pinned_level0(tmp_path:
     level1 = _config(0, opponents="goals", bullet_damage=True, area_rows=6)
     config = Level1TrainConfig(
         seed=5,
-        bc_groups=1,
-        bc_epochs=1,
-        warm_games=2,
-        warm_band=1.0,
         iterations=1,
         episodes_per_iteration=2,
         checkpoint_every=1,
@@ -213,9 +209,9 @@ def test_a_level1_training_run_plays_every_game_with_the_pinned_level0(tmp_path:
         tables_for=lambda sim: tables[id(sim)],
         level0=live._replace(hull_field_for=field_for),
     )
-    # Each game's environment is built over level 0: the warm start's group, both seatings of its check and both
-    # seatings of the league's setup.
-    assert len(built) == 5
+    # Each environment is built over level 0: the one that sizes the initial weights and both seatings of the
+    # league's setup.
+    assert len(built) == 3
     assert {id(sim) for _, sim, _ in regions} >= set(built)
     assert result.episodes
     # Level 1 trained; the level-0 parameters it played over did not move.
@@ -231,10 +227,6 @@ def test_a_run_records_its_pinned_level0_and_does_not_resume_over_another(tmp_pa
     level1 = _config(0, opponents="goals", bullet_damage=True, area_rows=6)
     config = Level1TrainConfig(
         seed=5,
-        bc_groups=1,
-        bc_epochs=1,
-        warm_games=2,
-        warm_band=1.0,
         iterations=1,
         episodes_per_iteration=2,
         checkpoint_every=1,
@@ -261,7 +253,7 @@ def test_a_run_records_its_pinned_level0_and_does_not_resume_over_another(tmp_pa
         "sha256": hashlib.sha256(spec.path.read_bytes()).hexdigest(),
     }
     checkpoints = sorted((run / "checkpoints").glob("*.msgpack"))
-    assert {p.name for p in checkpoints} >= {"warm_start.msgpack", "level1-00001.msgpack"}
+    assert {p.name for p in checkpoints} == {"level1-00001.msgpack"}
     for path in checkpoints:
         assert checkpoint_level0(path) == recorded, path
     with pytest.raises(Level1InputError, match=r"trained over level-0 checkpoint .*east.*, not level-0 checkpoint"):
@@ -278,10 +270,6 @@ def test_a_level1_checkpoint_fingerprint_holds_the_fingerprint_of_its_pinned_lev
     pinned = level1run.live_level0(pinned_plug(pin_level0(spec)), regions)
     config = Level1TrainConfig(
         seed=5,
-        bc_groups=1,
-        bc_epochs=1,
-        warm_games=2,
-        warm_band=1.0,
         iterations=1,
         episodes_per_iteration=2,
         checkpoint_every=1,

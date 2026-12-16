@@ -9,7 +9,7 @@ from the collision mesh of its map; otherwise none are built. A pinned level-0 c
 the batch's own walk. The run folder gets what `level1trainer.train`
 writes, plus `config.yaml`,
 `train.pid`, the heartbeat files, `timing.jsonl` memory lines and `peak_memory.json`: the device's and the process's
-memory counters, read after each iteration's PPO update, so the peak covers the warm start, the rollouts, the pool
+memory counters, read after each iteration's PPO update, so the peak covers the rollouts, the pool
 and the update. A run folder with `resume.msgpack` continues from it; SIGTERM stops after the running iteration,
 with the state saved.
 """
@@ -66,6 +66,7 @@ from mapgen.sim.level1trainer import (
 from mapgen.sim.map import SimMap
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import STOCK_MAPS, Region, RegionSource, sample_regions, shared_sources
+from mapgen.sim.removedkeys import reject_removed_keys
 from mapgen.sim.trainer import TIMING_NAME, TrainConfig, TrainerError, prepare_run, read_config
 
 PID_NAME: Final = "train.pid"
@@ -78,12 +79,26 @@ STAGES_SCHEMA: Final = 1
 LEVEL0_KEY: Final = "level0"
 WORKERS_KEY: Final = "workers"
 STAGE_KEY: Final = "stage"
+# The keys of the behaviour-cloning warm start, which no longer exists: a run starts from the initialized policy.
+REMOVED_KEYS: Final = frozenset(
+    {
+        "bc_groups",
+        "bc_epochs",
+        "bc_learning_rate",
+        "bc_max_epochs",
+        "warm_games",
+        "warm_workers",
+        "warm_target",
+        "warm_band",
+    }
+)
+WARM_START_REMOVED: Final = "the warm start was removed; training starts from the initialized policy"
 
 
 def _write_stage_state(run_dir: Path, stage: str, state: str, step: int) -> None:
     """`stages.json` for the run's one stage, which the site and the live page read: `training` while it runs (the
-    site shows `paused` when the heartbeat stops), then `passed` when the run finished or `failed` when its
-    warm start did not pass its check."""
+    site shows `paused` when the heartbeat stops), then `passed` when the run finished or `failed` when it
+    raised."""
     document = {"schema": STAGES_SCHEMA, "current": stage, "step": step, "stages": {stage: {"state": state}}}
     write_bytes_atomic(run_dir / STAGES_FILE, dumps(document))
 
@@ -159,6 +174,7 @@ def _stage_named(name: object) -> CurriculumStage:
 def settings_of(level1: Mapping[str, Any]) -> tuple[Level1Config, Level1TrainConfig]:
     """The environment and the trainer settings that the `level1:` mapping of a config names. Its `level0` key is the
     pinned level-0 checkpoint (`mapgen.sim.level1pin`), checked by `train_level1`."""
+    reject_removed_keys(level1, REMOVED_KEYS, WARM_START_REMOVED, TrainerError, "level1")
     parse_level0(level1.get(LEVEL0_KEY))
     environment = {k: v for k, v in level1.items() if k in ENVIRONMENT_KEYS}
     if STAGE_KEY in level1:

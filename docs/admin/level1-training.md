@@ -20,7 +20,6 @@ level1:
   iterations: 6
   episodes_per_iteration: 4
   checkpoint_every: 3
-  warm_band: 0.5
   league:
     pool_size: 8
 ```
@@ -33,29 +32,15 @@ These keys have these meanings:
 - `region_cache` is an optional folder that keeps the sampled regions between runs.
 - `memory_every: 1` writes one memory line to `timing.jsonl` after each iteration. The value 0 writes none.
 - `level1:` holds the settings of the level-1 environment and trainer. An unknown key stops the run with exit code 2. The [developer page](../dev/sim-trainer.md#running-it-from-a-config) lists the keys.
-- `level1.level0` is the level-0 checkpoint under level 1: `scripted` (the default), or a mapping with `path` and `sha256` of the checkpoint file (a relative `path` is read from the folder the command runs in). The run hashes the file and stops before playing when the hash differs. It then compares the fingerprint beside the checkpoint (`step-N.fingerprint.json`) with the current code. If a layout field differs (observation, rays, order input or action heads), the run stops and names the field: retrain level 0. If only a simulator model version differs (movement, gun, recoil, turn and aim limits, aim model, hit model, ladders, weapon lowering or the exam rules), the run first runs the level-0 exams on the checkpoint, from the `config.yaml` and `exams.json` of the level-0 run folder that holds it. It goes on only if every stage still passes. If not, it stops, lists the failing rules and suggests fine-tuning level 0 from the checkpoint (retrain from scratch only if the fine-tune fails). A checkpoint with no fingerprint file is refused. Only a level-0 checkpoint trained with `orders: true` can be pinned: any other reads "retrain level 0". `run.json` records the path, the sha256, the fingerprint and the result of the check. If the checks pass, the pinned checkpoint plays the bots of the learner team in every game of the run: the warm start, its checks and the league games. Level 1 gives each bot an order, and the frozen level-0 network carries it out through the motor on the hull field of the region. Level 1 does not change the level-0 network. The level-1 exam of a checkpoint of the run plays the same level-0 checkpoint. The fingerprint file of each level-1 checkpoint and the resume file record the path and the sha256 of the level 0 that the run played over (`level0_checkpoint`, or `scripted`). If you resume the run with another level 0 pinned, the run stops before it plays. If `run.json` names another level 0 than the one a level-1 checkpoint was trained over, the level-1 exam of that checkpoint stops. A moved file with the same sha256 is the same level 0. The run reads the network size from the `config.yaml` of the level-0 run folder that holds the checkpoint. If that file is missing, or if it gives a network of other shapes than the checkpoint, the run stops before it plays. A pinned checkpoint needs `bullet_damage: true` in the `level1:` mapping, and a map with a collision mesh.
-- `level1.workers` is the number of processes that play the league games of each PPO iteration (default 1: one process). Each worker is a separate process that imports JAX and takes up to about 1.6 GB, so keep it low on a 16 GB machine (not above 4). The results, the checkpoints and `exams/league.json` have the same bytes for any worker count. The warm start and its checks always run in the main process. A run with a pinned `level1.level0` does not support more than 1 worker yet: the run stops before it plays.
-- `level1.warm_band: 0.5` skips the warm-start gate. See the next section.
+- `level1.level0` is the level-0 checkpoint under level 1: `scripted` (the default), or a mapping with `path` and `sha256` of the checkpoint file (a relative `path` is read from the folder the command runs in). The run hashes the file and stops before playing when the hash differs. It then compares the fingerprint beside the checkpoint (`step-N.fingerprint.json`) with the current code. If a layout field differs (observation, rays, order input or action heads), the run stops and names the field: retrain level 0. If only a simulator model version differs (movement, gun, recoil, turn and aim limits, aim model, hit model, ladders, weapon lowering or the exam rules), the run first runs the level-0 exams on the checkpoint, from the `config.yaml` and `exams.json` of the level-0 run folder that holds it. It goes on only if every stage still passes. If not, it stops, lists the failing rules and suggests fine-tuning level 0 from the checkpoint (retrain from scratch only if the fine-tune fails). A checkpoint with no fingerprint file is refused. Only a level-0 checkpoint trained with `orders: true` can be pinned: any other reads "retrain level 0". `run.json` records the path, the sha256, the fingerprint and the result of the check. If the checks pass, the pinned checkpoint plays the bots of the learner team in every league game of the run. Level 1 gives each bot an order, and the frozen level-0 network carries it out through the motor on the hull field of the region. Level 1 does not change the level-0 network. The level-1 exam of a checkpoint of the run plays the same level-0 checkpoint. The fingerprint file of each level-1 checkpoint and the resume file record the path and the sha256 of the level 0 that the run played over (`level0_checkpoint`, or `scripted`). If you resume the run with another level 0 pinned, the run stops before it plays. If `run.json` names another level 0 than the one a level-1 checkpoint was trained over, the level-1 exam of that checkpoint stops. A moved file with the same sha256 is the same level 0. The run reads the network size from the `config.yaml` of the level-0 run folder that holds the checkpoint. If that file is missing, or if it gives a network of other shapes than the checkpoint, the run stops before it plays. A pinned checkpoint needs `bullet_damage: true` in the `level1:` mapping, and a map with a collision mesh.
+- `level1.workers` is the number of processes that play the league games of each PPO iteration (default 1: one process). Each worker is a separate process that imports JAX and takes up to about 1.6 GB, so keep it low on a 16 GB machine (not above 4). The results, the checkpoints and `exams/league.json` have the same bytes for any worker count. A run with a pinned `level1.level0` does not support more than 1 worker yet: the run stops before it plays.
 - `league.pool_size` is the number of past checkpoints that the league keeps on the GPU.
 
-## The warm-start gate
+## No warm start
 
-The run first trains a warm start (it copies the scripted policy). Then the run plays the warm start against the scripted policy. PPO starts only when the warm start wins a share of its games that is close to a target. If it does not, the run stops before the first PPO update.
+The run starts from the initialized policy, with no copy of the scripted policy first. The keys of the old warm start no longer exist: `bc_groups`, `bc_epochs`, `bc_learning_rate`, `bc_max_epochs`, `warm_games`, `warm_workers`, `warm_target` and `warm_band`. A `level1:` mapping that sets one of them stops the run with exit code 2, and the message names the key. Remove the key from the config.
 
-These keys in `level1:` control the gate:
-
-- `bc_epochs` is the number of cloning epochs between two checks.
-- `bc_max_epochs` is the most cloning epochs that the run trains before it gives up.
-- `warm_games` is the number of games in each check. Default 0: the run computes it from `warm_band` and `warm_target`. It takes the fewest games for which the 95% Wilson interval of a win rate that sits on the target fits inside the band (381 games for the default band of 0.05 at 0.5). A config that sets `warm_games` keeps its value. Games are played in whole groups of rounds, so a check may play a few more.
-- `warm_workers` is the number of worker processes that play the games of a check (default 0: as many as the host's free cores and free memory allow, at most 8, at about 2 GiB each; 1 plays in the main process; the environment variable `MAPGEN_WARM_WORKERS` names the number instead). Each worker holds its own copy of the region maps, the network and the compiled game, so set a number yourself on a shared host. The result is the same for any number of workers. A check takes about 1/N of the time with N workers, until the GPU or the CPU cores are full. The run prints a progress line every 30 seconds during a check.
-- `warm_target` is the win rate that the warm start must be near.
-- `warm_band` is how far from `warm_target` the win rate can be. The edge counts as inside.
-
-The default values are in the `Level1TrainConfig` class in `src/mapgen/sim/level1trainer.py`. They can change, so this page does not copy them.
-
-If the gate fails, the trainer prints a message that starts with "the warm start won", and it ends with "PPO was not started". The trainer exits with code 2 and writes no `peak_memory.json`. Running again does not help.
-
-To measure memory only, set `warm_band: 0.5` as in the example above. Every win rate is then inside the band, so PPO always starts. Do not use that value for a run whose policy you want to keep, because it accepts a bad warm start.
+The league still holds the initialized policy as a member named `warm_start`. The run does not write it to a checkpoint.
 
 ## Check the GPU memory
 
@@ -67,7 +52,7 @@ Run this command from a checkout of `master` on the GPU host. Run `uv sync` firs
 uv run mapgen sim train --config RUN/config.yaml && cat RUN/peak_memory.json && jq -s '[.[] | select(.phase == "memory") | .rss_bytes] | max' RUN/timing.jsonl
 ```
 
-The run writes `RUN/peak_memory.json` after each PPO update. Once PPO has started, the last reading covers the whole run: the warm start, the rollouts, the pool and the PPO update. The command prints that file and then the highest process memory of the run.
+The run writes `RUN/peak_memory.json` after each PPO update. The last reading covers the whole run: the rollouts, the pool and the PPO update. The command prints that file and then the highest process memory of the run.
 
 Return these values:
 
@@ -76,7 +61,7 @@ Return these values:
 - The number that `jq` prints. This is the peak host memory over all iterations, in bytes.
 - The commit of `master` that you ran (`git rev-parse HEAD`).
 
-If the trainer exits with code 2 and `peak_memory.json` is missing, the warm-start gate stopped the run. Make sure that the config has `warm_band: 0.5`.
+If the trainer exits with code 2 and `peak_memory.json` is missing, the config was refused. Read the message: a removed warm-start key names itself.
 
 If `device` is empty, JAX ran on the CPU. Make sure that the GPU is visible to JAX, then run the command again in a new run folder.
 
