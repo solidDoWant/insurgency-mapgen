@@ -187,8 +187,8 @@ def test_the_move_spread_scatters_a_shooter_that_moved_and_not_one_that_stood(ba
     ("change", "message"),
     [
         (lambda row: row["projectile"].pop("gravity"), "gravity"),
-        (lambda row: row["arming"].pop("delay"), "arming delay"),
-        (lambda row: row["blast"].pop("impact_damage_by_speed"), "impact damage"),
+        (lambda row: (row["arming"].pop("delay"), row["arming"].pop("arm_after_launch")), "arming delay"),
+        (lambda row: row["projectile"].pop("impact_seen"), "impact_seen"),
     ],
 )
 def test_a_launcher_row_missing_a_flight_value_is_refused(change: Any, message: str) -> None:
@@ -255,48 +255,65 @@ def test_level1_gives_each_bot_its_own_sampled_aim_knob() -> None:
         ("rocket_at4", 0.0, 0.0),
     ],
 )
-def test_a_round_falls_and_slows_at_the_measured_gravity_and_drag(entity: str, gravity: float, drag: float) -> None:
+def test_the_launcher_table_holds_the_measured_gravity_and_drag_with_their_source(
+    entity: str, gravity: float, drag: float
+) -> None:
     values = round_values(entity)
     assert (values.gravity, values.drag) == (gravity, drag)
+    row = next(r for r in load_table().values() if r["entity"] == entity)
+    assert "operator measurement" in row["projectile"]["gravity"]["source"]
+    assert "operator measurement" in row["projectile"]["drag"]["source"]
 
 
 @pytest.mark.parametrize(
     ("entity", "arms"),
     [
-        ("grenade_m203_he", 0.12 + 3 / 64),
-        ("grenade_m203_incid", 0.12 + 3 / 64),
-        ("grenade_m203_smoke", 0.06 + 3 / 64),
+        ("grenade_m203_he", 0.165),
+        ("grenade_m203_incid", 0.165),
+        ("grenade_m79", 0.165),
+        ("grenade_m203_smoke", 0.10),
         ("grenade_m79_napalm", 0.0),
         ("grenade_rifle_enfield", 0.0),
         ("rocket_rpg7", 0.0),
         ("rocket_at4", 0.0),
     ],
 )
-def test_a_round_arms_three_game_ticks_after_the_theater_delay(entity: str, arms: float) -> None:
-    assert round_values(entity).arm_delay == pytest.approx(arms, abs=1e-9)
+def test_a_round_arms_after_the_measured_time_from_the_launch(entity: str, arms: float) -> None:
+    assert round_values(entity).arm_delay == arms
 
 
-def test_a_rocket_speeds_up_by_its_acceleration_each_game_tick_and_appears_after_the_trigger() -> None:
+def test_a_rocket_speeds_up_per_game_tick_and_appears_after_the_trigger() -> None:
     rpg, at4 = round_values("rocket_rpg7"), round_values("rocket_at4")
-    assert (rpg.start_speed, rpg.top_speed, rpg.acceleration) == (200.0, 2600.0, 400.0 * 64)
+    assert (rpg.start_speed, rpg.top_speed, rpg.acceleration) == (200.0, 2600.0, 25600.0)
     assert (at4.top_speed, at4.appear_delay, rpg.appear_delay) == (3500.0, 0.34, 0.31)
 
 
-def test_a_round_is_at_the_eye_until_a_rocket_appears_and_slows_by_its_drag() -> None:
+def _stop(values: list[float]) -> tuple[int, Any]:
     rects = np.array([[-5000.0, -100.0, 5000.0, 100.0]])
-    heights = np.zeros((1, 4))
+    tick, point, *_ = fly(
+        np, np.array([0.0, 0.0, 50.0]), np.array([1.0, 0.0, 0.0]), np.array(values), 0, rects, np.zeros((1, 4)),
+        np.ones((1, 1), bool), np.asarray(flight_times()), area_grid(rects),
+    )  # fmt: skip
+    return int(tick), point
+
+
+def test_a_round_that_appears_late_stops_later() -> None:
+    # 1000 units/s over a 10000-unit strip: the round leaves the strip at tick 10 with no delay, tick 15 with 0.5 s.
+    plain_tick, _ = _stop([1000.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.0])
+    late_tick, _ = _stop([1000.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.5])
+    assert late_tick == plain_tick + 5
+
+
+def test_drag_slows_the_round_by_half_its_deceleration_times_the_time_squared() -> None:
     times = np.asarray(flight_times())
-    sight = np.ones((1, 1), bool)
-    grid = area_grid(rects)
-    eye, ahead = np.array([0.0, 0.0, 50.0]), np.array([1.0, 0.0, 0.0])
+    _, slowed = _stop([1000.0, 0.0, 1000.0, 0.0, 0.0, 100.0, 0.0])
+    assert np.isclose(float(slowed[0]), 1000.0 * times - 50.0 * times**2, atol=1e-3).any()
+    assert not np.isclose(float(slowed[0]), 1000.0 * times, atol=1e-3).any()
 
-    def stop_point(values: list[float]) -> tuple[Any, Any]:
-        tick, point, *_ = fly(np, eye, ahead, np.array(values), 0, rects, heights, sight, times, grid)
-        return int(tick), point
 
-    plain_tick, plain = stop_point([1000.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.0])
-    late_tick, late = stop_point([1000.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.5])
-    _, slowed = stop_point([1000.0, 0.0, 1000.0, 0.0, 0.0, 100.0, 0.0])
-    assert late_tick >= plain_tick + 4
-    assert late[0] == pytest.approx(plain[0], abs=1e-6) or late[0] <= plain[0]
-    assert slowed[0] < plain[0]
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_rocket_fired_at_a_near_wall_goes_off_after_it_has_appeared(backend: str) -> None:
+    # Area 3 is 200 units away: the rocket covers that in under a tick once it exists, but it exists only 0.31 s
+    # (3.1 ticks of 0.1 s) after the trigger at tick 2, so it cannot go off before tick 5.
+    batch, hook = _fired(backend, 3, places=(1, 4), rocket=True)
+    assert int(_own(backend, batch, hook)["blast_tick"][0]) >= 5

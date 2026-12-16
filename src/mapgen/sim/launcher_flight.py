@@ -19,8 +19,9 @@ wall geometry.
 A round that stops before its arming delay (counted from the launch) is a dud: it makes no blast and, as
 measured in the game, it does no damage to a player it hits.
 
-The flight values in `MEASURED_FLIGHT` are the operator's measurements in the game, not the theater's: the
-engine's gravity, drag, arming time and the time a rocket takes to appear differ from the theater keys.
+The flight, arming, dud and sight values come from the launcher table (`mapgen.sim.launchers`), where each
+measured value carries its source: the engine's gravity, drag, arming time and the time a rocket takes to appear
+differ from the theater keys.
 
 Not modelled: the rocket's wobble (up to about 1.3 degrees at 2000 units), so a rocket flies straight.
 """
@@ -50,33 +51,6 @@ GRID_CELL: Final = 256.0
 INTERIM_LAUNCHER_SPREAD: Final = {"stand": 0.0, "move": 0.0, "aimed": 0.0}
 
 
-# The engine arms a round this long after the theater's `ArmDelay`: 3 game ticks at 64 a second, measured as
-# 0.04-0.05 s for the 40 mm rounds (HE 0.16-0.17 s in all, smoke 0.09-0.11 s). The exact HE arm time between
-# ticks is not measured yet: the sum of the theater delay and this is kept.
-ARM_EXTRA_SECONDS: Final = 3 / 64
-# Game ticks per second: a rocket's ``RocketAcceleration`` is added once a game tick.
-GAME_TICK_RATE: Final = 64
-# The theater's `ArmDelay` of the 40 mm smoke round (0.06 s), which the launcher table lacks for it.
-SMOKE_THEATER_DELAY: Final = {"grenade_m203_smoke": 0.06, "grenade_m79_smoke": 0.06, "grenade_gp25_smoke": 0.06}
-# Measured by the operator in the game (launcher runs on the 11 launchers), by entity:
-# (gravity u/s^2, horizontal drag u/s^2, seconds from the trigger until the round appears).
-# 40 mm rounds: gravity 675 and drag 92 (3000 -> 2949 u/s in 0.42 s); the napalm round 680, no drag; the rifle
-# grenade 800, no drag; rockets none, and a rocket appears 0.31 s (RPG-7) or 0.34 s (AT4) after the trigger.
-MEASURED_FLIGHT: Final = {
-    "grenade_m203_he": (675.0, 92.0, 0.0),
-    "grenade_m203_smoke": (675.0, 92.0, 0.0),
-    "grenade_m203_incid": (675.0, 92.0, 0.0),
-    "grenade_gp25_he": (675.0, 92.0, 0.0),
-    "grenade_gp25_smoke": (675.0, 92.0, 0.0),
-    "grenade_m79": (675.0, 92.0, 0.0),
-    "grenade_m79_smoke": (675.0, 92.0, 0.0),
-    "grenade_m79_napalm": (680.0, 0.0, 0.0),
-    "grenade_rifle_enfield": (800.0, 0.0, 0.0),
-    "rocket_rpg7": (0.0, 0.0, 0.31),
-    "rocket_at4": (0.0, 0.0, 0.34),
-}
-
-
 @dataclass(frozen=True)
 class RoundValues:
     """The flight values of one launcher round (units, seconds)."""
@@ -88,8 +62,8 @@ class RoundValues:
     arm_delay: float
     drag: float
     appear_delay: float
-    impact_speeds: tuple[float, ...]
-    impact_damage: tuple[float, ...]
+    impact_seen_seconds: float
+    dud_seen_seconds: float
 
 
 def round_values(entity: str, rows: Mapping[str, Any] | None = None) -> RoundValues:
@@ -112,8 +86,11 @@ def round_values(entity: str, rows: Mapping[str, Any] | None = None) -> RoundVal
         start = value(projectile, "rocketstartspeed", None)
         if start <= 0:
             raise LauncherTableError(f"{entity}: no start speed in the launcher table")
-        # A round arms after a delay, or on touch (a rocket); a row with neither does not say when it arms.
-        if "delay" in arming:
+        # A round arms after a delay counted from the launch (the measured `arm_after_launch`, else the theater's
+        # delay), or on touch (a rocket); a row with neither does not say when it arms.
+        if "arm_after_launch" in arming:
+            arm_delay = value(arming, "arm_after_launch", None)
+        elif "delay" in arming:
             arm_delay = value(arming, "delay", None)
         elif arming.get("on_touch") is True or (
             isinstance(arming.get("on_touch"), dict) and arming["on_touch"].get("value") is True
@@ -121,31 +98,23 @@ def round_values(entity: str, rows: Mapping[str, Any] | None = None) -> RoundVal
             arm_delay = 0.0
         else:
             raise LauncherTableError(f"{entity}: the launcher table gives no arming delay and no on_touch")
-        gravity = value(projectile, "gravity", None)
-        acceleration = value(projectile, "rocketacceleration", 0.0)
-        drag = appear = 0.0
-        if entity in MEASURED_FLIGHT:
-            gravity, drag, appear = MEASURED_FLIGHT[entity]
-        if acceleration > 0:
-            # The theater's 400 is per game tick, not per second.
-            acceleration *= GAME_TICK_RATE
-        arm_delay = SMOKE_THEATER_DELAY.get(entity, arm_delay)
-        if arm_delay > 0:
-            arm_delay += ARM_EXTRA_SECONDS
-        curve = row["blast"].get("impact_damage_by_speed") or {}
-        speeds = sorted((float(k), float(v["value"])) for k, v in curve.items())
-        if arm_delay > 0 and not speeds:
-            raise LauncherTableError(f"{entity}: a round with an arming delay needs its impact damage curve")
+        sight = projectile.get("impact_seen")
+        if not isinstance(sight, dict) or "clear_seconds" not in sight:
+            raise LauncherTableError(f"{entity}: no impact_seen in the launcher table")
+        # The rocket's acceleration is per game tick in the theater; the table holds the per second value.
+        accel_key = (
+            "rocketacceleration_per_second" if "rocketacceleration_per_second" in projectile else "rocketacceleration"
+        )
         return RoundValues(
             start_speed=start,
-            acceleration=acceleration,
+            acceleration=value(projectile, accel_key, 0.0),
             top_speed=max(value(projectile, "rockettopspeed", start), start),
-            gravity=gravity,
+            gravity=value(projectile, "gravity", None),
             arm_delay=arm_delay,
-            drag=drag,
-            appear_delay=appear,
-            impact_speeds=tuple(s for s, _ in speeds) or (0.0,),
-            impact_damage=tuple(d for _, d in speeds) or (0.0,),
+            drag=value(projectile, "drag", 0.0),
+            appear_delay=value(projectile, "appear_delay", 0.0),
+            impact_seen_seconds=float(sight["clear_seconds"]),
+            dud_seen_seconds=value(arming, "dud_seen_seconds", 0.0),
         )
     raise LauncherTableError(f"no launcher in the table fires {entity}")
 

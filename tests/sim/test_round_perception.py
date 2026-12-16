@@ -12,8 +12,9 @@ from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import GONE_OFF, KINDS, PENDING
 from mapgen.sim.fireperception import hearing_range
-from mapgen.sim.grenadeperception import DUD_DB, IMPACT_DB, IMPACT_SECONDS_TICKS, IMPACT_SEEN_SECONDS, LAUNCHER_DB
+from mapgen.sim.grenadeperception import DUD_DB, IMPACT_DB, LAUNCHER_DB, round_events
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.launcher_flight import round_values
 from mapgen.sim.level1env import Level1Env
 from tests.sim.support import BACKENDS
 from tests.sim.test_launcher_flight import _fired
@@ -162,8 +163,9 @@ def test_the_impact_is_heard_and_seen_where_it_is_and_the_shooter_hears_it_too()
     np.testing.assert_allclose(np.asarray(obs.grenade_position)[:, 0, 0], [[400.0, 0.0, 0.0]] * 2, atol=1e-3)
 
 
-@pytest.mark.parametrize(("since", "seen"), [(IMPACT_SECONDS_TICKS - 1, True), (IMPACT_SECONDS_TICKS, False)])
-def test_an_impact_stays_in_sight_for_one_second_and_no_longer(since: int, seen: bool) -> None:
+# A rocket impact was filmed: clearly visible for 6 s (60 ticks of 0.1 s).
+@pytest.mark.parametrize(("since", "seen"), [(59, True), (60, False)])
+def test_a_rocket_impact_stays_in_sight_for_six_seconds_and_no_longer(since: int, seen: bool) -> None:
     env = _env()
     spot = np.asarray(_hook_tables(env)["centers"])[0]
     _round(env, shooter=0, origin=spot, stop=_offset(spot, 400.0), fired_ago=10 + since, flight=10)
@@ -255,9 +257,44 @@ def test_each_launcher_has_its_measured_firing_level(entity: str, db: float) -> 
     assert LAUNCHER_DB[entity] == db
 
 
-def test_an_armed_impact_stays_in_sight_for_the_measured_six_seconds() -> None:
-    assert IMPACT_SEEN_SECONDS == 6.0
-    assert IMPACT_SECONDS_TICKS == 60
+def _events(armed: bool, since: int, impact_seen: float, dud_seen: float) -> Any:
+    shape = (1, 1)
+    return round_events(
+        is_round=np.ones(shape, bool),
+        state=np.full(shape, GONE_OFF),
+        fired_tick=np.zeros(shape, np.int64),
+        impact_tick=np.full(shape, 5),
+        origin=np.zeros((1, 1, 3)),
+        stop=np.full((1, 1, 3), 100.0),
+        armed=np.full(shape, armed),
+        tick=5 + since,
+        pending=PENDING,
+        gone_off=GONE_OFF,
+        impact_seen_seconds=impact_seen,
+        dud_seen_seconds=dud_seen,
+    )
+
+
+@pytest.mark.parametrize(("since", "seen"), [(79, True), (80, False)])
+def test_a_40mm_impact_is_seen_for_the_particle_lifetime_of_eight_seconds(since: int, seen: bool) -> None:
+    table = round_values("grenade_m203_he")
+    assert table.impact_seen_seconds == 8.0
+    ev = _events(True, since, table.impact_seen_seconds, table.dud_seen_seconds)
+    assert bool(ev.impact_live[0, 0]) is seen
+
+
+@pytest.mark.parametrize(("since", "seen"), [(19, True), (20, False)])
+def test_a_dud_has_no_explosion_and_its_round_is_seen_for_two_seconds(since: int, seen: bool) -> None:
+    table = round_values("grenade_m203_he")
+    ev = _events(False, since, table.impact_seen_seconds, table.dud_seen_seconds)
+    assert bool(ev.impact_live[0, 0]) is seen
+    assert float(ev.impact_db[0, 0]) == DUD_DB
+
+
+def test_the_seen_time_follows_the_round_type_not_one_global_value() -> None:
+    rocket, forty = round_values("rocket_rpg7"), round_values("grenade_m203_he")
+    assert (rocket.impact_seen_seconds, forty.impact_seen_seconds) == (6.0, 8.0)
+    assert (rocket.dud_seen_seconds, forty.dud_seen_seconds) == (0.0, 2.0)
 
 
 def test_the_armed_impact_is_140_and_a_dud_is_80_decibels() -> None:

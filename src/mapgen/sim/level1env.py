@@ -1793,6 +1793,7 @@ class Level1Env:
         hook, own = self._grenade_hook()
         if not hook.features.launcher:
             return None
+        assert hook.round is not None
         tick = int(self.batch.tick)
         kind = np.asarray(own["command_kind"])
         agent = np.asarray(own["command_agent"])
@@ -1808,6 +1809,8 @@ class Level1Env:
             tick=tick,
             pending=PENDING,
             gone_off=GONE_OFF,
+            impact_seen_seconds=hook.round.impact_seen_seconds,
+            dud_seen_seconds=hook.round.dud_seen_seconds,
         )
         none = np.zeros(kind.shape, bool)
         # A round in flight is in the area under its place now; past the nav mesh (or at a wall) it is in its stop area.

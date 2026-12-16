@@ -50,15 +50,36 @@
         }
       },
       "projectile": {
-        "gravity": {
-          "note": "a rocket flies with no gravity unless the theater sets RocketGravity",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.34
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
           "value": 0
+        },
+        "gravity": {
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "impact_seen": {
+          "clear_seconds": 6.0,
+          "faint_seconds": 16.0,
+          "filmed": true,
+          "source": "operator measurement: a rocket filmed in the client from about 500 units; the 40 mm round and the rifle grenade use the same effect names in the theater but were not filmed"
         },
         "rocketacceleration": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/rocket_at4/rocketacceleration",
           "value": 400
+        },
+        "rocketacceleration_per_second": {
+          "note": "RocketAcceleration is added once a game tick, not once a second: per second it is the theater value times 64 game ticks a second (computed, about 25,600 as the operator measured)",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 25600
         },
         "rocketstartspeed": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -116,6 +137,11 @@
     },
     "weapon_m203_he+underbarrel_gp25_he": {
       "arming": {
+        "arm_after_launch": {
+          "note": "0.16-0.17 s, 490-535 units; the exact time between ticks is not measured",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.165
+        },
         "delay": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_he/armdelay",
@@ -127,6 +153,21 @@
             "projectile/rocketstartspeed"
           ],
           "value": 360.0
+        },
+        "dud_damage": {
+          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "dud_explodes": {
+          "note": "no detonation event, no blast sound",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": false
+        },
+        "dud_seen_seconds": {
+          "note": "the round lies there and the game removes it 2.0-2.16 s after the shot",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 2.0
         }
       },
       "blast": {
@@ -176,18 +217,6 @@
       "entity": "grenade_m203_he",
       "entity_class": "grenade_frag",
       "gaps": {
-        "arming_from_launch": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: whether the arming delay counts from the launch"
-        },
-        "grenade_drag": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: drag on a grenade round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: what a round that hits before it is armed does"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
@@ -203,15 +232,31 @@
         }
       },
       "projectile": {
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.0
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 92
+        },
         "fusetime": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_he/fusetime",
           "value": 0
         },
         "gravity": {
-          "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
-          "value": 800
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 675
+        },
+        "impact_seen": {
+          "clear_seconds": 8.0,
+          "faint_seconds": 16.0,
+          "filmed": false,
+          "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
         },
         "impactdetonation": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -259,6 +304,11 @@
     },
     "weapon_m203_he+underbarrel_m203_he": {
       "arming": {
+        "arm_after_launch": {
+          "note": "0.16-0.17 s, 490-535 units; the exact time between ticks is not measured",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.165
+        },
         "delay": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_he/armdelay",
@@ -270,6 +320,21 @@
             "projectile/rocketstartspeed"
           ],
           "value": 360.0
+        },
+        "dud_damage": {
+          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "dud_explodes": {
+          "note": "no detonation event, no blast sound",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": false
+        },
+        "dud_seen_seconds": {
+          "note": "the round lies there and the game removes it 2.0-2.16 s after the shot",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 2.0
         }
       },
       "blast": {
@@ -322,18 +387,6 @@
       "entity": "grenade_m203_he",
       "entity_class": "grenade_frag",
       "gaps": {
-        "arming_from_launch": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: whether the arming delay counts from the launch"
-        },
-        "grenade_drag": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: drag on a grenade round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: what a round that hits before it is armed does"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
@@ -349,15 +402,31 @@
         }
       },
       "projectile": {
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.0
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 92
+        },
         "fusetime": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_he/fusetime",
           "value": 0
         },
         "gravity": {
-          "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
-          "value": 800
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 675
+        },
+        "impact_seen": {
+          "clear_seconds": 8.0,
+          "faint_seconds": 16.0,
+          "filmed": false,
+          "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
         },
         "impactdetonation": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -405,6 +474,11 @@
     },
     "weapon_m203_he+underbarrel_ugl_he": {
       "arming": {
+        "arm_after_launch": {
+          "note": "0.16-0.17 s, 490-535 units; the exact time between ticks is not measured",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.165
+        },
         "delay": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_he/armdelay",
@@ -416,6 +490,21 @@
             "projectile/rocketstartspeed"
           ],
           "value": 360.0
+        },
+        "dud_damage": {
+          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "dud_explodes": {
+          "note": "no detonation event, no blast sound",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": false
+        },
+        "dud_seen_seconds": {
+          "note": "the round lies there and the game removes it 2.0-2.16 s after the shot",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 2.0
         }
       },
       "blast": {
@@ -464,18 +553,6 @@
       "entity": "grenade_m203_he",
       "entity_class": "grenade_frag",
       "gaps": {
-        "arming_from_launch": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: whether the arming delay counts from the launch"
-        },
-        "grenade_drag": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: drag on a grenade round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: what a round that hits before it is armed does"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
@@ -491,15 +568,31 @@
         }
       },
       "projectile": {
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.0
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 92
+        },
         "fusetime": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_he/fusetime",
           "value": 0
         },
         "gravity": {
-          "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
-          "value": 800
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 675
+        },
+        "impact_seen": {
+          "clear_seconds": 8.0,
+          "faint_seconds": 16.0,
+          "filmed": false,
+          "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
         },
         "impactdetonation": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -547,6 +640,11 @@
     },
     "weapon_m203_incid+underbarrel_m203_incid": {
       "arming": {
+        "arm_after_launch": {
+          "note": "0.16-0.17 s, 490-535 units; the exact time between ticks is not measured",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.165
+        },
         "delay": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_incid/armdelay",
@@ -558,6 +656,21 @@
             "projectile/rocketstartspeed"
           ],
           "value": 360.0
+        },
+        "dud_damage": {
+          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "dud_explodes": {
+          "note": "no detonation event, no blast sound",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": false
+        },
+        "dud_seen_seconds": {
+          "note": "the round lies there and the game removes it 2.0-2.16 s after the shot",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 2.0
         }
       },
       "blast": {
@@ -640,18 +753,6 @@
       "entity": "grenade_m203_incid",
       "entity_class": "grenade_aoe",
       "gaps": {
-        "arming_from_launch": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: whether the arming delay counts from the launch"
-        },
-        "grenade_drag": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: drag on a grenade round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: what a round that hits before it is armed does"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
@@ -667,15 +768,31 @@
         }
       },
       "projectile": {
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.0
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 92
+        },
         "fusetime": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m203_incid/fusetime",
           "value": 0
         },
         "gravity": {
-          "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
-          "value": 800
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 675
+        },
+        "impact_seen": {
+          "clear_seconds": 8.0,
+          "faint_seconds": 16.0,
+          "filmed": false,
+          "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
         },
         "impactdetonation": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -723,6 +840,11 @@
     },
     "weapon_m203_smoke+underbarrel_gp25_smoke": {
       "arming": {
+        "arm_after_launch": {
+          "note": "0.09-0.11 s, 275-340 units",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.1
+        },
         "delay": {
           "file": "theater_tug_nvg_default.theater",
           "key": "theater/explosives/grenade_m203_smoke/armdelay",
@@ -734,6 +856,21 @@
             "projectile/rocketstartspeed"
           ],
           "value": 0
+        },
+        "dud_damage": {
+          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "dud_explodes": {
+          "note": "no detonation event, no blast sound",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": false
+        },
+        "dud_seen_seconds": {
+          "note": "the round lies there and the game removes it 2.0-2.16 s after the shot",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 2.0
         }
       },
       "blast": {
@@ -768,18 +905,6 @@
       "entity": "grenade_m203_smoke",
       "entity_class": "grenade_smoke",
       "gaps": {
-        "arming_from_launch": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: whether the arming delay counts from the launch"
-        },
-        "grenade_drag": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: drag on a grenade round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: what a round that hits before it is armed does"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
@@ -795,15 +920,31 @@
         }
       },
       "projectile": {
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.0
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 92
+        },
         "fusetime": {
           "file": "theater_tug_nvg_default.theater",
           "key": "theater/explosives/grenade_m203_smoke/fusetime",
           "value": 0
         },
         "gravity": {
-          "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
-          "value": 800
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 675
+        },
+        "impact_seen": {
+          "clear_seconds": 8.0,
+          "faint_seconds": 16.0,
+          "filmed": false,
+          "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
         },
         "impactdetonation": {
           "file": "theater_tug_nvg_default.theater",
@@ -851,6 +992,11 @@
     },
     "weapon_m203_smoke+underbarrel_m203_smoke": {
       "arming": {
+        "arm_after_launch": {
+          "note": "0.09-0.11 s, 275-340 units",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.1
+        },
         "delay": {
           "file": "theater_tug_nvg_default.theater",
           "key": "theater/explosives/grenade_m203_smoke/armdelay",
@@ -862,6 +1008,21 @@
             "projectile/rocketstartspeed"
           ],
           "value": 0
+        },
+        "dud_damage": {
+          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "dud_explodes": {
+          "note": "no detonation event, no blast sound",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": false
+        },
+        "dud_seen_seconds": {
+          "note": "the round lies there and the game removes it 2.0-2.16 s after the shot",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 2.0
         }
       },
       "blast": {
@@ -899,18 +1060,6 @@
       "entity": "grenade_m203_smoke",
       "entity_class": "grenade_smoke",
       "gaps": {
-        "arming_from_launch": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: whether the arming delay counts from the launch"
-        },
-        "grenade_drag": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: drag on a grenade round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: what a round that hits before it is armed does"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
@@ -926,15 +1075,31 @@
         }
       },
       "projectile": {
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.0
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 92
+        },
         "fusetime": {
           "file": "theater_tug_nvg_default.theater",
           "key": "theater/explosives/grenade_m203_smoke/fusetime",
           "value": 0
         },
         "gravity": {
-          "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
-          "value": 800
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 675
+        },
+        "impact_seen": {
+          "clear_seconds": 8.0,
+          "faint_seconds": 16.0,
+          "filmed": false,
+          "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
         },
         "impactdetonation": {
           "file": "theater_tug_nvg_default.theater",
@@ -982,6 +1147,11 @@
     },
     "weapon_m203_smoke+underbarrel_ugl_smoke": {
       "arming": {
+        "arm_after_launch": {
+          "note": "0.09-0.11 s, 275-340 units",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.1
+        },
         "delay": {
           "file": "theater_tug_nvg_default.theater",
           "key": "theater/explosives/grenade_m203_smoke/armdelay",
@@ -993,6 +1163,21 @@
             "projectile/rocketstartspeed"
           ],
           "value": 0
+        },
+        "dud_damage": {
+          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "dud_explodes": {
+          "note": "no detonation event, no blast sound",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": false
+        },
+        "dud_seen_seconds": {
+          "note": "the round lies there and the game removes it 2.0-2.16 s after the shot",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 2.0
         }
       },
       "blast": {
@@ -1026,18 +1211,6 @@
       "entity": "grenade_m203_smoke",
       "entity_class": "grenade_smoke",
       "gaps": {
-        "arming_from_launch": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: whether the arming delay counts from the launch"
-        },
-        "grenade_drag": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: drag on a grenade round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: what a round that hits before it is armed does"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
@@ -1053,15 +1226,31 @@
         }
       },
       "projectile": {
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.0
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 92
+        },
         "fusetime": {
           "file": "theater_tug_nvg_default.theater",
           "key": "theater/explosives/grenade_m203_smoke/fusetime",
           "value": 0
         },
         "gravity": {
-          "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
-          "value": 800
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 675
+        },
+        "impact_seen": {
+          "clear_seconds": 8.0,
+          "faint_seconds": 16.0,
+          "filmed": false,
+          "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
         },
         "impactdetonation": {
           "file": "theater_tug_nvg_default.theater",
@@ -1109,6 +1298,11 @@
     },
     "weapon_m79": {
       "arming": {
+        "arm_after_launch": {
+          "note": "0.16-0.17 s, 490-535 units; the exact time between ticks is not measured",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.165
+        },
         "delay": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m79/armdelay",
@@ -1120,6 +1314,21 @@
             "projectile/rocketstartspeed"
           ],
           "value": 360.0
+        },
+        "dud_damage": {
+          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "dud_explodes": {
+          "note": "no detonation event, no blast sound",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": false
+        },
+        "dud_seen_seconds": {
+          "note": "the round lies there and the game removes it 2.0-2.16 s after the shot",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 2.0
         }
       },
       "blast": {
@@ -1166,18 +1375,6 @@
       "entity": "grenade_m79",
       "entity_class": "grenade_frag",
       "gaps": {
-        "arming_from_launch": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: whether the arming delay counts from the launch"
-        },
-        "grenade_drag": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: drag on a grenade round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: what a round that hits before it is armed does"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
@@ -1193,15 +1390,31 @@
         }
       },
       "projectile": {
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.0
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 92
+        },
         "fusetime": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m79/fusetime",
           "value": 0
         },
         "gravity": {
-          "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
-          "value": 800
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 675
+        },
+        "impact_seen": {
+          "clear_seconds": 8.0,
+          "faint_seconds": 16.0,
+          "filmed": false,
+          "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
         },
         "impactdetonation": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -1254,6 +1467,11 @@
     },
     "weapon_m79+magazine_m79_napalm": {
       "arming": {
+        "arm_after_launch": {
+          "note": "arms at once",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.0
+        },
         "delay": {
           "interim": true,
           "note": "the round sets no ArmDelay, so it arms at once",
@@ -1265,6 +1483,21 @@
             "arming/delay"
           ],
           "value": 0
+        },
+        "dud_damage": {
+          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "dud_explodes": {
+          "note": "no detonation event, no blast sound",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": false
+        },
+        "dud_seen_seconds": {
+          "note": "the round lies there and the game removes it 2.0-2.16 s after the shot",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 2.0
         }
       },
       "blast": {
@@ -1343,18 +1576,6 @@
       "entity": "grenade_m79_napalm",
       "entity_class": "grenade_aoe",
       "gaps": {
-        "arming_from_launch": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: whether the arming delay counts from the launch"
-        },
-        "grenade_drag": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: drag on a grenade round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: what a round that hits before it is armed does"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
@@ -1370,15 +1591,31 @@
         }
       },
       "projectile": {
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.0
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
         "fusetime": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/grenade_m79_napalm/fusetime",
           "value": 0
         },
         "gravity": {
-          "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
-          "value": 800
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 680
+        },
+        "impact_seen": {
+          "clear_seconds": 8.0,
+          "faint_seconds": 16.0,
+          "filmed": false,
+          "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
         },
         "impactdetonation": {
           "file": "theater_tug_39_default_weapon.theater",
@@ -1431,6 +1668,11 @@
     },
     "weapon_m79+magazine_m79_smoke": {
       "arming": {
+        "arm_after_launch": {
+          "note": "0.09-0.11 s, 275-340 units",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.1
+        },
         "delay": {
           "file": "theater_tug_nvg_default.theater",
           "key": "theater/explosives/grenade_m79_smoke/armdelay",
@@ -1442,6 +1684,21 @@
             "projectile/rocketstartspeed"
           ],
           "value": 0
+        },
+        "dud_damage": {
+          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "dud_explodes": {
+          "note": "no detonation event, no blast sound",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": false
+        },
+        "dud_seen_seconds": {
+          "note": "the round lies there and the game removes it 2.0-2.16 s after the shot",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 2.0
         }
       },
       "blast": {
@@ -1475,18 +1732,6 @@
       "entity": "grenade_m79_smoke",
       "entity_class": "grenade_smoke",
       "gaps": {
-        "arming_from_launch": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: whether the arming delay counts from the launch"
-        },
-        "grenade_drag": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: drag on a grenade round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: what a round that hits before it is armed does"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
@@ -1502,15 +1747,31 @@
         }
       },
       "projectile": {
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.0
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 92
+        },
         "fusetime": {
           "file": "theater_tug_nvg_default.theater",
           "key": "theater/explosives/grenade_m79_smoke/fusetime",
           "value": 0
         },
         "gravity": {
-          "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
-          "value": 800
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 675
+        },
+        "impact_seen": {
+          "clear_seconds": 8.0,
+          "faint_seconds": 16.0,
+          "filmed": false,
+          "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
         },
         "impactdetonation": {
           "file": "theater_tug_nvg_default.theater",
@@ -1563,6 +1824,11 @@
     },
     "weapon_rifle_grenade+underbarrel_rifle_grenade": {
       "arming": {
+        "arm_after_launch": {
+          "note": "arms at once",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.0
+        },
         "delay": {
           "file": "theater_tug_39_custom_weapon.theater",
           "key": "theater/explosives/grenade_rifle_enfield/armdelay",
@@ -1574,6 +1840,21 @@
             "projectile/rocketstartspeed"
           ],
           "value": 0
+        },
+        "dud_damage": {
+          "note": "0 damage in 105 dud tries, 79 of them on a player",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "dud_explodes": {
+          "note": "no detonation event, no blast sound",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": false
+        },
+        "dud_seen_seconds": {
+          "note": "the round lies there and the game removes it 2.0-2.16 s after the shot",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 2.0
         }
       },
       "blast": {
@@ -1622,18 +1903,6 @@
       "entity": "grenade_rifle_enfield",
       "entity_class": "grenade_frag",
       "gaps": {
-        "arming_from_launch": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: whether the arming delay counts from the launch"
-        },
-        "grenade_drag": {
-          "ops_issue": 3114,
-          "reason": "not measured yet: drag on a grenade round in flight"
-        },
-        "inside_arming_distance": {
-          "ops_issue": 3114,
-          "reason": "not confirmed yet: what a round that hits before it is armed does"
-        },
         "spread_angle": {
           "ops_issue": 3114,
           "reason": "not measured yet: the spread cone of the aim by stance and speed"
@@ -1649,15 +1918,31 @@
         }
       },
       "projectile": {
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.0
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
         "fusetime": {
           "file": "theater_tug_39_custom_weapon.theater",
           "key": "theater/explosives/grenade_rifle_enfield/fusetime",
           "value": 0
         },
         "gravity": {
-          "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
           "value": 800
+        },
+        "impact_seen": {
+          "clear_seconds": 8.0,
+          "faint_seconds": 16.0,
+          "filmed": false,
+          "source": "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over up to 20 s)"
         },
         "impactdetonation": {
           "file": "theater_tug_39_custom_weapon.theater",
@@ -1753,15 +2038,36 @@
         }
       },
       "projectile": {
-        "gravity": {
-          "note": "a rocket flies with no gravity unless the theater sets RocketGravity",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
+        "appear_delay": {
+          "note": "seconds from the trigger until the round exists",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0.31
+        },
+        "drag": {
+          "note": "units per second squared along the flight",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
           "value": 0
+        },
+        "gravity": {
+          "note": "units per second squared",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 0
+        },
+        "impact_seen": {
+          "clear_seconds": 6.0,
+          "faint_seconds": 16.0,
+          "filmed": true,
+          "source": "operator measurement: a rocket filmed in the client from about 500 units; the 40 mm round and the rifle grenade use the same effect names in the theater but were not filmed"
         },
         "rocketacceleration": {
           "file": "theater_tug_39_default_weapon.theater",
           "key": "theater/explosives/rocket_rpg7/rocketacceleration",
           "value": 400
+        },
+        "rocketacceleration_per_second": {
+          "note": "RocketAcceleration is added once a game tick, not once a second: per second it is the theater value times 64 game ticks a second (computed, about 25,600 as the operator measured)",
+          "source": "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater",
+          "value": 25600
         },
         "rocketstartspeed": {
           "file": "theater_tug_39_default_weapon.theater",

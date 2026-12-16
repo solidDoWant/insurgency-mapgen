@@ -91,6 +91,85 @@ GAPS: Final = {
 }
 
 
+MEASURED_SOURCE: Final = (
+    "operator measurement in the game: launcher_fire puppet runs, builder sha-bd17a5666151, TUG 3.9 checkpoint theater"
+)
+FILMED_SOURCE: Final = (
+    "operator measurement: a rocket filmed in the client from about 500 units; the 40 mm round and the rifle "
+    "grenade use the same effect names in the theater but were not filmed"
+)
+PARTICLE_SOURCE: Final = (
+    "not filmed: from the particle definitions only (thick smoke 8 s, thin smoke 4 s, ground smoke fades out over "
+    "up to 20 s)"
+)
+GAME_TICKS_PER_SECOND: Final = 64
+# Round entity -> (gravity u/s^2, horizontal drag u/s^2, seconds from the trigger until the round appears,
+# seconds from the launch until it is armed with the measured range as a note, how long its impact is clearly
+# seen and faintly seen, seconds, and whether that was filmed).
+_HE = (675, 92, 0.0, (0.165, "0.16-0.17 s, 490-535 units; the exact time between ticks is not measured"))
+_SMOKE = (675, 92, 0.0, (0.10, "0.09-0.11 s, 275-340 units"))
+_FORTY = (8.0, 16.0, False)
+_ROCKET = (6.0, 16.0, True)
+MEASURED_ROUNDS: Final[dict[str, tuple[Any, ...]]] = {
+    "grenade_m203_he": (*_HE, *_FORTY),
+    "grenade_m203_incid": (*_HE, *_FORTY),
+    "grenade_m79": (*_HE, *_FORTY),
+    "grenade_m203_smoke": (*_SMOKE, *_FORTY),
+    "grenade_m79_smoke": (*_SMOKE, *_FORTY),
+    "grenade_m79_napalm": (680, 0, 0.0, (0.0, "arms at once"), *_FORTY),
+    "grenade_rifle_enfield": (800, 0, 0.0, (0.0, "arms at once"), *_FORTY),
+    "rocket_rpg7": (0, 0, 0.31, None, *_ROCKET),
+    "rocket_at4": (0, 0, 0.34, None, *_ROCKET),
+}
+# A dud (a round that stops before it is armed) in 105 tries: no detonation, no damage, removed 2.0-2.16 s after
+# the shot.
+DUD_SEEN_SECONDS: Final = 2.0
+ROCKET_ACCELERATION_NOTE: Final = (
+    "RocketAcceleration is added once a game tick, not once a second: per second it is the theater value times "
+    "64 game ticks a second (computed, about 25,600 as the operator measured)"
+)
+
+
+def _measured(value: float | int | bool | None, source: str, note: str | None = None) -> dict[str, object]:
+    cell: dict[str, object] = {"value": value, "source": source}
+    if note:
+        cell["note"] = note
+    return dict(sorted(cell.items()))
+
+
+def _apply_measured(entity: str, projectile: dict[str, Any], arming: dict[str, Any], gaps: dict[str, Any]) -> None:
+    """Put the measured flight, arming, dud and sight values of round `entity` in its sections; a round that is
+    not measured keeps the static read."""
+    if entity not in MEASURED_ROUNDS:
+        return
+    gravity, drag, appear, arm, clear, faint, filmed = MEASURED_ROUNDS[entity]
+    projectile["gravity"] = _measured(gravity, MEASURED_SOURCE, "units per second squared")
+    projectile["drag"] = _measured(drag, MEASURED_SOURCE, "units per second squared along the flight")
+    projectile["appear_delay"] = _measured(appear, MEASURED_SOURCE, "seconds from the trigger until the round exists")
+    accel = projectile.get("rocketacceleration")
+    if entity.startswith("rocket_") and isinstance(accel, dict):
+        projectile["rocketacceleration_per_second"] = {
+            "value": accel["value"] * GAME_TICKS_PER_SECOND,
+            "source": MEASURED_SOURCE,
+            "note": ROCKET_ACCELERATION_NOTE,
+        }
+    projectile["impact_seen"] = {
+        "clear_seconds": clear,
+        "faint_seconds": faint,
+        "filmed": filmed,
+        "source": FILMED_SOURCE if filmed else PARTICLE_SOURCE,
+    }
+    if arm is not None:
+        arming["arm_after_launch"] = _measured(arm[0], MEASURED_SOURCE, arm[1])
+        arming["dud_damage"] = _measured(0, MEASURED_SOURCE, "0 damage in 105 dud tries, 79 of them on a player")
+        arming["dud_seen_seconds"] = _measured(
+            DUD_SEEN_SECONDS, MEASURED_SOURCE, "the round lies there and the game removes it 2.0-2.16 s after the shot"
+        )
+        arming["dud_explodes"] = _measured(False, MEASURED_SOURCE, "no detonation event, no blast sound")
+    for name in ("arming_from_launch", "grenade_drag", "inside_arming_distance"):
+        gaps.pop(name, None)
+
+
 TIMING_SOURCE: Final = (
     "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s "
     "where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater"
@@ -319,6 +398,7 @@ def _row(
     projectile = _numbers(entity, PROJECTILE_KEYS)
     gaps = {name: {"reason": reason, "ops_issue": OPS_ISSUE} for name, reason in GAPS.items()}
     arming = _arming(entity, projectile, gaps)
+    _apply_measured(entity_name, projectile, arming, gaps)
     timing = _measured_timing(row_name)
     for measured in timing:
         del gaps[measured]
