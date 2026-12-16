@@ -15,8 +15,7 @@ metadata:
        files.all.exists(f, f in [
          "docs/README.md", "docs/design/game-mechanics.md", "docs/dev/README.md", "docs/dev/engine-check.md", "docs/dev/human-trace.md", "docs/dev/puppet-protocol.md", "docs/dev/sim-dashboard.md", "images/builder/README.md", "images/builder/sourcemod/README.md", "tests/fixtures/puppet/README.md"] ||
          !(f.endsWith(".md") || f.startsWith("docs/") || f.startsWith(".claude/") ||
-         f == "LICENSE" || f == ".github/renovate.json5" || f.startsWith(".github/renovate/") ||
-         f.startsWith("spikes/"))))
+         f == "LICENSE" || f == ".github/renovate.json5" || f.startsWith(".github/renovate/"))))
     pipelinesascode.tekton.dev/max-keep-runs: "10"
     # No cancel-in-progress: a newer push must never cancel a master run that
     # has started, because merges arrive faster than a run ends and master

@@ -132,10 +132,6 @@ def stuck_clusters(positions: Sequence[Point], link: float = LINK, minimum: int 
     return sorted(centres)
 
 
-def _stage_label(stage: int | None) -> str | None:
-    return None if stage is None else str(stage)
-
-
 def check_targets(
     targets: Sequence[Target], documents: Sequence[Mapping[str, object]], ranges: Mapping[str, object]
 ) -> list[TargetRow]:

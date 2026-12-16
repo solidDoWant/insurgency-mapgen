@@ -61,8 +61,8 @@ Agents have no cluster access, so compile and game runs go through a build servi
 
 - **The workflow, `BuildMap`:** input is a build id and the location of the uploaded VMF and map script. Activities, in order:
   1. **compile:** Insurgency's tools under Wine (`compile-map`); on failure, return the parsed errors and stop.
-  2. **nav:** `nav_generate` at the default view distance on the **x64 dedicated server under Wine** (GUI mode on Xvfb, controlled over RCON: `spikes/03-nav/RESULTS.md`).
-  3. **bot round:** on the same server, 6 Security against 6 Insurgent bots, 15 minutes by default, logs on (`spikes/02-bot-vs-bot/RESULTS.md`).
+  2. **nav:** `nav_generate` at the default view distance on the **x64 dedicated server under Wine** (GUI mode on Xvfb, controlled over RCON: the Phase 0 experiments, kept in git tag `phase-0-spikes`).
+  3. **bot round:** on the same server, 6 Security against 6 Insurgent bots, 15 minutes by default, logs on (Phase 0 experiments, git tag `phase-0-spikes`).
   4. **collect:** write the BSP, nav, compile log, server log and a summary JSON (compile time, nav area count, kills, stuck events, rounds, stages reached) to the build's artifact folder.
 
   Each activity heartbeats, has a timeout and retries on infrastructure failures (a crashed server, a lost pod), but not on a compile error or a leak, which are results. Workflow and activity code is deterministic in the Temporal sense; anything that touches files, processes or the clock is an activity.
@@ -109,7 +109,7 @@ The operator's answers to the Phase 2 design review (#124), on the owner's behal
 
 **Entities and script**
 
-7. **Names and teams (M3, M12, M13).** Team 2 is Security, 3 is Insurgents. Stage index `i` (0-based) uses spawn zones named `spawnzone_{i+1}` for both teams; the script's `spawnzones` maps key `"i"` to that name. Each stage's control point is named after the stage's spec id. Cache stages: the script places `obj_weapon_cache` **and** its `point_controlpoint` (no team key, as in the stock scripts), with `disablespawns 1`, as ministry_coop does. Copy every other keyvalue from the SDK example (`spikes/04-wine-compile`, `sdk_coop_checkpoint`) and the corpus entity lumps.
+7. **Names and teams (M3, M12, M13).** Team 2 is Security, 3 is Insurgents. Stage index `i` (0-based) uses spawn zones named `spawnzone_{i+1}` for both teams; the script's `spawnzones` maps key `"i"` to that name. Each stage's control point is named after the stage's spec id. Cache stages: the script places `obj_weapon_cache` **and** its `point_controlpoint` (no team key, as in the stock scripts), with `disablespawns 1`, as ministry_coop does. Copy every other keyvalue from the SDK example (`sdk_coop_checkpoint`, in git tag `phase-0-spikes` under `spikes/04-wine-compile`) and the corpus entity lumps.
 8. **Block zones (M16).** Optional in Phase 2 and unused by `first.yaml`. They need no stage linking until a later phase uses them.
 9. **Spawn points (H9, M4).** The grid is anchored at the zone's `min` plus 24 on x and y, filled in x-then-y order; the writer takes the first `points` cells that pass the clearance test. Clearance: the player hull (32 × 32 × 72, origin at the bottom centre), lifted 1 unit off the floor, is at least 8 units from every wall, ceiling and cover brush (the floor doesn't count). Lint and validate use this same rule; validate tests it against the Phase 1 collision mesh.
 10. **The spec-ID map (H5, M19).** `mapgen build` also writes `<map>.ids.json`: each VMF solid and entity id with its spec ID, and each spec element's world bounding box. A coordinate maps to the smallest element box containing it (ties: lowest spec ID). `validate` reads `<map>.nav`, `<map>.txt` and `<map>.ids.json` from the BSP's folder and reports any that are missing. It does not run lint (L2).

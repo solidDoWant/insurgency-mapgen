@@ -32,7 +32,6 @@ EXCEPTIONS = {
     "docs/README.md": "the index names the per-phase files",
     "SPEC.md": "the spec defines the phases",
     "README.md": "the front page's status names the phase the project is in",
-    "spikes/": "the frozen experiments of the first phase are records, kept as written",
     "tests/fixtures/": 'compile logs are the verbatim output of the game tools ("Bounce #N")',
     "docs/agents/": "agent playbooks describe the rules and the IDs",
     "CLAUDE.md": "the agents' operating manual names the phases and the rules about IDs",

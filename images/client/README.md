@@ -19,7 +19,7 @@ In the `steam` container:
 - `client-cmd 'cmd' ...` types console commands.
 - `client-shot X Y Z PITCH YAW` takes a clean screenshot from a fixed camera into `insurgency/screenshots/`.
 
-The pod needs `hostUsers: false`, seccomp `Unconfined` (Steam needs nested user namespaces) and runc, not Kata (32-bit). See `spikes/05-client/RESULTS.md`.
+The pod needs `hostUsers: false`, seccomp `Unconfined` (Steam needs nested user namespaces) and runc, not Kata (32-bit).
 
 Private registry only (Harbor): the image contains Valve's Steam client.
 
