@@ -737,7 +737,8 @@ class Level0State(NamedTuple):
     climb_link: Any = None
     climb_time: Any = None
     # With `ladder_training` (else None): the index of the learner's route (`route_index`) in the area it stands in.
-    # The ladder mount and the next-link input read the route from there: the learner's waypoint (`progress`)
+    # The ladder mount, the next-link input and the fall rule's waypoint read the route from there: the learner's
+    # waypoint (`progress`)
     # moves on only when it walks within `REACHED` of an area centre, which its move points do not aim at.
     route_at: Any = None
     # With `ladder_training` (else None): the lowest height a bot can be at without having fallen on a route that
@@ -2526,7 +2527,15 @@ def _play_step(  # noqa: PLR0915
     near = within_reach(learner.position, state.goal)
     reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, ordered_pace(state) * time)
-    fell = _fallen(state, before.position, learner.position, route_now, state.route[progress])
+    # The learner's waypoint moves on only within `REACHED` of an area centre, which its move points do not aim at.
+    # The fall rule's waypoint is the later of it and the route point of the area the learner stands in, so a
+    # learner that went down a drop of its route is measured against the area below, as the scripted bot is.
+    route_at = None
+    heads_for = progress
+    if state.route_at is not None:
+        route_at = route_index(episode_centers(state), state.area_count, state.route, state.route_at, learner.position)
+        heads_for = jnp.maximum(progress, route_at)
+    fell = _fallen(state, before.position, learner.position, route_now, state.route[heads_for])
     exposed = state.has_target & seen_from(state, area_of(state, target.position), head)
     # The area table is coarser than the walls: the target's eye must also have a clear line to the learner's eye
     # in the hull field, whatever the stance switches, so a bot behind cover in a seen area is not exposed.
@@ -2570,6 +2579,7 @@ def _play_step(  # noqa: PLR0915
         ),
         progress=progress,
         order=_route_ordered(state, progress),
+        route_at=route_at,
         target_next=target_next,
         history=history,
         lag=lag,
@@ -2723,7 +2733,7 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
             climb_link=jnp.where(over, state.climb_link, climbs[0]),
             climb_time=jnp.where(over, state.climb_time, climbs[1]),
         )
-        new = new._replace(route_at=jnp.where(over[:, 0], state.route_at, _route_at(new)))
+        new = new._replace(route_at=jnp.where(over[:, 0], state.route_at, new.route_at))
     if fall is not None:
         lost = fall[1] if info.taken is None else fall[1].at[:, LEARNER].add(info.taken)
         new = new._replace(fall_speed=fall[0], fall_lost=lost)
@@ -3354,16 +3364,6 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     follows = jnp.full(state.step.shape[0], config.order_stage == "movement")
     state = state._replace(order=order, route_order=follows)
     return state._replace(order=jax.vmap(_route_ordered, in_axes=(EPISODE_AXES, 0))(state, state.progress))
-
-
-def _route_at(state: Level0State) -> jax.Array:
-    """Each episode's `Level0State.route_at` for its learner where it now stands."""
-
-    def one(ep: Level0State) -> Any:
-        return route_index(episode_centers(ep), ep.area_count, ep.route, ep.route_at, ep.motors.position[LEARNER])
-
-    result: jax.Array = jax.vmap(one, in_axes=(EPISODE_AXES,))(state)
-    return result
 
 
 def _climb_fields(config: Level0Config, tables: MapTables) -> dict[str, Any]:
