@@ -3464,6 +3464,32 @@ def kill_scores(played: Rollout, dt: float) -> dict[str, float]:
     }
 
 
+def reward_breakdown(played: Rollout, weights: Mapping[str, float], dt: float) -> dict[str, float]:
+    """The mean over the episodes of what the goal and fall terms paid and what the rest of the return is.
+
+    `goal` is the goal weight on the step the bot first reached its goal, `fall` minus the fall weight times `dt`
+    for each step it is fallen, both over each episode's own steps. `rest` is the mean return less those two: the
+    time cost, plus the hit term when the stage weights it. The three sum to the mean return of
+    `trainer.episode_returns`."""
+    info = played.info
+    rewards = np.asarray(played.rewards, np.float64)
+    reached = np.asarray(info.reached)
+    fell = np.asarray(info.fell)
+    if played.lengths is not None:
+        inside = np.arange(rewards.shape[0])[:, None] < np.asarray(played.lengths)[None, :]
+    else:
+        inside = np.ones(rewards.shape, bool)
+    first = reached & ~np.concatenate([np.zeros_like(reached[:1]), reached[:-1]]) & inside
+    goal = float(weights.get("goal", 0.0)) * first.sum(axis=0)
+    fall = -float(weights.get("fall", 0.0)) * dt * (fell & inside).sum(axis=0)
+    total = np.where(inside, rewards, 0.0).sum(axis=0)
+    return {
+        "reward_goal": float(goal.mean()),
+        "reward_fall": float(fall.mean()),
+        "reward_rest": float((total - goal - fall).mean()),
+    }
+
+
 def scores(played: Rollout, dt: float = 0.1) -> dict[str, float]:
     """The mean path-following error (units), the hit rate over the counted steps of a rollout and the hit
     measures of the steps in sight (`sight_scores`)."""
@@ -3504,6 +3530,7 @@ __all__ = [
     "reset",
     "reset_counted",
     "reset_setups",
+    "reward_breakdown",
     "rollout",
     "scores",
     "scripted_policy",

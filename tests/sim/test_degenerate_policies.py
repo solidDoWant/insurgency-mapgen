@@ -27,7 +27,7 @@ from mapgen.sim.level0exam import exam_config
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment, shooting_gun
-from mapgen.sim.trainer import TrainConfig
+from mapgen.sim.trainer import TrainConfig, episode_returns
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
 
 Policy = Callable[[Observation, jax.Array], IntentArrays]
@@ -444,3 +444,24 @@ def test_the_gate_config_file_keeps_the_scripted_walker_ahead_of_standing_still(
     movement = STAGES["movement"]
     walk = exam_config(MovementEnvironment(gate, tmp_path).episode_config(), "low", BATCH)
     assert _returns(walk, movement, movement.scripted) > _returns(walk, movement, _still) + MARGIN
+
+
+def test_the_movement_reward_breakdown_splits_the_return_into_goal_fall_and_the_rest(
+    configs: Callable[[str], Level0Config],
+) -> None:
+    config = configs("movement")
+    weights = config.reward_weights
+    for policy in (walking_policy, _still):
+        played = level0env.rollout(jax.random.key(7), config, policy)
+        got = level0env.reward_breakdown(played, weights, config.dt)
+        reached = np.asarray(played.info.reached).any(axis=0)
+        fall_steps = np.asarray(played.info.fell).sum(axis=0)
+        assert got["reward_goal"] == pytest.approx(weights["goal"] * reached.mean(), abs=1e-6)
+        assert got["reward_fall"] == pytest.approx(-weights["fall"] * config.dt * fall_steps.mean(), abs=1e-4)
+        assert sum(got.values()) == pytest.approx(float(np.mean(episode_returns(played))), abs=1e-3)
+    assert (
+        level0env.reward_breakdown(level0env.rollout(jax.random.key(7), config, walking_policy), weights, config.dt)[
+            "reward_goal"
+        ]
+        > 0.0
+    )
