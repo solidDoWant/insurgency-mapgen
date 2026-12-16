@@ -27,7 +27,7 @@ import multiprocessing
 import sys
 import time
 from collections.abc import Mapping, Sequence
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
@@ -271,6 +271,8 @@ class Shipped:
     params: Any
     net: AreaNet | None
     explosives: bool
+    # What the progress and start-up lines of the run call themselves.
+    label: str = "team exam"
 
 
 _worker: dict[str, Any] = {}
@@ -291,7 +293,7 @@ def _init_worker(shipped: Shipped) -> None:
             built = time.monotonic()
             tables[id(sim)] = build_tables(sim, mesh or _NO_MESH)
             print(
-                f"team exam: worker built explosive tables in {time.monotonic() - built:.1f} s",
+                f"{shipped.label}: worker built explosive tables in {time.monotonic() - built:.1f} s",
                 file=sys.stderr,
                 flush=True,
             )
@@ -299,7 +301,7 @@ def _init_worker(shipped: Shipped) -> None:
 
     _worker["shipped"] = shipped
     _worker["tables_for"] = tables_for
-    print(f"team exam: worker ready after {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
+    print(f"{shipped.label}: worker ready after {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
     _worker["policy"] = (
         level1exam.scripted_benchmark if shipped.params is None else policy_factory(shipped.params, shipped.net)
     )
@@ -328,37 +330,50 @@ def _play_task(
 Game = tuple[list[RoundScore], list[RoundScore]]
 
 
+def start_pool(workers: int, shipped: Shipped) -> ProcessPoolExecutor:
+    """A pool of `workers` `spawn` processes, each started with `shipped` (`_init_worker`). Any run that plays games
+    in processes starts its pool here, so the team exam and level-1 training share one."""
+    return ProcessPoolExecutor(
+        workers,
+        mp_context=multiprocessing.get_context("spawn"),
+        initializer=functools.partial(_init_worker, shipped),
+    )
+
+
 def _play_pooled(
     jobs: Sequence[tuple[int, bool, Level1Episode, int, tuple[Task, Task], float]],
     workers: int,
     shipped: Shipped,
-    progress: _Progress,
+    progress: Progress,
 ) -> list[Game | None]:
     """The games of `jobs` played by `workers` spawn processes, in the order of `jobs`."""
-    played: list[Game | None] = [None] * len(jobs)
-    with ProcessPoolExecutor(
-        min(workers, len(jobs)),
-        mp_context=multiprocessing.get_context("spawn"),
-        initializer=functools.partial(_init_worker, shipped),
-    ) as pool:
+    with start_pool(min(workers, len(jobs)), shipped) as pool:
         print(
-            f"team exam: starting {min(workers, len(jobs))} workers (each imports JAX first)",
+            f"{shipped.label}: starting {min(workers, len(jobs))} workers (each imports JAX first)",
             file=sys.stderr,
             flush=True,
         )
-        futures = {pool.submit(_play_task, job): number for number, job in enumerate(jobs)}
-        waiting = set(futures)
-        while waiting:
-            finished, waiting = wait(waiting, timeout=HEARTBEAT_SECONDS, return_when=FIRST_COMPLETED)
-            if not finished:
-                print(
-                    f"team exam: still working, {progress.finished}/{progress.total} games done",
-                    file=sys.stderr,
-                    flush=True,
-                )
-            for future in sorted(finished, key=futures.__getitem__):
-                played[futures[future]] = future.result()
-                progress.done()
+        played = collect([pool.submit(_play_task, job) for job in jobs], progress)
+    return played
+
+
+def collect(futures: Sequence[Future[Any]], progress: Progress) -> list[Any]:
+    """The results of `futures`, in their order. Each finished game is counted in `progress`, and a heartbeat line says
+    the run is alive while none finishes (the workers start and compile first)."""
+    played: list[Any] = [None] * len(futures)
+    numbers = {future: number for number, future in enumerate(futures)}
+    waiting = set(futures)
+    while waiting:
+        finished, waiting = wait(waiting, timeout=HEARTBEAT_SECONDS, return_when=FIRST_COMPLETED)
+        if not finished:
+            print(
+                f"{progress.label}: still working, {progress.finished}/{progress.total} games done",
+                file=sys.stderr,
+                flush=True,
+            )
+        for future in sorted(finished, key=numbers.__getitem__):
+            played[numbers[future]] = future.result()
+            progress.done()
     return played
 
 
@@ -369,17 +384,17 @@ def _check_workers(workers: int, shipped: Shipped | None) -> None:
         raise ExamError("a pool of workers needs `shipped`, what each worker is started with")
 
 
-class _Progress:
+class Progress:
     """Prints `games k/N` and the time left, from the pace so far, to standard error after each game."""
 
-    def __init__(self, total: int) -> None:
-        self.total, self.finished, self.start = total, 0, time.monotonic()
+    def __init__(self, total: int, label: str = "team exam") -> None:
+        self.total, self.finished, self.start, self.label = total, 0, time.monotonic(), label
 
     def done(self) -> None:
         self.finished += 1
         elapsed = time.monotonic() - self.start
         left = elapsed / self.finished * (self.total - self.finished)
-        print(f"team exam: games {self.finished}/{self.total}, about {left:.0f} s left", file=sys.stderr, flush=True)
+        print(f"{self.label}: games {self.finished}/{self.total}, about {left:.0f} s left", file=sys.stderr, flush=True)
 
 
 def run(
@@ -425,7 +440,7 @@ def run(
             knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
             episode = Level1Episode(knobs, settings)
             jobs.append((group % len(regions), swapped, episode, group_seed, tasks, window_seconds))
-    progress = _Progress(len(jobs))
+    progress = Progress(len(jobs))
     played: list[Game | None]
     if workers > 1 and shipped is not None:
         played = _play_pooled(jobs, workers, shipped, progress)

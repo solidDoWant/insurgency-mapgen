@@ -52,6 +52,7 @@ from mapgen.sim.level1pin import (
     pinned_plug,
     record_level0,
 )
+from mapgen.sim.level1team import Shipped
 from mapgen.sim.level1trainer import (
     RESUME_FILE,
     Level1InputError,
@@ -59,6 +60,7 @@ from mapgen.sim.level1trainer import (
     Level1TrainError,
     Rewards,
     TrainResult,
+    default_net,
     train,
 )
 from mapgen.sim.map import SimMap
@@ -74,6 +76,7 @@ STOPPED: Final = "stopped"
 STAGES_FILE: Final = "stages.json"
 STAGES_SCHEMA: Final = 1
 LEVEL0_KEY: Final = "level0"
+WORKERS_KEY: Final = "workers"
 STAGE_KEY: Final = "stage"
 
 
@@ -160,13 +163,43 @@ def settings_of(level1: Mapping[str, Any]) -> tuple[Level1Config, Level1TrainCon
     environment = {k: v for k, v in level1.items() if k in ENVIRONMENT_KEYS}
     if STAGE_KEY in level1:
         environment["stage"] = _stage_named(level1[STAGE_KEY])
-    rest = {k: v for k, v in level1.items() if k not in ENVIRONMENT_KEYS and k not in (LEVEL0_KEY, STAGE_KEY)}
+    rest = {
+        k: v for k, v in level1.items() if k not in ENVIRONMENT_KEYS and k not in (LEVEL0_KEY, STAGE_KEY, WORKERS_KEY)
+    }
     for name, cls in _NESTED.items():
         if name in rest:
             if not isinstance(rest[name], Mapping):
                 raise TrainerError(f"level1: {name} must be a mapping")
             rest[name] = _build(cls, rest[name])
     return _build(Level1Config, environment), _build(Level1TrainConfig, rest)
+
+
+def _shipped(level1: Level1Config, regions: list[tuple[SimMap, RegionSource]]) -> Shipped:
+    """What each worker process of a pooled run starts with."""
+    return Shipped(
+        [sim for sim, _ in regions],
+        [source.mesh for _, source in regions],
+        level1,
+        None,
+        default_net(level1),
+        explosives_enabled(level1),
+        label="level-1 training",
+    )
+
+
+def _pool_of(
+    values: Mapping[str, Any], level1: Level1Config, regions: list[tuple[SimMap, RegionSource]]
+) -> tuple[int, Shipped | None]:
+    workers = workers_of(values)
+    return workers, None if workers == 1 else _shipped(level1, regions)
+
+
+def workers_of(level1: Mapping[str, Any]) -> int:
+    """The number of processes that play the league games (the `workers` key of `level1:`; 1 plays in this process)."""
+    workers = level1.get(WORKERS_KEY, 1)
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise TrainerError(f"level1: workers must be a whole number of at least 1, not {workers!r}")
+    return workers
 
 
 def training_sources(config: TrainConfig) -> dict[str, RegionSource]:
@@ -295,6 +328,7 @@ def _train_level1(run_dir: Path, stop: threading.Event | None) -> TrainResult:
             sampled = _sampled_regions(settings, trainer_config.seed)
         regions = [(sim, source) for _, sim, source in sampled]
         tables_for = explosive_tables_for(level1, regions)
+        workers, shipped = _pool_of(settings.level1, level1, regions)
 
         stop = stop if stop is not None else threading.Event()
         (run_dir / PID_NAME).write_text(f"{os.getpid()}\n", encoding="utf-8")
@@ -331,6 +365,8 @@ def _train_level1(run_dir: Path, stop: threading.Event | None) -> TrainResult:
                         run_dir,
                         tables_for=tables_for,
                         level0=live_level0(plugged, sampled),
+                        workers=workers,
+                        shipped=shipped,
                         resume=resuming,
                         stop=stop,
                         after_update=updated,

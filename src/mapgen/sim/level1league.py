@@ -66,6 +66,29 @@ class PlayGroup(Protocol):
 
 
 @dataclass(frozen=True)
+class Pair:
+    """One setup of an iteration, drawn before the iteration plays: the episode number, the league's opponent, the
+    region (index into the regions), the goals, the skill knobs and the setup seed. It is played twice, once with each
+    seating."""
+
+    episode: int
+    opponent: str
+    region: int
+    tasks: tuple[Task, Task]
+    episode_setup: Level1Episode
+    seed: int
+
+
+Games = tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]
+
+
+# Plays all the pairs of one iteration, `(iteration, learner_params, pairs)`, to the two games of each pair (the
+# learner's score, kills and deaths in each seating, the unswapped game first), in the order of `pairs`. A caller that
+# plays them in worker processes gives one; the trainer's also records the rollouts, in the same order.
+PlayPairs = Callable[[int, Any, Sequence[Pair]], list[tuple[Games, Games]]]
+
+
+@dataclass(frozen=True)
 class EpisodeResult:
     """One group of rounds: who the learner met, and the learner's points, kills and deaths over its rounds."""
 
@@ -76,6 +99,45 @@ class EpisodeResult:
     points: float
     kills: float
     deaths: float
+
+
+def _draw_pairs(  # noqa: PLR0917
+    league: League,
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    iteration: int,
+    episodes_per_iteration: int,
+    seed: int,
+    settings: GameSettings,
+) -> list[Pair]:
+    pairs: list[Pair] = []
+    for k in range(episodes_per_iteration // 2):
+        # The setup is the pair's: the episode number counts pairs.
+        episode = iteration * (episodes_per_iteration // 2) + k
+        sim_map, tasks, group_seed = group_inputs(regions, config, episode, seed)
+        learners, opponents = config.team_sizes()
+        knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
+        region = next(i for i, r in enumerate(regions) if r is sim_map)
+        pairs.append(Pair(episode, league.opponent(episode), region, tasks, Level1Episode(knobs, settings), group_seed))
+    return pairs
+
+
+def _play_pair(  # noqa: PLR0917
+    play: PlayGroup,
+    tables_for: TablesFor,
+    level0: LiveLevel0 | None,
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    current: PolicyFactory,
+    frozen: Mapping[str, PolicyFactory],
+    pair: Pair,
+) -> tuple[Games, Games]:
+    sim_map = regions[pair.region]
+    other = current if pair.opponent == SELF_PLAY else frozen[pair.opponent]
+    setup = (sim_map, config, current, other, pair.tasks, pair.episode_setup, pair.seed)
+    first = play(*setup, tables_for(sim_map), level0=level0)
+    # The same setup again with the two policies in each other's seats, so its built-in advantage cancels.
+    return first, play(*setup, tables_for(sim_map), swapped=True, level0=level0)
 
 
 def run_league_training(  # noqa: PLR0917
@@ -99,6 +161,7 @@ def run_league_training(  # noqa: PLR0917
     checkpoint_params: Mapping[str, Any] | None = None,
     after_iteration: Callable[[int, Mapping[str, Any]], None] | None = None,
     stop: threading.Event | None = None,
+    play_pairs: PlayPairs | None = None,
 ) -> list[EpisodeResult]:
     """Play the training episodes of `iterations` iterations against the league; write `exams/league.json`.
 
@@ -112,7 +175,11 @@ def run_league_training(  # noqa: PLR0917
     A run that restarts passes the `league` it saved, the first iteration still to play (`start`) and the parameters of
     the checkpoints in its pool (`checkpoint_params`). `after_iteration(iteration, checkpoint_params)` runs at the end
     of every iteration, once the league is up to date, so a caller can save what it needs to restart.
-    `stop` is checked before each iteration: once set, the run returns with the iterations played so far."""
+    `stop` is checked before each iteration: once set, the run returns with the iterations played so far.
+
+    The setups and opponents of an iteration are drawn before any game is played (the league changes only between
+    iterations). With `play_pairs` the iteration's games are played by that function, in one call, and `play` is not
+    used; the results are the serial ones."""
     if iterations < 1 or episodes_per_iteration < 1 or checkpoint_every < 1:
         raise LeagueError("iterations, episodes_per_iteration and checkpoint_every must each be at least 1")
     if episodes_per_iteration % 2:
@@ -130,28 +197,28 @@ def run_league_training(  # noqa: PLR0917
         current = build(params)
         points: dict[str, float] = {}
         games: dict[str, int] = {}
-        for k in range(episodes_per_iteration // 2):
-            # The setup is the pair's: the episode number counts pairs.
-            episode = iteration * (episodes_per_iteration // 2) + k
-            name = league.opponent(episode)
-            other = current if name == SELF_PLAY else frozen[name]
-            sim_map, tasks, group_seed = group_inputs(regions, config, episode, seed)
-            learners, opponents = config.team_sizes()
-            knobs = (*skill_knobs("mid", learners, group_seed), *skill_knobs("mid", opponents, group_seed + 1))
-            setup = (sim_map, config, current, other, tasks, Level1Episode(knobs, settings), group_seed)
-            score, kills, deaths = play(*setup, tables_for(sim_map), level0=level0)
-            # The same setup again with the two policies in each other's seats, so its built-in advantage cancels.
-            score_b, kills_b, deaths_b = play(*setup, tables_for(sim_map), swapped=True, level0=level0)
-            score = np.concatenate([score, score_b])
-            kills, deaths = np.concatenate([kills, kills_b]), np.concatenate([deaths, deaths_b])
+        pairs = _draw_pairs(league, regions, config, iteration, episodes_per_iteration, seed, settings)
+        if play_pairs is not None:
+            played = play_pairs(iteration, params, pairs)
+        else:
+            played = [_play_pair(play, tables_for, level0, regions, config, current, frozen, pair) for pair in pairs]
+        for pair, (first, second) in zip(pairs, played, strict=True):
+            score = np.concatenate([first[0], second[0]])
+            kills, deaths = np.concatenate([first[1], second[1]]), np.concatenate([first[2], second[2]])
             rounds = int(np.asarray(score).shape[0])
             result = EpisodeResult(
-                iteration, episode, name, rounds, float(score.sum()), float(kills.sum()), float(deaths.sum())
+                iteration,
+                pair.episode,
+                pair.opponent,
+                rounds,
+                float(score.sum()),
+                float(kills.sum()),
+                float(deaths.sum()),
             )
             results.append(result)
-            if name != SELF_PLAY:
-                points[name] = points.get(name, 0.0) + result.points
-                games[name] = games.get(name, 0) + rounds
+            if pair.opponent != SELF_PLAY:
+                points[pair.opponent] = points.get(pair.opponent, 0.0) + result.points
+                games[pair.opponent] = games.get(pair.opponent, 0) + rounds
         if points:
             league.record(iteration, {n: (points[n], games[n]) for n in sorted(points)})
         if (iteration + 1) % checkpoint_every == 0:
@@ -168,4 +235,4 @@ def run_league_training(  # noqa: PLR0917
     return results
 
 
-__all__ = ["LEAGUE_FILE", "EpisodeResult", "PlayGroup", "run_league_training"]
+__all__ = ["LEAGUE_FILE", "EpisodeResult", "Games", "Pair", "PlayGroup", "PlayPairs", "run_league_training"]
