@@ -1066,28 +1066,45 @@ def _area_of(centers: jax.Array, count: jax.Array, point: jax.Array, height_weig
     return jnp.argmin(jnp.where(jnp.arange(centers.shape[0]) < count, distance, jnp.inf))
 
 
+# How many route points from the bot's last route index `route_index` and `route_ahead` look at. Route points are
+# at least `MIN_ROUTE_SPACING` apart and a step moves a bot less than that (or one ladder), so a bot that stays on
+# its route is within the first few of them; finding the area of every route point on every step cost about 20
+# times as much as the rest of the route read on a CPU batch of 1,024 episodes on a map of 512 areas.
+ROUTE_WINDOW: Final = 8
+
+
+def _route_window(centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array) -> tuple[Any, Any, Any]:
+    """`ROUTE_WINDOW` points of `route` from `index` on (from the window's own start when `index` is too near the
+    end): their indices into `route`, the points and their areas."""
+    size = min(ROUTE_WINDOW, route.shape[0])
+    first = jnp.minimum(index, route.shape[0] - size)
+    points = jax.lax.dynamic_slice_in_dim(route, first, size)
+    areas = jax.vmap(lambda point: _area_of(centers, count, point))(points)
+    return first + jnp.arange(size), points, areas
+
+
 def route_index(centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, position: jax.Array) -> Any:
     """The index of the first point of `route` (the area centres a bot walks, one episode), from `index` on, in the
-    area of the bot at `position`; `index` when no point from there on is. Kept from step to step it says where on
-    the route the bot is, also for a bot that does not walk through the area centres (the learner, whose move
-    points never land on them): it passes a waypoint only within `REACHED` of it. Searched from the last index, a
-    route that turns back through an area it crossed before gives the later visit."""
+    area of the bot at `position`; `index` when none of the next `ROUTE_WINDOW` points is. Kept from step to step it
+    says where on the route the bot is, also for a bot that does not walk through the area centres (the learner,
+    whose move points never land on them): it passes a waypoint only within `REACHED` of it. Searched from the last
+    index, a route that turns back through an area it crossed before gives the later visit."""
     here = _area_of(centers, count, position)
-    areas = jax.vmap(lambda point: _area_of(centers, count, point))(route)
-    inside = (jnp.arange(route.shape[0]) >= index) & (areas == here)
-    return jnp.where(jnp.any(inside), jnp.argmax(inside), index).astype(jnp.int32)
+    order, _, areas = _route_window(centers, count, route, index)
+    inside = (order >= index) & (areas == here)
+    return jnp.where(jnp.any(inside), order[jnp.argmax(inside)], index).astype(jnp.int32)
 
 
 def route_ahead(centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, position: jax.Array) -> Any:
     """The point of `route` (one episode) in the next area after the one the bot at `position` is in: the first
     point after the bot's own area, searched from `index` on (`route_index`), whose area is another; the last point
-    when the route ends in the bot's area. A bot in no area of the route from `index` on gets the point `index`."""
+    of the window (`ROUTE_WINDOW`) when the window ends in the bot's area. A bot in no area of the window gets the
+    point `index`."""
     here = _area_of(centers, count, position)
-    areas = jax.vmap(lambda point: _area_of(centers, count, point))(route)
-    order = jnp.arange(route.shape[0])
+    order, points, areas = _route_window(centers, count, route, index)
     inside = (order >= index) & (areas == here)
-    onward = (order > jnp.argmax(inside)) & (areas != here)
-    after = jnp.where(jnp.any(onward), route[jnp.argmax(onward)], route[-1])
+    onward = (order > order[jnp.argmax(inside)]) & (areas != here)
+    after = jnp.where(jnp.any(onward), points[jnp.argmax(onward)], points[-1])
     return jnp.where(jnp.any(inside), after, route[index])
 
 
