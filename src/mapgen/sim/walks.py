@@ -34,6 +34,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
 from mapgen.analyze.output import dumps
+from mapgen.hashing import file_sha256
 
 if TYPE_CHECKING:
     from mapgen.sim.map import Movement, SimMap
@@ -246,13 +247,7 @@ def build_table(graph: WalkGraph, out: npt.NDArray[np.void]) -> None:
 
 
 def _file_sha256(path: Path) -> str | None:
-    if not path.is_file():
-        return None
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+    return file_sha256(path) if path.is_file() else None
 
 
 def walk_stamp(sim: SimMap, movement: Movement, graph: WalkGraph) -> dict[str, object]:

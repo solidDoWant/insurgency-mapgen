@@ -39,6 +39,7 @@ import numpy as np
 import optax
 
 from mapgen.analyze.output import dumps
+from mapgen.atomic import write_bytes_atomic
 from mapgen.sim import fingerprint, level0order, startup
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
@@ -760,18 +761,10 @@ def params_bytes(params: Any) -> bytes:
     return bytes(flax.serialization.to_bytes(jax.tree.map(np.asarray, params)))
 
 
-def write_atomic(path: Path, data: bytes) -> None:
-    """Write `data` to a temporary file beside `path`, then rename it over `path`: a reader (or a run that is killed
-    mid-write) sees the old file or the new one, never half of it."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f"{path.name}.tmp")
-    temp.write_bytes(data)
-    temp.replace(path)
-
-
 def save_params(path: Path, params: Any) -> None:
     """Write the network weights (a checkpoint holds nothing else)."""
-    write_atomic(path, params_bytes(params))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_bytes_atomic(path, params_bytes(params))
 
 
 def load_params(path: Path) -> Any:
@@ -912,7 +905,8 @@ class _Trainer:
             "league": json.dumps(league.state(), sort_keys=True),
             "level0": json.dumps(self.level0, sort_keys=True),
         }
-        write_atomic(self.run_dir / RESUME_FILE, bytes(flax.serialization.msgpack_serialize(data)))
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        write_bytes_atomic(self.run_dir / RESUME_FILE, bytes(flax.serialization.msgpack_serialize(data)))
 
     def load_resume(self, league: League) -> int:
         """Restore a run from `RESUME_FILE`. Returns the first iteration to play; the warm start's flag and epoch and

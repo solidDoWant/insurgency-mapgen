@@ -80,6 +80,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from mapgen.analyze.output import dumps
+from mapgen.atomic import write_bytes_atomic
 from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import (
     bullet_damage,
@@ -109,7 +110,6 @@ from mapgen.sim.curriculum import (
     stage_reward_terms,
 )
 from mapgen.sim.examcache import ScriptedReference
-from mapgen.sim.heartbeat import write_bytes_atomic
 from mapgen.sim.jaxcache import drain_compiles
 from mapgen.sim.jaxmotor import (
     PEEK,
@@ -2111,10 +2111,7 @@ class Trainer:
     def _save(self, state: _State) -> None:
         path = self._checkpoint_path(state.step)
         path.parent.mkdir(exist_ok=True)
-        data = self.state_bytes(state)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_bytes(data)
-        temporary.replace(path)
+        write_bytes_atomic(path, self.state_bytes(state))
         fingerprint.write_sidecar(path, fingerprint.level0_fingerprint(self.config, state.params))
 
     def _load(self, path: Path) -> _State:

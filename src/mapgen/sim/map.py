@@ -58,6 +58,7 @@ from mapgen.analyze.climbs import MAX_JUMP_HEIGHT, match_nav_ladders, reachable_
 from mapgen.analyze.doors import crossing_connections, read_items, read_ladders
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import BrushPlanes, CollisionMesh, OutsideWorld, hurt_volumes, load_collision_mesh
+from mapgen.hashing import file_sha256
 from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.mapscript import read_map_script
@@ -1153,10 +1154,6 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
         raise SimMapError(f"{path}: not a simulator map file ({error!r})") from error
 
 
-def _file_sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def _source_stamp_path(target: Path) -> Path:
     return target.with_suffix(".simsrc.json")
 
@@ -1170,8 +1167,8 @@ def source_stamp(bsp_path: Path, models_root: Path | None = None) -> dict[str, s
     """What a kept simulator map must match to be read back: the hashes of the BSP and the nav now on disk, the
     build revision, and the models folder and the inferred-link switch when they apply."""
     sources = {
-        "bsp_sha256": _file_sha256(bsp_path),
-        "nav_sha256": _file_sha256(bsp_path.with_suffix(".nav")),
+        "bsp_sha256": file_sha256(bsp_path),
+        "nav_sha256": file_sha256(bsp_path.with_suffix(".nav")),
         "heights": "mesh-ground-props-clip-lod-bbox",
         "build": BUILD_REVISION,
     }

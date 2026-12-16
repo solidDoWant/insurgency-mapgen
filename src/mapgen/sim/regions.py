@@ -44,6 +44,7 @@ import networkx as nx
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.atomic import write_bytes_atomic
 from mapgen.corpus.roles import STOCK_MAPS, WORKSHOP_MAPS
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import setuptiming
@@ -719,9 +720,7 @@ def sample_regions(
             )
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_suffix(".tmp")
-            temporary.write_bytes(_encode(regions, key))
-            temporary.replace(path)
+            write_bytes_atomic(path, _encode(regions, key))
     _MEMO[key] = regions
     return regions
 

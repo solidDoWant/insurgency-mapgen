@@ -33,7 +33,8 @@ from srctools import Keyvalues
 from srctools.keyvalues import KeyValError
 from srctools.vpk import VPK, FileInfo
 
-from mapgen.corpus.manifest import MANIFEST_NAME, sha256_file
+from mapgen.corpus.manifest import MANIFEST_NAME
+from mapgen.hashing import file_sha256
 from mapgen.model.bsp_file import open_bsp
 from mapgen.model.mapscript import MapScriptError, parse_map_script
 
@@ -95,7 +96,7 @@ def import_corpus(game_dir: Path, out: Path) -> ImportResult:
         for written in (f"{name}.bsp", f"{name}.nav", f"{name}.txt", "overview.txt"):
             path = target / written
             if path.is_file():
-                files[written] = {"sha256": sha256_file(path), "size": path.stat().st_size}
+                files[written] = {"sha256": file_sha256(path), "size": path.stat().st_size}
         maps[name] = files
 
     model_files: dict[str, dict[str, object]] = {}
@@ -103,7 +104,7 @@ def import_corpus(game_dir: Path, out: Path) -> ImportResult:
         path = out / model
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(source.read())
-        model_files[model] = {"sha256": sha256_file(path), "size": path.stat().st_size}
+        model_files[model] = {"sha256": file_sha256(path), "size": path.stat().st_size}
     meshes = sum(1 for model in models if model.endswith(".mdl"))
     physics = len(models) - meshes
 

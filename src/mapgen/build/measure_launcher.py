@@ -40,9 +40,10 @@ The rows are sorted, so the same lines give the same bytes. The reader works on 
 from __future__ import annotations
 
 import math
-import statistics
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+
+from mapgen.stats import median
 
 TICK_KIND = "launcher_tick"
 EVENT_KIND = "launcher_event"
@@ -109,10 +110,6 @@ def _one_of(fields: Mapping[str, str], key: str, allowed: tuple[str, ...]) -> st
     if fields[key] not in allowed:
         raise LauncherError(f"{key} must be one of {list(allowed)}: {fields[key]!r}")
     return fields[key]
-
-
-def _median(values: list[float]) -> float | None:
-    return statistics.median(values) if values else None
 
 
 def _forward(pitch: float, yaw: float) -> tuple[float, float, float]:
@@ -283,14 +280,14 @@ class Launcher:
                     "shots": len(shots),
                     **{outcome: outcomes.count(outcome) for outcome in OUTCOMES},
                     "bounced": sum(s.bounced for s in shots),
-                    "damage": _median([s.damage for s in shots]),
-                    "self_damage": _median([s.self_damage for s in shots]),
-                    "launch_speed": _median([s.launch_speed for s in shots if s.launch_speed is not None]),
-                    "drop": _median([s.drop for s in shots if s.drop is not None]),
-                    "detonate_distance": _median(
+                    "damage": median([s.damage for s in shots]),
+                    "self_damage": median([s.self_damage for s in shots]),
+                    "launch_speed": median([s.launch_speed for s in shots if s.launch_speed is not None]),
+                    "drop": median([s.drop for s in shots if s.drop is not None]),
+                    "detonate_distance": median(
                         [s.detonate_distance for s in shots if s.detonate_distance is not None]
                     ),
-                    "flight_seconds": _median([s.flight_seconds for s in shots if s.flight_seconds is not None]),
+                    "flight_seconds": median([s.flight_seconds for s in shots if s.flight_seconds is not None]),
                 }
             )
         return rows
@@ -307,10 +304,10 @@ class Launcher:
                     "distance": distance,
                     "shots": len(shots),
                     "rounds": sum(s.outcome != "none" for s in shots),
-                    "speed": _median([s.speed for s in shots]),
-                    "launch_angle": _median(angles),
+                    "speed": median([s.speed for s in shots]),
+                    "launch_angle": median(angles),
                     "largest_launch_angle": max(angles) if angles else None,
-                    "impact_yaw": _median(impacts),
+                    "impact_yaw": median(impacts),
                     "largest_impact_yaw": max(impacts) if impacts else None,
                 }
             )

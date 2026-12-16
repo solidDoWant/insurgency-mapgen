@@ -5,13 +5,13 @@ Each file lives at <corpus>/<map>/<file>. Other top-level keys (the game
 build, notes) are informational.
 """
 
-import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from mapgen.hashing import file_sha256
+
 MANIFEST_NAME = "MANIFEST.json"
-_CHUNK = 1 << 20
 
 
 @dataclass(frozen=True)
@@ -57,15 +57,6 @@ def read_manifest(corpus: Path) -> list[ListedFile]:
     return listed
 
 
-def sha256_file(path: Path) -> str:
-    """The hex SHA-256 digest of the file at `path`."""
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        while chunk := stream.read(_CHUNK):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def verify(corpus: Path) -> tuple[int, list[str]]:
     """Checks every file the manifest lists: it exists, and its size and
     sha256 match. Returns the number of files listed and one message per
@@ -83,7 +74,7 @@ def verify(corpus: Path) -> tuple[int, list[str]]:
         if size != item.size:
             problems.append(f"{item.relative_path}: size {size}, manifest says {item.size}")
             continue
-        digest = sha256_file(path)
+        digest = file_sha256(path)
         if digest != item.sha256:
             problems.append(f"{item.relative_path}: sha256 {digest}, manifest says {item.sha256}")
     return len(listed), problems

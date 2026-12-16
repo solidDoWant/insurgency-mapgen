@@ -41,6 +41,7 @@ from mapgen.sim.calibrate import (
 from mapgen.sim.core import TICK
 from mapgen.sim.jaxplay import MAX_KILLS, KillLog, SampleLog, play, ray_map
 from mapgen.sim.jaxstock import stock_policies
+from mapgen.stats import quantile
 from mapgen_trace.record import SAMPLE_SECONDS
 
 SCHEMA_NAME: Final = "sim-engine-comparison"
@@ -90,10 +91,6 @@ class RoundTrace:
     result: str | None = None
 
 
-def _quantile(values: Sequence[float], q: float) -> float | None:
-    return float(np.quantile(np.asarray(values, dtype=np.float64), q)) if values else None
-
-
 def _ratio(num: float, den: float) -> float | None:
     return num / den if den > 0 else None
 
@@ -133,7 +130,7 @@ def trace_metrics(traces: Sequence[RoundTrace]) -> dict[str, float | None]:
     rounds = len(traces)
     return {
         "rounds": float(rounds),
-        "first_contact_seconds_median": _quantile(first, 0.5),
+        "first_contact_seconds_median": quantile(first, 0.5),
         "rounds_without_a_kill": float(rounds - len(first)),
         "attacker_deaths_per_minute": _ratio(deaths[ATTACK], minutes),
         "defender_deaths_per_minute": _ratio(deaths[DEFEND], minutes),
@@ -145,8 +142,8 @@ def trace_metrics(traces: Sequence[RoundTrace]) -> dict[str, float | None]:
         "attacker_units_moved_per_minute": _ratio(moved, walked / 60.0),
         "attacker_still_share": _ratio(still, steps),
         "stuck_episodes_per_round": sum(stuck) / len(stuck) if stuck else None,
-        "defender_objective_distance_median": _quantile(near, 0.5),
-        "defender_objective_distance_p90": _quantile(near, 0.9),
+        "defender_objective_distance_median": quantile(near, 0.5),
+        "defender_objective_distance_p90": quantile(near, 0.9),
         "defender_share_within_800": _ratio(sum(1 for d in near if d <= NEAR_OBJECTIVE), len(near)),
         "round_seconds_mean": _ratio(sum(tr.seconds for tr in traces), rounds),
         "objectives_per_round": _ratio(sum(tr.objectives for tr in traces), rounds),

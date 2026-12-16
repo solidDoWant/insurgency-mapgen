@@ -27,6 +27,7 @@ not charged: they grade how the throw was made, not what it did. Every result de
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 from collections.abc import Callable, Mapping
@@ -36,6 +37,7 @@ from typing import Any, Final, NamedTuple
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import GRAVITY
 from mapgen.sim.bullet_damage import FULL_HEALTH
@@ -218,10 +220,10 @@ def reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[An
         episode = _reset(seed, config, geometries, grenades)
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_suffix(".tmp.npz")
             arrays: dict[str, Any] = {n: np.asarray(v) for n, v in episode._asdict().items()}
-            np.savez(temporary, key=np.array(key), **arrays)
-            temporary.replace(path)
+            buffer = io.BytesIO()
+            np.savez(buffer, key=np.array(key), **arrays)
+            write_bytes_atomic(path, buffer.getvalue())
     _MEMO[key] = episode
     return episode
 
