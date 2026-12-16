@@ -320,7 +320,9 @@ The stage passes (`level0-1-movement` in `mapgen.sim.curriculum`) when, for each
 - the reach rate is at least the scripted mover's;
 - the mean time is at most the scripted mover's;
 - the fall rate is at most the scripted mover's;
-- the return on the training regions beats the warm start.
+- the return on the training regions is at least the scripted controller's (a tie inside the exam's spread).
+
+Every level-0 rate rule (reach, fall, hit and throw-success rates) has a `count_key` and needs `MIN_RATE_EPISODES` (50) episodes of its kind in the exam. With fewer, the rule shows as not measured, so it neither passes nor fails. A tie with the scripted rate uses the larger of the exam's spread, one episode and two binomial standard errors at the scripted rate.
 
 A kind that has no episodes in the exam does not pass. `Level0Config.fixed_maps` runs an exam on regions you give.
 

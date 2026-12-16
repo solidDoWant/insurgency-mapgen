@@ -1,0 +1,85 @@
+"""The level-0 return rule compares with the scripted controller, and a rate rule needs enough episodes."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from mapgen.sim.curriculum import (
+    LEVEL0,
+    LEVEL0_AIM,
+    LEVEL0_MOVEMENT,
+    MIN_RATE_EPISODES,
+    movement_stage,
+)
+
+
+def _exam(policy: float, scripted: float, extra: dict[str, float] | None = None) -> dict[str, Any]:
+    return {
+        "training": {"policy": {"return": policy}, "scripted": {"return": scripted}},
+        "holdout": {"policy": dict(extra or {}), "scripted": {}},
+    }
+
+
+@pytest.mark.parametrize("stage", LEVEL0, ids=lambda s: s.name)
+def test_return_rule_fails_a_learner_between_the_warm_start_and_the_scripted_bot(stage: Any) -> None:
+    rule = next(r for r in stage.rules if r.metric == "return")
+    by_key = {m.key: m for m in stage.metrics}
+    warm = _exam(-59.2, -23.2)
+    exam = _exam(-43.8, -23.2)
+    achieved, _ = rule.assess(by_key, exam, warm)
+    assert achieved is not None
+    assert achieved < 0
+
+
+@pytest.mark.parametrize("stage", LEVEL0, ids=lambda s: s.name)
+def test_return_rule_passes_a_learner_as_good_as_the_scripted_bot(stage: Any) -> None:
+    rule = next(r for r in stage.rules if r.metric == "return")
+    by_key = {m.key: m for m in stage.metrics}
+    achieved, _ = rule.assess(by_key, _exam(-20.0, -23.2), _exam(-59.2, -23.2))
+    assert achieved is not None
+    assert achieved >= 0
+
+
+def test_rate_rule_with_fewer_episodes_than_the_minimum_is_reported_as_too_few() -> None:
+    rule = next(r for r in movement_stage().rules if r.metric == "reach_rate_flat")
+    few = {"reach_rate_flat": 0.5, "episodes_flat": float(MIN_RATE_EPISODES - 1)}
+    assert not rule.measured(_exam(0, 0, few))
+    assert rule.measured(_exam(0, 0, {**few, "episodes_flat": float(MIN_RATE_EPISODES)}))
+    results = LEVEL0_MOVEMENT.rule_results(_exam(0, 0, few), None)
+    assert next(r for r in results if r["metric"] == "reach_rate_flat")["status"] == "not_measured"
+
+
+def test_every_rate_rule_of_level0_has_a_count_key_and_the_minimum() -> None:
+    for stage in LEVEL0:
+        for rule in stage.rules:
+            if "rate" in rule.metric or rule.metric.startswith("success_"):
+                if rule.unused:
+                    continue
+                assert rule.count_key is not None, (stage.name, rule.metric)
+                assert rule.min_count >= MIN_RATE_EPISODES, (stage.name, rule.metric)
+
+
+def test_aim_kind_rule_is_not_judged_on_too_few_episodes() -> None:
+    rule = next(r for r in LEVEL0_AIM.rules if r.metric == "hit_rate_in_sight_static")
+    assert not rule.measured(_exam(0, 0, {"hit_rate_in_sight_static": 1.0, "episodes_static": 7.0}))
+
+
+def test_a_tie_band_widens_with_the_binomial_interval() -> None:
+    rule = next(r for r in LEVEL0_AIM.rules if r.metric == "hit_rate_in_sight_static")
+    by_key = {m.key: m for m in LEVEL0_AIM.metrics}
+    exam = {
+        "holdout": {
+            "policy": {"hit_rate_in_sight_static": 0.80, "episodes_static": 100.0},
+            "scripted": {"hit_rate_in_sight_static": 0.85},
+            "spread": {},
+        }
+    }
+    # 0.05 short: inside two standard errors at n = 100 (0.04 each), a tie.
+    assert rule.assess(by_key, exam, None) == (0.0, True)
+    exam["holdout"]["policy"]["hit_rate_in_sight_static"] = 0.60
+    achieved, tie = rule.assess(by_key, exam, None)
+    assert not tie
+    assert achieved is not None
+    assert achieved < 0

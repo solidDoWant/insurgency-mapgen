@@ -270,6 +270,7 @@ class GrenadeEnvironment:
         returns = []
         for kind in THROW_KINDS:
             scores = grenadeexam.kind_scores(policy, config, seed, kind)
+            result[f"episodes_{kind}"] = float(config.batch)
             for name in ("success", "error", "dwell"):
                 result[f"{name}_{kind}"] = round(scores[name], 4)
             returns.append(scores["return"])

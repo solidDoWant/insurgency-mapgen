@@ -218,6 +218,7 @@ class AimEnvironment(Rehearsing):
                 scores = self._moving_scores(policy, env, seed, result, pool)
             else:
                 scores = aimexam.kind_scores(policy, env, seed, kind, pool)
+            result[f"episodes_{kind}"] = float(env.batch)
             result[f"hit_rate_{kind}"] = round(scores["hit_rate"], 4)
             result[f"hit_rate_in_sight_{kind}"] = round(scores["hit_rate_in_sight"], 4)
             result[f"hits_per_visible_second_{kind}"] = round(scores["hits_per_visible_second"], 4)

@@ -204,7 +204,9 @@ class ExamRule:
                 # A rate over n episodes moves in steps of 1/n: one episode's difference is never a real one.
                 count = exam_score(exam, self.split, "policy", self.count_key)
                 if count:
-                    band = max(band, 1.0 / count)
+                    # A binomial interval at the benchmark's rate: the policy's rate over `count` episodes.
+                    stderr = (min(max(ref, 0.0), 1.0) * (1.0 - min(max(ref, 0.0), 1.0)) / count) ** 0.5
+                    band = max(band, 1.0 / count, NOISE_SIGMAS * stderr)
             if -gap <= band:
                 return 0.0, True
         return gap, False
@@ -627,6 +629,9 @@ class StageDeclaration:
 
 
 # The switches every level-0 sub-stage trains and examines with: one bot, nothing to capture, no waves.
+# The fewest episodes a rate rule needs: a rate over fewer moves by whole episodes inside its own noise, so such a
+# rule is reported as not measured and never passes or fails.
+MIN_RATE_EPISODES: Final = 50
 LEVEL0_STAGE: Final = CurriculumStage(
     name="level0-movement-aim",
     features=Features(respawns=False, counterattacks=False, objectives="none", teammates=False),
@@ -637,7 +642,9 @@ _PATH_ERROR: Final = StageMetric("path_error", "Path error", "lower", " units")
 _HIT_RATE: Final = StageMetric("hit_rate", "Hit rate", "higher")
 # The hit rate over the steps with the target in sight: what the pass rules compare.
 _SIGHT_HIT_RATE: Final = StageMetric("hit_rate_in_sight", "Hit rate in sight", "higher")
-_SIGHT_HIT_RULE: Final = ExamRule("hit_rate_in_sight", "scripted", 0.0)
+_SIGHT_HIT_RULE: Final = ExamRule(
+    "hit_rate_in_sight", "scripted", 0.0, count_key="episodes", min_count=MIN_RATE_EPISODES
+)
 _REJECTED: Final = StageMetric("setups_rejected", "Setups rejected", "lower")
 _RETURN: Final = StageMetric("return", "Return", "higher")
 _PATH_RULE: Final = ExamRule("path_error", "scripted", 0.0)
@@ -649,9 +656,11 @@ _REACH_METRICS: Final = tuple(
     StageMetric(f"reach_rate_{name}", f"Reach rate, {name} targets", "higher") for name in _REACH_NAMES
 )
 _REACH_RULES: Final = tuple(
-    ExamRule(f"reach_rate_{name}", "scripted", 0.0, count_key=f"episodes_{name}") for name in _REACH_NAMES
+    ExamRule(f"reach_rate_{name}", "scripted", 0.0, count_key=f"episodes_{name}", min_count=MIN_RATE_EPISODES)
+    for name in _REACH_NAMES
 )
-_RETURN_RULE: Final = ExamRule("return", "warm_start", 0.0, split="training")
+# The training return must beat a degenerate policy, which the scripted controller's return does in every stage.
+_RETURN_RULE: Final = ExamRule("return", "scripted", 0.0, split="training")
 
 
 def _level0(
@@ -730,7 +739,7 @@ def _movement_rules(ladder_training: bool) -> tuple[ExamRule, ...]:
             count_key=f"episodes_{kind}",
             gate=not unused(kind),
             unused=unused(kind),
-            min_count=LADDER_MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS and ladder_training else 1,
+            min_count=LADDER_MIN_EPISODES if kind in UNUSED_TERRAIN_KINDS and ladder_training else MIN_RATE_EPISODES,
             required=kind in UNUSED_TERRAIN_KINDS and ladder_training,
             sample_key="ladder_small_sample" if kind in UNUSED_TERRAIN_KINDS else None,
         )
@@ -781,11 +790,16 @@ _AIM_LEAD: Final = StageMetric("lead", "Lead on moving targets", "higher", "°")
 _AIM_ON_TARGET: Final = StageMetric("fire_on_target", "Shots on target at fire time", "higher")
 # The bot walks its route while it aims: the path error is judged against the scripted controller's.
 _AIM_RULES: Final = (
-    *(ExamRule(f"hit_rate_in_sight_{kind}", "scripted", 0.0) for kind in AIM_KINDS),
+    *(
+        ExamRule(
+            f"hit_rate_in_sight_{kind}", "scripted", 0.0, count_key=f"episodes_{kind}", min_count=MIN_RATE_EPISODES
+        )
+        for kind in AIM_KINDS
+    ),
     _PATH_RULE,
     *_REACH_RULES,
     ExamRule("fire_on_target", "scripted", 0.0, count_key="fire_measured"),
-    ExamRule("hit_rate_in_sight_long", "scripted", 0.0, count_key="episodes_long"),
+    ExamRule("hit_rate_in_sight_long", "scripted", 0.0, count_key="episodes_long", min_count=MIN_RATE_EPISODES),
     ExamRule("time_to_first_hit_long", "scripted", -AIM_TIME_MARGIN, count_key="episodes_long"),
 )
 LEVEL0_AIM: Final = _level0(
@@ -847,7 +861,13 @@ _POSITIONAL_RULES: Final = (
         rule
         for kind in POSITIONAL_KINDS
         for rule in (
-            ExamRule(f"hit_rate_in_sight_{kind}", "scripted", 0.0),
+            ExamRule(
+                f"hit_rate_in_sight_{kind}",
+                "scripted",
+                0.0,
+                count_key=f"episodes_{kind}",
+                min_count=MIN_RATE_EPISODES,
+            ),
             ExamRule(f"exposed_seconds_{kind}", "scripted", 0.0),
         )
     ),
@@ -950,7 +970,13 @@ _THROW_METRICS: Final = tuple(
     )
 )
 _THROW_RULES: Final = tuple(
-    ExamRule(f"{name}_{kind}", "scripted", margin)
+    ExamRule(
+        f"{name}_{kind}",
+        "scripted",
+        margin,
+        count_key=f"episodes_{kind}",
+        min_count=MIN_RATE_EPISODES if name == "success" else 1,
+    )
     for kind in THROW_KINDS
     for name, margin in (
         ("success", -THROW_SUCCESS_MARGIN),
