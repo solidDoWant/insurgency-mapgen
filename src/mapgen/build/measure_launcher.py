@@ -21,7 +21,8 @@ Three kinds of line make up one shot, all with ``map``, ``uid``, ``weapon``, ``t
   ``speed``, eye (``eye_x``, ``eye_y``, ``eye_z``) and view (``pitch``, down positive as the engine gives it,
   and ``yaw``) at the shot, the round's classname (``round``, ``none`` when no round appeared), the
   ``outcome`` (``OUTCOMES``: ``detonated``, ``removed`` without a detonation, ``live`` or ``none``), whether
-  it ``bounced`` and the ``damage`` the target and the ``self_damage`` the shooter took.
+  it ``bounced`` (the plugin's flag, or a bounce in the velocity between two ticks' positions) and the
+``damage`` the target and the ``self_damage`` the shooter took.
 
 ``rows`` gives one row for each weapon, try and distance of the flight, wall and puppet tries: the shots,
 the count of each outcome and of the shots that bounced, the round classnames, and the medians of the
@@ -42,6 +43,9 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from itertools import pairwise
+
+import numpy as np
 
 from mapgen.stats import median
 
@@ -60,6 +64,9 @@ MAX_SECONDS = 600.0
 MAX_DAMAGE = 1000000
 MAX_SHOTS = 1000
 MAX_TICKS = 10000
+# The plugin's bounce rule: a round that was at least this fast and turned back, or kept less than this share.
+BOUNCE_SPEED = 100.0
+BOUNCE_SHARE = 0.5
 STANCES = ("0", "1", "2")
 _SHOT = ("map", "uid", "weapon", "try", "distance", "shot")
 _POINT = ("t", "x", "y", "z", "vx", "vy", "vz")
@@ -164,22 +171,66 @@ class _Shot:
     launch_angle: float | None
     impact_yaw: float | None
     drop: float | None
+    drop_extrapolated: bool
     detonate_distance: float | None
     flight_seconds: float | None
 
 
-def _drop(eye: tuple[float, float, float], ticks: list[_Point], distance: float) -> float | None:
-    """How far below the eye the round was where it first had flown `distance` units across the floor."""
+# The shortest share of a try's distance a falling round must have flown for its drop to be extrapolated.
+MIN_EXTRAPOLATED_SHARE = 0.4
+MIN_EXTRAPOLATED_TICKS = 4
+
+
+def _drop(eye: tuple[float, float, float], ticks: list[_Point], distance: float) -> tuple[float, bool] | None:
+    """How far below the eye the round was where it first had flown `distance` units across the floor, and
+    whether that is extrapolated.
+
+    A round that hits the floor before `distance` (a 40 mm round fired level from the eye) gets its drop
+    from a parabola of height over distance across, fitted to the ticks of its fall.
+    """
     before: tuple[float, float] | None = None
-    for tick in sorted(ticks, key=lambda p: p.t):
+    ordered = sorted(ticks, key=lambda p: p.t)
+    for tick in ordered:
         across = math.hypot(tick.x - eye[0], tick.y - eye[1])
         if across >= distance:
             if before is None or across == before[0]:
-                return eye[2] - tick.z
+                return eye[2] - tick.z, False
             share = (distance - before[0]) / (across - before[0])
-            return eye[2] - (before[1] + share * (tick.z - before[1]))
+            return eye[2] - (before[1] + share * (tick.z - before[1])), False
         before = (across, tick.z)
-    return None
+    falling: list[tuple[float, float]] = []
+    for tick in ordered:
+        across = math.hypot(tick.x - eye[0], tick.y - eye[1])
+        if falling and (across <= falling[-1][0] or tick.z >= falling[-1][1]):
+            break
+        falling.append((across, tick.z))
+    if len(falling) < MIN_EXTRAPOLATED_TICKS or falling[-1][0] < MIN_EXTRAPOLATED_SHARE * distance:
+        return None
+    a, b, c = np.polyfit([p[0] for p in falling], [p[1] for p in falling], 2)
+    return eye[2] - float(a * distance**2 + b * distance + c), True
+
+
+def _velocities(ticks: list[_Point]) -> list[tuple[float, float, float]]:
+    """The velocity between each two ticks, from their positions; the velocity a round logs can be stale."""
+    ordered = sorted(ticks, key=lambda p: p.t)
+    return [
+        ((b.x - a.x) / (b.t - a.t), (b.y - a.y) / (b.t - a.t), (b.z - a.z) / (b.t - a.t))
+        for a, b in pairwise(ordered)
+        if b.t > a.t
+    ]
+
+
+def _bounced(ticks: list[_Point]) -> bool:
+    """Whether the round turned back or lost half its speed between two ticks, by the velocity its positions
+    give (the plugin's own rule, applied to positions)."""
+    speeds = _velocities(ticks)
+    for before, after in pairwise(speeds):
+        length = math.hypot(*before)
+        if length >= BOUNCE_SPEED and (
+            sum(x * y for x, y in zip(before, after, strict=True)) < 0.0 or math.hypot(*after) < length * BOUNCE_SHARE
+        ):
+            return True
+    return False
 
 
 @dataclass
@@ -240,6 +291,7 @@ class Launcher:
         if end is not None:
             across = (end.x - eye3[0], end.y - eye3[1], 0.0)
             impact_yaw = _angle((view[0], view[1], 0.0), across)
+        drop = _drop(eye3, pending.ticks, distance) if kind == "flight" else None
         self.shots.append(
             _Shot(
                 weapon=fields["weapon"],
@@ -247,14 +299,15 @@ class Launcher:
                 distance=distance,
                 round=round_name,
                 outcome=outcome,
-                bounced=fields["bounced"] == "1",
+                bounced=fields["bounced"] == "1" or _bounced(pending.ticks),
                 damage=_count(fields, "damage", MAX_DAMAGE),
                 self_damage=_count(fields, "self_damage", MAX_DAMAGE),
                 speed=_number(fields, "speed", 0.0, MAX_SPEED),
                 launch_speed=math.hypot(spawn.vx, spawn.vy, spawn.vz) if spawn else None,
                 launch_angle=_angle(view, (spawn.vx, spawn.vy, spawn.vz)) if spawn else None,
                 impact_yaw=impact_yaw,
-                drop=_drop(eye3, pending.ticks, distance) if kind == "flight" else None,
+                drop=drop[0] if drop else None,
+                drop_extrapolated=bool(drop and drop[1]),
                 detonate_distance=math.hypot(detonate.x - eye3[0], detonate.y - eye3[1]) if detonate else None,
                 flight_seconds=finish.t if finish else None,
             )
@@ -284,6 +337,7 @@ class Launcher:
                     "self_damage": median([s.self_damage for s in shots]),
                     "launch_speed": median([s.launch_speed for s in shots if s.launch_speed is not None]),
                     "drop": median([s.drop for s in shots if s.drop is not None]),
+                    "drop_extrapolated": sum(s.drop_extrapolated for s in shots),
                     "detonate_distance": median(
                         [s.detonate_distance for s in shots if s.detonate_distance is not None]
                     ),

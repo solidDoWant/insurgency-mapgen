@@ -221,6 +221,8 @@ PLUGIN_LINE = "mapgen_puppet "
 DAMAGE_LINE = "mapgen_puppet measure damage "
 # The line of one light try; a light step of many rounds runs longer than STEP_SECONDS.
 LIGHT_LINE = "mapgen_puppet measure light "
+# The lines of the launcher step; a try watches its round for seconds and writes its shot line only at its end.
+LAUNCHER_LINE = "mapgen_puppet measure launcher_"
 # Wall seconds a run may go without a step ending; at ``TIMESCALE`` that is 480 game seconds.
 STEP_SECONDS = 120.0
 # The plugin writes its measurement lines only to the game log; ``sv_logecho`` copies them to the console.
@@ -380,7 +382,7 @@ class RunProgress:
 
     def read(self, line: str, now: float = 0.0) -> bool:
         """Note ``line``, read at clock reading ``now``; whether it shows progress: a step ended, or a
-        damage or light try wrote its measurement (a step of a slow weapon, or of many light rounds, takes
+        damage, light or launcher line was written (a step of a slow weapon, or of many light rounds, takes
         longer than the step limit)."""
         if PLUGIN_LINE not in line:
             return False
@@ -388,7 +390,7 @@ class RunProgress:
         if self.first_at is None:
             self.first_at = now
         if STEP_END not in line:
-            return DAMAGE_LINE in line or LIGHT_LINE in line
+            return DAMAGE_LINE in line or LIGHT_LINE in line or LAUNCHER_LINE in line
         self.last_step_at = now
         fields = dict(part.split("=", 1) for part in line.split(STEP_END, 1)[1].split() if "=" in part)
         self.step = f"{fields.get('name', '?')} weapon={fields.get('weapon', '?')} status={fields.get('status', '?')}"
