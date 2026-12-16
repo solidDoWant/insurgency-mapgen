@@ -12,9 +12,9 @@ With the level contract (`Net.contract`, from `Level2Config.contract`) the postu
 heads: the goal kind (none, move, take, hold, leave), the urgency (0, 0.5 or 1) and the watch (none, one of the
 groups, or one of the area slots). The watch has no default: "none" is a class like the others.
 
-`encode_orders` writes orders in this vocabulary (the warm start copies the scripted commander through it);
-`decode_orders` turns sampled heads back into `Orders`. The loss functions are plain JAX: the behaviour-cloning
-cross-entropy and the clipped PPO objective, with generalised advantage estimation over decisions.
+`encode_orders` writes orders in this vocabulary (the tests and the contract orders read it);
+`decode_orders` turns sampled heads back into `Orders`. The loss functions are plain JAX: the clipped PPO
+objective, with generalised advantage estimation over decisions.
 """
 
 from __future__ import annotations
@@ -311,12 +311,6 @@ def greedy(logits: tuple[Any, ...]) -> Any:
     return jnp.stack([jnp.argmax(h, axis=-1) for h in logits], axis=-1)
 
 
-def clone_loss(logits: tuple[Any, ...], target: Any, weight: Any) -> Any:
-    """Mean cross-entropy of the scripted classes over the heads, weighted per round and attacker."""
-    total = -log_prob(logits, target)
-    return (total * weight).sum() / jnp.maximum(weight.sum(), 1.0)
-
-
 def advantages(
     rewards: np.ndarray[Any, Any],
     values: np.ndarray[Any, Any],
@@ -393,7 +387,6 @@ __all__ = [
     "Masks",
     "Net",
     "advantages",
-    "clone_loss",
     "decode_orders",
     "encode_orders",
     "entropy",

@@ -30,7 +30,7 @@ group limit and the number of routes considered change what happens; the other c
 only until a commander that uses them exists.
 
 `scripted_commander` is the scripted attackers' commander (`mapgen.sim.routes.ScriptedParams`) as a
-`CommanderPolicy`, for the warm start and as the benchmark. It is a function of the observation alone.
+`CommanderPolicy`, as the benchmark. It is a function of the observation alone.
 
 Training is not here; the exam is `mapgen.sim.level2exam`.
 """
@@ -845,7 +845,7 @@ def _scripted_orders(tables: AttackTables, obs: CommanderObs, params: ScriptedPa
         )
         if not contract:
             return orders
-        # The warm start's mapping: take X with urgency 1 on the `spread` route, and no watch.
+        # The contract mapping of the scripted attack: take X with urgency 1 on the `spread` route, and no watch.
         return orders._replace(
             posture=jnp.full(players, POSTURE_NONE, jnp.int32),
             goal_kind=jnp.full(players, jnp.where(has, GOAL_TAKE, GOAL_NONE), jnp.int32),

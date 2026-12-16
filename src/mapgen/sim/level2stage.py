@@ -1,12 +1,8 @@
 """The level-2 stages in the curriculum trainer (`mapgen.sim.curriculum_trainer`): the learned attack commander.
 
-Training has two parts. The first stage starts with a behaviour-cloning warm start: the network copies the
-scripted attack commander (`mapgen.sim.level2env.scripted_commander`, written in the order vocabulary of
-`mapgen.sim.level2policy`) on scripted rounds of the training maps, with the knobs and settings sampled as in
-training, and stops when the loss on a held-back tenth of the decisions stops falling. Every stage then trains
-with PPO against the scripted defenders over the frozen level-1 skills (the scripted skills of the environment
-until a trained checkpoint of level 1 is plugged in there), each stage starting from the best checkpoint of the
-one before it.
+The first stage starts from the initialized policy. Every stage trains with PPO against the scripted defenders over
+the frozen level-1 skills (the scripted skills of the environment until a trained checkpoint of level 1 is plugged in
+there), each stage starting from the best checkpoint of the one before it.
 
 One model plays both sides: the side is an input, and the episodes alternate sides. The reward is the
 environment's: outcomes only (objectives, the round, lives). The team-spirit ramp blends it for each bot:
@@ -162,7 +158,8 @@ def _defend_orders(tables: AttackTables, obs: CommanderObs, contract: bool = Fal
     )
     if not contract:
         return orders
-    # The warm start's mapping: hold X with urgency 0.5; in a counterattack, take X with urgency 1. No watch.
+    # The contract mapping of the scripted defence: hold X with urgency 0.5; in a counterattack, take X with
+    # urgency 1. No watch.
     counter = jnp.broadcast_to(obs.counterattack[:, None], (rounds, players))
     has = jnp.broadcast_to((objective >= 0)[:, None], (rounds, players))
     return orders._replace(
@@ -187,7 +184,7 @@ def contract_defend_commander(tables: AttackTables) -> Any:
 
 
 def scripted_of(side: Side, sim: SimMap, tables: AttackTables, *, contract: bool = False) -> Any:
-    """The scripted commander of `side`: the benchmark and the warm-start source."""
+    """The scripted commander of `side`: the benchmark and the opponent of some training rounds."""
     if side == "attack":
         return scripted_commander(sim, tables=tables, contract=contract)
     return contract_defend_commander(tables) if contract else scripted_defend_commander(tables)

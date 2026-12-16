@@ -1,7 +1,7 @@
 """The level-2 exam: fixed scripted benchmarks that say whether the team commander shows learning.
 
-Any commander policy (`mapgen.sim.level2env.CommanderPolicy`) can sit the exam: the scripted commander, a
-warm-start checkpoint or a trained one. The exam plays the given hold-out maps, with the feature switches of
+Any commander policy (`mapgen.sim.level2env.CommanderPolicy`) can sit the exam: the scripted commander, an
+initialized policy or a trained one. The exam plays the given hold-out maps, with the feature switches of
 the stage's training, against the fixed defender benchmark: the scripted layered defenders at mid skill.
 Every cell of the exam is a set of rounds with pinned inputs (`mapgen.sim.level2env.Episode`), the same for
 the policy under test and for the scripted benchmark commander:
