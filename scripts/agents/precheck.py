@@ -19,6 +19,7 @@ A new `tests/sim/test_*.py` file needs no group: `tests/ci/sim_groups.py` shards
 non-zero when any check fails.
 """
 
+import re
 import subprocess
 import sys
 from pathlib import Path
