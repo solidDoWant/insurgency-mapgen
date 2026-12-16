@@ -556,3 +556,39 @@ def test_the_measured_aim_model_lowers_the_scripted_aims_hit_rate(
     with capsys.disabled():
         print(f"\nscripted aim hit rate: aim off {off:.4f}, aim on {on:.4f}")
     assert on < off
+
+
+def test_a_bound_policy_plays_the_same_rollout_as_the_same_policy_closed_over_its_params() -> None:
+    config = aimexam.aim_config(_training())
+    kinds = jnp.arange(config.batch) % len(aimexam.KINDS)
+    key = jax.random.key(3)
+    offset = jnp.float32(0.5)
+
+    def bound(params: Any, obs: Observation, k: jax.Array) -> IntentArrays:
+        base = scripted_policy(obs, k)
+        return base._replace(fire=base.fire & (params > 0))
+
+    def closed(obs: Observation, k: jax.Array) -> IntentArrays:
+        return bound(offset, obs, k)
+
+    a, views_a = aimexam.rollout_with_views(key, config, aimexam.BoundPolicy(bound, offset), kinds)
+    b, views_b = aimexam.rollout_with_views(key, config, closed, kinds)
+    for x, y in zip(jax.tree.leaves((a, views_a)), jax.tree.leaves((b, views_b)), strict=True):
+        np.testing.assert_allclose(np.asarray(x, np.float64), np.asarray(y, np.float64), rtol=1e-6, atol=1e-4)
+
+
+def test_new_params_of_a_bound_policy_reuse_the_compiled_rollout() -> None:
+    config = aimexam.aim_config(_training())
+    kinds = jnp.arange(config.batch) % len(aimexam.KINDS)
+
+    def act(params: Any, obs: Observation, k: jax.Array) -> IntentArrays:
+        base = scripted_policy(obs, k)
+        return base._replace(fire=base.fire & (params > 0))
+
+    aimexam.rollout(jax.random.key(1), config, aimexam.BoundPolicy(act, jnp.float32(1.0)), kinds)
+    size = aimexam._scan_views._cache_size()  # type: ignore[attr-defined]
+    fired = aimexam.rollout(jax.random.key(1), config, aimexam.BoundPolicy(act, jnp.float32(1.0)), kinds)
+    silent = aimexam.rollout(jax.random.key(1), config, aimexam.BoundPolicy(act, jnp.float32(-1.0)), kinds)
+    assert aimexam._scan_views._cache_size() == size  # type: ignore[attr-defined]
+    assert np.asarray(fired.actions.fire).any()
+    assert not np.asarray(silent.actions.fire).any()

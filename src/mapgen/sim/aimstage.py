@@ -117,6 +117,10 @@ class AimEnvironment(Rehearsing):
         )
         return level0env.with_tables(drawn[0], tables), drawn[1]
 
+    def _act(self, params: Any, obs: Observation, _key: Any) -> IntentArrays:
+        """The greedy policy of `params`: one stable bound method, so the exam's compiled rollout is reused."""
+        return self.trainer._intent(params, obs)
+
     def start(self, checkpoint: bytes | None) -> _State:
         return stage_start(self.trainer, "aim", checkpoint, self._with_initial_noise)
 
@@ -226,11 +230,7 @@ class AimEnvironment(Rehearsing):
         return aimexam.hit_rate_benchmark(stopping, self._score(scripted_policy, holdout, seed))
 
     def exam(self, state: _State) -> dict[str, Any]:
-        trainer = self.trainer
-
-        def policy(obs: Observation, _key: Any) -> IntentArrays:
-            return trainer._intent(state.params, obs)
-
+        policy = aimexam.BoundPolicy(self._act, state.params)
         seed = self.config.exam_seed
         out: dict[str, Any] = {}
         for split in ("training", "holdout"):
