@@ -76,9 +76,9 @@ The sweep is a command the operator or owner runs on the 4090 machine. It is not
 
 ## 6. Output
 
-For each stage the repository gets:
+For each stage `mapgen sim sweep result SWEEP_DIR [--out trainer/tuned]` writes two files. The directory `trainer/tuned/` is the default output; it does not exist until the command runs, and nothing reads it. The owner copies the winning values into `trainer/config.yaml` by hand.
 
-- `trainer/tuned/STAGE.yaml`: the winning config for the stage, in the same format as `trainer/config.yaml` stage keys. `trainer/config.yaml` takes its values from these files.
+- `trainer/tuned/STAGE.yaml`: the winning settings for the stage, as a JSON object (the keys are the settings' names; reward settings carry the `reward_` prefix).
 - `trainer/tuned/STAGE-sweep.json`: the sweep result, with a schema version. It lists every trial (setting, seed, score, pass state, wall time, pruned or not) sorted by trial number, the ranges, the seeds, the chosen setting, and the check run of the winner with 5 new seeds. It holds no clock time and no path.
 
 The dashboard (`mapgen sim dashboard`) shows tuning as the level above a run: sweep, then trial, then that trial's run pages, unchanged. A sweep folder gives four pages, all drawn from JSON (the sweep's `status.json`, which also holds the importance): the overview (trials done, running, pruned and failed, the chosen trial (the smallest model within the noise band of the top score) with its seed spread and the per-size-setting comparison, time elapsed and left, the GPU state, the best score over trials), the trials table (settings, score, seed spread, status, why pruned, sortable, a link to each trial's run pages), the charts (score against each setting, parameter importance from Optuna) and the comparison of two or more trials (exam results and learning curves side by side). Each trial's run pages show a breadcrumb back to the sweep. The top level lists sweeps and standalone runs. The pages update while the sweep runs and stay correct after a stop and resume: a trial shows once, by its number. At most one alert shows, when the search stops improving beyond the seed noise.

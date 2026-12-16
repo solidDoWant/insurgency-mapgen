@@ -85,6 +85,7 @@ def run(
         scripts.mkdir(parents=True)
         shutil.copy(SCRIPT, scripts / "master-lane.sh")
         shutil.copy(bin_dir / "cached-tests.sh", scripts / "cached-tests.sh")
+        shutil.copy(SCRIPT.parent / "git-fetch-retry.sh", scripts / "git-fetch-retry.sh")
         server = serve(b"" if curl_fails else json.dumps({"check_runs": runs}).encode(), 500 if curl_fails else 200)
         env = dict(
             os.environ,

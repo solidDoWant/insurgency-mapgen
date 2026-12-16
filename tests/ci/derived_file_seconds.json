@@ -217,7 +217,6 @@
   "tests/sim/test_observation_sources.py": 57.83,
   "tests/sim/test_observed_explosives.py": 19.23,
   "tests/sim/test_observed_loadout.py": 38.46,
-  "tests/sim/test_old_exam_names.py": 1.91,
   "tests/sim/test_pellets.py": 33.22,
   "tests/sim/test_perfgate.py": 39.26,
   "tests/sim/test_pickupexam.py": 2.8,

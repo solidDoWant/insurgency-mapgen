@@ -82,7 +82,6 @@ from mapgen.sim.curriculum import (
     RELOAD_SHARE_ALERT_FACTOR,
     StageDeclaration,
     below_warm_start,
-    current_names,
     curriculum_json,
     exam_score,
     fires_too_little,
@@ -326,8 +325,8 @@ def _learning(
 
 
 def read_exams_file(path: Path) -> dict[str, Any]:
-    """The exams document at `path`, with the metric names of older runs replaced by the current ones."""
-    document: dict[str, Any] = current_names(json.loads(path.read_text(encoding="utf-8")))
+    """The exams document at `path`."""
+    document: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     return document
 
 

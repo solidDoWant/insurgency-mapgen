@@ -20,6 +20,8 @@ CASES = [
     ("design row number", "# See row 247.", "# Row 7 of the table is a header."),
     ("design section number", "# Per §5 of the design.", "# Per the section on routes."),
     ("issue or PR number", "# Fixes #354.", 'COLOUR = "#112233"  # see https://example.com/page#top, &#38;'),
+    ("issue or PR reference", "# Interim (issue 3110).", "# The issue tracker is not read here."),
+    ("issue or PR URL", "# https://github.com/o/r/issues/3236#issuecomment-1", "# https://example.com/issues/open"),
 ]
 
 

@@ -45,7 +45,7 @@ from mapgen.sim.fireperception import (
 LANDING_DB: Final = 90.0
 # The sound level of each launcher's firing, dB, as other players hear it (not the distant variant: the hearing
 # range, `hearing_range`, already models distance). Source: the operator's read of the server's sound scripts
-# (TUG 3.9 with the server's overrides), https://github.com/solidDoWant/insurgency-mapgen/issues/3236#issuecomment-7712244195.
+# (TUG 3.9 with the server's overrides).
 # Keyed by the round's entity, as the launcher table keys it. The M79 has no script entry of its own: the M203
 # level stands in for it.
 LAUNCHER_DB: Final[dict[str, float]] = {
