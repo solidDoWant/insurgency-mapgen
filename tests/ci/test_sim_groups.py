@@ -6,6 +6,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
+from tests.ci import derive_file_seconds as dd
 from tests.ci import sim_groups as sg
 from tests.ci import stage_closure as sc
 
@@ -74,3 +75,23 @@ def test_the_shards_are_the_same_on_every_run_and_from_the_command_line() -> Non
         cwd=sc.ROOT,
     )
     assert run.stdout.split() == first[2]
+
+
+def test_a_measured_time_replaces_a_derived_one(tmp_path: Path) -> None:
+    files = {f"tests/sim/test_{n}.py": 1 for n in "abc"}
+    root = _tree(tmp_path, files, {"tests/sim/test_a.py": 10})
+    (root / "tests/ci/derived_file_seconds.json").write_text(
+        json.dumps({"tests/sim/test_a.py": 500, "tests/sim/test_b.py": 100, "tests/sim/test_c.py": 90})
+    )
+    # a costs its measured 10 s, not the derived 500 s, so a and c (100 s together) balance against b (100 s).
+    assert sg.shard(root, 2) == [["tests/sim/test_b.py"], ["tests/sim/test_a.py", "tests/sim/test_c.py"]]
+
+
+def test_a_derived_time_spreads_a_stage_time_by_test_count(tmp_path: Path) -> None:
+    files = {"tests/sim/test_x.py": 3, "tests/sim/test_y.py": 1, "tests/sim/test_m.py": 1}
+    root = _tree(tmp_path, files, {"tests/sim/test_m.py": 100})
+    makefile = "SIM_2_TESTS := tests/sim/test_x.py tests/sim/test_y.py tests/sim/test_m.py\n"
+    stage = dd.STAGE_SECONDS[2]
+    got = dd.derive(makefile, {"tests/sim/test_m.py": 100.0}, root)
+    left = stage - dd.STAGE_FIXED_SECONDS - 100
+    assert got == {"tests/sim/test_x.py": round(left * 3 / 4, 2), "tests/sim/test_y.py": round(left / 4, 2)}

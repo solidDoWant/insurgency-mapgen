@@ -7,7 +7,8 @@ Every file under tests/sim (and the few outside it that play the simulator) land
 file can never be left out of every stage. Files a stage must keep (the slow and pipeline groups, which have their
 own worker counts and memory plans, and the light files that run in `unit`) stay in their hand-kept Makefile lists
 and are left out here. The rest are placed longest first on the group with the least time so far, by the seconds in
-tests/ci/file_seconds.json, or the number of test functions times a per-test estimate for a file with no entry.
+tests/ci/file_seconds.json, else the time derived from a master stage time (tests/ci/derive_file_seconds.py, in
+tests/ci/derived_file_seconds.json), else the number of test functions times a per-test estimate.
 The result depends only on the file names, the table and the Makefile lists, so it is the same on every run.
 
 This module reads only the standard library, so the Makefile can run it before the venv exists.
@@ -52,7 +53,10 @@ def shard(root: Path = ROOT, groups: int = GROUPS) -> list[list[str]]:
     """The files of each group, group 1 first; each group's files are sorted by path."""
     pinned = pinned_files((root / "Makefile").read_text())
     table_file = root / "tests" / "ci" / "file_seconds.json"
-    table = {k: float(v) for k, v in json.loads(table_file.read_text()).items()} if table_file.is_file() else {}
+    derived_file = root / "tests" / "ci" / "derived_file_seconds.json"
+    table = {k: float(v) for k, v in json.loads(derived_file.read_text()).items()} if derived_file.is_file() else {}
+    if table_file.is_file():
+        table.update({k: float(v) for k, v in json.loads(table_file.read_text()).items()})
     files = candidates(root, pinned)
     costs = {f: cost(root, f, table) for f in files}
     loads = [0.0] * groups
