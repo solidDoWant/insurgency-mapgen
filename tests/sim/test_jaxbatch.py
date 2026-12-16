@@ -5,6 +5,11 @@ from __future__ import annotations
 import dataclasses
 import statistics
 from pathlib import Path
+from typing import Any
+
+import jax
+import numpy as np
+import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.cli import build_parser
@@ -178,3 +183,30 @@ def test_stepping_a_batch_with_other_game_settings_compiles_nothing() -> None:
     for _ in range(3):
         second.step()
     assert drain_compiles() == {}
+
+
+def test_a_step_copies_the_state_to_the_host_in_one_transfer(monkeypatch: pytest.MonkeyPatch) -> None:
+    batch, _ = _corridor_batch(SCRIPTED_PARAMS, ENGAGEMENT_PARAMS)
+    batch.step()
+    calls: list[int] = []
+    real = jax.device_get
+
+    def counting(tree: Any) -> Any:
+        calls.append(1)
+        return real(tree)
+
+    monkeypatch.setattr(jax, "device_get", counting)
+    batch.step()
+    assert len(calls) == 1
+
+
+def test_stepping_one_tick_at_a_time_ends_in_the_state_of_the_whole_batch_loop() -> None:
+    stepped, _ = _corridor_batch(SCRIPTED_PARAMS, ENGAGEMENT_PARAMS)
+    looped, _ = _corridor_batch(SCRIPTED_PARAMS, ENGAGEMENT_PARAMS)
+    while not stepped.finished:
+        stepped.step()
+    looped.run()
+    assert stepped.tick == looped.tick
+    for name in looped.state:
+        assert stepped.state[name].dtype == looped.state[name].dtype
+        np.testing.assert_allclose(stepped.state[name], looped.state[name], rtol=1e-6, atol=1e-4)
