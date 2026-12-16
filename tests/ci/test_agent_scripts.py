@@ -50,6 +50,7 @@ def test_precheck_accepts_a_timings_section_with_a_measured_time() -> None:
         "## Timings\nfaster than before\n",
         "## Timings\n\n## Other\n3.98 s\n",
         "## Timings\nran 3 tests\n",
+        "## Timings\n3.98 s\n",
         "",
     ],
 )

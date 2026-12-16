@@ -34,7 +34,9 @@ def ungrouped(new_test_files: list[str], makefile_text: str) -> list[str]:
 SIM_SOURCE = "src/mapgen/sim/"
 TIMINGS_HEADING = re.compile(r"^##[ \t]+Timings[ \t]*$", re.M)
 NEXT_HEADING = re.compile(r"^#{1,2}[ \t]+\S", re.M)
-MEASURED = re.compile(r"\d+(?:\.\d+)?[ \t]*(?:ms|µs|us|s|sec|secs|seconds|min|mins|minutes|h|hours)\b", re.I)
+MEASURED = re.compile(
+    r"^.*[A-Za-z`].*?\d+(?:\.\d+)?[ \t]*(?:ms|µs|us|s|sec|secs|seconds|min|mins|minutes|h|hours)\b", re.I | re.M
+)
 
 
 def has_measured_timings(body: str) -> bool:
