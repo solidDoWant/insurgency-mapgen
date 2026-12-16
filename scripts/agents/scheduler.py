@@ -1327,6 +1327,8 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                     "Continue where you stopped: your previous run " +
                     ("was interrupted (usage limit or crash)." if sess.get("interrupted")
                      else "handed back as incomplete (time box), or a comment landed during your session.") +
+                    (" `make precheck` failed in your worktree, so the PR was not marked ready. Fix these and hand "
+                     "back again:\n" + "\n".join(sess["precheck_failed"]) if sess.get("precheck_failed") else "") +
                     (f" Its trigger was: {sess['last_trigger']}" if sess.get("last_trigger") else "") +
                     " Your ~45-minute time box starts now: time spent in earlier runs does not count.",
                     issue, sess.get("pr"), tuple(x for x in (f"issue:{issue}" if issue else None,
@@ -1959,7 +1961,15 @@ class Scheduler:
             for k in ("ready_failed", "ready_failed_step", "ready_failed_pr"):
                 sess.pop(k, None)
             sess.pop("comments_since", None)
-            if handoff and handoff["state"] == "pr-ready" and run["role"] == "issue-worker" \
+            sess.pop("precheck_failed", None)
+            failed_lines = (self.precheck_failures(run) if handoff and handoff["state"] == "pr-ready"
+                            and run["role"] == "issue-worker" else [])
+            if failed_lines:
+                # Do not mark the PR ready: send the worker back with the failing lines.
+                handoff["state"] = "incomplete"
+                sess["precheck_failed"] = failed_lines
+                self.event("precheck_failed", key=key, pr=run.get("pr"), issue=run.get("issue"), lines=failed_lines)
+            elif handoff and handoff["state"] == "pr-ready" and run["role"] == "issue-worker" \
                     and self.review_landed_mid_session(run):
                 # The hand-back never saw the review: resume the worker, with it in the prompt.
                 handoff["state"] = "incomplete"
@@ -2231,6 +2241,23 @@ class Scheduler:
                 continue
             if stopped.returncode == 0:
                 self.event("cleanup", what="orphan capped scope stopped", unit=unit, memory_current=memory)
+
+    def precheck_failures(self, run: dict) -> list[str]:
+        """The FAIL lines of `make precheck` in the run's worktree after a `pr-ready` hand-back; empty when it
+        passes. A precheck that cannot run counts as a pass, so a broken tool never traps a worker."""
+        wt = run.get("worktree")
+        if self.dry_run or not wt or not Path(wt).is_dir():
+            return []
+        try:
+            done = subprocess.run(["make", "precheck"], cwd=wt, capture_output=True, text=True,
+                                  timeout=self.cfg.get("precheck_timeout_s", 1200))
+        except (subprocess.SubprocessError, OSError) as err:
+            self.event("precheck_error", key=run["key"], error=str(err)[:200])
+            return []
+        if done.returncode == 0:
+            return []
+        lines = [ln[:600] for ln in done.stdout.splitlines() if ln.startswith("FAIL")]
+        return lines or [f"make precheck exited {done.returncode}: " + (done.stdout + done.stderr)[-600:]]
 
     def ready_draft_after_handoff(self, run: dict) -> tuple[str, str | None, int | None]:
         """A worker that hands back `pr-ready` on a draft PR leaves a PR nothing would pick up again (drafts are

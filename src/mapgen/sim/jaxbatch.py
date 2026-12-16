@@ -1502,6 +1502,19 @@ def step_together(batches: Sequence[JaxBatch]) -> None:
         b.state = final[k]
 
 
+def teammate_sight_together(batches: Sequence[JaxBatch]) -> list[np.ndarray[Any, Any]]:
+    """Each batch's teammate sight at its tick (R x A x A, `JaxBatch.teammate_sight` for every round), in one
+    device call for all batches, under the conditions of `step_together`."""
+    if not batches:
+        return []
+    together = _StepTogether(batches)
+    ticks = np.array([b.tick for b in batches], dtype=np.int32)
+    state = _stack_states([b.state for b in batches])
+    sight = together.call("teammate sight", lambda: together.first.teammate_sight, (0, None), (state, ticks))
+    host = np.asarray(jax.device_get(sight))
+    return [host[k].copy() for k in range(len(batches))]
+
+
 def _stack_states(states: Sequence[State]) -> State:
     return {name: np.stack([np.asarray(s[name]) for s in states]) for name in states[0]}
 
@@ -3270,4 +3283,5 @@ __all__ = [
     "shared_table",
     "step_together",
     "step_traces",
+    "teammate_sight_together",
 ]

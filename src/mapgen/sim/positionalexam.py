@@ -9,12 +9,13 @@ target's eye sees, which the observation gives as the waypoint. The kinds differ
 - `corner`: the bot stands `CORNER_RADIUS` units from the opening, a quarter turn from the target's line,
   so a pie corner around the opening sweeps its view from the cover to the target's direction.
 
-The target never fires. The bot's cost of being seen is `exposed`: the seconds the target's eye sees the
-bot's eye (the stand-in for damage taken, which this passive target cannot deal). On a micro-map every area
+The target fires back only with `Level0Config.target_fires`; then the bot's cost of being seen is the health the
+target's rounds take, charged through `taken`. `exposed` is measured, never charged: the seconds the target's eye
+sees the bot's eye. On a micro-map every area
 sees every other, so the scenarios have no cover there; they are a warm-up. A region with no opening gives
 the best pair it has.
 
-The reward counts outcomes only: a hit pays, and each second in the target's sight costs. It names no
+The reward counts outcomes only: a hit pays, and the health lost to the target's rounds costs. It names no
 primitive and no tactic: the policy may peek, slice, walk, or stand.
 
 The exam plays both kinds at the four skill settings of `level0exam` on the hold-out maps against the
@@ -102,6 +103,9 @@ def positional_config(training: Level0Config) -> Level0Config:
     the target's sight are measured, never charged: they grade how the bot played, not what came of it."""
     given = training.reward_weights
     weights = {"path_error": 0.0, "hit": given["hit"]}
+    if "taken" in given:
+        # The target's rounds cost health when it fires back: an outcome of standing in its sight.
+        weights["taken"] = given["taken"]
     if training.urgency and "time" in given:
         # With urgency (never with orders, which refuse it) the stage also pays for time, weighted by each
         # episode's urgency.

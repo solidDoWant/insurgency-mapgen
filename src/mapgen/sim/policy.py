@@ -563,14 +563,6 @@ class TeamPolicy(Protocol):
         ...
 
 
-class TeamPolicyFactory(Protocol):
-    """A `PolicyFactory` that also builds the batch form, one per team, from the per-round seeds."""
-
-    def __call__(self, sim_map: SimMap, stage: StageState, seed: int, team: int) -> Policy: ...
-
-    def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> TeamPolicy: ...
-
-
 def team_step(steps: Sequence[Sequence[Observation]], players: Sequence[int], agents: int) -> TeamStep:
     """The batch form of one decision step: `steps[r]` holds round `r`'s observations, empty when not played.
 
