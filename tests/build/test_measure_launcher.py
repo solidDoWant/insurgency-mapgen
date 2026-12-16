@@ -286,3 +286,52 @@ def test_a_bounce_shows_in_the_tick_positions_when_the_logged_velocity_is_stale(
     bounced, straight = _rows(_fall(2000, 10, bounce=True) + _fall(1000, 10), "launcher")[::-1]
     assert (bounced["distance"], bounced["bounced"]) == (2000, 1)
     assert (straight["distance"], straight["bounced"]) == (1000, 0)
+
+
+def _spread(kind: str, shots: int, offset_degrees: float) -> list[str]:
+    lines = []
+    for k in range(shots):
+        angle = math.radians(90.0 + offset_degrees)
+        lines.append(_event(kind, 2000, k, "spawn", velocity=(3000.0 * math.cos(angle), 3000.0 * math.sin(angle), 0.0)))
+        lines.append(_shot(kind, 2000, k, "removed", speed=0.0, view=(0.0, 90.0)))
+    return lines
+
+
+def test_aimed_spread_tries_give_their_own_rows_apart_from_the_hip_fire_ones() -> None:
+    lines = (
+        _spread("spread_still", 4, 1.0) + _spread("spread_aimed_still", 3, 0.25) + _spread("spread_aimed_move", 2, 0.5)
+    )
+    rows = _rows(lines, "launcher_spread")
+    assert [(r["try"], r["shots"]) for r in rows] == [
+        ("spread_aimed_move", 2),
+        ("spread_aimed_still", 3),
+        ("spread_still", 4),
+    ]
+    assert [r["largest_launch_angle"] for r in rows] == [
+        pytest.approx(0.5, abs=1e-2),
+        pytest.approx(0.25, abs=1e-2),
+        pytest.approx(1.0, abs=1e-2),
+    ]
+    assert _rows(lines) == []
+
+
+def test_a_direct_hit_on_an_enemy_target_gives_the_damage_in_its_own_row() -> None:
+    lines = [
+        _event("puppet_enemy", 1000, 0, "spawn"),
+        _event("puppet_enemy", 1000, 0, "hurt", t=0.3, at=(0.0, 2400.0, 8.0), victim="target", damage=231),
+        _event("puppet_enemy", 1000, 0, "detonate", t=0.31, at=(0.0, 2400.0, 50.0)),
+        _shot("puppet_enemy", 1000, 0, "detonated", damage=231),
+        _event("puppet", 1000, 0, "spawn"),
+        _shot("puppet", 1000, 0, "removed"),
+    ]
+    rows = {(r["try"], r["distance"]): r for r in _rows(lines)}
+    assert set(rows) == {("puppet", 1000), ("puppet_enemy", 1000)}
+    assert (rows[("puppet_enemy", 1000)]["damage"], rows[("puppet_enemy", 1000)]["detonated"]) == (231, 1)
+    assert rows[("puppet", 1000)]["damage"] == 0
+
+
+def test_the_plugin_plans_the_enemy_and_aimed_tries() -> None:
+    source = _source()
+    assert "int LAUNCHER_ENEMY_DISTANCES[] = {300, 1000};" in source
+    assert "#define LAUNCHER_AIMED_SHOTS 15\n" in source
+    assert '"no_enemy"' in source

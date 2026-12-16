@@ -353,11 +353,13 @@ The code of these tries is in `mapgen_hitgroup.inc`. The sim must know which hit
 
 The code of these tries is in `mapgen_pickup.inc`, after the pickup tries. They measure how the round of a rocket or grenade launcher flies, when it arms, and how much the aim spreads. Each try is one shot. The puppet gets a new launcher, as a reload try gets its weapon, and fires it once along the damage lane of `fixture_measure`: from a point south of `measure_damage_target`, toward that target. The lane is 3000 units long and clear, so `fixture_measure` needs no change. A try needs a teammate, a second living puppet on the team of the measuring puppet. It is the target. If there is none, the try fails with `no_teammate`. The plugin turns on `mp_friendlyfire` at full damage for the step, as for the damage tries, and puts the values back after it. From the teleport of the measuring puppet to the end of the shot, the plugin raises the health of both puppets to 10000, so that no blast or fire kills them. The damage of a shot counts every `player_hurt` of the two puppets during the shot, so it also counts the fire of an earlier incendiary round that still burns.
 
-For each launcher of `mapgen_puppet_measure_launchers`, the step has 67 tries:
+For each launcher of `mapgen_puppet_measure_launchers`, the step has 99 tries:
 
 - `flight`: the puppet stands 1000, 2000 or 3000 units short of the target and fires level (pitch 0). One try at each distance.
 - `wall`: the puppet stands at the south end of the lane and fires level at a wall 100 or 200 units ahead of its eye. These distances are inside the arming distance of the grenade rounds. One try at each distance.
 - `puppet`: the target stands 100 or 200 units ahead of the puppet, and the puppet aims at its chest (50 units up). One try at each distance.
+- `puppet_enemy`: as `puppet`, with a target on the other team (an Insurgent puppet, so the run needs `puppets_insurgent` 1), 300 and 1000 units ahead. If there is no such puppet, the try fails with `no_enemy`. A round that skips a teammate can hit this target.
+- `spread_aimed_still` and `spread_aimed_move`: 15 shots each, as the two spread tries below, with the aim button held. The shot waits until the iron sights are up, or 3 seconds.
 - `spread_still` and `spread_move`: 30 shots each, level, at a wall 2000 units ahead of the eye. In a `spread_move` try, the puppet strafes to its left at 200 units per second. It fires when it moves that fast, or 1.5 seconds after the start. A grenade round falls to the floor before it gets to this wall. So the spread is the angle between the view and the velocity of the round when the plugin first sees it, not the point on the wall.
 
 A wall is a `func_brush` with the model of the puppet, made a solid box (`SOLID_BBOX`) and not drawn, as for the `wall` pickup try. It is 16 units thick, 1120 units wide and 400 units high, across the lane. If the game makes no wall, the try fails with `no_wall`.
