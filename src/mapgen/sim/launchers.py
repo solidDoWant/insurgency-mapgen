@@ -26,8 +26,8 @@ them. The document holds numbers, names and key paths, never theater text
 
 ``timing``: the operator's measured ``switch_time`` (seconds to bring the launcher out, the "in" time),
 ``switch_out_time`` (seconds to put it away: the measured "out" time, or, for a launcher with none, the rifle's own
-draw, marked ``stand_in``) and ``reload_time`` (seconds from a shot to the next possible shot) of the rows in `MEASURED_TIMING`, each
-with its source (`TIMING_SOURCE`). A single-use launcher has ``reload_time`` with ``single_use`` and no value. A
+draw, marked ``stand_in``) and ``reload_time`` (seconds from a shot to the next possible shot) of the rows in
+`MEASURED_TIMING`, each with its source (`TIMING_SOURCE`). A single-use launcher has ``reload_time`` with ``single_use`` and no value. A
 measured value is no gap and no interim.
 
 ``interim``: stand-in ``switch_time``, ``reload_time`` and ``spread_angle`` (`INTERIM_TIMING`, each with its
