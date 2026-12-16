@@ -137,7 +137,9 @@ from mapgen.sim.regions import (
     RADIUS,
     STOCK_MAPS,
     Region,
+    ladder_counts,
     shared_sources,
+    training_ladder_total,
 )
 from mapgen.sim.settings import DEFAULT_KNOBS, HUMAN_AIM, HUMAN_LIMITS_VERSION_OFFSET, HUMAN_TURN
 from mapgen.sim.walls import outside_areas, wall_slices
@@ -1380,6 +1382,7 @@ class Trainer:
         self._ppo_compiled = False
         self._tables: level0env.MapTables | None = None
         self.episodes_per_minute: float | None = None
+        self._ladder_cover_counts: dict[str, int] | None = None
 
     def _reward_weights(self) -> dict[str, float]:
         stage = LEVEL0_MOVEMENT if self.config.stage == "movement" else LEVEL0_AIM
@@ -2505,6 +2508,7 @@ class Trainer:
             "phase": "bc" if state.step <= c.bc_steps else "ppo",
         }
         line.update({name: round(float(value), 6) for name, value in logged.items() if name != "samples"})
+        line.update(self._ladder_cover())
         if state.step > c.bc_steps:
             iterations = state.step - c.bc_steps
             line["episodes"] = iterations * c.rollout_episodes
@@ -2513,6 +2517,26 @@ class Trainer:
         if rate is not None and (counted := int(rate[1])) > 0:  # the one host read of the samples
             timing["samples_per_second"] = round(counted / max(rate[0], 1e-9), 1)
         write_log_line(self.run_dir, line, timing)
+
+    def _ladder_cover(self) -> dict[str, int]:
+        """With ladder training on regions: the distinct ladders the training regions hold and the ladders the
+        training side has, for every logged line (they do not change during a run)."""
+        c = self.config
+        if self._ladder_cover_counts is None:
+            counts: dict[str, int] = {}
+            if c.ladder_training and self.sources is not None:
+                drawn = [m for m in self.env.maps() if isinstance(m, Region)]
+                counts = {
+                    "ladders_distinct": ladder_counts(drawn)[0],
+                    "ladders_available": training_ladder_total(
+                        self.sources,
+                        split_maps=self.env.split_region_maps,
+                        held_out=self.env.held_out,
+                        radius=self.env.region_radius,
+                    ),
+                }
+            self._ladder_cover_counts = counts
+        return self._ladder_cover_counts
 
     def _write_run_info(self) -> None:
         write_run_info(self.run_dir)

@@ -652,6 +652,21 @@ def _ladder_regions(
     return added
 
 
+def training_ladder_total(
+    sources: Mapping[str, RegionSource],
+    *,
+    split_maps: Collection[str] = (),
+    held_out: Collection[str] | None = None,
+    radius: float = RADIUS,
+) -> int:
+    """The number of ladders on the training side of `sources`: what `cover_ladders` can reach."""
+    held = held_out_maps() if held_out is None else frozenset(held_out)
+    split = frozenset(split_maps)
+    side = {n: split_anchors(sources[n], n, radius, holdout=False) for n in sorted(split & set(sources))}
+    names = sorted([n for n in sources if n not in split and n not in held] + [n for n, ids in side.items() if ids])
+    return sum(len(_training_ladders(sources[n], n, side.get(n))) for n in names)
+
+
 def ladder_counts(regions: Sequence[Region]) -> tuple[int, int]:
     """For a set of regions: the number of distinct ladders they hold and the regions that hold one."""
     keys = {

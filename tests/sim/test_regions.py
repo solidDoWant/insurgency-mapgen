@@ -391,3 +391,9 @@ def test_covering_ladders_over_the_limit_is_an_error_that_names_the_count(monkey
     monkeypatch.setattr(regions_module, "MAX_LADDER_REGIONS", 3)
     with pytest.raises(RegionError, match=r"needs \d+ more regions"):
         sample_regions(_ladder_sources(), 1, 5, holdout=False, cover_ladders=True, **LADDER_DRAW)
+
+
+def test_the_training_side_counts_its_ladders() -> None:
+    sources = _ladder_sources()
+    assert regions_module.training_ladder_total(sources, held_out={"b_coop"}, radius=300.0) == 8
+    assert regions_module.training_ladder_total(sources, held_out=set(), radius=300.0) == 12
