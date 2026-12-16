@@ -24,7 +24,6 @@ from mapgen.sim.level1trainer import (
     Demonstrator,
     Level1TrainConfig,
     Rewards,
-    _bc_loss,
     _forward,
     _ppo_loss,
     _stack,
@@ -203,7 +202,7 @@ def _batch_of(obs: Any, rows: int = 2) -> Batch:
     )
 
 
-@pytest.mark.parametrize("loss", [_ppo_loss, _bc_loss])
+@pytest.mark.parametrize("loss", [_ppo_loss])
 def test_the_training_losses_pass_the_critic_input_to_the_value_only(loss: Any) -> None:
     net, params, obs, other = _truth_batch()
     cfg = Level1TrainConfig()

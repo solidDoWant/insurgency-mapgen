@@ -27,7 +27,7 @@ import numpy as np
 
 from mapgen.sim import level1exam
 from mapgen.sim.elo import BENCHMARK_NAME
-from mapgen.sim.league import SELF_PLAY, WARM_START_NAME
+from mapgen.sim.league import INITIAL_POLICY_NAME, SELF_PLAY
 from mapgen.sim.level1concentration import Concentration
 from mapgen.sim.level1env import Level1Env, Level1Episode
 from mapgen.sim.level1exam import Task
@@ -118,7 +118,7 @@ class RolloutPool:
         self._folder = Path(tempfile.mkdtemp(prefix="level1-weights-"))
         self._files: dict[str, str] = {}
         self._pool = start_pool(workers, shipped)
-        self._write(WARM_START_NAME, warm)
+        self._write(INITIAL_POLICY_NAME, warm)
         print(f"{shipped.label}: starting {workers} workers (each imports JAX first)", file=sys.stderr, flush=True)
 
     def _write(self, name: str, params: Any) -> str:

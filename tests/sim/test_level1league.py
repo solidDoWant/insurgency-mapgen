@@ -15,7 +15,7 @@ from mapgen.sim import explosives
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
-from mapgen.sim.league import SELF_PLAY, WARM_START_NAME, League, LeagueConfig, LeagueError
+from mapgen.sim.league import INITIAL_POLICY_NAME, SELF_PLAY, League, LeagueConfig, LeagueError
 from mapgen.sim.level1env import Level1Config, Level1Env
 from mapgen.sim.level1exam import PolicyFactory, Task, play_group
 from mapgen.sim.level1league import EpisodeResult, run_league_training
@@ -31,7 +31,7 @@ BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_c
 CONFIG = Level1Config(stage=LEVEL1_1V1.stage, rounds=1, episode_seconds=1.0)
 SEED = 3
 LEARNER_TAG = 100  # the learner's tag at iteration `i` is `LEARNER_TAG + i`
-MEMBER_TAGS = {WARM_START_NAME: -1, BENCHMARK_NAME: -2}
+MEMBER_TAGS = {INITIAL_POLICY_NAME: -1, BENCHMARK_NAME: -2}
 
 
 @functools.cache
@@ -57,7 +57,7 @@ class _Run:
             CONFIG,
             self._learner,
             self._build,
-            {WARM_START_NAME: self._factory(MEMBER_TAGS[WARM_START_NAME]), BENCHMARK_NAME: self._factory(-2)},
+            {INITIAL_POLICY_NAME: self._factory(MEMBER_TAGS[INITIAL_POLICY_NAME]), BENCHMARK_NAME: self._factory(-2)},
             iterations=4,
             episodes_per_iteration=8,
             checkpoint_every=2,
@@ -109,7 +109,7 @@ def test_each_episode_counts_the_pair_of_games(run: _Run) -> None:
 
 def test_all_four_kinds_of_opponent_play_and_the_pool_rolls(run: _Run) -> None:
     names = {r.opponent for r in run.results}
-    assert {SELF_PLAY, WARM_START_NAME, BENCHMARK_NAME, "ckpt-1"} <= names
+    assert {SELF_PLAY, INITIAL_POLICY_NAME, BENCHMARK_NAME, "ckpt-1"} <= names
     assert run.league.checkpoints == ("ckpt-1", "ckpt-3")
 
 
@@ -123,7 +123,7 @@ def test_a_run_writes_the_league_record_with_the_pool_members_only(run: _Run, tm
     folder = Path(str(tmp_path_factory.getbasetemp())) / "league0"
     document = json.loads((folder / "exams" / "league.json").read_bytes())
     assert document["schema"] == {"name": "league", "version": 1}
-    assert document["pool"] == [BENCHMARK_NAME, WARM_START_NAME, "ckpt-1", "ckpt-3"]
+    assert document["pool"] == [BENCHMARK_NAME, INITIAL_POLICY_NAME, "ckpt-1", "ckpt-3"]
     assert document["history"]
     for row in document["history"]:
         assert set(row["win_rate"]) <= set(document["pool"])
@@ -184,7 +184,7 @@ def test_both_games_of_a_pair_reach_the_trainers_play() -> None:
         CONFIG,
         lambda _i: None,
         lambda _p: ScriptedFactory,
-        {WARM_START_NAME: ScriptedFactory, BENCHMARK_NAME: ScriptedFactory},
+        {INITIAL_POLICY_NAME: ScriptedFactory, BENCHMARK_NAME: ScriptedFactory},
         iterations=2,
         episodes_per_iteration=4,
         checkpoint_every=2,

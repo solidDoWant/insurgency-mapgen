@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import jax
 import numpy as np
 import pytest
 from flax import serialization
@@ -37,10 +38,6 @@ BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_c
 LEVEL1 = {"rounds": 2, "episode_seconds": 1.0, "area_rows": 6}
 TRAINER = {
     "seed": 5,
-    "bc_groups": 2,
-    "bc_epochs": 5,
-    "warm_games": 4,
-    "warm_band": 0.5,
     "iterations": 2,
     "episodes_per_iteration": 2,
     "checkpoint_every": 1,
@@ -102,10 +99,6 @@ def _direct(run: Path, config_path: Path) -> None:
     level1 = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=1.0, area_rows=6)
     config = Level1TrainConfig(
         seed=5,
-        bc_groups=2,
-        bc_epochs=5,
-        warm_games=4,
-        warm_band=0.5,
         iterations=2,
         episodes_per_iteration=2,
         checkpoint_every=1,
@@ -136,22 +129,17 @@ def test_the_command_resumes_a_stopped_run_to_the_bytes_of_an_unbroken_one(
     config = _config(broken)
     stop = threading.Event()
     real = level1trainer._update
-    warm_epochs: list[int] = []
 
     def update(net: Any, loss: Any, *args: Any) -> Any:
         if loss is level1trainer._ppo_loss:
             stop.set()  # the stop arrives during the first update
-        else:
-            warm_epochs.append(1)
         return real(net, loss, *args)
 
     monkeypatch.setattr(level1trainer, "_update", update)
     first = level1run.train_level1(broken, config=config, stop=stop)
     assert first.stopped
     assert (broken / RESUME_FILE).is_file()
-    warm_epochs.clear()
     assert main(["sim", "train", "--config", str(config)]) == 0
-    assert warm_epochs == []  # the warm start is not played again
     resumed, whole = _files(broken), _files(unbroken)
     assert sorted(resumed) == sorted(whole)
     for name in whole:
@@ -196,7 +184,7 @@ def test_an_unknown_level1_key_is_refused(tmp_path: Path) -> None:
     document = json.loads(path.read_text())
     document["level1"]["bc_epoch"] = 3
     path.write_text(json.dumps(document))
-    with pytest.raises(TrainerError, match="bc_epoch"):
+    with pytest.raises(TrainerError, match=r"unknown keys.*bc_epoch"):
         level1run.settings_of(document["level1"])
     assert main(["sim", "train", "--config", str(path)]) == 2
 
@@ -261,20 +249,11 @@ def test_sigterm_stops_the_run_and_the_heartbeat_says_so(tmp_path: Path, monkeyp
     assert beat["reason"] == level1run.STOPPED
 
 
-def _open_gate_config(folder: Path) -> Path:
-    """A config whose warm-start check accepts any win rate: these tests read the files, not the cloning quality."""
-    path = _config(folder)
-    document = json.loads(path.read_text())
-    document["level1"]["warm_band"] = 1.0
-    path.write_text(json.dumps(document), encoding="utf-8")
-    return path
-
-
 def test_the_dashboard_of_a_level1_run_shows_its_metric_curves_and_league(tmp_path: Path) -> None:
     run = tmp_path / "run"
-    assert main(["sim", "train", "--config", str(_open_gate_config(run))]) == 0
+    assert main(["sim", "train", "--config", str(_config(run))]) == 0
     page = dashboard.dashboard_html(run)
-    for metric in ("policy_loss", "value_loss", "entropy", "win_rate"):
+    for metric in ("policy_loss", "value_loss", "entropy"):
         assert f"<title>{metric}" in page or f">{metric}<" in page, metric
     summary = site.build_pages(site._load(run, tmp_path / "site"))
     stage_page = summary[f"stage-{site.slug(LEVEL1_1V1.name)}.html"]
@@ -299,7 +278,7 @@ def test_the_live_stage_list_shows_what_a_real_level1_run_does(tmp_path: Path, m
         seen.append((phase, entry["state"], entry.get("activity")))
 
     monkeypatch.setattr(heartbeat.Heartbeat, "set_phase", record)
-    level1run.train_level1(tmp_path, config=_open_gate_config(tmp_path))
+    level1run.train_level1(tmp_path, config=_config(tmp_path))
     assert seen == [
         ("setup", "training", "setting up, 0 s"),
         ("training", "training", "training"),
@@ -316,17 +295,34 @@ def _stage_state(run: Path) -> dict[str, Any]:
     return stages[LEVEL1_1V1.name]
 
 
-def test_a_warm_start_that_fails_its_check_marks_the_stage_failed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(level1trainer._Trainer, "warm_win_rate", lambda *_a, **_k: (0.0, 4))
+def test_a_training_run_that_fails_marks_the_stage_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_args: Any, **_kwargs: Any) -> Any:
+        raise level1trainer.Level1TrainError("the run failed")
+
+    monkeypatch.setattr(level1trainer, "run_league_training", fail)
+    with pytest.raises(TrainerError, match="the run failed"):
+        level1run.train_level1(tmp_path, config=_config(tmp_path))
+    assert _stage_state(tmp_path) == {"state": "failed"}
+
+
+@pytest.mark.parametrize("key", sorted(level1run.REMOVED_KEYS))
+def test_a_removed_warm_start_key_is_refused_by_name(tmp_path: Path, key: str) -> None:
     path = _config(tmp_path)
     document = json.loads(path.read_text())
-    document["level1"].update(warm_band=0.01, bc_max_epochs=document["level1"]["bc_epochs"])
+    document["level1"][key] = 2
     path.write_text(json.dumps(document), encoding="utf-8")
-    with pytest.raises(TrainerError, match="PPO was not started"):
+    with pytest.raises(TrainerError, match=rf"{key}.*warm start was removed"):
         level1run.train_level1(tmp_path, config=path)
-    assert _stage_state(tmp_path) == {"state": "failed"}
+    assert main(["sim", "train", "--config", str(path)]) == 2
+
+
+def test_a_run_without_removed_keys_writes_no_warm_start_checkpoint(tmp_path: Path) -> None:
+    assert main(["sim", "train", "--config", str(_config(tmp_path))]) == 0
+    written = {p.name for p in (tmp_path / "checkpoints").iterdir()}
+    assert not [n for n in written if "warm_start" in n]
+    assert "level1-00002.msgpack" in written
+    phases = {json.loads(x)["phase"] for x in (tmp_path / "metrics.jsonl").read_text().splitlines()}
+    assert phases == {"ppo"}
 
 
 def test_a_refused_configuration_does_not_mark_the_stage_failed(tmp_path: Path) -> None:
@@ -457,14 +453,19 @@ def test_the_exam_of_a_checkpoint_plays_its_elo_games_in_workers_with_a_maker_fo
 
     def spy(*args: Any, **kwargs: Any) -> Any:
         seen.update(workers=kwargs["elo_workers"], names=sorted(kwargs["elo_makers"]))
+        seen["params"] = {n: m.args[0] for n, m in kwargs["elo_makers"].items() if hasattr(m, "args") and m.args}
         return small(*args, **kwargs)
 
     checkpoint = _trained_run(tmp_path)
     monkeypatch.setattr(level1exam, "run", spy)
     level2pin.examine_level1(checkpoint)
-    assert seen == {"workers": 2, "names": ["checkpoint", "scripted_benchmark", "warm_start"]}
+    assert (seen["workers"], seen["names"]) == (2, ["checkpoint", "initial_policy", "scripted_benchmark"])
+    # The pool's initial policy is the seeded initialization, not the trained checkpoint.
+    trained, initial = (jax.tree.leaves(seen["params"][n]) for n in ("checkpoint", "initial_policy"))
+    assert len(trained) == len(initial)
+    assert any(not np.array_equal(a, b) for a, b in zip(trained, initial, strict=True))
     report = json.loads((tmp_path / "exams" / level1exam.RESULTS_NAME).read_text(encoding="utf-8"))
-    assert set(report["elo"]) == {"checkpoint", "scripted_benchmark", "warm_start"}
+    assert set(report["elo"]) == {"checkpoint", "scripted_benchmark", "initial_policy"}
 
 
 def _pinned_level0_run(folder: Path, level0: Path) -> Path:
@@ -540,20 +541,3 @@ def test_the_stage_key_selects_a_level1_stage_and_the_team_sizes_follow() -> Non
 def test_an_unknown_stage_name_is_refused(name: object) -> None:
     with pytest.raises(TrainerError, match="unknown stage"):
         level1run.settings_of({"stage": name})
-
-
-def test_a_warm_check_over_two_workers_gives_the_files_of_one_process(tmp_path: Path) -> None:
-    runs = {}
-    for workers in (1, 2):
-        path = _config(tmp_path / f"workers{workers}")
-        document = json.loads(path.read_text(encoding="utf-8"))
-        document["level1"].update({"warm_games": 8, "warm_workers": workers})
-        path.write_text(json.dumps(document), encoding="utf-8")
-        assert main(["sim", "train", "--config", str(path)]) == 0
-        runs[workers] = _files(tmp_path / f"workers{workers}")
-    one, two = runs[1], runs[2]
-    checks = [line for line in one["metrics.jsonl"].splitlines() if b'"warm_check"' in line]
-    assert checks
-    for name in one:
-        if name != "level1_train.json":
-            assert one[name] == two[name], name

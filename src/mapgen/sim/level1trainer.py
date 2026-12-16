@@ -40,11 +40,12 @@ import optax
 
 from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
-from mapgen.sim import fingerprint, level0order, startup
+from mapgen.sim import fingerprint, level0order
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
-from mapgen.sim.league import WARM_START_NAME, League, LeagueConfig
+from mapgen.sim.league import INITIAL_POLICY_NAME as INITIAL_NAME
+from mapgen.sim.league import League, LeagueConfig
 from mapgen.sim.level1areanet import AreaNet, head_on
 from mapgen.sim.level1concentration import Concentration
 from mapgen.sim.level1env import (
@@ -57,10 +58,8 @@ from mapgen.sim.level1env import (
     Observation,
 )
 from mapgen.sim.level1exam import (
-    WILSON_Z,
     LiveLevel0,
     Outcome,
-    PlayPool,
     PolicyFactory,
     TablesFor,
     Task,
@@ -69,7 +68,6 @@ from mapgen.sim.level1exam import (
     goal_done,
     group_inputs,
     live_arguments,
-    play_cell,
     scripted_benchmark,
     skill_knobs,
 )
@@ -109,7 +107,7 @@ if TYPE_CHECKING:
 
 
 class Level1TrainError(ValueError):
-    """A training run that failed: the warm start did not pass its check."""
+    """A training run that failed."""
 
 
 class Level1InputError(Level1TrainError):
@@ -172,22 +170,6 @@ class Rewards:
 @dataclass(frozen=True)
 class Level1TrainConfig:
     seed: int = 0
-    # The warm start: rounds played by the scripted policy, then passes over the examples.
-    bc_groups: int = 4
-    bc_epochs: int = 20
-    bc_learning_rate: float = 1e-3
-    # The warm start is good enough when its win rate against the scripted policy is within `warm_band` of
-    # `warm_target`. It is checked after every `bc_epochs` epochs, over `warm_games` games; cloning goes on until
-    # `bc_max_epochs` (a multiple of `bc_epochs`), and the run stops there if the band was not reached. With
-    # `warm_games` 0 the count is `warm_check_games(warm_target, warm_band)`: the fewest games whose Wilson
-    # interval, around a win rate at the target, fits inside the band. A config that sets it keeps its value.
-    bc_max_epochs: int = 100
-    warm_games: int = 0
-    # Worker processes that play the games of a warm check: 0 takes as many as the host's free cores and memory
-    # allow (`startup.auto_workers`), 1 plays in this process.
-    warm_workers: int = 0
-    warm_target: float = 0.5
-    warm_band: float = 0.05
     # PPO: `iterations` rounds of `episodes_per_iteration` groups against the league, one update after each.
     iterations: int = 4
     # Groups of rounds per iteration. Each setup is played as a seat-swapped pair, so this is twice the setups and even.
@@ -201,71 +183,22 @@ class Level1TrainConfig:
     value_coefficient: float = 0.5
     entropy_coefficient: float = 0.01
     max_grad_norm: float = 0.5
-    # With the heads: the entropy the throw head keeps. The scripted policy never throws, so its clones teach the head
-    # "none"; a PPO loss term of `throw_entropy_weight * max(0, floor - entropy)` keeps it from collapsing there.
+    # With the heads: the entropy the throw head keeps. A PPO loss term of `throw_entropy_weight * max(0, floor -
+    # entropy)` keeps the head from collapsing onto "none".
     throw_entropy_floor: float = 0.1
     throw_entropy_weight: float = 1.0
     rewards: Rewards = field(default_factory=Rewards)
     league: LeagueConfig = field(default_factory=LeagueConfig)
 
     def __post_init__(self) -> None:
-        if min(self.bc_groups, self.bc_epochs, self.ppo_epochs) < 1:
-            raise Level1InputError("bc_groups, bc_epochs and ppo_epochs must each be at least 1")
+        if self.ppo_epochs < 1:
+            raise Level1InputError("ppo_epochs must be at least 1")
         if self.episodes_per_iteration < 2 or self.episodes_per_iteration % 2:
             raise Level1InputError(
                 "episodes_per_iteration must be even and at least 2: each setup is played as a seat-swapped pair"
             )
         if not 0.0 <= self.gamma <= 1.0 or not 0.0 <= self.gae_lambda <= 1.0:
             raise Level1InputError("gamma and gae_lambda must be in [0, 1]")
-        if self.warm_workers < 0:
-            raise Level1InputError("warm_workers must be at least 0 (0: as many as the host allows)")
-        if self.bc_max_epochs < self.bc_epochs or self.bc_max_epochs % self.bc_epochs or self.warm_games < 0:
-            raise Level1InputError(
-                "bc_max_epochs must be a multiple of bc_epochs (at least one) and warm_games at least 0"
-            )
-        if not 0.0 <= self.warm_target <= 1.0 or self.warm_band < 0.0:
-            raise Level1InputError("warm_target must be in [0, 1] and warm_band at least 0")
-        if self.warm_games == 0 and not 0.0 < self.warm_band < 1.0:
-            raise Level1InputError("warm_games 0 computes the count from warm_band, which must be in (0, 1)")
-
-    def games_per_check(self) -> int:
-        """The games of one warm check: `warm_games`, or the count the band needs when that is 0."""
-        return self.warm_games or warm_check_games(self.warm_target, self.warm_band)
-
-
-def _wilson_edges(rate: float, games: int, z: float) -> tuple[float, float]:
-    denominator = 1.0 + z * z / games
-    centre = rate + z * z / (2.0 * games)
-    spread = z * math.sqrt(rate * (1.0 - rate) / games + z * z / (4.0 * games * games))
-    return (centre - spread) / denominator, (centre + spread) / denominator
-
-
-def warm_check_games(target: float, band: float, z: float = WILSON_Z) -> int:
-    """The fewest games for which the Wilson interval (at `z`, the confidence of the exams) of a win rate that
-    sits at `target` lies inside `target` plus or minus `band`: a policy exactly on target is then decided
-    to be inside the band, and one at the edge of the band is decided to be at or beyond it. Depends only on the
-    two numbers; no game is played to find it."""
-
-    def decides(games: int) -> bool:
-        low, high = _wilson_edges(target, games, z)
-        return target - low <= band + 1e-9 and high - target <= band + 1e-9
-
-    top = 1
-    while not decides(top):
-        top *= 2
-    bottom = top // 2
-    while top - bottom > 1:
-        middle = (bottom + top) // 2
-        if decides(middle):
-            top = middle
-        else:
-            bottom = middle
-    return top
-
-
-def warm_start_ready(win_rate: float, target: float, band: float) -> bool:
-    """Whether a warm start's win rate is within `band` of `target` (the edge counts)."""
-    return abs(win_rate - target) <= band + 1e-9
 
 
 class Step(NamedTuple):
@@ -397,7 +330,7 @@ class Sampler(_Recorder):
 
 
 class Demonstrator(_Recorder):
-    """The scripted policy, recording the row of the area it chooses; the teacher of the warm start."""
+    """The scripted policy, recording the row of the area it chooses; a fixed opponent for reward and loss checks."""
 
     def __init__(self, env: Level1Env, task: Task) -> None:
         super().__init__(env, task)
@@ -732,23 +665,6 @@ def _ppo_loss(net: AreaNet, params: Any, b: Batch, cfg: Level1TrainConfig) -> tu
     return loss, terms
 
 
-def _bc_loss(net: AreaNet, params: Any, b: Batch, cfg: Level1TrainConfig) -> tuple[Any, dict[str, Any]]:
-    scores, value, *extra = net.apply(params, b.areas, b.mask, b.flat, b.critic)
-    logp = jnp.take_along_axis(jax.nn.log_softmax(scores, axis=-1), b.row[..., None], axis=-1)[..., 0]
-    weight = b.valid.astype(jnp.float32)
-    n = jnp.maximum(weight.sum(), 1.0)
-    clone = -(logp * weight).sum() / n
-    critic = (((value - b.target) ** 2) * weight).sum() / n
-    loss = clone + cfg.value_coefficient * critic
-    terms = {"bc_loss": clone, "value_loss": critic}
-    if net.action_heads:
-        nll = heads_terms(extra[0], b.choice, b.head_mask).nll
-        per_head = {f"bc_{name}": (x * weight).sum() / n for name, x in nll.items()}
-        loss = loss + sum(per_head.values())
-        terms.update(per_head)
-    return loss, terms
-
-
 def _optimizer(cfg: Level1TrainConfig, rate: float) -> optax.GradientTransformation:
     return optax.chain(optax.clip_by_global_norm(cfg.max_grad_norm), optax.adam(rate))
 
@@ -857,9 +773,6 @@ class _Trainer:
         # The last finished iteration and the pool after it: what a stop saves.
         self.done = -1
         self.pool: Mapping[str, Any] = {}
-        # Where the warm start stands: the epochs played and whether it is over.
-        self.bc_epoch = 0
-        self.warm_started = False
         self.log: list[dict[str, Any]] = []
         # Every PPO update sees this many rows, so `_update` compiles once: a round has at most one step per
         # decision step of the episode, plus the scripted first order and a margin for rounding.
@@ -885,16 +798,12 @@ class _Trainer:
             (self.run_dir / RESUME_FILE).unlink(missing_ok=True)
 
     # --- restarting ---
-    def save_resume(self, league: League, state: Any = None) -> None:
-        """Write what a restart needs after `self.done`: weights, optimiser, league, pool, update count and where
-        the warm start stands. `state` is the optimiser's state when it is not the PPO one (a stop in the warm
-        start)."""
+    def save_resume(self, league: League) -> None:
+        """Write what a restart needs after `self.done`: weights, optimiser, league, pool, update count."""
         if self.run_dir is None:
             return
         data = {
             "iteration": self.done,
-            "warm_started": self.warm_started,
-            "bc_epoch": self.bc_epoch,
             "updates": self.updates,
             "log_lines": len(self.log),
             "fire_rows": self.level1.fire_rows,
@@ -906,9 +815,7 @@ class _Trainer:
             "respawn_lives": self.level1.respawn_lives,
             "contract": self.level1.contract,
             "params": jax.tree.map(np.asarray, self.params),
-            "optimizer": jax.tree.map(
-                np.asarray, flax.serialization.to_state_dict(self.state if state is None else state)
-            ),
+            "optimizer": jax.tree.map(np.asarray, flax.serialization.to_state_dict(self.state)),
             "pool": jax.tree.map(np.asarray, dict(self.pool)),
             "league": json.dumps(league.state(), sort_keys=True),
             "level0": json.dumps(self.level0, sort_keys=True),
@@ -917,8 +824,7 @@ class _Trainer:
         write_bytes_atomic(self.run_dir / RESUME_FILE, bytes(flax.serialization.msgpack_serialize(data)))
 
     def load_resume(self, league: League) -> int:
-        """Restore a run from `RESUME_FILE`. Returns the first iteration to play; the warm start's flag and epoch and
-        the pool are set on the trainer."""
+        """Restore a run from `RESUME_FILE`. Returns the first iteration to play; the pool is set on the trainer."""
         if self.run_dir is None or not (self.run_dir / RESUME_FILE).is_file():
             raise Level1InputError("there is nothing to resume: the run folder has no resume file")
         state = flax.serialization.msgpack_restore((self.run_dir / RESUME_FILE).read_bytes())
@@ -959,8 +865,6 @@ class _Trainer:
             jnp.asarray, flax.serialization.from_state_dict(self.optimizer.init(self.params), state["optimizer"])
         )
         self.updates = int(state["updates"])
-        self.warm_started = bool(state["warm_started"])
-        self.bc_epoch = int(state["bc_epoch"])
         league.restore(json.loads(state["league"]))
         path = self.run_dir / METRICS_FILE
         kept = path.read_text(encoding="utf-8").splitlines()[: int(state["log_lines"])]
@@ -976,117 +880,6 @@ class _Trainer:
         self.done, self.pool = iteration, pool
         if (iteration + 1) % self.cfg.checkpoint_every == 0:
             self.save_resume(league)
-
-    # --- the warm start ---
-    def warm_start(
-        self,
-        regions: Sequence[SimMap],
-        tables_for: TablesFor,
-        settings: GameSettings,
-        league: League,
-        stop: threading.Event | None = None,
-        *,
-        level0: LiveLevel0 | None = None,
-    ) -> bool:
-        """Play the scripted rounds and clone them. A restart plays the same rounds again (they are seeded) and
-        goes on from the epoch it saved. Returns False when `stop` ended it: the state is saved."""
-        cfg = self.cfg
-        batches: list[Batch] = []
-        for group in range(cfg.bc_groups):
-            sim_map, tasks, gseed = group_inputs(regions, self.level1, group, cfg.seed + 1)
-            with startup.step("demonstrations", f"group {group + 1} of {cfg.bc_groups}"):
-                *_, steps, reward, ends = play_recorded(
-                    sim_map,
-                    self.level1,
-                    Demonstrator,
-                    scripted_benchmark,
-                    tasks,
-                    Level1Episode(self._knobs(gseed), settings),
-                    gseed,
-                    tables_for(sim_map),
-                    cfg.rewards,
-                    gamma=cfg.gamma,
-                    level0=level0,
-                )
-            batches.append(
-                _stack(
-                    steps, np.zeros_like(np.stack([x.value for x in steps])), _returns(steps, reward, cfg.gamma, ends)
-                )
-            )
-        data = _flatten(_concat(batches))
-        first = data
-        optimizer = _optimizer(cfg, cfg.bc_learning_rate)
-        if self.params is None:
-            self.params = self.net.init(
-                jax.random.PRNGKey(cfg.seed),
-                first.areas[:1],
-                first.mask[:1],
-                first.flat[:1],
-                None if first.critic is None else first.critic[:1],
-            )
-            state = optimizer.init(self.params)
-        else:
-            state = self.state
-        jb = Batch(*(None if x is None else jnp.asarray(x) for x in data))
-        begin = self.bc_epoch
-        while True:
-            # Clone up to the next check, then play the warm start against the scripted policy.
-            with startup.step("clone", f"epochs {begin} to {(begin // cfg.bc_epochs + 1) * cfg.bc_epochs}"):
-                for epoch in range(begin, (begin // cfg.bc_epochs + 1) * cfg.bc_epochs):
-                    if stop is not None and stop.is_set():
-                        self.bc_epoch = epoch
-                        self.save_resume(league, state)
-                        return False
-                    self.params, state, logged = _update(self.net, _bc_loss, optimizer, cfg, self.params, state, jb)
-                    self.record({"phase": "bc", "step": epoch, **{k: float(v) for k, v in logged.items()}})
-            begin = epoch = (begin // cfg.bc_epochs + 1) * cfg.bc_epochs
-            with startup.step("warm_check", f"epoch {epoch}"):
-                rate, games = self.warm_win_rate(regions, tables_for, settings, level0)
-            ready = warm_start_ready(rate, cfg.warm_target, cfg.warm_band)
-            self.record({"phase": "warm_check", "step": epoch, "win_rate": rate, "games": games, "ready": ready})
-            if ready:
-                break
-            if epoch >= cfg.bc_max_epochs:
-                raise Level1TrainError(
-                    f"the warm start won {rate:.3f} of its games against the scripted policy after {epoch} epochs, "
-                    f"not within {cfg.warm_band} of {cfg.warm_target}; PPO was not started"
-                )
-        self.state = self.optimizer.init(self.params)
-        self.bc_epoch, self.warm_started = 0, True
-        return True
-
-    def warm_win_rate(
-        self,
-        regions: Sequence[SimMap],
-        tables_for: TablesFor,
-        settings: GameSettings,
-        level0: LiveLevel0 | None = None,
-    ) -> tuple[float, int]:
-        """The win rate of the warm start against the scripted policy on the training regions, and the games
-        played (whole groups of rounds, so possibly more than `warm_games`)."""
-        cell = play_cell(
-            regions,
-            self.level1,
-            policy_factory(self.params, self.net),
-            scripted_benchmark,
-            skill="mid",
-            settings=settings,
-            games=self.cfg.games_per_check(),
-            seed=self.cfg.seed + 4,
-            tables_for=tables_for,
-            level0=level0,
-            pool=PlayPool(
-                self.cfg.warm_workers or startup.auto_workers(),
-                functools.partial(policy_factory, jax.device_get(self.params), self.net),
-                scripted_benchmark,
-            ),
-        )
-        return float(cell["win_rate"]), int(cell["games"])
-
-    def warm_summary(self) -> dict[str, Any]:
-        """The last warm-start check, from the metrics: the win rate, its games and the epochs cloned."""
-        last = [x for x in self.log if x["phase"] == "warm_check"][-1]
-        return {"win_rate": last["win_rate"], "games": last["games"], "bc_epochs": last["step"]}
 
     def _knobs(self, seed: int) -> tuple[Any, ...]:
         learners, opponents = self.level1.team_sizes()
@@ -1191,10 +984,34 @@ class _Trainer:
 @dataclass(frozen=True)
 class TrainResult:
     params: Any
-    warm_start: Any
+    initial: Any
     episodes: list[EpisodeResult]
     metrics: list[dict[str, Any]]
     stopped: bool = False
+
+
+def initial_params(  # noqa: PLR0917
+    regions: Sequence[SimMap],
+    level1: Level1Config,
+    net: AreaNet,
+    seed: int,
+    level0: LiveLevel0 | None = None,
+    tables_for: TablesFor = _no_tables,
+) -> Any:
+    """The weights a run starts from, and the league's reference member: `net`'s initialization under `seed`, with the
+    input shapes read from the first observation of the first region. Deterministic in its arguments."""
+    sim_map, tasks, gseed = group_inputs(regions, level1, 0, seed + 1)
+    config = replace(level1, opponents="goals")
+    env = Level1Env(sim_map, config, gseed, explosive_tables=tables_for(sim_map), **live_arguments(level0, sim_map))
+    give_orders(env, tasks, gseed)
+    obs = env.observation(LEARNER_TEAM)
+    return net.init(
+        jax.random.PRNGKey(seed),
+        obs.area_features,
+        obs.area_mask,
+        network_input(obs),
+        critic_input(obs),
+    )
 
 
 def _check_net(level1: Level1Config, net: AreaNet) -> None:
@@ -1217,13 +1034,15 @@ def _check_workers(workers: int, shipped: Shipped | None, level0: LiveLevel0 | N
         raise Level1InputError("workers above 1 do not play over a pinned level 0 yet: set workers to 1")
 
 
-def _start_pool(workers: int, shipped: Shipped | None, config: Level1TrainConfig, warm: Any) -> RolloutPool | None:
+def _start_pool(workers: int, shipped: Shipped | None, config: Level1TrainConfig, initial: Any) -> RolloutPool | None:
     """The pool that plays the league games, or None to play them in this process."""
     if workers == 1 or shipped is None:
         return None
     from mapgen.sim.level1rollouts import RolloutPool  # noqa: PLC0415
 
-    return RolloutPool(workers, shipped, train_seed=config.seed, rewards=config.rewards, gamma=config.gamma, warm=warm)
+    return RolloutPool(
+        workers, shipped, train_seed=config.seed, rewards=config.rewards, gamma=config.gamma, warm=initial
+    )
 
 
 def default_net(level1: Level1Config) -> AreaNet:
@@ -1283,28 +1102,28 @@ def train(
     workers: int = 1,
     shipped: Shipped | None = None,
 ) -> TrainResult:
-    """Warm-start from the scripted policy, then train with PPO against the league, on `regions`.
+    """Train with PPO against the league, from the initialized policy, on `regions`.
 
-    With a `run_dir` the run writes `metrics.jsonl` (one line per warm-start epoch and PPO update), the weights of
-    the warm start (`checkpoints/warm_start.msgpack`) and of each update (`checkpoints/level1-<n>.msgpack`),
-    `exams/league.json` and `level1_train.json`. A checkpoint is the network weights; `load_params` reads it and
-    `policy_factory` makes the exam's policy from it.
+    With a `run_dir` the run writes `metrics.jsonl` (one line per PPO update), the weights of each update
+    (`checkpoints/level1-<n>.msgpack`), `exams/league.json` and `level1_train.json`. A checkpoint is the network
+    weights; `load_params` reads it and `policy_factory` makes the exam's policy from it. No warm-start checkpoint is
+    written: the league's reference member is the initialized policy, rebuilt from the seed.
 
     Each PPO update is padded to a fixed number of rows, so it compiles once. After every iteration the run also
-    writes `resume.msgpack` (weights, optimiser state, league and pool). `resume=True` continues from it: the warm
-    start is not played again, `metrics.jsonl` keeps its lines up to the saved iteration and grows from there, and the
-    run ends in the same state as an unbroken one (`TrainResult.episodes` then holds only the iterations played now).
+    writes `resume.msgpack` (weights, optimiser state, league and pool). `resume=True` continues from it:
+    `metrics.jsonl` keeps its lines up to the saved iteration and grows from there, and the run ends in the same
+    state as an unbroken one (`TrainResult.episodes` then holds only the iterations played now).
     Without `resume` the run starts fresh and empties `metrics.jsonl`. `after_update(iteration)` is called when an
     iteration's PPO update and checkpoint are done (the run's memory line is read there). `on_training(start)` is called
-    once the warm start is over, before the PPO iterations, with the number of updates already done (non-zero when
-    resuming). A `level0` plays the learners' team through the motor in the warm start, its checks and
-    every league game (none: the batch's own walk). Each checkpoint's fingerprint file and the resume file record
-    which level 0 that is (`level0_identity`); a resume over another level 0 raises `Level1InputError`.
+    before the PPO iterations, with the number of updates already done (non-zero when resuming). A `level0` plays
+    the learners' team through the motor in every league game (none: the batch's own walk). Each checkpoint's
+    fingerprint file and the resume file record which level 0 that is (`level0_identity`); a resume over another
+    level 0 raises `Level1InputError`.
 
     With `workers` above 1 the games of each PPO iteration are played by that many `spawn` processes
     (`level1rollouts.RolloutPool`), started with `shipped` (the regions, their meshes, the config and the network, as
     `level1team.Shipped`). The rollouts, rewards, results and `exams/league.json` are the serial run's, byte for byte.
-    The warm start and its checks stay in this process, and a pinned `level0` is not yet supported with workers."""
+    A pinned `level0` is not yet supported with workers."""
     _check_inputs(regions, level1, run_dir, resume)
     _check_workers(workers, shipped, level0)
     net = net or default_net(level1)
@@ -1318,21 +1137,15 @@ def train(
         start = trainer.load_resume(league)
     else:
         trainer.start_metrics()
-    if not trainer.warm_started:
-        if not trainer.warm_start(regions, tables_for, settings, league, stop, level0=level0):
-            return TrainResult(trainer.params, trainer.params, [], trainer.log, stopped=True)
-        warm = jax.tree.map(jnp.copy, trainer.params)
-        if run_dir is not None:
-            warm_path = run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}"
-            save_params(warm_path, warm)
-            trainer.write_sidecar(warm_path, warm)
-    else:
-        assert run_dir is not None
-        warm = load_params(run_dir / CHECKPOINT_DIR / f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")
-    members = {WARM_START_NAME: policy_factory(warm, trainer.net), BENCHMARK_NAME: scripted_benchmark}
+    # The initialized policy is the league's reference member. It is rebuilt from the seed, so a resume has it too.
+    initial = initial_params(regions, level1, trainer.net, config.seed, level0, tables_for)
+    if not resume:
+        trainer.params = jax.tree.map(jnp.copy, initial)
+        trainer.state = trainer.optimizer.init(trainer.params)
+    members = {INITIAL_NAME: policy_factory(initial, trainer.net), BENCHMARK_NAME: scripted_benchmark}
     if on_training is not None:
         on_training(start)
-    pool = _start_pool(workers, shipped, config, warm)
+    pool = _start_pool(workers, shipped, config, initial)
     trainer.rollouts, trainer.regions = pool, regions
     try:
         episodes = run_league_training(
@@ -1362,7 +1175,7 @@ def train(
             pool.close()
     if trainer.done < config.iterations - 1:
         trainer.save_resume(league)
-        return TrainResult(trainer.params, warm, episodes, trainer.log, stopped=True)
+        return TrainResult(trainer.params, initial, episodes, trainer.log, stopped=True)
     if run_dir is not None:
         document = {
             "schema": SCHEMA_NAME,
@@ -1370,10 +1183,9 @@ def train(
             "config": asdict(config),
             "param_bytes": param_bytes(trainer.params),
             "ppo_updates": trainer.updates,
-            "warm_start": trainer.warm_summary(),
         }
         (run_dir / SUMMARY_FILE).write_bytes(dumps(document))
-    return TrainResult(trainer.params, warm, episodes, trainer.log)
+    return TrainResult(trainer.params, initial, episodes, trainer.log)
 
 
 __all__ = [
@@ -1394,5 +1206,4 @@ __all__ = [
     "save_params",
     "time_weight",
     "train",
-    "warm_start_ready",
 ]

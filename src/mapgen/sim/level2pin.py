@@ -188,13 +188,13 @@ def examine_level1(checkpoint: Path) -> list[str]:
 
     from mapgen.sim import level1exam, startup  # noqa: PLC0415
     from mapgen.sim.elo import BENCHMARK_NAME  # noqa: PLC0415
-    from mapgen.sim.league import WARM_START_NAME  # noqa: PLC0415
+    from mapgen.sim.league import INITIAL_POLICY_NAME  # noqa: PLC0415
     from mapgen.sim.level1areanet import AreaNet  # noqa: PLC0415
     from mapgen.sim.level1exam import CHECKPOINT_NAME  # noqa: PLC0415
     from mapgen.sim.level1run import explosive_tables_for, settings_of, training_sources  # noqa: PLC0415
     from mapgen.sim.level1trainer import (  # noqa: PLC0415
-        CHECKPOINT_SUFFIX,
         checkpoint_level0,
+        initial_params,
         level0_difference,
         level0_identity,
         load_params,
@@ -211,7 +211,6 @@ def examine_level1(checkpoint: Path) -> list[str]:
         sources = training_sources(settings)
         drawn = sample_regions(sources, settings.region_count, trainer.seed, holdout=True)
         regions = [(region_sim_map(sources[r.map_name].sim, r), sources[r.map_name]) for r in drawn]
-        warm = checkpoint.with_name(f"{WARM_START_NAME}{CHECKPOINT_SUFFIX}")
         net = AreaNet(
             urgency=level1.urgency,
             action_heads=level1.heads,
@@ -222,20 +221,23 @@ def examine_level1(checkpoint: Path) -> list[str]:
         difference = level0_difference(checkpoint_level0(checkpoint), level0_identity(level0))
         if difference is not None:
             raise Level2PinError(f"the level-1 exam cannot run on {checkpoint}: {difference}")
-        params, warm_params = jax.device_get(load_params(checkpoint)), jax.device_get(load_params(warm))
+        sims = [sim for sim, _ in regions]
+        tables_for = explosive_tables_for(level1, regions)
+        params = jax.device_get(load_params(checkpoint))
+        warm_params = jax.device_get(initial_params(sims, level1, net, trainer.seed, level0, tables_for))
         # A worker rebuilds each policy of the Elo pool from these; the benchmark is a plain function.
         makers = {
             CHECKPOINT_NAME: functools.partial(policy_factory, params, net),
-            WARM_START_NAME: functools.partial(policy_factory, warm_params, net),
+            INITIAL_POLICY_NAME: functools.partial(policy_factory, warm_params, net),
             BENCHMARK_NAME: functools.partial(_the, level1exam.scripted_benchmark),
         }
         report = level1exam.run(
             policy_factory(params, net),
             warm_start=policy_factory(warm_params, net),
-            regions=[sim for sim, _ in regions],
+            regions=sims,
             inference_p99_ms=0.0,
             config=level1,
-            tables_for=explosive_tables_for(level1, regions),
+            tables_for=tables_for,
             intent_limits=intent_limits(run_dir),
             previous_observations=previous_observations(run_dir),
             level0=level0,
@@ -247,8 +249,7 @@ def examine_level1(checkpoint: Path) -> list[str]:
         raise
     except (OSError, ValueError, TrainerError) as error:
         raise Level2PinError(
-            f"the level-1 exam cannot run on {checkpoint}: its run folder needs config.yaml and the warm start "
-            f"({error})"
+            f"the level-1 exam cannot run on {checkpoint}: its run folder needs config.yaml ({error})"
         ) from error
     return [f"{name}" for name, held in sorted(report["rules"].items()) if not held]
 

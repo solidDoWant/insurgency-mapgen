@@ -161,7 +161,7 @@ def test_a_saved_checkpoint_loads_and_plays_under_its_switch(contract: bool, tmp
 
 def test_a_short_training_run_with_the_switch_on_saves_a_network_that_reads_the_order_rows(tmp_path: Path) -> None:
     level1 = dataclasses.replace(LEVEL1, contract=True)
-    config = dataclasses.replace(CONFIG, bc_epochs=2, bc_max_epochs=4, warm_band=1.0, iterations=1)
+    config = dataclasses.replace(CONFIG, iterations=1)
     train([_sim()], level1, config, tmp_path, tables_for=lambda _m: _tables())
     checkpoint = sorted((tmp_path / "checkpoints").glob("level1-*.msgpack"))[-1]
     params = load_params(checkpoint)

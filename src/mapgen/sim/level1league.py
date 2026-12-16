@@ -26,7 +26,7 @@ import numpy as np
 
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
-from mapgen.sim.league import SELF_PLAY, WARM_START_NAME, League, LeagueError, write_league
+from mapgen.sim.league import INITIAL_POLICY_NAME, SELF_PLAY, League, LeagueError, write_league
 from mapgen.sim.level1env import Level1Config, Level1Episode
 from mapgen.sim.level1exam import (
     LiveLevel0,
@@ -165,7 +165,7 @@ def run_league_training(  # noqa: PLR0917
 ) -> list[EpisodeResult]:
     """Play the training episodes of `iterations` iterations against the league; write `exams/league.json`.
 
-    `members` gives the factory of the warm start and the benchmark (`WARM_START_NAME`, `BENCHMARK_NAME`). A
+    `members` gives the factory of the warm start and the benchmark (`INITIAL_POLICY_NAME`, `BENCHMARK_NAME`). A
     checkpoint added every `checkpoint_every` iterations is named `ckpt-<iteration>`. `learner(iteration)` gives the
     parameters of the current policy and `build(params)` the factory that plays them. A checkpoint is built from a copy
     of the parameters, so a trainer that updates them in place does not move it. `play` replaces `play_group` for a
@@ -226,7 +226,9 @@ def run_league_training(  # noqa: PLR0917
             pool[name] = jax.tree.map(jnp.copy, params)
             frozen[name] = build(pool[name])
             league.add_checkpoint(name)
-            frozen = {n: f for n, f in frozen.items() if n in (WARM_START_NAME, BENCHMARK_NAME, *league.checkpoints)}
+            frozen = {
+                n: f for n, f in frozen.items() if n in (INITIAL_POLICY_NAME, BENCHMARK_NAME, *league.checkpoints)
+            }
             pool = {n: p for n, p in pool.items() if n in league.checkpoints}
         if after_iteration is not None:
             after_iteration(iteration, pool)

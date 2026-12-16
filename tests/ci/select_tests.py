@@ -187,8 +187,9 @@ def forces_full_run(file: str) -> bool:
 
 
 def stage_tests(stage: str) -> set[str]:
-    """The test files (or folders) a split stage runs; `sim` is the simulator tests no other stage takes."""
+    """The test files (or folders) a split stage runs; `sim` is the first shard of the simulator tests."""
     groups = {
+        "sim": ["SIM_1_TESTS"],
         "sim-2": ["SIM_2_TESTS"],
         "sim-3": ["SIM_3_TESTS"],
         "sim-4": ["SIM_4_TESTS"],
@@ -212,11 +213,7 @@ def _in_stage(file: str, stage: str) -> bool:
     def listed(entries: set[str]) -> bool:
         return any(file == e or file.startswith(f"{e}/") for e in entries)
 
-    if stage != "sim":
-        return listed(stage_tests(stage))
-    others = set().union(*(stage_tests(s) for s in SPLIT_STAGES if s not in {"sim", "solve"}))
-    others |= set(sc.makefile_tests("UNIT_TESTS_IN_SPLIT_DIRS"))
-    return listed(set(sc.makefile_tests("SIM_TESTS"))) and not listed(others)
+    return listed(stage_tests(stage))
 
 
 def master_selection(stage: str, changed: list[str]) -> list[str] | None:

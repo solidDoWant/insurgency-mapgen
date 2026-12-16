@@ -83,10 +83,10 @@ from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
 from mapgen.workerpool import worker_pool
 
 SCHEMA_NAME: Final = "level1_exam"
-SCHEMA_VERSION: Final = 8
+SCHEMA_VERSION: Final = 9
 RESULTS_NAME: Final = "level1_exam.json"
 EXAM_SEED: Final = 20261
-WARM_START_NAME: Final = "warm_start"
+INITIAL_POLICY_NAME: Final = "initial_policy"
 CHECKPOINT_NAME: Final = "checkpoint"
 SKILLS: Final = ("low", "mid", "high")
 SETTINGS_SKILLS: Final = (*SKILLS, "mixed")
@@ -902,9 +902,9 @@ def elo_ratings(
 
 def pass_rules(report: Mapping[str, Any], budget_ms: float) -> dict[str, bool]:
     """Each numeric pass rule and whether it holds, from the cells of `report`."""
-    policy, warm, bench = (report["cells"][k] for k in ("policy", "warm_start", "benchmark"))
+    policy, warm, bench = (report["cells"][k] for k in ("policy", INITIAL_POLICY_NAME, "benchmark"))
     elo = report["elo"]
-    earlier = [v for k, v in elo.items() if k not in (CHECKPOINT_NAME, WARM_START_NAME, BENCHMARK_NAME)]
+    earlier = [v for k, v in elo.items() if k not in (CHECKPOINT_NAME, INITIAL_POLICY_NAME, BENCHMARK_NAME)]
     rate = {s: policy[s]["win_rate"] for s in SETTINGS_SKILLS}
     sweep = report["sweeps"]
     centre = sweep.get("centre_rate", rate["mid"])
@@ -915,7 +915,7 @@ def pass_rules(report: Mapping[str, Any], budget_ms: float) -> dict[str, bool]:
         "beats_warm_start_at_every_skill": all(
             policy[s]["win_rate"] >= warm[s]["win_rate"] + WARM_START_MARGIN - 1e-9 for s in SETTINGS_SKILLS
         ),
-        "elo_over_warm_start": elo[CHECKPOINT_NAME] >= elo[WARM_START_NAME] + ELO_OVER_WARM_START - 1e-9
+        "elo_over_warm_start": elo[CHECKPOINT_NAME] >= elo[INITIAL_POLICY_NAME] + ELO_OVER_WARM_START - 1e-9
         and (not earlier or elo[CHECKPOINT_NAME] >= max(earlier) - ELO_UNDER_BEST_EARLIER - 1e-9),
         "monotone_in_skill": all(rate[b] >= rate[a] - MONOTONE_SLACK - 1e-9 for a, b in itertools.pairwise(SKILLS)),
         "exchange_ratio_at_least_benchmark": all(
@@ -937,7 +937,7 @@ def card_lines(report: Mapping[str, Any]) -> list[str]:
     """The progress card lines of the exam, in plain words."""
     cells = report["cells"]
     mid = round(100 * cells["policy"]["mid"]["win_rate"])
-    warm = round(100 * cells["warm_start"]["mid"]["win_rate"])
+    warm = round(100 * cells[INITIAL_POLICY_NAME]["mid"]["win_rate"])
     rating = round(report["elo"][CHECKPOINT_NAME])
     verdict = "passed" if report["passed"] else "not passed"
     return [
@@ -987,7 +987,7 @@ def run(
     if not math.isfinite(inference_p99_ms) or inference_p99_ms < 0.0:
         raise ExamError("inference_p99_ms must be a finite time of at least 0")
     earlier = dict(earlier or {})
-    reserved = {CHECKPOINT_NAME, WARM_START_NAME, BENCHMARK_NAME}
+    reserved = {CHECKPOINT_NAME, INITIAL_POLICY_NAME, BENCHMARK_NAME}
     if reserved & earlier.keys():
         raise ExamError(f"earlier checkpoints cannot be named {sorted(reserved)}")
     config = config or Level1Config(stage=LEVEL1_1V1.stage, episode_seconds=DEFAULT_SECONDS)
@@ -997,7 +997,7 @@ def run(
     damage = {s: Concentration() for s in SETTINGS_SKILLS} if config.bullet_damage else {}
     blasted = {s: BlastTally() for s in SETTINGS_SKILLS}
     try:
-        who = {"policy": policy, "warm_start": warm_start, "benchmark": benchmark}
+        who = {"policy": policy, INITIAL_POLICY_NAME: warm_start, "benchmark": benchmark}
         cells = {
             name: {
                 s: play_cell(
@@ -1036,7 +1036,7 @@ def run(
         }
         pool: dict[str, PolicyFactory] = {
             BENCHMARK_NAME: benchmark,
-            WARM_START_NAME: warm_start,
+            INITIAL_POLICY_NAME: warm_start,
             **earlier,
             CHECKPOINT_NAME: policy,
         }
