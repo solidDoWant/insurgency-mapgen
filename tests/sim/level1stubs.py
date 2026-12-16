@@ -8,11 +8,11 @@ from typing import Any
 from mapgen.sim.level1exam import GameSpec
 
 
-def per_game(stand_in: Callable[..., Any]) -> Callable[[Sequence[GameSpec]], list[Any]]:
+def per_game(stand_in: Callable[..., Any]) -> Callable[..., list[Any]]:
     """A replacement for `level1exam.play_groups` that plays each game with `stand_in`, which takes the arguments
     of `play_group`, and no simulation."""
 
-    def play(games: Sequence[GameSpec]) -> list[Any]:
+    def play(games: Sequence[GameSpec], finished: Callable[[], None] | None = None) -> list[Any]:
         out = []
         for g in games:
             extra = {
@@ -33,6 +33,8 @@ def per_game(stand_in: Callable[..., Any]) -> Callable[[Sequence[GameSpec]], lis
                     **extra,
                 )
             )
+            if finished is not None:
+                finished()
         return out
 
     return play

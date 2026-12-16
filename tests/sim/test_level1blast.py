@@ -274,9 +274,9 @@ def test_the_exam_reports_both_blast_numbers_for_the_policy_in_both_seatings(mon
     reached: list[tuple[bool, bool]] = []
     real = level1exam.play_groups
 
-    def spy(games: Any) -> Any:
+    def spy(games: Any, *rest: Any) -> Any:
         reached.extend((game.swapped, True) for game in games if game.blasts is not None)
-        return real(games)
+        return real(games, *rest)
 
     monkeypatch.setattr(level1exam, "play_groups", spy)
     config = Level1Config(stage=LEVEL1[1].stage, rounds=2, episode_seconds=2.0, live_grenades=True)
