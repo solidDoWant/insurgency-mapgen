@@ -1037,6 +1037,7 @@ LEVEL1_FIRE: Final = _level1(
         teammates=True,
         respawns=True,
         loadout_variety=True,
+        drops=True,
         explosives=replace(_LEVEL1_FEATURES.explosives, fire=True),
     ),
 )
