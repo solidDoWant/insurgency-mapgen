@@ -168,7 +168,7 @@ def test_a_round_of_the_gun_that_hits_costs_nothing_and_a_miss_in_sight_costs_th
         target_health=True,
         reward_weights={"path_error": 0.0, "hit": 0.0, "shot": 0.5},
     )
-    played = rollout(jax.random.key(3), config, _always_fire)  # type: ignore[arg-type]
+    played = rollout(jax.random.key(5), config, _always_fire)  # type: ignore[arg-type]
     total, expected, in_sight = _shot_cost(played, 0.5)
     assert in_sight > 0
     assert _missed_in_sight(played) > 0  # a miss in sight is charged

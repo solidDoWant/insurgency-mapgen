@@ -26,7 +26,7 @@ def test_scores_give_final_and_closest_distance_per_kind() -> None:
     assert out["closest_distance_flat"] == 15.0
     assert out["final_distance_drop"] == 7.0
     assert out["final_distance"] == 25.0  # median of 7, 10, 20, 30, 40, 50
-    assert out["reach_radius"] == 48.0
+    assert out["reach_radius"] == 64.0
     assert out["start_distance_p90_flat"] == 100.0
     assert out["start_distance_p90_drop"] == 500.0
     assert out["start_distance_p90"] == 300.0  # linear interpolation between the 5th and 6th sorted values

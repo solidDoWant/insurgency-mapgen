@@ -126,10 +126,10 @@ def test_a_missing_fingerprint_file_is_named_not_called_a_layout_difference(tmp_
 
 def _exam(step: int, *, reach: float, time: float, fall: float, ret: float) -> dict[str, Any]:
     policy: dict[str, float] = {"return": ret}
-    scripted: dict[str, float] = {"return": 0.0}
+    scripted: dict[str, float] = {"return": -4.0}
     for kind in ("flat", "slope", "stairs", "drop"):
-        policy |= {f"reach_rate_{kind}": reach, f"time_{kind}": time, f"fall_rate_{kind}": fall, f"episodes_{kind}": 20}
-        scripted |= {f"reach_rate_{kind}": 0.9, f"time_{kind}": 4.0, f"fall_rate_{kind}": 0.05, f"episodes_{kind}": 20}
+        policy |= {f"reach_rate_{kind}": reach, f"time_{kind}": time, f"fall_rate_{kind}": fall, f"episodes_{kind}": 64}
+        scripted |= {f"reach_rate_{kind}": 0.9, f"time_{kind}": 4.0, f"fall_rate_{kind}": 0.05, f"episodes_{kind}": 64}
     split = {"policy": policy, "scripted": scripted, "spread": dict.fromkeys(policy, 0.0)}
     return {"training": split, "holdout": split, "step": step}
 
