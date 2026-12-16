@@ -134,6 +134,7 @@ SIM_3_TESTS += tests/sim/test_screen.py
 SIM_3_TESTS += tests/sim/test_simdevice.py
 SIM_3_TESTS += tests/sim/test_stage_resume.py
 SIM_3_TESTS += tests/sim/test_step_together.py
+SIM_3_TESTS += tests/sim/test_level1games.py
 SIM_3_TESTS += tests/sim/test_walks.py
 SIM_4_TESTS :=
 SIM_4_TESTS += tests/build/test_puppet_brain.py
