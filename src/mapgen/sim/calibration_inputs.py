@@ -15,6 +15,7 @@ from typing import Any, Final
 
 import mapgen.sim as _sim_package
 from mapgen.build.rules import rule_values
+from mapgen.hashing import file_sha256
 
 STATUS_SCHEMA: Final = {"name": "sim-calibration-status", "version": 1}
 
@@ -28,7 +29,7 @@ def simulator_model_version(source: Path = SIMULATOR_SOURCE) -> str:
     digest = hashlib.sha256()
     for path in sorted(source.rglob("*.py")):
         digest.update(path.relative_to(source).as_posix().encode("utf-8") + b"\0")
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+        digest.update(bytes.fromhex(file_sha256(path)))
     return digest.hexdigest()
 
 

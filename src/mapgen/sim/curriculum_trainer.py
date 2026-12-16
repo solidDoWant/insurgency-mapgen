@@ -73,6 +73,7 @@ from pathlib import Path
 from typing import Any, Final, Protocol, runtime_checkable
 
 from mapgen.analyze.output import dumps
+from mapgen.atomic import write_bytes_atomic
 from mapgen.memory import device_memory_stats, process_memory_bytes
 from mapgen.sim import aimexam, fingerprint, level0env, positionalexam, setuptiming
 from mapgen.sim.curriculum import (
@@ -88,7 +89,7 @@ from mapgen.sim.curriculum import (
     noise_band,
     reloads_too_much,
 )
-from mapgen.sim.heartbeat import Heartbeat, write_bytes_atomic
+from mapgen.sim.heartbeat import Heartbeat
 from mapgen.sim.jaxcache import compiles_so_far
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.settings import HUMAN_LIMITS_VERSION_OFFSET
@@ -659,9 +660,7 @@ class CurriculumTrainer:
     def _save(self, env: StageEnvironment, state: Any, step: int) -> None:
         path = checkpoint_path(self.run_dir, step)
         path.parent.mkdir(exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        temporary.write_bytes(env.save(state))
-        temporary.replace(path)
+        write_bytes_atomic(path, env.save(state))
         # Only an environment that says what its checkpoint was trained against (a `FingerprintedEnvironment`:
         # level 0 and level 2) gets a sidecar.
         if isinstance(env, FingerprintedEnvironment):

@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from mapgen.atomic import write_bytes_atomic
 from mapgen.cli import main
 from mapgen.report import live, site
 from mapgen.sim import aimexam, curriculum_trainer
@@ -32,7 +33,6 @@ from mapgen.sim.curriculum_trainer import (
     request_end_stage,
 )
 from mapgen.sim.features import CurriculumStage
-from mapgen.sim.heartbeat import write_bytes_atomic
 from mapgen.sim.trainer import TrainConfig, Trainer
 
 EVERY = 2

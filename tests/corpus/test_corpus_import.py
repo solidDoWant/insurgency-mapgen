@@ -14,7 +14,8 @@ from srctools.vpk import VPK
 
 from mapgen.analyze import analyze, registered
 from mapgen.cli import main
-from mapgen.corpus.manifest import MANIFEST_NAME, read_manifest, sha256_file
+from mapgen.corpus.manifest import MANIFEST_NAME, read_manifest
+from mapgen.hashing import file_sha256
 from tests.analyze.test_prop_collision import CRATE, corpus_with_crates
 
 BOX = Path(__file__).parents[1] / "fixtures" / "fixture_box" / "fixture_box.bsp"
@@ -114,7 +115,7 @@ def test_import_writes_each_checkpoint_maps_files_and_a_manifest(tmp_path: Path)
     manifest = json.loads((out / MANIFEST_NAME).read_text())
     assert manifest["build"] == "PatchVersion 9.8.7.6"
     bsp = manifest["maps"]["alpha_coop"]["alpha_coop.bsp"]
-    assert bsp == {"size": source.stat().st_size, "sha256": sha256_file(source)}
+    assert bsp == {"size": source.stat().st_size, "sha256": file_sha256(source)}
     assert {item.map_name for item in read_manifest(out)} == {"alpha_coop", "bravo_coop"}
 
 

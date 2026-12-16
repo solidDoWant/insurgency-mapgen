@@ -24,6 +24,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.graphreach import reachable_from
 from mapgen.sim.map import SimMap, SimStage, eye_points
 
 # How far from a cache a charge destroys it, in game units.
@@ -32,12 +33,7 @@ CHARGE_RADIUS: Final = 600.0
 
 def reachable_areas(graph: nx.DiGraph[int], starts: list[int], removed: frozenset[int]) -> set[int]:
     """The areas a walk from any of `starts` reaches on `graph` without the `removed` areas."""
-    view: nx.DiGraph[int] = nx.subgraph_view(graph, filter_node=lambda n: n not in removed)
-    reached: set[int] = set()
-    for start in starts:
-        if start in view and start not in reached:
-            reached |= {start, *nx.descendants(view, start)}
-    return reached
+    return reachable_from(graph, starts, removed)
 
 
 def _stage_reach(sim: SimMap, stage: SimStage, graph: nx.DiGraph[int], mesh: CollisionMesh) -> SimStage:

@@ -12,7 +12,9 @@
 5. the `tests/ci` consistency tests, except `test_select_tests.py` (it takes minutes), when the branch changes
    `ci.yaml`, `Makefile`, `.tekton/` or `scripts/ci/`, or adds a file under `tests/`;
 6. when the branch changes a file under `src/mapgen/sim/`, the open PR's body has a `## Timings` section with a
-   measured, labelled time (skipped when there is no PR yet or the PR cannot be read).
+   measured, labelled time (skipped when there is no PR yet or the PR cannot be read);
+7. the body of the branch's open PR, when there is one: a body that says `Refs #N` with no closing keyword, lists
+   nothing under `## Not done` and has no operator step would leave its issue open with no reason.
 
 "Changed" means changed on this branch since `origin/master`, plus uncommitted and untracked files. The exit status is
 non-zero when any check fails.
@@ -70,6 +72,38 @@ def pr_body() -> tuple[str | None, str]:
     except OSError as error:
         return None, f"could not read the PR (cannot run gh): {error}"
     return read_pr_body(done.returncode, done.stdout, done.stderr)
+
+
+NOT_DONE_RE = re.compile(r"^#{1,6}[ \t]+not done[ \t]*:?[ \t]*$", re.I | re.M)
+AFTER_MERGE_RE = re.compile(r"^#{1,6}[ \t]+after merge\b[^\n]*\boperator\b[^\n]*$", re.I | re.M)
+HEADING_RE = re.compile(r"^#{1,6}[ \t]", re.M)
+NOTHING_RE = re.compile(r"[\s*_`\-.]*(nothing|none|n/a)[\s*_`.]*", re.I)
+NOTHING_NOTE_RE = re.compile(r"[\s*_`\-]*(nothing|none|n/a)[*_`]*(?=[ \t]*(?:[.;,(]|\r?\n|$))", re.I)
+REFS_RE = re.compile(r"\brefs?[ \t]*:?[ \t]*#(\d+)", re.I)
+CLOSING_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]*#(\d+)", re.I)
+
+
+def _sections(body: str, heading: "re.Pattern[str]") -> list[str]:
+    out = []
+    for m in heading.finditer(body):
+        rest = body[m.end() :]
+        nxt = HEADING_RE.search(rest)
+        out.append(rest[: nxt.start()] if nxt else rest)
+    return out
+
+
+def orphaning_refs(body: str) -> list[str]:
+    """Issue numbers a PR body names with `Refs #N` only (no closing keyword) although it lists nothing undone and has
+    no operator step: the issue would stay open after the merge with no recorded reason."""
+    refs = {n for n in REFS_RE.findall(body)} - set(CLOSING_RE.findall(body))
+    if not refs:
+        return []
+    not_done = _sections(body, NOT_DONE_RE)
+    if not not_done or not all((NOTHING_RE.fullmatch(s) or NOTHING_NOTE_RE.match(s)) for s in not_done):
+        return []
+    if any(s.strip() and not NOTHING_RE.fullmatch(s) for s in _sections(body, AFTER_MERGE_RE)):
+        return []
+    return sorted(refs, key=int)
 
 
 def git(*args: str) -> list[str]:
@@ -164,6 +198,21 @@ def main() -> int:
             results.append(("PR body has a measured `## Timings` section", ok, detail))
     else:
         results.append(("PR body has a measured `## Timings` section", True, "skipped: no src/mapgen/sim file changed"))
+
+    refs_body, refs_reason = pr_body()
+    orphans = orphaning_refs(refs_body) if refs_body else []
+    results.append(
+        (
+            "PR body closes or explains its issue",
+            not orphans,
+            (
+                f"says `Refs #{', #'.join(orphans)}` but lists nothing under `## Not done` and has no operator "
+                "step: use `Fixes #N`, or list the undone step under `## Not done`"
+                if orphans
+                else ("" if refs_body else refs_reason)
+            ),
+        )
+    )
 
     for name, ok, detail in results:
         print(f"{'PASS' if ok else 'FAIL'}: {name}" + (f" - {detail}" if detail else ""))

@@ -31,12 +31,14 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_memory_stats, process_memory_bytes
+from mapgen.sim import setuptiming, startup
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.features import CurriculumStage
-from mapgen.sim.heartbeat import FINISHED, Heartbeat, write_bytes_atomic
+from mapgen.sim.heartbeat import FINISHED, Heartbeat
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level0tables import region_hull_field
@@ -50,6 +52,7 @@ from mapgen.sim.level1pin import (
     pinned_plug,
     record_level0,
 )
+from mapgen.sim.level1team import Shipped
 from mapgen.sim.level1trainer import (
     RESUME_FILE,
     Level1InputError,
@@ -57,6 +60,7 @@ from mapgen.sim.level1trainer import (
     Level1TrainError,
     Rewards,
     TrainResult,
+    default_net,
     train,
 )
 from mapgen.sim.map import SimMap
@@ -72,6 +76,7 @@ STOPPED: Final = "stopped"
 STAGES_FILE: Final = "stages.json"
 STAGES_SCHEMA: Final = 1
 LEVEL0_KEY: Final = "level0"
+WORKERS_KEY: Final = "workers"
 STAGE_KEY: Final = "stage"
 
 
@@ -158,13 +163,43 @@ def settings_of(level1: Mapping[str, Any]) -> tuple[Level1Config, Level1TrainCon
     environment = {k: v for k, v in level1.items() if k in ENVIRONMENT_KEYS}
     if STAGE_KEY in level1:
         environment["stage"] = _stage_named(level1[STAGE_KEY])
-    rest = {k: v for k, v in level1.items() if k not in ENVIRONMENT_KEYS and k not in (LEVEL0_KEY, STAGE_KEY)}
+    rest = {
+        k: v for k, v in level1.items() if k not in ENVIRONMENT_KEYS and k not in (LEVEL0_KEY, STAGE_KEY, WORKERS_KEY)
+    }
     for name, cls in _NESTED.items():
         if name in rest:
             if not isinstance(rest[name], Mapping):
                 raise TrainerError(f"level1: {name} must be a mapping")
             rest[name] = _build(cls, rest[name])
     return _build(Level1Config, environment), _build(Level1TrainConfig, rest)
+
+
+def _shipped(level1: Level1Config, regions: list[tuple[SimMap, RegionSource]]) -> Shipped:
+    """What each worker process of a pooled run starts with."""
+    return Shipped(
+        [sim for sim, _ in regions],
+        [source.mesh for _, source in regions],
+        level1,
+        None,
+        default_net(level1),
+        explosives_enabled(level1),
+        label="level-1 training",
+    )
+
+
+def _pool_of(
+    values: Mapping[str, Any], level1: Level1Config, regions: list[tuple[SimMap, RegionSource]]
+) -> tuple[int, Shipped | None]:
+    workers = workers_of(values)
+    return workers, None if workers == 1 else _shipped(level1, regions)
+
+
+def workers_of(level1: Mapping[str, Any]) -> int:
+    """The number of processes that play the league games (the `workers` key of `level1:`; 1 plays in this process)."""
+    workers = level1.get(WORKERS_KEY, 1)
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise TrainerError(f"level1: workers must be a whole number of at least 1, not {workers!r}")
+    return workers
 
 
 def training_sources(config: TrainConfig) -> dict[str, RegionSource]:
@@ -208,7 +243,8 @@ def live_level0(plugged: LiveLevel0 | None, regions: list[tuple[Region, SimMap, 
 
     def hull_field_for(sim: SimMap) -> HullField | None:
         if id(sim) not in built:
-            built[id(sim)] = region_hull_field(*cut[id(sim)])
+            with startup.step("hull_field", cut[id(sim)][0].name):
+                built[id(sim)] = region_hull_field(*cut[id(sim)])
         return built[id(sim)]
 
     return plugged._replace(hull_field_for=hull_field_for)
@@ -230,7 +266,8 @@ def explosive_tables_for(level1: Level1Config, regions: list[tuple[SimMap, Regio
 
     def tables_for(sim: SimMap) -> ExplosiveTables:
         if id(sim) not in tables:
-            tables[id(sim)] = build_tables(sim, meshes[id(sim)] or _NO_MESH)
+            with startup.step("explosive_tables", sim.map_name):
+                tables[id(sim)] = build_tables(sim, meshes[id(sim)] or _NO_MESH)
         return tables[id(sim)]
 
     return tables_for
@@ -272,17 +309,26 @@ def _check_level0(run_dir: Path, level1: Mapping[str, Any]) -> LiveLevel0 | None
 
 
 def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.Event | None = None) -> TrainResult:
-    """Run the level-1 trainer of `run_dir/config.yaml` (a given file is copied there); SIGTERM stops it."""
+    """Run the level-1 trainer of `run_dir/config.yaml` (a given file is copied there); SIGTERM stops it. Each startup
+    step prints its seconds on stderr (`mapgen.sim.startup`) and goes to `timing.jsonl`."""
     prepare_run(run_dir, config)
+    with setuptiming.written_to(run_dir / TIMING_NAME, phase="setup", stage="level1", step=0):
+        return _train_level1(run_dir, stop)
+
+
+def _train_level1(run_dir: Path, stop: threading.Event | None) -> TrainResult:
     settings = read_config(run_dir / "config.yaml")
     if settings.curriculum != "level1":
         raise TrainerError("the config does not name curriculum: level1")
     try:
         level1, trainer_config = settings_of(settings.level1)
-        plugged = _check_level0(run_dir, settings.level1)
-        sampled = _sampled_regions(settings, trainer_config.seed)
+        with startup.step("pin_level0"):
+            plugged = _check_level0(run_dir, settings.level1)
+        with startup.step("regions", f"{settings.region_count} regions"):
+            sampled = _sampled_regions(settings, trainer_config.seed)
         regions = [(sim, source) for _, sim, source in sampled]
         tables_for = explosive_tables_for(level1, regions)
+        workers, shipped = _pool_of(settings.level1, level1, regions)
 
         stop = stop if stop is not None else threading.Event()
         (run_dir / PID_NAME).write_text(f"{os.getpid()}\n", encoding="utf-8")
@@ -319,6 +365,8 @@ def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.E
                         run_dir,
                         tables_for=tables_for,
                         level0=live_level0(plugged, sampled),
+                        workers=workers,
+                        shipped=shipped,
                         resume=resuming,
                         stop=stop,
                         after_update=updated,

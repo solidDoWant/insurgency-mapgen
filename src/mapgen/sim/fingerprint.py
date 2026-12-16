@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from mapgen.analyze.output import dumps
+from mapgen.atomic import write_bytes_atomic
 from mapgen.sim import model_versions as mv
 
 SCHEMA_NAME: Final = "checkpoint-fingerprint"
@@ -404,9 +405,7 @@ def sidecar_path(checkpoint: Path) -> Path:
 def write_sidecar(checkpoint: Path, fingerprint: Mapping[str, Any]) -> Path:
     """Write the fingerprint beside `checkpoint` and return its path."""
     path = sidecar_path(checkpoint)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_bytes(dumps(fingerprint))
-    temporary.replace(path)
+    write_bytes_atomic(path, dumps(fingerprint))
     return path
 
 

@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
 from mapgen.sim.curriculum import LEVEL1_1V1
@@ -25,6 +26,7 @@ from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.level1trainer import (
     Batch,
     Demonstrator,
+    Level1InputError,
     Level1TrainConfig,
     Level1TrainError,
     Rewards,
@@ -40,8 +42,8 @@ from mapgen.sim.level1trainer import (
     play_recorded,
     policy_factory,
     train,
+    warm_check_games,
     warm_start_ready,
-    write_atomic,
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
@@ -300,14 +302,15 @@ def test_the_resume_file_is_written_only_every_checkpoint_interval(tmp_path: Pat
 
 def test_a_write_that_fails_leaves_the_old_file_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     target = tmp_path / "checkpoints" / "x.msgpack"
-    write_atomic(target, b"old")
+    target.parent.mkdir()
+    write_bytes_atomic(target, b"old")
 
     def broken(*_args: Any, **_kwargs: Any) -> None:
         raise OSError("disk gone")
 
     monkeypatch.setattr(Path, "replace", broken)
     with pytest.raises(OSError, match="disk gone"):
-        write_atomic(target, b"new content")
+        write_bytes_atomic(target, b"new content")
     assert target.read_bytes() == b"old"
 
 
@@ -385,10 +388,24 @@ def test_a_cloning_limit_that_is_not_a_multiple_of_the_check_interval_is_refused
         _train(LEVEL1, replace(CONFIG, bc_epochs=20, bc_max_epochs=50), tmp_path)
 
 
-def test_the_default_band_is_at_least_two_standard_errors_wide() -> None:
+def test_the_default_warm_check_plays_the_games_its_band_needs() -> None:
     config = Level1TrainConfig()
-    error = (config.warm_target * (1 - config.warm_target) / config.warm_games) ** 0.5
-    assert config.warm_band >= 2 * error - 1e-9
+    assert config.warm_games == 0
+    assert config.games_per_check() == 381
+
+
+def test_a_set_warm_games_keeps_its_value() -> None:
+    assert Level1TrainConfig(warm_games=7).games_per_check() == 7
+
+
+@pytest.mark.parametrize(("target", "band", "games"), [(0.5, 0.1, 93), (0.5, 0.05, 381), (0.3, 0.05, 350)])
+def test_the_computed_games_are_the_fewest_whose_interval_fits_the_band(target: float, band: float, games: int) -> None:
+    assert warm_check_games(target, band) == games
+
+
+def test_a_warm_band_of_zero_has_no_computed_games() -> None:
+    with pytest.raises(Level1InputError, match="warm_band"):
+        Level1TrainConfig(warm_band=0.0)
 
 
 def test_a_run_resumed_after_a_failed_check_ends_in_the_state_of_an_unbroken_run(
@@ -575,3 +592,66 @@ def test_a_recorded_game_adds_its_damage_to_the_concentration_of_the_learner_in_
         totals[swapped] = total.totals
     assert totals[False].sum() > 0.0
     assert totals[True].sum() > 0.0
+
+
+def test_league_games_played_by_worker_processes_give_the_serial_runs_rollouts_and_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from mapgen.sim.level1team import Shipped  # noqa: PLC0415
+    from mapgen.sim.level1trainer import default_net  # noqa: PLC0415
+
+    # Three iterations, a checkpoint after each: the league can draw the warm start, a checkpoint and the benchmark.
+    config = replace(CONFIG, iterations=3, episodes_per_iteration=4, league=LeagueConfig(pool_size=2))
+    kept: list[Any] = []
+    original = _Trainer.absorb
+
+    def spy(self: _Trainer, steps: Any, reward: Any, ends: Any) -> None:
+        kept.append((steps, reward, ends))
+        original(self, steps, reward, ends)
+
+    monkeypatch.setattr(_Trainer, "absorb", spy)
+    shipped = Shipped([_sim()], [None], LEVEL1, None, default_net(LEVEL1), True, label="level-1 training")
+    outcomes = {}
+    for workers in (1, 2):
+        kept.clear()
+        run = tmp_path / f"w{workers}"
+        result = train(
+            [_sim()],
+            LEVEL1,
+            config,
+            run,
+            tables_for=lambda _m: _tables(),
+            workers=workers,
+            shipped=shipped if workers > 1 else None,
+        )
+        outcomes[workers] = (run, list(kept), result.episodes)
+    (serial_run, serial_rollouts, serial_episodes), (pooled_run, pooled_rollouts, pooled_episodes) = (
+        outcomes[1],
+        outcomes[2],
+    )
+    err = capsys.readouterr().err
+    assert "level-1 training iteration 2: games 4/4" in err  # two setups of two games: one line per finished game
+    assert "team exam" not in err
+    assert {e.opponent for e in serial_episodes} - {"latest"}  # a frozen opponent was met
+    assert pooled_episodes == serial_episodes
+    assert len(pooled_rollouts) == len(serial_rollouts) == 12
+    for (s_steps, s_reward, s_ends), (p_steps, p_reward, p_ends) in zip(serial_rollouts, pooled_rollouts, strict=True):
+        assert np.array_equal(p_reward, s_reward)
+        assert np.array_equal(p_ends, s_ends)
+        assert len(p_steps) == len(s_steps)
+        for p_step, s_step in zip(p_steps, s_steps, strict=True):
+            for p_field, s_field in zip(p_step, s_step, strict=True):
+                assert (p_field is None) == (s_field is None)
+                if p_field is not None:
+                    assert np.array_equal(p_field, s_field)
+    names = sorted(p.relative_to(serial_run).as_posix() for p in serial_run.rglob("*") if p.is_file())
+    for name in ("exams/league.json", "checkpoints/level1-00003.msgpack"):
+        assert name in names
+        assert (pooled_run / name).read_bytes() == (serial_run / name).read_bytes(), name
+
+
+def test_a_pool_of_no_workers_or_with_nothing_to_start_from_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(Level1TrainError, match="at least 1"):
+        train([_sim()], LEVEL1, CONFIG, tmp_path / "a", workers=0)
+    with pytest.raises(Level1TrainError, match="shipped"):
+        train([_sim()], LEVEL1, CONFIG, tmp_path / "b", workers=2)

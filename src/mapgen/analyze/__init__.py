@@ -27,9 +27,8 @@ import networkx as nx
 from mapgen.analyze import cache as output_cache
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import static_prop_models
+from mapgen.hashing import file_sha256
 from mapgen.model.bsp_file import open_bsp
-
-_CHUNK = 1 << 20
 
 # The corpus files an analyzer may read, by kind: the file name for a map.
 INPUT_FILES: Mapping[str, Callable[[str], str]] = {
@@ -180,14 +179,6 @@ REGISTRY = Registry()
 register = REGISTRY.register
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        while chunk := stream.read(_CHUNK):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def check_map_name(map_name: str) -> None:
     """Map names become directory names: refuse anything that could leave one."""
     if not _MAP_NAME.fullmatch(map_name):
@@ -258,7 +249,7 @@ class _MapRun:
 
     def _hash(self, path: Path) -> str:
         if path not in self._hashes:
-            self._hashes[path] = _sha256(path)
+            self._hashes[path] = file_sha256(path)
         return self._hashes[path]
 
     def _model_inputs(self, bsp_path: Path, models_root: Path | None) -> list[dict[str, object]]:

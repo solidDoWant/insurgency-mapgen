@@ -30,7 +30,7 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import flax.serialization
 import jax
@@ -39,7 +39,8 @@ import numpy as np
 import optax
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import fingerprint, level0order
+from mapgen.atomic import write_bytes_atomic
+from mapgen.sim import fingerprint, level0order, startup
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
@@ -56,8 +57,10 @@ from mapgen.sim.level1env import (
     Observation,
 )
 from mapgen.sim.level1exam import (
+    WILSON_Z,
     LiveLevel0,
     Outcome,
+    PlayPool,
     PolicyFactory,
     TablesFor,
     Task,
@@ -82,7 +85,7 @@ from mapgen.sim.level1heads import (
     scripted_choices,
     urgency_values,
 )
-from mapgen.sim.level1league import EpisodeResult, run_league_training
+from mapgen.sim.level1league import EpisodeResult, Games, Pair, run_league_training
 from mapgen.sim.level1learned import action_for_rows, critic_input, network_input
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
@@ -98,6 +101,11 @@ CHECKPOINT_SUFFIX: Final = ".msgpack"
 METRICS_FILE: Final = "metrics.jsonl"
 RESUME_FILE: Final = "resume.msgpack"
 SUMMARY_FILE: Final = "level1_train.json"
+
+
+if TYPE_CHECKING:
+    from mapgen.sim.level1rollouts import RolloutPool
+    from mapgen.sim.level1team import Shipped
 
 
 class Level1TrainError(ValueError):
@@ -170,11 +178,14 @@ class Level1TrainConfig:
     bc_learning_rate: float = 1e-3
     # The warm start is good enough when its win rate against the scripted policy is within `warm_band` of
     # `warm_target`. It is checked after every `bc_epochs` epochs, over `warm_games` games; cloning goes on until
-    # `bc_max_epochs` (a multiple of `bc_epochs`), and the run stops there if the band was not reached. 400 games
-    # give a standard error of 0.025 at a win rate of 0.5, so the default band of 0.05 is two standard errors wide;
-    # a policy at exactly 0.5 fails a check about 4% of the time.
+    # `bc_max_epochs` (a multiple of `bc_epochs`), and the run stops there if the band was not reached. With
+    # `warm_games` 0 the count is `warm_check_games(warm_target, warm_band)`: the fewest games whose Wilson
+    # interval, around a win rate at the target, fits inside the band. A config that sets it keeps its value.
     bc_max_epochs: int = 100
-    warm_games: int = 400
+    warm_games: int = 0
+    # Worker processes that play the games of a warm check: 0 takes as many as the host's free cores and memory
+    # allow (`startup.auto_workers`), 1 plays in this process.
+    warm_workers: int = 0
     warm_target: float = 0.5
     warm_band: float = 0.05
     # PPO: `iterations` rounds of `episodes_per_iteration` groups against the league, one update after each.
@@ -206,12 +217,50 @@ class Level1TrainConfig:
             )
         if not 0.0 <= self.gamma <= 1.0 or not 0.0 <= self.gae_lambda <= 1.0:
             raise Level1InputError("gamma and gae_lambda must be in [0, 1]")
-        if self.bc_max_epochs < self.bc_epochs or self.bc_max_epochs % self.bc_epochs or self.warm_games < 1:
+        if self.warm_workers < 0:
+            raise Level1InputError("warm_workers must be at least 0 (0: as many as the host allows)")
+        if self.bc_max_epochs < self.bc_epochs or self.bc_max_epochs % self.bc_epochs or self.warm_games < 0:
             raise Level1InputError(
-                "bc_max_epochs must be a multiple of bc_epochs (at least one) and warm_games at least 1"
+                "bc_max_epochs must be a multiple of bc_epochs (at least one) and warm_games at least 0"
             )
         if not 0.0 <= self.warm_target <= 1.0 or self.warm_band < 0.0:
             raise Level1InputError("warm_target must be in [0, 1] and warm_band at least 0")
+        if self.warm_games == 0 and not 0.0 < self.warm_band < 1.0:
+            raise Level1InputError("warm_games 0 computes the count from warm_band, which must be in (0, 1)")
+
+    def games_per_check(self) -> int:
+        """The games of one warm check: `warm_games`, or the count the band needs when that is 0."""
+        return self.warm_games or warm_check_games(self.warm_target, self.warm_band)
+
+
+def _wilson_edges(rate: float, games: int, z: float) -> tuple[float, float]:
+    denominator = 1.0 + z * z / games
+    centre = rate + z * z / (2.0 * games)
+    spread = z * math.sqrt(rate * (1.0 - rate) / games + z * z / (4.0 * games * games))
+    return (centre - spread) / denominator, (centre + spread) / denominator
+
+
+def warm_check_games(target: float, band: float, z: float = WILSON_Z) -> int:
+    """The fewest games for which the Wilson interval (at `z`, the confidence of the exams) of a win rate that
+    sits at `target` lies inside `target` plus or minus `band`: a policy exactly on target is then decided
+    to be inside the band, and one at the edge of the band is decided to be at or beyond it. Depends only on the
+    two numbers; no game is played to find it."""
+
+    def decides(games: int) -> bool:
+        low, high = _wilson_edges(target, games, z)
+        return target - low <= band + 1e-9 and high - target <= band + 1e-9
+
+    top = 1
+    while not decides(top):
+        top *= 2
+    bottom = top // 2
+    while top - bottom > 1:
+        middle = (bottom + top) // 2
+        if decides(middle):
+            top = middle
+        else:
+            bottom = middle
+    return top
 
 
 def warm_start_ready(win_rate: float, target: float, band: float) -> bool:
@@ -717,18 +766,10 @@ def params_bytes(params: Any) -> bytes:
     return bytes(flax.serialization.to_bytes(jax.tree.map(np.asarray, params)))
 
 
-def write_atomic(path: Path, data: bytes) -> None:
-    """Write `data` to a temporary file beside `path`, then rename it over `path`: a reader (or a run that is killed
-    mid-write) sees the old file or the new one, never half of it."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f"{path.name}.tmp")
-    temp.write_bytes(data)
-    temp.replace(path)
-
-
 def save_params(path: Path, params: Any) -> None:
     """Write the network weights (a checkpoint holds nothing else)."""
-    write_atomic(path, params_bytes(params))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_bytes_atomic(path, params_bytes(params))
 
 
 def load_params(path: Path) -> Any:
@@ -827,6 +868,9 @@ class _Trainer:
         # The distinct setups of the iteration being played: each is one seat-swapped pair.
         self.setups: set[tuple[Any, ...]] = set()
         self.damage = Concentration()  # the damage of the games since the last update
+        # With worker processes: the pool that plays the games and the regions its pairs index.
+        self.rollouts: RolloutPool | None = None
+        self.regions: Sequence[SimMap] = ()
 
     def record(self, line: dict[str, Any]) -> None:
         self.log.append(line)
@@ -869,7 +913,8 @@ class _Trainer:
             "league": json.dumps(league.state(), sort_keys=True),
             "level0": json.dumps(self.level0, sort_keys=True),
         }
-        write_atomic(self.run_dir / RESUME_FILE, bytes(flax.serialization.msgpack_serialize(data)))
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        write_bytes_atomic(self.run_dir / RESUME_FILE, bytes(flax.serialization.msgpack_serialize(data)))
 
     def load_resume(self, league: League) -> int:
         """Restore a run from `RESUME_FILE`. Returns the first iteration to play; the warm start's flag and epoch and
@@ -949,19 +994,20 @@ class _Trainer:
         batches: list[Batch] = []
         for group in range(cfg.bc_groups):
             sim_map, tasks, gseed = group_inputs(regions, self.level1, group, cfg.seed + 1)
-            *_, steps, reward, ends = play_recorded(
-                sim_map,
-                self.level1,
-                Demonstrator,
-                scripted_benchmark,
-                tasks,
-                Level1Episode(self._knobs(gseed), settings),
-                gseed,
-                tables_for(sim_map),
-                cfg.rewards,
-                gamma=cfg.gamma,
-                level0=level0,
-            )
+            with startup.step("demonstrations", f"group {group + 1} of {cfg.bc_groups}"):
+                *_, steps, reward, ends = play_recorded(
+                    sim_map,
+                    self.level1,
+                    Demonstrator,
+                    scripted_benchmark,
+                    tasks,
+                    Level1Episode(self._knobs(gseed), settings),
+                    gseed,
+                    tables_for(sim_map),
+                    cfg.rewards,
+                    gamma=cfg.gamma,
+                    level0=level0,
+                )
             batches.append(
                 _stack(
                     steps, np.zeros_like(np.stack([x.value for x in steps])), _returns(steps, reward, cfg.gamma, ends)
@@ -985,15 +1031,17 @@ class _Trainer:
         begin = self.bc_epoch
         while True:
             # Clone up to the next check, then play the warm start against the scripted policy.
-            for epoch in range(begin, (begin // cfg.bc_epochs + 1) * cfg.bc_epochs):
-                if stop is not None and stop.is_set():
-                    self.bc_epoch = epoch
-                    self.save_resume(league, state)
-                    return False
-                self.params, state, logged = _update(self.net, _bc_loss, optimizer, cfg, self.params, state, jb)
-                self.record({"phase": "bc", "step": epoch, **{k: float(v) for k, v in logged.items()}})
+            with startup.step("clone", f"epochs {begin} to {(begin // cfg.bc_epochs + 1) * cfg.bc_epochs}"):
+                for epoch in range(begin, (begin // cfg.bc_epochs + 1) * cfg.bc_epochs):
+                    if stop is not None and stop.is_set():
+                        self.bc_epoch = epoch
+                        self.save_resume(league, state)
+                        return False
+                    self.params, state, logged = _update(self.net, _bc_loss, optimizer, cfg, self.params, state, jb)
+                    self.record({"phase": "bc", "step": epoch, **{k: float(v) for k, v in logged.items()}})
             begin = epoch = (begin // cfg.bc_epochs + 1) * cfg.bc_epochs
-            rate, games = self.warm_win_rate(regions, tables_for, settings, level0)
+            with startup.step("warm_check", f"epoch {epoch}"):
+                rate, games = self.warm_win_rate(regions, tables_for, settings, level0)
             ready = warm_start_ready(rate, cfg.warm_target, cfg.warm_band)
             self.record({"phase": "warm_check", "step": epoch, "win_rate": rate, "games": games, "ready": ready})
             if ready:
@@ -1023,10 +1071,15 @@ class _Trainer:
             scripted_benchmark,
             skill="mid",
             settings=settings,
-            games=self.cfg.warm_games,
+            games=self.cfg.games_per_check(),
             seed=self.cfg.seed + 4,
             tables_for=tables_for,
             level0=level0,
+            pool=PlayPool(
+                self.cfg.warm_workers or startup.auto_workers(),
+                functools.partial(policy_factory, jax.device_get(self.params), self.net),
+                scripted_benchmark,
+            ),
         )
         return float(cell["win_rate"]), int(cell["games"])
 
@@ -1075,9 +1128,28 @@ class _Trainer:
             gamma=self.cfg.gamma,
             level0=level0,
         )
+        self.absorb(steps, reward, ends)
+        return score, kills, deaths
+
+    def absorb(self, steps: list[Step], reward: np.ndarray[Any, Any], ends: np.ndarray[Any, Any]) -> None:
+        """Keep one game's rollout for the next update."""
         adv, target = _advantages(steps, reward, self.cfg, ends)
         self.pending.append(_stack(steps, adv, target))
-        return score, kills, deaths
+
+    def play_pairs(self, iteration: int, params: Any, pairs: Sequence[Pair]) -> list[tuple[Games, Games]]:
+        """The games of `pairs` played by the worker processes and kept as `play` keeps them, in the serial order."""
+        assert self.rollouts is not None
+        out: list[tuple[Games, Games]] = []
+        for pair, games in zip(pairs, self.rollouts.play(iteration, params, self.pool, pairs), strict=True):
+            self.setups.add((id(self.regions[pair.region]), pair.seed, *pair.tasks))
+            scored: list[Games] = []
+            for game in games:
+                self.absorb(game.steps, game.reward, game.ends)
+                if game.damage is not None:
+                    self.damage.totals += game.damage
+                scored.append((game.score, game.kills, game.deaths))
+            out.append((scored[0], scored[1]))
+        return out
 
     def learner(self, _iteration: int) -> Any:
         return self.params
@@ -1125,6 +1197,45 @@ class TrainResult:
     stopped: bool = False
 
 
+def _check_net(level1: Level1Config, net: AreaNet) -> None:
+    if (
+        level1.heads != net.action_heads
+        or (level1.urgency and not net.urgency)
+        or (level1.heads and level1.contract) != net.pickup
+    ):
+        raise Level1TrainError(
+            "Level1Config.heads, urgency and contract must match the network's heads, urgency and pickup head"
+        )
+
+
+def _check_workers(workers: int, shipped: Shipped | None, level0: LiveLevel0 | None) -> None:
+    if workers < 1:
+        raise Level1InputError(f"workers must be at least 1, not {workers}")
+    if workers > 1 and shipped is None:
+        raise Level1InputError("a pool of workers needs `shipped`, what each worker is started with")
+    if workers > 1 and level0 is not None:
+        raise Level1InputError("workers above 1 do not play over a pinned level 0 yet: set workers to 1")
+
+
+def _start_pool(workers: int, shipped: Shipped | None, config: Level1TrainConfig, warm: Any) -> RolloutPool | None:
+    """The pool that plays the league games, or None to play them in this process."""
+    if workers == 1 or shipped is None:
+        return None
+    from mapgen.sim.level1rollouts import RolloutPool  # noqa: PLC0415
+
+    return RolloutPool(workers, shipped, train_seed=config.seed, rewards=config.rewards, gamma=config.gamma, warm=warm)
+
+
+def default_net(level1: Level1Config) -> AreaNet:
+    """The network that `train` builds for `level1` when it is given none."""
+    return AreaNet(
+        urgency=level1.urgency,
+        action_heads=level1.heads,
+        pickup=level1.heads and level1.contract,
+        critic_width=level1.critic_width(),
+    )
+
+
 def _head_layers(net: AreaNet) -> list[str]:
     """The names of the output layers that `net`'s switches add to the plain network."""
     if net.action_heads:
@@ -1169,6 +1280,8 @@ def train(
     after_update: Callable[[int], None] | None = None,
     on_training: Callable[[int], None] | None = None,
     level0: LiveLevel0 | None = None,
+    workers: int = 1,
+    shipped: Shipped | None = None,
 ) -> TrainResult:
     """Warm-start from the scripted policy, then train with PPO against the league, on `regions`.
 
@@ -1186,22 +1299,16 @@ def train(
     once the warm start is over, before the PPO iterations, with the number of updates already done (non-zero when
     resuming). A `level0` plays the learners' team through the motor in the warm start, its checks and
     every league game (none: the batch's own walk). Each checkpoint's fingerprint file and the resume file record
-    which level 0 that is (`level0_identity`); a resume over another level 0 raises `Level1InputError`."""
+    which level 0 that is (`level0_identity`); a resume over another level 0 raises `Level1InputError`.
+
+    With `workers` above 1 the games of each PPO iteration are played by that many `spawn` processes
+    (`level1rollouts.RolloutPool`), started with `shipped` (the regions, their meshes, the config and the network, as
+    `level1team.Shipped`). The rollouts, rewards, results and `exams/league.json` are the serial run's, byte for byte.
+    The warm start and its checks stay in this process, and a pinned `level0` is not yet supported with workers."""
     _check_inputs(regions, level1, run_dir, resume)
-    net = net or AreaNet(
-        urgency=level1.urgency,
-        action_heads=level1.heads,
-        pickup=level1.heads and level1.contract,
-        critic_width=level1.critic_width(),
-    )
-    if (
-        level1.heads != net.action_heads
-        or (level1.urgency and not net.urgency)
-        or (level1.heads and level1.contract) != net.pickup
-    ):
-        raise Level1TrainError(
-            "Level1Config.heads, urgency and contract must match the network's heads, urgency and pickup head"
-        )
+    _check_workers(workers, shipped, level0)
+    net = net or default_net(level1)
+    _check_net(level1, net)
     if run_dir is not None:
         (run_dir / CHECKPOINT_DIR).mkdir(parents=True, exist_ok=True)
     trainer = _Trainer(config, level1, run_dir, net, level0)
@@ -1225,27 +1332,34 @@ def train(
     members = {WARM_START_NAME: policy_factory(warm, trainer.net), BENCHMARK_NAME: scripted_benchmark}
     if on_training is not None:
         on_training(start)
-    episodes = run_league_training(
-        league,
-        regions,
-        level1,
-        trainer.learner,
-        lambda params: policy_factory(params, trainer.net),
-        members,
-        iterations=config.iterations,
-        episodes_per_iteration=config.episodes_per_iteration,
-        checkpoint_every=config.checkpoint_every,
-        seed=config.seed,
-        run_dir=run_dir,
-        settings=settings,
-        tables_for=tables_for,
-        level0=level0,
-        play=trainer.play,
-        start=start,
-        checkpoint_params=trainer.pool,
-        after_iteration=lambda iteration, held: _finish(trainer, league, iteration, held, after_update),
-        stop=stop,
-    )
+    pool = _start_pool(workers, shipped, config, warm)
+    trainer.rollouts, trainer.regions = pool, regions
+    try:
+        episodes = run_league_training(
+            league,
+            regions,
+            level1,
+            trainer.learner,
+            lambda params: policy_factory(params, trainer.net),
+            members,
+            iterations=config.iterations,
+            episodes_per_iteration=config.episodes_per_iteration,
+            checkpoint_every=config.checkpoint_every,
+            seed=config.seed,
+            run_dir=run_dir,
+            settings=settings,
+            tables_for=tables_for,
+            level0=level0,
+            play=trainer.play,
+            start=start,
+            checkpoint_params=trainer.pool,
+            after_iteration=lambda iteration, held: _finish(trainer, league, iteration, held, after_update),
+            stop=stop,
+            play_pairs=trainer.play_pairs if pool is not None else None,
+        )
+    finally:
+        if pool is not None:
+            pool.close()
     if trainer.done < config.iterations - 1:
         trainer.save_resume(league)
         return TrainResult(trainer.params, warm, episodes, trainer.log, stopped=True)

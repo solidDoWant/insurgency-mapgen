@@ -18,6 +18,8 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Final
 
+from mapgen.atomic import write_text_atomic
+
 HEARTBEAT_NAME: Final = "heartbeat.json"
 STARTS_NAME: Final = "starts.jsonl"
 PAUSE_NAME: Final = "paused.json"
@@ -35,17 +37,8 @@ PHASE_WORDS: Final = {
 }
 
 
-def write_bytes_atomic(path: Path, data: bytes) -> None:
-    """Write a file so a reader sees the old or the new content, never a half-written one."""
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_bytes(data)
-    temporary.replace(path)
-
-
 def _write(path: Path, document: dict[str, Any]) -> None:
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(document, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    write_text_atomic(path, json.dumps(document, sort_keys=True, indent=2) + "\n")
 
 
 def _read(path: Path) -> dict[str, Any] | None:

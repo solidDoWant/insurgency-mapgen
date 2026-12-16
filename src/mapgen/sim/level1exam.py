@@ -42,7 +42,10 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Callable, Mapping, Sequence
+import multiprocessing
+import sys
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple
@@ -50,6 +53,7 @@ from typing import Any, Final, Literal, NamedTuple
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.sim import startup
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.elo import BENCHMARK_NAME, EloPool
 from mapgen.sim.explosives import ExplosiveTables
@@ -74,6 +78,7 @@ from mapgen.sim.level1order import URGENCY_STREAM, GoalOrder
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
+from mapgen.workerpool import worker_pool
 
 SCHEMA_NAME: Final = "level1_exam"
 SCHEMA_VERSION: Final = 8
@@ -440,6 +445,93 @@ def group_inputs(
     return sim_map, tasks, int(rng.integers(2**31 - 1))
 
 
+@dataclass(frozen=True)
+class PlayPool:
+    """How `play_cell` spreads its groups over spawned worker processes: `workers` of them, each rebuilding the
+    learner with `learner_maker()` and playing against `other` (a module-level function, so that it pickles). The
+    tables and the hull fields go to the workers with each group; the observation tallies (`observed`,
+    `concentrated`, `blasts`) are not collected there, so `play_cell` plays a call that asks for them in this
+    process, as does a call with a level 0 that has no pinned checkpoint to load again."""
+
+    workers: int
+    learner_maker: Callable[[], PolicyFactory]
+    other: PolicyFactory
+
+
+# What each worker holds, set once when it starts.
+_WORKER: dict[str, Any] = {}
+
+
+def _start_play_worker(  # noqa: PLR0917
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    pool: PlayPool,
+    skill: str,
+    settings: GameSettings,
+    seed: int,
+    checkpoint: Mapping[str, str] | None,
+) -> None:
+    _WORKER.update(
+        regions=regions, config=config, learner=pool.learner_maker(), other=pool.other, skill=skill,
+        settings=settings, seed=seed, checkpoint=checkpoint,
+    )  # fmt: skip
+
+
+def _play_group_in_worker(
+    group: int, tables: ExplosiveTables | None, fields: Mapping[int, HullField | None] | None
+) -> list[tuple[float, float, float]]:
+    w = _WORKER
+    level0 = None
+    if w["checkpoint"] is not None:
+        from mapgen.sim.level1pin import played_level0  # noqa: PLC0415 - only a pinned level 0 needs it
+
+        by_map = {id(w["regions"][i]): f for i, f in (fields or {}).items()}
+        level0 = played_level0(w["checkpoint"])._replace(hull_field_for=lambda sim: by_map.get(id(sim)))
+    return _play_seats(
+        group, w["regions"], w["config"], w["learner"], w["other"], w["skill"], w["settings"], w["seed"],
+        lambda _sim: tables, {} if level0 is None else {"level0": level0},
+    )  # fmt: skip
+
+
+def _play_seats(  # noqa: PLR0917
+    group: int,
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    learner: PolicyFactory,
+    other: PolicyFactory,
+    skill: str,
+    settings: GameSettings,
+    seed: int,
+    tables_for: TablesFor,
+    extra: Mapping[str, Any],
+) -> list[tuple[float, float, float]]:
+    """The score, kills and deaths of one group of rounds, once for each seating, in the order they are played."""
+    sim_map, tasks, group_seed = group_inputs(regions, config, group, seed)
+    learners, opponents = config.team_sizes()
+    seats = []
+    for swapped in (False, True):
+        # The knobs are those of the seats in order; the skill setting is the learner's, whichever seat it has.
+        mine, theirs = (
+            skill_knobs(skill, opponents if swapped else learners, group_seed),
+            skill_knobs("mid", learners if swapped else opponents, group_seed + 1),
+        )
+        knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
+        score, k, d = play_group(
+            sim_map,
+            config,
+            learner,
+            other,
+            tasks,
+            Level1Episode(knobs, settings),
+            group_seed,
+            tables_for(sim_map),
+            swapped=swapped,
+            **extra,
+        )
+        seats.append((float(score.sum()), float(k.sum()), float(d.sum())))
+    return seats
+
+
 def play_cell(
     regions: Sequence[SimMap],
     config: Level1Config,
@@ -455,16 +547,34 @@ def play_cell(
     concentrated: Concentration | None = None,
     blasts: BlastTally | None = None,
     level0: LiveLevel0 | None = None,
+    pool: PlayPool | None = None,
 ) -> dict[str, float]:
     """At least `games` games of `learner` against `other` at a skill setting: win points, games, kills and deaths.
     Each setup is played as a pair, once with each seating, so the games come in twos of `rounds` rounds.
-    `observed` collects the exam observations of the learner's rounds, `concentrated` their damage."""
+    `observed` collects the exam observations of the learner's rounds, `concentrated` their damage.
+
+    With a `pool` of two or more workers the groups are played in worker processes and added up in group order, the
+    order of the serial loop, so the result is the same bytes; `learner` and `other` are then not called here (the
+    pool names them again for the workers)."""
     rounds = config.rounds
     points = kills = deaths = 0.0
-    played = 0
-    for group in range(math.ceil(games / (2 * rounds))):
-        sim_map, tasks, group_seed = group_inputs(regions, config, group, seed)
-        learners, opponents = config.team_sizes()
+    groups = math.ceil(games / (2 * rounds))
+    ticker = startup.Ticker("games played")
+    results: Iterator[list[tuple[float, float, float]]]
+    serial_reason = None
+    if observed or concentrated or blasts:
+        serial_reason = "the call collects exam tallies"
+    elif level0 is not None and level0.checkpoint is None:
+        serial_reason = "its level 0 has no pinned checkpoint for a worker to load"
+    if pool is not None and pool.workers > 1 and groups > 1 and serial_reason is not None:
+        print(
+            f"mapgen: {groups} groups play in this process, not in {pool.workers} workers: {serial_reason}",
+            file=sys.stderr,
+            flush=True,
+        )
+    if pool is not None and pool.workers > 1 and groups > 1 and serial_reason is None:
+        results = _pooled_groups(regions, config, pool, skill, settings, seed, tables_for, level0, groups)
+    else:
         extra: dict[str, Any] = {}
         if observed is not None:
             extra["observed"] = observed
@@ -474,28 +584,17 @@ def play_cell(
             extra["blasts"] = blasts
         if level0 is not None:
             extra["level0"] = level0
-        for swapped in (False, True):
-            # The knobs are those of the seats in order; the skill setting is the learner's, whichever seat it has.
-            mine, theirs = (
-                skill_knobs(skill, opponents if swapped else learners, group_seed),
-                skill_knobs("mid", learners if swapped else opponents, group_seed + 1),
-            )
-            knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
-            score, k, d = play_group(
-                sim_map,
-                config,
-                learner,
-                other,
-                tasks,
-                Level1Episode(knobs, settings),
-                group_seed,
-                tables_for(sim_map),
-                swapped=swapped,
-                **extra,
-            )
-            points += float(score.sum())
-            kills += float(k.sum())
-            deaths += float(d.sum())
+        results = (
+            _play_seats(g, regions, config, learner, other, skill, settings, seed, tables_for, extra)
+            for g in range(groups)
+        )
+    played = 0
+    for group, seats in enumerate(results):
+        ticker(group * 2 * rounds, groups * 2 * rounds)
+        for score, k, d in seats:
+            points += score
+            kills += k
+            deaths += d
             played += rounds
     return {
         "games": float(played),
@@ -506,6 +605,39 @@ def play_cell(
         "deaths": deaths,
         "exchange_ratio": kills / max(deaths, 1.0),
     }
+
+
+def _pooled_groups(  # noqa: PLR0917
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    pool: PlayPool,
+    skill: str,
+    settings: GameSettings,
+    seed: int,
+    tables_for: TablesFor,
+    level0: LiveLevel0 | None,
+    groups: int,
+) -> Iterator[list[tuple[float, float, float]]]:
+    """The seats of each group, in group order, played by `pool.workers` spawned processes (closed when the
+    iterator ends or is dropped)."""
+    checkpoint = None if level0 is None else level0.checkpoint
+    index = {id(sim): i for i, sim in enumerate(regions)}
+    jobs = []
+    for group in range(groups):
+        sim_map = group_inputs(regions, config, group, seed)[0]
+        field = None if level0 is None else {index[id(sim_map)]: level0.hull_field_for(sim_map)}
+        jobs.append((group, tables_for(sim_map), field))
+    context = multiprocessing.get_context("spawn")
+    with worker_pool(
+        ProcessPoolExecutor,
+        max_workers=min(pool.workers, groups),
+        mp_context=context,
+        initializer=_start_play_worker,
+        initargs=(regions, config, pool, skill, settings, seed, checkpoint),
+    ) as executor:
+        futures = [executor.submit(_play_group_in_worker, *job) for job in jobs]
+        for future in futures:
+            yield future.result()
 
 
 def setup_balance(
