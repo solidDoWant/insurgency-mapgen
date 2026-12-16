@@ -2178,6 +2178,8 @@ class Trainer:
     def _score(self, played: level0env.Rollout) -> dict[str, float]:
         result = level0env.scores(played, self.env.dt)
         result["return"] = float(np.mean(episode_returns(played)))
+        if self.config.stage == "movement":
+            result.update(level0env.reward_breakdown(played, self._reward_weights(), self.env.dt))
         return {name: round(value, 4) for name, value in sorted(result.items())}
 
     @property
