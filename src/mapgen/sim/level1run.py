@@ -31,12 +31,13 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_memory_stats, process_memory_bytes
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.features import CurriculumStage
-from mapgen.sim.heartbeat import FINISHED, Heartbeat, write_bytes_atomic
+from mapgen.sim.heartbeat import FINISHED, Heartbeat
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level0tables import region_hull_field

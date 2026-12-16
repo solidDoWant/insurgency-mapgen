@@ -25,6 +25,7 @@ from typing import Final
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.stats import median
 from mapgen.workerpool import die_with_parent
 from mapgen_trace import HumanTrace, TraceError, load_trace
 from mapgen_trace.parquet import COPY_SUFFIX, SUFFIXES, is_parquet, prefix_of
@@ -326,7 +327,8 @@ def _group_report(totals: GroupTotals) -> dict[str, object]:
 
 
 def _median(values: npt.NDArray[np.float64]) -> float:
-    return float(np.median(values)) if len(values) else math.nan
+    middle = median(values.tolist())
+    return math.nan if middle is None else float(middle)
 
 
 def overlap(a: Iterable[Sequence[float]], b: Iterable[Sequence[float]]) -> float | None:

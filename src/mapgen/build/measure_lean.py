@@ -33,6 +33,8 @@ import statistics
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from mapgen.stats import median
+
 # Player stances as the game numbers them (m_iCurrentStance): standing, crouched, prone.
 STANCES = (0, 1, 2)
 LEANS = ("left", "none", "right")
@@ -108,10 +110,6 @@ class _LeanTry:
         return max(shifts) > MOVED_UNITS
 
 
-def _median(values: list[float]) -> float | None:
-    return statistics.median(values) if values else None
-
-
 def _yes_no(flags: list[bool]) -> str:
     return "yes" if all(flags) else "no" if not any(flags) else "mixed"
 
@@ -139,11 +137,11 @@ class Lean:
                 counted = [t for t in tries if t.shot] if key.startswith("shot") else tries
                 if key == "head_dy":
                     counted = [t for t in tries if t.head]
-                row[key] = _median([t.shifts[key] for t in counted])
+                row[key] = median([t.shifts[key] for t in counted])
             row["lean_type"] = sorted({t.lean_type for t in tries})
             row["desired"] = sorted({t.desired for t in tries})
             row["amount"] = statistics.median(t.amount for t in tries)
-            ticks = _median([float(t.ticks) for t in tries if t.ticks >= 0])
+            ticks = median([float(t.ticks) for t in tries if t.ticks >= 0])
             row["ticks"] = None if ticks is None else ticks if ticks % 1 else int(ticks)
             out.append(row)
         return out

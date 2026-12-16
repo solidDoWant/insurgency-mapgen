@@ -21,6 +21,7 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.stats import quantile
 
 SCHEMA_NAME: Final = "sim_infer_bench"
 SCHEMA_VERSION: Final = 4
@@ -62,7 +63,9 @@ def pin_cpu() -> None:
 
 
 def _percentile(samples: list[float], q: float) -> float:
-    return float(np.percentile(np.asarray(samples), q))
+    result = quantile(samples, q / 100.0)
+    assert result is not None
+    return result
 
 
 def _time(call: Any, repetitions: int) -> list[float]:

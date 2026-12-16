@@ -28,6 +28,8 @@ import statistics
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from mapgen.stats import median
+
 KINDS = ("light", "flash")
 # The lit areas of the fixture map, by name.
 AREAS = ("bright", "dark", "medium")
@@ -68,10 +70,6 @@ def _positive(fields: Mapping[str, str], key: str, high: float) -> float:
     if value <= 0.0:
         raise LightError(f"{key} must be above 0: {fields[key]!r}")
     return value
-
-
-def _median(values: list[float]) -> float | None:
-    return statistics.median(values) if values else None
 
 
 def _yes_no(flags: list[bool]) -> str:
@@ -139,7 +137,7 @@ class Light:
                 "tries": len(tries),
                 "shot": _yes_no([t.seconds is not None for t in tries]),
                 "shot_share": sum(t.seconds is not None for t in tries) / len(tries),
-                "first_shot": _median([t.seconds for t in tries if t.seconds is not None]),
+                "first_shot": median([t.seconds for t in tries if t.seconds is not None]),
                 "distance": statistics.median(t.distance for t in tries),
                 "watch": max(t.watch for t in tries),
             }

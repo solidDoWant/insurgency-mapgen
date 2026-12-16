@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
 from mapgen.sim.curriculum import LEVEL1_1V1
@@ -41,7 +42,6 @@ from mapgen.sim.level1trainer import (
     policy_factory,
     train,
     warm_start_ready,
-    write_atomic,
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
@@ -300,14 +300,15 @@ def test_the_resume_file_is_written_only_every_checkpoint_interval(tmp_path: Pat
 
 def test_a_write_that_fails_leaves_the_old_file_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     target = tmp_path / "checkpoints" / "x.msgpack"
-    write_atomic(target, b"old")
+    target.parent.mkdir()
+    write_bytes_atomic(target, b"old")
 
     def broken(*_args: Any, **_kwargs: Any) -> None:
         raise OSError("disk gone")
 
     monkeypatch.setattr(Path, "replace", broken)
     with pytest.raises(OSError, match="disk gone"):
-        write_atomic(target, b"new content")
+        write_bytes_atomic(target, b"new content")
     assert target.read_bytes() == b"old"
 
 

@@ -24,6 +24,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.graphreach import reachable_from
 from mapgen.model.nav import NavMesh
 
 Vec3 = tuple[float, float, float]
@@ -59,12 +60,7 @@ class ZoneSafety:
 
 def enemy_reachable(graph: nx.DiGraph[int], enemy_areas: Iterable[int], blocked: Collection[int]) -> set[int]:
     """Areas reachable from the enemy's spawn areas without entering a blocked area."""
-    open_graph = graph.subgraph(set(graph.nodes) - set(blocked))
-    reached: set[int] = set()
-    for start in sorted(enemy_areas):
-        if start in open_graph and start not in reached:
-            reached |= nx.descendants(open_graph, start) | {start}
-    return reached
+    return reachable_from(graph, enemy_areas, blocked)
 
 
 def shortest_walk(

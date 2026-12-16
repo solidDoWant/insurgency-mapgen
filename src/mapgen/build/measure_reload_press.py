@@ -33,9 +33,10 @@ over the tries in which the thing happened, and null without one. The reader wor
 from __future__ import annotations
 
 import math
-import statistics
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+
+from mapgen.stats import median
 
 KINDS = ("reload_fire", "reload_throw", "sprint_throw", "sprint_reload")
 _COMMON = ("map", "uid", "weapon")
@@ -94,8 +95,7 @@ def _name(fields: Mapping[str, str], key: str) -> str:
 
 def _median(values: list[float]) -> float | None:
     """The median of the values that are set (not -1), or None without one."""
-    kept = [v for v in values if v >= 0.0]
-    return statistics.median(kept) if kept else None
+    return median(v for v in values if v >= 0.0)
 
 
 def _outcome(active: float, ended: bool, in_reload: bool) -> str:
