@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import jax
 import numpy as np
 import pytest
 from flax import serialization
@@ -452,14 +453,19 @@ def test_the_exam_of_a_checkpoint_plays_its_elo_games_in_workers_with_a_maker_fo
 
     def spy(*args: Any, **kwargs: Any) -> Any:
         seen.update(workers=kwargs["elo_workers"], names=sorted(kwargs["elo_makers"]))
+        seen["params"] = {n: m.args[0] for n, m in kwargs["elo_makers"].items() if hasattr(m, "args") and m.args}
         return small(*args, **kwargs)
 
     checkpoint = _trained_run(tmp_path)
     monkeypatch.setattr(level1exam, "run", spy)
     level2pin.examine_level1(checkpoint)
-    assert seen == {"workers": 2, "names": ["checkpoint", "scripted_benchmark", "warm_start"]}
+    assert (seen["workers"], seen["names"]) == (2, ["checkpoint", "initial_policy", "scripted_benchmark"])
+    # The pool's initial policy is the seeded initialization, not the trained checkpoint.
+    trained, initial = (jax.tree.leaves(seen["params"][n]) for n in ("checkpoint", "initial_policy"))
+    assert len(trained) == len(initial)
+    assert any(not np.array_equal(a, b) for a, b in zip(trained, initial, strict=True))
     report = json.loads((tmp_path / "exams" / level1exam.RESULTS_NAME).read_text(encoding="utf-8"))
-    assert set(report["elo"]) == {"checkpoint", "scripted_benchmark", "warm_start"}
+    assert set(report["elo"]) == {"checkpoint", "scripted_benchmark", "initial_policy"}
 
 
 def _pinned_level0_run(folder: Path, level0: Path) -> Path:

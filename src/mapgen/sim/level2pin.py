@@ -188,7 +188,7 @@ def examine_level1(checkpoint: Path) -> list[str]:
 
     from mapgen.sim import level1exam, startup  # noqa: PLC0415
     from mapgen.sim.elo import BENCHMARK_NAME  # noqa: PLC0415
-    from mapgen.sim.league import WARM_START_NAME  # noqa: PLC0415
+    from mapgen.sim.league import INITIAL_POLICY_NAME  # noqa: PLC0415
     from mapgen.sim.level1areanet import AreaNet  # noqa: PLC0415
     from mapgen.sim.level1exam import CHECKPOINT_NAME  # noqa: PLC0415
     from mapgen.sim.level1run import explosive_tables_for, settings_of, training_sources  # noqa: PLC0415
@@ -228,7 +228,7 @@ def examine_level1(checkpoint: Path) -> list[str]:
         # A worker rebuilds each policy of the Elo pool from these; the benchmark is a plain function.
         makers = {
             CHECKPOINT_NAME: functools.partial(policy_factory, params, net),
-            WARM_START_NAME: functools.partial(policy_factory, warm_params, net),
+            INITIAL_POLICY_NAME: functools.partial(policy_factory, warm_params, net),
             BENCHMARK_NAME: functools.partial(_the, level1exam.scripted_benchmark),
         }
         report = level1exam.run(

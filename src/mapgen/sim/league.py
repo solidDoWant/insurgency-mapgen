@@ -26,7 +26,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim.elo import BENCHMARK_NAME
 
 SELF_PLAY: Final = "latest"
-WARM_START_NAME: Final = "warm_start"
+INITIAL_POLICY_NAME: Final = "initial_policy"
 SCHEMA_VERSION: Final = 1
 FLOOR: Final = 0.05
 # The 4090 has 24 GiB; the league may use at most this much of it for the parameters of the pool.
@@ -82,11 +82,11 @@ class League:
     @property
     def past_members(self) -> tuple[str, ...]:
         """The warm start (fixed) and the checkpoints."""
-        return (WARM_START_NAME, *self._checkpoints)
+        return (INITIAL_POLICY_NAME, *self._checkpoints)
 
     def add_checkpoint(self, name: str) -> None:
         """Add a checkpoint; the oldest leaves when the pool is full."""
-        if name in (SELF_PLAY, BENCHMARK_NAME, WARM_START_NAME) or name in self._checkpoints:
+        if name in (SELF_PLAY, BENCHMARK_NAME, INITIAL_POLICY_NAME) or name in self._checkpoints:
             raise LeagueError(f"{name!r} cannot join the pool")
         self._checkpoints.append(name)
         while len(self._checkpoints) > self.config.pool_size:
@@ -105,7 +105,7 @@ class League:
         """Record `(score, games)` of the current policy against each member at a training step."""
         row: dict[str, float] = {}
         for member, (score, games) in sorted(results.items()):
-            if member not in (BENCHMARK_NAME, WARM_START_NAME) and member not in self._checkpoints:
+            if member not in (BENCHMARK_NAME, INITIAL_POLICY_NAME) and member not in self._checkpoints:
                 raise LeagueError(f"{member!r} is not in the pool")
             if games < 1 or not 0.0 <= score <= games:
                 raise LeagueError(f"score {score} is not possible in {games} games")
