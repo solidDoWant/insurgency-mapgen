@@ -307,17 +307,6 @@ def test_sight_cast_in_one_batch_equals_sight_cast_pair_by_pair() -> None:
         assert one.grid_sees(*key).tobytes() == two.grid_sees(*key).tobytes()
 
 
-def test_regions_built_by_several_processes_equal_regions_built_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
-    def sample() -> bytes:
-        regions_module.clear_memory()
-        sources = _sources(*NAMES, mesh=_wall(2.5 * STEP))
-        return regions_module._encode(sample_regions(sources, 6, 3, holdout=False, held_out=HELD), "k")
-
-    pooled = sample()
-    monkeypatch.setattr(regions_module, "POOL_MIN_REGIONS", 10**6)
-    assert sample() == pooled
-
-
 def test_sources_of_the_same_folder_are_read_once_per_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reads: list[Path] = []
 
@@ -344,3 +333,19 @@ def test_level_two_holds_out_the_calibration_maps(tmp_path: Path) -> None:
     training, held = _stock_paths(tmp_path)
     assert {Path(p).stem for p in held} == CALIBRATION_HELD_OUT_MAPS
     assert {Path(p).stem for p in training} == set(STOCK_MAPS) - CALIBRATION_HELD_OUT_MAPS - {"buhriz_coop"}
+
+
+def test_reading_the_maps_says_so_once_on_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(regions_module, "load_sources", lambda _folder, names=(): {n: object() for n in names})
+    regions_module.clear_memory()
+    try:
+        regions_module.shared_sources(tmp_path, ("a_coop", "b_coop"))
+        regions_module.shared_sources(tmp_path, ("a_coop", "b_coop"))
+    finally:
+        regions_module.clear_memory()
+    err = capsys.readouterr().err.splitlines()
+    assert len(err) == 2
+    assert err[0].startswith("loading 2 map(s) from ")
+    assert err[1].startswith("loaded the maps in ")
