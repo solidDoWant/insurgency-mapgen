@@ -38,7 +38,8 @@ _NOISE: Final = replace(DEFAULT_AMMO_NOISE, under_fire=0.0)
 
 def launcher_values(row: str) -> dict[str, float]:
     """The numbers level 0 plays a launcher with, from its row of the launcher table: ``switch_time`` and
-    ``reload_time`` (seconds), ``spread_angle`` (degrees) and ``rounds`` (clips given at spawn and carried, at
+    ``reload_time`` (seconds), ``switch_out_time`` (seconds to put the launcher away; ``switch_time`` brings it
+    out), ``spread_angle`` (degrees) and ``rounds`` (clips given at spawn and carried, at
     least one). The switch and reload times are the measured `timing` of the row (the "in" switch time; a single-use
     launcher has no reload, so its `reload_time` is 0 and never used, as it has no spare round). What a row has not
     measured, and the spread, are its interim values until a live run measures them."""
@@ -53,6 +54,8 @@ def launcher_values(row: str) -> dict[str, float]:
         held = min(held, int(rounds["clips_max"]["value"]))
     timing = {name: cell for name, cell in entry["timing"].items() if "value" in cell}
     values = {name: float(cell["value"]) for name, cell in {**entry["interim"], **timing}.items()}
+    # A row with no put-away time of its own puts the launcher away in the time it takes to bring it out.
+    values.setdefault("switch_out_time", values["switch_time"])
     if entry["timing"].get("reload_time", {}).get("single_use"):
         values["reload_time"] = 0.0
     return {
@@ -116,13 +119,15 @@ def initial(gun: Gun, batch: int) -> tuple[GunTables, dict[str, Any]]:
 def with_launcher(g: dict[str, Any], row: str) -> dict[str, Any]:
     """`g` with a launcher in hand: the launcher is drawn at the start, so it waits its switch time before the
     first shot. The state holds the switch time, so `tick` charges it for each later switch too."""
-    switch = launcher_values(row)["switch_time"]
+    values = launcher_values(row)
+    switch = values["switch_time"]
     batch = g["wait"].shape[0]
     return {
         **g,
         "wait": jnp.full_like(g["wait"], switch),
         "out": jnp.ones((batch, 1), jnp.bool_),
         "switch_seconds": jnp.full((batch, 1), switch, jnp.float32),
+        "switch_out_seconds": jnp.full((batch, 1), values["switch_out_time"], jnp.float32),
         # Seconds of the switch still to run: the bot sees that a switch is under way, as it sees its own gun.
         "switch_left": jnp.full((batch, 1), switch, jnp.float32),
     }
@@ -173,7 +178,12 @@ def tick(
     launcher = "out" in g
     if launcher:
         # The gun the state of `gun_tick` knows; the launcher keys ride along unchanged.
-        extra = {"out": g["out"], "switch_seconds": g["switch_seconds"], "switch_left": g["switch_left"]}
+        extra = {
+            "out": g["out"],
+            "switch_seconds": g["switch_seconds"],
+            "switch_out_seconds": g["switch_out_seconds"],
+            "switch_left": g["switch_left"],
+        }
         g = {k: v for k, v in g.items() if k not in extra}
         was_out = extra["out"][0]
         wanted = was_out if switch is None else jnp.asarray(switch)
@@ -209,12 +219,14 @@ def tick(
         frozen = {k: jnp.where(was_out, kept[k], g.get(k, kept[k])) for k in kept}
         frozen["wait"] = jnp.where(was_out, kept["wait"], jnp.maximum(g["wait"] - TICK, 0.0))
         changed = wanted != was_out
-        switch_seconds = extra["switch_seconds"][0]
+        # Putting it away (it was out) takes the holster time; bringing it out takes the draw time.
+        switch_seconds = jnp.where(was_out, extra["switch_out_seconds"][0], extra["switch_seconds"][0])
         kept = {
             **frozen,
             "wait": jnp.where(changed, jnp.maximum(frozen["wait"], switch_seconds), frozen["wait"]),
             "out": jnp.where(changed, ~extra["out"], extra["out"]),
             "switch_seconds": extra["switch_seconds"],
+            "switch_out_seconds": extra["switch_out_seconds"],
             "switch_left": jnp.where(changed, switch_seconds, jnp.maximum(extra["switch_left"][0] - TICK, 0.0))[None],
         }
         shots = jnp.where(was_out, shots, 0)

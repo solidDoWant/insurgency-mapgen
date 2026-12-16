@@ -105,6 +105,13 @@
           "single_use": true,
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater"
         },
+        "switch_out_time": {
+          "note": "the launcher has no put-away animation of its own: back to the rifle costs the rifle's draw",
+          "source": "operator measurement of the first-draw view-model animation of weapon_m4a1, operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "stand_in": true,
+          "unit": "seconds",
+          "value": 2.25
+        },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
@@ -247,6 +254,11 @@
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 2.806
+        },
+        "switch_out_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "unit": "seconds",
+          "value": 0.788
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.788 s",
@@ -394,6 +406,11 @@
           "unit": "seconds",
           "value": 3.867
         },
+        "switch_out_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "unit": "seconds",
+          "value": 0.889
+        },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
@@ -535,6 +552,11 @@
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 3.867
+        },
+        "switch_out_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "unit": "seconds",
+          "value": 0.889
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
@@ -712,6 +734,11 @@
           "unit": "seconds",
           "value": 3.867
         },
+        "switch_out_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "unit": "seconds",
+          "value": 0.889
+        },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
@@ -839,6 +866,11 @@
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 2.806
+        },
+        "switch_out_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "unit": "seconds",
+          "value": 0.788
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.788 s",
@@ -971,6 +1003,11 @@
           "unit": "seconds",
           "value": 3.867
         },
+        "switch_out_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "unit": "seconds",
+          "value": 0.889
+        },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
@@ -1097,6 +1134,11 @@
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 3.867
+        },
+        "switch_out_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "unit": "seconds",
+          "value": 0.889
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
@@ -1242,6 +1284,13 @@
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 4.6
+        },
+        "switch_out_time": {
+          "note": "the launcher has no put-away animation of its own: back to the rifle costs the rifle's draw",
+          "source": "operator measurement of the first-draw view-model animation of weapon_m4a1, operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "stand_in": true,
+          "unit": "seconds",
+          "value": 2.25
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
@@ -1420,6 +1469,13 @@
           "unit": "seconds",
           "value": 4.6
         },
+        "switch_out_time": {
+          "note": "the launcher has no put-away animation of its own: back to the rifle costs the rifle's draw",
+          "source": "operator measurement of the first-draw view-model animation of weapon_m4a1, operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "stand_in": true,
+          "unit": "seconds",
+          "value": 2.25
+        },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
@@ -1551,6 +1607,13 @@
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 4.6
+        },
+        "switch_out_time": {
+          "note": "the launcher has no put-away animation of its own: back to the rifle costs the rifle's draw",
+          "source": "operator measurement of the first-draw view-model animation of weapon_m4a1, operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "stand_in": true,
+          "unit": "seconds",
+          "value": 2.25
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
@@ -1694,6 +1757,11 @@
           "unit": "seconds",
           "value": 6.06
         },
+        "switch_out_time": {
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "unit": "seconds",
+          "value": 4.328
+        },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 4.328 s (2.361 s when the launcher is empty)",
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
@@ -1807,6 +1875,13 @@
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 4.8
+        },
+        "switch_out_time": {
+          "note": "the launcher has no put-away animation of its own: back to the rifle costs the rifle's draw",
+          "source": "operator measurement of the first-draw view-model animation of weapon_m4a1, operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
+          "stand_in": true,
+          "unit": "seconds",
+          "value": 2.25
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",

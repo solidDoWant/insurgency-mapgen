@@ -126,13 +126,45 @@ def test_switching_away_stops_fire_and_switching_back_charges_the_time(monkeypat
     assert abs((after - back_at) / 10 - switch) <= 0.1 + 1e-6
 
 
+def _switching_steps(config: Level0Config, away_at: int, back_at: int) -> tuple[int, int]:
+    """How many steps the bot sees a switch under way after the launcher is asked away at `away_at`, and after it
+    is asked back at `back_at` (the launcher is out and settled at both)."""
+    state, obs = reset(jax.random.key(3), config)
+    putting_away = bringing_out = 0
+    for k in range(STEPS):
+        action = scripted_policy(obs, jax.random.key(k))
+        want_out = jnp.full_like(action.fire, not away_at <= k < back_at)
+        result = step(state, action._replace(switch=want_out))
+        state, obs = result.state, result.observation
+        under_way = bool(np.all(obs.launcher_switching))
+        putting_away += under_way and away_at <= k < back_at
+        bringing_out += under_way and k >= back_at
+    return putting_away, bringing_out
+
+
+def test_putting_the_launcher_away_takes_its_holster_time_not_its_draw_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Draw 0.5 s, holster 2.0 s: far enough apart that a one-time model cannot pass.
+    _with_table(monkeypatch, UNDERBARREL, switch_time=0.5, switch_out_time=2.0)
+    putting_away, bringing_out = _switching_steps(_config(UNDERBARREL), 20, 60)
+    assert abs(putting_away - 20) <= 1
+    assert abs(bringing_out - 5) <= 1
+
+
+def test_a_row_with_no_holster_time_uses_its_draw_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = load_table()
+    del table[UNDERBARREL]["timing"]["switch_out_time"]
+    monkeypatch.setattr(level0guns, "load_table", lambda: table)
+    monkeypatch.setattr(level0env, "_RESETS", {})
+    assert level0guns.launcher_values(UNDERBARREL)["switch_out_time"] == _entry(UNDERBARREL, "switch_time")
+
+
 def _with_table(monkeypatch: pytest.MonkeyPatch, row: str, **edits: Any) -> None:
     table = load_table()
     entry = table[row]
     for name, value in edits.items():
         if name == "spread_angle":
             entry["interim"][name]["value"] = value
-        elif name == "reload_time":
+        elif name in ("reload_time", "switch_time", "switch_out_time"):
             entry["timing"][name]["value"] = value
         else:
             entry["rounds"][name] = {"value": value}
