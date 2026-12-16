@@ -22,6 +22,10 @@ from tests import compile_budget
 
 pytest_plugins = ["tests.worker_exit"]
 
+# The warm check of a trainer test plays in the test process unless the test names workers: the default would take
+# every free core of the host.
+os.environ.setdefault("MAPGEN_WARM_WORKERS", "1")
+
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_finish(session: pytest.Session) -> None:

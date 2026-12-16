@@ -39,7 +39,7 @@ import numpy as np
 import optax
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import fingerprint, level0order
+from mapgen.sim import fingerprint, level0order, startup
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
@@ -56,8 +56,10 @@ from mapgen.sim.level1env import (
     Observation,
 )
 from mapgen.sim.level1exam import (
+    WILSON_Z,
     LiveLevel0,
     Outcome,
+    PlayPool,
     PolicyFactory,
     TablesFor,
     Task,
@@ -170,11 +172,14 @@ class Level1TrainConfig:
     bc_learning_rate: float = 1e-3
     # The warm start is good enough when its win rate against the scripted policy is within `warm_band` of
     # `warm_target`. It is checked after every `bc_epochs` epochs, over `warm_games` games; cloning goes on until
-    # `bc_max_epochs` (a multiple of `bc_epochs`), and the run stops there if the band was not reached. 400 games
-    # give a standard error of 0.025 at a win rate of 0.5, so the default band of 0.05 is two standard errors wide;
-    # a policy at exactly 0.5 fails a check about 4% of the time.
+    # `bc_max_epochs` (a multiple of `bc_epochs`), and the run stops there if the band was not reached. With
+    # `warm_games` 0 the count is `warm_check_games(warm_target, warm_band)`: the fewest games whose Wilson
+    # interval, around a win rate at the target, fits inside the band. A config that sets it keeps its value.
     bc_max_epochs: int = 100
-    warm_games: int = 400
+    warm_games: int = 0
+    # Worker processes that play the games of a warm check: 0 takes as many as the host's free cores and memory
+    # allow (`startup.auto_workers`), 1 plays in this process.
+    warm_workers: int = 0
     warm_target: float = 0.5
     warm_band: float = 0.05
     # PPO: `iterations` rounds of `episodes_per_iteration` groups against the league, one update after each.
@@ -206,12 +211,50 @@ class Level1TrainConfig:
             )
         if not 0.0 <= self.gamma <= 1.0 or not 0.0 <= self.gae_lambda <= 1.0:
             raise Level1InputError("gamma and gae_lambda must be in [0, 1]")
-        if self.bc_max_epochs < self.bc_epochs or self.bc_max_epochs % self.bc_epochs or self.warm_games < 1:
+        if self.warm_workers < 0:
+            raise Level1InputError("warm_workers must be at least 0 (0: as many as the host allows)")
+        if self.bc_max_epochs < self.bc_epochs or self.bc_max_epochs % self.bc_epochs or self.warm_games < 0:
             raise Level1InputError(
-                "bc_max_epochs must be a multiple of bc_epochs (at least one) and warm_games at least 1"
+                "bc_max_epochs must be a multiple of bc_epochs (at least one) and warm_games at least 0"
             )
         if not 0.0 <= self.warm_target <= 1.0 or self.warm_band < 0.0:
             raise Level1InputError("warm_target must be in [0, 1] and warm_band at least 0")
+        if self.warm_games == 0 and not 0.0 < self.warm_band < 1.0:
+            raise Level1InputError("warm_games 0 computes the count from warm_band, which must be in (0, 1)")
+
+    def games_per_check(self) -> int:
+        """The games of one warm check: `warm_games`, or the count the band needs when that is 0."""
+        return self.warm_games or warm_check_games(self.warm_target, self.warm_band)
+
+
+def _wilson_edges(rate: float, games: int, z: float) -> tuple[float, float]:
+    denominator = 1.0 + z * z / games
+    centre = rate + z * z / (2.0 * games)
+    spread = z * math.sqrt(rate * (1.0 - rate) / games + z * z / (4.0 * games * games))
+    return (centre - spread) / denominator, (centre + spread) / denominator
+
+
+def warm_check_games(target: float, band: float, z: float = WILSON_Z) -> int:
+    """The fewest games for which the Wilson interval (at `z`, the confidence of the exams) of a win rate that
+    sits at `target` lies inside `target` plus or minus `band`: a policy exactly on target is then decided
+    to be inside the band, and one at the edge of the band is decided to be at or beyond it. Depends only on the
+    two numbers; no game is played to find it."""
+
+    def decides(games: int) -> bool:
+        low, high = _wilson_edges(target, games, z)
+        return target - low <= band + 1e-9 and high - target <= band + 1e-9
+
+    top = 1
+    while not decides(top):
+        top *= 2
+    bottom = top // 2
+    while top - bottom > 1:
+        middle = (bottom + top) // 2
+        if decides(middle):
+            top = middle
+        else:
+            bottom = middle
+    return top
 
 
 def warm_start_ready(win_rate: float, target: float, band: float) -> bool:
@@ -949,19 +992,20 @@ class _Trainer:
         batches: list[Batch] = []
         for group in range(cfg.bc_groups):
             sim_map, tasks, gseed = group_inputs(regions, self.level1, group, cfg.seed + 1)
-            *_, steps, reward, ends = play_recorded(
-                sim_map,
-                self.level1,
-                Demonstrator,
-                scripted_benchmark,
-                tasks,
-                Level1Episode(self._knobs(gseed), settings),
-                gseed,
-                tables_for(sim_map),
-                cfg.rewards,
-                gamma=cfg.gamma,
-                level0=level0,
-            )
+            with startup.step("demonstrations", f"group {group + 1} of {cfg.bc_groups}"):
+                *_, steps, reward, ends = play_recorded(
+                    sim_map,
+                    self.level1,
+                    Demonstrator,
+                    scripted_benchmark,
+                    tasks,
+                    Level1Episode(self._knobs(gseed), settings),
+                    gseed,
+                    tables_for(sim_map),
+                    cfg.rewards,
+                    gamma=cfg.gamma,
+                    level0=level0,
+                )
             batches.append(
                 _stack(
                     steps, np.zeros_like(np.stack([x.value for x in steps])), _returns(steps, reward, cfg.gamma, ends)
@@ -985,15 +1029,17 @@ class _Trainer:
         begin = self.bc_epoch
         while True:
             # Clone up to the next check, then play the warm start against the scripted policy.
-            for epoch in range(begin, (begin // cfg.bc_epochs + 1) * cfg.bc_epochs):
-                if stop is not None and stop.is_set():
-                    self.bc_epoch = epoch
-                    self.save_resume(league, state)
-                    return False
-                self.params, state, logged = _update(self.net, _bc_loss, optimizer, cfg, self.params, state, jb)
-                self.record({"phase": "bc", "step": epoch, **{k: float(v) for k, v in logged.items()}})
+            with startup.step("clone", f"epochs {begin} to {(begin // cfg.bc_epochs + 1) * cfg.bc_epochs}"):
+                for epoch in range(begin, (begin // cfg.bc_epochs + 1) * cfg.bc_epochs):
+                    if stop is not None and stop.is_set():
+                        self.bc_epoch = epoch
+                        self.save_resume(league, state)
+                        return False
+                    self.params, state, logged = _update(self.net, _bc_loss, optimizer, cfg, self.params, state, jb)
+                    self.record({"phase": "bc", "step": epoch, **{k: float(v) for k, v in logged.items()}})
             begin = epoch = (begin // cfg.bc_epochs + 1) * cfg.bc_epochs
-            rate, games = self.warm_win_rate(regions, tables_for, settings, level0)
+            with startup.step("warm_check", f"epoch {epoch}"):
+                rate, games = self.warm_win_rate(regions, tables_for, settings, level0)
             ready = warm_start_ready(rate, cfg.warm_target, cfg.warm_band)
             self.record({"phase": "warm_check", "step": epoch, "win_rate": rate, "games": games, "ready": ready})
             if ready:
@@ -1023,10 +1069,15 @@ class _Trainer:
             scripted_benchmark,
             skill="mid",
             settings=settings,
-            games=self.cfg.warm_games,
+            games=self.cfg.games_per_check(),
             seed=self.cfg.seed + 4,
             tables_for=tables_for,
             level0=level0,
+            pool=PlayPool(
+                self.cfg.warm_workers or startup.auto_workers(),
+                functools.partial(policy_factory, jax.device_get(self.params), self.net),
+                scripted_benchmark,
+            ),
         )
         return float(cell["win_rate"]), int(cell["games"])
 
