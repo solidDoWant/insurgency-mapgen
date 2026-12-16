@@ -327,6 +327,9 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
     does not. With `exam_rewards` off the shooting stages keep the earlier reward."""
     weights = {
         "path_error": config.reward_path_error,
+        # The move-and-shoot stage grades the route by its outcome: arrival (`goal`) and each second outside the
+        # route's corridor, charged at the same per-second weight the path term used.
+        "off_route": config.reward_path_error,
         "hit": config.reward_hit,
         "goal": config.reward_goal,
         "time": config.reward_time,

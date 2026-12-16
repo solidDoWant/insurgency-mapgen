@@ -34,7 +34,7 @@ RULE_TERMS = {
     "reach_rate": ("goal", "time"),
     "time": ("time",),
     "fall_rate": ("fall",),
-    "path_error": ("path_error",),
+    "path_error": ("path_error", "off_route"),
     "fire_on_target": ("shot",),
     "bad_reload_seconds": ("bad_reload",),
     "exposed_seconds": ("exposed",),
@@ -367,3 +367,31 @@ def test_no_exam_charges_the_skill_scaled_miss_cost(tmp_path: Path, share: float
     for holdout in (False, True):
         assert trainer._split_env(holdout=holdout).reward_weights.get("miss_extra", 0.0) == 0.0
     assert stage_reward_weights(trainer.config, LEVEL0_AIM.name)["miss_extra"] == 0.0
+
+
+OFF_ROUTE = replace(SMALL, episode_seconds=4.0, reward_weights={"path_error": 0.0, "hit": 0.0, "off_route": 0.5})
+
+
+def _walk_away(obs: Observation, key: jax.Array) -> Any:
+    return scripted_policy(obs, key)._replace(move_point=2.0 * obs.position - obs.waypoint)
+
+
+def test_the_off_route_term_charges_only_the_seconds_spent_outside_the_routes_areas() -> None:
+    on = np.asarray(rollout(jax.random.key(5), OFF_ROUTE, scripted_policy).rewards)
+    off = np.asarray(rollout(jax.random.key(5), OFF_ROUTE, _walk_away).rewards)
+    assert on.sum() == 0.0  # following the route, however closely, is never charged
+    # Each charge is a whole number of steps at the weight per second.
+    steps = -off.sum(axis=0) / (0.5 * OFF_ROUTE.dt)
+    assert np.allclose(steps, np.round(steps), atol=1e-3)
+    assert steps.max() > 0
+
+
+def test_the_move_and_shoot_stage_grades_the_route_by_arrival_and_time_off_it() -> None:
+    weights = stage_reward_weights(TrainConfig(orders=True, exam_rewards=True), LEVEL0_MOVE_AND_SHOOT.name)
+    assert weights["path_error"] == 0.0
+    assert weights["off_route"] > 0.0
+    assert weights["goal"] > 0.0
+    for stage in (LEVEL0_MOVEMENT, LEVEL0_AIM):
+        assert (
+            stage_reward_weights(TrainConfig(orders=True, exam_rewards=True), stage.name).get("off_route", 0.0) == 0.0
+        )

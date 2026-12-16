@@ -169,6 +169,7 @@ NEEDLESS_RELOAD_WEIGHT: Final = 4.0
 # Reward terms in the order of `Level0State.weights`. A term that lasts (path_error, time, fall, exposed, bad_reload)
 # is a weight per second, scaled by the step length once where the reward is summed (with `orders` `time` is instead
 # the step's share of `ideal_seconds`); goal, hit and shot pay events.
+# `off_route` is a weight per second spent outside the route's corridor: the areas the route passes through.
 # Only the first two are required; the rest default to 0.
 REWARD_TERMS: Final = (
     "path_error",
@@ -181,6 +182,7 @@ REWARD_TERMS: Final = (
     "bad_reload",
     "miss_extra",
     "pickup_done",
+    "off_route",
 )
 # An episode is playable when the target is in sight from the scripted route for at least this share of the steps.
 MIN_SIGHT_SHARE: Final = 0.3
@@ -2253,6 +2255,13 @@ def _path_reward(state: Level0State, path_error: Any, reached_now: Any) -> Any:
     return state.path_paid - paid + jnp.where(reached_now & state.ends_at_goal, paid, 0.0)
 
 
+def _off_route(state: Level0State, position: jax.Array) -> Any:
+    """Whether `position` is outside the route's corridor: the walkable areas the route passes through (the area of
+    each route point), a fact of the map rather than a width."""
+    corridor = jax.vmap(lambda point: area_of(state, point))(state.route)
+    return ~jnp.any(corridor == area_of(state, position))
+
+
 def _shot_cost(state: Level0State, fired: Any) -> Any:
     """The rounds the `shot` term charges: all of them, but with an order only those fired while it says fire = no
     (under fire = yes accuracy is paid through `hit`)."""
@@ -2396,6 +2405,7 @@ def _play_step(
         * (~hit).astype(jnp.float32)
         - state.weights[8] * (applied.fire if shots is None else shots).astype(jnp.float32) * (~hit).astype(jnp.float32)
         + state.weights[9] * _picks_up(state, learner, time).astype(jnp.float32)
+        - state.weights[10] * state.dt * _off_route(state, learner.position).astype(jnp.float32)
     )
     if shots is not None:
         reward = reward - state.weights[7] * jnp.where(seen, charged, 0.0).astype(jnp.float32)

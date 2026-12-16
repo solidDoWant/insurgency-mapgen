@@ -235,12 +235,7 @@ TRACK_AND_HOLD_FIRE = (
 # A pair where today's reward does not yet pay the scripted policy more. The test stays strict, so the day the
 # reward is fixed it fails as "unexpectedly passed" and the mark goes.
 KNOWN_TO_FAIL = {
-    ("move-and-shoot", "hesitate"): (
-        "standing idle every other second spares the path and shot costs it would pay moving and firing, and "
-        "the hits it gives up are worth less"
-    ),
     ("aim", "track the route and hold fire"): TRACK_AND_HOLD_FIRE,
-    ("move-and-shoot", "track the route and hold fire"): TRACK_AND_HOLD_FIRE,
     ("aim", "fire continuously"): (
         "the aim shot cost and the skill-scaled miss cost stay small next to the hits a spray lands, so spraying "
         "out-earns waiting for the aim to settle"

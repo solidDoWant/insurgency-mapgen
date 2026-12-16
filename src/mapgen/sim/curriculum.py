@@ -868,14 +868,16 @@ LEVEL0_POSITIONAL: Final = _level0(
 )
 # The reward terms (`mapgen.sim.level0env.REWARD_TERMS`) each level-0 sub-stage trains with, by stage name: a term
 # for what each of its exam rules checks. Hits for the hit rates; goal and time for the reach rates (and the time
-# to goal); the path term for the path error; a shot cost for firing only on target; a cost for each badly timed
+# to goal); the path term for the path error (the move-and-shoot stage grades the route by its outcome instead:
+# `goal` for arrival and `off_route` for each second outside the route's corridor);
+# a shot cost for firing only on target; a cost for each badly timed
 # gun step for the reload rule; a cost for each second in the target's sight for the exposed seconds. The weights
 # are config keys (`mapgen.sim.trainer.TrainConfig`, `reward_<term>`). With `orders` the tactic terms drop out
 # (`stage_reward_terms`).
 STAGE_REWARD_TERMS: Final = {
     LEVEL0_MOVEMENT.name: ("path_error", "goal", "time", "fall"),
     LEVEL0_AIM.name: ("path_error", "hit", "goal", "time", "shot", "miss_extra"),
-    LEVEL0_MOVE_AND_SHOOT.name: ("path_error", "hit", "goal", "time", "shot", "bad_reload"),
+    LEVEL0_MOVE_AND_SHOOT.name: ("off_route", "hit", "goal", "time", "shot", "bad_reload"),
     LEVEL0_POSITIONAL.name: ("hit", "exposed", "shot"),
 }
 
