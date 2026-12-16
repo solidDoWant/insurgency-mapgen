@@ -46,6 +46,7 @@ These keys in `level1:` control the gate:
 - `bc_epochs` is the number of cloning epochs between two checks.
 - `bc_max_epochs` is the most cloning epochs that the run trains before it gives up.
 - `warm_games` is the number of games in each check.
+- `warm_workers` is the number of worker processes that play the games of a check (default 1: no workers). Each worker holds its own copy of the region maps, the network and the compiled game, so set it from the free memory of the host. The result is the same for any number of workers. A check takes about 1/N of the time with N workers, until the GPU or the CPU cores are full. The run prints a progress line every 30 seconds during a check.
 - `warm_target` is the win rate that the warm start must be near.
 - `warm_band` is how far from `warm_target` the win rate can be. The edge counts as inside.
 

@@ -58,6 +58,7 @@ from mapgen.sim.level1env import (
 from mapgen.sim.level1exam import (
     LiveLevel0,
     Outcome,
+    PlayPool,
     PolicyFactory,
     TablesFor,
     Task,
@@ -175,6 +176,8 @@ class Level1TrainConfig:
     # a policy at exactly 0.5 fails a check about 4% of the time.
     bc_max_epochs: int = 100
     warm_games: int = 400
+    # Worker processes that play the games of a warm check (1: in this process).
+    warm_workers: int = 1
     warm_target: float = 0.5
     warm_band: float = 0.05
     # PPO: `iterations` rounds of `episodes_per_iteration` groups against the league, one update after each.
@@ -206,6 +209,8 @@ class Level1TrainConfig:
             )
         if not 0.0 <= self.gamma <= 1.0 or not 0.0 <= self.gae_lambda <= 1.0:
             raise Level1InputError("gamma and gae_lambda must be in [0, 1]")
+        if self.warm_workers < 1:
+            raise Level1InputError("warm_workers must be at least 1")
         if self.bc_max_epochs < self.bc_epochs or self.bc_max_epochs % self.bc_epochs or self.warm_games < 1:
             raise Level1InputError(
                 "bc_max_epochs must be a multiple of bc_epochs (at least one) and warm_games at least 1"
@@ -1030,6 +1035,11 @@ class _Trainer:
             seed=self.cfg.seed + 4,
             tables_for=tables_for,
             level0=level0,
+            pool=PlayPool(
+                self.cfg.warm_workers,
+                functools.partial(policy_factory, jax.device_get(self.params), self.net),
+                scripted_benchmark,
+            ),
         )
         return float(cell["win_rate"]), int(cell["games"])
 

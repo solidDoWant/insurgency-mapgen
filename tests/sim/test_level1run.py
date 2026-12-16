@@ -520,3 +520,20 @@ def test_the_stage_key_selects_a_level1_stage_and_the_team_sizes_follow() -> Non
 def test_an_unknown_stage_name_is_refused(name: object) -> None:
     with pytest.raises(TrainerError, match="unknown stage"):
         level1run.settings_of({"stage": name})
+
+
+def test_a_warm_check_over_two_workers_gives_the_files_of_one_process(tmp_path: Path) -> None:
+    runs = {}
+    for workers in (1, 2):
+        path = _config(tmp_path / f"workers{workers}")
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["level1"].update({"warm_games": 8, "warm_workers": workers})
+        path.write_text(json.dumps(document), encoding="utf-8")
+        assert main(["sim", "train", "--config", str(path)]) == 0
+        runs[workers] = _files(tmp_path / f"workers{workers}")
+    one, two = runs[1], runs[2]
+    checks = [line for line in one["metrics.jsonl"].splitlines() if b'"warm_check"' in line]
+    assert checks
+    for name in one:
+        if name != "level1_train.json":
+            assert one[name] == two[name], name

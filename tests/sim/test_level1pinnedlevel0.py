@@ -15,7 +15,7 @@ import pytest
 from flax import serialization
 
 from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
-from mapgen.sim import explosives, fingerprint, level1run
+from mapgen.sim import explosives, fingerprint, level1exam, level1run
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level0hook import frozen_level0, scripted_level0
 from mapgen.sim.level0io import GAUSSIAN
@@ -298,3 +298,32 @@ def test_a_level1_checkpoint_fingerprint_holds_the_fingerprint_of_its_pinned_lev
         for path in paths:
             below = (fingerprint.read_sidecar(path) or {})["models"]["level0"]
             assert below == (fingerprint.read_sidecar(spec.path) if level0 is not None else "scripted"), path
+
+
+def _benchmark_factory() -> Any:
+    return level1exam.scripted_benchmark
+
+
+def test_two_workers_play_a_check_over_the_pinned_level0_as_one_process_does(tmp_path: Path) -> None:
+    regions = _regions()
+    live = level1run.live_level0(_pinned(tmp_path, 1.0), regions)
+    assert live is not None
+    level1 = _config(0, opponents="goals", bullet_damage=True, area_rows=6)
+    tables = {id(sim): explosives.build_tables(sim, _mesh(source)) for _, sim, source in regions}
+
+    def check(workers: int) -> dict[str, float]:
+        return level1exam.play_cell(
+            [sim for _, sim, _ in regions],
+            level1,
+            level1exam.scripted_benchmark,
+            level1exam.scripted_benchmark,
+            skill="mid",
+            settings=level1.settings,
+            games=4 * level1.rounds,
+            seed=7,
+            tables_for=lambda sim: tables[id(sim)],
+            level0=live,
+            pool=level1exam.PlayPool(workers, _benchmark_factory, level1exam.scripted_benchmark),
+        )
+
+    assert check(2) == check(1)
