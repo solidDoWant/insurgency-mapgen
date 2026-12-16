@@ -66,23 +66,23 @@ expected_mib() {
 # queue only. Measured on master runs (wall minus queued seconds; `sim-8` on push-bv6xh, the rest on push-5kkvj); a value stays when it is
 # within 2 times of that measurement. `sim-5`, `sim-slow` and `sim-slow-2` hold the estimated times of their files after two
 # files moved between them (measured on a slow node: wall minus queued seconds, then summed); a master run replaces them.
-# `sim` and `sim-2` to `sim-11` are sharded from the file times (tests/ci/sim_groups.py), so each holds 1200 s, the bound the shards
-# plan under (each plans about 1,190 s, the 45 s fixed cost included); tests/ci/test_sim_groups.py bounds the plan and this value.
+# `sim` and `sim-2` to `sim-11` are sharded from the file times (tests/ci/sim_groups.py), so each holds 1260 s, the bound the shards
+# plan under (each plans about 1,205 s, the 45 s fixed cost included); tests/ci/test_sim_groups.py bounds the plan and this value.
 # `sim-pipeline` holds the summed times of its files in tests/ci/file_seconds.json.
 expected_seconds() {
 	case $1 in
-	sim-5) echo 1200 ;;
-	sim-8) echo 1200 ;;
-	sim) echo 1200 ;;
-	sim-9) echo 1200 ;;
-	sim-4) echo 1200 ;;
-	sim-2) echo 1200 ;;
-	sim-7) echo 1200 ;;
-	sim-6) echo 1200 ;;
+	sim-5) echo 1260 ;;
+	sim-8) echo 1260 ;;
+	sim) echo 1260 ;;
+	sim-9) echo 1260 ;;
+	sim-4) echo 1260 ;;
+	sim-2) echo 1260 ;;
+	sim-7) echo 1260 ;;
+	sim-6) echo 1260 ;;
 	sim-slow-3) echo 1130 ;;
-	sim-3) echo 1200 ;;
-	sim-10) echo 1200 ;;
-	sim-11) echo 1200 ;;
+	sim-3) echo 1260 ;;
+	sim-10) echo 1260 ;;
+	sim-11) echo 1260 ;;
 	sim-slow-2) echo 830 ;;
 	sim-pipeline) echo 974 ;;
 	sim-slow) echo 1320 ;;

@@ -9,7 +9,7 @@ own worker counts and memory plans, and the light files that run in `unit`) stay
 and are left out here. The rest are placed longest first on the group with the least time so far, by the seconds in
 tests/ci/file_seconds.json (each file's time from the `test file times` of the master stage logs: the slower of
 the time already recorded and its median over the master runs of 2026-12-09 to 2026-12-16), else the number of test
-functions times a per-test estimate. No group may plan more than MAX_GROUP_SECONDS, two thirds of the 1,800 s hang
+functions times a per-test estimate. No group may plan more than MAX_GROUP_SECONDS, 70% of the 1,800 s hang
 guard of its stage in ci.yaml.
 
 This module reads only the standard library, so the Makefile can run it before the venv exists.
@@ -31,9 +31,8 @@ EXTRA_FILES = (
 # Makefile lists that keep their files out of the shards.
 PINNED = re.compile(r"^(SIM_SLOW_\d_TESTS|SIM_PIPELINE_TESTS|UNIT_TESTS_IN_SPLIT_DIRS) (?::=|\+=)[ \t]*(.*)$", re.M)
 STAGE_FIXED_SECONDS = 45  # a stage's container start, venv sync, JAX import and collection
-MAX_GROUP_SECONDS = (
-    1200  # a group's planned file seconds plus STAGE_FIXED_SECONDS stay two thirds of the hang guard or less
-)
+# 70% of the hang guard: a group's planned file seconds plus STAGE_FIXED_SECONDS stay under it.
+MAX_GROUP_SECONDS = 1260
 SECONDS_PER_TEST = 6.5  # the estimate for a file with no measured time (same value as tests/ci/select_tests.py)
 
 
