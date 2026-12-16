@@ -293,6 +293,8 @@ def trim_heap() -> None:
 
 
 WRITER_THREAD: Final = "replay-writer"
+# Record jobs waiting for the writer thread before a new one waits for the oldest.
+MAX_PENDING_WRITES: Final = 2
 
 
 def _write_document(path: Path, document: dict[str, Any]) -> None:
@@ -2067,12 +2069,35 @@ class Trainer:
             self._write_replay(at, played)
             self._write_light(at, played)
 
+        self._run_or_queue(job)
+
+    def _run_or_queue(self, job: Callable[[], None]) -> None:
+        """Run `job` at once, or in a training run on the writer thread. At most `MAX_PENDING_WRITES` jobs are
+        queued: with that many waiting, this call waits for the oldest, so a writer slower than the checkpoint
+        interval holds a bounded amount of memory."""
         if not self.background_writes:
             job()
             return
         if self._writer is None:
             self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix=WRITER_THREAD)
+        waiting = [f for f in self._pending if not f.done()]
+        if len(waiting) >= MAX_PENDING_WRITES:
+            waiting[0].result()  # raises the writer's error here
         self._pending.append(self._writer.submit(job))
+
+    def write_played(self, run_dir: Path, step: int, played: level0env.Rollout) -> None:
+        """The replay and light records of a rollout already played, named by `step`. In a training run the numpy
+        building, the JSON encoding and the files all run on the writer thread, so the training thread goes on at
+        once; `played` is never changed after this call."""
+        self.run_dir = run_dir
+        (run_dir / REPLAY_DIR).mkdir(exist_ok=True)
+        at = _State(None, None, step)
+
+        def job() -> None:
+            self._write_replay(at, played)
+            self._write_light(at, played)
+
+        self._run_or_queue(job)
 
     def flush_writes(self) -> None:
         """Wait for the queued replay files and stop the writer thread; the first write error is raised here."""

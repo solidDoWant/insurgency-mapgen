@@ -1006,9 +1006,8 @@ class CurriculumTrainer:
             trainer = getattr(env, "trainer", None)
             with _timed(parts, "record_seconds"):
                 if isinstance(trainer, Trainer):
-                    # The files of the last checkpoint are done before this one queues its own: at most one record
-                    # rollout is pending, so the device holds at most one next to training.
-                    trainer.flush_writes()
+                    # The writer thread takes the jobs one after the other; training never waits for it. The
+                    # stage's end flushes the queue and raises a write error.
                     trainer.background_writes = True
                 env.record(state, step, self.run_dir)
         if self.log_every is not None:

@@ -22,7 +22,7 @@ from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, level0_checkpoint
+from mapgen.sim.trainer import TrainConfig, Trainer, _State, level0_checkpoint
 
 
 class MovementEnvironment:
@@ -121,11 +121,7 @@ class MovementEnvironment:
     def record(self, state: Any, step: int, run_dir: Path) -> None:
         """The replay and light records of the training-map exam just run, named by the step of the run."""
         assert self._played is not None
-        at = replace(state, step=step)
-        self.trainer.run_dir = run_dir
-        (run_dir / REPLAY_DIR).mkdir(exist_ok=True)
-        self.trainer._write_replay(at, self._played)
-        self.trainer._write_light(at, self._played)
+        self.trainer.write_played(run_dir, step, self._played)
 
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in any stage's checkpoint, without training it."""
