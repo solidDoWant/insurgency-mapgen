@@ -22,25 +22,6 @@ def load(name: str, file: str) -> ModuleType:
 precheck = load("precheck", "precheck.py")
 model_hashes = load("model_hashes", "model-hashes.py")
 
-MAKEFILE = (
-    "SIM_2_TESTS :=\nSIM_2_TESTS += tests/sim/test_named.py\nUNIT_TESTS_IN_SPLIT_DIRS := tests/sim/test_unit.py\n"
-)
-
-
-def test_precheck_reports_a_new_sim_test_that_is_in_no_group() -> None:
-    new = ["tests/sim/test_named.py", "tests/sim/test_unit.py", "tests/sim/test_loose.py", "tests/unit/test_other.py"]
-    assert precheck.ungrouped(new, MAKEFILE) == ["tests/sim/test_loose.py"]
-
-
-def test_precheck_does_not_match_a_group_name_in_a_comment_or_a_longer_path() -> None:
-    text = MAKEFILE + "# tests/sim/test_loose.py\nSIM_3_TESTS += tests/sim/test_loose.py.bak\n"
-    assert precheck.ungrouped(["tests/sim/test_loose.py"], text) == ["tests/sim/test_loose.py"]
-
-
-def test_the_real_makefile_names_every_group_file_the_check_reads() -> None:
-    named = (ROOT / "Makefile").read_text()
-    assert precheck.ungrouped(["tests/sim/test_model_versions.py"], named) == []
-
 
 def test_model_hashes_adds_the_current_version_and_keeps_older_ones(tmp_path: Path) -> None:
     sim = tmp_path / "sim"

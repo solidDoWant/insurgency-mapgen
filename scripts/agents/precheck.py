@@ -3,30 +3,21 @@
 
     make precheck
 
-1. every new `tests/sim/test_*.py` file is named in a `SIM_*_TESTS` group of the Makefile, and the catch-all `sim`
-   stage stays under its file cap. Only `tests/sim` needs this: the other test directories run whole in the `unit`
-   stage, so a new file there needs no group;
-2. `tests/sim/test_model_versions.py` (model versions and source hashes);
-3. `ruff check` and `ruff format --check` on the changed Python files;
-4. the changed and new test files.
+1. `tests/sim/test_model_versions.py` (model versions and source hashes);
+2. `ruff check` and `ruff format --check` on the changed Python files;
+3. the changed and new test files.
+
+A new `tests/sim/test_*.py` file needs no group: `tests/ci/sim_groups.py` shards every simulator file over the `sim` stages.
 
 "Changed" means changed on this branch since `origin/master`, plus uncommitted and untracked files. The exit status is
 non-zero when any check fails.
 """
 
-import re
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-NAMED = re.compile(r"^(?:SIM_\w+_TESTS|UNIT_TESTS_IN_SPLIT_DIRS)\s*(?:\+=|:=)\s*(\S+\.py)\s*$", re.M)
-
-
-def ungrouped(new_test_files: list[str], makefile_text: str) -> list[str]:
-    """New simulator test files that no `SIM_*_TESTS` group lists."""
-    named = set(NAMED.findall(makefile_text))
-    return sorted(f for f in new_test_files if f.startswith("tests/sim/") and f not in named)
 
 
 def git(*args: str) -> list[str]:
@@ -63,13 +54,6 @@ def main() -> int:
     py = [f for f in changed if f.endswith(".py")]
     tests = [f for f in changed if is_test(f)]
     results: list[tuple[str, bool, str]] = []
-
-    missing = ungrouped([f for f in added if is_test(f)], (ROOT / "Makefile").read_text())
-    ok, out = run(["./scripts/agents/pytest-capped.sh", "tests/ci/test_sim_catch_all.py", "-q"])
-    detail = (f"not in a SIM_*_TESTS group of the Makefile: {', '.join(missing)}" if missing else "") or (
-        "" if ok else out[-600:]
-    )
-    results.append(("new test files are in a named sim group", ok and not missing, detail))
 
     ok, out = run(["./scripts/agents/pytest-capped.sh", "tests/sim/test_model_versions.py", "-q"])
     results.append(("model versions and hashes (run `make model-hashes`)", ok, "" if ok else out[-600:]))

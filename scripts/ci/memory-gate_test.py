@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -209,6 +210,9 @@ class MemoryGate(unittest.TestCase):
 
     def test_a_stage_plans_no_less_than_half_the_recorded_times_of_its_files(self) -> None:
         root = SCRIPT.parents[2]
+        sys.path.insert(0, str(SCRIPT.parents[2] / "tests" / "ci"))
+        import sim_groups
+
         recorded = json.loads((root / "tests/ci/file_seconds.json").read_text())
         makefile = (root / "Makefile").read_text()
         stages = {"sim-slow": "SIM_SLOW_1_TESTS", "sim-slow-2": "SIM_SLOW_2_TESTS", "sim-slow-3": "SIM_SLOW_3_TESTS"}
@@ -217,6 +221,8 @@ class MemoryGate(unittest.TestCase):
         checked = 0
         for label, var in stages.items():
             files = re.findall(rf"^{var} \+= (\S+\.py)$", makefile, re.M)
+            if not files and (m := re.fullmatch(r"SIM_(\d+)_TESTS", var)):
+                files = sim_groups.group(int(m.group(1)), root)
             if not files:
                 continue
             checked += 1

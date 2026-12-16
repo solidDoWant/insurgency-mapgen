@@ -10,7 +10,6 @@
   "tests/ci/test_push_run_timeout.py": 0.0,
   "tests/ci/test_result_cache.py": 10.57,
   "tests/ci/test_select_tests.py": 92.0,
-  "tests/ci/test_sim_catch_all.py": 0.02,
   "tests/ci/test_stage_paths.py": 18.52,
   "tests/ci/test_stage_timeout_signal.py": 0.0,
   "tests/ci/test_uv_sync_lock.py": 4.75,
