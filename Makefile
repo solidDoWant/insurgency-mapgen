@@ -150,6 +150,7 @@ SIM_4_TESTS += tests/sim/test_jaxbatch.py
 SIM_4_TESTS += tests/sim/test_kit_reports.py
 SIM_4_TESTS += tests/sim/test_level0_knobs.py
 SIM_4_TESTS += tests/sim/test_level0env.py
+SIM_4_TESTS += tests/sim/test_level0env_target_fire.py
 SIM_4_TESTS += tests/sim/test_level0hook.py
 SIM_4_TESTS += tests/sim/test_level0io.py
 SIM_4_TESTS += tests/sim/test_level1_stages.py
