@@ -8,7 +8,9 @@
    stage, so a new file there needs no group;
 2. `tests/sim/test_model_versions.py` (model versions and source hashes);
 3. `ruff check` and `ruff format --check` on the changed Python files;
-4. the changed and new test files.
+4. the changed and new test files;
+5. when the branch changes a file under `src/mapgen/sim/`, the open PR's body has a `## Timings` section with a measured
+   number and unit (skipped when there is no PR yet).
 
 "Changed" means changed on this branch since `origin/master`, plus uncommitted and untracked files. The exit status is
 non-zero when any check fails.
@@ -27,6 +29,30 @@ def ungrouped(new_test_files: list[str], makefile_text: str) -> list[str]:
     """New simulator test files that no `SIM_*_TESTS` group lists."""
     named = set(NAMED.findall(makefile_text))
     return sorted(f for f in new_test_files if f.startswith("tests/sim/") and f not in named)
+
+
+SIM_SOURCE = "src/mapgen/sim/"
+TIMINGS_HEADING = re.compile(r"^##[ \t]+Timings[ \t]*$", re.M)
+NEXT_HEADING = re.compile(r"^#{1,2}[ \t]+\S", re.M)
+MEASURED = re.compile(r"\d+(?:\.\d+)?[ \t]*(?:ms|µs|us|s|sec|secs|seconds|min|mins|minutes|h|hours)\b", re.I)
+
+
+def has_measured_timings(body: str) -> bool:
+    """True when the body has a `## Timings` section holding a number with a time unit."""
+    for heading in TIMINGS_HEADING.finditer(body):
+        rest = body[heading.end() :]
+        following = NEXT_HEADING.search(rest)
+        if MEASURED.search(rest[: following.start()] if following else rest):
+            return True
+    return False
+
+
+def pr_body() -> str | None:
+    """The open PR's body for the current branch, or None when there is none."""
+    done = subprocess.run(
+        ["gh", "pr", "view", "--json", "body", "--jq", ".body"], cwd=ROOT, capture_output=True, text=True
+    )
+    return done.stdout if done.returncode == 0 else None
 
 
 def git(*args: str) -> list[str]:
@@ -88,6 +114,21 @@ def main() -> int:
         results.append((f"changed test files ({len(tests)})", ok, "" if ok else out[-600:]))
     else:
         results.append(("changed test files", True, "none changed"))
+
+    if any(f.startswith(SIM_SOURCE) for f in changed):
+        body = pr_body()
+        if body is None:
+            results.append(("PR body has a measured `## Timings` section", True, "skipped: no open PR yet"))
+        else:
+            ok = has_measured_timings(body)
+            detail = (
+                ""
+                if ok
+                else "the branch changes src/mapgen/sim but the PR body has no `## Timings` section with a measured number and unit (for example `3.98 s`)"
+            )
+            results.append(("PR body has a measured `## Timings` section", ok, detail))
+    else:
+        results.append(("PR body has a measured `## Timings` section", True, "skipped: no src/mapgen/sim file changed"))
 
     for name, ok, detail in results:
         print(f"{'PASS' if ok else 'FAIL'}: {name}" + (f" - {detail}" if detail else ""))

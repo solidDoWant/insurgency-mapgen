@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 from mapgen.sim import model_versions as mv
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +37,24 @@ def test_precheck_reports_a_new_sim_test_that_is_in_no_group() -> None:
 def test_precheck_does_not_match_a_group_name_in_a_comment_or_a_longer_path() -> None:
     text = MAKEFILE + "# tests/sim/test_loose.py\nSIM_3_TESTS += tests/sim/test_loose.py.bak\n"
     assert precheck.ungrouped(["tests/sim/test_loose.py"], text) == ["tests/sim/test_loose.py"]
+
+
+def test_precheck_accepts_a_timings_section_with_a_measured_time() -> None:
+    assert precheck.has_measured_timings("## Summary\nx\n## Timings\nstep_games 3.98 s vs 12 ms\n## Other\n")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "## Summary\nit took 3.98 s\n",
+        "## Timings\nfaster than before\n",
+        "## Timings\n\n## Other\n3.98 s\n",
+        "## Timings\nran 3 tests\n",
+        "",
+    ],
+)
+def test_precheck_rejects_a_body_without_a_measured_timings_section(body: str) -> None:
+    assert not precheck.has_measured_timings(body)
 
 
 def test_the_real_makefile_names_every_group_file_the_check_reads() -> None:
