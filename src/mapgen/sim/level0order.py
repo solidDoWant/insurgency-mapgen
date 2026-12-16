@@ -79,6 +79,9 @@ class Order(NamedTuple):
     aim_group: Any = None
     # The bot wants its launcher out (True) or put away (False); None (no leaves): no launcher in play.
     switch: Any = None
+    # The kind of the ordered item (`mapgen.sim.jaxdrops` FIREARM or GRENADE); None (no leaves): an item of any kind
+    # carries the pickup out. Level 0's order features do not read it: the point names the item.
+    pickup_kind: Any = None
 
 
 class OrderContext(NamedTuple):

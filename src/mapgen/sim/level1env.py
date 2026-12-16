@@ -2422,7 +2422,10 @@ class Level1Env:
     def report_pickup_status(self, status: Any, team: int = LEARNER_TEAM) -> None:
         """Level 0's `pickup_status` (R x L, `mapgen.sim.level0order` PICKUP_*) for `team`'s bots: a `not found`
         marks the ordered item in the bot's memory (`KnownItems.mark_not_found`), so the next decision removes its
-        slot unless the bot sees the item again first; a `not found` or a `done` ends the bot's pickup order."""
+        slot unless the bot sees the item again first; a `not found` or a `done` ends the bot's pickup order. The
+        learners' own level-0 rows (`level1own.OwnTrack`) show the status reported last."""
+        if team == LEARNER_TEAM:
+            self._track.report_pickup(status)
         if team not in self._pickups:
             return
         handles, held, point = self._pickups[team]
