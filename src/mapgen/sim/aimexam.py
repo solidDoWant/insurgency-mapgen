@@ -45,7 +45,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import level0env, ranges
-from mapgen.sim.curriculum import AIM_KINDS, LEVEL0_AIM, MOVEMENT_REWARD, STAGE_REWARD_TERMS
+from mapgen.sim.curriculum import AIM_KINDS, LEVEL0_AIM, STAGE_REWARD_TERMS
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import (
@@ -66,7 +66,7 @@ from mapgen.sim.settings import HUMAN_LIMITS_VERSION_OFFSET
 from mapgen.sim.target_styles import STYLES
 
 SCHEMA_NAME: Final = "aim_exam"
-SCHEMA_VERSION: Final = 8
+SCHEMA_VERSION: Final = 9
 RESULTS_NAME: Final = "aim_exam.json"
 KINDS: Final = AIM_KINDS
 EXAM_SEED: Final = 20262
@@ -134,8 +134,8 @@ def hit_rate_benchmark(stopping: dict[str, Any], walking: dict[str, Any]) -> dic
 
 def aim_config(training: Level0Config) -> Level0Config:
     """The training configuration with the reward of the aim stage (the training weights of its terms,
-    `curriculum.STAGE_REWARD_TERMS`, but not the skill-scaled miss cost, which only training charges; the path
-    term at least the movement stage's default when they name none) and the sight rule of its setups.
+    `curriculum.STAGE_REWARD_TERMS`: outcomes only, so the distance from the route is measured, never charged) and
+    the sight rule of its setups.
 
     With `Level0Config.require_ranges`, raises `ExamError` when a range bucket with a share has no setup at all
     on the maps: the exam would silently measure another range."""
@@ -145,12 +145,8 @@ def aim_config(training: Level0Config) -> Level0Config:
     return replace(
         training,
         reward_weights={
-            "path_error": MOVEMENT_REWARD["path_error"],
-            **{
-                t: w
-                for t, w in training.reward_weights.items()
-                if t in STAGE_REWARD_TERMS[LEVEL0_AIM.name] and t != "miss_extra"
-            },
+            "path_error": 0.0,
+            **{t: w for t, w in training.reward_weights.items() if t in STAGE_REWARD_TERMS[LEVEL0_AIM.name]},
         },
         min_sight_share=MIN_SIGHT_SHARE,
     )

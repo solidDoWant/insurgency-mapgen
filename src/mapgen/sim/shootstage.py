@@ -1,8 +1,9 @@
 """The environment of the move-and-shoot sub-stage in the curriculum trainer (`mapgen.sim.curriculum_trainer`).
 
 It trains the level-0 actor-critic of `mapgen.sim.trainer` with PPO on episodes where the bot follows its
-route and fires at a walking target (`mapgen.sim.shootexam`). The reward counts outcomes only: hits, minus the
-path error, and nothing names a move. It starts from the checkpoint of the aim sub-stage (the network weights);
+route and fires at a walking target (`mapgen.sim.shootexam`). The reward counts outcomes only (hits, and with
+`exam_rewards` reaching the goal and time), and nothing names a move. It starts from the checkpoint of the aim
+sub-stage (the network weights);
 with none it starts from a new network. A checkpoint holds the weights only: the optimiser starts again with
 each stage.
 

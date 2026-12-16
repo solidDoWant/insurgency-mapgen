@@ -169,7 +169,7 @@ def test_settings_name_real_stages_and_fields() -> None:
 
 def test_reward_weights_keep_outcomes_only_and_the_goal_above_a_hit() -> None:
     rewards = {s.key: s for s in load_space().values() if s.target == "reward"}
-    assert set(rewards) <= {"goal", "time", "fall", "path_error", "hit"}
+    assert set(rewards) <= {"goal", "time", "fall", "hit"}
     assert {"goal", "time"} <= set(rewards)
     assert rewards["goal"].low is not None
     assert rewards["hit"].high is not None
@@ -215,9 +215,9 @@ def _scripted_return(trainer: Any) -> float:
 
 def test_the_stage_reward_uses_the_configured_weights(tmp_path: Path) -> None:
     default = _movement_trainer(tmp_path / "a")
-    heavy = _movement_trainer(tmp_path / "b", reward_path_error=0.05, reward_time=0.9, reward_fall=4.0, reward_goal=9.0)
-    assert dict(default.env.reward_weights) == {"path_error": 0.1, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 20.0}
-    assert dict(heavy.env.reward_weights) == {"path_error": 0.05, "hit": 0.0, "goal": 9.0, "time": 0.9, "fall": 4.0}
+    heavy = _movement_trainer(tmp_path / "b", reward_time=0.9, reward_fall=4.0, reward_goal=9.0)
+    assert dict(default.env.reward_weights) == {"path_error": 0.0, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 20.0}
+    assert dict(heavy.env.reward_weights) == {"path_error": 0.0, "hit": 0.0, "goal": 9.0, "time": 0.9, "fall": 4.0}
     assert _scripted_return(default) != _scripted_return(heavy)
 
 
@@ -232,13 +232,11 @@ def test_default_reward_config_keeps_todays_weights() -> None:
     assert (
         config.reward_goal,
         config.reward_fall,
-        config.reward_path_error,
         config.reward_time,
         config.reward_hit,
     ) == (
         5.0,
         20.0,
-        0.1,
         0.5,
         1.0,
     )

@@ -31,7 +31,7 @@ from mapgen.sim.level0hook import Level0, scripted_level0
 from mapgen.sim.level0order import DRAW_SECONDS
 
 SCHEMA_NAME: Final = "grenade_exam"
-SCHEMA_VERSION: Final = 3
+SCHEMA_VERSION: Final = 4
 RESULTS_NAME: Final = "grenade_exam.json"
 EXAM_SEED: Final = 20263
 DEFAULT_BATCH: Final = 64

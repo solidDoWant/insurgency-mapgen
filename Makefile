@@ -417,6 +417,7 @@ SIM_11_TESTS += tests/sim/test_level1progress.py
 SIM_11_TESTS += tests/sim/test_level1route.py
 SIM_11_TESTS += tests/sim/test_level0_stage_rewards.py
 SIM_11_TESTS += tests/sim/test_level0_orders_reward.py
+SIM_11_TESTS += tests/sim/test_outcome_only_rewards.py
 SIM_11_TESTS += tests/sim/test_level0order.py
 SIM_11_TESTS += tests/sim/test_level0orderinput.py
 SIM_11_TESTS += tests/sim/test_level0envconflict.py

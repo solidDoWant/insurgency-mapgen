@@ -1,5 +1,5 @@
-"""Each level-0 stage's reward pays the scripted policy more than any policy that avoids what the reward charges
-for: never firing, holding reload, hiding, looking away, standing still, walking off the route, firing without a
+"""Each level-0 stage's outcome-only reward pays the scripted policy more than a policy that avoids the work:
+never firing, holding reload, hiding, looking away, standing still, walking off the route, firing without a
 pause, and throwing away or holding a grenade. Every policy plays the stage's own training environment at the lowest
 skill setting (the learner's skill when its training starts). The shooting stages pin the aim spread so that the
 competent policy hits 1% to 3% of its rounds, as a learner does at its warm start. The environments are built once,
@@ -20,7 +20,6 @@ import pytest
 
 from mapgen.sim import aimexam, grenadeenv, level0env, positionalexam
 from mapgen.sim.aimstage import AimEnvironment
-from mapgen.sim.curriculum import AIM_SKILL_SMOOTHING
 from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, MAX_COOK, Action
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, scores, scripted_policy, walking_policy
@@ -28,7 +27,7 @@ from mapgen.sim.level0exam import exam_config
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment, shooting_gun
-from mapgen.sim.trainer import TrainConfig, _aim_stats, next_skill, skill_scaled_miss_cost
+from mapgen.sim.trainer import TrainConfig
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
 
 Policy = Callable[[Observation, jax.Array], IntentArrays]
@@ -227,24 +226,17 @@ def _returns(config: Level0Config, stage: Stage, policy: Policy) -> float:
     return float(np.mean(np.asarray(played.rewards).sum(axis=0)))
 
 
-TRACK_AND_HOLD_FIRE = (
-    "the scripted policy lags the route's point of the moment, and what the path term charges for that lag is "
-    "several times what its hits pay, so a bot that tracks the route closely and never fires out-earns it"
+# The aim stage's gun has no magazine and no reload, so a round costs the bot no time and a spray lands more hits
+# than waiting for the aim to settle. The sim fix that makes rounds cost time removes this.
+SPRAY_COSTS_NO_TIME = (
+    "the aim stage's gun has unlimited ammo, so firing without pause costs no time and its extra hits out-earn "
+    "the scripted policy's aimed fire"
 )
 
 # A pair where today's reward does not yet pay the scripted policy more. The test stays strict, so the day the
 # reward is fixed it fails as "unexpectedly passed" and the mark goes.
 KNOWN_TO_FAIL = {
-    ("move-and-shoot", "hesitate"): (
-        "standing idle every other second spares the path and shot costs it would pay moving and firing, and "
-        "the hits it gives up are worth less"
-    ),
-    ("aim", "track the route and hold fire"): TRACK_AND_HOLD_FIRE,
-    ("move-and-shoot", "track the route and hold fire"): TRACK_AND_HOLD_FIRE,
-    ("aim", "fire continuously"): (
-        "the aim shot cost and the skill-scaled miss cost stay small next to the hits a spray lands, so spraying "
-        "out-earns waiting for the aim to settle"
-    ),
+    ("aim", "fire continuously"): SPRAY_COSTS_NO_TIME,
 }
 
 
@@ -410,42 +402,34 @@ AIM_WARM_START_SPREAD_FACTOR = 16.0
 
 
 @functools.cache
-def _aim_at_warm_start() -> tuple[Level0Config, float]:
+def _aim_at_warm_start() -> Level0Config:
     """The gate's aim stage with the target's health on and the aim spread pinned so the scripted aim hits 1-3% of
-    the rounds it fires in sight, and the miss cost the trainer charges at the skill it measures from that aim. The miss
-    cost is a tactic term, which a run with orders does not charge, so this plays the gate's settings without orders."""
+    the rounds it fires in sight."""
     gate = _gate_config(orders=False)
     config = _pinned_spread(
         replace(exam_config(AimEnvironment(gate).train_config, "low", BATCH), target_health=True),
         AIM_WARM_START_SPREAD_FACTOR,
     )
     played = STAGES["aim"].play(jax.random.key(7), config, STAGES["aim"].scripted)
-    paid, missed = np.asarray(_aim_stats(played.info)).sum(axis=(0, 1))
     fired_in_sight = float(np.asarray(played.info.fired * played.info.hit_sight).sum())
     share = float(np.asarray(played.info.hit).sum()) / fired_in_sight
     assert HIT_SHARE[0] <= share <= HIT_SHARE[1], f"the scripted aim hits {share:.3f} of the rounds fired in sight"
-    skill = next_skill(jnp.float32(-1.0), paid, missed, AIM_SKILL_SMOOTHING)  # the first batch's estimate, whole
-    cost = float(
-        skill_scaled_miss_cost(skill, gate.reward_aim_miss_share, gate.reward_aim_miss_cap, gate.reward_aim_shot)
-    )
-    # Only guards against a zero cost, which would leave this no stricter than the test without the miss cost.
-    assert 0.0 < cost <= gate.reward_aim_miss_cap
-    return replace(config, reward_weights={**config.reward_weights, "miss_extra": cost}), float(skill)
+    return config
 
 
 @pytest.mark.parametrize(
     "name",
     [
-        pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=TRACK_AND_HOLD_FIRE))
-        if n == "track the route and hold fire"
+        pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=SPRAY_COSTS_NO_TIME))
+        if n == "fire continuously"
         else n
         for n in STAGES["aim"].degenerate
     ],
 )
 def test_the_gate_config_file_keeps_the_scripted_aim_ahead_at_the_warm_start_skill(name: str) -> None:
-    """With the config file's weights and the miss cost the trainer charges at a 1-3% hit share, firing at the
-    target must still beat each degenerate policy, spraying included."""
-    config, _ = _aim_at_warm_start()
+    """With the config file's weights at a 1-3% hit share, firing at the target must still beat each degenerate
+    policy."""
+    config = _aim_at_warm_start()
     stage = STAGES["aim"]
     assert _returns(config, stage, stage.scripted) > _returns(config, stage, stage.degenerate[name]) + MARGIN
 

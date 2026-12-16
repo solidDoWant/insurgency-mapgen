@@ -426,9 +426,9 @@ def test_aim_reset_runs_inside_jit_on_regions_with_a_hull_field() -> None:
     assert obs.position.shape[0] == 4
 
 
-def test_leaving_the_route_costs_reward_in_the_aim_stage() -> None:
+def test_leaving_the_route_costs_no_reward_in_the_aim_stage() -> None:
     weights = aimexam.aim_config(Level0Config()).reward_weights
-    assert weights["path_error"] > 0.0
+    assert weights["path_error"] == 0.0
     assert weights["hit"] > 0.0
 
 

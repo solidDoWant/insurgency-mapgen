@@ -1,7 +1,7 @@
 """The environment of the movement sub-stage for the curriculum trainer.
 
 It implements `mapgen.sim.curriculum_trainer.StageEnvironment` on the level-0 trainer (`mapgen.sim.trainer`)
-with `stage: movement`: the reward counts the path, reaching the goal, time and falls (`curriculum.MOVEMENT_REWARD`),
+with `stage: movement`: the reward counts reaching the goal, time and falls (`curriculum.MOVEMENT_REWARD`),
 the warm-up steps play flat micro-maps, and the later steps play regions of the stock maps when the
 configuration has a corpus. Each exam gives the numbers of `mapgen.sim.movementexam` for the policy and the
 scripted mover on the training and the hold-out maps. The hold-out part also has a `spread` for each metric: the
