@@ -79,7 +79,7 @@ OVERRIDE_KEYS: Final = ("ammo_type_override", "explosive_override", "maxcarry_ov
 # A curve a round sets replaces the imported one whole.
 WHOLE_BLOCKS: Final = frozenset({"impactdamage"})
 LIBRARY_SHA256: Final = "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483"
-SOURCE: Final = f"operator static read of the server library (sha256 {LIBRARY_SHA256}), issue 3114 comment 7681618175"
+SOURCE: Final = f"operator static read of the server library (sha256 {LIBRARY_SHA256})"
 SV_GRAVITY: Final = 800
 GAPS: Final = {
     "switch_time": "not measured yet: seconds to switch to or from the launcher",
@@ -93,8 +93,7 @@ GAPS: Final = {
 
 TIMING_SOURCE: Final = (
     "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s "
-    "where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 "
-    "comment 7712179570"
+    "where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater"
 )
 _M203: Final = (0.794, 0.889, 3.867)
 _GP25: Final = (0.636, 0.788, 2.806)

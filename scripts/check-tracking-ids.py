@@ -23,6 +23,8 @@ PATTERNS = [
     ("design section number", re.compile(r"§\s?\d")),
     # Not an HTML entity (&#38;) and not a quoted hex colour ("#112233").
     ("issue or PR number", re.compile(r"(?<![&\w\"'])#\d{2,}(?![0-9a-fA-F])")),
+    ("issue or PR reference", re.compile(r"\b(?:[Ii]ssues?|PRs?|[Pp]ull requests?)\s+\d{2,}\b")),
+    ("issue or PR URL", re.compile(r"/(?:issues|pull)/\d+")),
 ]
 
 # Path prefix (or exact path) -> reason it may contain tracking IDs.

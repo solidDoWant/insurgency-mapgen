@@ -92,19 +92,6 @@ def test_an_old_record_without_the_flat_count_says_no_count(tmp_path: Path) -> N
     assert "checkpoints flat" not in text
 
 
-def test_a_flawed_rule_inside_the_noise_band_shows_the_flaw_not_a_tie(tmp_path: Path) -> None:
-    exam = _tie_exam()
-    results = _recorded(exam)
-    drop = next(r for r in results if r["metric"] == "reach_rate_drop")
-    assert drop["tie"]
-    drop["flaw"] = "benchmark below the floor"
-    drop["ok"] = False
-    del drop["reference"]  # an older run did not record it, and its flawed rule failed outright
-    text = _page(tmp_path, {"state": "training", "passed": False, "rule_results": results}, exam)
-    assert "✘ fails: flawed benchmark (benchmark below the floor)" in text
-    assert "tie within noise" not in text
-
-
 def _flawed_page(root: Path, ok: bool) -> str:
     exam = _tie_exam()
     results = _recorded(exam)

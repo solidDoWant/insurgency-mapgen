@@ -229,7 +229,7 @@ def test_only_the_arming_delay_of_a_round_without_armdelay_is_interim() -> None:
     delay = table["weapon_standalone+magazine_b"]["arming"]["delay"]
     assert delay["interim"] is True
     assert "3121" not in delay["source"]
-    assert "3114" in delay["source"]
+    assert delay["source"].startswith("operator")
 
 
 def test_the_settled_launcher_facts_cite_the_static_read_and_no_gap_is_closed_by_a_guess() -> None:
@@ -239,11 +239,11 @@ def test_the_settled_launcher_facts_cite_the_static_read_and_no_gap_is_closed_by
         assert (gravity["value"], touch["value"]) == (0, True)
         for fact in (gravity, touch):
             assert "interim" not in fact
-            assert "7681618175" in fact["source"]
+            assert "static read of the server library" in fact["source"]
     grenade = table["weapon_m203_he+underbarrel_gp25_he"]
     assert grenade["projectile"]["gravity"]["value"] == 800
     assert "interim" not in grenade["projectile"]["gravity"]
-    assert "7681618175" in grenade["projectile"]["gravity"]["source"]
+    assert "static read of the server library" in grenade["projectile"]["gravity"]["source"]
     for gap in ("arming_from_launch", "grenade_drag", "inside_arming_distance"):
         assert grenade["gaps"][gap]["ops_issue"] == 3114
 
@@ -334,7 +334,7 @@ def test_the_measured_switch_and_reload_times_fill_the_committed_table() -> None
         timing = table[name]["timing"]
         assert timing["switch_time"]["value"] == switch
         assert timing["reload_time"]["value"] == reload
-        assert "7712179570" in timing["switch_time"]["source"]
+        assert "view-model animation lengths" in timing["switch_time"]["source"]
         assert "sha-b876e473e6e1" in timing["reload_time"]["source"]
     assert table["weapon_at4"]["timing"]["switch_time"]["value"] == 0.967
 
