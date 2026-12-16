@@ -46,8 +46,8 @@ def derive(makefile: str, measured: dict[str, float], root: Path = ROOT) -> dict
     everything.update(f for f in EXTRA if (root / f).is_file())
     groups[1] = sorted(everything - seen - pinned)
     derived: dict[str, float] = {}
-    for n, files in groups.items():
-        files = [f for f in files if (root / f).is_file()]
+    for n, listed in groups.items():
+        files = [f for f in listed if (root / f).is_file()]
         free = [f for f in files if f not in measured]
         if not free:
             continue
