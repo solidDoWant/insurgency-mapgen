@@ -9,8 +9,10 @@
 2. `tests/sim/test_model_versions.py` (model versions and source hashes);
 3. `ruff check` and `ruff format --check` on the changed Python files;
 4. the changed and new test files;
-5. when the branch changes a file under `src/mapgen/sim/`, the open PR's body has a `## Timings` section with a measured
-   number and unit (skipped when there is no PR yet).
+5. the `tests/ci` consistency tests, except `test_select_tests.py` (it takes minutes), when the branch changes
+   `ci.yaml`, `Makefile`, `.tekton/` or `scripts/ci/`, or adds a file under `tests/`;
+6. when the branch changes a file under `src/mapgen/sim/`, the open PR's body has a `## Timings` section with a
+   measured, labelled time (skipped when there is no PR yet or the PR cannot be read).
 
 "Changed" means changed on this branch since `origin/master`, plus uncommitted and untracked files. The exit status is
 non-zero when any check fails.
@@ -87,6 +89,16 @@ def changed_files() -> tuple[list[str], list[str]]:
     return sorted(c for c in changed if (ROOT / c).exists()), sorted(a for a in added if (ROOT / a).exists())
 
 
+CI_PATHS = ("ci.yaml", "Makefile", ".tekton/", "scripts/ci/")
+
+
+def needs_ci_tests(changed: list[str], added: list[str]) -> bool:
+    """True when the branch touches CI config or adds a test file."""
+    return any(f in ("ci.yaml", "Makefile") or f.startswith(CI_PATHS[2:]) for f in changed) or any(
+        f.startswith("tests/") for f in added
+    )
+
+
 def run(cmd: list[str]) -> tuple[bool, str]:
     try:
         done = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
@@ -129,6 +141,14 @@ def main() -> int:
         results.append((f"changed test files ({len(tests)})", ok, "" if ok else out[-600:]))
     else:
         results.append(("changed test files", True, "none changed"))
+
+    if needs_ci_tests(changed, added):
+        ok, out = run(
+            ["./scripts/agents/pytest-capped.sh", "tests/ci", "--ignore", "tests/ci/test_select_tests.py", "-q"]
+        )
+        results.append(("tests/ci consistency tests", ok, "" if ok else out[-600:]))
+    else:
+        results.append(("tests/ci consistency tests", True, "no CI config change and no new test file"))
 
     if any(f.startswith(SIM_SOURCE) for f in changed):
         body, reason = pr_body()

@@ -19,8 +19,6 @@ from mapgen.spec.model import Spec
 
 PROMPTS_DIR = Path(__file__).with_name("prompts")
 TEMPLATES = {"director": "director.md.j2", "builder": "builder.md.j2"}
-# Every value a template may use: anything else reaching a prompt is a leak.
-ALLOWED_INPUTS = frozenset({"brief", "plan", "spec", "findings", "change_log", "schema", "ranges"})
 _VERSION = re.compile(r"\A\{#-? version: (\d+) -?#\}")
 
 _ENVIRONMENT = Environment(

@@ -29,7 +29,7 @@ PHASE ?= 1
 MAPS ?=
 
 # Shell scripts that shellcheck reads: everything under scripts/ and the
-# images' entrypoints. spikes/ is frozen and not linted.
+# images' entrypoints.
 SHELL_SCRIPTS = $$(git ls-files --cached --others --exclude-standard -- 'scripts/*.sh' 'scripts/**/*.sh' 'scripts/agents/sched-status' 'images/*/bin/*' 'trainer/*.sh')
 
 ##@ General
@@ -115,6 +115,8 @@ SIM_2_TESTS += tests/sim/test_model_versions.py
 SIM_2_TESTS += tests/sim/test_play.py
 SIM_2_TESTS += tests/sim/test_pickupexam.py
 SIM_2_TESTS += tests/sim/test_sweep_driver.py
+SIM_2_TESTS += tests/sim/test_exam_rule_references.py
+SIM_2_TESTS += tests/sim/test_tolerance_facts.py
 SIM_2_TESTS += tests/sim/test_trainprofile.py
 SIM_2_TESTS += tests/sim/test_ladder_sample_size.py
 # Two more groups leave `sim` (stages `sim-3` and `sim-4`). Each extra stage adds a pytest pool to the one pod, and a fifth sim stage ran its sidecar out of memory, so the files are spread over these.
@@ -132,6 +134,7 @@ SIM_3_TESTS += tests/sim/test_screen.py
 SIM_3_TESTS += tests/sim/test_simdevice.py
 SIM_3_TESTS += tests/sim/test_stage_resume.py
 SIM_3_TESTS += tests/sim/test_step_together.py
+SIM_3_TESTS += tests/sim/test_level1games.py
 SIM_3_TESTS += tests/sim/test_walks.py
 SIM_4_TESTS :=
 SIM_4_TESTS += tests/build/test_puppet_brain.py
@@ -273,6 +276,7 @@ SIM_7_TESTS += tests/sim/test_drawtime.py
 SIM_7_TESTS += tests/sim/test_env_state_memory.py
 SIM_7_TESTS += tests/sim/test_exam_replays.py
 SIM_7_TESTS += tests/sim/test_examcache.py
+SIM_7_TESTS += tests/sim/test_exam_rule_references.py
 SIM_7_TESTS += tests/sim/test_features.py
 SIM_7_TESTS += tests/sim/test_fire.py
 SIM_7_TESTS += tests/sim/test_fire_burn.py

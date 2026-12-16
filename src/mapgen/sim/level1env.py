@@ -79,6 +79,7 @@ from mapgen.sim.jaxbatch import (
     JaxEngagement,
     JaxPolicies,
     JaxTeam,
+    next_power_of_two,
     round_keys,
 )
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
@@ -928,6 +929,28 @@ class StepInfo(NamedTuple):
     sees_enemy: Any = None  # R x L x E: learner i sees enemy e now
 
 
+class StepStart(NamedTuple):
+    """What one decision step of a `Level1Env` reads before its ticks and adds up over them (`Level1Env.start_step`):
+    who lived and their health (R x A), the kills credited to each player (enemies, teammates; 2 x R x A), who died
+    (R x A) and the learners' start positions (R x L x 2)."""
+
+    alive: np.ndarray[Any, Any]
+    health: np.ndarray[Any, Any]
+    credit: np.ndarray[Any, Any]
+    died: np.ndarray[Any, Any]
+    start: np.ndarray[Any, Any]
+
+
+class TickStart(NamedTuple):
+    """What one tick's events are read against (`Level1Env.tick_start`): the state before it, the kill counts so
+    far (enemies, teammates) and the world's items (None when the env does not feed them)."""
+
+    before: tuple[Any, Any, Any, Any]
+    kills: Any
+    mates: Any
+    items: dict[str, np.ndarray[Any, Any]] | None
+
+
 def scripted_commands(intents: IntentArrays) -> TeamOrders:
     """The batch's command for the learners' intents when no level 0 plays them through the motor: the move, stance,
     aim, fire, reload and throw intents pass through."""
@@ -1027,6 +1050,26 @@ def _opponents(
         return command(idle_intents(players)), state
     intents, state = skills(obs, no_goals(players, 1), state, params, key)
     return command(intents), state
+
+
+# The policy functions are shared objects, one for each kind, so envs on other regions name the same trace and can
+# be stepped together (`mapgen.sim.level1games`); each env's area tables are bound to them as loop inputs.
+_OPPONENT_POLICIES: Final = {shoot: functools.partial(_opponents, shoot) for shoot in (False, True)}
+
+
+@functools.cache
+def _learner_policy(
+    level0: Callable[[IntentArrays], TeamOrders] | None,
+) -> Callable[[tuple[Any, Any], TeamObservations, LearnerState, JaxSkillParams, jax.Array], tuple[TeamOrders, Any]]:
+    """`_learners` with `level0` fixed, taking the area ids and centers as its bound tables."""
+
+    def policy(
+        bound: tuple[Any, Any], obs: TeamObservations, state: LearnerState, params: JaxSkillParams, key: jax.Array
+    ) -> tuple[TeamOrders, LearnerState]:
+        ids, centers = bound
+        return _learners((ids, centers, level0), obs, state, params, key)
+
+    return policy
 
 
 def _check_plugged_level0(config: Level1Config, hull_field: HullField | None) -> None:
@@ -1214,6 +1257,8 @@ class Level1Env:
             hooks=tuple(hooks),
             ends_on_arrival=False,
             start_separation=MIN_START_SEPARATION,
+            # Maps of other sizes in the same buckets share the compiled ticks and can be stepped together.
+            bucket=next_power_of_two,
             block_enemies=block_enemies,
             # Every area is a spawn zone here (bots respawn anywhere), so no zone exempts a player.
             spawn_exemption=False,
@@ -1275,8 +1320,14 @@ class Level1Env:
     def _policies(self, agents: int, level0: Callable[[IntentArrays], TeamOrders] | None) -> JaxPolicies:
         sim = self.sim_map
         ordered = sorted(sim.areas, key=lambda a: a.id)
-        ids = jnp.asarray([a.id for a in ordered], jnp.int32)
-        centers = jnp.asarray([a.center for a in ordered], jnp.float32)
+        # Padded to the batch's area bucket with ids past every real one (the sorted lookup never lands on them), so
+        # envs on regions of other sizes in the same bucket bind tables of one shape.
+        size = next_power_of_two(len(ordered))
+        lookup = np.full(size, np.iinfo(np.int32).max, np.int32)
+        lookup[: len(ordered)] = [a.id for a in ordered]
+        where = np.zeros((size, 3), np.float32)
+        where[: len(ordered)] = [a.center for a in ordered]
+        ids, centers = jnp.asarray(lookup), jnp.asarray(where)
         shoot = self.config.opponents == "shooting"
 
         def learner_init(players: int) -> LearnerState:
@@ -1293,13 +1344,13 @@ class Level1Env:
 
         params = jax_skill_params(SkillParams())
         teams = {
-            LEARNER_TEAM: JaxTeam(functools.partial(_learners, (ids, centers, level0)), learner_init, params),
-            OPPONENT_TEAM: JaxTeam(functools.partial(_opponents, shoot), opponent_init, params),
+            LEARNER_TEAM: JaxTeam(functools.partial(_learner_policy(level0), (ids, centers)), learner_init, params),
+            OPPONENT_TEAM: JaxTeam(_OPPONENT_POLICIES[shoot], opponent_init, params),
         }
         if self.config.opponents == "goals":
             # The opponents are given goals like the learners, by `set_opponent_action`.
             teams[OPPONENT_TEAM] = JaxTeam(
-                functools.partial(_learners, (ids, centers, level0 or scripted_commands)),
+                functools.partial(_learner_policy(level0 or scripted_commands), (ids, centers)),
                 goal_init,
                 params,
             )
@@ -2629,7 +2680,24 @@ class Level1Env:
         self, action: Action | None = None, opponent_action: Action | None = None, report: int = LEARNER_TEAM
     ) -> StepInfo:
         """Set the goals (when given) and play one decision step (10 Hz) of level 1 and level 0. The returned
-        `StepInfo` is from the view of the team `report` (a seat-swapped learner reports for the opponents' team)."""
+        `StepInfo` is from the view of the team `report` (a seat-swapped learner reports for the opponents' team).
+        `mapgen.sim.level1games.step_games` plays the same parts for many envs, with the device tick shared."""
+        start = self.start_step(action, opponent_action)
+        for _ in range(self.ticks_per_step):
+            if self.done:
+                break
+            tick = self.tick_start()
+            self.batch.step()
+            self.tick_end(start, tick)
+        return self.end_step(start, report, np.asarray(self.mate_sight(self.batch.state, self.batch.tick)))
+
+    @property
+    def ticks_per_step(self) -> int:
+        """The batch ticks of one decision step."""
+        return self._ticks
+
+    def start_step(self, action: Action | None, opponent_action: Action | None) -> StepStart:
+        """The host part of `step` before its ticks: set the orders and read what the step's info compares with."""
         if action is not None:
             self.set_action(action)
         if opponent_action is not None:
@@ -2637,31 +2705,42 @@ class Level1Env:
         state = self.batch.state
         alive = np.asarray(state["alive"]).copy()
         health = np.asarray(state["health"]).copy()
-        credit = np.zeros((2, *alive.shape), np.int64)
-        died = np.zeros(alive.shape, bool)
         self.killers = np.full(alive.shape, -1, np.int32)
         if self.blast_watch is not None:
             self.blast_watch.decide()
-        start = np.asarray(state["positions"])[:, self._players, :2].copy()
-        for _ in range(self._ticks):
-            if self.done:
-                break
-            before = self._before_tick()
-            kills, mates = self._credit_counts()
-            items_before = self._world_items() if self._feeds_items else None
-            self.batch.step()
-            if self.blast_watch is not None:
-                self.blast_watch.after_tick()
-            tick_died = self._notice(before)
-            died |= tick_died
-            self._credit_tick(credit, kills, mates)
-            self._log_killers(tick_died)
-            if items_before is not None:
-                self._feed_items(items_before)
+        return StepStart(
+            alive=alive,
+            health=health,
+            credit=np.zeros((2, *alive.shape), np.int64),
+            died=np.zeros(alive.shape, bool),
+            start=np.asarray(state["positions"])[:, self._players, :2].copy(),
+        )
+
+    def tick_start(self) -> TickStart:
+        """The host part of one tick before the device tick (`JaxBatch.step`); only while the env is not done."""
+        kills, mates = self._credit_counts()
+        return TickStart(self._before_tick(), kills, mates, self._world_items() if self._feeds_items else None)
+
+    def tick_end(self, start: StepStart, tick: TickStart) -> None:
+        """The host part of one tick after the device tick: feed its events, credit and kills to the step."""
+        if self.blast_watch is not None:
+            self.blast_watch.after_tick()
+        tick_died = self._notice(tick.before)
+        start.died[...] |= tick_died
+        self._credit_tick(start.credit, tick.kills, tick.mates)
+        self._log_killers(tick_died)
+        if tick.items is not None:
+            self._feed_items(tick.items)
+
+    def end_step(self, start: StepStart, report: int, mate_sight: np.ndarray[Any, Any]) -> StepInfo:
+        """The host part of `step` after its ticks: the `StepInfo` for the team `report`. `mate_sight` (R x A x A)
+        is the batch's teammate sight at its tick (`JaxBatch.teammate_sight` for every round)."""
+        alive, health, credit, died = start.alive, start.health, start.credit, start.died
+        state = self.batch.state
         if self._utility:
             self._watch_utility()
         if self.config.level0_state:
-            moved = np.linalg.norm(np.asarray(state["positions"])[:, self._players, :2] - start, axis=-1)
+            moved = np.linalg.norm(np.asarray(state["positions"])[:, self._players, :2] - start.start, axis=-1)
             self._track.advance(self._orders, moved, self.time, self._ticks * TICK, died[:, self._players])
         self.death_counts += died
         self._record()
@@ -2673,7 +2752,6 @@ class Level1Env:
         memory = self.batch.hook_state[self.batch.hooks.index(self._memory)]
         seen = np.asarray(memory["last_tick"]) == int(self.batch.tick)  # R x P x P: player i sees an enemy j now
         # The sight memory tracks enemies only, so teammate sight comes from the batch's own test.
-        mate_sight = np.asarray(self.mate_sight(self.batch.state, self.batch.tick))
         living = np.asarray(self.batch.state["alive"])
         mate_sight = mate_sight & living[:, :, None] & living[:, None, :]
         foes = np.flatnonzero(~mine)
@@ -2816,7 +2894,9 @@ __all__ = [
     "OwnState",
     "Perception",
     "StepInfo",
+    "StepStart",
     "TeamChannels",
+    "TickStart",
     "frozen_level0",
     "learned_level0",
     "level1_envs",

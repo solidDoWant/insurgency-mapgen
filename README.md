@@ -8,15 +8,15 @@ The design, goals and roadmap are in the project's design doc (shared separately
 
 ## Status
 
-Phase 0: short experiments that settle the architecture before anything is built.
+Phase 0: short experiments that settle the architecture before anything is built. Their files were removed from the tree; the git tag `phase-0-spikes` keeps them.
 
 | # | Question | Result |
 | --- | --- | --- |
-| 1 | Can headless Claude Code run on the subscription, read images, and survive usage limits? | Yes (pod token deferred), see `spikes/01-headless-claude` |
-| 2 | Can bots play the attacking (security) side in Checkpoint? | Yes; measuring captures needs a SourceMod plugin, see `spikes/02-bot-vs-bot` |
-| 3 | Can a nav mesh be generated on a dedicated server with nobody connected? | Yes, with `nav_max_view_distance 1500`; the raw mesh needs fixing (7x more stuck bots than stock), see `spikes/03-nav` |
-| 4 | Do Insurgency's compile tools run under Wine in a container? | Yes; compiled, loaded and bot-played the SDK checkpoint map, see `spikes/04-wine-compile` |
-| 5 | Can the Linux game client run unattended on a cluster GPU? | Yes: runs our compiled map on a shared Arc Pro via VirtualGL (needs the Steam client, user namespaces, a one-time login), see `spikes/05-client` |
+| 1 | Can headless Claude Code run on the subscription, read images, and survive usage limits? | Yes (pod token deferred) |
+| 2 | Can bots play the attacking (security) side in Checkpoint? | Yes; measuring captures needs a SourceMod plugin |
+| 3 | Can a nav mesh be generated on a dedicated server with nobody connected? | Yes, with `nav_max_view_distance 1500`; the raw mesh needs fixing (7x more stuck bots than stock) |
+| 4 | Do Insurgency's compile tools run under Wine in a container? | Yes; compiled, loaded and bot-played the SDK checkpoint map |
+| 5 | Can the Linux game client run unattended on a cluster GPU? | Yes: runs our compiled map on a shared Arc Pro via VirtualGL (needs the Steam client, user namespaces, a one-time login) |
 
 ## Layout
 
@@ -32,8 +32,3 @@ Phase 0: short experiments that settle the architecture before anything is built
   - `compile/`: Ubuntu's Wine plus `compile-map`, which runs Insurgency's vbsp, vvis and vrad from a mounted Windows client.
   - `client/`: the Linux game client's runtime: Valve's Steam client, 32-bit Mesa, VirtualGL, Xvfb and noVNC, one role per container (`client-entrypoint xvfb|vnc|novnc|steam`), plus `client-launch`, `client-cmd` and `client-shot` for driving the game.
   - Bump `IMAGE_REVISION` in an image's Makefile with every change to it; the tag is how the cluster picks up a new build.
-- `spikes/`: Phase 0 experiments, their results and the manifests for the throwaway `mapgen-spike` namespace.
-  - `spikes/k8s/`: stock dedicated server, golden volume, Steam login and downloads, Wine and client pods.
-  - `spikes/bin/`: helper scripts for driving experiment servers.
-
-Delete the `mapgen-spike` namespace to remove everything the experiments created (this also deletes both saved Steam logins).

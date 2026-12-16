@@ -2144,6 +2144,7 @@ def _sim_team_exam(arguments: argparse.Namespace) -> int:
             holdout=not arguments.training_regions,
             skill=arguments.skill,
             window_seconds=arguments.window,
+            workers=arguments.workers if arguments.workers is not None else min(os.cpu_count() or 1, 2),
         )
         data = dumps(document)
         if arguments.out is None:
@@ -2171,6 +2172,12 @@ def _add_team_exam_parser(sim_commands: "argparse._SubParsersAction[argparse.Arg
     parser.add_argument("--games", type=int, default=192, help="games to play, in seat-swapped pairs (default: 192)")
     parser.add_argument("--regions", type=int, default=8, help="how many regions of the run to play (default: 8)")
     parser.add_argument("--window", type=float, default=5.0, help="the trade window in seconds (default: 5)")
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="worker processes (spawn) that play the games; 1 plays in this process (default: CPU count, at most 2)",
+    )
     parser.add_argument(
         "--skill",
         default="mid",

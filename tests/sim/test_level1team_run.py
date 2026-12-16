@@ -102,3 +102,27 @@ def test_the_command_refuses_a_checkpoint_whose_fingerprint_differs(
 def test_the_command_refuses_fewer_than_one_game(trained: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert _team_exam(trained, "--games", "0") == 1
     assert "games must be at least 1" in capsys.readouterr().err
+
+
+def test_a_pool_of_spawn_workers_gives_the_serial_reports_bytes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run = tmp_path / "run"
+    assert main(["sim", "train", "--config", str(_config(run, "team"))]) == 0
+    serial, pooled = tmp_path / "serial.json", tmp_path / "pooled.json"
+    base = ["sim", "team-exam", str(run), "--training-regions", "--games", "16", "--regions", "2"]
+    assert main([*base, "--workers", "1", "--out", str(serial)]) == 0
+    assert main([*base, "--workers", "2", "--out", str(pooled)]) == 0
+    assert json.loads(serial.read_text())["measures"]["rounds"] == 16
+    assert pooled.read_bytes() == serial.read_bytes()
+    assert "games 8/8" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("count", ["0", "-1"])
+def test_the_command_refuses_a_worker_count_below_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], count: str
+) -> None:
+    run = tmp_path / "run"
+    assert main(["sim", "train", "--config", str(_config(run, "team"))]) == 0
+    assert _team_exam(run, "--workers", count) == 1
+    assert "workers must be at least 1" in capsys.readouterr().err

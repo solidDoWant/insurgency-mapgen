@@ -76,11 +76,6 @@ FailureKind = Literal[
 ]
 
 
-def build_dir(build_id: str, root: str = ARTIFACTS_ROOT) -> str:
-    """The build's folder on the artifacts volume."""
-    return f"{root}/{build_id}"
-
-
 @dataclass
 class BuildInput:
     """What the gateway hands to BuildMap. The VMF and map script are already in the build folder."""

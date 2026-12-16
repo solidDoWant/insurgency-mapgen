@@ -46,7 +46,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.model.navgraph import LADDER_SPEED
+from mapgen.model.navgraph import JUMP_HEIGHT, LADDER_SPEED
 from mapgen.sim import (
     bullet_damage,
     hullfield,
@@ -134,8 +134,11 @@ BLOCKED_REACH: Final = hullfield.CELL
 BLOCKED_SLACK: Final = 0.5
 # Route points are counted for areas no closer than this, so a region of small nav areas still has enough.
 MIN_ROUTE_SPACING: Final = 32.0
-# A target on another floor is at least this many units above or below the bot.
-VERTICAL_GAP: Final = 48.0
+# A target on another floor is at least this many units above or below the bot: the highest ledge a player clears
+# (`navgraph.JUMP_HEIGHT`, 48, measured in the engine: standing, double and crouch jumps clear 48 and none clears 52;
+# `docs/design/game-mechanics.md`, row "Ladders, jump height, mantling"). A rise of 48 or less is the same floor to
+# a bot, and a bigger rise is a floor it cannot climb to.
+VERTICAL_GAP: Final = JUMP_HEIGHT
 # The target starts at least this far (units, centre to centre) from the bot's start: three hull widths (a hull is
 # 34 wide), about the closest two players stand when neither is pushing the other, and clear of an overlap.
 MIN_START_SEPARATION: Final = 100.0
@@ -146,8 +149,10 @@ GOAL_FRACTION: Final = 0.8
 GOAL_ROUTE_SHARE: Final = GOAL_FRACTION
 # Candidate routes tried for each episode's drawn goal range before it falls back to the fixed-length goal.
 GOAL_CANDIDATES: Final = 8
-# The bot has reached the goal within this distance of it.
-REACH_RADIUS: Final = 48.0
+# The bot has reached the goal within this distance of it: the range of the use key. A press of use picked up an
+# item at 64 units and missed at 96 (engine pickup measurement, `docs/design/game-mechanics.md`, "Pickup with use").
+# A player this near a point can act on it, which is what arriving at an objective or a post means.
+REACH_RADIUS: Final = 64.0
 
 
 def within_reach(position: Any, goal: Any) -> Any:
