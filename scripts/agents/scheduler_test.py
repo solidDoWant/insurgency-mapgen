@@ -2191,6 +2191,56 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("git fetch", errors[0]["error"])
 
+    def _stuck_sync_setup(self):
+        self.filed_sync = []
+        self.gh.file_or_update_issue = lambda title, body, labels, milestone=None: self.filed_sync.append(
+            (title, body, labels)
+        )
+        git("switch", "-q", "--detach", cwd=self.repo)
+        self.clock = [s.now_utc().replace(microsecond=0)]
+        old = s.now_utc
+        s.now_utc = lambda: self.clock[0]
+        self.addCleanup(setattr, s, "now_utc", old)
+
+    def test_sync_skipped_for_over_an_hour_files_one_issue(self):
+        self._stuck_sync_setup()
+        self.sched.sync_main_checkout()
+        self.assertEqual(self.filed_sync, [])
+        self.clock[0] += dt.timedelta(hours=1)  # exactly one hour: not yet
+        self.sched.sync_main_checkout()
+        self.assertEqual(self.filed_sync, [])
+        self.clock[0] += dt.timedelta(minutes=1)
+        self.sched.sync_main_checkout()
+        self.assertEqual(len(self.filed_sync), 1)
+        title, body, labels = self.filed_sync[0]
+        self.assertEqual(labels, ["needs-human", "area:ops"])
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        self.assertIn(head, body)
+        self.assertIn("(detached HEAD)", body)
+        self.assertIn("behind `origin/master`: 0", body)
+        # The skips go on: no second report.
+        self.clock[0] += dt.timedelta(hours=5)
+        self.sched.sync_main_checkout()
+        self.assertEqual(len(self.filed_sync), 1)
+
+    def test_short_sync_skip_that_recovers_files_nothing_and_ends_the_episode(self):
+        self._stuck_sync_setup()
+        self.sched.sync_main_checkout()
+        self.clock[0] += dt.timedelta(minutes=30)
+        self.sched.sync_main_checkout()
+        git("switch", "-q", "master", cwd=self.repo)
+        self.sched.sync_main_checkout()
+        git("switch", "-q", "--detach", cwd=self.repo)
+        # A new episode starts its own clock: 45 more minutes is still short.
+        self.clock[0] += dt.timedelta(minutes=45)
+        self.sched.sync_main_checkout()
+        self.clock[0] += dt.timedelta(minutes=45)
+        self.sched.sync_main_checkout()
+        self.assertEqual(self.filed_sync, [])
+        self.clock[0] += dt.timedelta(minutes=30)
+        self.sched.sync_main_checkout()
+        self.assertEqual(len(self.filed_sync), 1)
+
     def test_uv_cache_prune_runs_beside_jobs_bounded(self):
         sched = self.sched
         del sched.housekeeping  # use the real one, with its side effects stubbed
