@@ -740,6 +740,8 @@ class Level0State(NamedTuple):
     # it back on the goal step, so reaching the goal never costs path error: a bot that reaches it always ends
     # above one that does not.
     path_paid: Any = None
+    # With an `off_route` weight (else None): for each episode and area, whether the route passes through it.
+    corridor: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -2255,11 +2257,18 @@ def _path_reward(state: Level0State, path_error: Any, reached_now: Any) -> Any:
     return state.path_paid - paid + jnp.where(reached_now & state.ends_at_goal, paid, 0.0)
 
 
+def _corridor(centers: jax.Array, count: jax.Array, route: jax.Array) -> jax.Array:
+    """The areas a route passes through (the area of each route point), a fact of the map rather than a width."""
+    areas = jax.vmap(lambda point: _area_of(centers, count, point))(route)
+    return jnp.zeros(centers.shape[0], jnp.bool_).at[areas].set(True)
+
+
 def _off_route(state: Level0State, position: jax.Array) -> Any:
-    """Whether `position` is outside the route's corridor: the walkable areas the route passes through (the area of
-    each route point), a fact of the map rather than a width."""
-    corridor = jax.vmap(lambda point: area_of(state, point))(state.route)
-    return ~jnp.any(corridor == area_of(state, position))
+    """The `off_route` charge's flag: `position` is outside the route's corridor (one area lookup). A state with no
+    corridor, because the stage has no such weight, never pays it."""
+    if state.corridor is None:
+        return jnp.bool_(False)
+    return ~state.corridor[area_of(state, position)]
 
 
 def _shot_cost(state: Level0State, fired: Any) -> Any:
@@ -3069,6 +3078,12 @@ def _draw(
         pickup_search=jnp.full(batch, config.pickup_search, jnp.float32) if config.orders else None,
         path_paid=jnp.zeros(batch, jnp.float32),
     )
+    if config.reward_weights.get("off_route", 0.0) > 0.0:
+        state = state._replace(
+            corridor=jax.vmap(lambda m, n, r: _corridor(state.centers[m], n, r))(
+                state.map_id, state.area_count, state.route
+            )
+        )
     if config.ladder_training:
         state = state._replace(
             ladder_floor=jax.vmap(
