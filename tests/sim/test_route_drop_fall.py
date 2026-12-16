@@ -10,7 +10,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import level0env, movementexam
+from mapgen.sim import level0env, level0io, movementexam
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, walking_policy
@@ -85,3 +85,35 @@ def test_the_exam_records_of_a_drop_route_are_the_same_bytes_for_a_seed() -> Non
     first = json.dumps(movementexam.play(_sprinting, config, 0), sort_keys=True)
     second = json.dumps(movementexam.play(_sprinting, config, 0), sort_keys=True)
     assert first == second
+
+
+def _to_the_goal(config: Level0Config, seed: int) -> level0env.Policy:
+    """The learner's own action decode, aimed straight at each episode's goal (of the reset `rollout` and
+    `movementexam.play` make from `seed`): it passes no area centre within a unit, so its waypoint stays at the
+    start, on the plateau."""
+    goal = level0env.reset(jax.random.split(jax.random.key(seed))[0], config)[0].goal
+
+    def policy(obs: level0env.Observation, key: jax.Array) -> IntentArrays:
+        action = jnp.zeros((obs.time.shape[0], level0io.ACTION), jnp.float32)
+        action = action.at[:, :3].set((goal - obs.position) / level0io.MOVE_SCALE)
+        return level0io.action_intents(obs.position, action, lambda: obs.position)
+
+    return policy
+
+
+def test_the_fall_term_charges_nothing_to_a_learner_that_takes_the_routes_drop_without_touching_a_waypoint() -> None:
+    config = replace(_config(), ladder_training=True)
+    drops = _drops(config)
+    played = level0env.rollout(jax.random.key(0), config, _to_the_goal(config, 0))
+    below = np.asarray(played.observations.position)[-1, :, 2] < PLATEAU / 2
+    assert int((drops & below).sum()) >= 3
+    assert int(np.asarray(played.info.fell)[:, drops].sum()) == 0
+
+
+def test_the_exam_counts_no_fall_for_a_learner_that_takes_the_routes_drop_without_touching_a_waypoint() -> None:
+    config = replace(_config(), ladder_training=True)
+    drops = _drops(config)
+    episodes = movementexam.play(_to_the_goal(config, 0), config, 0)
+    assert drops.sum() >= 3
+    assert all(episodes[i]["reached"] for i in np.flatnonzero(drops))
+    assert [episodes[i]["fell"] for i in np.flatnonzero(drops)] == [False] * int(drops.sum())

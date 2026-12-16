@@ -184,6 +184,16 @@ def dropped_past_safe_height(before: np.ndarray, after: np.ndarray) -> np.ndarra
     return drop
 
 
+def _fall_waypoint(state: level0env.Level0State, obs: level0env.Observation) -> np.ndarray:
+    """The waypoint a fall is measured against, as the fall term measures it: the learner's own waypoint, or with
+    `ladder_training` the later of it and the route point of the area the learner stands in (`route_at`). The
+    learner's waypoint moves on only within `REACHED` of an area centre, which its move points do not aim at."""
+    if state.route_at is None:
+        return np.asarray(obs.waypoint)
+    index = np.maximum(np.asarray(state.progress), np.asarray(state.route_at))
+    return np.asarray(state.route)[np.arange(index.shape[0]), index]
+
+
 def stopping_distances(distances: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """From the distance to the goal at each step (steps x episodes): the last one and the smallest one."""
     last = distances.shape[0] - 1 - np.argmax(~np.isnan(distances[::-1]), axis=0)
@@ -276,7 +286,7 @@ def play(
             )
             blocked_steps += touching & playing & ~reached
         tally = _count_order_steps(tally, state, before, position, dt=config.dt, counting=playing & ~reached)
-        route_floor = np.minimum(np.asarray(obs.route_point)[:, 2], np.asarray(obs.waypoint)[:, 2])
+        route_floor = np.minimum(np.asarray(obs.route_point)[:, 2], _fall_waypoint(state, obs)[:, 2])
         fell |= (
             (position[:, 2] < route_floor - FALL_DEPTH) & (position[:, 2] < low - FALL_DEPTH)
             | (ladder & dropped_past_safe_height(before, position))
