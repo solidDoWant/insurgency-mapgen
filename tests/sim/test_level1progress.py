@@ -83,10 +83,12 @@ def test_a_policy_that_ignores_urgency_gains_nothing_and_matches_the_benchmark()
 def test_the_exam_pass_rules_take_the_cells_rules_when_it_is_there() -> None:
     cell_rules = {"progress_rises_with_urgency": False, "no_refusal_at_full_urgency": True}
     skill = {"win_rate": 0.9, "wilson_lower": 0.8, "exchange_ratio": 2.0}
-    cells = {k: dict.fromkeys(("low", "mid", "high", "mixed"), skill) for k in ("policy", "warm_start", "benchmark")}
+    cells = {
+        k: dict.fromkeys(("low", "mid", "high", "mixed"), skill) for k in ("policy", "initial_policy", "benchmark")
+    }
     report = {
         "cells": cells,
-        "elo": {"checkpoint": 1200.0, "warm_start": 1000.0},
+        "elo": {"checkpoint": 1200.0, "initial_policy": 1000.0},
         "sweeps": {"points": {}},
         "inference": {"p99_ms": 1.0},
     }

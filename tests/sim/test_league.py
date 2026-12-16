@@ -10,8 +10,8 @@ import pytest
 
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.league import (
+    INITIAL_POLICY_NAME,
     SELF_PLAY,
-    WARM_START_NAME,
     League,
     LeagueConfig,
     LeagueError,
@@ -32,7 +32,7 @@ def _league(checkpoints: int = 3, **config: float) -> League:
 
 def test_opponent_shares_follow_the_config() -> None:
     counts = _league().assign(N)
-    past = sum(v for k, v in counts.items() if k.startswith("c") or k == WARM_START_NAME)
+    past = sum(v for k, v in counts.items() if k.startswith("c") or k == INITIAL_POLICY_NAME)
     assert counts[SELF_PLAY] / N == pytest.approx(0.5, abs=0.02)
     assert past / N == pytest.approx(0.3, abs=0.02)
     assert counts[BENCHMARK_NAME] / N == pytest.approx(0.2, abs=0.02)
@@ -40,14 +40,14 @@ def test_opponent_shares_follow_the_config() -> None:
 
 def test_past_share_plays_the_warm_start_without_checkpoints() -> None:
     counts = _league(checkpoints=0).assign(N)
-    assert set(counts) == {SELF_PLAY, WARM_START_NAME, BENCHMARK_NAME}
-    assert counts[WARM_START_NAME] / N == pytest.approx(0.3, abs=0.02)
+    assert set(counts) == {SELF_PLAY, INITIAL_POLICY_NAME, BENCHMARK_NAME}
+    assert counts[INITIAL_POLICY_NAME] / N == pytest.approx(0.3, abs=0.02)
 
 
 def test_warm_start_stays_in_the_pool_after_the_checkpoints_roll_over() -> None:
     league = _league(checkpoints=20)
-    assert WARM_START_NAME in league.past_members
-    assert league.assign(N)[WARM_START_NAME] > 0
+    assert INITIAL_POLICY_NAME in league.past_members
+    assert league.assign(N)[INITIAL_POLICY_NAME] > 0
     assert len(league.past_members) == 9
 
 

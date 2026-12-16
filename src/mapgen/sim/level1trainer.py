@@ -44,7 +44,7 @@ from mapgen.sim import fingerprint, level0order
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
-from mapgen.sim.league import WARM_START_NAME as INITIAL_NAME
+from mapgen.sim.league import INITIAL_POLICY_NAME as INITIAL_NAME
 from mapgen.sim.league import League, LeagueConfig
 from mapgen.sim.level1areanet import AreaNet, head_on
 from mapgen.sim.level1concentration import Concentration

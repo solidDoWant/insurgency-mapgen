@@ -40,7 +40,7 @@ These keys have these meanings:
 
 The run starts from the initialized policy, with no copy of the scripted policy first. The keys of the old warm start no longer exist: `bc_groups`, `bc_epochs`, `bc_learning_rate`, `bc_max_epochs`, `warm_games`, `warm_workers`, `warm_target` and `warm_band`. A `level1:` mapping that sets one of them stops the run with exit code 2, and the message names the key. Remove the key from the config.
 
-The league still holds the initialized policy as a member named `warm_start`. The run does not write it to a checkpoint.
+The league still holds the initialized policy as a member named `initial_policy`. The run does not write it to a checkpoint.
 
 ## Check the GPU memory
 
