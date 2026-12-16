@@ -304,7 +304,7 @@ def _worker_init(config: TrainConfig, run_dir: Path, index: int) -> None:
     global _WORKER  # noqa: PLW0603 - one stage per worker process
     # The workers run on the CPU, whatever the host has: the parent keeps the GPU for the update, and the envs
     # copy the game state to the host every tick. Set before this process starts a backend.
-    jax.config.update("jax_platforms", "cpu")
+    jax.config.update("jax_platforms", "cpu")  # type: ignore[no-untyped-call]
     _WORKER = Level2Environment(config, run_dir, index)
 
 
