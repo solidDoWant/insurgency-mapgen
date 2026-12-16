@@ -67,7 +67,14 @@ class OwnTrack:
         self.primitive_since = np.zeros(shape, np.float32)
         self.primitive_hold = np.zeros(shape, np.float32)
         self.sprint_time = np.zeros(shape, np.float32)
+        # The pickup state level 0 reported last (`report_pickup`).
+        self.pickup_status = np.full(shape, level0order.PICKUP_NONE, np.int32)
         self.last: Any = None
+
+    def report_pickup(self, status: Any) -> None:
+        """Keep level 0's `pickup_status` (R x L, `mapgen.sim.level0order` PICKUP_*): the rows read it until the next
+        report."""
+        self.pickup_status = np.asarray(status, np.int32).reshape(self.pickup_status.shape).copy()
 
     def advance(self, orders: Any, moved: Any, now: float, dt: float, died: Any = None) -> None:
         """Play one step of `dt` seconds that ended at `now`: `orders` (a `HeadOrders` of R x L arrays) and `moved`
@@ -126,7 +133,7 @@ class OwnTrack:
             primitive_state=jnp.asarray(state),
             hold_left=jnp.asarray(left),
             throwing=jnp.asarray(zero > 0),
-            pickup_status=jnp.asarray(np.full(shape, level0order.PICKUP_NONE, np.int32)),
+            pickup_status=jnp.asarray(self.pickup_status),
             conflict_flag=flag,
             conflict_rows=rows,
             round_in_play=jnp.asarray(np.asarray(in_play, bool)),

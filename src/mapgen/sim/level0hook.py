@@ -44,6 +44,7 @@ from mapgen.sim import rays as ray_ring
 from mapgen.sim.core import TICK
 from mapgen.sim.hullfield import STANCE_HEIGHTS, HullField, drop_damage, hull_move_substeps, hull_sight
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State
+from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
     STAND_EYE_HEIGHT,
@@ -68,7 +69,10 @@ from mapgen.sim.level0io import ACTION, LEAN_CHOICES, Level0Input, action_intent
 from mapgen.sim.level0order import (
     DRAW_SECONDS,
     KEPT,
+    PICKUP_DONE,
     PICKUP_NONE,
+    PICKUP_NOT_FOUND,
+    PICKUP_UNDER_WAY,
     Order,
     order_context,
     order_from_intents,
@@ -84,6 +88,12 @@ from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 # (`mapgen.sim.level0io.ACTION`; a network trained with them gives those columns too).
 LEARNED_ACTION: Final = ACTION
 
+# The pickup search: once the bot is within `SEARCH_RADIUS` of the ordered point, it has `SEARCH_SECONDS` to pick the
+# item up before the order ends `not found`. Level 0 learns how to look for the item; nothing here turns its view.
+# The radius is `PICKUP_RANGE` until the settle distance of dropped items is measured; the seconds are a first value.
+SEARCH_SECONDS: Final = 2.0
+SEARCH_RADIUS: Final = PICKUP_RANGE
+
 
 class Level0Carry(NamedTuple):
     """One bot's level-0 memory under the order rules (`under_order_rules`).
@@ -92,8 +102,9 @@ class Level0Carry(NamedTuple):
     conflict rules of `mapgen.sim.level0order` read between steps: the last applied order (for the "same order" and
     "same primitive" tests), when its primitive began (the primitive holds until `primitive_since` plus the order's
     `primitive_hold`), the throw under way (pressed and not yet released, its kind, area and point), when the gun is
-    drawn again after the last throw, the pickup's state, and the flag and `ROW_WIDTH` row vector of the last
-    resolve. The observation lags (the aim target's tracking buffer) are the motor's (`MotorState.track_times`)."""
+    drawn again after the last throw, the pickup's state, its point and when its search began (`pickup_progress`),
+    and the flag and `ROW_WIDTH` row vector of the last resolve. The observation lags (the aim target's tracking
+    buffer) are the motor's (`MotorState.track_times`)."""
 
     net: Any
     last_order: Order
@@ -104,6 +115,8 @@ class Level0Carry(NamedTuple):
     throw_point: Any
     draw_ready_at: Any
     pickup_status: Any
+    pickup_point: Any
+    pickup_since: Any
     flag: Any
     row: Any
 
@@ -125,6 +138,8 @@ def level0_carry(net: Any = ()) -> Level0Carry:
         throw_point=jnp.zeros(3, jnp.float32),
         draw_ready_at=jnp.float32(-1.0),
         pickup_status=jnp.int32(PICKUP_NONE),
+        pickup_point=jnp.zeros(3, jnp.float32),
+        pickup_since=jnp.float32(-1.0),
         flag=jnp.int32(KEPT),
         row=row_one_hot(jnp.int32(0)),
     )
@@ -137,6 +152,8 @@ def under_order_rules(level0: Level0, *, allow_reload_sprint: bool = False) -> L
 
     A throw is pressed at the step whose applied order throws while none is under way, and released one level-0
     step later (the batch throws it on its request); fire comes back `Level0Input.draw_seconds` after the release.
+    The pickup's state (`pickup_progress`) is level 0's report to level 1: the carry keeps it. The order level 0 sees
+    keeps level 1's `pickup_status`, as level 0's own trainer shows it.
     `allow_reload_sprint` is the theater's key of that name (`mapgen.sim.level0order.OrderContext`)."""
 
     def ruled(params: Any, carry: Level0Carry, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
@@ -156,6 +173,7 @@ def under_order_rules(level0: Level0, *, allow_reload_sprint: bool = False) -> L
             carried_throw_point=carry.throw_point,
             allow_reload_sprint=allow_reload_sprint,
         )
+        status, since = pickup_progress(carry, order, own)
         applied, flag, row = resolve(order, ctx)
         intents, net = level0(params, carry.net, own, applied)
         released = carry.throwing
@@ -170,12 +188,44 @@ def under_order_rules(level0: Level0, *, allow_reload_sprint: bool = False) -> L
             throw_area=jnp.where(pressed, applied.throw_area, -1).astype(jnp.int32),
             throw_point=jnp.where(pressed, own.throw_point, carry.throw_point).astype(jnp.float32),
             draw_ready_at=jnp.where(released, now + jnp.asarray(own.draw_seconds, jnp.float32), carry.draw_ready_at),
-            pickup_status=jnp.asarray(applied.pickup_status, jnp.int32),
+            pickup_status=status,
+            pickup_point=jnp.asarray(order.pickup_point, jnp.float32),
+            pickup_since=since,
             flag=jnp.asarray(flag, jnp.int32),
             row=row,
         )
 
     return ruled
+
+
+def pickup_progress(carry: Level0Carry, order: Order, own: Level0Input) -> tuple[Any, Any]:
+    """The pickup's state and the start of its search after this step, from the carry's and the order as level 1
+    gave it (before the conflict rows, which only put a pickup off while a primitive or a throw runs).
+
+    No pickup order: none. A new pickup order (none before, or a pickup point other than the last one's): under
+    way, with no search begun. Under way, it is done when the item the bot's use took at the last step
+    (`Level0Input.picked_kind`) is of the ordered kind (`Order.pickup_kind`; any kind when it is None). Taking an
+    item of another kind leaves it under way, with no penalty. The search begins the first step the bot is within
+    `SEARCH_RADIUS` of the point; once more than `SEARCH_SECONDS` have passed since, it ends `not found`. Nothing
+    here turns the view: level 0 learns to find the item. Done and not found hold while the order stays the same."""
+    now = jnp.asarray(own.now, jnp.float32)
+    has = jnp.asarray(order.has_pickup, jnp.bool_)
+    point = jnp.asarray(order.pickup_point, jnp.float32)
+    fresh = (carry.pickup_status == PICKUP_NONE) | jnp.any(jnp.asarray(carry.pickup_point, jnp.float32) != point)
+    status = jnp.where(fresh, PICKUP_UNDER_WAY, carry.pickup_status)
+    since = jnp.where(fresh, jnp.float32(-1.0), carry.pickup_since)
+    under_way = status == PICKUP_UNDER_WAY
+    if own.picked_kind is not None:
+        picked = jnp.asarray(own.picked_kind, jnp.int32)
+        right = picked >= 0 if order.pickup_kind is None else picked == jnp.asarray(order.pickup_kind, jnp.int32)
+        status = jnp.where(under_way & right, PICKUP_DONE, status)
+        under_way = status == PICKUP_UNDER_WAY
+    near = jnp.linalg.norm(point - jnp.asarray(own.position, jnp.float32)) <= SEARCH_RADIUS
+    since = jnp.where(under_way & (since < 0) & near, now, since)
+    over = under_way & (since >= 0) & (now - since > SEARCH_SECONDS + 1e-4)
+    status = jnp.where(over, PICKUP_NOT_FOUND, status)
+    status = jnp.where(has, status, PICKUP_NONE).astype(jnp.int32)
+    return status, jnp.where(has, since, -1.0).astype(jnp.float32)
 
 
 def scripted_level0(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
@@ -706,6 +756,8 @@ def _stack(tree: Any, rounds: int, players: int) -> Any:
 
 __all__ = [
     "LEARNED_ACTION",
+    "SEARCH_RADIUS",
+    "SEARCH_SECONDS",
     "Level0",
     "Level0Carry",
     "Level0Hook",
@@ -722,6 +774,7 @@ __all__ = [
     "level0_features",
     "order_queue",
     "own_rays",
+    "pickup_progress",
     "scripted_level0",
     "under_order_rules",
 ]

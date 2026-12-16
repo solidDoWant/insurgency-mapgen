@@ -182,6 +182,13 @@ def _use_search(items: ItemTables, eye: Any, view: Any, sees: Any) -> tuple[Any,
     return found, score
 
 
+def use_pick(items: ItemTables, eye: Any, view: Any, sees: Any) -> tuple[Any, Any]:
+    """The item one agent's use takes from `eye` along the unit `view`: whether the use search finds any item that
+    `sees` allows, and the slot of the best one (the highest score of `_use_search`, of any kind)."""
+    found, score = _use_search(items, eye, view, sees)
+    return found.any(), jnp.argmax(jnp.where(found, score, -jnp.inf))
+
+
 def pickup_tick(
     items: ItemTables,
     g: dict[str, Any],
@@ -204,11 +211,8 @@ def pickup_tick(
         grenades = grenades[:, None]
     for a in range(positions.shape[0]):
         sees = jnp.ones(items.kind.shape[0], bool) if blocked is None else ~blocked[a]
-        found, score = _use_search(items, eyes[a], views[a], sees)
-        near = found & want[a] & alive[a]
-        slot = jnp.argmax(jnp.where(near, score, -jnp.inf))
-        take = near.any()
-        slot_hot = jnp.arange(near.shape[0]) == slot
+        take, slot = use_pick(items, eyes[a], views[a], sees & want[a] & alive[a])
+        slot_hot = jnp.arange(items.kind.shape[0]) == slot
         is_gun = take & (items.kind[slot] == FIREARM)
         is_nade = take & (items.kind[slot] == GRENADE)
         # A grenade pickup: one grenade out of the item.
@@ -356,5 +360,6 @@ __all__ = [
     "no_items",
     "pickup_tick",
     "play_tick",
+    "use_pick",
     "view_directions",
 ]

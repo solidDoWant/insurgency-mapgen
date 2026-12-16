@@ -9,7 +9,14 @@ import numpy as np
 import pytest
 
 from mapgen.sim.jaxmotor import CROUCH_SECONDS
-from mapgen.sim.level0order import DROPPED, ROW_WIDTH
+from mapgen.sim.level0order import (
+    DROPPED,
+    PICKUP_DONE,
+    PICKUP_NONE,
+    PICKUP_NOT_FOUND,
+    PICKUP_UNDER_WAY,
+    ROW_WIDTH,
+)
 from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation
 from mapgen.sim.level1heads import AIM_MOVE, Choices, orders_from_choices
 from mapgen.sim.level1learned import flat_input
@@ -135,3 +142,17 @@ def test_a_round_by_round_gun_keeps_the_reload_under_fire_off_the_reload_rule() 
         rules.append(np.asarray(read.conflict_rows)[..., 29])
     assert rules[0].all()
     assert not rules[1].any()
+
+
+def test_the_own_rows_show_the_pickup_status_level0_reported_last() -> None:
+    env = _env()
+    shape = np.asarray(env.observation().alive).shape
+    assert (np.asarray(env.observation().pickup_status) == PICKUP_NONE).all()
+    status = np.full(shape, PICKUP_UNDER_WAY, np.int32)
+    status[0, 0] = PICKUP_NOT_FOUND
+    env.report_pickup_status(status)
+    seen = np.asarray(env.observation().pickup_status)
+    assert seen[0, 0] == PICKUP_NOT_FOUND
+    assert (seen.reshape(-1)[1:] == PICKUP_UNDER_WAY).all()
+    env.report_pickup_status(np.full(shape, PICKUP_DONE, np.int32))
+    assert (np.asarray(env.observation().pickup_status) == PICKUP_DONE).all()
