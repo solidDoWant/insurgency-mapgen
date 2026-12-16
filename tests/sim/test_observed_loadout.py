@@ -261,7 +261,7 @@ def test_played_rounds_give_each_agent_the_fixed_kit_of_its_weapon() -> None:
     assert [spec.loadout for spec in prepared.batch.agents] == [loadout.fixed(w) for w in expected]
 
 
-def test_played_rounds_with_the_loadout_observed_are_the_same_bytes_for_a_seed_and_differ_for_another() -> None:
+def test_played_rounds_play_the_same_bytes_with_the_loadout_observed() -> None:
     sim = load_sim_map(BSP)
 
     def document(seed: int) -> bytes:
