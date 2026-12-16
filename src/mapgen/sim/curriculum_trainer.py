@@ -155,25 +155,11 @@ class FingerprintedEnvironment(StageEnvironment, Protocol):
         """What the checkpoint of `state` was trained against, written beside the checkpoint."""
 
 
-class RecordingEnvironment(StageEnvironment, Protocol):
-    """A stage environment that also writes replay records of its last exam into the run folder."""
-
-    def record(self, state: Any, step: int, run_dir: Path) -> None:
-        """Write the replay records of the exam just run on `state`, named by `step` on the run's axis."""
-
-
 class RetainingEnvironment(StageEnvironment, Protocol):
     """A stage environment that can also examine a checkpoint of a later stage, without training it."""
 
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in `checkpoint` (any stage's bytes), in the shape of `exam`."""
-
-
-class BatchedEnvironment(StageEnvironment, Protocol):
-    """A stage environment that also runs several steps in one call (one device call, not one per step)."""
-
-    def steps(self, state: Any, step: int, count: int) -> Any:
-        """The state after `count` steps from `step`; the same as `count` calls of `step`."""
 
 
 @dataclass(frozen=True)

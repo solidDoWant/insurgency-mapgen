@@ -21,7 +21,6 @@ MAX_SEED = 2**31 - 1
 MIN_STAGES = 3
 MAX_STAGES = 5
 SIZES = ("small", "medium")
-OBJECTIVE_KINDS = ("capture", "cache")
 # Side length limits (x and y, in units) of the bounding box of all areas, per size class.
 SIZE_LIMITS: dict[str, int] = {"small": 3072, "medium": 6144}
 SMALL_SIZE_LIMIT = SIZE_LIMITS["small"]

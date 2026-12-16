@@ -29,7 +29,7 @@ PHASE ?= 1
 MAPS ?=
 
 # Shell scripts that shellcheck reads: everything under scripts/ and the
-# images' entrypoints. spikes/ is frozen and not linted.
+# images' entrypoints.
 SHELL_SCRIPTS = $$(git ls-files --cached --others --exclude-standard -- 'scripts/*.sh' 'scripts/**/*.sh' 'scripts/agents/sched-status' 'images/*/bin/*' 'trainer/*.sh')
 
 ##@ General

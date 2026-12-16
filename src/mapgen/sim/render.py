@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import math
 import multiprocessing
-import os
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -282,7 +281,3 @@ def render_jobs(jobs: Sequence[RenderJob], sim_map: SimMap, *, size: int, step: 
     with worker_pool(ProcessPoolExecutor, max_workers=max(1, min(workers, len(jobs))), mp_context=context) as pool:
         futures = [pool.submit(_render_one, job, sim_map, size, step) for job in jobs]
         return [future.result() for future in futures]
-
-
-def default_workers() -> int:
-    return os.cpu_count() or 1

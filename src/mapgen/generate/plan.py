@@ -13,7 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-PLAN_VERSION = 1
 _ID = r"^[a-z0-9_]+$"
 PlanId = Annotated[str, Field(pattern=_ID)]
 # A fenced block opens with ```yaml on its own line and closes with ``` on its own line.

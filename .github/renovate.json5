@@ -36,8 +36,6 @@
     "**/bower_components/**",
     ".claude/**",
     "**/docs/**",
-    // The early experiments are frozen records.
-    "spikes/**",
   ],
 
   // Off by default upstream. Locked flake inputs only move through
