@@ -2089,7 +2089,8 @@ class JaxEngagement:
     limits that level 0 publishes; an agent with no view cannot use) from its eye, and an item the engine's area
     sight test hides from the eye is not found. The items are ``item_*`` in the hook state. Grenades drop only when
     the explosives hook comes before this one (its ``explosive_count``), and a picked-up grenade reaches that hook
-    as ``grenade_gain``. Drops need guns."""
+    as ``grenade_gain``. The kind of the item each agent took this tick is ``picked_kind`` (-1 for none), which
+    `Level0Hook` gives level 0 at the next tick. Drops need guns."""
 
     def __init__(
         self,
@@ -2225,6 +2226,7 @@ class JaxEngagement:
         if self.drops:
             own.update(initial_items(batch.state["alive"]))
             batch.state.setdefault("use_press", np.zeros((rounds, count), dtype=bool))
+            batch.state["picked_kind"] = np.full((rounds, count), -1, dtype=np.int32)
             if "explosive_count" in batch.state:
                 batch.state["grenade_gain"] = np.zeros_like(batch.state["explosive_count"])
         if self.health_noise is not None:
@@ -2252,7 +2254,7 @@ class JaxEngagement:
         held = jnp.zeros((count, 1), jnp.int32) if nades is None else nades
         view = core.get("view")
         eyes = jnp.concatenate([core["positions"][:, :2], core["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
-        items, g, kept, gained = play_tick(
+        items, g, kept, gained, taken = play_tick(
             {k: v for k, v in own.items() if k.startswith(ITEM)},
             g,
             held,
@@ -2268,6 +2270,7 @@ class JaxEngagement:
         tables = agent_tables(self._guns, g["kit"])
         core = {
             **core,
+            "picked_kind": taken,
             "ammo_estimate": g["estimate"],
             "magazines": magazines_carried(tables, g),
             "round_by_round": jnp.asarray(tables.by_round, jnp.bool_),

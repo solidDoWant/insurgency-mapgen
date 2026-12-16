@@ -354,10 +354,12 @@ def learner_input(
     round_by_round: Any,
     throw_point: Any,
     draw_seconds: Any,
+    picked_kind: Any = None,
 ) -> Level0Input:
     """The `Level0Input` of a batch of learners from their motors (place, view, stance, sprint time and weapon
     raise), their velocity, their ray rings, the time `now` and their gun. The stance is `level0env.is_crouched`, the
-    rule level 0's own environment reads. A draw time of 0 (not measured) reads `DRAW_SECONDS`."""
+    rule level 0's own environment reads. A draw time of 0 (not measured) reads `DRAW_SECONDS`. `picked_kind` is the
+    kind of the item each bot's use took at the last tick (None with no drops)."""
     batch = motors.position.shape[:-1]
     now = jnp.broadcast_to(jnp.asarray(now, jnp.float32), batch)
     ready = jnp.ones(batch, jnp.bool_) if motors.weapon_ready_at is None else motors.weapon_ready_at <= now
@@ -376,6 +378,7 @@ def learner_input(
         round_by_round=round_by_round,
         throw_point=jnp.asarray(throw_point, jnp.float32),
         draw_seconds=jnp.where(draw > 0, draw, jnp.float32(DRAW_SECONDS)),
+        picked_kind=picked_kind,
     )
 
 
@@ -552,6 +555,7 @@ class Level0Hook:
             round_by_round=core["round_by_round"][p],
             throw_point=throw_point,
             draw_seconds=measured,
+            picked_kind=core["picked_kind"][p] if "picked_kind" in core else None,
         )
         if self.switches.ladders:
             inputs = inputs._replace(next_link=self._next_links(batch, positions[p], orders.move_to))
