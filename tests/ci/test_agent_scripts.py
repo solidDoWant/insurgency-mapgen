@@ -2,10 +2,10 @@
 
 import importlib.util
 import json
-
-import pytest
 from pathlib import Path
 from types import ModuleType
+
+import pytest
 
 from mapgen.sim import model_versions as mv
 
