@@ -31,7 +31,7 @@ import json
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import jax
 import jax.numpy as jnp
@@ -39,7 +39,7 @@ import numpy as np
 import optax
 from flax import serialization
 
-from mapgen.sim import fingerprint, level2exam
+from mapgen.sim import fingerprint, level2exam, startup
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
@@ -248,6 +248,26 @@ def commander_of(net: Net, params: Any, tables: AttackTables, limit: float) -> A
         return orders
 
     return policy
+
+
+@dataclass(frozen=True)
+class _ExamCommanders:
+    """Builds a commander for a map by `kind`, for the exam's worker processes: a module-level object, so that it
+    pickles (a closure over the trained parameters does not). `net` and `params` are used by `learned` only."""
+
+    kind: Literal["learned", "scripted_defend", "scripted_attack"]
+    env: Level2Config
+    net: Any = None
+    params: Any = None
+    limit: float = 0.0
+
+    def __call__(self, sim: SimMap) -> Any:
+        tables = Level2Env(sim, self.env, 0).tables
+        if self.kind == "learned":
+            return commander_of(self.net, self.params, tables, self.limit)
+        if self.kind == "scripted_defend":
+            return scripted_of("defend", sim, tables, contract=self.env.contract)
+        return scripted_commander(sim, tables=tables, contract=self.env.contract)
 
 
 class _Recorder:
@@ -585,19 +605,18 @@ class Level2Environment:
         c = self.config
         limit = float(c.level2_exam_seconds)
 
-        def tables(sim: SimMap) -> AttackTables:
-            return Level2Env(sim, self.env, 0).tables
-
+        host = jax.device_get(params)
         report = level2exam.run_defend(
-            lambda sim: commander_of(self.net, params, tables(sim), limit),
-            lambda sim: scripted_of("defend", sim, tables(sim), contract=self.env.contract),
-            lambda sim: scripted_commander(sim, tables=tables(sim), contract=self.env.contract),
+            _ExamCommanders("learned", self.env, self.net, host, limit),
+            _ExamCommanders("scripted_defend", self.env),
+            _ExamCommanders("scripted_attack", self.env),
             maps=hold,
             stage_index=self.index,
             rounds=c.level2_exam_rounds,
             seconds=c.level2_exam_seconds,
             seed=c.exam_seed,
             config=replace(self.env, attackers=c.level2_attackers, defenders=c.level2_defenders),
+            workers=startup.auto_workers(),
         )
         level2exam.write_defend(report, self.run_dir)
 
@@ -608,7 +627,7 @@ class Level2Environment:
         limit = float(self.env.time_limit or 0.0)
         report = level2exam.run(
             None,
-            policy_for=lambda sim: commander_of(self.net, state.params, Level2Env(sim, self.env, 0).tables, limit),
+            policy_for=_ExamCommanders("learned", self.env, self.net, jax.device_get(state.params), limit),
             maps=hold,
             inference_p99_ms=p99,
             stage_index=self.index,
@@ -617,6 +636,7 @@ class Level2Environment:
             seed=c.exam_seed,
             config=replace(self.env, attackers=c.level2_attackers, defenders=c.level2_defenders),
             reference=self._scripted,
+            workers=startup.auto_workers(),
         )
         level2exam.write(report, self.run_dir)
         if self.stage.features.objectives != "none":

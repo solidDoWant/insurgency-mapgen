@@ -126,3 +126,13 @@ def test_the_exam_reports_the_death_counts_under_the_contract_and_not_without_it
     assert json.dumps(report, sort_keys=True) == json.dumps(_exam(True, monkeypatch), sort_keys=True)
     assert "deaths" not in _exam(False, monkeypatch)
     assert np.isfinite(report["results"]["policy"]["cross/mid/mid"]["measure"])
+
+
+def test_extend_appends_the_rounds_of_another_log_after_its_own() -> None:
+    first, second = DeathLog(), DeathLog()
+    first.start_cell(2)
+    second.start_cell(3)
+    second.rounds[0].end = 7.0
+    first.extend(second)
+    assert [r.end for r in first.rounds] == [0.0, 0.0, 7.0, 0.0, 0.0]
+    assert first.start_cell(1) == [5]

@@ -33,17 +33,23 @@ Every seed and map is fixed, so the same commander gives the same bytes.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import itertools
 import math
-from collections.abc import Callable, Mapping
+import multiprocessing
+import os
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from types import TracebackType
 from typing import Any, Final
 
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.sim import startup
 from mapgen.sim.examcache import ScriptedReference, context_digest
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
 from mapgen.sim.level2deaths import DeathLog
@@ -60,6 +66,7 @@ from mapgen.sim.level2env import (
 )
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, SETTING_SWITCHES, GameSettings
+from mapgen.workerpool import worker_pool
 
 SCHEMA_NAME: Final = "level2_exam"
 SCHEMA_VERSION: Final = 1
@@ -183,17 +190,141 @@ def play_cell(
     }
 
 
+# What each worker holds, set once when it starts (and in this process for a serial run). Spawned workers
+# receive it by pickle, so the commander builders must pickle: module-level functions, partials of them, or
+# objects of module-level classes.
+_WORKER: dict[str, Any] = {}
+
+
+def _start_worker(context: dict[str, Any]) -> None:
+    _WORKER.clear()
+    _WORKER.update(context, built={})
+
+
+def _commander(who: str, sim_name: str, cache: bool) -> CommanderPolicy:
+    sim = _WORKER["maps"][sim_name]
+    if not cache:
+        return _WORKER["builders"][who](sim)  # type: ignore[no-any-return]
+    built: dict[tuple[str, str], CommanderPolicy] = _WORKER["built"]
+    if (who, sim_name) not in built:
+        built[who, sim_name] = _WORKER["builders"][who](sim)
+    return built[who, sim_name]
+
+
+def _play_cell_job(who: str, cell: str, sim_name: str) -> tuple[dict[str, float], DeathLog | None]:
+    w = _WORKER
+    own = DeathLog() if w["deaths"] and who == "policy" else None
+    commander = _commander(who, sim_name, who == "benchmark")
+    return play_cell(w["maps"][sim_name], w["config"], commander, w["cells"][cell], w["seed"], deaths=own), own
+
+
+def _play_defend_job(who: str, cell: str, sim_name: str) -> float:
+    w = _WORKER
+    attackers = w["builders"]["attackers"](w["maps"][sim_name])
+    return play_defend_cell(
+        w["maps"][sim_name], w["config"], _commander(who, sim_name, False), attackers, w["cells"][cell], w["seed"]
+    )
+
+
+class _Jobs:
+    """Plays jobs for one exam, in this process or in spawned workers, and returns each batch in job order.
+
+    `context` is what the jobs read from `_WORKER`. With `workers` of 2 or more one pool serves every batch of
+    the exam, so the processes start (and warm up) once. The workers are pinned to the CPU: a worker that
+    imported JAX on a GPU host would take GPU memory and compete with this process. The order of the results never
+    depends on which job finishes first. A progress line goes to stderr every 30 seconds."""
+
+    def __init__(self, context: dict[str, Any], workers: int) -> None:
+        self._context, self._workers = context, workers
+        self._stack = contextlib.ExitStack()
+        self._executor: ProcessPoolExecutor | None = None
+
+    def __enter__(self) -> _Jobs:
+        if self._workers <= 1:
+            _start_worker(self._context)
+            self._stack.callback(_WORKER.clear)
+            return self
+        # Spawned workers take the environment as it is when they start, before they import JAX.
+        previous = os.environ.get("JAX_PLATFORMS")
+        os.environ["JAX_PLATFORMS"] = "cpu"
+        self._stack.callback(_restore_platforms, previous)
+        self._executor = self._stack.enter_context(
+            worker_pool(
+                ProcessPoolExecutor,
+                max_workers=self._workers,
+                mp_context=multiprocessing.get_context("spawn"),
+                initializer=_start_worker,
+                initargs=(self._context,),
+            )
+        )
+        return self
+
+    def __exit__(
+        self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
+    ) -> None:
+        self._stack.__exit__(kind, error, trace)
+
+    def play(self, job: Callable[..., Any], arguments: Sequence[tuple[Any, ...]], what: str) -> list[Any]:
+        """The result of `job(*args)` for each of `arguments`, in that order."""
+        ticker = startup.Ticker(what)
+        results: list[Any] = []
+        if self._executor is None:
+            for i, args in enumerate(arguments):
+                ticker(i, len(arguments))
+                results.append(job(*args))
+            return results
+        futures = [self._executor.submit(job, *args) for args in arguments]
+        for i, future in enumerate(futures):
+            results.append(future.result())
+            ticker(i + 1, len(arguments))
+        return results
+
+
+def _restore_platforms(previous: str | None) -> None:
+    if previous is None:
+        os.environ.pop("JAX_PLATFORMS", None)
+    else:
+        os.environ["JAX_PLATFORMS"] = previous
+
+
+def _exam_context(
+    maps: Mapping[str, SimMap],
+    config: Level2Config,
+    seed: int,
+    builders: dict[str, Callable[[SimMap], CommanderPolicy]],
+    cells_: Mapping[str, tuple[str, str, GameSettings]],
+    *,
+    deaths: bool,
+) -> dict[str, Any]:
+    return {
+        "maps": dict(maps), "config": config, "seed": seed, "cells": dict(cells_), "builders": builders,
+        "deaths": deaths,
+    }  # fmt: skip
+
+
 def _results(
-    commander_for: Any, maps: Mapping[str, SimMap], config: Level2Config, seed: int, deaths: DeathLog | None = None
+    who: str, jobs: _Jobs, maps: Mapping[str, SimMap], config: Level2Config, deaths: DeathLog | None = None
 ) -> dict[str, dict[str, float]]:
+    table = cells(config)
+    order = sorted(maps)
+    played = jobs.play(_play_cell_job, [(who, name, m) for name in table for m in order], f"{who} exam cells played")
     out: dict[str, dict[str, float]] = {}
-    for name, cell in cells(config).items():
-        per_map = [play_cell(maps[m], config, commander_for(maps[m]), cell, seed, deaths=deaths) for m in sorted(maps)]
+    for i, name in enumerate(table):
+        per_map = []
+        for result, own in played[i * len(order) : (i + 1) * len(order)]:
+            per_map.append(result)
+            if deaths is not None and own is not None:
+                deaths.extend(own)
         out[name] = {
             k: float(np.mean([p[k] for p in per_map]))
             for k in ("objective_success", "win_rate", "lives_ratio", "measure")
         }
     return out
+
+
+def _given(policy: Any, _sim: SimMap) -> CommanderPolicy:
+    """The one policy of a call that gives a policy, not a builder (it pickles only when the policy does)."""
+    return policy  # type: ignore[no-any-return]
 
 
 def _success(results: dict[str, dict[str, float]], name: str) -> float:
@@ -277,6 +408,7 @@ def run(
     config: Level2Config | None = None,
     benchmark: Callable[[SimMap], CommanderPolicy] | None = None,
     reference: ScriptedReference | None = None,
+    workers: int = 1,
 ) -> dict[str, Any]:
     """Sit `policy` on every cell of the hold-out `maps` and compare it with the benchmark commander.
 
@@ -294,7 +426,7 @@ def run(
         raise ExamError("the exam needs at least one hold-out map")
     if (policy is None) == (policy_for is None):
         raise ExamError("give the exam a policy or a policy_for, not both and not neither")
-    build = policy_for if policy_for is not None else (lambda _m: policy)
+    build = policy_for if policy_for is not None else functools.partial(_given, policy)
     if not math.isfinite(inference_p99_ms) or inference_p99_ms < 0.0:
         raise ExamError("inference_p99_ms must be a finite time of at least 0")
     config = replace(config or Level2Config(stage=LEVEL2_STAGES[stage_index]), rounds=rounds, time_limit=seconds)
@@ -304,12 +436,17 @@ def run(
     # The diagnostic needs the sighting events, so it runs only under the level contract.
     deaths = DeathLog() if config.contract else None
 
-    def play_benchmark() -> dict[str, Any]:
-        return _results(functools.cache(benchmark), maps, config, seed)
-
+    context = _exam_context(
+        maps, config, seed, {"policy": build, "benchmark": benchmark}, cells(config), deaths=deaths is not None
+    )
     key = context_digest(sorted(maps), rounds, seconds, seed, config) if default_benchmark else None
-    scored = play_benchmark() if reference is None or key is None else reference.get(key, play_benchmark)
-    results = {"policy": _results(build, maps, config, seed, deaths), "benchmark": scored}
+    with _Jobs(context, workers) as jobs:
+
+        def play_benchmark() -> dict[str, Any]:
+            return _results("benchmark", jobs, maps, config)
+
+        scored = play_benchmark() if reference is None or key is None else reference.get(key, play_benchmark)
+        results = {"policy": _results("policy", jobs, maps, config, deaths), "benchmark": scored}
     rules = pass_rules(results["policy"], results["benchmark"], inference_p99_ms, budget_ms)
     report: dict[str, Any] = {
         "schema": SCHEMA_NAME,
@@ -399,6 +536,7 @@ def run_defend(
     seconds: float = DEFAULT_SECONDS,
     seed: int = EXAM_SEED,
     config: Level2Config | None = None,
+    workers: int = 1,
 ) -> dict[str, Any]:
     """The defend exam: the objectives the scripted attackers take per round against the policy's defenders
     and against the scripted defenders, on the cross cells of the hold-out maps. Lower is better."""
@@ -407,13 +545,22 @@ def run_defend(
     config = replace(config or Level2Config(stage=LEVEL2_STAGES[stage_index]), rounds=rounds, time_limit=seconds)
     cross = {n: c for n, c in cells(config).items() if n.startswith("cross/")}
     results: dict[str, dict[str, float]] = {"policy": {}, "benchmark": {}}
-    for name, cell in cross.items():
-        for who, build in (("policy", policy_for), ("benchmark", benchmark_for)):
-            taken = [
-                play_defend_cell(maps[m], config, build(maps[m]), attackers_for(maps[m]), cell, seed)
-                for m in sorted(maps)
-            ]
-            results[who][name] = float(np.mean(taken))
+    order = sorted(maps)
+    keys = [(name, who) for name in cross for who in ("policy", "benchmark")]
+    context = _exam_context(
+        maps,
+        config,
+        seed,
+        {"policy": policy_for, "benchmark": benchmark_for, "attackers": attackers_for},
+        cross,
+        deaths=False,
+    )
+    with _Jobs(context, workers) as jobs:
+        played = jobs.play(
+            _play_defend_job, [(who, name, m) for name, who in keys for m in order], "defend exam cells played"
+        )
+    for i, (name, who) in enumerate(keys):
+        results[who][name] = float(np.mean(played[i * len(order) : (i + 1) * len(order)]))
     policy = float(np.mean(list(results["policy"].values())))
     benchmark = float(np.mean(list(results["benchmark"].values())))
     passed = policy <= DEFEND_MARGIN * benchmark + 1e-9
