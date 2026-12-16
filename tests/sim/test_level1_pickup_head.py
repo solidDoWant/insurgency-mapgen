@@ -11,11 +11,13 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.jaxdrops import GRENADE, ItemTables
-from mapgen.sim.level0order import PICKUP_DONE, PICKUP_NONE, PICKUP_NOT_FOUND
+from mapgen.sim.level0hook import scripted_level0
+from mapgen.sim.level0order import PICKUP_DONE, PICKUP_NONE, PICKUP_NOT_FOUND, PICKUP_UNDER_WAY
 from mapgen.sim.level1areanet import AreaNet
-from mapgen.sim.level1env import Level1Env, Observation
+from mapgen.sim.level1env import Level0Plug, Level1Env, Observation
 from mapgen.sim.level1heads import HEAD_SIZES, head_masks, scripted_choices
 from mapgen.sim.level1learned import LearnedLevel1Policy, action_with_heads, flat_input
+from tests.sim.test_level0hook import _fixture_field
 from tests.sim.test_level1env import _config, _region_map, _tables
 
 ROWS = 6
@@ -155,3 +157,54 @@ def _net_inputs() -> tuple[Any, Any, Any]:
 
 # The digest of `_digest_of_a_learned_run` on the code before the pickup head existed.
 DIGEST_BEFORE_THE_PICKUP_HEAD = "d5ff65cca70cedc9a7de5018d4ac12016797c1a71759cbaa60edd4e07736e623"
+
+
+def _hooked_env(contract: bool) -> Level1Env:
+    config = _config(0, heads=True, area_rows=ROWS, contract=contract, bullet_damage=True)
+    return Level1Env(
+        _region_map(),
+        config,
+        3,
+        explosive_tables=_tables(),
+        level0=Level0Plug(scripted_level0),
+        hull_field=_fixture_field(),
+    )
+
+
+def _carry_status(env: Level1Env) -> np.ndarray[Any, Any]:
+    """R x L: the pickup status in the level-0 carry of the hook (`pickup_progress`)."""
+    hook, own = env._level0_hook, env.batch.hook_state[0]
+    assert hook is not None
+    tree = jax.tree_util.tree_unflatten(hook._tree, [own[n] for n in hook._names])
+    return np.asarray(tree["carry"].pickup_status)
+
+
+def test_a_pickup_order_reaches_level_0_in_the_hook_and_shows_under_way() -> None:
+    env = _hooked_env(contract=True)
+    _decide(env, _seen_by_all(env), pickup=1)
+    own = env.batch.hook_state[0]
+    assert np.asarray(own["pickup.has"]).all()
+    assert (np.asarray(own["pickup.kind"]) == GRENADE).all()
+    np.testing.assert_allclose(own["pickup.point"], np.broadcast_to(ITEM, own["pickup.point"].shape), atol=1e-3)
+    env.play(None, seconds=0.5)
+    hook = env._level0_hook
+    assert hook is not None
+    status = _carry_status(env)
+    assert (status == PICKUP_UNDER_WAY).all()
+
+
+def test_a_bot_with_no_pickup_order_has_no_pickup_in_the_hook() -> None:
+    env = _hooked_env(contract=True)
+    _decide(env, _seen_by_all(env), pickup=0)
+    own = env.batch.hook_state[0]
+    assert not np.asarray(own["pickup.has"]).any()
+    assert (np.asarray(own["pickup.kind"]) == -1).all()
+    env.play(None, seconds=0.5)
+    hook = env._level0_hook
+    assert hook is not None
+    assert (_carry_status(env) == PICKUP_NONE).all()
+
+
+def test_with_the_contract_off_the_hook_state_has_no_pickup_leaves() -> None:
+    own = _hooked_env(contract=False).batch.hook_state[0]
+    assert not [k for k in own if k.startswith("pickup.")]

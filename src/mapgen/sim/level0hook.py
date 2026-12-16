@@ -124,10 +124,14 @@ class Level0Carry(NamedTuple):
 Level0 = Callable[[Any, Any, Level0Input, Order], tuple[IntentArrays, Any]]
 
 
-def level0_carry(net: Any = ()) -> Level0Carry:
+def level0_carry(net: Any = (), *, pickups: bool = False) -> Level0Carry:
     """One bot's carry before its first step under the order rules: `net` the level 0's own carry, the idle order
-    as the last one, no primitive, no throw under way, the gun drawn and no row set."""
-    idle = _order_of(jax.tree.map(lambda leaf: leaf[0], idle_intents(1)))
+    as the last one, no primitive, no throw under way, the gun drawn and no row set.
+    With `pickups` (the hook's `pickups`), the orders carry a `pickup_kind` leaf."""
+    idle = _order_of(
+        jax.tree.map(lambda leaf: leaf[0], idle_intents(1)),
+        (jnp.bool_(False), jnp.zeros(3, jnp.float32), jnp.int32(-1)) if pickups else None,
+    )
     return Level0Carry(
         net=net,
         last_order=idle,
@@ -382,15 +386,27 @@ def learner_input(
     )
 
 
-def _order_of(intents: IntentArrays) -> Order:
-    """The order of one bot from the intents level 1 gave it: no primitive hold and no pickup."""
-    return order_from_intents(
+def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None) -> Order:
+    """The order of one bot from the intents level 1 gave it: no primitive hold, and no pickup unless `pickup` (the
+    bot's `has_pickup`, `pickup_point` and `pickup_kind` leaves) gives one. With `pickup` given the order carries
+    a `pickup_kind` leaf (-1 with no pickup); without, it has none."""
+    has, point, kind = pickup if pickup is not None else (jnp.bool_(False), jnp.zeros(3, jnp.float32), None)
+    order = order_from_intents(
         intents._replace(urgency=None),
         primitive_hold=jnp.float32(0.0),
-        has_pickup=jnp.bool_(False),
-        pickup_point=jnp.zeros(3, jnp.float32),
+        has_pickup=jnp.asarray(has, jnp.bool_),
+        pickup_point=jnp.asarray(point, jnp.float32),
         pickup_status=jnp.int32(PICKUP_NONE),
     )
+    return order if kind is None else order._replace(pickup_kind=jnp.asarray(kind, jnp.int32))
+
+
+# The leaves of the hook's state that hold level 1's pickup orders (`Level0Hook(pickups=True)`): R x L has, R x L x 3
+# point and R x L kind (a `mapgen.sim.jaxdrops` item kind).
+PICKUP_HAS: Final = "pickup.has"
+PICKUP_POINT: Final = "pickup.point"
+PICKUP_KIND: Final = "pickup.kind"
+PICKUP_LEAVES: Final = (PICKUP_HAS, PICKUP_POINT, PICKUP_KIND)
 
 
 class Level0Switches(NamedTuple):
@@ -435,7 +451,9 @@ class Level0Hook:
         slides: bool = False,
         ray_step: float = DEFAULT_RAY_STEP,
         ray_crouch: bool = False,
+        pickups: bool = False,
     ) -> None:
+        self.pickups = pickups
         self.policies, self.team, self.level0 = policies, team, level0
         self.carry, self.latency, self.knobs, self.rays = carry, latency, tuple(knobs), rays
         self.field, self.switches, self.slides = field, switches or Level0Switches(), slides
@@ -482,7 +500,10 @@ class Level0Hook:
         # The enemy pairs a wall of the hull field hides from each other: the line from the enemy's eye to the
         # learner's head (a leaning learner's leaned head) is not clear.
         batch.state["sight_hidden"] = np.zeros((*batch.alive.shape, batch.alive.shape[1]), bool)
-        idle = _order_of(jax.tree.map(lambda leaf: leaf[0], idle_intents(1)))
+        idle = _order_of(
+            jax.tree.map(lambda leaf: leaf[0], idle_intents(1)),
+            (jnp.bool_(False), jnp.zeros(3, jnp.float32), jnp.int32(-1)) if self.pickups else None,
+        )
         one_queue = order_queue(idle, self.latency)
         # What a respawned bot starts from again: a fresh motor (at its new place), carry and order queue.
         # On the device, so they are inputs of the tick and not constants of its trace.
@@ -499,6 +520,15 @@ class Level0Hook:
         leaves, self._tree = jax.tree_util.tree_flatten(tree)
         self._names = [f"level0.{k}" for k in range(len(leaves))]
         own.update({f"level0.{k}": np.asarray(leaf) for k, leaf in enumerate(leaves)})
+        if self.pickups:
+            # Level 1's pickup orders, next to the other order fields: set by the host, only read here.
+            own.update(
+                {
+                    PICKUP_HAS: np.zeros((rounds, len(players)), bool),
+                    PICKUP_POINT: np.zeros((rounds, len(players), 3), np.float32),
+                    PICKUP_KIND: np.full((rounds, len(players)), -1, np.int32),
+                }
+            )
         return own
 
     def inner_owners(self) -> tuple[object, ...]:
@@ -521,12 +551,13 @@ class Level0Hook:
             self.ray_crouch,
             self._tree,
             tuple(self._names),
+            self.pickups,
         )
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         names = self._names
         mine = jax.tree_util.tree_unflatten(self._tree, [own[n] for n in names])
-        rest = {k: v for k, v in own.items() if k not in names}
+        rest = {k: v for k, v in own.items() if k not in names and k not in PICKUP_LEAVES}
         core, rest = self.policies.tick(batch, core, rest, sight=sight, key=key, tick=tick)
         team_tree = self.policies._tree[self.team]
         state = jax.tree_util.tree_unflatten(
@@ -535,7 +566,7 @@ class Level0Hook:
         p = self._players
         positions = core["positions"]
         mine = self._renew(mine, core["respawns"][p], positions[p])
-        orders = jax.vmap(_order_of)(state.order)
+        orders = self._orders(state, own)
         orders, queue = jax.vmap(delayed_order)(mine["queue"], orders)
         motors: MotorState = mine["motor"]._replace(position=positions[p])
         ammo = core["ammo_estimate"][p] if "ammo_estimate" in core else jnp.zeros(p.shape[0], jnp.float32)
@@ -598,7 +629,13 @@ class Level0Hook:
         tree = {"motor": moved, "carry": carry, "queue": queue, "velocity": velocity, "respawns": core["respawns"][p]}
         leaves = jax.tree_util.tree_leaves(tree)
         out = {**rest, **dict(zip(names, leaves, strict=True))}
-        return core, out
+        return core, {**out, **{k: own[k] for k in PICKUP_LEAVES if k in own}}
+
+    def _orders(self, state: Any, own: State) -> Order:
+        """The learners' orders this tick: level 1's intents, and with `pickups` its pickup orders."""
+        if not self.pickups:
+            return jax.vmap(_order_of)(state.order)
+        return jax.vmap(_order_of)(state.order, (own[PICKUP_HAS], own[PICKUP_POINT], own[PICKUP_KIND]))
 
     def _land(self, core: State, drop: Any, live: Any) -> State:
         """`core` with each live learner's fall of `drop` units this tick paid for: the health it costs like any

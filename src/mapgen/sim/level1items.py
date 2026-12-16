@@ -118,6 +118,8 @@ class KnownItems:
     slots: list[list[list[_Slot]]] = field(init=False)
     # The item handle (world index, generation) in each observation slot when the last decision was made, R x L lists.
     decided: list[list[list[tuple[int, int]]]] = field(init=False)
+    # The kind (`jaxdrops.FIREARM` or `GRENADE`) of each item in `decided`, in the same order.
+    decided_kinds: list[list[list[int]]] = field(init=False)
     _gens: int = field(init=False, default=0)
 
     def __post_init__(self) -> None:
@@ -127,6 +129,7 @@ class KnownItems:
             raise ValueError(f"grenade columns {self.grenade_columns} name a kind not in {GRENADE_KINDS}")
         self.slots = [[[] for _ in range(self.learners)] for _ in range(self.rounds)]
         self.decided = [[[] for _ in range(self.learners)] for _ in range(self.rounds)]
+        self.decided_kinds = [[[] for _ in range(self.learners)] for _ in range(self.rounds)]
 
     def _new_gen(self) -> int:
         self._gens += 1
@@ -229,6 +232,12 @@ class KnownItems:
         handles = self.decided[r][i]
         return handles[slot] if 0 <= slot < len(handles) else None
 
+    def ordered_kind(self, r: int, i: int, slot: int) -> int | None:
+        """The kind (`jaxdrops.FIREARM` or `GRENADE`) of the item in observation slot `slot`, as `ordered_item` sees
+        it (None: an empty slot)."""
+        kinds = self.decided_kinds[r][i]
+        return kinds[slot] if 0 <= slot < len(kinds) else None
+
     def mark_not_found(self, r: int, i: int, handle: tuple[int, int] | None) -> None:
         """Level 0 reports "not found" for the item with `handle` (from `ordered_item`) of bot `i` in round `r`. An
         item the bot no longer remembers, or whose world index now holds another item (another generation), is not
@@ -243,6 +252,7 @@ class KnownItems:
         for r, row in enumerate(self.slots):
             for i, mine in enumerate(row):
                 self.decided[r][i] = [(s.item, s.gen) for s in mine]
+                self.decided_kinds[r][i] = [s.kind for s in mine]
                 row[i] = [s for s in mine if not s.not_found]
 
     def pickup_mask(self) -> np.ndarray[Any, Any]:
