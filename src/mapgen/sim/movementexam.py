@@ -186,7 +186,7 @@ def dropped_past_safe_height(before: np.ndarray, after: np.ndarray) -> np.ndarra
 
 def _fall_waypoint(state: level0env.Level0State, obs: level0env.Observation) -> np.ndarray:
     """The waypoint a fall is measured against, as the fall term measures it: the learner's own waypoint, or with
-    `ladder_training` the later of it and the route point of the area the learner stands in (`route_at`). The
+    `ladder_training` or `orders` the later of it and the route point of the area the learner stands in (`route_at`). The
     learner's waypoint moves on only within `REACHED` of an area centre, which its move points do not aim at."""
     if state.route_at is None:
         return np.asarray(obs.waypoint)
