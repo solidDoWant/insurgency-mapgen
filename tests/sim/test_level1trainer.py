@@ -595,7 +595,7 @@ def test_a_recorded_game_adds_its_damage_to_the_concentration_of_the_learner_in_
 
 
 def test_league_games_played_by_worker_processes_give_the_serial_runs_rollouts_and_bytes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from mapgen.sim.level1team import Shipped  # noqa: PLC0415
     from mapgen.sim.level1trainer import default_net  # noqa: PLC0415
@@ -610,7 +610,7 @@ def test_league_games_played_by_worker_processes_give_the_serial_runs_rollouts_a
         original(self, steps, reward, ends)
 
     monkeypatch.setattr(_Trainer, "absorb", spy)
-    shipped = Shipped([_sim()], [None], LEVEL1, None, default_net(LEVEL1), True)
+    shipped = Shipped([_sim()], [None], LEVEL1, None, default_net(LEVEL1), True, label="level-1 training")
     outcomes = {}
     for workers in (1, 2):
         kept.clear()
@@ -629,6 +629,9 @@ def test_league_games_played_by_worker_processes_give_the_serial_runs_rollouts_a
         outcomes[1],
         outcomes[2],
     )
+    err = capsys.readouterr().err
+    assert "level-1 training iteration 2: games 4/4" in err  # two setups of two games: one line per finished game
+    assert "team exam" not in err
     assert {e.opponent for e in serial_episodes} - {"latest"}  # a frozen opponent was met
     assert pooled_episodes == serial_episodes
     assert len(pooled_rollouts) == len(serial_rollouts) == 12

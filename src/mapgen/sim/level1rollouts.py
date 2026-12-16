@@ -15,6 +15,7 @@ back in the serial order.
 from __future__ import annotations
 
 import shutil
+import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from concurrent.futures import Future
@@ -31,7 +32,7 @@ from mapgen.sim.level1concentration import Concentration
 from mapgen.sim.level1env import Level1Env, Level1Episode
 from mapgen.sim.level1exam import Task
 from mapgen.sim.level1league import Pair
-from mapgen.sim.level1team import _worker, start_pool
+from mapgen.sim.level1team import Progress, _worker, collect, start_pool
 
 
 class GameJob(NamedTuple):
@@ -118,6 +119,7 @@ class RolloutPool:
         self._files: dict[str, str] = {}
         self._pool = start_pool(workers, shipped)
         self._write(WARM_START_NAME, warm)
+        print(f"{shipped.label}: starting {workers} workers (each imports JAX first)", file=sys.stderr, flush=True)
 
     def _write(self, name: str, params: Any) -> str:
         from mapgen.sim.level1trainer import save_params  # noqa: PLC0415
@@ -148,7 +150,7 @@ class RolloutPool:
         for name, weights in frozen.items():
             if name not in self._files:
                 self._write(name, weights)
-        futures: list[tuple[Future[GameResult], Future[GameResult]]] = []
+        futures: list[Future[GameResult]] = []
         for pair in pairs:
             if pair.opponent == SELF_PLAY:
                 other: str | None = learner
@@ -171,8 +173,9 @@ class RolloutPool:
                 )
                 for swapped in (False, True)
             ]
-            futures.append((self._pool.submit(_play_game, games[0]), self._pool.submit(_play_game, games[1])))
-        return [(a.result(), b.result()) for a, b in futures]
+            futures.extend(self._pool.submit(_play_game, game) for game in games)
+        done = collect(futures, Progress(len(futures), f"{self.shipped.label} iteration {iteration}"))
+        return [(done[i], done[i + 1]) for i in range(0, len(done), 2)]
 
 
 __all__ = ["GameJob", "GameResult", "RolloutPool"]

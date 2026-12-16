@@ -183,6 +183,7 @@ def _shipped(level1: Level1Config, regions: list[tuple[SimMap, RegionSource]]) -
         None,
         default_net(level1),
         explosives_enabled(level1),
+        label="level-1 training",
     )
 
 
