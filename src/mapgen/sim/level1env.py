@@ -2698,10 +2698,9 @@ class Level1Env:
                             rounds_seen_fired=int(fired[r, i, dropper]),
                         )
             memory.see_items(items, visible, positions[:, players], self.time)
-            for r, i in np.argwhere(visible.any(axis=-1)).tolist():
-                self.repeated_pickups.saw(
-                    (team, r, i), after[ITEM + "pos"][r][visible[r, i] & (after[ITEM + "kind"][r] != FREE)]
-                )
+            self.repeated_pickups.saw_items(
+                team, visible & (after[ITEM + "kind"] != FREE)[:, None, :], after[ITEM + "pos"]
+            )
 
     def _item_reading(self, team: int, position: Any) -> dict[str, Any]:
         rows = self.known_items(team).rows(np.asarray(position), self.time)

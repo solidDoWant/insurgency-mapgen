@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -15,11 +17,12 @@ from mapgen.sim.level0order import PICKUP_NONE, PICKUP_NOT_FOUND
 from mapgen.sim.level1env import LEARNER_TEAM, Level1Config, Level1Env
 from mapgen.sim.level1exam import scripted_benchmark
 from mapgen.sim.level1items import RepeatedPickups
+from mapgen.sim.level1learned import action_with_heads
 from mapgen.sim.level1pickup import NO_DROPS, repeated_pickups
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.test_drops_engine import _kill_learner_1_and_step, _level1_env
-from tests.sim.test_level1_pickup_head import ITEM, _decide, _env, _seen_by_all
+from tests.sim.test_level1_pickup_head import ITEM, _decide, _env, _logits, _seen_by_all
 from tests.sim.test_level1env import _region_map, _tables
 from tests.sim.test_level1trainer import _sim
 from tests.sim.test_level1trainer import _tables as _trainer_tables
@@ -175,3 +178,63 @@ def test_a_level_2_stage_plays_drops_only_with_the_contract_and_guns() -> None:
     assert plays(contract=True, guns=True)
     assert not plays(contract=True)
     assert not plays(guns=True)
+
+
+class _DeathAndSearch:
+    """A level-1 policy that makes two learners fall in the first tick, then orders the pickup of the second item
+    in bot 0's memory and, as level 0 would, reports `not found` for each order a decision later. The first slot's
+    spot is then empty, and the next order goes to the item beside it."""
+
+    def __init__(self, env: Level1Env, _task: object) -> None:
+        self.env = env
+        self.fallen = False
+
+    def __call__(self, obs: Any) -> Any:
+        env = self.env
+        if not self.fallen:
+            self.fallen = True
+            for k in (1, 2):
+                p = int(env._players[k])
+                env.batch.state["alive"][:, p] = False
+                env.batch.state["health"][:, p] = 0.0
+        held = env.pickup_orders()[0]
+        if held.any():
+            status = np.full(held.shape, PICKUP_NONE, np.int32)
+            status[held] = PICKUP_NOT_FOUND
+            env.report_pickup_status(status)
+        shape = np.asarray(obs.alive).shape
+        logits = _logits(shape, 1, env.config.urgency)
+        return action_with_heads(obs, jnp.zeros(shape, jnp.int32), logits)
+
+
+def test_a_repeated_pickup_reaches_the_exam_report_through_the_smoke_and_flash_sight_feed() -> None:
+    config = replace(
+        CONTRACT, stage=LEVEL1_RESPAWNS.stage, learners=3, opponents_count=1, heads=True, rounds=2, episode_seconds=6.0
+    )
+    report = repeated_pickups(
+        _DeathAndSearch,
+        [_sim()],
+        config,
+        settings=ROUND_SERVER,
+        games=2,
+        seed=11,
+        tables_for=lambda _m: _trainer_tables(),
+    )
+    assert report["orders"] > report["repeated"] > 0
+
+
+def test_a_batched_sighting_clears_only_the_spots_of_the_bots_that_saw_an_item_there() -> None:
+    t = _tracker()
+    seer, blind = (2, 0, 0), (2, 0, 1)
+    t.not_found(seer, SPOT, 0.0)
+    t.not_found(blind, SPOT, 0.0)
+    positions = np.zeros((1, 2, 3))
+    positions[0, 0] = SPOT  # slot 0 lies at the spot; slot 1 lies far away
+    positions[0, 1] = (900.0, 0.0, 0.0)
+    visible = np.zeros((1, 2, 2), bool)
+    visible[0, 0, 0] = True  # the first bot sees the item at the spot
+    visible[0, 1, 1] = True  # the second bot sees only the far item
+    t.saw_items(2, visible, positions)
+    t.order(seer, (0, 1), SPOT, 1.0)
+    t.order(blind, (0, 2), SPOT, 1.0)
+    assert t.repeated == 1
