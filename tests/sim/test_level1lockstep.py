@@ -121,3 +121,57 @@ def test_the_ticker_advances_once_per_finished_game(monkeypatch: pytest.MonkeyPa
     _play(level1exam.scripted_benchmark, False, lockstep=True)
     assert [d for d, _ in seen] == [2 * i for i in range(1, 7)]
     assert {t for _, t in seen} == {12}
+
+
+def _play_regions(lockstep: bool, regions: list[Any]) -> bytes:
+    cell = level1exam.play_cell(
+        regions,
+        CONFIG,
+        _learned,
+        level1exam.scripted_benchmark,
+        skill="mid",
+        settings=GameSettings(),
+        games=GAMES,
+        seed=level1exam.EXAM_SEED,
+        tables_for=lambda _m: _tables(),
+        lockstep=lockstep,
+    )
+    return dumps(cell)
+
+
+def test_groups_of_one_region_play_in_one_lockstep_and_the_sums_keep_group_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    regions = [_region_map(), _region_map()]
+    sets: list[set[int]] = []
+    real = level1exam.play_groups
+
+    def spy(games: Any, *rest: Any) -> Any:
+        sets.append({id(game.sim_map) for game in games})
+        sets.append({len(games)})
+        return real(games, *rest)
+
+    monkeypatch.setattr(level1exam, "play_groups", spy)
+    together = _play_regions(True, regions)
+    # Three groups on two regions: groups 0 and 2 on the first (4 games), group 1 on the second (2 games).
+    assert [len(s) for s in sets[::2]] == [1, 1]
+    assert sets[1::2] == [{4}, {2}]
+    monkeypatch.setattr(level1exam, "play_groups", real)
+    assert together == _play_regions(False, regions)
+
+
+def test_the_outcome_of_every_game_watches_every_step_in_lockstep(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = [0]
+    real = level1exam.Outcome.watch
+
+    def counted(self: level1exam.Outcome) -> None:
+        calls[0] += 1
+        real(self)
+
+    monkeypatch.setattr(level1exam.Outcome, "watch", counted)
+    _play(level1exam.scripted_benchmark, False, lockstep=False)
+    alone = calls[0]
+    calls[0] = 0
+    _play(level1exam.scripted_benchmark, False, lockstep=True)
+    assert alone > 0
+    assert calls[0] == alone

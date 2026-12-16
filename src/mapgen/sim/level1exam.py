@@ -578,8 +578,9 @@ class PlayPool:
     other: PolicyFactory
 
 
-# The most groups (two games each) that play in lockstep at once, which bounds the memory of the live envs.
-LOCKSTEP_GROUPS: Final = 8
+# The most groups (two games each) that play in lockstep at once, which bounds the memory of the live envs. On two
+# real maps 8 groups of one region (16 live envs) passed the 4 GB cap of a local run; 3 groups stayed near 1.3 GB.
+LOCKSTEP_GROUPS: Final = 3
 
 
 # What each worker holds, set once when it starts.
@@ -686,8 +687,14 @@ def _play_seats(  # noqa: PLR0917
                                level0=game.level0) for game in games])  # fmt: skip
 
 
-def _chunks(groups: int, size: int) -> list[range]:
-    return [range(start, min(start + size, groups)) for start in range(0, groups, size)]
+def _chunks(groups: int, size: int, regions: int) -> list[list[int]]:
+    """The groups split into chunks of at most `size` that each share one region (`group_inputs` gives group `g` the
+    region `g % regions`), so every device call of a chunk's lockstep carries all of its games."""
+    chunks: list[list[int]] = []
+    for first in range(min(regions, groups)):
+        same = list(range(first, groups, regions))
+        chunks.extend(same[start : start + size] for start in range(0, len(same), size))
+    return chunks
 
 
 def _play_seats_each(  # noqa: PLR0917
@@ -777,7 +784,7 @@ def play_cell(
         finished_games += 1
         ticker(finished_games * rounds, total_rounds)
 
-    results: Iterator[list[tuple[float, float, float]]]
+    results: Iterator[tuple[int, list[tuple[float, float, float]]]]
     serial_reason = None
     if observed or concentrated or blasts:
         serial_reason = "the call collects exam tallies"
@@ -806,18 +813,24 @@ def play_cell(
             extra["level0"] = level0
         play = _play_seats_together if lockstep else _play_seats_each
         results = (
-            seats
-            for chunk in _chunks(groups, lockstep_groups)
-            for seats in play(
-                chunk, regions, config, learner, other, skill, settings, seed, tables_for, extra, game_finished
+            item
+            for chunk in _chunks(groups, lockstep_groups, len(regions) if lockstep else 1)
+            for item in zip(
+                chunk,
+                play(chunk, regions, config, learner, other, skill, settings, seed, tables_for, extra, game_finished),
+                strict=True,
             )
         )
-    played = 0
-    for seats in results:
+    by_group: dict[int, list[tuple[float, float, float]]] = {}
+    for group, seats in results:
+        by_group[group] = seats
         if pooled:
             # A worker's chunk of groups arrives whole, so the progress moves by chunk.
             finished_games += len(seats)
             ticker(finished_games * rounds, total_rounds)
+    played = 0
+    # The sums run in group order, whatever order the chunks were played in.
+    for seats in (by_group[g] for g in range(groups)):
         for score, k, d in seats:
             points += score
             kills += k
@@ -845,13 +858,14 @@ def _pooled_groups(  # noqa: PLR0917
     level0: LiveLevel0 | None,
     groups: int,
     lockstep_groups: int,
-) -> Iterator[list[tuple[float, float, float]]]:
-    """The seats of each group, in group order, played by `pool.workers` spawned processes (closed when the
+) -> Iterator[tuple[int, list[tuple[float, float, float]]]]:
+    """The seats of each group, by group number, played by `pool.workers` spawned processes (closed when the
     iterator ends or is dropped)."""
     checkpoint = None if level0 is None else level0.checkpoint
     index = {id(sim): i for i, sim in enumerate(regions)}
     jobs = []
-    for chunk in _chunks(groups, min(lockstep_groups, math.ceil(groups / pool.workers))):
+    chunks = _chunks(groups, min(lockstep_groups, math.ceil(groups / pool.workers)), len(regions))
+    for chunk in chunks:
         maps = [group_inputs(regions, config, group, seed)[0] for group in chunk]
         tables = {index[id(sim_map)]: tables_for(sim_map) for sim_map in maps}
         field = None if level0 is None else {index[id(m)]: level0.hull_field_for(m) for m in maps}
@@ -865,8 +879,8 @@ def _pooled_groups(  # noqa: PLR0917
         initargs=(regions, config, pool, skill, settings, seed, checkpoint),
     ) as executor:
         futures = [executor.submit(_play_groups_in_worker, *job) for job in jobs]
-        for future in futures:
-            yield from future.result()
+        for chunk, future in zip(chunks, futures, strict=True):
+            yield from zip(chunk, future.result(), strict=True)
 
 
 def setup_balance(
