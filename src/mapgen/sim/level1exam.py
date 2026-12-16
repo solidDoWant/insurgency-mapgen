@@ -662,9 +662,13 @@ def setup_balance(
     groups = len(GOALS) * max(1, math.ceil(games / (rounds * len(GOALS))))
     learners, opponents = config.team_sizes()
     balance: dict[str, dict[str, dict[str, float]]] = {}
+    ticker = startup.Ticker("setup balance groups played")
+    played = 0
     for region in sorted(regions, key=lambda m: m.map_name):
         counts: dict[str, dict[str, float]] = {f"{a} vs {b}": {a: 0.0, b: 0.0, "draw": 0.0} for a, b in GOAL_PAIRS}
         for group in range(groups):
+            ticker(played, groups * len(regions))
+            played += 1
             sim_map, tasks, group_seed = group_inputs([region], config, group, seed)
             first, second = tasks[0].kind, tasks[1].kind
             cell = counts[next(k for k in counts if {first, second} == set(k.split(" vs ")))]

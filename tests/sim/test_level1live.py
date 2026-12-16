@@ -245,3 +245,21 @@ def test_elo_ratings_play_a_different_region_and_goal_pair_each_game(
     _elo(1)
     assert groups == [0, 1, 2]
     assert "elo pair 1 of 1: other vs scripted_benchmark" in capsys.readouterr().err
+
+
+def test_the_setup_balance_prints_how_many_of_its_groups_it_has_played(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(level1exam.startup.Ticker, "INTERVAL", 0.0)
+    level1exam.setup_balance(
+        level1exam.scripted_benchmark,
+        [_region_map()],
+        CONFIG,
+        settings=GameSettings(),
+        games=6,
+        seed=level1exam.EXAM_SEED,
+        tables_for=lambda _m: _tables(),
+    )
+    lines = [x for x in capsys.readouterr().err.splitlines() if "setup balance groups played" in x]
+    assert lines[0].endswith("0 of 6")
+    assert lines[-1].endswith("5 of 6")
