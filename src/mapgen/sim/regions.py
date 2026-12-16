@@ -30,10 +30,9 @@ import itertools
 import json
 import logging
 import multiprocessing
-import os
 import re
+import sys
 import time
-import warnings
 from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
@@ -678,33 +677,12 @@ def ladder_counts(regions: Sequence[Region]) -> tuple[int, int]:
     return len(keys), sum(any(k == "ladder" for k in r.edge_kinds.values()) for r in regions)
 
 
-# The sources the worker processes of `_complete_all` read; set before they fork, so no source is pickled.
-_WORKER_SOURCES: Mapping[str, RegionSource] = {}
-# A set is built by several processes when it has at least this many regions with a collision mesh.
-POOL_MIN_REGIONS: Final = 4
-POOL_MAX_WORKERS: Final = 8
-
-
-def _complete_one(shape: Region) -> Region:
-    return _complete(_WORKER_SOURCES[shape.map_name], shape)
-
-
 def _complete_all(sources: Mapping[str, RegionSource], shapes: list[Region]) -> tuple[Region, ...]:
-    """`_complete` of each drawn shape, in draw order. A big set with a mesh is spread over processes: the draw
-    is finished before, and `map` keeps the order, so the regions are the same as when built one by one."""
-    workers = min(POOL_MAX_WORKERS, len(shapes), os.cpu_count() or 1)
-    if workers < 2 or len(shapes) < POOL_MIN_REGIONS or any(sources[r.map_name].mesh is None for r in shapes):
-        return tuple(_complete(sources[r.map_name], r) for r in shapes)
-    global _WORKER_SOURCES  # noqa: PLW0603 - read by the forked workers
-    _WORKER_SOURCES = sources
-    try:
-        with warnings.catch_warnings():
-            # The fork warning is about threads of this process; the workers use only numpy and the ray caster.
-            warnings.simplefilter("ignore", DeprecationWarning)
-            with worker_pool(ProcessPoolExecutor, workers, mp_context=multiprocessing.get_context("fork")) as pool:
-                return tuple(pool.map(_complete_one, shapes))
-    finally:
-        _WORKER_SOURCES = {}
+    """`_complete` of each drawn shape, in draw order, in this process. Measured on `ministry_coop` with its
+    collision mesh (a fresh process each, seconds), two spawn workers never beat one process: 64 regions 3.8 against
+    6.2, 128 regions 6.4 against 9.1, 256 regions 10.2 against 13.0. A fork is not an option: this process may already
+    hold JAX threads, which a fork would copy."""
+    return tuple(_complete(sources[r.map_name], r) for r in shapes)
 
 
 _MEMO: dict[str, tuple[Region, ...]] = {}
@@ -912,7 +890,11 @@ def shared_sources(
     process: every caller gets the same sources, which nothing changes but their cache of cast sight lines."""
     key = ("exported" if exported else "corpus", str(folder.resolve()), tuple(sorted(names)))
     if key not in _SOURCES:
+        # Reading the maps and their collision meshes takes minutes on a big map and prints nothing else.
+        print(f"loading {len(names)} map(s) from {folder} (this takes a while)", file=sys.stderr, flush=True)
+        started = time.monotonic()
         _SOURCES[key] = (load_exported_sources if exported else load_sources)(folder, names)
+        print(f"loaded the maps in {time.monotonic() - started:.0f} s", file=sys.stderr, flush=True)
     return dict(_SOURCES[key])
 
 
