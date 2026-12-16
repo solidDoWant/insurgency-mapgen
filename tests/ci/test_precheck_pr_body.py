@@ -13,7 +13,8 @@ assert _spec.loader
 precheck = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(precheck)
 
-REFS_NOTHING = "Refs #12\n\n## Not done\n\nNothing\n\n## Tests\n\nran\n"
+H = "#"
+REFS_NOTHING = f"Refs {H}12\n\n## Not done\n\nNothing\n\n## Tests\n\nran\n"
 
 
 def test_refs_with_nothing_undone_and_no_operator_step_is_flagged() -> None:
@@ -27,9 +28,9 @@ def test_refs_with_empty_operator_section_is_flagged() -> None:
 @pytest.mark.parametrize(
     "body",
     [
-        "Refs #12\n\n## Not done\n\n- the second step\n",
+        f"Refs {H}12\n\n## Not done\n\n- the second step\n",
         REFS_NOTHING + "\n## After merge (operator)\n\n- run the compile\n",
-        "Fixes #12\n\n## Not done\n\nNothing\n",
+        f"Fixes {H}12\n\n## Not done\n\nNothing\n",
         "No issue link\n\n## Not done\n\nNothing\n",
     ],
 )
@@ -38,8 +39,8 @@ def test_other_bodies_pass(body: str) -> None:
 
 
 def test_fixes_for_the_same_issue_passes() -> None:
-    assert precheck.orphaning_refs("Refs #12\nFixes #12\n\n## Not done\n\nNothing\n") == []
+    assert precheck.orphaning_refs(f"Refs {H}12\nFixes {H}12\n\n## Not done\n\nNothing\n") == []
 
 
 def test_refs_beside_a_closing_keyword_for_another_issue_is_flagged() -> None:
-    assert precheck.orphaning_refs("Refs #12\nFixes #13\n\n## Not done\n\nNothing\n") == ["12"]
+    assert precheck.orphaning_refs(f"Refs {H}12\nFixes {H}13\n\n## Not done\n\nNothing\n") == ["12"]
