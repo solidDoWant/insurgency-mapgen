@@ -404,6 +404,8 @@ td.num, th.num { text-align: right; font-family: var(--f-mono); }
 .tl-node .pt { position: relative; width: 18px; height: 18px; border-radius: 50%; background: var(--panel); border: 3px solid var(--ink-2); }
 .tl-node .lbl { font: 600 .78rem var(--f-mono); white-space: nowrap; }
 .tl-node .ep { font: .66rem var(--f-mono); color: var(--muted); white-space: nowrap; min-height: 1em; }
+.tl-play { grid-row: 2; align-self: end; justify-self: center; position: relative; z-index: 1; font: .66rem var(--f-mono); color: var(--muted); text-decoration: none; line-height: 1; }
+.tl-play:hover { color: var(--ink); }
 .tl-node.regression .pt { background: var(--bad); border-color: var(--bad); box-shadow: 0 0 0 4px var(--bad-bg); }
 .tl-node.regression .lbl { color: var(--bad); }
 .tl-node.latest .pt { background: var(--signal); border-color: var(--ink); }
