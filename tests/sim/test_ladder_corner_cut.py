@@ -1,0 +1,155 @@
+from __future__ import annotations
+
+from dataclasses import replace
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.sim import level0env
+from mapgen.sim.curriculum import LEVEL0_MOVEMENT
+from mapgen.sim.hullfield import SAFE_DROP
+from mapgen.sim.jaxmotor import IntentArrays, idle_intents
+from mapgen.sim.level0env import Level0Config
+from mapgen.sim.micromaps import micro_map
+from tests.sim.test_hullfall import _ledge_yard
+
+
+def _config(**extra: object) -> Level0Config:
+    return Level0Config(
+        stage=LEVEL0_MOVEMENT.stage,
+        batch=16,
+        ladder_training=True,
+        fixed_maps=(micro_map("ladder", 2, 0),),
+        goal_ranges=True,
+        with_target=False,
+        terrain_shares={"ladder": 1.0},
+        **extra,  # type: ignore[arg-type]
+    )
+
+
+def _nearest(centers: np.ndarray, count: int, point: np.ndarray) -> int:
+    return int(np.argmin(np.linalg.norm(centers[:count] - point, axis=-1)))
+
+
+def _short_of_the_foot(back: float) -> tuple[level0env.Level0State, np.ndarray, np.ndarray]:
+    """A fresh ladder state with each learner `back` units short of the foot of the ladder its route climbs, on the
+    line from the foot area's centre to the ladder, and its waypoint still the foot area's centre: a bot that cut
+    the corner past that centre. Also the unit direction of each ladder and the episodes whose route takes one."""
+    state, _ = level0env.reset(jax.random.key(0), _config())
+    batch = int(state.map_id.shape[0])
+    positions = np.asarray(state.motors.position).copy()
+    progress = np.asarray(state.progress).copy()
+    units = np.zeros((batch, 3))
+    taken = np.zeros(batch, bool)
+    for i in range(batch):
+        m = int(state.map_id[i])
+        centers, count = np.asarray(state.centers[m]), int(state.area_count[i])
+        links, ends = np.asarray(state.links[m]), np.asarray(state.ladder_ends[m])
+        route = np.asarray(state.route[i])
+        areas = [_nearest(centers, count, p) for p in route]
+        for k in range(len(areas) - 1):
+            a, b = areas[k], areas[k + 1]
+            slots = np.flatnonzero((links[a] == b) & ~np.isnan(ends[a, :, 0, 0]))
+            if a != b and slots.size:
+                foot = ends[a, slots[0], 0]
+                run = foot[:2] - centers[a][:2]
+                unit = np.append(run / np.linalg.norm(run), 0.0)
+                positions[i, 0] = foot - back * unit
+                progress[i] = k
+                units[i] = unit
+                taken[i] = True
+                break
+    motors = state.motors._replace(position=jnp.asarray(positions, jnp.float32))
+    moved = state._replace(motors=motors, progress=jnp.asarray(progress, jnp.int32))
+    return moved, units, taken
+
+
+def _toward(points: np.ndarray) -> level0env.Policy:
+    def policy(obs: level0env.Observation, key: jax.Array) -> IntentArrays:
+        n = obs.time.shape[0]
+        point = jnp.broadcast_to(jnp.asarray(points, jnp.float32), (n, 3))
+        return idle_intents(n)._replace(has_move_point=jnp.ones(n, jnp.bool_), move_point=point)
+
+    return policy
+
+
+def test_a_bot_that_cut_the_corner_to_the_foot_sees_the_ladder_as_the_next_link() -> None:
+    state, _, taken = _short_of_the_foot(10.0)
+    assert taken.sum() >= 8
+    result = level0env.step(state, idle_intents(taken.size))
+    flag = np.asarray(result.observation.next_link)[:, 0]
+    assert (flag[taken] == 1.0).all()
+
+
+def test_a_bot_that_cut_the_corner_to_the_foot_mounts_the_ladder_by_facing_it() -> None:
+    # The bot walks from 30 units short of the foot to a point 5 units short of it. The point is nearest the bot's
+    # own area, so only the mount by facing can put the bot on the ladder.
+    state, units, taken = _short_of_the_foot(30.0)
+    policy = _toward(np.asarray(state.motors.position)[:, 0] + 25.0 * units)
+    obs = level0env.reset(jax.random.key(0), _config())[1]
+    mounted = np.zeros(taken.size, bool)
+    for k in jax.random.split(jax.random.key(1), 10):
+        result = level0env.step(state, policy(obs, k))
+        state, obs = result.state, result.observation
+        mounted |= np.asarray(state.climb_link)[:, 0] >= 0
+    assert mounted[taken].all()
+
+
+def _on_ground(state: level0env.Level0State, episode: int, point: np.ndarray) -> np.ndarray:
+    one = jax.tree.map(
+        lambda x: x[episode] if hasattr(x, "ndim") and x.ndim and x.shape[0] == state.map_id.shape[0] else x, state
+    )
+    return np.asarray(level0env.on_ground(one, jnp.asarray(point, jnp.float32)))
+
+
+def test_walking_past_a_ladder_foot_keeps_a_bot_on_the_floor_it_walks() -> None:
+    state, _ = level0env.reset(jax.random.key(0), _config())
+    m = int(state.map_id[0])
+    centers, links = np.asarray(state.centers[m]), np.asarray(state.links[m])
+    ends = np.asarray(state.ladder_ends[m])
+    for area, slot in np.argwhere(~np.isnan(ends[:, :, 0, 0])):
+        foot, top = ends[area, slot]
+        far = centers[links[area, slot]]
+        run = far[:2] - centers[area][:2]
+        run = np.append(run / np.linalg.norm(run), 0.0)
+        across = np.array([-run[1], run[0], 0.0])
+        # Points past the foot, most of the way to the far area's centre and beside the ladder, at the foot's
+        # height: the places one step past the ground a bot stands on can reach.
+        for along in np.linspace(5.0, 0.75 * float(np.linalg.norm((far - foot)[:2])), 8):
+            for side in (-30.0, 0.0, 30.0):
+                point = foot + along * run + side * across
+                height = _on_ground(state, 0, point)[2]
+                assert abs(height - foot[2]) <= level0env.STEP_HEIGHT, (area, along, side, height)
+        # The far end's own ground is still ground to a bot at its height.
+        assert abs(_on_ground(state, 0, top + 30.0 * run)[2] - top[2]) <= level0env.STEP_HEIGHT
+
+
+def test_a_walk_off_the_ledge_on_a_ladder_route_is_paid_as_a_fall() -> None:
+    # A plateau higher than the safe drop, with a ladder down from it; the bot walks off the plateau's edge away
+    # from the ladder, onto the ground.
+    config = replace(
+        _config(episode_seconds=9.0),
+        batch=8,
+        fixed_maps=None,
+        region_sources={"ledge_coop": _ledge_yard(True, top=SAFE_DROP + 100.0)},
+        region_count=1,
+        held_out=(),
+    )
+    state, obs = level0env.reset(jax.random.key(0), config)
+    fell = np.zeros(config.batch, bool)
+    for k in jax.random.split(jax.random.key(1), config.steps):
+        result = level0env.step(state, _toward(np.array([400.0, 300.0, 0.0]))(obs, k))
+        state, obs = result.state, result.observation
+        fell |= np.asarray(result.info.fell)
+    assert fell.any()
+
+
+def test_a_ladder_rollout_is_byte_identical_for_the_same_seed() -> None:
+    config = _config()
+
+    def play() -> bytes:
+        out = level0env.rollout(jax.random.key(4), config, level0env.walking_policy)
+        return np.asarray(out.rewards).tobytes() + np.asarray(out.observations.position).tobytes()
+
+    assert play() == play()

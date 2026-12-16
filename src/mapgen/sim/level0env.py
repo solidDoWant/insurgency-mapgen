@@ -966,6 +966,18 @@ def on_ground(state: Level0State, point: jax.Array) -> jax.Array:
     if ladder is not None:
         floor = jnp.where(ladder, state.link_floors[state.map_id][..., 0], floor)
     cost = jnp.where(here[:, None], jnp.maximum(distance - state.half_width, 0.0), jnp.inf)
+    if ladder is not None:
+        # The ground of the two areas of a ladder meets at the ladder, each at its own floor. On the ground of an
+        # area at a ladder, and on the strips into one, only ground within a stair step of the bot's height is
+        # ground to it, so walking past the ladder never puts it on the far end's floor: it gets there by
+        # climbing. A strip with a ledge on it (a drop) keeps the floor it reads where the bot stands
+        # (`link_floor_at`), as everywhere.
+        samples = state.link_floors[state.map_id]
+        ledge = jnp.any(jnp.abs(jnp.diff(samples, axis=-1)) > STEP_HEIGHT, axis=-1) & (links >= 0) & ~ladder
+        ladder_area = jnp.any(ladder, axis=1)
+        into_ladder_area = (links >= 0) & ladder_area[jnp.maximum(links, 0)]
+        at_ladder = (ladder_area[:, None] | into_ladder_area) & ~ledge
+        cost = jnp.where(at_ladder & (jnp.abs(floor - point[2]) > STEP_HEIGHT), jnp.inf, cost)
     best = jnp.argmin(cost + HEIGHT_TIE * jnp.abs(floor - point[2]))
     chosen = pulled.reshape(-1, 2)[best]
     moved = point.at[:2].set(jnp.where(cost.reshape(-1)[best] > 0.0, chosen, point[:2]))
@@ -1048,6 +1060,16 @@ def _area_of(centers: jax.Array, count: jax.Array, point: jax.Array, height_weig
     `height_weight` under 1 scales the height difference down, so the area is found mostly by x and y."""
     distance = jnp.linalg.norm((centers - point) * jnp.asarray([1.0, 1.0, height_weight]), axis=-1)
     return jnp.argmin(jnp.where(jnp.arange(centers.shape[0]) < count, distance, jnp.inf))
+
+
+def route_ahead(centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, position: jax.Array) -> Any:
+    """The point of `route` (the area centres a bot walks, one episode) in the next area after the one the bot at
+    `position` is in: the waypoint `index`, or the point after it when the waypoint is in the bot's own area. A bot
+    passes a waypoint only within `REACHED` of it, so a bot that cuts the corner past an area's centre still has
+    that centre as its waypoint while it stands at the link out of the area."""
+    here = _area_of(centers, count, position)
+    later = jnp.minimum(index + 1, route.shape[0] - 1)
+    return jnp.where(_area_of(centers, count, route[index]) == here, route[later], route[index])
 
 
 def _walk(
@@ -1569,7 +1591,9 @@ def _next_link(state: Level0State) -> jax.Array:
     (`level0io.next_link_input`), the one the level-1 hook builds from the order's route."""
     centers, count = episode_centers(state), state.area_count
     here = _area_of(centers, count, state.motors.position[LEARNER])
-    there = _area_of(centers, count, state.route[state.progress])
+    there = _area_of(
+        centers, count, route_ahead(centers, count, state.route, state.progress, state.motors.position[LEARNER])
+    )
     ends = state.ladder_ends[state.map_id][here]
     slots = (state.links[state.map_id][here] == there) & ~jnp.isnan(ends[:, 0, 0])
     ladder = jnp.any(slots) & (here != there)
@@ -2333,14 +2357,21 @@ def _shot_cost(state: Level0State, fired: Any) -> Any:
     return jnp.where(state.order.fire, 0.0, fired)
 
 
-def _fallen(state: Level0State, position: jax.Array, route_now: jax.Array, waypoint: jax.Array) -> jax.Array:
-    """Whether a bot at `position` is fallen: below both the route's pace point and the route waypoint it heads for
-    by `FALL_DEPTH`, and on a route with a ladder also below the ladder floor, so waiting at the foot while the pace
-    point climbs is not a fall. A bot ahead of the pace point that has taken a drop of the route heads for the
-    waypoint at its foot, so the drop the route itself takes is not a fall."""
+def _fallen(
+    state: Level0State, before: jax.Array, position: jax.Array, route_now: jax.Array, waypoint: jax.Array
+) -> jax.Array:
+    """Whether a bot that stepped from `before` to `position` is fallen: below both the route's pace point and the
+    route waypoint it heads for by `FALL_DEPTH`, and on a route with a ladder also below the ladder floor, so
+    waiting at the foot while the pace point climbs is not a fall. A bot ahead of the pace point that has taken a
+    drop of the route heads for the waypoint at its foot, so the drop the route itself takes is not a fall. On a
+    route with a ladder a step that drops more than `hullfield.SAFE_DROP` is a fall too, wherever the ladder's ends
+    are: the bot did not climb down (the exam's `dropped_past_safe_height`)."""
     lowest = jnp.minimum(route_now[2], waypoint[2])
     lowest = lowest if state.ladder_floor is None else jnp.minimum(lowest, state.ladder_floor)
     result: jax.Array = position[2] < lowest - FALL_DEPTH
+    if state.ladder_floor is not None:
+        dropped = jnp.isfinite(state.ladder_floor) & (before[2] - position[2] > hullfield.SAFE_DROP)
+        result = result | dropped
     return result
 
 
@@ -2456,7 +2487,7 @@ def _play_step(  # noqa: PLR0915
     near = within_reach(learner.position, state.goal)
     reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, ordered_pace(state) * time)
-    fell = _fallen(state, learner.position, route_now, state.route[progress])
+    fell = _fallen(state, before.position, learner.position, route_now, state.route[progress])
     exposed = state.has_target & seen_from(state, area_of(state, target.position), head)
     # The area table is coarser than the walls: the target's eye must also have a clear line to the learner's eye
     # in the hull field, whatever the stance switches, so a bot behind cover in a seen area is not exposed.
@@ -2620,9 +2651,19 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
             [motion.applied.move_point, state.target_route[jnp.arange(positions.shape[0]), state.target_next]], axis=1
         )
         going = jnp.stack([motion.applied.has_move_point, state.has_target], axis=1)
-        # The point each bot's route takes it to next: a ladder is mounted by facing only when the route takes it.
-        rows = jnp.arange(positions.shape[0])
-        ahead = jnp.stack([state.route[rows, state.progress], state.target_route[rows, state.target_next]], axis=1)
+
+        # The point in the next area each bot's route takes it to: a ladder is mounted by facing only when the
+        # route takes it.
+        def route_points(ep: Level0State) -> jax.Array:
+            centers, count = episode_centers(ep), ep.area_count
+            return jnp.stack(
+                [
+                    route_ahead(centers, count, ep.route, ep.progress, ep.motors.position[LEARNER]),
+                    route_ahead(centers, count, ep.target_route, ep.target_next, ep.motors.position[TARGET]),
+                ]
+            )
+
+        ahead = jax.vmap(route_points, in_axes=(EPISODE_AXES,))(state)
         crouched = jnp.stack([motion.applied.crouch, motion.crouch], axis=1)
         positions, link, time = jax.vmap(climb_ladders, in_axes=(EPISODE_AXES, 0, 0, 0, 0, 0))(
             state, positions, heading, going, ahead, crouched

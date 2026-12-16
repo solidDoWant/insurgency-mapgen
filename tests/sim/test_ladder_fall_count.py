@@ -86,6 +86,8 @@ def test_an_exam_episode_on_a_ladder_route_that_walks_off_the_ledge_has_fallen()
 
 
 def _walk_to_the_floor(obs: level0env.Observation, key: jax.Array) -> IntentArrays:
+    """Walks off the plateau's edge beside the ladder, not into it: a bot that moves into the ladder while its route
+    takes it mounts it."""
     n = obs.time.shape[0]
-    point = jnp.broadcast_to(jnp.array([400.0, 0.0, 0.0], jnp.float32), (n, 3))
+    point = jnp.broadcast_to(jnp.array([400.0, 300.0, 0.0], jnp.float32), (n, 3))
     return idle_intents(n)._replace(has_move_point=jnp.ones(n, jnp.bool_), move_point=point)
