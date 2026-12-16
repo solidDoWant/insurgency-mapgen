@@ -2900,10 +2900,38 @@ class Scheduler:
             dirty = self.git("status", "--porcelain", "--untracked-files=no").stdout.strip()
             if branch != "master" or dirty:
                 self.event("git_sync_skipped", branch=branch, dirty=bool(dirty))
+                self.report_stuck_sync(branch, bool(dirty))
                 return
+            self.state["housekeeping"].pop("git_sync_skipped_since", None)
+            self.state["housekeeping"].pop("git_sync_reported", None)
             self.git("merge", "--ff-only", "-q", "origin/master", check=False)
         except (RuntimeError, subprocess.SubprocessError, OSError) as err:  # RuntimeError: git() on a non-zero exit
             self.event("git_sync_error", error=str(err))
+
+    def report_stuck_sync(self, branch: str, dirty: bool) -> None:
+        """Files (or updates) one `needs-human` issue once the sync has been skipped for over an hour without a
+        break. Reports once per episode; a successful sync ends the episode."""
+        hk = self.state["housekeeping"]
+        now = now_utc()
+        since = parse_iso(hk.get("git_sync_skipped_since"))
+        if since is None:
+            hk["git_sync_skipped_since"] = iso(now)
+            return
+        if hk.get("git_sync_reported") or now - since <= dt.timedelta(hours=1):
+            return
+        head = self.git("rev-parse", "HEAD", check=False).stdout.strip()
+        behind = self.git("rev-list", "--count", "HEAD..origin/master", check=False).stdout.strip()
+        body = (
+            "The scheduler did not fast-forward the main checkout since "
+            f"{iso(since)}, so it runs old code.\n\n"
+            f"- Branch: `{branch or '(detached HEAD)'}`\n- Dirty: {'yes' if dirty else 'no'}\n"
+            f"- HEAD: `{head}`\n- Commits behind `origin/master`: {behind}\n- First skip: {iso(since)}\n\n"
+            "Put the checkout on `master` with a clean tree. The scheduler never does this itself."
+        )
+        self.github.file_or_update_issue(
+            "chore(scheduler): main checkout sync is skipped", body, ["needs-human", "area:ops"]
+        )
+        hk["git_sync_reported"] = True
 
     def refresh_env_file(self) -> None:
         env_file = self.pm / "devenv.sh"
