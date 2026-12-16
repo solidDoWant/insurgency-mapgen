@@ -38,7 +38,7 @@ NOT_DONE_RE = re.compile(r"^#{1,6}[ \t]+not done[ \t]*:?[ \t]*$", re.I | re.M)
 AFTER_MERGE_RE = re.compile(r"^#{1,6}[ \t]+after merge\b[^\n]*\boperator\b[^\n]*$", re.I | re.M)
 HEADING_RE = re.compile(r"^#{1,6}[ \t]", re.M)
 NOTHING_RE = re.compile(r"[\s*_`\-.]*(nothing|none|n/a)[\s*_`.]*", re.I)
-NOTHING_START_RE = re.compile(r"[\s*_`\-]*(nothing|none|n/a)\b", re.I)
+NOTHING_NOTE_RE = re.compile(r"[\s*_`\-]*(nothing|none|n/a)[*_`]*(?=[ \t]*(?:[.;,(]|\r?\n|$))", re.I)
 REFS_RE = re.compile(r"\brefs?[ \t]*:?[ \t]*#(\d+)", re.I)
 CLOSING_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]*#(\d+)", re.I)
 
@@ -59,7 +59,7 @@ def orphaning_refs(body: str) -> list[str]:
     if not refs:
         return []
     not_done = _sections(body, NOT_DONE_RE)
-    if not not_done or not all(NOTHING_START_RE.match(s) for s in not_done):
+    if not not_done or not all((NOTHING_RE.fullmatch(s) or NOTHING_NOTE_RE.match(s)) for s in not_done):
         return []
     if any(s.strip() and not NOTHING_RE.fullmatch(s) for s in _sections(body, AFTER_MERGE_RE)):
         return []
