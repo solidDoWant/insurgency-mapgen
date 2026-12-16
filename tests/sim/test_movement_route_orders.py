@@ -1,5 +1,6 @@
-"""A movement order points at the route's next waypoint, issued again as the bot moves on, so a bot that sees only
-the order and walks straight to its move point gets round a bend; arrival is still graded at the goal."""
+"""A movement order points at the route's next area, issued again as soon as the bot enters it, so a bot that sees
+only the order and walks straight to its move point gets round a bend without slowing; arrival is still graded at
+the goal."""
 
 from __future__ import annotations
 
@@ -48,23 +49,53 @@ def test_a_bot_that_walks_straight_to_the_movement_order_reaches_every_goal_roun
     assert json.dumps(episodes, sort_keys=True) == json.dumps(again, sort_keys=True)
 
 
-def test_the_movement_order_is_the_routes_next_waypoint_at_every_step_and_the_goal_stays_put() -> None:
+def test_the_movement_order_points_into_the_next_area_at_every_step_and_the_goal_stays_put() -> None:
     config = _config()
     state, obs = level0env.reset(jax.random.key(3), config)
     goal = np.asarray(state.goal).copy()
+    centers = np.asarray(state.centers)[0]
+    last_area = np.linalg.norm(centers[:, None, :2] - np.asarray(state.route)[:, -1][None, :, :2], axis=-1).argmin(0)
     moved = False
     for index in range(40):
         assert obs.order is not None
-        np.testing.assert_array_equal(np.asarray(obs.order.move_point), np.asarray(obs.waypoint))
+        point = np.asarray(obs.order.move_point)
+        bot = np.linalg.norm(centers[:, None, :2] - np.asarray(obs.position)[None, :, :2], axis=-1).argmin(0)
+        aim = np.linalg.norm(centers[:, None, :2] - point[None, :, :2], axis=-1).argmin(0)
+        # Short of the route's last area, the move point is never in the area the bot stands in.
+        assert ((aim != bot) | (bot == last_area)).all()
         result = level0env.step(state, _straight_to_the_order(obs, jax.random.key(index)))
-        moved |= bool((np.asarray(result.state.progress) != np.asarray(state.progress)).any())
+        new_point = np.asarray(result.observation.order.move_point) if result.observation.order is not None else point
+        moved |= bool((new_point != point).any())
         state, obs = result.state, result.observation
         np.testing.assert_array_equal(np.asarray(state.goal), goal)
-    assert moved  # the waypoint moved on in some episode, so the order was issued again
-    # The goal lies further along the route than the first waypoint: the order is not the goal.
-    assert (
-        np.linalg.norm(goal - np.asarray(level0env.reset(jax.random.key(3), config)[1].waypoint), axis=-1) > 1.0
-    ).all()
+    assert moved  # the move point moved on in some episode, so the order was issued again
+    # The goal lies further along the route than the first move point: the order is not the goal.
+    first = level0env.reset(jax.random.key(3), config)[1].order
+    assert first is not None
+    assert (np.linalg.norm(goal - np.asarray(first.move_point), axis=-1) > 1.0).all()
+
+
+def test_a_bot_that_walks_straight_to_the_movement_order_keeps_its_speed_through_the_corners() -> None:
+    config = _config()
+    state, obs = level0env.reset(jax.random.key(3), config)
+    speeds, arrived = [], []
+    for index in range(int(config.episode_seconds / config.dt)):
+        result = level0env.step(state, _straight_to_the_order(obs, jax.random.key(index)))
+        speeds.append(np.linalg.norm(np.asarray(result.state.velocity)[:, :2], axis=-1))
+        arrived.append(np.asarray(state.reached))
+        state, obs = result.state, result.observation
+    assert np.asarray(state.reached).all()
+    # From the second step (the motor's first step may start from rest) to the goal, no bot slows for a waypoint:
+    # each episode keeps the speed it holds most of the way (its order's walk or run).
+    speed, en_route = np.array(speeds)[1:], ~np.array(arrived)[1:]
+    walking = [episode for episode in range(speed.shape[1]) if en_route[:, episode].sum() > 1]
+    assert len(walking) > speed.shape[1] // 2
+    slowed = [
+        episode
+        for episode in walking
+        if speed[en_route[:, episode], episode].min() < 0.95 * np.median(speed[en_route[:, episode], episode])
+    ]
+    assert slowed == []
 
 
 def test_an_aim_order_still_points_at_the_goal() -> None:

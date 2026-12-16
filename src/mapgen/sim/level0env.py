@@ -736,10 +736,10 @@ class Level0State(NamedTuple):
     ladder_ends: Any = None
     climb_link: Any = None
     climb_time: Any = None
-    # With `ladder_training` (else None): the index of the learner's route (`route_index`) in the area it stands in.
-    # The ladder mount, the next-link input and the fall rule's waypoint read the route from there: the learner's
-    # waypoint (`progress`)
-    # moves on only when it walks within `REACHED` of an area centre, which its move points do not aim at.
+    # With `ladder_training` or `orders` (else None): the index of the learner's route (`route_index`) in the area it
+    # stands in. The ladder mount, the next-link input, the movement order's move point and the fall rule's waypoint
+    # read the route from there: the learner's waypoint (`progress`) moves on only when it walks within `REACHED` of
+    # an area centre, which its move points do not aim at.
     route_at: Any = None
     # With `ladder_training` (else None): the lowest height a bot can be at without having fallen on a route that
     # takes a ladder: the lower of the start and the ends of the ladders it takes (infinite on a route with none).
@@ -2578,7 +2578,7 @@ def _play_step(  # noqa: PLR0915
             lambda a, b: jnp.stack([a, b]), learner._replace(landing=None), target._replace(landing=None)
         ),
         progress=progress,
-        order=_route_ordered(state, progress),
+        order=_route_ordered(state, progress, route_at, learner.position),
         route_at=route_at,
         target_next=target_next,
         history=history,
@@ -2733,7 +2733,9 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
             climb_link=jnp.where(over, state.climb_link, climbs[0]),
             climb_time=jnp.where(over, state.climb_time, climbs[1]),
         )
-        new = new._replace(route_at=jnp.where(over[:, 0], state.route_at, new.route_at))
+    if state.route_at is not None:
+        # An episode that has ended keeps its place on the route.
+        new = new._replace(route_at=jnp.where(_over(state), state.route_at, new.route_at))
     if fall is not None:
         lost = fall[1] if info.taken is None else fall[1].at[:, LEARNER].add(info.taken)
         new = new._replace(fall_speed=fall[0], fall_lost=lost)
@@ -3337,13 +3339,25 @@ def _with_placed_defaults(state: Level0State, config: Level0Config) -> Level0Sta
     )
 
 
-def _route_ordered(state: Level0State, progress: Any) -> Any:
-    """One episode's order with its move point at the route's waypoint `progress` when the episode issues its order
-    along the route (`route_order`), else as it is."""
+def _route_ordered(state: Level0State, progress: Any, route_at: Any, position: Any) -> Any:
+    """One episode's order, when the episode issues its order along the route (`route_order`), with its move point
+    in the route's next area after the one the bot at `position` stands in (`route_ahead`, searched from the later of
+    the waypoint `progress` and the route place `route_at`), else as it is. The point moves on as soon as the bot
+    enters that area, not when it comes within `REACHED` of a centre: a bot steered to each centre in turn would
+    brake at every one, and one heading for the foot area's centre would not face the ladder it is to mount."""
     if state.route_order is None:
         return state.order
-    point = jnp.where(state.route_order, state.route[progress], state.order.move_point)
+    index = progress if route_at is None else jnp.maximum(progress, route_at)
+    ahead = route_ahead(episode_centers(state), state.area_count, state.route, index, position)
+    point = jnp.where(state.route_order, ahead, state.order.move_point)
     return state.order._replace(move_point=point)
+
+
+def _ordered_now(state: Level0State) -> Any:
+    """The orders of a batch issued again from where each learner stands now (`_route_ordered`)."""
+    return jax.vmap(
+        lambda ep: _route_ordered(ep, ep.progress, ep.route_at, ep.motors.position[LEARNER]), in_axes=(EPISODE_AXES,)
+    )(state)
 
 
 def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Level0State:
@@ -3358,19 +3372,21 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     state = state._replace(order=order, allow_reload_sprint=jnp.full(state.step.shape[0], config.allow_reload_sprint))
     state = state._replace(goal=jax.vmap(_route_point)(state.route, state.route_arc, goal_distance(state)))
     order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config), crouch=config.crouch)
-    # A movement order points at the route's next waypoint, not at the far goal: the bot sees the order and no route,
+    # A movement order points at the route's next area, not at the far goal: the bot sees the order and no route,
     # and walks straight to its move point, so a far goal behind a wall would leave it no way round. Arrival and time
     # are still graded at the goal.
     follows = jnp.full(state.step.shape[0], config.order_stage == "movement")
     state = state._replace(order=order, route_order=follows)
-    return state._replace(order=jax.vmap(_route_ordered, in_axes=(EPISODE_AXES, 0))(state, state.progress))
+    return state._replace(order=_ordered_now(state))
 
 
 def _climb_fields(config: Level0Config, tables: MapTables) -> dict[str, Any]:
     """The ladder fields of a new batch: only the shared ladder table without `ladder_training`, else also no bot
-    on a ladder, and each learner at the route's start."""
+    on a ladder, and each learner at the route's start. With `orders` the learner's place on the route is kept
+    without ladders too: a movement order's move point is searched from it (`_route_ordered`)."""
     if not config.ladder_training:
-        return {"ladder_ends": tables.ladder_ends}
+        start = {"route_at": jnp.zeros(config.batch, jnp.int32)} if config.orders else {}
+        return {"ladder_ends": tables.ladder_ends, **start}
     return {
         "ladder_ends": tables.ladder_ends,
         "climb_link": jnp.full((config.batch, 2), -1, jnp.int32),
@@ -3542,7 +3558,7 @@ def scripted_reload(obs: Observation) -> jax.Array:
 
 def walking_policy(obs: Observation, key: jax.Array) -> IntentArrays:
     """The scripted controller of the movement stage: walk to the route's next waypoint (with orders, the order's
-    move point, which is that waypoint: the scripted bot and the learner follow the same orders) and look nowhere in
+    move point: the scripted bot and the learner follow the same orders) and look nowhere in
     particular, so a target on the map never pulls the view and nothing is fired."""
     intents = scripted_policy(obs, key)._replace(
         aim_at=jnp.full(obs.time.shape[0], -1, jnp.int32), fire=jnp.zeros(obs.time.shape[0], jnp.bool_)
