@@ -328,6 +328,16 @@ def _play_task(
 Game = tuple[list[RoundScore], list[RoundScore]]
 
 
+def start_pool(workers: int, shipped: Shipped) -> ProcessPoolExecutor:
+    """A pool of `workers` `spawn` processes, each started with `shipped` (`_init_worker`). Any run that plays games
+    in processes starts its pool here, so the team exam and level-1 training share one."""
+    return ProcessPoolExecutor(
+        workers,
+        mp_context=multiprocessing.get_context("spawn"),
+        initializer=functools.partial(_init_worker, shipped),
+    )
+
+
 def _play_pooled(
     jobs: Sequence[tuple[int, bool, Level1Episode, int, tuple[Task, Task], float]],
     workers: int,
@@ -336,11 +346,7 @@ def _play_pooled(
 ) -> list[Game | None]:
     """The games of `jobs` played by `workers` spawn processes, in the order of `jobs`."""
     played: list[Game | None] = [None] * len(jobs)
-    with ProcessPoolExecutor(
-        min(workers, len(jobs)),
-        mp_context=multiprocessing.get_context("spawn"),
-        initializer=functools.partial(_init_worker, shipped),
-    ) as pool:
+    with start_pool(min(workers, len(jobs)), shipped) as pool:
         print(
             f"team exam: starting {min(workers, len(jobs))} workers (each imports JAX first)",
             file=sys.stderr,

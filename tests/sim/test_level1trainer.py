@@ -592,3 +592,63 @@ def test_a_recorded_game_adds_its_damage_to_the_concentration_of_the_learner_in_
         totals[swapped] = total.totals
     assert totals[False].sum() > 0.0
     assert totals[True].sum() > 0.0
+
+
+def test_league_games_played_by_worker_processes_give_the_serial_runs_rollouts_and_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mapgen.sim.level1team import Shipped  # noqa: PLC0415
+    from mapgen.sim.level1trainer import default_net  # noqa: PLC0415
+
+    # Three iterations, a checkpoint after each: the league can draw the warm start, a checkpoint and the benchmark.
+    config = replace(CONFIG, iterations=3, episodes_per_iteration=4, league=LeagueConfig(pool_size=2))
+    kept: list[Any] = []
+    original = _Trainer.absorb
+
+    def spy(self: _Trainer, steps: Any, reward: Any, ends: Any) -> None:
+        kept.append((steps, reward, ends))
+        original(self, steps, reward, ends)
+
+    monkeypatch.setattr(_Trainer, "absorb", spy)
+    shipped = Shipped([_sim()], [None], LEVEL1, None, default_net(LEVEL1), True)
+    outcomes = {}
+    for workers in (1, 2):
+        kept.clear()
+        run = tmp_path / f"w{workers}"
+        result = train(
+            [_sim()],
+            LEVEL1,
+            config,
+            run,
+            tables_for=lambda _m: _tables(),
+            workers=workers,
+            shipped=shipped if workers > 1 else None,
+        )
+        outcomes[workers] = (run, list(kept), result.episodes)
+    (serial_run, serial_rollouts, serial_episodes), (pooled_run, pooled_rollouts, pooled_episodes) = (
+        outcomes[1],
+        outcomes[2],
+    )
+    assert {e.opponent for e in serial_episodes} - {"latest"}  # a frozen opponent was met
+    assert pooled_episodes == serial_episodes
+    assert len(pooled_rollouts) == len(serial_rollouts) == 12
+    for (s_steps, s_reward, s_ends), (p_steps, p_reward, p_ends) in zip(serial_rollouts, pooled_rollouts, strict=True):
+        assert np.array_equal(p_reward, s_reward)
+        assert np.array_equal(p_ends, s_ends)
+        assert len(p_steps) == len(s_steps)
+        for p_step, s_step in zip(p_steps, s_steps, strict=True):
+            for p_field, s_field in zip(p_step, s_step, strict=True):
+                assert (p_field is None) == (s_field is None)
+                if p_field is not None:
+                    assert np.array_equal(p_field, s_field)
+    names = sorted(p.relative_to(serial_run).as_posix() for p in serial_run.rglob("*") if p.is_file())
+    for name in ("exams/league.json", "checkpoints/level1-00003.msgpack"):
+        assert name in names
+        assert (pooled_run / name).read_bytes() == (serial_run / name).read_bytes(), name
+
+
+def test_a_pool_of_no_workers_or_with_nothing_to_start_from_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(Level1TrainError, match="at least 1"):
+        train([_sim()], LEVEL1, CONFIG, tmp_path / "a", workers=0)
+    with pytest.raises(Level1TrainError, match="shipped"):
+        train([_sim()], LEVEL1, CONFIG, tmp_path / "b", workers=2)
