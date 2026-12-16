@@ -102,8 +102,9 @@ def main() -> int:
         results.append(("changed test files", True, "none changed"))
 
     if needs_ci_tests(changed, added):
-        ok, out = run(["./scripts/agents/pytest-capped.sh", "tests/ci",
-                       "--ignore", "tests/ci/test_select_tests.py", "-q"])
+        ok, out = run(
+            ["./scripts/agents/pytest-capped.sh", "tests/ci", "--ignore", "tests/ci/test_select_tests.py", "-q"]
+        )
         results.append(("tests/ci consistency tests", ok, "" if ok else out[-600:]))
     else:
         results.append(("tests/ci consistency tests", True, "no CI config change and no new test file"))
