@@ -1,16 +1,24 @@
 """The simulator test files are sharded automatically: each lands in exactly one stage."""
 
 import json
+import re
 import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from tests.ci import derive_file_seconds as dd
 from tests.ci import sim_groups as sg
 from tests.ci import stage_closure as sc
 
 PINNED_VARIABLES = ("SIM_SLOW_1_TESTS", "SIM_SLOW_2_TESTS", "SIM_SLOW_3_TESTS", "SIM_PIPELINE_TESTS")
+
+
+def _plan(gate: str, function: str, stage: str) -> int:
+    body = re.search(rf"^{function}\(\) \{{.*?^\}}", gate, re.M | re.S)
+    assert body is not None
+    match = re.search(rf"^\t{stage}\) echo (\d+) ;;$", body.group(0), re.M)
+    assert match is not None, (function, stage)
+    return int(match.group(1))
 
 
 def _tree(tmp_path: Path, files: dict[str, int], seconds: Mapping[str, float], makefile: str = "") -> Path:
@@ -77,21 +85,31 @@ def test_the_shards_are_the_same_on_every_run_and_from_the_command_line() -> Non
     assert run.stdout.split() == first[2]
 
 
-def test_a_measured_time_replaces_a_derived_one(tmp_path: Path) -> None:
-    files = {f"tests/sim/test_{n}.py": 1 for n in "abc"}
-    root = _tree(tmp_path, files, {"tests/sim/test_a.py": 10})
-    (root / "tests/ci/derived_file_seconds.json").write_text(
-        json.dumps({"tests/sim/test_a.py": 500, "tests/sim/test_b.py": 100, "tests/sim/test_c.py": 90})
-    )
-    # a costs its measured 10 s, not the derived 500 s, so a and c (100 s together) balance against b (100 s).
-    assert sg.shard(root, 2) == [["tests/sim/test_b.py"], ["tests/sim/test_a.py", "tests/sim/test_c.py"]]
+def test_every_group_plans_well_under_its_hang_guard_and_its_expected_time_covers_the_plan() -> None:
+    ci = (sc.ROOT / "ci.yaml").read_text()
+    gate = (sc.ROOT / "scripts/ci/memory-gate.sh").read_text()
+    for number, files in enumerate(sg.shard(), 1):
+        stage = "sim" if number == 1 else f"sim-{number}"
+        planned = sg.planned_seconds(files)
+        guards = set(re.findall(rf"stage-memory\.sh {stage} timeout -s INT -k 10 (\d+) ", ci))
+        assert guards == {"1800"}, stage
+        assert planned <= sg.MAX_GROUP_SECONDS, (stage, planned)
+        expected = _plan(gate, "expected_seconds", stage)
+        assert planned <= expected <= sg.MAX_GROUP_SECONDS, (stage, planned, expected)
 
 
-def test_a_derived_time_spreads_a_stage_time_by_test_count(tmp_path: Path) -> None:
-    files = {"tests/sim/test_x.py": 3, "tests/sim/test_y.py": 1, "tests/sim/test_m.py": 1}
-    root = _tree(tmp_path, files, {"tests/sim/test_m.py": 100})
-    makefile = "SIM_2_TESTS := tests/sim/test_x.py tests/sim/test_y.py tests/sim/test_m.py\n"
-    stage = dd.STAGE_SECONDS[2]
-    got = dd.derive(makefile, {"tests/sim/test_m.py": 100.0}, root)
-    left = stage - dd.STAGE_FIXED_SECONDS - 100
-    assert got == {"tests/sim/test_x.py": round(left * 3 / 4, 2), "tests/sim/test_y.py": round(left / 4, 2)}
+def test_a_group_over_the_budget_is_found_by_the_planned_seconds(tmp_path: Path) -> None:
+    files = {"tests/sim/test_a.py": 1, "tests/sim/test_b.py": 1}
+    root = _tree(tmp_path, files, {"tests/sim/test_a.py": sg.MAX_GROUP_SECONDS - sg.STAGE_FIXED_SECONDS})
+    assert sg.planned_seconds(["tests/sim/test_a.py"], root) == sg.MAX_GROUP_SECONDS
+    assert sg.planned_seconds(["tests/sim/test_a.py", "tests/sim/test_b.py"], root) == sg.MAX_GROUP_SECONDS + 6.5
+
+
+def test_every_group_plans_a_memory_peak_that_fits_the_pod_it_runs_in() -> None:
+    gate = (sc.ROOT / "scripts/ci/memory-gate.sh").read_text()
+    pull_request_pod_mib = 4096
+    budget = pull_request_pod_mib * 80 // 100  # the gate's share of the pod (MEMORY_BUDGET_PERCENT)
+    for number in range(1, sg.GROUPS + 1):
+        stage = "sim" if number == 1 else f"sim-{number}"
+        assert 0 < _plan(gate, "pull_request_mib", stage) <= budget, stage
+        assert 0 < _plan(gate, "expected_mib", stage) <= pull_request_pod_mib, stage

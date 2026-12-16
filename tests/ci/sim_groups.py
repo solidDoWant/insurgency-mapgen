@@ -7,9 +7,10 @@ Every file under tests/sim (and the few outside it that play the simulator) land
 file can never be left out of every stage. Files a stage must keep (the slow and pipeline groups, which have their
 own worker counts and memory plans, and the light files that run in `unit`) stay in their hand-kept Makefile lists
 and are left out here. The rest are placed longest first on the group with the least time so far, by the seconds in
-tests/ci/file_seconds.json, else the time derived from a master stage time (tests/ci/derive_file_seconds.py, in
-tests/ci/derived_file_seconds.json), else the number of test functions times a per-test estimate.
-The result depends only on the file names, the table and the Makefile lists, so it is the same on every run.
+tests/ci/file_seconds.json (each file's time from the `test file times` of the master stage logs: the slower of
+the time already recorded and its median over the master runs of 2026-12-09 to 2026-12-16), else the number of test
+functions times a per-test estimate. No group may plan more than MAX_GROUP_SECONDS, two thirds of the 1,800 s hang
+guard of its stage in ci.yaml.
 
 This module reads only the standard library, so the Makefile can run it before the venv exists.
 """
@@ -29,6 +30,10 @@ EXTRA_FILES = (
 )
 # Makefile lists that keep their files out of the shards.
 PINNED = re.compile(r"^(SIM_SLOW_\d_TESTS|SIM_PIPELINE_TESTS|UNIT_TESTS_IN_SPLIT_DIRS) (?::=|\+=)[ \t]*(.*)$", re.M)
+STAGE_FIXED_SECONDS = 45  # a stage's container start, venv sync, JAX import and collection
+MAX_GROUP_SECONDS = (
+    1200  # a group's planned file seconds plus STAGE_FIXED_SECONDS stay two thirds of the hang guard or less
+)
 SECONDS_PER_TEST = 6.5  # the estimate for a file with no measured time (same value as tests/ci/select_tests.py)
 
 
@@ -53,10 +58,7 @@ def shard(root: Path = ROOT, groups: int = GROUPS) -> list[list[str]]:
     """The files of each group, group 1 first; each group's files are sorted by path."""
     pinned = pinned_files((root / "Makefile").read_text())
     table_file = root / "tests" / "ci" / "file_seconds.json"
-    derived_file = root / "tests" / "ci" / "derived_file_seconds.json"
-    table = {k: float(v) for k, v in json.loads(derived_file.read_text()).items()} if derived_file.is_file() else {}
-    if table_file.is_file():
-        table.update({k: float(v) for k, v in json.loads(table_file.read_text()).items()})
+    table = {k: float(v) for k, v in json.loads(table_file.read_text()).items()} if table_file.is_file() else {}
     files = candidates(root, pinned)
     costs = {f: cost(root, f, table) for f in files}
     loads = [0.0] * groups
@@ -66,6 +68,13 @@ def shard(root: Path = ROOT, groups: int = GROUPS) -> list[list[str]]:
         loads[i] += costs[f]
         bins[i].append(f)
     return [sorted(b) for b in bins]
+
+
+def planned_seconds(files: list[str], root: Path = ROOT) -> float:
+    """The seconds a stage plans for these files, its fixed cost included."""
+    table_file = root / "tests" / "ci" / "file_seconds.json"
+    table = {k: float(v) for k, v in json.loads(table_file.read_text()).items()} if table_file.is_file() else {}
+    return STAGE_FIXED_SECONDS + sum(cost(root, f, table) for f in files)
 
 
 def group(number: int, root: Path = ROOT) -> list[str]:
