@@ -121,3 +121,32 @@ def test_a_replay_carries_the_name_of_the_stage_that_recorded_it(stage: Any, nam
     replays = [p for p in sorted((tmp_path / "replays").glob("step-*.json")) if ".episode-" not in p.name]
     assert replays
     assert {json.loads(p.read_text())["stage"] for p in replays} == {name}
+
+
+def test_a_movement_record_returns_before_a_slow_writer_is_done(played: tuple[Any, Any, Path], tmp_path: Path) -> None:
+    env, state, _ = played
+    release, started = threading.Event(), threading.Event()
+    real = env.trainer._write_replay
+
+    def slow(at: Any, rollout: Any) -> None:
+        started.set()
+        assert release.wait(timeout=30)
+        real(at, rollout)
+
+    env.trainer._write_replay = slow
+    env.trainer.background_writes = True
+    try:
+        env.record(state, 7, tmp_path)  # returns although the writer is blocked
+        assert started.wait(timeout=30)
+        assert not list((tmp_path / "replays").iterdir())
+        env.record(state, 8, tmp_path)  # a second one queues behind the first without waiting
+        release.set()
+        env.trainer.flush_writes()
+    finally:
+        release.set()
+        env.trainer.__dict__.pop("_write_replay", None)
+        env.trainer.background_writes = False
+        env.trainer.flush_writes()
+    names = sorted(p.name for p in (tmp_path / "replays").iterdir())
+    assert len([n for n in names if n.startswith("step-00000007")]) == CONFIG.exam_episodes + 1
+    assert len([n for n in names if n.startswith("step-00000008")]) == CONFIG.exam_episodes + 1

@@ -2074,6 +2074,25 @@ class Trainer:
             self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix=WRITER_THREAD)
         self._pending.append(self._writer.submit(job))
 
+    def write_played(self, run_dir: Path, step: int, played: level0env.Rollout) -> None:
+        """The replay and light records of a rollout already played, named by `step`. In a training run the numpy
+        building, the JSON encoding and the files all run on the writer thread, so the training thread goes on at
+        once; `played` is never changed after this call."""
+        self.run_dir = run_dir
+        (run_dir / REPLAY_DIR).mkdir(exist_ok=True)
+        at = _State(None, None, step)
+
+        def job() -> None:
+            self._write_replay(at, played)
+            self._write_light(at, played)
+
+        if not self.background_writes:
+            job()
+            return
+        if self._writer is None:
+            self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix=WRITER_THREAD)
+        self._pending.append(self._writer.submit(job))
+
     def flush_writes(self) -> None:
         """Wait for the queued replay files and stop the writer thread; the first write error is raised here."""
         pending, self._pending = self._pending, []

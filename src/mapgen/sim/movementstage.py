@@ -121,11 +121,7 @@ class MovementEnvironment:
     def record(self, state: Any, step: int, run_dir: Path) -> None:
         """The replay and light records of the training-map exam just run, named by the step of the run."""
         assert self._played is not None
-        at = replace(state, step=step)
-        self.trainer.run_dir = run_dir
-        (run_dir / REPLAY_DIR).mkdir(exist_ok=True)
-        self.trainer._write_replay(at, self._played)
-        self.trainer._write_light(at, self._played)
+        self.trainer.write_played(run_dir, step, self._played)
 
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in any stage's checkpoint, without training it."""
