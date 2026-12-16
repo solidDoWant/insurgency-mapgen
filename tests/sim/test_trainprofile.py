@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -201,3 +202,79 @@ def test_the_profile_reads_the_region_cache_shared_by_the_runs(tmp_path: Path) -
     assert trainprofile.region_cache_for(TrainConfig(), config_file, None) is None
     (tmp_path / "runs" / "regions").mkdir()
     assert trainprofile.region_cache_for(TrainConfig(), config_file, None) == tmp_path / "runs" / "regions"
+
+
+def test_each_part_holds_one_batch_of_episodes_at_most_and_a_new_one_is_made_only_when_none_is_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    episodes = 7  # a leading size no other array of the trainer has
+    config = TrainConfig(seed=3, hidden=8, bc_steps=2, rollout_episodes=episodes, episode_seconds=1.0)
+    with tempfile.TemporaryDirectory() as folder:
+        trainer = Trainer(Path(folder), config.model_copy(update={"bc_steps": 1}))
+    state = trainer._initial()
+    env_state, obs = level0env.reset(jax.random.key(0), trainer.env)
+    batch = sum(a.nbytes for a in jax.tree_util.tree_leaves((env_state, obs)))
+    del env_state, obs
+    jax.clear_caches()  # type: ignore[no-untyped-call]
+
+    def batch_sized() -> list[Any]:
+        return [a for a in jax.live_arrays() if a.shape[:1] == (episodes,)]  # type: ignore[no-untyped-call]
+
+    # Live arrays belong to the whole test process: arrays that earlier tests keep alive are not the profile's
+    # batches, so only arrays made after this point are counted.
+    earlier = batch_sized()  # kept alive to the end, so no new array reuses one of their ids
+    before = {id(a) for a in earlier}
+    alive: list[int] = []
+    seen: list[int] = []
+    real_reset = level0env.reset
+    real_seconds = trainprofile._seconds
+
+    def watched_reset(key: Any, env: Any, *rest: Any) -> Any:
+        alive.append(len([a for a in batch_sized() if id(a) not in before]))
+        return real_reset(key, env, *rest)
+
+    def watched_seconds(run: Callable[[], Any], repeat: int) -> float:
+        jax.block_until_ready(run())  # type: ignore[no-untyped-call]
+        seen.append(_live_bytes())
+        return real_seconds(run, repeat)
+
+    monkeypatch.setattr(level0env, "reset", watched_reset)
+    monkeypatch.setattr(trainprofile, "_seconds", watched_seconds)
+    trainprofile.profile(config, 1, one_call_per_step=True)
+    state_bytes = sum(a.nbytes for a in jax.tree_util.tree_leaves((state.params, state.opt_state)))
+    assert alive
+    assert max(alive) == 0
+    # seen: the whole-run rates, the per-step rate, then reset, rollout, iteration, log pull, checkpoint bytes.
+    idle = seen[3]
+    assert max(seen[4:6]) - idle <= batch  # the rollout and the iteration hold one batch of episodes
+    assert max(seen[6:]) - idle <= state_bytes  # the parts after the iteration hold none
+
+
+def test_a_per_step_timing_that_does_not_fit_is_reported_before_it_runs(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = TrainConfig(seed=3, hidden=8, bc_steps=2, rollout_episodes=2, episode_seconds=0.5)
+    monkeypatch.setattr(trainprofile, "_free_device_bytes", lambda: 1)
+    row = trainprofile.profile(config, 1, one_call_per_step=True)
+    assert row["one_call_per_step_steps_per_second"] == "out_of_memory"
+    assert row["steps_per_second"] > 0
+    err = capsys.readouterr().err
+    assert "does not fit" in err
+    assert "ran out of device memory" not in err  # it was known before the step ran
+
+
+def test_the_profile_prints_one_row_for_each_batch_size_smallest_first(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(CONFIG, encoding="utf-8")
+    sized: list[int] = []
+
+    def fake(config: TrainConfig, steps: int, *, one_call_per_step: bool = False) -> dict[str, Any]:
+        sized.append(config.rollout_episodes)
+        return {"rollout_episodes": config.rollout_episodes, "steps": steps}
+
+    monkeypatch.setattr(trainprofile, "profile", fake)
+    assert main(["sim", "train-profile", "--config", str(config), "--steps", "2", "--rollout-episodes", "8", "4"]) == 0
+    assert sized == [4, 8]
+    assert [json.loads(line)["rollout_episodes"] for line in capsys.readouterr().out.splitlines()] == [4, 8]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,8 @@ from tests.sim.support import OPEN_AIR
 from tests.sim.test_scripted import two_route_map
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
+# The round document of `_played` before the loadout entered the observation.
+PLAYED_SHA256 = "bd72569135f4fc8c7b3057bb30d5846b842ac53908d0c9277d60a2f9d4ff180b"
 KIT_ITEMS = {
     "primary",
     "engagement_class",
@@ -262,6 +265,12 @@ def test_played_rounds_give_each_agent_the_fixed_kit_of_its_weapon() -> None:
 
 
 def test_played_rounds_play_the_same_bytes_with_the_loadout_observed() -> None:
+    sim = load_sim_map(BSP)
+    played = play(sim, _policies(sim), attackers=3, defenders=3, seed=7, rounds=4, time_limit=60.0)
+    assert hashlib.sha256(dumps(played.rules.document(played.batch))).hexdigest() == PLAYED_SHA256
+
+
+def test_played_rounds_are_the_same_bytes_for_a_seed_and_differ_for_another() -> None:
     sim = load_sim_map(BSP)
 
     def document(seed: int) -> bytes:
