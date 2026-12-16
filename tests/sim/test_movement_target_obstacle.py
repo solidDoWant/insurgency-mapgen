@@ -18,7 +18,7 @@ from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.level0env import Level0Config, Level0State
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.regions import Region
-from mapgen.sim.trainer import TrainConfig, Trainer, stage_reward_weights, teacher_rollout
+from mapgen.sim.trainer import TrainConfig, Trainer, stage_reward_weights
 
 pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
@@ -116,25 +116,10 @@ def test_the_movement_reward_has_no_term_for_the_target() -> None:
     assert all(weights.get(term, 0.0) == 0.0 for term in ("hit", "exposed", "shot", "bad_reload"))
 
 
-def test_the_movement_stage_spawns_the_target_only_with_bot_collision(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_movement_stage_spawns_the_target_only_with_bot_collision(tmp_path: Path) -> None:
     for collision in (True, False):
         trainer = _movement_trainer(tmp_path / str(collision), collision)
-        assert trainer._bc_env().with_target is collision
         assert trainer._env(8).with_target is collision
-        # The cloning episodes of the policy's own states build their configuration inside `_policy_data`.
-        spawned: list[bool] = []
-        real_reset = level0env.reset
-
-        def reset(key: Any, config: Level0Config, *args: Any, _real: Any = real_reset, _seen: Any = spawned) -> Any:
-            _seen.append(config.with_target)
-            return _real(key, config, *args)
-
-        monkeypatch.setattr(level0env, "reset", reset)
-        trainer._policy_data(trainer._initial().params, 1)
-        monkeypatch.undo()
-        assert spawned == [collision]
 
 
 def _blocked(moved: float, gap: float, *, alive: bool = True, rise: float = 0.0) -> bool:
@@ -165,10 +150,9 @@ def test_a_dead_target_or_one_on_another_floor_does_not_block() -> None:
     assert _blocked(0.0, 30.0, rise=movementexam.TOUCH_HEIGHT + 1.0) is False
 
 
-# With `bot_collision` off, the movement stage's cloning labels (the teacher's fire bit among them), the labels of the
-# policy's own states, the rewards (per-second weights) and the exam's JSON are these bytes. Re-pin when the movement
+# With `bot_collision` off, the exam's JSON of the scripted mover is these bytes. Re-pin when the movement exam or
 # reward units change on purpose.
-MOVEMENT_STAGE_WITHOUT_COLLISION = "521aae3ae61e8e8ac6ec032ef10935c4b2b580c98adf290bb02e42dcb6d384f2"
+MOVEMENT_STAGE_WITHOUT_COLLISION = "2f5b754acb244cd0114842e5de621364a971507741b56463b16c3359243b16a0"
 
 
 def _movement_trainer(tmp_path: Path, collision: bool) -> Trainer:
@@ -185,12 +169,6 @@ def test_with_bot_collision_off_the_movement_stage_is_as_it_was(tmp_path: Path) 
     def feed(a: Any) -> None:
         digest.update(np.round(np.asarray(a, np.float64), 4).tobytes())
 
-    _, actions, rewards = teacher_rollout(jax.random.key(5), trainer._bc_env(), trainer._teacher)
-    feed(actions)
-    feed(rewards)
-    _, labels, returns = trainer._policy_data(trainer._initial().params, 1)
-    feed(labels)
-    feed(returns)
     exam = movementexam.sit(trainer._teacher, trainer._env(8), 7)
     assert "schema_version" not in exam
     assert not [k for k in exam if k.startswith("blocked_")]

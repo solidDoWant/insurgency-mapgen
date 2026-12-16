@@ -1,14 +1,11 @@
 """The trainer's run folder: its files, resuming, and reading it without anything else."""
 
 import dataclasses
-import gc
 import hashlib
 import json
 import os
 import shutil
 import subprocess
-import weakref
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -35,9 +32,6 @@ checkpoint_every: 10
 log_every: 5
 exam_episodes: 4
 """
-
-# The aim stage still clones; its trainer is given the cloning, which the config no longer holds.
-CLONING = trainer.Cloning(steps=10, episodes=4, batch=32)
 
 
 def _run_dir(base: Path, name: str) -> Path:
@@ -255,7 +249,7 @@ def test_several_ppo_steps_take_one_device_call_and_no_implicit_transfer(tmp_pat
     base = jax.random.key(run.config.seed + 1)
     state, _, _ = run.train_steps(run._initial(), base, 1)  # the first iteration
     calls: list[str] = []
-    for name in ("_ppo_steps", "_ppo_step", "_bc_steps", "_act"):
+    for name in ("_ppo_steps", "_ppo_step", "_act"):
         _counted(run, name, calls)
     with jax.transfer_guard("disallow"):
         state, logged, played = run.train_steps(state, base, 6)
@@ -266,32 +260,24 @@ def test_several_ppo_steps_take_one_device_call_and_no_implicit_transfer(tmp_pat
 
 
 def test_steps_run_together_equal_the_same_steps_run_one_at_a_time(tmp_path: Path) -> None:
-    folder = _run_dir(tmp_path, "run")
-    # The reference below clones the teacher's own states only.
-    run = trainer.Trainer(
-        folder, trainer.read_config(folder / "config.yaml"), cloning=replace(CLONING, policy_rounds=0)
-    )
+    run = trainer.Trainer(_run_dir(tmp_path, "run"))
     c = run.config
-    steps = run.cloning.steps
+    steps = 4
     base = jax.random.key(c.seed + 1)
-    together, logged, played = run.train_steps(run._initial(), base, steps + 4)
-    assert played == 4 * c.rollout_episodes
+    together, logged, played = run.train_steps(run._initial(), base, steps)
+    assert played == steps * c.rollout_episodes
 
     # The reference: every step by hand from its own key, as the trainer defines it.
     state = run._initial()
     params, opt_state = state.params, state.opt_state
-    data = run._bc_data()
-    for step in range(steps):
-        params, opt_state, _ = jax.jit(run._bc)(params, opt_state, jax.random.fold_in(base, step), data)
-    opt_state = run.ppo_optimizer.init(params)
     skill = jnp.float32(-1.0)  # the trainer's skill before its first PPO batch, carried from step to step
-    for step in range(steps, steps + 4):
+    for step in range(steps):
         k_reset, k_play = jax.random.split(jax.random.fold_in(base, step))
         env_state, obs = level0env.reset(k_reset, run.env)
         params, opt_state, expected = run._ppo_step(params, opt_state, env_state, obs, k_play, skill=skill)
         skill = expected["aim_skill"]
 
-    assert together.step == steps + 4
+    assert together.step == steps
     for got, want in zip(jax.tree.leaves(together.params), jax.tree.leaves(params), strict=True):
         np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=1e-4, atol=1e-6)
     assert sorted(logged) == sorted(expected)
@@ -349,7 +335,18 @@ def test_an_aim_run_names_its_stage_as_the_curriculum_does(tmp_path: Path) -> No
     assert run._stage_name() == "level0-2-aim"
 
 
-@pytest.mark.parametrize("key", ["bc_steps", "bc_episodes", "bc_batch", "bc_policy_rounds", "bc_plateau_exams"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "bc_steps",
+        "bc_episodes",
+        "bc_batch",
+        "bc_policy_rounds",
+        "bc_plateau_exams",
+        "aim_bc_steps",
+        "aim_bc_plateau_exams",
+    ],
+)
 def test_a_removed_cloning_key_is_refused_by_name(tmp_path: Path, key: str) -> None:
     path = tmp_path / "config.yaml"
     path.write_text(f"{key}: 3\n", encoding="utf-8")
@@ -364,29 +361,6 @@ def test_a_run_trains_with_ppo_from_the_initialized_policy(tmp_path: Path) -> No
     exams = json.loads((folder / "exams.json").read_text())["exams"]
     assert [e["step"] for e in exams] == [0, 10, 20]
     assert all(e["phase"] == "ppo" for e in exams[1:])
-
-
-def test_the_cloning_data_is_freed_at_the_switch_to_ppo(tmp_path: Path) -> None:
-    folder = _run_dir(tmp_path, "run")
-    run = trainer.Trainer(folder, cloning=CLONING)
-    state = run._initial()
-    base = jax.random.key(0)
-    state, _, _ = run.train_steps(state, base, 10)
-    assert run._dataset is not None
-    state, _, _ = run.train_steps(state, base, 1)
-    assert run._dataset is None
-
-
-def test_no_cloning_array_is_reachable_after_the_switch_to_ppo(tmp_path: Path) -> None:
-    run = trainer.Trainer(_run_dir(tmp_path, "run"), cloning=CLONING)
-    state = run._initial()
-    base = jax.random.key(0)
-    state, _, _ = run.train_steps(state, base, 10)
-    assert run._dataset is not None
-    watched = [weakref.ref(array) for array in run._dataset]
-    state, _, _ = run.train_steps(state, base, 1)
-    gc.collect()
-    assert [ref() for ref in watched] == [None, None, None]
 
 
 def test_a_trainer_alone_writes_each_setup_part_to_its_timing_log_as_soon_as_it_ends(
@@ -412,18 +386,6 @@ def test_a_trainer_alone_writes_each_setup_part_to_its_timing_log_as_soon_as_it_
     lines = [json.loads(x) for x in (folder / "timing.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [(x["map"], x["seconds"]) for x in lines] == [("yard_coop", 4.0), ("court_coop", 5.0)]
     assert setuptiming.drain() == []
-
-
-def test_the_switch_to_ppo_drops_the_cloning_program_and_keeps_the_others(tmp_path: Path) -> None:
-    run = trainer.Trainer(_run_dir(tmp_path, "run"), cloning=CLONING)
-    state = run._initial()
-    base = jax.random.key(0)
-    state, _, _ = run.train_steps(state, base, 10)
-    assert run._bc_steps._cache_size() > 0  # type: ignore[attr-defined]
-    assert run._act._cache_size() > 0  # type: ignore[attr-defined]
-    state, _, _ = run.train_steps(state, base, 1)
-    assert run._bc_steps._cache_size() == 0  # type: ignore[attr-defined]
-    assert run._act._cache_size() > 0  # type: ignore[attr-defined]
 
 
 def test_the_senses_switch_widens_the_network_input_and_the_default_keeps_it() -> None:
@@ -589,32 +551,7 @@ def test_minibatches_that_do_not_divide_the_episodes_are_refused() -> None:
 def _movement_run(tmp_path: Path) -> trainer.Trainer:
     folder = _run_dir(tmp_path, "movement")
     config = trainer.read_config(folder / "config.yaml").model_copy(update={"stage": "movement"})
-    return trainer.Trainer(folder, config, cloning=CLONING)
-
-
-def test_behaviour_cloning_data_stops_each_episode_at_its_own_step_limit(tmp_path: Path) -> None:
-    run = _movement_run(tmp_path)
-    c = run.config
-    env_state, _ = level0env.reset(jax.random.split(jax.random.key(c.seed + 2))[0], run._bc_env())
-    limits = np.asarray(env_state.steps)
-    assert limits.sum() < limits.size * run.env.steps
-    features, actions, returns = run._bc_data()
-    assert features.shape[0] == actions.shape[0] == returns.shape[0] == int(limits.sum())
-
-
-def test_policy_played_cloning_data_stops_each_episode_at_its_own_step_limit(tmp_path: Path) -> None:
-    run = _movement_run(tmp_path)
-    c = run.config
-
-    def limits_of(round_: int) -> np.ndarray:
-        k_reset, _ = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
-        return np.asarray(level0env.reset(k_reset, run._bc_env())[0].steps)
-
-    # The first round whose episodes are not all full length, so the cut is visible.
-    round_ = next(r for r in range(1, 50) if limits_of(r).sum() < limits_of(r).size * run.env.steps)
-    limits = limits_of(round_)
-    features, actions, returns = run._policy_data(run._initial().params, round_)
-    assert features.shape[0] == actions.shape[0] == returns.shape[0] == int(limits.sum())
+    return trainer.Trainer(folder, config)
 
 
 def test_ppo_counts_only_each_episodes_own_steps_without_rehearsal(tmp_path: Path) -> None:

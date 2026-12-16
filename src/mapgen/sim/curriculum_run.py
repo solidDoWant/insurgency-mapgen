@@ -36,7 +36,7 @@ from mapgen.sim.level2stage import LEVEL2, Level2Environment
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment
-from mapgen.sim.trainer import STAGE_CLONING, TrainConfig, TrainerError, prepare_run, read_config, write_run_info
+from mapgen.sim.trainer import TrainConfig, TrainerError, prepare_run, read_config, write_run_info
 
 PID_NAME = "train.pid"
 
@@ -52,11 +52,8 @@ def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
         LEVEL0_MOVE_AND_SHOOT.name: config.shoot_iterations,
         LEVEL0_POSITIONAL.name: config.positional_iterations,
     }
-    cloning = {LEVEL0_POSITIONAL.name, LEVEL0_GRENADES.name}
     return tuple(
-        replace(
-            s, step_cap=caps.get(s.name, s.step_cap), collapse_after=STAGE_CLONING.steps if s.name in cloning else 0
-        )
+        replace(s, step_cap=caps.get(s.name, s.step_cap))
         for s in (
             movement_stage(True) if s.name == LEVEL0_MOVEMENT.name and config.ladder_training else s for s in CURRICULUM
         )

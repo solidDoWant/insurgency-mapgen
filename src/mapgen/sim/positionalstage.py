@@ -2,9 +2,7 @@
 
 It trains the level-0 actor-critic of `mapgen.sim.trainer` on the peek and corner scenarios of
 `mapgen.sim.positionalexam`, one kind in two episodes. It starts from the checkpoint of the move-and-shoot
-sub-stage (the weights; with none, a new network), then clones the scripted controller `scripted_positional`
-for the cloning steps of `STAGE_CLONING`
-so that the network starts with the primitive intents, and trains with PPO on the
+sub-stage (the weights; with none, a new network) and trains with PPO on the
 outcome reward: hits pay and each second in the target's sight costs. A checkpoint holds the weights only.
 
 Its exam plays the greedy policy and the scripted controller on the training and the hold-out maps, with the
@@ -33,18 +31,13 @@ from mapgen.sim.level0exam import exam_config
 from mapgen.sim.positionalexam import scripted_positional
 from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix
 from mapgen.sim.trainer import (
-    STAGE_CLONING,
     TrainConfig,
     Trainer,
-    _returns,
     _State,
-    feature_count,
-    features,
     level0_checkpoint,
     stage_checkpoint,
     stage_reward_weights,
     stage_start,
-    teacher_rollout,
 )
 
 
@@ -60,7 +53,6 @@ class PositionalEnvironment(Rehearsing):
                 Path(folder),
                 lr_decay=config.positional_lr_decay_iterations,
                 stage_name=LEVEL0_POSITIONAL.name,
-                cloning=STAGE_CLONING,
             )
         self.train_config = positionalexam.positional_config(
             replace(
@@ -72,8 +64,6 @@ class PositionalEnvironment(Rehearsing):
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
         self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))
         self.base = jax.random.key(config.seed + 1)
-        # Compiled once: run eagerly, each cloning step dispatches its operations one by one.
-        self._clone_step = jax.jit(self.trainer._bc)
 
     def _draw(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
         self,
@@ -132,37 +122,8 @@ class PositionalEnvironment(Rehearsing):
     def _kinds(self) -> jax.Array:
         return jnp.arange(self.train_config.batch) % len(positionalexam.kinds_for(self.train_config))
 
-    def _clone(self, params: Any) -> Any:
-        """Behaviour cloning of the scripted controller on scripted episodes of every kind."""
-        c = self.config
-        k_reset, k_play = jax.random.split(jax.random.fold_in(self.base, 10_000))
-        start = positionalexam.reset_kinds(k_reset, self.train_config, self._kinds())
-        obs, actions, rewards = teacher_rollout(k_play, self.train_config, scripted_positional, start)
-        returns = _returns(rewards, c.gamma)
-        data = (
-            jax.vmap(lambda o: features(o, c.senses))(obs).reshape(
-                -1,
-                obs.ray_dist.shape[-1] * 3
-                + feature_count(
-                    c.senses,
-                    c.weapon_lowering,
-                    c.episode_loadout,
-                    c.urgency,
-                    c.ladder_training,
-                    orders=c.orders,
-                    health=c.falling,
-                ),
-            ),
-            actions.reshape(-1, actions.shape[-1]),
-            returns.reshape(-1),
-        )
-        opt_state = self.trainer.bc_optimizer.init(params)
-        for i in range(self.trainer.cloning.steps):
-            params, opt_state, _ = self._clone_step(params, opt_state, jax.random.fold_in(self.base, 20_000 + i), data)
-        return params
-
     def start(self, checkpoint: bytes | None) -> _State:
-        return stage_start(self.trainer, "positional", checkpoint, self._clone)
+        return stage_start(self.trainer, "positional", checkpoint)
 
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
@@ -222,7 +183,7 @@ class PositionalEnvironment(Rehearsing):
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in any stage's checkpoint, without training it."""
         params = self.trainer.params_from_bytes(level0_checkpoint(checkpoint))
-        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), self.trainer.cloning.steps + 1))
+        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), 1))
 
     def exam(self, state: _State) -> dict[str, Any]:
         trainer = self.trainer

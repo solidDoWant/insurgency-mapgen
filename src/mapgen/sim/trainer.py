@@ -11,7 +11,6 @@ aims by turning its view (the operator's decision on the level-0 gate). A separa
 
 Each step is one PPO iteration: a batch of whole episodes played on the device (`lax.scan` over
 `level0env.step`, no host transfer inside), then `ppo_epochs` full-batch updates. The aim, positional and grenade
-stages of a curriculum run still clone the scripted controller first (`Cloning`), which the movement stage does not.
 
 The host runs several steps in one call of one compiled function (`Trainer.train_steps`): the key of each
 step, the reset of its episodes, the rollout, the advantages and every update stay on the device, and the
@@ -98,8 +97,6 @@ from mapgen.sim.curriculum import (
     MOVEMENT_REWARD,
     POSITIONAL_TIME_COST,
     STAGE_REWARD_TERMS,
-    exam_score,
-    noise_band,
     stage_reward_terms,
 )
 from mapgen.sim.examcache import ScriptedReference
@@ -359,28 +356,20 @@ RAY_STEP: Final = rays.STEP
 DEFAULT_RAY_STEP: Final = 32.0
 
 
-# The keys of the warm starts that no longer exist: the level-2 scripted commander and the level-0 movement cloning.
+# The keys of the warm starts that no longer exist: the level-2 scripted commander and the level-0 cloning.
 REMOVED_KEYS: Final = frozenset(
-    {"level2_warm_start_floor", "bc_steps", "bc_episodes", "bc_batch", "bc_policy_rounds", "bc_plateau_exams"}
+    {
+        "level2_warm_start_floor",
+        "bc_steps",
+        "bc_episodes",
+        "bc_batch",
+        "bc_policy_rounds",
+        "bc_plateau_exams",
+        "aim_bc_steps",
+        "aim_bc_plateau_exams",
+    }
 )
 WARM_START_REMOVED: Final = "the warm start was removed; training starts from the initialized policy"
-
-
-@dataclass(frozen=True)
-class Cloning:
-    """Behaviour cloning of a stage that still has its own: scripted episodes, samples per step, rounds on the
-    policy's own states and the plateau rule. The movement stage has none."""
-
-    steps: int = 0
-    episodes: int = 1024
-    batch: int = 4096
-    policy_rounds: int = 2
-    plateau_exams: int = 0
-
-
-NO_CLONING: Final = Cloning()
-# The cloning of the positional and grenade stages, and the base of the aim stage's.
-STAGE_CLONING: Final = Cloning(steps=1000)
 
 
 class TrainConfig(BaseModel):
@@ -408,7 +397,6 @@ class TrainConfig(BaseModel):
     # How the network reads the ring of local perception rays: `concat` leaves them in the flat input, `conv`
     # runs a circular 1-D convolution over the ring first. With no rays it has no effect.
     ring_encoder: Literal["concat", "conv"] = "concat"
-    aim_bc_plateau_exams: int = Field(default=0, ge=0)
     # PPO: iterations, episodes per iteration, full-batch updates per iteration.
     ppo_iterations: int = Field(default=100, ge=0)
     rollout_episodes: int = Field(default=64, ge=1)
@@ -447,9 +435,6 @@ class TrainConfig(BaseModel):
     grenade_lr_decay_iterations: int | None = Field(default=None, ge=0)
     target_kl: float | None = Field(default=None, gt=0)
     value_clip: float | None = Field(default=None, gt=0)
-    # Cloning steps of the aim stage's own warm start (None: four times the base cloning steps; 0: none). Aim
-    # starts from a policy that learned to walk and never saw a target, so it needs more steps than the other stages.
-    aim_bc_steps: int | None = Field(default=None, ge=0)
     initial_log_std: float = -1.5
     # A floor on the move noise's log standard deviation, so the policy keeps exploring (None: no floor).
     # It never applies to the view-angle heads (`min_log_std_view`).
@@ -532,8 +517,8 @@ class TrainConfig(BaseModel):
     free_exam_programs: bool = False
     exam_seed: int = 7
     exam_episodes: int = Field(default=MIN_RATE_EPISODES, ge=1)
-    # The corpus folder: when set, the PPO steps and the exams play regions of the stock maps, and only the
-    # cloning of the aim, positional and grenade stages plays micro-maps. Without it every step plays micro-maps.
+    # The corpus folder: when set, the PPO steps and the exams play regions of the stock maps.
+    # Without it every step plays micro-maps.
     corpus: str | None = None
     # A folder `mapgen sim export-regions` wrote: the same regions as `corpus`, with no game file present.
     # Set at most one of the two.
@@ -873,28 +858,6 @@ def teacher_actions(state: level0env.Level0State, obs: Observation, intents: Int
     return jnp.concatenate(columns, axis=-1)
 
 
-def teacher_rollout(
-    key: Any,
-    env: Level0Config,
-    policy: Policy = level0env.scripted_policy,
-    start: tuple[level0env.Level0State, Observation] | None = None,
-) -> tuple[Any, Any, Any]:
-    """Scripted episodes played with the teacher's view change in place of the motor's own aim, as the policy
-    plays them: the observations, the actions in the policy's layout and the rewards (steps by batch). `start`
-    is the episodes' first state and observation (a fresh reset of `env` from `key` when None)."""
-    k_reset, k_policy = jax.random.split(key)
-    state, obs = level0env.reset(k_reset, env) if start is None else start
-    observations, actions, rewards = [], [], []
-    for k in jax.random.split(k_policy, env.steps):
-        action = teacher_actions(state, obs, policy(obs, k))
-        result = level0env.step(state, to_intent(obs, action, crouch=env.crouch))
-        observations.append(obs)
-        actions.append(action)
-        rewards.append(result.reward)
-        state, obs = result.state, result.observation
-    return jax.tree.map(lambda *xs: jnp.stack(xs), *observations), jnp.stack(actions), jnp.stack(rewards)
-
-
 def to_intent(obs: Observation, action: Any, *, crouch: bool = True) -> IntentArrays:
     """The level-0 intents of a batch of actions: move to an offset of the bot, turn the view, fire. The decode is
     level 0's one decode (`level0io.action_intents`), which the level-1 hook uses too.
@@ -1180,17 +1143,6 @@ def level0_checkpoint(data: bytes) -> bytes:
     return data
 
 
-def _returns(rewards: Any, gamma: float) -> Any:
-    """Discounted returns-to-go of whole episodes: rewards and result are steps by batch."""
-
-    def back(carry: Any, reward: Any) -> tuple[Any, Any]:
-        total = reward + gamma * carry
-        return total, total
-
-    _, totals = jax.lax.scan(back, jnp.zeros_like(rewards[0]), rewards, reverse=True)
-    return totals
-
-
 def lr_schedule(config: TrainConfig, decay_iterations: int) -> Any:
     """The PPO learning rate by iteration of one stage: full at iteration 0, `ppo_lr_final_fraction` of it from
     `decay_iterations` on (0: always full)."""
@@ -1339,10 +1291,8 @@ class Trainer:
         *,
         lr_decay: int | None = None,
         stage_name: str | None = None,
-        cloning: Cloning = NO_CLONING,
     ) -> None:
-        """`cloning`: the behaviour cloning of the aim, positional and grenade stages (none for movement).
-        `lr_decay`: the stage's own learning-rate decay length in PPO iterations (None: the config's shared one).
+        """`lr_decay`: the stage's own learning-rate decay length in PPO iterations (None: the config's shared one).
         `stage_name`: the curriculum stage this trainer records for (None: the one the config names)."""
         self.run_dir = run_dir
         self.stage_name = stage_name
@@ -1353,11 +1303,9 @@ class Trainer:
         self._pending: list[Future[None]] = []
         self._scripted = ScriptedReference()
         self._first_exam_done = False
-        self.cloning = cloning
         self.config = config if config is not None else read_config(run_dir / CONFIG_NAME)
         c = self.config
         self.net = level0_net(c)
-        self.bc_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(c.learning_rate))
         # Adam with a unit step: the step size of each iteration comes from `ppo_schedule`, so the optimiser
         # state (and every checkpoint) has the same shape whether or not the learning rate decays.
         self.ppo_optimizer = optax.chain(optax.clip_by_global_norm(c.max_grad_norm), optax.adam(1.0))
@@ -1383,15 +1331,12 @@ class Trainer:
         self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()
         self._ppo_step = jax.jit(self._ppo, static_argnames=("steps", "parts", "own_episodes"))
-        self._bc_steps = jax.jit(self._bc_loop)
         self._ppo_steps = jax.jit(self._ppo_loop)
         self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs, self.config.senses))[:2]))
         # The greedy policy as intents in one compiled call: run op by op, building them costs more than the network.
         self._intent: Callable[[Any, Observation], IntentArrays] = jax.jit(
             lambda params, obs: to_intent(obs, self._act(params, obs), crouch=self.config.crouch)
         )
-        self._dataset: tuple[Any, Any, Any] | None = None
-        self._policy_rounds = 0
         self._ppo_compiled = False
         self._tables: level0env.MapTables | None = None
         self.episodes_per_minute: float | None = None
@@ -1468,175 +1413,6 @@ class Trainer:
                 view = jnp.maximum(view, view_floor)
             log_std = jnp.concatenate([move, view], -1)
         return mean, logits, log_std, value
-
-    # Behaviour cloning.
-
-    def _policy_data(self, params: Any, round_: int) -> tuple[Any, Any, Any]:
-        """Features, teacher actions and teacher returns of the cloning episodes played by the greedy
-        policy `params`: the states it reaches, each labelled with the action the scripted controller takes there."""
-        c = self.config
-        env = Level0Config(
-            batch=self.cloning.episodes,
-            episode_seconds=c.seconds,
-            with_target=c.stage != "movement" or c.bot_collision,
-            goal_ranges=c.stage == "movement",
-            rays=c.rays,
-            ray_refresh=c.ray_refresh,
-            ray_step=c.ray_step,
-            ray_crouch=c.ray_crouch,
-            guns=c.guns,
-            lean=c.lean,
-            weapon_lowering=c.weapon_lowering,
-            episode_loadout=c.episode_loadout,
-            target_health=c.episode_loadout,
-            weapon_draw=c.weapon_draw,
-            urgency=c.urgency,
-            orders=c.orders,
-            order_stage="movement" if c.stage == "movement" else "aim",
-            bot_collision=c.bot_collision,
-            falling=c.falling,
-            target_fires=c.target_fires and c.guns != "off",
-            crouch=c.crouch,
-            fire_mode=c.fire_mode,
-            low_cover=c.low_cover,
-            launcher=c.launcher,
-            start_rounds=c.start_rounds,
-            ladder_training=c.ladder_training,
-        )
-        k_reset, k_play = jax.random.split(jax.random.fold_in(jax.random.key(c.seed + 3), round_))
-        state, obs = level0env.reset(k_reset, env)
-        ends = state.steps
-        observations, labels, rewards = [], [], []
-        for k in jax.random.split(k_play, env.steps):
-            teacher = self._teacher(obs, k)
-            observations.append(obs)
-            labels.append(teacher_actions(state, obs, teacher))
-            result = level0env.step(state, to_intent(obs, self._act(params, obs), crouch=self.config.crouch))
-            rewards.append(result.reward)
-            state, obs = result.state, result.observation
-        stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *observations)
-        reward = jnp.stack(rewards)
-        # An episode ends at its own step count, as in `_bc_data`: later steps earn nothing and are not samples.
-        valid = (jnp.arange(reward.shape[0])[:, None] < ends[None, :]).reshape(-1)
-        returns = _returns(jnp.where(valid.reshape(reward.shape), reward, 0.0), c.gamma)
-        flat = jax.vmap(lambda o: features(o, self.config.senses))(stacked)
-        return (
-            flat.reshape(-1, flat.shape[-1])[valid],
-            jnp.stack(labels).reshape(-1, labels[0].shape[-1])[valid],
-            returns.reshape(-1)[valid],
-        )
-
-    def _add_policy_data(self, params: Any, step: int, base: Any) -> None:
-        """Adds the states of the policy to the cloning data when `step` is at or past the start of a part of
-        the cloning steps whose data is missing. A run resumed inside the cloning part has lost the earlier parts' data,
-        so it replays the cloning from the start (it is deterministic) to rebuild them: a resumed run equals an
-        uninterrupted one."""
-        part = max(self.cloning.steps // (self.cloning.policy_rounds + 1), 1)
-        wanted = min(step // part, self.cloning.policy_rounds)
-        if self._policy_rounds >= wanted:
-            return
-        if self._policy_rounds == wanted - 1 and step == wanted * part:
-            self._append(self._policy_data(params, wanted), wanted)
-            return
-        self._dataset, self._policy_rounds = None, 0
-        replay = self._initial()
-        for round_ in range(1, wanted + 1):
-            first, many = jax.device_put(np.int32((round_ - 1) * part)), jax.device_put(np.int32(part))
-            weights, opt_state, _ = self._bc_steps(
-                replay.params, replay.opt_state, base, first, many, data=self._bc_data()
-            )
-            replay = _State(weights, opt_state, round_ * part)
-            self._append(self._policy_data(weights, round_), round_)
-
-    def _release_cloning_data(self) -> None:
-        """Drops the cloning data and the compiled cloning loop at the switch to PPO, which reads neither. The other
-        compiled programs (the exams') stay: dropping them costs a recompile of each. Does nothing once done."""
-        if self._dataset is None:
-            return
-        self._dataset, self._policy_rounds = None, 0
-        self._bc_steps.clear_cache()  # type: ignore[attr-defined]
-        trim_heap()
-
-    def _append(self, new: tuple[Any, Any, Any], round_: int) -> None:
-        self._dataset = tuple(jnp.concatenate([a, b]) for a, b in zip(self._bc_data(), new, strict=True))  # type: ignore[assignment]
-        self._policy_rounds = round_
-
-    def _bc_env(self) -> Level0Config:
-        """The environment of the scripted behaviour-cloning episodes."""
-        c = self.config
-        return Level0Config(
-            batch=self.cloning.episodes,
-            episode_seconds=c.seconds,
-            with_target=c.stage != "movement" or c.bot_collision,
-            goal_ranges=c.stage == "movement",
-            rays=c.rays,
-            ray_refresh=c.ray_refresh,
-            ray_step=c.ray_step,
-            ray_crouch=c.ray_crouch,
-            guns=c.guns,
-            lean=c.lean,
-            weapon_lowering=c.weapon_lowering,
-            episode_loadout=c.episode_loadout,
-            target_health=c.episode_loadout,
-            weapon_draw=c.weapon_draw,
-            urgency=c.urgency,
-            orders=c.orders,
-            order_stage="movement" if c.stage == "movement" else "aim",
-            bot_collision=c.bot_collision,
-            falling=c.falling,
-            target_fires=c.target_fires and c.guns != "off",
-            crouch=c.crouch,
-            fire_mode=c.fire_mode,
-            low_cover=c.low_cover,
-            launcher=c.launcher,
-            start_rounds=c.start_rounds,
-            ladder_training=c.ladder_training,
-        )
-
-    def _bc_data(self) -> tuple[Any, Any, Any]:
-        """Features, scripted actions and scripted returns of the cloning scripted training episodes."""
-        if self._dataset is None:
-            c = self.config
-            env = self._bc_env()
-            key = jax.random.key(c.seed + 2)
-            start = level0env.reset(jax.random.split(key)[0], env)
-            obs, actions, rewards = teacher_rollout(key, env, self._teacher, start=start)
-            # An episode ends at its own step count: the steps after it earn nothing and are not samples.
-            valid = (jnp.arange(rewards.shape[0])[:, None] < start[0].steps[None, :]).reshape(-1)
-            returns = _returns(jnp.where(valid.reshape(rewards.shape), rewards, 0.0), c.gamma)
-            flat = jax.vmap(lambda o: features(o, self.config.senses))(obs)
-            self._dataset = (
-                flat.reshape(-1, flat.shape[-1])[valid],
-                actions.reshape(-1, actions.shape[-1])[valid],
-                returns.reshape(-1)[valid],
-            )
-        return self._dataset
-
-    def _bc(self, params: Any, opt_state: Any, key: Any, data: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
-        x_all, a_all, r_all = data
-        pick = jax.random.randint(key, (self.cloning.batch,), 0, x_all.shape[0])
-        x, a, r = x_all[pick], a_all[pick], r_all[pick]
-
-        def loss_fn(p: Any) -> Any:
-            mean, logits, _, value = self._apply(p, x)
-            move = jnp.mean(jnp.sum((mean - a[:, :GAUSSIAN]) ** 2, axis=-1))
-            choice = jnp.mean(
-                jnp.sum(optax.sigmoid_binary_cross_entropy(logits, choice_bits(a, logits.shape[-1])), axis=-1)
-            )
-            value_loss = jnp.mean((value - r * self.config.return_scale) ** 2)
-            return move + choice + self.config.value_coef * value_loss, (move, choice, value_loss)
-
-        (loss, parts), grads = jax.value_and_grad(loss_fn, has_aux=True)(params)
-        updates, opt_state = self.bc_optimizer.update(grads, opt_state, params)
-        logged = {
-            "bc_loss": loss,
-            "bc_move_loss": parts[0],
-            "bc_choice_loss": parts[1],
-            "bc_value_loss": parts[2],
-            "grad_norm": optax.global_norm(grads),
-            "learning_rate": self.config.learning_rate,
-        }
-        return optax.apply_updates(params, updates), opt_state, logged
 
     # PPO.
 
@@ -2003,17 +1779,6 @@ class Trainer:
 
         return grad_terms
 
-    def _bc_loop(self, params: Any, opt_state: Any, base: Any, first: Any, count: Any, *, data: Any) -> tuple[Any, ...]:
-        """`count` behaviour-cloning steps from step `first`, in one device call."""
-
-        def one(i: Any, carry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
-            p, s, _ = carry
-            return self._bc(p, s, jax.random.fold_in(base, first + i), data)
-
-        start = self._bc(params, opt_state, jax.random.fold_in(base, first), data)
-        done: tuple[Any, ...] = jax.lax.fori_loop(1, count, one, start)
-        return done
-
     def _ppo_loop(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
         self, params: Any, opt_state: Any, base: Any, first: Any, count: Any, tables: level0env.MapTables, skill: Any
     ) -> tuple[Any, ...]:
@@ -2026,7 +1791,7 @@ class Trainer:
         def iteration(p: Any, s: Any, step: Any, skill_: Any) -> tuple[Any, Any, Any]:
             k_reset, k_play = jax.random.split(jax.random.fold_in(base, step))
             env_state, obs = level0env.reset(k_reset, self.env, tables)
-            return self._ppo(p, s, env_state, obs, k_play, iteration=step - self.cloning.steps, skill=skill_)
+            return self._ppo(p, s, env_state, obs, k_play, iteration=step, skill=skill_)
 
         def one(i: Any, carry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
             p, s, before = carry
@@ -2045,7 +1810,7 @@ class Trainer:
         return self._tables
 
     def train_steps(self, state: _State, base: Any, count: int) -> tuple[_State, dict[str, Any], int]:
-        """`count` steps from `state`, in one device call per part (behaviour cloning, PPO) they cover.
+        """`count` steps from `state`, in one device call.
 
         Returns the new state, the logged numbers of the last step (still on the device) and the episodes
         played. Every result is the same as `count` single steps.
@@ -2055,31 +1820,18 @@ class Trainer:
         self.samples_played = 0
         aim_skill = state.aim_skill
         while count > 0:
-            if state.step < self.cloning.steps:
-                part = max(self.cloning.steps // (self.cloning.policy_rounds + 1), 1)
-                self._add_policy_data(state.params, state.step, base)
-                n = min(count, self.cloning.steps - state.step, part - state.step % part)
-                first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
-                params, opt_state, logged = self._bc_steps(
-                    state.params, state.opt_state, base, first, many, data=self._bc_data()
-                )
-            else:
-                n = count
-                opt_state = state.opt_state
-                if state.step == self.cloning.steps:
-                    opt_state = self.ppo_optimizer.init(state.params)
-                self._release_cloning_data()
-                first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
-                skill = jnp.float32(-1.0) if aim_skill is None else aim_skill
-                params, opt_state, logged = self._ppo_steps(
-                    state.params, opt_state, base, first, many, self._map_tables(), skill
-                )
-                aim_skill = logged["aim_skill"]
-                if not self._ppo_compiled:
-                    self._ppo_compiled = True
-                    trim_heap()  # the compile above has just finished: its garbage is the largest free block
-                played += n * self.env.batch
-                self.samples_played = add_counts(self.samples_played, logged["samples"])  # stays on the device
+            n = count
+            first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
+            skill = jnp.float32(-1.0) if aim_skill is None else aim_skill
+            params, opt_state, logged = self._ppo_steps(
+                state.params, state.opt_state, base, first, many, self._map_tables(), skill
+            )
+            aim_skill = logged["aim_skill"]
+            if not self._ppo_compiled:
+                self._ppo_compiled = True
+                trim_heap()  # the compile above has just finished: its garbage is the largest free block
+            played += n * self.env.batch
+            self.samples_played = add_counts(self.samples_played, logged["samples"])  # stays on the device
             state = _State(params, opt_state, state.step + n, aim_skill)
             count -= n
         return state, logged, played
@@ -2088,13 +1840,7 @@ class Trainer:
 
     def _initial(self) -> _State:
         params = initial_params(self.net, self.config)
-        return _State(params, self.bc_optimizer.init(params), 0)
-
-    def _template(self, step: int) -> _State:
-        state = self._initial()
-        if step > self.cloning.steps:
-            state.opt_state = self.ppo_optimizer.init(state.params)
-        return state
+        return _State(params, self.ppo_optimizer.init(params), 0)
 
     def _checkpoint_path(self, step: int) -> Path:
         return self.run_dir / CHECKPOINT_DIR / f"step-{step:08d}.msgpack"
@@ -2109,8 +1855,8 @@ class Trainer:
     def state_from_bytes(self, data: bytes) -> _State:
         """The state of a checkpoint's bytes. Raises `TrainerError` when they are not a usable checkpoint."""
         try:
-            step = int(serialization.msgpack_restore(data)["step"])
-            template = self._template(step)
+            int(serialization.msgpack_restore(data)["step"])
+            template = self._initial()
         except (ValueError, KeyError, TypeError) as error:
             raise TrainerError(f"not a usable checkpoint: {error}") from error
         target = {"params": template.params, "opt_state": template.opt_state, "step": 0}
@@ -2134,8 +1880,7 @@ class Trainer:
         if refusal is not None:
             raise TrainerError(refusal)
         try:
-            step = int(path.stem.removeprefix("step-"))
-            template = self._template(step)
+            template = self._initial()
             target = {"params": template.params, "opt_state": template.opt_state, "step": 0}
             loaded = restore_checked(target, path.read_bytes())
         except (OSError, ValueError, KeyError) as error:
@@ -2210,23 +1955,13 @@ class Trainer:
             result.update(level0env.reward_breakdown(played, self._reward_weights(), self.env.dt))
         return {name: round(value, 4) for name, value in sorted(result.items())}
 
-    @property
-    def _plateau_exams(self) -> int:
-        """The plateau rule's count for a plain run: it applies to the movement stage only."""
-        return self.cloning.plateau_exams
-
-    def _exam(
-        self, state: _State, exams: list[dict[str, Any]], *, spread: bool = True
-    ) -> tuple[dict[str, Any], level0env.Rollout]:
-        """Score the greedy policy and the scripted controller on the training and the hold-out maps. While the
-        plateau rule watches the cloning, the hold-out entry also gets the `spread` of its scores (an exam of the
-        same policy with the next exam seed), the noise band of the rule; a stage that measures its own spread
-        passes `spread=False`."""
+    def _exam(self, state: _State, exams: list[dict[str, Any]]) -> tuple[dict[str, Any], level0env.Rollout]:
+        """Score the greedy policy and the scripted controller on the training and the hold-out maps."""
 
         def policy(obs: Observation, _key: Any) -> IntentArrays:
             return self._intent(state.params, obs)
 
-        entry: dict[str, Any] = {"step": state.step, "phase": "bc" if state.step <= self.cloning.steps else "ppo"}
+        entry: dict[str, Any] = {"step": state.step, "phase": "ppo"}
         replay = None
         marks = None
         if not self._first_exam_done:
@@ -2250,17 +1985,11 @@ class Trainer:
                 entry[split]["policy"].update(
                     movementexam.sit(policy, env, self.config.exam_seed, holdout=split == "holdout")
                 )
-        if spread and self._plateau_exams and state.step < self.cloning.steps:
-            again = self._score(
-                level0env.rollout(jax.random.key(self.config.exam_seed + 1), self._split_env(holdout=True), policy)
-            )
-            first = entry["holdout"]["policy"]
-            entry["holdout"]["spread"] = {k: round(abs(first[k] - again[k]), 4) for k in sorted(first) if k in again}
-        warm = next((e for e in exams if e["step"] == self.cloning.steps), None)
+        warm = next((e for e in exams if e["step"] == 0), None)
         # Information only: no pass rule reads it (the stage's return rule compares with the scripted controller).
         entry["improved_over_warm_start"] = (
             None
-            if warm is None or state.step <= self.cloning.steps
+            if warm is None or state.step <= 0
             else entry["training"]["policy"]["return"] > warm["training"]["policy"]["return"]
         )
         assert replay is not None
@@ -2514,14 +2243,13 @@ class Trainer:
         line: dict[str, Any] = {
             "step": state.step,
             "stage": self._stage_name(),
-            "phase": "bc" if state.step <= self.cloning.steps else "ppo",
+            "phase": "ppo",
         }
         line.update({name: round(float(value), 6) for name, value in logged.items() if name != "samples"})
         line.update(self._ladder_cover())
-        if state.step > self.cloning.steps:
-            iterations = state.step - self.cloning.steps
-            line["episodes"] = iterations * c.rollout_episodes
-            line["env_steps"] = iterations * c.rollout_episodes * self.env.steps
+        if state.step > 0:
+            line["episodes"] = state.step * c.rollout_episodes
+            line["env_steps"] = state.step * c.rollout_episodes * self.env.steps
         timing: dict[str, Any] = dict(usage)
         if rate is not None and (counted := int(rate[1])) > 0:  # the one host read of the samples
             timing["samples_per_second"] = round(counted / max(rate[0], 1e-9), 1)
@@ -2573,7 +2301,7 @@ class Trainer:
             if self.stop.is_set() or (stop_after_steps is not None and done >= stop_after_steps):
                 break
             # Run up to the next step that is logged or checkpointed, or the stop, in one call.
-            ahead = [steps, self.cloning.steps] + [state.step // n * n + n for n in (c.log_every, c.checkpoint_every)]
+            ahead = [steps] + [state.step // n * n + n for n in (c.log_every, c.checkpoint_every)]
             if stop_after_steps is not None:
                 ahead.append(state.step + stop_after_steps - done)
             count = min(a for a in ahead if a > state.step) - state.step
@@ -2581,10 +2309,10 @@ class Trainer:
             done += count
             episodes += played
             samples = add_counts(samples, self.samples_played)
-            if state.step % c.log_every == 0 or state.step in {self.cloning.steps, steps}:
+            if state.step % c.log_every == 0 or state.step == steps:
                 self._log(state, logged, (time.monotonic() - last, samples))
                 last, samples = time.monotonic(), 0
-            if state.step % c.checkpoint_every == 0 or state.step in {self.cloning.steps, steps}:
+            if state.step % c.checkpoint_every == 0 or state.step == steps:
                 self._checkpoint(state, exams)
         if episodes:
             self.episodes_per_minute = episodes / max(time.monotonic() - started, 1e-9) * 60
@@ -2593,26 +2321,6 @@ class Trainer:
         if stopped and not self._checkpoint_path(state.step).exists():
             self._save(state)  # no exam or replay off the schedule, so a resumed run writes the same files
         return state.step
-
-
-def warm_up_plateau(exams: list[dict[str, Any]], checks: int, cloning_steps: int) -> str | None:
-    """Why the cloning should stop now, or None. `exams` are the run's exams in step order. The last `checks` exams
-    of the cloning part must each fail to beat the best exam before them by more than its noise band; the start
-    (step 0) is no reference, so `checks` + 1 exams after it are needed."""
-    cloning = [e for e in exams if 0 < e["step"] < cloning_steps]
-    if checks <= 0 or len(cloning) < checks + 1:
-        return None
-    scores = [exam_score(e, "holdout", "policy", "return") for e in cloning]
-    if any(score is None for score in scores):
-        return None
-    values = [float(v) for v in scores if v is not None]
-    best_index = max(range(len(values) - checks), key=lambda i: values[i])
-    best = values[best_index]
-    band = noise_band(cloning[best_index], "holdout", "return", best)
-    if all(value <= best + band for value in values[-checks:]):
-        step = cloning[best_index]["step"]
-        return f"hold-out return did not improve by more than {band:.4g} in {checks} exams after step {step}"
-    return None
 
 
 def _limits_mode(turn: bool, aim: bool) -> str:
