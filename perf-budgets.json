@@ -1,4 +1,12 @@
 {
   "schema_version": 1,
-  "budgets": {}
+  "budgets": {
+    "level0_env": 1614,
+    "level0_exam": 19.0,
+    "level1_exam": 0.24,
+    "level1_round": 0.996,
+    "level2_exam": 2.04,
+    "level2_game": 11.2,
+    "warm_check": 0.344
+  }
 }

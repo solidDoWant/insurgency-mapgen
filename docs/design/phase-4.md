@@ -386,6 +386,27 @@ Gunfire friendly fire is in place on the JAX core, with guns turned on (`JaxEnga
 
 Simulator tests run on small fixture maps (Phase 2's fixtures compiled with nav) and finish in seconds; the per-map rank-agreement run on the full corpus and the speed test are corpus tests (`make corpus-check`), not CI. Every design that adds CI work says which stage runs it and its expected time.
 
+## Performance budgets
+
+Each sim path has a budget: the lowest rate that may merge. The benchmark is `mapgen sim perf` (see [the perf gate](../dev/sim-bench.md#the-perf-gate)). The CI gate reads the CI-runner column from `perf-budgets.json`. The host column is for people: nothing in CI reads it.
+
+| Path | Benchmark | Unit | Target on the RTX 4090 host | Target on a CI runner |
+| --- | --- | --- | --- | --- |
+| Level-0 env | `level0_env` | env steps/s | 769 | 1614 |
+| Level-1 round | `level1_round` | game seconds/s | 7.52 | 0.996 |
+| Level-2 game | `level2_game` | game seconds/s | 16.2 | 11.2 |
+| Warm check | `warm_check` | games/s | 1.06 | 0.344 |
+| Level-0 exam | `level0_exam` | cells/s | 9.16 | 19.0 |
+| Level-1 exam | `level1_exam` | games/s | 1.05 | 0.24 |
+| Level-2 exam | `level2_exam` | cells/s | 2.56 | 2.04 |
+
+How the targets were set:
+
+- Each target is the measured median minus 20%, rounded down to 3 significant figures. The CI-runner medians are from the benchmarks PR. The host medians are the median of 3 runs of `mapgen sim perf` on the host (commit `beee308`, JAX 0.12.1, driver 616.92). The measured medians are 2018, 1.245, 14.1, 0.43, 23.8, 0.30 and 2.55 on the CI runner, in table order, and 961.3, 9.411, 20.36, 1.328, 11.46, 1.319 and 3.212 on the host.
+- 20% sits inside the gate's 25% limit on a drop from master, so a budget never hides a drop that the master check would catch, and normal run-to-run noise does not fail a build.
+- A target is never above a measured rate. Raising a rate is the job of the performance audit's issues, not of this table. When an issue raises a rate, it raises the budget in the same PR, from a new measurement.
+- The level-0 host rows are below the CI-runner rows. They are set from the measured host rates and are not raised. The level-0 GPU fix is tracked in its own issue, and the operator's re-run there gives the new numbers.
+
 ## Order of work
 
 1. Simulator map from BSP and nav (stock and generated), with tests on the fixtures.
