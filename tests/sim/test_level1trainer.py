@@ -25,6 +25,7 @@ from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.level1trainer import (
     Batch,
     Demonstrator,
+    Level1InputError,
     Level1TrainConfig,
     Level1TrainError,
     Rewards,
@@ -40,6 +41,7 @@ from mapgen.sim.level1trainer import (
     play_recorded,
     policy_factory,
     train,
+    warm_check_games,
     warm_start_ready,
     write_atomic,
 )
@@ -385,10 +387,24 @@ def test_a_cloning_limit_that_is_not_a_multiple_of_the_check_interval_is_refused
         _train(LEVEL1, replace(CONFIG, bc_epochs=20, bc_max_epochs=50), tmp_path)
 
 
-def test_the_default_band_is_at_least_two_standard_errors_wide() -> None:
+def test_the_default_warm_check_plays_the_games_its_band_needs() -> None:
     config = Level1TrainConfig()
-    error = (config.warm_target * (1 - config.warm_target) / config.warm_games) ** 0.5
-    assert config.warm_band >= 2 * error - 1e-9
+    assert config.warm_games == 0
+    assert config.games_per_check() == 381
+
+
+def test_a_set_warm_games_keeps_its_value() -> None:
+    assert Level1TrainConfig(warm_games=7).games_per_check() == 7
+
+
+@pytest.mark.parametrize(("target", "band", "games"), [(0.5, 0.1, 93), (0.5, 0.05, 381), (0.3, 0.05, 350)])
+def test_the_computed_games_are_the_fewest_whose_interval_fits_the_band(target: float, band: float, games: int) -> None:
+    assert warm_check_games(target, band) == games
+
+
+def test_a_warm_band_of_zero_has_no_computed_games() -> None:
+    with pytest.raises(Level1InputError, match="warm_band"):
+        Level1TrainConfig(warm_band=0.0)
 
 
 def test_a_run_resumed_after_a_failed_check_ends_in_the_state_of_an_unbroken_run(
