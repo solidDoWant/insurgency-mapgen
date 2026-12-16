@@ -110,6 +110,7 @@ PROGRESS_KEY: Final = "progress_under_fire"
 ROUTE_KEY: Final = "route_choice"
 # The report key of the utility orders (`mapgen.sim.level1utility`), present only with the contract switch on.
 UTILITY_KEY: Final = "utility_orders"
+PICKUP_KEY: Final = "repeated_pickups"
 # The knob ends that are the worst and the best of the training range.
 _WORST: Final = {"reaction_time": 1, "aim_spread": 1, "tracking_lag": 1, "turn_rate": 0}
 
@@ -1062,7 +1063,7 @@ def run(
             workers=elo_workers,
             makers=elo_makers,
         )
-        progress = route = utility = None
+        progress = route = utility = pickups = None
         if config.contract:
             from mapgen.sim.level1progress import progress_under_fire  # noqa: PLC0415 (it imports this module)
 
@@ -1082,6 +1083,11 @@ def run(
             from mapgen.sim.level1utility import utility_orders  # noqa: PLC0415 (it imports this module)
 
             utility = utility_orders(
+                policy, regions, config, settings=centre, games=episodes, seed=seed, tables_for=tables_for
+            )
+            from mapgen.sim.level1pickup import repeated_pickups  # noqa: PLC0415 (it imports this module)
+
+            pickups = repeated_pickups(
                 policy, regions, config, settings=centre, games=episodes, seed=seed, tables_for=tables_for
             )
     except Level1EnvError as error:
@@ -1123,6 +1129,8 @@ def run(
         **({ROUTE_KEY: route} if route is not None else {}),
         # With the contract switch, information only: no pass rule reads it (`mapgen.sim.level1utility`).
         **({UTILITY_KEY: utility} if utility is not None else {}),
+        # With the contract switch, information only: no pass rule reads it (`mapgen.sim.level1pickup`).
+        **({PICKUP_KEY: pickups} if pickups is not None else {}),
     }
     report["rules"] = pass_rules(report, budget_ms)
     report["passed"] = all(report["rules"].values())

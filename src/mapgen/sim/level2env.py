@@ -131,23 +131,23 @@ HOLD_SPREAD: Final = 600.0
 LEVEL2_STAGES: Final = (
     CurriculumStage(
         "level2-many-v-many-respawns",
-        Features(respawns=True, counterattacks=False, objectives="none"),
+        Features(respawns=True, counterattacks=False, objectives="none", drops=True),
     ),
     CurriculumStage(
         "level2-one-checkpoint",
-        Features(respawns=True, counterattacks=False, objectives="capture", stages=1),
+        Features(respawns=True, counterattacks=False, objectives="capture", stages=1, drops=True),
     ),
     CurriculumStage(
         "level2-several-checkpoints",
-        Features(respawns=True, counterattacks=False, objectives="capture"),
+        Features(respawns=True, counterattacks=False, objectives="capture", drops=True),
     ),
     CurriculumStage(
         "level2-caches",
-        Features(respawns=True, counterattacks=False, objectives="cache"),
+        Features(respawns=True, counterattacks=False, objectives="cache", drops=True),
     ),
     CurriculumStage(
         "level2-counterattacks",
-        Features(respawns=True, counterattacks=True, objectives="all"),
+        Features(respawns=True, counterattacks=True, objectives="all", drops=True),
     ),
 )
 
@@ -281,6 +281,7 @@ class Level2Config:
     kit_stats: bool = False
     # Orders follow the level contract (`docs/design/level-contract.md`): a goal kind, an urgency and an optional
     # watch replace the posture, and the scripted level-1 stand-in plays them. Off leaves every output as it was.
+    # A stage with drops on plays them only with the contract and `guns`: a dropped item is a gun of the catalogue.
     contract: bool = False
 
     def __post_init__(self) -> None:
@@ -288,8 +289,6 @@ class Level2Config:
             raise Level2EnvError(f"learner must be one of {list(SIDES)}")
         if self.kit_stats and not self.guns:
             raise Level2EnvError("kit_stats needs guns: a kit block must describe a gun the simulator plays")
-        if self.stage.features.drops and not self.guns:
-            raise Level2EnvError("a stage with drops on needs guns: a dropped item is a gun of the catalogue")
         if self.stock_defenders and (self.learner != "attack" or self.opponent_commanded):
             raise Level2EnvError("stock defenders are an uncommanded opponent of the attack learner")
         if self.attackers < 1 or self.defenders < 1 or self.rounds < 1:
@@ -1021,7 +1020,7 @@ class Level2Env:
             reactions=[reaction_of(s) for s in self.episode.skill],
             guns=guns,
             team_kill_credit=config.guns,
-            drops=features.drops,
+            drops=features.drops and config.contract and config.guns,
         )
         self.batch = JaxBatch(
             self.sim_map,
