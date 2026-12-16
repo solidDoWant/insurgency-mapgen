@@ -3438,6 +3438,11 @@ def walking_policy(obs: Observation, key: jax.Array) -> IntentArrays:
     )
 
 
+# The policies that hold no state and close over nothing, so `rollout` can compile them into one scan (a policy
+# built per call, such as a trained network's, would compile again on every call).
+_SCANNABLE_POLICIES: Final = frozenset({scripted_policy, walking_policy})
+
+
 class Rollout(NamedTuple):
     """Every step of a batch of episodes: leading axes steps, then batch."""
 
@@ -3463,8 +3468,12 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
         if config.goal_ranges or config.orders  # with orders the goal lies 0.8 of the episode at the ordered pace
         else jnp.full(lengths.shape, _goal_distance(config) / (RUN_SPEED * config.dt), jnp.float32)
     )
+    keys = jax.random.split(k_policy, config.steps)
+    if policy in _SCANNABLE_POLICIES:
+        observations, actions, rewards, infos = _scan_steps(policy, state, obs, keys)
+        return Rollout(observations, actions, rewards, infos, lengths, goal, goal_tick)
     observations, actions, rewards, infos = [], [], [], []
-    for k in jax.random.split(k_policy, config.steps):
+    for k in keys:
         action = policy(obs, k)
         result = step(state, action)
         observations.append(obs)
@@ -3477,6 +3486,22 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
         return jax.tree.map(lambda *xs: jnp.stack(xs), *items)
 
     return Rollout(stack(observations), stack(actions), jnp.stack(rewards), stack(infos), lengths, goal, goal_tick)
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _scan_steps(
+    policy: Policy, state: Level0State, obs: Observation, keys: jax.Array
+) -> tuple[Observation, IntentArrays, jax.Array, StepInfo]:
+    """Every step of a rollout as one compiled `lax.scan`, so a GPU pays one launch per rollout, not one per step."""
+
+    def body(carry: tuple[Level0State, Observation], k: jax.Array) -> Any:
+        state, obs = carry
+        action = policy(obs, k)
+        result = _step_batch(state, action)
+        return (result.state, result.observation), (obs, action, result.reward, result.info)
+
+    _, out = jax.lax.scan(body, (state, obs), keys)
+    return out  # type: ignore[no-any-return]
 
 
 # The ground speed (units per second) from which a step counts as a run: halfway between the walk and the run speed.
