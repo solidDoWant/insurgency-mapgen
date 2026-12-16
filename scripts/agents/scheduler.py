@@ -201,6 +201,7 @@ DEFAULT_CONFIG = {
         # worktrees that agents made under /tmp) older than this is removed.
         "nix_shell_max_age_h": 6,
         "tmp_sweep_s": 1800,
+        "capped_scope_sweep_s": 600,
         # uv's download and build cache, shared by every worktree's .venv.
         "uv_cache_prune_s": 21600,
         "git_sync_s": 120,
@@ -2203,6 +2204,34 @@ class Scheduler:
         if removed:
             self.event("cleanup", what="stale scratch removed", count=len(removed), names=removed[:50])
 
+    def systemctl(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["sudo", "-n", "systemctl", *args], capture_output=True, text=True, timeout=60)
+
+    def stop_orphan_capped_scopes(self) -> None:
+        """Stops `run-capped` and `pytest-capped` scopes whose wrapper process is gone. The scope belongs to
+        systemd, so a wrapper killed with SIGKILL leaves its processes running with no owner. Scopes of a live
+        wrapper are not touched."""
+        try:
+            listing = self.systemctl("list-units", "--type=scope", "--plain", "--no-legend", "--no-pager")
+        except (subprocess.SubprocessError, OSError):
+            return
+        if listing.returncode != 0:
+            return
+        for line in listing.stdout.splitlines():
+            fields = line.split()
+            m = CAPPED_SCOPE_RE.match(fields[0]) if fields else None
+            if not m or pid_alive(int(m.group(1))):
+                continue
+            unit = fields[0]
+            try:
+                shown = self.systemctl("show", "-p", "MemoryCurrent", "--value", unit)
+                memory = shown.stdout.strip() if shown.returncode == 0 else ""
+                stopped = self.systemctl("stop", unit)
+            except (subprocess.SubprocessError, OSError):
+                continue
+            if stopped.returncode == 0:
+                self.event("cleanup", what="orphan capped scope stopped", unit=unit, memory_current=memory)
+
     def ready_draft_after_handoff(self, run: dict) -> tuple[str, str | None, int | None]:
         """A worker that hands back `pr-ready` on a draft PR leaves a PR nothing would pick up again (drafts are
         skipped, and the issue is skipped because it has a PR), so the scheduler marks it ready. It does so only
@@ -2821,6 +2850,8 @@ class Scheduler:
             self.sync_main_checkout()
         if self.due("env_refresh", hk["env_refresh_s"]) or not env_file.exists():
             self.refresh_env_file()
+        if self.due("capped_scope_sweep", hk["capped_scope_sweep_s"]):
+            self.stop_orphan_capped_scopes()
         if self.due("scratch_sweep", hk["tmp_sweep_s"]):
             self.sweep_scratch()
         if self.due("uv_cache", hk["uv_cache_prune_s"]):
@@ -3057,6 +3088,7 @@ class Scheduler:
         if not self.dry_run:
             self.event("start", pid=os.getpid(), slots=self.cfg["slots"])
             self.reconcile()
+            self.stop_orphan_capped_scopes()
         while True:
             self.poll()
             if once or self.dry_run:
@@ -3162,6 +3194,19 @@ def launch_test(sched: Scheduler) -> int:
     if wt:
         sched.remove_worktree(wt)
     return 0
+
+
+CAPPED_SCOPE_RE = re.compile(r"^(?:pytest|run)-capped-(\d+)\.scope$")
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def main(argv=None) -> int:

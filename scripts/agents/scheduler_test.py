@@ -1223,6 +1223,39 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.scratch.iterdir()), ["job-live", "keep-me", "venv-new"])
         self.assertEqual(len(self.events("cleanup")), 1)
 
+    def fake_systemctl(self, units):
+        calls = []
+
+        def systemctl(*args):
+            calls.append(args)
+            out = ""
+            if args[0] == "list-units":
+                out = "".join(f"{u} loaded active running scope\n" for u in units)
+            elif args[0] == "show":
+                out = "123456\n"
+            return subprocess.CompletedProcess(args, 0, out, "")
+
+        self.sched.systemctl = systemctl
+        return calls
+
+    def test_orphan_capped_scope_is_stopped_and_logged(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        calls = self.fake_systemctl([f"pytest-capped-{dead.pid}.scope", f"run-capped-{dead.pid}.scope",
+                                     "other-1.scope"])
+        self.sched.stop_orphan_capped_scopes()
+        stopped = [c[-1] for c in calls if c[0] == "stop"]
+        self.assertEqual(stopped, [f"pytest-capped-{dead.pid}.scope", f"run-capped-{dead.pid}.scope"])
+        events = self.events("cleanup")
+        self.assertEqual([e["unit"] for e in events], stopped)
+        self.assertEqual(events[0]["memory_current"], "123456")
+
+    def test_capped_scope_of_live_wrapper_is_left_alone(self):
+        calls = self.fake_systemctl([f"run-capped-{os.getpid()}.scope"])
+        self.sched.stop_orphan_capped_scopes()
+        self.assertEqual([c for c in calls if c[0] in ("stop", "show")], [])
+        self.assertEqual(self.events("cleanup"), [])
+
     def test_low_disk_blocks_launches_and_is_reported(self):
         self.write_config(json.dumps({"scratch_root": str(self.scratch), "disk_check_paths": ["/"],
                                       "min_free_gb": 10 ** 9}))
