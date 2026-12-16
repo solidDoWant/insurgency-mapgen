@@ -25,6 +25,7 @@ from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, MAX_COOK, Action
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, IntentArrays, idle_intents
 from mapgen.sim.level0env import TARGET, Level0Config, Observation, scores, scripted_policy, walking_policy
 from mapgen.sim.level0exam import exam_config
+from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment, shooting_gun
@@ -351,6 +352,45 @@ def test_the_scripted_thrower_beats_a_degenerate_thrower(name: str) -> None:
     scripted = float(np.mean(grenadeenv.throw(episode, grenadeenv.scripted_policy(episode, 11), config).reward))
     got = float(np.mean(grenadeenv.throw(episode, _grenade_policies()[name](episode, 11), config).reward))
     assert scripted > got + MARGIN
+
+
+def _blast_points(episode: Any, action: Action, config: Level0Config) -> Any:
+    """Where each throw's blast lands, from its distances to four probe targets (no run-off, so they are exact)."""
+    reach = 100.0
+    probes = [np.zeros(3), *(reach * np.eye(3)[i] for i in range(3))]
+    d = [grenadeenv.throw(episode._replace(target=episode.target + p), action, config).error for p in probes]
+    offset = np.stack([(d[0] ** 2 - d[i + 1] ** 2 + reach**2) / (2 * reach) for i in range(3)], axis=-1)
+    return episode.target + offset
+
+
+def test_a_target_runs_off_a_grenade_at_the_run_speed_once_the_reaction_time_has_passed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    episode, config = _throws()
+    action = grenadeenv.aimed(episode, 11)
+    # Without the run-off, the blast point is exact; then a target standing on it only leaves it by running.
+    with monkeypatch.context() as never:
+        never.setattr(grenadeenv, "REACTION_SECONDS", 1e9)
+        blast = _blast_points(episode, action, config)
+        still = grenadeenv.throw(episode, action, config)
+    on_blast = episode._replace(target=blast)
+    with monkeypatch.context() as never:
+        never.setattr(grenadeenv, "REACTION_SECONDS", 1e9)
+        assert float(np.max(grenadeenv.throw(on_blast, action, config).error)) < 1e-3
+    ran = grenadeenv.throw(on_blast, action, config)
+    lay = ran.dwell > REACTION_SECONDS
+    assert np.any(lay)
+    np.testing.assert_allclose(
+        ran.error, RUN_SPEED * np.maximum(ran.dwell - REACTION_SECONDS, 0.0), rtol=1e-6, atol=1e-3
+    )
+    # The same throw at the original target is off by the same run-off in distance, on top of its own miss.
+    moved = grenadeenv.throw(episode, action, config)
+    assert np.all(moved.error[lay] >= still.error[lay] - 1e-9)
+    np.testing.assert_allclose(
+        moved.error - still.error, RUN_SPEED * np.maximum(moved.dwell - REACTION_SECONDS, 0.0), atol=1e-6
+    )
+    assert np.any(~ran.success)
+    assert np.all(ran.success[~lay])
 
 
 def test_a_grenade_that_lies_past_the_reaction_time_misses_a_target_that_ran_off() -> None:
