@@ -32,6 +32,7 @@ from mapgen.sim.level0exam import exam_config
 from mapgen.sim.positionalexam import scripted_positional
 from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix
 from mapgen.sim.trainer import (
+    STAGE_CLONING,
     TrainConfig,
     Trainer,
     _returns,
@@ -55,7 +56,10 @@ class PositionalEnvironment(Rehearsing):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
             self.trainer = Trainer(
-                Path(folder), lr_decay=config.positional_lr_decay_iterations, stage_name=LEVEL0_POSITIONAL.name
+                Path(folder),
+                lr_decay=config.positional_lr_decay_iterations,
+                stage_name=LEVEL0_POSITIONAL.name,
+                cloning=STAGE_CLONING,
             )
         self.train_config = positionalexam.positional_config(
             replace(
@@ -67,7 +71,7 @@ class PositionalEnvironment(Rehearsing):
         # One compiled reset per iteration: run eagerly, the setup's draws dispatch op by op on the host.
         self._reset = jax.jit(self._draw, static_argnums=(2, 3, 4, 5), static_argnames=("guns", "cells"))
         self.base = jax.random.key(config.seed + 1)
-        # Compiled once: run eagerly, each of the `bc_steps` steps dispatches its operations one by one.
+        # Compiled once: run eagerly, each cloning step dispatches its operations one by one.
         self._clone_step = jax.jit(self.trainer._bc)
 
     def _draw(  # noqa: PLR0917 - positional, so `jax.jit` can mark them static or traced
@@ -152,7 +156,7 @@ class PositionalEnvironment(Rehearsing):
             returns.reshape(-1),
         )
         opt_state = self.trainer.bc_optimizer.init(params)
-        for i in range(c.bc_steps):
+        for i in range(self.trainer.cloning.steps):
             params, opt_state, _ = self._clone_step(params, opt_state, jax.random.fold_in(self.base, 20_000 + i), data)
         return params
 
@@ -217,7 +221,7 @@ class PositionalEnvironment(Rehearsing):
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in any stage's checkpoint, without training it."""
         params = self.trainer.params_from_bytes(level0_checkpoint(checkpoint))
-        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), self.trainer.config.bc_steps + 1))
+        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), self.trainer.cloning.steps + 1))
 
     def exam(self, state: _State) -> dict[str, Any]:
         trainer = self.trainer

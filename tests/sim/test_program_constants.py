@@ -27,7 +27,7 @@ from tests.sim.test_rehearsal import AIM_WEIGHTS
 MAX_CONSTANT_BYTES = 256 * 1024
 AREAS = 128
 
-SMALL = TrainConfig(hidden=8, bc_steps=1, bc_episodes=2, bc_batch=8, rollout_episodes=2, episode_seconds=2.0)
+SMALL = TrainConfig(hidden=8, rollout_episodes=2, episode_seconds=2.0)
 
 
 def _constants(traced: Any) -> list[Any]:

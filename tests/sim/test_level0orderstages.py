@@ -102,7 +102,7 @@ def test_the_grenade_stage_input_carries_each_throws_order() -> None:
 
 
 def test_a_run_with_orders_refuses_a_starting_checkpoint_without_them(tmp_path: Path) -> None:
-    config = TrainConfig(orders=True, hidden=8, bc_steps=1, bc_batch=4, bc_episodes=2, episode_seconds=1.0)
+    config = TrainConfig(orders=True, hidden=8, episode_seconds=1.0)
     env = MovementEnvironment(config, tmp_path / "env")
     checkpoint = tmp_path / "step-1.msgpack"
     checkpoint.write_bytes(b"x")

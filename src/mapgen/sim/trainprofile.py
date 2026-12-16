@@ -65,7 +65,7 @@ def region_cache_for(config: TrainConfig, config_file: Path, given: Path | None)
 def _build(config: TrainConfig) -> Trainer:
     """A trainer for `config`; its regions come from `config.region_cache` when set, as in a run."""
     with tempfile.TemporaryDirectory() as folder:
-        return Trainer(Path(folder), config.model_copy(update={"bc_steps": 1}))
+        return Trainer(Path(folder), config)
 
 
 SKIPPED = "skipped"
@@ -106,8 +106,8 @@ def profile(config: TrainConfig, steps: int, *, one_call_per_step: bool = False)
     with _phase("trainer build (regions, nav, region cache read)"):
         trainer = _build(config)
     base = jax.random.key(config.seed + 1)
-    with _phase("warm start and compile step"):
-        state, _, _ = trainer.train_steps(trainer._initial(), base, 2)  # the warm-start step and one iteration
+    with _phase("compile step"):
+        state, _, _ = trainer.train_steps(trainer._initial(), base, 2)  # two iterations: the first compiles the call
         jax.block_until_ready(state.params)  # type: ignore[no-untyped-call]
 
     def eager() -> Any:
@@ -181,9 +181,9 @@ def trace_fused(config: TrainConfig, steps: int, folder: Path) -> dict[str, Any]
         msg = f"a traced run takes at most {TRACE_MAX_EPISODES} rollout episodes, not {config.rollout_episodes}"
         raise ValueError(msg)
     with tempfile.TemporaryDirectory() as run_folder:
-        trainer = Trainer(Path(run_folder), config.model_copy(update={"bc_steps": 1}))
+        trainer = Trainer(Path(run_folder), config)
     base = jax.random.key(config.seed + 1)
-    state, _, _ = trainer.train_steps(trainer._initial(), base, 2)  # the warm-start step and one iteration
+    state, _, _ = trainer.train_steps(trainer._initial(), base, 2)  # two iterations: the first compiles the call
     state, _, _ = trainer.train_steps(state, base, steps)  # compiles the call the trace times
     jax.block_until_ready(state.params)  # type: ignore[no-untyped-call]
     options = jax.profiler.ProfileOptions()

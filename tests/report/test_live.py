@@ -17,7 +17,7 @@ from tests.report.test_stage_verdicts import _tie_exam
 
 FIRST = CURRICULUM[0].name
 
-CONFIG = "name: live-test\nsteps: 100\nbc_steps: 10\n"
+CONFIG = "name: live-test\nsteps: 100\n"
 
 
 def _row(step: int, **extra: Any) -> str:

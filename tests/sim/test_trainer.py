@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import weakref
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -26,10 +27,7 @@ pytestmark = [pytest.mark.xdist_group("heavy-sim-files"), pytest.mark.usefixture
 
 CONFIG = """seed: 3
 hidden: 8
-bc_steps: 10
-bc_episodes: 4
-bc_batch: 32
-ppo_iterations: 10
+ppo_iterations: 20
 rollout_episodes: 4
 ppo_epochs: 2
 episode_seconds: 1.0
@@ -37,6 +35,9 @@ checkpoint_every: 10
 log_every: 5
 exam_episodes: 4
 """
+
+# The aim stage still clones; its trainer is given the cloning, which the config no longer holds.
+CLONING = trainer.Cloning(steps=10, episodes=4, batch=32)
 
 
 def _run_dir(base: Path, name: str) -> Path:
@@ -98,35 +99,22 @@ def test_run_writes_every_item_and_nothing_outside_the_folder(shared_run: tuple[
 
 def test_training_improves_the_exam_over_the_start(tmp_path: Path) -> None:
     folder = _run_dir(tmp_path, "run")
-    longer = CONFIG.replace("ppo_iterations: 10", "ppo_iterations: 30").replace(
+    longer = CONFIG.replace("ppo_iterations: 20", "ppo_iterations: 40").replace(
         "rollout_episodes: 4", "rollout_episodes: 16"
     )
     (folder / "config.yaml").write_text(longer, encoding="utf-8")
     trainer.train(folder)
     exams = json.loads((folder / "exams.json").read_text())["exams"]
     assert [e["step"] for e in exams] == [0, 10, 20, 30, 40]
-    warm, last = exams[1], exams[-1]
-    assert warm["phase"] == "bc"
+    start, last = exams[0], exams[-1]
     assert last["phase"] == "ppo"
-    assert last["training"]["policy"]["return"] > warm["training"]["policy"]["return"]
-    assert last["improved_over_warm_start"] is True
-    assert warm["improved_over_warm_start"] is None
+    assert last["training"]["policy"]["path_error"] < start["training"]["policy"]["path_error"]
+    assert start["improved_over_warm_start"] is None
 
 
 def test_ppo_steps_log_the_training_curve(shared_run: tuple[Path, int]) -> None:
     folder, _step = shared_run
     lines = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]
-    assert set(lines[0]) == {
-        "step",
-        "stage",
-        "phase",
-        "bc_loss",
-        "bc_move_loss",
-        "bc_choice_loss",
-        "bc_value_loss",
-        "grad_norm",
-        "learning_rate",
-    }
     assert set(lines[-1]) == {
         "step",
         "stage",
@@ -149,8 +137,9 @@ def test_ppo_steps_log_the_training_curve(shared_run: tuple[Path, int]) -> None:
         "aim_missed",
         "aim_skill",
     }
-    assert lines[-1]["episodes"] == 10 * 4
-    assert lines[-1]["env_steps"] == 10 * 4 * 10
+    assert lines[-1]["episodes"] == 20 * 4
+    assert lines[-1]["env_steps"] == 20 * 4 * 10
+    assert {line["phase"] for line in lines} == {"ppo"}
 
 
 def test_a_stopped_and_resumed_run_equals_an_uninterrupted_one(tmp_path: Path, shared_run: tuple[Path, int]) -> None:
@@ -220,7 +209,6 @@ REPO = Path(__file__).resolve().parents[2]
 @pytest.mark.parametrize("name", ["config.yaml", "smoke.yaml"])
 def test_the_shipped_configurations_are_valid(name: str) -> None:
     config = trainer.read_config(REPO / "trainer" / name)
-    assert config.bc_steps >= 1
     assert config.ppo_iterations >= 1
 
 
@@ -265,7 +253,7 @@ def _counted(owner: Any, name: str, calls: list[str]) -> None:
 def test_several_ppo_steps_take_one_device_call_and_no_implicit_transfer(tmp_path: Path) -> None:
     run = trainer.Trainer(_run_dir(tmp_path, "run"))
     base = jax.random.key(run.config.seed + 1)
-    state, _, _ = run.train_steps(run._initial(), base, run.config.bc_steps + 1)  # warm start and first iteration
+    state, _, _ = run.train_steps(run._initial(), base, 1)  # the first iteration
     calls: list[str] = []
     for name in ("_ppo_steps", "_ppo_step", "_bc_steps", "_act"):
         _counted(run, name, calls)
@@ -274,35 +262,36 @@ def test_several_ppo_steps_take_one_device_call_and_no_implicit_transfer(tmp_pat
         jax.block_until_ready((state.params, logged))  # type: ignore[no-untyped-call]
     assert calls == ["_ppo_steps"]
     assert played == 6 * run.config.rollout_episodes
-    assert state.step == run.config.bc_steps + 7
+    assert state.step == 7
 
 
 def test_steps_run_together_equal_the_same_steps_run_one_at_a_time(tmp_path: Path) -> None:
     folder = _run_dir(tmp_path, "run")
     # The reference below clones the teacher's own states only.
     run = trainer.Trainer(
-        folder, trainer.read_config(folder / "config.yaml").model_copy(update={"bc_policy_rounds": 0})
+        folder, trainer.read_config(folder / "config.yaml"), cloning=replace(CLONING, policy_rounds=0)
     )
     c = run.config
+    steps = run.cloning.steps
     base = jax.random.key(c.seed + 1)
-    together, logged, played = run.train_steps(run._initial(), base, c.bc_steps + 4)
+    together, logged, played = run.train_steps(run._initial(), base, steps + 4)
     assert played == 4 * c.rollout_episodes
 
     # The reference: every step by hand from its own key, as the trainer defines it.
     state = run._initial()
     params, opt_state = state.params, state.opt_state
     data = run._bc_data()
-    for step in range(c.bc_steps):
+    for step in range(steps):
         params, opt_state, _ = jax.jit(run._bc)(params, opt_state, jax.random.fold_in(base, step), data)
     opt_state = run.ppo_optimizer.init(params)
     skill = jnp.float32(-1.0)  # the trainer's skill before its first PPO batch, carried from step to step
-    for step in range(c.bc_steps, c.bc_steps + 4):
+    for step in range(steps, steps + 4):
         k_reset, k_play = jax.random.split(jax.random.fold_in(base, step))
         env_state, obs = level0env.reset(k_reset, run.env)
         params, opt_state, expected = run._ppo_step(params, opt_state, env_state, obs, k_play, skill=skill)
         skill = expected["aim_skill"]
 
-    assert together.step == c.bc_steps + 4
+    assert together.step == steps + 4
     for got, want in zip(jax.tree.leaves(together.params), jax.tree.leaves(params), strict=True):
         np.testing.assert_allclose(np.asarray(got), np.asarray(want), rtol=1e-4, atol=1e-6)
     assert sorted(logged) == sorted(expected)
@@ -361,18 +350,26 @@ def test_an_aim_run_names_its_stage_as_the_curriculum_does(tmp_path: Path) -> No
     assert run._stage_name() == "level0-2-aim"
 
 
-def test_a_run_with_no_cloning_steps_trains_with_ppo_from_the_start(tmp_path: Path) -> None:
+@pytest.mark.parametrize("key", ["bc_steps", "bc_episodes", "bc_batch", "bc_policy_rounds", "bc_plateau_exams"])
+def test_a_removed_cloning_key_is_refused_by_name(tmp_path: Path, key: str) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(f"{key}: 3\n", encoding="utf-8")
+    with pytest.raises(trainer.TrainerError, match=key):
+        trainer.read_config(path)
+
+
+def test_a_run_trains_with_ppo_from_the_initialized_policy(tmp_path: Path) -> None:
     folder = _run_dir(tmp_path, "run")
-    (folder / "config.yaml").write_text(CONFIG.replace("bc_steps: 10", "bc_steps: 0"), encoding="utf-8")
+    assert trainer.read_config(folder / "config.yaml").steps == 20
     trainer.train(folder)
     exams = json.loads((folder / "exams.json").read_text())["exams"]
-    assert [e["step"] for e in exams] == [0, 10]
-    assert all(e["phase"] == ("bc" if e["step"] == 0 else "ppo") for e in exams)
+    assert [e["step"] for e in exams] == [0, 10, 20]
+    assert all(e["phase"] == "ppo" for e in exams[1:])
 
 
 def test_the_cloning_data_is_freed_at_the_switch_to_ppo(tmp_path: Path) -> None:
     folder = _run_dir(tmp_path, "run")
-    run = trainer.Trainer(folder)
+    run = trainer.Trainer(folder, cloning=CLONING)
     state = run._initial()
     base = jax.random.key(0)
     state, _, _ = run.train_steps(state, base, 10)
@@ -382,7 +379,7 @@ def test_the_cloning_data_is_freed_at_the_switch_to_ppo(tmp_path: Path) -> None:
 
 
 def test_no_cloning_array_is_reachable_after_the_switch_to_ppo(tmp_path: Path) -> None:
-    run = trainer.Trainer(_run_dir(tmp_path, "run"))
+    run = trainer.Trainer(_run_dir(tmp_path, "run"), cloning=CLONING)
     state = run._initial()
     base = jax.random.key(0)
     state, _, _ = run.train_steps(state, base, 10)
@@ -419,7 +416,7 @@ def test_a_trainer_alone_writes_each_setup_part_to_its_timing_log_as_soon_as_it_
 
 
 def test_the_switch_to_ppo_drops_the_cloning_program_and_keeps_the_others(tmp_path: Path) -> None:
-    run = trainer.Trainer(_run_dir(tmp_path, "run"))
+    run = trainer.Trainer(_run_dir(tmp_path, "run"), cloning=CLONING)
     state = run._initial()
     base = jax.random.key(0)
     state, _, _ = run.train_steps(state, base, 10)
@@ -456,7 +453,7 @@ def test_a_run_with_senses_trains_and_a_config_without_them_still_loads(tmp_path
 @pytest.mark.parametrize("episodes", [2, 3])
 def test_a_chunked_ppo_update_gives_the_full_batch_update(tmp_path: Path, episodes: int) -> None:
     folder = _run_dir(tmp_path, "run")
-    base = trainer.read_config(folder / "config.yaml").model_copy(update={"bc_steps": 0, "value_clip": 0.5})
+    base = trainer.read_config(folder / "config.yaml").model_copy(update={"value_clip": 0.5})
     results = []
     for size in (0, episodes):  # 4 episodes: chunks of 2 divide the batch, chunks of 3 need padding
         run = trainer.Trainer(folder, base.model_copy(update={"ppo_chunk_episodes": size}))
@@ -505,7 +502,7 @@ def test_the_update_scratch_memory_at_a_chunk_size_does_not_grow_with_the_episod
 
 def _one_update(folder: Path, **update: Any) -> tuple[Any, Any]:
     base = trainer.read_config(folder / "config.yaml").model_copy(
-        update={"bc_steps": 0, "value_clip": 0.5, "target_kl": 0.5, "rollout_episodes": 4, **update}
+        update={"value_clip": 0.5, "target_kl": 0.5, "rollout_episodes": 4, **update}
     )
     run = trainer.Trainer(folder, base)
     state = run._initial()
@@ -593,7 +590,7 @@ def test_minibatches_that_do_not_divide_the_episodes_are_refused() -> None:
 def _movement_run(tmp_path: Path) -> trainer.Trainer:
     folder = _run_dir(tmp_path, "movement")
     config = trainer.read_config(folder / "config.yaml").model_copy(update={"stage": "movement"})
-    return trainer.Trainer(folder, config)
+    return trainer.Trainer(folder, config, cloning=CLONING)
 
 
 def test_behaviour_cloning_data_stops_each_episode_at_its_own_step_limit(tmp_path: Path) -> None:
@@ -691,7 +688,7 @@ def test_samples_played_counts_only_the_last_call_and_adds_up_across_calls(tmp_p
     run = trainer.Trainer(_run_dir(tmp_path, "run"))
     c = run.config
     base = jax.random.key(c.seed + 1)
-    start, _, _ = run.train_steps(run._initial(), base, c.bc_steps + 1)  # past cloning, so every step is PPO
+    start, _, _ = run.train_steps(run._initial(), base, 1)  # every step is PPO
     most = 3 * c.rollout_episodes * run.env.steps
 
     first, _, _ = run.train_steps(start, base, 3)
@@ -709,7 +706,7 @@ def test_samples_played_counts_only_the_last_call_and_adds_up_across_calls(tmp_p
 def _ppo_temp_bytes(folder: Path, episodes: int, chunk_episodes: int, **config: Any) -> int:
     """The compiled PPO iteration's (rollout and update) scratch memory for `episodes`, from abstract inputs, on
     maps whose tables are padded to a real map's size (a step reads them per episode)."""
-    base = trainer.read_config(folder / "config.yaml").model_copy(update={"bc_steps": 0, **config})
+    base = trainer.read_config(folder / "config.yaml").model_copy(update={**config})
     run = trainer.Trainer(
         folder, base.model_copy(update={"rollout_episodes": episodes, "ppo_chunk_episodes": chunk_episodes})
     )
@@ -737,7 +734,7 @@ def test_a_ppo_iteration_scratch_memory_does_not_grow_with_the_episodes_at_a_chu
 @pytest.mark.parametrize("episodes", [6, 7])  # 7 is prime: slices of 3 with the last one filled up
 def test_a_sliced_rollout_plays_each_slice_with_its_own_key(tmp_path: Path, episodes: int) -> None:
     folder = _run_dir(tmp_path, "run")
-    base = trainer.read_config(folder / "config.yaml").model_copy(update={"bc_steps": 0, "rollout_episodes": episodes})
+    base = trainer.read_config(folder / "config.yaml").model_copy(update={"rollout_episodes": episodes})
     run = trainer.Trainer(folder, base.model_copy(update={"ppo_chunk_episodes": 3}))
     params = run._initial().params
     env_state, obs = level0env.reset(jax.random.key(1), run.env)
@@ -767,7 +764,7 @@ def test_a_run_with_the_episode_loadout_trains_on_the_weapon_and_armour_stat_vec
 
     folder = tmp_path / "run"
     folder.mkdir()
-    config = CONFIG.replace("bc_steps: 10", "bc_steps: 2").replace("ppo_iterations: 10", "ppo_iterations: 1")
+    config = CONFIG.replace("ppo_iterations: 20", "ppo_iterations: 1")
     (folder / "config.yaml").write_text(config + "episode_loadout: true\n", encoding="utf-8")
     run = trainer.Trainer(folder)
     state = run._initial()
@@ -782,7 +779,7 @@ def test_a_run_with_the_episode_loadout_trains_on_the_weapon_and_armour_stat_vec
 def test_ppo_calls_look_the_map_tables_up_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run = trainer.Trainer(_run_dir(tmp_path, "run"))
     base = jax.random.key(run.config.seed + 1)
-    state, _, _ = run.train_steps(run._initial(), base, run.config.bc_steps + 1)
+    state, _, _ = run.train_steps(run._initial(), base, 1)
     lookups: list[int] = []
     real = level0env.map_tables
 

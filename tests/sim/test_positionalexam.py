@@ -194,7 +194,7 @@ def test_the_earlier_stages_ignore_a_primitive_and_this_stage_acts_on_it() -> No
 
 def _environment() -> positionalstage.PositionalEnvironment:
     config = TrainConfig(
-        hidden=8, rollout_episodes=8, exam_episodes=8, episode_seconds=1.0, bc_steps=2, ppo_iterations=2, ppo_epochs=1
+        hidden=8, rollout_episodes=8, exam_episodes=8, episode_seconds=1.0, ppo_iterations=2, ppo_epochs=1
     )
     return positionalstage.PositionalEnvironment(config)
 

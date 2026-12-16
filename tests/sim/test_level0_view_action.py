@@ -82,9 +82,6 @@ class _OldLevel0Net(linen.Module):
 CONFIG = trainer.TrainConfig(
     seed=3,
     hidden=8,
-    bc_steps=2,
-    bc_episodes=2,
-    bc_batch=16,
     ppo_iterations=2,
     rollout_episodes=2,
     ppo_epochs=1,

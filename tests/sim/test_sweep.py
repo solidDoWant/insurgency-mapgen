@@ -185,8 +185,8 @@ def test_exam_and_physics_settings_are_not_in_the_space() -> None:
 def test_distributions_cover_the_settings_of_a_stage() -> None:
     movement = distributions(load_space(), "level0-1-movement")
     aim = distributions(load_space(), "level0-2-aim")
-    assert "bc_steps" in movement
-    assert "bc_steps" not in aim
+    assert "aim_bc_steps" in aim
+    assert "aim_bc_steps" not in movement
     assert isinstance(movement["hidden"], CategoricalDistribution)
     assert set(settings_for(load_space(), "level0-2-aim")) == set(aim)
 
@@ -199,7 +199,7 @@ def test_a_value_outside_its_range_or_for_another_stage_is_refused() -> None:
     with pytest.raises(SweepError):
         trial_config({}, space, "level0-2-aim", {"gamma": top + 0.001}, 1)
     with pytest.raises(SweepError):
-        trial_config({}, space, "level0-2-aim", {"bc_steps": 1000}, 1)
+        trial_config({}, space, "level0-1-movement", {"aim_bc_steps": 1000}, 1)
 
 
 def _movement_trainer(folder: Path, **weights: Any) -> Any:
@@ -302,7 +302,6 @@ def test_the_space_offers_the_network_shape_and_entropy_choices_in_every_stage()
 def test_a_real_trial_compiles_nothing_after_its_first_checkpoint(tmp_path: Path) -> None:
     base = {
         "hidden": 16,
-        "bc_steps": 0,
         "ppo_iterations": 6,
         "rollout_episodes": 4,
         "exam_episodes": 8,

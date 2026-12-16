@@ -12,7 +12,7 @@ from mapgen.sim.trainer import FEATURES, HEALTH_FEATURES, TrainConfig, Trainer, 
 
 
 def _trainer(tmp_path: Path, **changes: object) -> Trainer:
-    return Trainer(tmp_path, TrainConfig(stage="movement", bc_episodes=4, exam_episodes=4, **changes))  # type: ignore[arg-type]
+    return Trainer(tmp_path, TrainConfig(stage="movement", exam_episodes=4, **changes))  # type: ignore[arg-type]
 
 
 def test_falling_is_off_by_default() -> None:

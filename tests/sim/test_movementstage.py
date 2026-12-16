@@ -14,9 +14,7 @@ from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.regions import STOCK_MAPS, held_out_maps
 from mapgen.sim.trainer import TrainConfig
 
-SMOKE = TrainConfig(
-    hidden=16, bc_steps=4, bc_episodes=4, bc_batch=32, rollout_episodes=4, exam_episodes=8, episode_seconds=2.0
-)
+SMOKE = TrainConfig(hidden=16, rollout_episodes=4, exam_episodes=8, episode_seconds=2.0)
 STAGE = replace(LEVEL0_MOVEMENT, step_cap=6)
 
 # The tests share one module fixture: keep them on one worker under `--dist loadgroup`.

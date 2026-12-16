@@ -23,7 +23,6 @@ def _config(environment: Any, episodes: int, folder: Path) -> Any:
         rollout_episodes=episodes,
         exam_episodes=episodes,
         episode_seconds=1.0,
-        bc_steps=1,
         ppo_iterations=2,
         ppo_epochs=1,
     )

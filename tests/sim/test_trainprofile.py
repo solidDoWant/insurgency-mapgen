@@ -17,9 +17,6 @@ from mapgen.sim.trainprofile import TRACE_MAX_EPISODES
 
 CONFIG = """seed: 3
 hidden: 8
-bc_steps: 2
-bc_episodes: 4
-bc_batch: 32
 ppo_iterations: 2
 rollout_episodes: 4
 ppo_epochs: 2
@@ -208,9 +205,9 @@ def test_each_part_holds_one_batch_of_episodes_at_most_and_a_new_one_is_made_onl
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     episodes = 7  # a leading size no other array of the trainer has
-    config = TrainConfig(seed=3, hidden=8, bc_steps=2, rollout_episodes=episodes, episode_seconds=1.0)
+    config = TrainConfig(seed=3, hidden=8, rollout_episodes=episodes, episode_seconds=1.0)
     with tempfile.TemporaryDirectory() as folder:
-        trainer = Trainer(Path(folder), config.model_copy(update={"bc_steps": 1}))
+        trainer = Trainer(Path(folder), config)
     state = trainer._initial()
     env_state, obs = level0env.reset(jax.random.key(0), trainer.env)
     batch = sum(a.nbytes for a in jax.tree_util.tree_leaves((env_state, obs)))
@@ -253,7 +250,7 @@ def test_each_part_holds_one_batch_of_episodes_at_most_and_a_new_one_is_made_onl
 def test_a_per_step_timing_that_does_not_fit_is_reported_before_it_runs(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = TrainConfig(seed=3, hidden=8, bc_steps=2, rollout_episodes=2, episode_seconds=0.5)
+    config = TrainConfig(seed=3, hidden=8, rollout_episodes=2, episode_seconds=0.5)
     monkeypatch.setattr(trainprofile, "_free_device_bytes", lambda: 1)
     row = trainprofile.profile(config, 1, one_call_per_step=True)
     assert row["one_call_per_step_steps_per_second"] == "out_of_memory"

@@ -5,7 +5,7 @@
 # RTX 4090 that is 14.8 iterations per second, so the movement stage's PPO part takes about 6 minutes of device
 # time. The trainer prints its own rate to standard error.
 #
-# The run goes through the sub-stages that have an environment: movement (bc_steps + ppo_iterations steps at most),
+# The run goes through the sub-stages that have an environment: movement (ppo_iterations steps at most),
 # then aim (aim_iterations steps at most), then move-and-shoot (shoot_iterations), positional (positional_iterations) and grenades (grenade_iterations). A stage must pass its exam to hand over to the next; it stops before
 # the first sub-stage with no environment yet, and the same command continues from there later.
 seed: 1
@@ -18,16 +18,6 @@ orders: true
 senses: true
 # Bots fall and lose health. With `orders` the network does not read its health: level 0 under level 1 has none.
 falling: true
-# A short warm start: in the gate runs the return stayed flat through all 5,000 cloning steps and PPO did the
-# learning. 0 is allowed (PPO from a random policy).
-bc_steps: 1000
-# The movement warm start ends early when its exams stop improving (1000 is the cap). On the same seed and 600 PPO
-# iterations, with no early end the full clone never passed the movement rules and ended at return -107.8, while
-# 3 flat exams ended it at step 200 and the run reached the no-warm-up result (14 of 16 rules, return -33.4).
-# 0 turns the rule off. The aim stage's own clone has `aim_bc_plateau_exams` (0: off).
-bc_plateau_exams: 3
-bc_episodes: 1024
-bc_batch: 4096
 ppo_iterations: 5000
 # The stage caps are safety limits: a stage normally ends when its held-out exam stops improving.
 aim_iterations: 10000

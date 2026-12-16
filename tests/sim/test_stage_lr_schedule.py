@@ -27,7 +27,6 @@ def _train_config(**settings: Any) -> TrainConfig:
         "rollout_episodes": 8,
         "exam_episodes": 8,
         "episode_seconds": 1.0,
-        "bc_steps": 1,
         "ppo_iterations": 2,
         "ppo_epochs": 1,
         "ppo_learning_rate": RATE,

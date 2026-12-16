@@ -10,7 +10,7 @@ from mapgen.sim import aimstage
 from mapgen.sim.aimstage import AimEnvironment
 from mapgen.sim.trainer import TrainConfig
 
-SMALL = TrainConfig(hidden=8, bc_steps=3, bc_episodes=4, bc_batch=16, rollout_episodes=4, episode_seconds=1.0)
+SMALL = TrainConfig(hidden=8, rollout_episodes=4, episode_seconds=1.0)
 
 
 def _leaves(params: object) -> list[np.ndarray]:

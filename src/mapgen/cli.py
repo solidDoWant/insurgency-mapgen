@@ -1926,7 +1926,7 @@ def _add_sweep_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
     parser.add_argument(
         "--smoke",
         action="store_true",
-        help="check the tools in minutes: keep the config's bc_steps, rollout_episodes and exam_episodes",
+        help="check the tools in minutes: keep the config's rollout_episodes and exam_episodes",
     )
     parser.set_defaults(handler=_sim_sweep)
 
