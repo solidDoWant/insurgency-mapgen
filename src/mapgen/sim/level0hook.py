@@ -531,6 +531,12 @@ class Level0Hook:
             )
         return own
 
+    def pickup_status(self, own: State) -> np.ndarray[Any, Any]:
+        """R x L `pickup_status` (`mapgen.sim.level0order` PICKUP_*) that level 0 keeps in its carry, in the hook's
+        state `own`; only for a hook with a carry under the order rules."""
+        carry = jax.tree_util.tree_unflatten(self._tree, [own[n] for n in self._names])["carry"]
+        return np.asarray(carry.pickup_status)
+
     def inner_owners(self) -> tuple[object, ...]:
         """The policies this hook plays through, whose device arrays are inputs of its tick too."""
         return (self.policies,)

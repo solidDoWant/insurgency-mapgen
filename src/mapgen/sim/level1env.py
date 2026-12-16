@@ -2804,6 +2804,8 @@ class Level1Env:
         state = self.batch.state
         if self._utility:
             self._watch_utility()
+        if self._level0_hook is not None and self.config.contract:
+            self.report_pickup_status(self._level0_hook.pickup_status(self.batch.hook_state[0]))
         if self.config.level0_state:
             moved = np.linalg.norm(np.asarray(state["positions"])[:, self._players, :2] - start.start, axis=-1)
             self._track.advance(self._orders, moved, self.time, self._ticks * TICK, died[:, self._players])
