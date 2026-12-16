@@ -25,12 +25,13 @@ import functools
 import math
 import multiprocessing
 import sys
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TextIO
 
 import jax
 import numpy as np
@@ -385,16 +386,56 @@ def _check_workers(workers: int, shipped: Shipped | None) -> None:
 
 
 class Progress:
-    """Prints `games k/N` and the time left, from the pace so far, to standard error after each game."""
+    """Prints `games k/N` and the time left, from the pace so far, to standard error after each game. As a context
+    manager it also, with `beat`, prints a line every `interval` seconds while no game finishes (a serial run
+    plays one game for minutes), and a last line where a run that ends early stopped."""
 
-    def __init__(self, total: int, label: str = "team exam") -> None:
+    def __init__(
+        self,
+        total: int,
+        label: str = "team exam",
+        *,
+        beat: bool = False,
+        interval: float = HEARTBEAT_SECONDS,
+        out: TextIO | None = None,
+    ) -> None:
         self.total, self.finished, self.start, self.label = total, 0, time.monotonic(), label
+        self.beat, self.interval, self.out = beat, interval, out
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _print(self, line: str) -> None:
+        print(line, file=self.out or sys.stderr, flush=True)
 
     def done(self) -> None:
         self.finished += 1
         elapsed = time.monotonic() - self.start
         left = elapsed / self.finished * (self.total - self.finished)
-        print(f"{self.label}: games {self.finished}/{self.total}, about {left:.0f} s left", file=sys.stderr, flush=True)
+        self._print(f"{self.label}: games {self.finished}/{self.total}, about {left:.0f} s left")
+
+    def __enter__(self) -> Progress:
+        if self.beat:
+            self._thread = threading.Thread(target=self._beat, name="progress", daemon=True)
+            self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join()
+        if self.finished < self.total:
+            elapsed = time.monotonic() - self.start
+            self._print(f"{self.label}: stopped at {self.finished}/{self.total} games after {elapsed:.0f} s")
+
+    def _beat(self) -> None:
+        seen = self.finished
+        while not self._stop.wait(self.interval):
+            if self.finished == seen:
+                elapsed = time.monotonic() - self.start
+                self._print(
+                    f"{self.label}: still working, {self.finished}/{self.total} games done, {elapsed:.0f} s elapsed"
+                )
+            seen = self.finished
 
 
 def run(
@@ -440,26 +481,28 @@ def run(
             knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
             episode = Level1Episode(knobs, settings)
             jobs.append((group % len(regions), swapped, episode, group_seed, tasks, window_seconds))
-    progress = Progress(len(jobs))
+    pooled = workers > 1 and shipped is not None
+    progress = Progress(len(jobs), beat=not pooled)
     played: list[Game | None]
-    if workers > 1 and shipped is not None:
-        played = _play_pooled(jobs, workers, shipped, progress)
-    else:
-        played = [None] * len(jobs)
-        for number, (index, swapped, episode, group_seed, tasks, window) in enumerate(jobs):
-            played[number] = play_team_game(
-                regions[index],
-                config,
-                policy,
-                benchmark,
-                tasks,
-                episode,
-                group_seed,
-                tables_for(regions[index]),
-                swapped=swapped,
-                window_seconds=window,
-            )
-            progress.done()
+    with progress:
+        if pooled:
+            played = _play_pooled(jobs, workers, shipped, progress)  # type: ignore[arg-type]
+        else:
+            played = [None] * len(jobs)
+            for number, (index, swapped, episode, group_seed, tasks, window) in enumerate(jobs):
+                played[number] = play_team_game(
+                    regions[index],
+                    config,
+                    policy,
+                    benchmark,
+                    tasks,
+                    episode,
+                    group_seed,
+                    tables_for(regions[index]),
+                    swapped=swapped,
+                    window_seconds=window,
+                )
+                progress.done()
     ordered = [game for game in played if game is not None]
     if games_out is not None:
         games_out.extend(ordered)

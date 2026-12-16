@@ -309,3 +309,39 @@ def test_a_pool_returns_each_games_scores_in_the_serial_game_order() -> None:
     assert len(serial) == 8
     assert len({repr(game) for game in serial}) > 1  # the games differ, so a changed order shows
     assert pooled == serial
+
+
+def test_a_serial_run_prints_a_line_while_no_game_finishes() -> None:
+    import io  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    out = io.StringIO()
+    with level1team.Progress(4, beat=True, interval=0.05, out=out) as progress:
+        deadline = time.monotonic() + 10.0
+        while out.getvalue().count("still working") < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        progress.done()
+    lines = out.getvalue().splitlines()
+    assert [line for line in lines if "still working" in line][:2] == [
+        line for line in lines if line.startswith("team exam: still working, 0/4 games done, ")
+    ][:2]
+    assert len([line for line in lines if "still working" in line]) >= 2
+
+
+def test_a_run_that_ends_before_its_total_says_where_it_stopped() -> None:
+    import io  # noqa: PLC0415
+
+    out = io.StringIO()
+    with level1team.Progress(4, out=out) as progress:
+        progress.done()
+    last = out.getvalue().splitlines()[-1]
+    assert last.startswith("team exam: stopped at 1/4 games after ")
+
+
+def test_a_run_that_plays_every_game_prints_no_stopped_line() -> None:
+    import io  # noqa: PLC0415
+
+    out = io.StringIO()
+    with level1team.Progress(1, out=out) as progress:
+        progress.done()
+    assert "stopped" not in out.getvalue()
