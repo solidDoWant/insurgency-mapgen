@@ -10,11 +10,13 @@
 #    that whole group, so a killed run never leaves a process behind in the scope.
 #  - It reads the scope's own memory.events before the scope goes away: oom_kill
 #    counts kills of any process in the cgroup, including the command's children.
-#    RUN_CAPPED_EVENTS names the events file in the shell tests.
+#    RUN_CAPPED_EVENTS names the events file in the shell tests. Its `oom`
+#    counts the times the scope itself hit its own limit with nothing left to
+#    reclaim; a kill with `oom` 0 came from the shared slice's limit.
 while IFS= read -r -d '' entry; do
 	name=${entry%%=*}
 	case $name in
-	SUDO_* | RUN_CAPPED_CAP | RUN_CAPPED_NAME | RUN_CAPPED_ENVFILE) continue ;;
+	SUDO_* | RUN_CAPPED_CAP | RUN_CAPPED_BUDGET | RUN_CAPPED_NAME | RUN_CAPPED_ENVFILE) continue ;;
 	esac
 	# shellcheck disable=SC2163 # export NAME=value is meant
 	[[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && export "$entry"
@@ -43,7 +45,12 @@ done
 events=${RUN_CAPPED_EVENTS:-/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.events}
 kills=$(awk '$1 == "oom_kill" {print $2}' "$events" 2>/dev/null)
 if [ "${kills:-0}" -gt 0 ]; then
-	echo "$RUN_CAPPED_NAME: the run was killed for memory (cap $RUN_CAPPED_CAP). Run less per call (fewer files or tests, a smaller input), or ask on the issue." >&2
+	own=$(awk '$1 == "oom" {print $2}' "$events" 2>/dev/null)
+	if [ "${own:-0}" -gt 0 ]; then
+		echo "$RUN_CAPPED_NAME: the run was killed for memory: it passed its own cap of $RUN_CAPPED_CAP. Run less per call (fewer files or tests, a smaller input), or ask on the issue." >&2
+	else
+		echo "$RUN_CAPPED_NAME: the run was killed for memory, but not by its own cap of $RUN_CAPPED_CAP: the shared slice of all capped runs (${RUN_CAPPED_BUDGET:-its budget}) was full. Re-run; this is not your test's size." >&2
+	fi
 	[ "$status" -eq 0 ] && status=1
 fi
 exit "$status"

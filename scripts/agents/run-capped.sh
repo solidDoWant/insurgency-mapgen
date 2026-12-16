@@ -72,7 +72,7 @@ env -0 >"$envfile"
 sudo -n systemd-run --scope -q --expand-environment=no --slice="$slice" --unit="$name-$$" \
 	-p "MemoryMax=$cap" -p MemorySwapMax=0 -p OOMPolicy=continue \
 	--uid="$(id -u)" --gid="$(id -g)" \
-	-E "RUN_CAPPED_CAP=$cap" -E "RUN_CAPPED_NAME=$name" -E "RUN_CAPPED_ENVFILE=$envfile" -- \
+	-E "RUN_CAPPED_CAP=$cap" -E "RUN_CAPPED_BUDGET=$budget" -E "RUN_CAPPED_NAME=$name" -E "RUN_CAPPED_ENVFILE=$envfile" -- \
 	bash "$here/run-capped-inner.sh" "$@" &
 sudo_pid=$!
 [[ -n $pending ]] && kill -TERM "$sudo_pid" 2>/dev/null
