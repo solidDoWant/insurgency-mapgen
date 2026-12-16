@@ -4,7 +4,7 @@
       "arming": {
         "on_touch": {
           "note": "a rocket explodes on any touch and has no arming delay",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": true
         }
       },
@@ -52,7 +52,7 @@
       "projectile": {
         "gravity": {
           "note": "a rocket flies with no gravity unless the theater sets RocketGravity",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": 0
         },
         "rocketacceleration": {
@@ -103,11 +103,11 @@
         "reload_time": {
           "note": "single use: the launcher is not reloaded",
           "single_use": true,
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570"
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater"
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 0.967
         }
@@ -210,7 +210,7 @@
         },
         "gravity": {
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": 800
         },
         "impactdetonation": {
@@ -244,13 +244,13 @@
       },
       "timing": {
         "reload_time": {
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 2.806
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.788 s",
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 0.636
         }
@@ -356,7 +356,7 @@
         },
         "gravity": {
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": 800
         },
         "impactdetonation": {
@@ -390,13 +390,13 @@
       },
       "timing": {
         "reload_time": {
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 3.867
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 0.794
         }
@@ -498,7 +498,7 @@
         },
         "gravity": {
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": 800
         },
         "impactdetonation": {
@@ -532,13 +532,13 @@
       },
       "timing": {
         "reload_time": {
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 3.867
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 0.794
         }
@@ -674,7 +674,7 @@
         },
         "gravity": {
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": 800
         },
         "impactdetonation": {
@@ -708,13 +708,13 @@
       },
       "timing": {
         "reload_time": {
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 3.867
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 0.794
         }
@@ -802,7 +802,7 @@
         },
         "gravity": {
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": 800
         },
         "impactdetonation": {
@@ -836,13 +836,13 @@
       },
       "timing": {
         "reload_time": {
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 2.806
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.788 s",
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 0.636
         }
@@ -933,7 +933,7 @@
         },
         "gravity": {
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": 800
         },
         "impactdetonation": {
@@ -967,13 +967,13 @@
       },
       "timing": {
         "reload_time": {
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 3.867
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 0.794
         }
@@ -1060,7 +1060,7 @@
         },
         "gravity": {
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": 800
         },
         "impactdetonation": {
@@ -1094,13 +1094,13 @@
       },
       "timing": {
         "reload_time": {
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 3.867
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 0.889 s",
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 0.794
         }
@@ -1200,7 +1200,7 @@
         },
         "gravity": {
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": 800
         },
         "impactdetonation": {
@@ -1239,13 +1239,13 @@
       },
       "timing": {
         "reload_time": {
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 4.6
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 1.0
         }
@@ -1257,7 +1257,7 @@
         "delay": {
           "interim": true,
           "note": "the round sets no ArmDelay, so it arms at once",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": 0
         },
         "distance": {
@@ -1377,7 +1377,7 @@
         },
         "gravity": {
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": 800
         },
         "impactdetonation": {
@@ -1416,13 +1416,13 @@
       },
       "timing": {
         "reload_time": {
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 4.6
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 1.0
         }
@@ -1509,7 +1509,7 @@
         },
         "gravity": {
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": 800
         },
         "impactdetonation": {
@@ -1548,13 +1548,13 @@
       },
       "timing": {
         "reload_time": {
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 4.6
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 1.0
         }
@@ -1656,7 +1656,7 @@
         },
         "gravity": {
           "note": "a grenade round falls under sv_gravity (units per second squared)",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": 800
         },
         "impactdetonation": {
@@ -1690,13 +1690,13 @@
       },
       "timing": {
         "reload_time": {
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 6.06
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): 4.328 s (2.361 s when the launcher is empty)",
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 4.507
         }
@@ -1707,7 +1707,7 @@
       "arming": {
         "on_touch": {
           "note": "a rocket explodes on any touch and has no arming delay",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": true
         }
       },
@@ -1755,7 +1755,7 @@
       "projectile": {
         "gravity": {
           "note": "a rocket flies with no gravity unless the theater sets RocketGravity",
-          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483), issue 3114 comment 7681618175",
+          "source": "operator static read of the server library (sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483)",
           "value": 0
         },
         "rocketacceleration": {
@@ -1804,13 +1804,13 @@
       },
       "timing": {
         "reload_time": {
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 4.8
         },
         "switch_time": {
           "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
-          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater, issue 3114 comment 7712179570",
+          "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 1.143
         }

@@ -41,7 +41,6 @@ UNNAMED_SIM_FILES_ALLOWED = frozenset(
         "tests/sim/test_numpy_view_turn.py",
         "tests/sim/test_nvml.py",
         "tests/sim/test_observation_knowledge.py",
-        "tests/sim/test_old_exam_names.py",
         "tests/sim/test_positionalexam_standing.py",
         "tests/sim/test_ranges.py",
         "tests/sim/test_recompiles.py",

@@ -157,8 +157,7 @@ def _measured(**fields: Any) -> Gun:
 
 
 # The empty reload, the tactical reload and the rack (``give``, ``wait``, ``ready``) of the weapons that the
-# operator measured with the TUG theater (8 engine checks, their build ids and builders listed at
-# https://github.com/solidDoWant/insurgency-mapgen/issues/3143#issuecomment-7688949946;
+# operator measured with the TUG theater (8 engine checks;
 # files ``/workspace/ops-logs/3143/check-1..8/``), and of the 45 TUG-only weapons that were measured later with the
 # TUG weapon content installed (``/workspace/ops-logs/3143/tug/check-tug1..6/``). The weapon names are the theater's
 # (the theater defines ``weapon_m107`` in lower case; the engine compares names without case).

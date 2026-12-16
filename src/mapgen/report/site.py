@@ -43,7 +43,6 @@ from mapgen.sim.curriculum import (
     PASS_TOLERANCE,
     TERRAIN_KINDS,
     UNUSED_TERRAIN_KINDS,
-    current_names,
     curriculum_json,
     movement_stage,
     noise_band,
@@ -163,7 +162,7 @@ def _json(path: Path, default: Any) -> Any:
     if not path.is_file():
         return default
     try:
-        return current_names(json.loads(base._read_text(path)))
+        return json.loads(base._read_text(path))
     except (ValueError, UnicodeDecodeError) as error:
         raise base.DashboardError(f"{path}: {error}") from error
 
@@ -330,7 +329,6 @@ def _check(
         if said is not None and said.get("status") == "measured" and said.get("achieved") is not None:
             own, ok, tie = float(said["achieved"]), bool(said["ok"]), bool(said.get("tie"))
         flaw = said.get("flaw") if said is not None else None
-        # Older runs did not record the reference used: their flawed rules failed outright.
         judged_at = said.get("reference") if said is not None and flaw else None
         results.append(
             {
@@ -809,8 +807,6 @@ def _verdict_text(c: dict[str, Any]) -> str:
 
 
 def _verdict_core(c: dict[str, Any]) -> str:
-    if c.get("flaw") and c.get("judged_at") is None:
-        return f"✘ fails: flawed benchmark ({escape(c['flaw'])})"
     if c.get("flaw"):
         # The rule is judged against the floor (or ceiling); the flaw stays visible so a weak benchmark is noticed.
         verdict = "✔ holds" if c["ok"] else "✘ fails"

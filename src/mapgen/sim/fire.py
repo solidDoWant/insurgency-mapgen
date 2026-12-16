@@ -72,7 +72,7 @@ SPREAD_RADIUS: Final = 95.0
 BURN_SOURCES: Final = {
     "flame_seconds": f"gg2_burn.sp lines 130 and 185 (IgniteEntity 7.0); {OPERATOR}",
     "flame_damage": f"gg2_burn.sp line 152 (damage = 0.5 per flame); {OPERATOR}",
-    "flame_tick_seconds": "interim: the flame-damage tick rate is not measured (issue 3110)",
+    "flame_tick_seconds": "interim: the flame-damage tick rate is not measured",
     "spread": f"gg2_burn.sp lines 57, 167-186 (every 1 s, 95 units, both teams, skip prone); {OPERATOR}",
     "prone": f"gg2_burn.sp lines 74 and 81 (a prone player's flame lifetime is set to 0); {OPERATOR}",
     "armour": f"gg2_burn.sp lines 44-46 and 173-175 (the fire-armour check is commented out); {OPERATOR}",
