@@ -8,7 +8,7 @@ set -u
 
 rev=$1
 
-git fetch --quiet --depth=1 origin master 2>/dev/null || exit 1
+sh "$(dirname "$0")/git-fetch-retry.sh" --quiet --depth=1 origin master 2>/dev/null || exit 1
 head=$(git rev-parse FETCH_HEAD) || exit 1
 [ "$head" != "$(git rev-parse "$rev")" ] || exit 1
 echo "superseded by $(echo "$head" | cut -c1-12)"
