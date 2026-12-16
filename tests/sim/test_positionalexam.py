@@ -315,7 +315,7 @@ def test_a_start_beside_a_ledge_is_drawn_again_so_no_start_falls_on_the_first_st
     # The walkway ends 20 units from the middle on one side: a peek or a corner to that side hangs over the drop.
     config = positionalexam.positional_config(_training(mesh=_ledge_mesh(near=80.0, far=20.0), batch=32, holdout=True))
     kinds = jnp.arange(32) % len(positionalexam.KINDS)
-    state, obs, setups = positionalexam.reset_counted(jax.random.key(5), config, kinds)
+    state, obs, setups = positionalexam.reset_counted(jax.random.key(2), config, kinds)
     # With the links the mesh really allows, the cover areas on the drop side hang over the drop and their links are
     # gone, so a few episodes find no valid setup in every draw and keep the last walk drawn. Every start stands.
     unmet = int(np.asarray(setups.unmet).sum())

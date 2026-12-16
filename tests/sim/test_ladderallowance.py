@@ -34,10 +34,12 @@ def test_scripted_mover_reaches_a_ladder_goal_within_the_share_of_the_episode_th
     assert all(e["reached"] for e in episodes)
     # The goal is the route point the mover reaches after this share of the episode. The allowance is exact when the
     # mover's tightest ladder episode reaches its goal as the share ends: later means too small an allowance, and
-    # more than a step to spare means one that is too large (each extra step of allowance is one `dt` of slack).
+    # more than a step to spare means one that is too large (each extra step of allowance is one `dt` of slack). The
+    # mover is timed when it comes within the reach radius (64 units, the use key's range) of the goal, which is one
+    # step before it stands on the goal, so the tightest episode has that step in hand besides.
     slack = [GOAL_FRACTION * n * config.dt - e["time"] for e, n in zip(episodes, lengths[0], strict=True)]
     assert min(slack) >= -0.005
-    assert min(slack) <= config.dt / 2
+    assert min(slack) <= config.dt * 1.5
 
 
 def test_a_bot_waiting_at_a_ladder_foot_while_the_pace_point_climbs_is_not_charged_as_fallen() -> None:
