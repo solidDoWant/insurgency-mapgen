@@ -113,6 +113,7 @@ from mapgen.sim.policy import DECISION_STEP, ENGAGEMENT_CLASSES, TeamObservation
 from mapgen.sim.routes import DEFAULT_PARAMS, RouteBook, ScriptedParams
 from mapgen.sim.settings import ROUND_SERVER, GameSettings, sample_settings
 from mapgen.sim.sightings import KnownEnemies, SightingQueue
+from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.utilityorder import ordered_item_went_off
 from mapgen.sim.walks import walk_graph
@@ -965,6 +966,7 @@ class _SideState:
     decided_at: float = -math.inf
 
 
+@on_sim_device
 class Level2Env:
     """A batch of level-2 episodes: build one to reset, then `step` it with a commander policy."""
 
