@@ -58,7 +58,8 @@ exit "${FAKE_STATUS:-0}"
 INNER
 chmod +x "$work/bin/sudo" "$work/bin/fakecmd"
 printf 'low 0\noom_kill 0\n' >"$work/events-clean"
-printf 'low 0\noom_kill 2\n' >"$work/events-killed"
+printf 'low 0\nmax 3\noom 1\noom_kill 2\n' >"$work/events-killed"
+printf 'low 0\nmax 0\noom 0\noom_kill 1\n' >"$work/events-slice-killed"
 
 fail() {
 	echo "FAIL: $1" >&2
@@ -110,7 +111,14 @@ run 0 events-killed fakecmd
 [[ $got -ne 0 ]] || fail "oom with status 0 exits 0"
 run 137 events-killed fakecmd
 [[ $got -eq 137 ]] || fail "oom: exit $got, want 137"
-grep -qF 'run-capped: the run was killed for memory (cap 4G)' "$work/out" || fail "OOM message missing"
+grep -qF 'run-capped: the run was killed for memory: it passed its own cap of 4G' "$work/out" || fail "own-cap message missing"
+! grep -q 'shared slice' "$work/out" || fail "own-cap kill blamed the slice"
+
+# A kill the scope's own limit did not cause came from the shared slice.
+run 137 events-slice-killed fakecmd
+[[ $got -eq 137 ]] || fail "slice kill: exit $got, want 137"
+grep -qF 'not by its own cap of 4G: the shared slice of all capped runs (8G) was full. Re-run' "$work/out" || fail "slice message missing"
+! grep -q 'passed its own cap' "$work/out" || fail "slice kill blamed the run's own cap"
 
 # No command: usage error, no scope.
 run 0 events-clean
@@ -160,7 +168,7 @@ if sudo -n true 2>/dev/null && command -v systemd-run >/dev/null; then
 	killed=0
 	for i in 1 2; do
 		wait "${eaters[i]}" || true
-		grep -qF 'killed for memory (cap 150M)' "$work/real$i" && killed=$((killed + 1))
+		grep -qF 'not by its own cap of 150M: the shared slice of all capped runs (200M)' "$work/real$i" && killed=$((killed + 1))
 	done
 	kill -0 "$bystander" 2>/dev/null || fail "a process outside the slice was killed"
 	kill "$bystander"
