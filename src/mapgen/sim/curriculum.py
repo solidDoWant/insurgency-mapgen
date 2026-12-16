@@ -647,7 +647,9 @@ _SIGHT_HIT_RULE: Final = ExamRule(
 )
 _REJECTED: Final = StageMetric("setups_rejected", "Setups rejected", "lower")
 _RETURN: Final = StageMetric("return", "Return", "higher")
-_PATH_RULE: Final = ExamRule("path_error", "scripted", 0.0)
+# Process rules (the path, the shots on target, the reload timing, the time in sight, the hold orders) are shown on
+# the dashboard and never gate a stage or rank an exam: only outcomes do.
+_PATH_RULE: Final = ExamRule("path_error", "scripted", 0.0, gate=False)
 # Reaching the goal at the end of the route: the bot must arrive as the scripted controller does, in every range
 # bucket the exam has episodes for (a bucket with none is left out). A path error alone cannot show a bot that
 # never arrives.
@@ -799,7 +801,7 @@ _AIM_RULES: Final = (
     ),
     _PATH_RULE,
     *_REACH_RULES,
-    ExamRule("fire_on_target", "scripted", 0.0, count_key="fire_attempts", min_count=MIN_RATE_EPISODES),
+    ExamRule("fire_on_target", "scripted", 0.0, count_key="fire_attempts", min_count=MIN_RATE_EPISODES, gate=False),
     ExamRule("hit_rate_in_sight_long", "scripted", 0.0, count_key="episodes_long", min_count=MIN_RATE_EPISODES),
     ExamRule(
         "time_to_first_hit_long",
@@ -831,7 +833,7 @@ LEVEL0_AIM: Final = _level0(
 # reloads at its own count of rounds; the policy must spend no more such time than it does (a tie within the exam's
 # spread).
 _RELOAD_TIMING: Final = StageMetric("bad_reload_seconds", "Badly timed gun seconds in sight", "lower", " s")
-_RELOAD_RULE: Final = ExamRule("bad_reload_seconds", "scripted", 0.0)
+_RELOAD_RULE: Final = ExamRule("bad_reload_seconds", "scripted", 0.0, gate=False)
 LEVEL0_MOVE_AND_SHOOT: Final = _level0(
     "level0-3-move-and-shoot",
     LEVEL0_AIM.name,
@@ -876,12 +878,17 @@ _POSITIONAL_RULES: Final = (
                 count_key=f"episodes_{kind}",
                 min_count=MIN_RATE_EPISODES,
             ),
-            ExamRule(f"exposed_seconds_{kind}", "scripted", 0.0),
+            ExamRule(f"exposed_seconds_{kind}", "scripted", 0.0, gate=False),
         )
     ),
     *(
         ExamRule(
-            f"sight_after_hold_over_limit_{gait}", "value", 0.0, count_key="sight_after_hold_episodes", required=False
+            f"sight_after_hold_over_limit_{gait}",
+            "value",
+            0.0,
+            count_key="sight_after_hold_episodes",
+            required=False,
+            gate=False,
         )
         for gait in POSITIONAL_GAITS
     ),

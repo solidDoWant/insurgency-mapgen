@@ -92,3 +92,34 @@ def test_a_tie_band_widens_with_the_binomial_interval() -> None:
     assert not tie
     assert achieved is not None
     assert achieved < 0
+
+
+PROCESS_METRICS = ("path_error", "fire_on_target", "bad_reload_seconds")
+
+
+def test_process_rules_are_diagnostics_and_never_gate_a_stage() -> None:
+    for stage in LEVEL0:
+        for rule in stage.rules:
+            if rule.unused:
+                continue
+            is_process = rule.metric in PROCESS_METRICS or rule.metric.startswith(
+                ("exposed_seconds", "sight_after_hold")
+            )
+            assert rule.gate is not is_process, (stage.name, rule.metric)
+
+
+def test_a_stage_passes_with_a_bad_path_error_when_the_outcomes_hold() -> None:
+    exam = {
+        "training": {"policy": {"return": 0.0}, "scripted": {"return": -5.0}},
+        "holdout": {
+            "policy": {"path_error": 99.0, "hit_rate_in_sight": 0.9, "episodes": 64.0},
+            "scripted": {"path_error": 1.0, "hit_rate_in_sight": 0.5},
+        },
+    }
+    stage = next(s for s in LEVEL0 if s.name == "level0-3-move-and-shoot")
+    results = {r["metric"]: r for r in stage.rule_results(exam, None)}
+    assert results["path_error"]["ok"] is False
+    assert results["path_error"]["gate"] is False
+    margin = stage.margin(exam, None)
+    assert margin is not None
+    assert margin >= 0
