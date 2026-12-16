@@ -194,3 +194,28 @@ def test_two_runs_of_the_same_seed_write_the_same_record_bytes(tmp_path: Path) -
         env.trainer.flush_writes()
     assert len(_files(first)) == CONFIG.exam_episodes + 1
     assert _files(first) == _files(second)
+
+
+def test_finished_writes_are_dropped_from_the_queue(tmp_path: Path) -> None:
+    trainer = Trainer(tmp_path, CONFIG)
+    trainer.background_writes = True
+    for _ in range(4):
+        trainer._run_or_queue(lambda: None)
+        trainer._writer.submit(lambda: None).result()  # type: ignore[union-attr]
+    trainer._put(tmp_path / "a.json", {})
+    assert len(trainer._pending) == 1
+    trainer.flush_writes()
+
+
+def test_a_failed_write_survives_the_pruning_and_raises_at_the_flush(tmp_path: Path) -> None:
+    trainer = Trainer(tmp_path, CONFIG)
+    trainer.background_writes = True
+
+    def fail() -> None:
+        raise RuntimeError("stop here")
+
+    trainer._run_or_queue(fail)
+    trainer._writer.submit(lambda: None).result()  # type: ignore[union-attr]
+    trainer._run_or_queue(lambda: None)
+    with pytest.raises(RuntimeError, match="stop here"):
+        trainer.flush_writes()

@@ -2054,7 +2054,13 @@ class Trainer:
             return
         if self._writer is None:
             self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix=WRITER_THREAD)
+        self._prune_pending()
         self._pending.append(self._writer.submit(_write_document, path, document))
+
+    def _prune_pending(self) -> None:
+        """Drop the futures of finished writes that succeeded, so a long run does not hold them to the flush. A
+        failed write stays, so the flush still raises its error."""
+        self._pending = [f for f in self._pending if not f.done() or f.cancelled() or f.exception() is not None]
 
     def write_records(self, run_dir: Path, step: int, play: Callable[[], level0env.Rollout]) -> None:
         """The replay and light records of the rollout `play` makes, named by `step`. In a training run the rollout
@@ -2080,6 +2086,7 @@ class Trainer:
             return
         if self._writer is None:
             self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix=WRITER_THREAD)
+        self._prune_pending()
         waiting = [f for f in self._pending if not f.done()]
         if len(waiting) >= MAX_PENDING_WRITES:
             waiting[0].result()  # raises the writer's error here
