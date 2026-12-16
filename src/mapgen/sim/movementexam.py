@@ -4,7 +4,8 @@ Episodes are those of `mapgen.sim.level0env` on regions of the held-out stock ma
 gives). Each episode has a goal: the point of the route the scripted mover would reach after
 `GOAL_FRACTION` of the episode at the pace of its order (full speed without one). The episode reaches its goal when the
 bot comes within `REACH_RADIUS` of it; its time is the first such moment, or the whole episode if it never does.
-A fall is a step where the bot is more than `FALL_DEPTH` below the route's point of that moment.
+A fall is a step where the bot is more than `FALL_DEPTH` below both the route's point of that moment and the route
+waypoint it heads for, so a bot ahead of the pace that went down a drop of its own route has not fallen.
 On a ladder route a step that drops more than `SAFE_DROP` also counts: the bot did not climb down.
 
 An episode has a terrain kind: the hardest kind among the edges of the route up to its goal, in the order
