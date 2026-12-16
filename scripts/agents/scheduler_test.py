@@ -2938,6 +2938,25 @@ class MasterGuardTest(unittest.TestCase):
         ]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "cancelled")
 
+    def test_a_successful_push_check_with_no_stage_check_runs_is_cancelled_and_never_passed(self):
+        runs = [push_run(20, "success", "run-c")]
+        verdict = s.master_guard.classify(runs)
+        self.assertEqual((verdict["kind"], verdict.get("superseded")), ("cancelled", True))
+        self.assertFalse(s.master_guard.passed_once(runs))
+
+    def test_a_failed_push_check_with_no_stage_check_runs_is_still_infra(self):
+        self.assertEqual(s.master_guard.classify([push_run(20, "failure", "run-c")])["kind"], "infra")
+
+    def test_a_stageless_green_commit_in_a_red_row_can_be_the_culprit(self):
+        stageless = [push_run(20, "success", "run-c")]
+        gh = FakeGuardGitHub(
+            [self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: stageless, self.B: green(1, "run-b")}
+        )
+        gh.changes[self.C] = (self.B, ["tests/sim/test_walk.py"])
+        gh.changes[self.D] = (self.C, ["docs/user/x.md"])
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
     def test_a_successful_run_with_one_unsuperseded_skipped_stage_stays_success(self):
         runs = [
             push_run(20, "success", "run-c"),

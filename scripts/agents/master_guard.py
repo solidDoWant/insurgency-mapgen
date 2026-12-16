@@ -112,11 +112,16 @@ def is_superseded(check: dict) -> bool:
 
 
 def all_stages_superseded(latest: dict[str, dict]) -> bool:
-    """True when the run has stage check runs and every one of them was skipped as superseded.
+    """True when no stage of the run ran: every stage check run was skipped as superseded, or there are none.
 
-    The push check run of a superseded run ends as `success`, not `skipped`, so the stages decide."""
+    The push check run of a superseded run ends as `success`, not `skipped`, so the stages decide. A run that
+    posts no stage check run at all and still ends `success` skipped every stage too (its report task was
+    skipped, so nothing says why). A failed push check run with no stage check runs is an infrastructure failure."""
     stages = [r for name, r in latest.items() if name.startswith(STAGE_PREFIX)]
-    return bool(stages) and all(is_superseded(r) for r in stages)
+    if not stages:
+        push = latest.get(PUSH_CHECK)
+        return bool(push) and (push.get("conclusion") or "").lower() == "success"
+    return all(is_superseded(r) for r in stages)
 
 
 def infra_reason(text: str) -> str | None:
