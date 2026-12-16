@@ -42,24 +42,24 @@ def test_each_bot_is_paid_its_own_damage_terms_at_the_weights() -> None:
 
 def test_the_team_share_mixes_in_exactly_the_configured_fraction_of_the_living_teammates_mean() -> None:
     info = _info([[100.0, 0.0, 0.0, 0.0]], np.zeros((1, 4)), np.zeros((1, 4)))
-    rewards = Rewards(time=0.0, team_share=0.5)
+    rewards = Rewards(time=0.0, team_share=0.5, share_mode="team")
     np.testing.assert_allclose(bot_rewards(info, rewards, many=False), [[1.0, 0.0, 0.0, 0.0]])
     # The bot itself is not in its own mean: the others get half of its 1.0 over their three living mates.
     np.testing.assert_allclose(bot_rewards(info, rewards, many=True), [[1.0, 0.5 / 3 * 1.0, 0.5 / 3, 0.5 / 3]])
-    none = bot_rewards(info, Rewards(time=0.0, team_share=0.0), many=True)
+    none = bot_rewards(info, Rewards(time=0.0, team_share=0.0, share_mode="team"), many=True)
     np.testing.assert_allclose(none, [[1.0, 0.0, 0.0, 0.0]])
 
 
 def test_a_dead_teammate_is_left_out_of_the_share() -> None:
     info = _info([[0.0, 100.0, 0.0]], np.zeros((1, 3)), np.zeros((1, 3)), alive=[[True, True, False]])
-    got = bot_rewards(info, Rewards(time=0.0, team_share=0.5), many=True)
+    got = bot_rewards(info, Rewards(time=0.0, team_share=0.5, share_mode="team"), many=True)
     # Bot 0 has one living mate (bot 1: 1.0); bot 1 has one (bot 0: 0.0); bot 2 has two (mean 0.5).
     np.testing.assert_allclose(got, [[0.5, 1.0, 0.25]], atol=1e-6)
 
 
 def test_the_time_term_is_the_same_for_every_bot_with_the_share_on() -> None:
     info = _info(np.zeros((1, 3)), np.zeros((1, 3)), np.zeros((1, 3)))
-    got = bot_rewards(info, Rewards(time=-0.4, team_share=0.5), many=True)
+    got = bot_rewards(info, Rewards(time=-0.4, team_share=0.5, share_mode="team"), many=True)
     # 0.1 s a step: -0.04 each, and not 1.5 times that.
     np.testing.assert_allclose(got, [[-0.04, -0.04, -0.04]], atol=1e-6)
 
@@ -299,7 +299,6 @@ def test_team_mode_is_the_whole_team_mean_wherever_the_bots_are() -> None:
     info = _fight([0.0, 9000.0, 18000.0])
     got = bot_rewards(info, Rewards(time=0.0, share_mode="team"), many=True)[0]
     np.testing.assert_allclose(got, [1.0, 0.25, 0.25])
-    assert Rewards().share_mode == "team"
 
 
 def test_none_mode_pays_only_the_own_terms() -> None:
@@ -376,6 +375,12 @@ def test_the_three_share_modes_give_the_update_different_targets_when_one_teamma
     np.testing.assert_allclose(team[0], [2.0, 0.25 * 2.0, 0.25 * 2.0])
     assert not np.allclose(none, local)
     assert not np.allclose(local, team)
+
+
+def test_the_default_share_mode_is_local() -> None:
+    assert Rewards().share_mode == "local"
+    _, train = settings_of({})
+    assert train.rewards.share_mode == "local"
 
 
 def test_the_run_config_passes_the_share_mode_to_the_rewards() -> None:

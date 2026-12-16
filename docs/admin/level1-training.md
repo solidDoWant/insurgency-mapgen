@@ -97,7 +97,7 @@ How to read the file:
 
 ## Compare the reward-share modes
 
-Level-1 bots in the many-v-many stages share a part of their teammates' damage terms. The configuration key `rewards.share_mode` sets whose terms count: `none` (nobody's), `local` (teammates in the same fight) or `team` (every living teammate). This measurement trains one policy for each mode and plays each one in the team exam. The team exam reports the win rate, the trade share and the hang-back share of the policy's team.
+Level-1 bots in the many-v-many stages share a part of their teammates' damage terms. The configuration key `rewards.share_mode` sets whose terms count: `none` (nobody's), `local` (teammates in the same fight) or `team` (every living teammate). The default is `local`. This measurement trains one policy for each mode and plays each one in the team exam. The team exam reports the win rate, the trade share and the hang-back share of the policy's team.
 
 Run these steps from a checkout of `master` on the GPU host. Run `uv sync` first. Use one run folder for each mode: `RUN_NONE`, `RUN_LOCAL` and `RUN_TEAM`.
 

@@ -157,7 +157,7 @@ class Rewards:
     team_share: float = 0.5  # the fraction of the team's mean terms each bot also gets, with many v many
     # Whose terms a bot shares in: "none", "local" (a living teammate within `share_radius`, or one that sees or is
     # seen by the bot, or one that sees an enemy the bot sees) or "team" (every living teammate).
-    share_mode: str = "team"
+    share_mode: str = "local"
     share_radius: float = 1500.0  # units
 
     def __post_init__(self) -> None:
