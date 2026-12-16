@@ -214,11 +214,16 @@ def live_level0(plugged: LiveLevel0 | None, regions: list[tuple[Region, SimMap, 
     return plugged._replace(hull_field_for=hull_field_for)
 
 
+def explosives_enabled(level1: Level1Config) -> bool:
+    """Whether the stage has an explosive or a flash on, so its games need the explosive tables."""
+    features = level1.stage.features
+    return any(replace(features.explosives, flash=features.flash).enabled())
+
+
 def explosive_tables_for(level1: Level1Config, regions: list[tuple[SimMap, RegionSource]]) -> TablesFor:
     """The tables of each region map, built when first asked. The throw ray cast is costly, so a stage with explosives
     off gets none and builds none."""
-    features = level1.stage.features
-    if not any(replace(features.explosives, flash=features.flash).enabled()):
+    if not explosives_enabled(level1):
         return _no_tables
     meshes = {id(sim): source.mesh for sim, source in regions}
     tables: dict[int, ExplosiveTables] = {}

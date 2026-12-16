@@ -21,17 +21,21 @@ The same inputs give the same bytes.
 
 from __future__ import annotations
 
+import functools
 import math
-from collections.abc import Mapping, Sequence
+import multiprocessing
+from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
+import jax
 import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import fingerprint, level1exam
-from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
@@ -131,16 +135,32 @@ def hang_back(rnd: TeamRound) -> tuple[float, float]:
     return behind * rnd.step_seconds, eligible * rnd.step_seconds
 
 
-def add_round(counts: TeamCounts, rnd: TeamRound, points: float, window_seconds: float) -> None:
-    """Add one round and its score to `counts`."""
+# One round's contribution to `TeamCounts`: points, deaths, traded, hang-back seconds, exposed seconds. A worker
+# process sends these, so the parent adds them in the serial order and the float sums come out the same.
+RoundScore = tuple[float, int, int, float, float]
+
+
+def score_round(rnd: TeamRound, points: float, window_seconds: float) -> RoundScore:
+    """The contribution of one round and its score."""
     deaths, traded = trades(rnd, window_seconds)
     hung, eligible = hang_back(rnd)
+    return points, deaths, traded, hung, eligible
+
+
+def add_scored(counts: TeamCounts, scored: RoundScore) -> None:
+    """Add one scored round to `counts`."""
+    points, deaths, traded, hung, eligible = scored
     counts.rounds += 1
     counts.points += points
     counts.deaths += deaths
     counts.traded += traded
     counts.hang_seconds += hung
     counts.exposed_seconds += eligible
+
+
+def add_round(counts: TeamCounts, rnd: TeamRound, points: float, window_seconds: float) -> None:
+    """Add one round and its score to `counts`."""
+    add_scored(counts, score_round(rnd, points, window_seconds))
 
 
 def team_measures(counts: TeamCounts) -> dict[str, Any]:
@@ -193,7 +213,7 @@ class TeamRecorder:
         ]
 
 
-def play_team_group(  # noqa: PLR0917
+def play_team_game(  # noqa: PLR0917
     sim_map: SimMap,
     config: Level1Config,
     learner: PolicyFactory,
@@ -204,13 +224,10 @@ def play_team_group(  # noqa: PLR0917
     tables: ExplosiveTables | None,
     *,
     swapped: bool,
-    counts: TeamCounts,
     window_seconds: float,
-    benchmark_counts: TeamCounts | None = None,
-) -> None:
-    """Play one group of rounds as `level1exam.play_group` does and add each round of the learner's team to
-    `counts` and, with `benchmark_counts`, each round of the other team to it. With `swapped` the learner has the
-    second seat's goal and team."""
+) -> tuple[list[RoundScore], list[RoundScore]]:
+    """Play one group of rounds as `level1exam.play_group` does and return the scored rounds of the learner's team
+    and of the other team. With `swapped` the learner has the second seat's goal and team."""
     config = replace(config, opponents="goals")
     env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
     first, second = (other, learner) if swapped else (learner, other)
@@ -227,12 +244,73 @@ def play_team_group(  # noqa: PLR0917
     score = outcome.scores()[0]
     if swapped:
         score = 1.0 - score
-    for rnd, points in zip(recorder.rounds(), score, strict=True):
-        add_round(counts, rnd, float(points), window_seconds)
-    if benchmark_counts is not None:
-        other_team = LEARNER_TEAM if swapped else OPPONENT_TEAM
-        for rnd, points in zip(recorder.rounds(other_team), score, strict=True):
-            add_round(benchmark_counts, rnd, 1.0 - float(points), window_seconds)
+    mine = [
+        score_round(rnd, float(points), window_seconds) for rnd, points in zip(recorder.rounds(), score, strict=True)
+    ]
+    other_team = LEARNER_TEAM if swapped else OPPONENT_TEAM
+    theirs = [
+        score_round(rnd, 1.0 - float(points), window_seconds)
+        for rnd, points in zip(recorder.rounds(other_team), score, strict=True)
+    ]
+    return mine, theirs
+
+
+@dataclass
+class Shipped:
+    """What a worker process needs once, sent when the pool starts: the regions and, for a stage with explosives,
+    the mesh of each (the tables are built in the worker, on first use), the config, and the checkpoint's weights
+    and network (`params` None plays the scripted policy)."""
+
+    regions: list[SimMap]
+    meshes: list[Any]
+    config: Level1Config
+    params: Any
+    net: AreaNet | None
+    explosives: bool
+
+
+_worker: dict[str, Any] = {}
+
+
+def _init_worker(shipped: Shipped) -> None:
+    from mapgen.sim.level1run import _NO_MESH  # noqa: PLC0415
+    from mapgen.sim.level1trainer import policy_factory  # noqa: PLC0415
+
+    tables: dict[int, ExplosiveTables] = {}
+
+    def tables_for(sim: SimMap) -> ExplosiveTables | None:
+        if not shipped.explosives:
+            return None
+        if id(sim) not in tables:
+            mesh = shipped.meshes[[id(r) for r in shipped.regions].index(id(sim))]
+            tables[id(sim)] = build_tables(sim, mesh or _NO_MESH)
+        return tables[id(sim)]
+
+    _worker["shipped"] = shipped
+    _worker["tables_for"] = tables_for
+    _worker["policy"] = (
+        level1exam.scripted_benchmark if shipped.params is None else policy_factory(shipped.params, shipped.net)
+    )
+
+
+def _play_task(
+    job: tuple[int, bool, Level1Episode, int, tuple[Task, Task], float],
+) -> tuple[list[RoundScore], list[RoundScore]]:
+    index, swapped, episode, group_seed, tasks, window_seconds = job
+    shipped: Shipped = _worker["shipped"]
+    sim_map = shipped.regions[index]
+    return play_team_game(
+        sim_map,
+        shipped.config,
+        _worker["policy"],
+        level1exam.scripted_benchmark,
+        tasks,
+        episode,
+        group_seed,
+        _worker["tables_for"](sim_map),
+        swapped=swapped,
+        window_seconds=window_seconds,
+    )
 
 
 def run(
@@ -248,9 +326,19 @@ def run(
     window_seconds: float = DEFAULT_WINDOW_SECONDS,
     tables_for: TablesFor = level1exam._no_tables,
     benchmark: PolicyFactory = level1exam.scripted_benchmark,
+    workers: int = 1,
+    shipped: Shipped | None = None,
 ) -> dict[str, Any]:
     """The team exam of `policy` trained under `share_mode`: at least `games` games against the benchmark, seat-swapped
-    (a setup is two games of `rounds` rounds), at a skill setting of the policy's bots."""
+    (a setup is two games of `rounds` rounds), at a skill setting of the policy's bots.
+
+    With `workers` above 1 the games are played by that many `spawn` processes, each started with `shipped` (the
+    regions, config and weights, which `policy`, `tables_for` and the scripted benchmark are made from). The games
+    and seeds are the serial ones, and their rounds are added in the serial order, so the report is the same bytes."""
+    if workers < 1:
+        raise ExamError(f"workers must be at least 1, not {workers}")
+    if workers > 1 and shipped is None:
+        raise ExamError("a pool of workers needs `shipped`, what each worker is started with")
     Rewards(share_mode=share_mode)  # refuses an unknown mode
     if min(config.team_sizes()) < 2:
         raise ExamError("the team exam needs a team of two or more on each side")
@@ -259,26 +347,44 @@ def run(
     settings = settings or config.settings
     counts, baseline = TeamCounts(), TeamCounts()
     learners, opponents = config.team_sizes()
+    jobs: list[tuple[int, bool, Level1Episode, int, tuple[Task, Task], float]] = []
     for group in range(math.ceil(games / (2 * config.rounds))):
-        sim_map, tasks, group_seed = level1exam.group_inputs(regions, config, group, seed)
+        _map, tasks, group_seed = level1exam.group_inputs(regions, config, group, seed)
         for swapped in (False, True):
             mine = level1exam.skill_knobs(skill, opponents if swapped else learners, group_seed)
             theirs = level1exam.skill_knobs("mid", learners if swapped else opponents, group_seed + 1)
             knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
-            play_team_group(
-                sim_map,
+            episode = Level1Episode(knobs, settings)
+            jobs.append((group % len(regions), swapped, episode, group_seed, tasks, window_seconds))
+    played: Iterable[tuple[list[RoundScore], list[RoundScore]]]
+    if workers > 1 and shipped is not None:
+        with ProcessPoolExecutor(
+            min(workers, len(jobs)),
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=functools.partial(_init_worker, shipped),
+        ) as pool:
+            played = list(pool.map(_play_task, jobs))
+    else:
+        played = (
+            play_team_game(
+                regions[index],
                 config,
                 policy,
                 benchmark,
                 tasks,
-                Level1Episode(knobs, settings),
+                episode,
                 group_seed,
-                tables_for(sim_map),
+                tables_for(regions[index]),
                 swapped=swapped,
-                counts=counts,
-                benchmark_counts=baseline,
-                window_seconds=window_seconds,
+                window_seconds=window,
             )
+            for index, swapped, episode, group_seed, tasks, window in jobs
+        )
+    for mine_rounds, their_rounds in played:
+        for scored in mine_rounds:
+            add_scored(counts, scored)
+        for scored in their_rounds:
+            add_scored(baseline, scored)
     return {
         "schema_name": SCHEMA_NAME,
         "schema_version": SCHEMA_VERSION,
@@ -301,11 +407,18 @@ def measure_run(
     holdout: bool = True,
     skill: str = "mid",
     window_seconds: float = DEFAULT_WINDOW_SECONDS,
+    workers: int = 1,
 ) -> dict[str, Any]:
     """The team exam of a checkpoint of the level-1 run folder `run_dir` (the last `level1-N` when `checkpoint` is
     None), labelled with the `rewards.share_mode` of the run's `config.yaml`. The regions are the first
     `region_count` that the config names; the default is the hold-out regions, as the level-1 exam plays."""
-    from mapgen.sim.level1run import explosive_tables_for, settings_of, training_regions, training_sources  # noqa: PLC0415
+    from mapgen.sim.level1run import (  # noqa: PLC0415
+        explosive_tables_for,
+        explosives_enabled,
+        settings_of,
+        training_regions,
+        training_sources,
+    )
     from mapgen.sim.level1trainer import CHECKPOINT_DIR, CHECKPOINT_SUFFIX, load_params, policy_factory  # noqa: PLC0415
     from mapgen.sim.regionmap import region_sim_map  # noqa: PLC0415
     from mapgen.sim.regions import sample_regions  # noqa: PLC0415
@@ -354,6 +467,15 @@ def measure_run(
         skill=skill,
         window_seconds=window_seconds,
         tables_for=explosive_tables_for(level1, regions),
+        workers=workers,
+        shipped=Shipped(
+            [sim for sim, _ in regions],
+            [source.mesh for _, source in regions],
+            level1,
+            jax.tree.map(np.asarray, params),
+            net,
+            explosives_enabled(level1),
+        ),
     )
     report["checkpoint"] = checkpoint
     return report
