@@ -1472,7 +1472,7 @@ class Trainer:
     # Behaviour cloning.
 
     def _policy_data(self, params: Any, round_: int) -> tuple[Any, Any, Any]:
-        """Features, teacher actions and teacher returns of `bc_episodes` episodes played by the greedy
+        """Features, teacher actions and teacher returns of the cloning episodes played by the greedy
         policy `params`: the states it reaches, each labelled with the action the scripted controller takes there."""
         c = self.config
         env = Level0Config(
@@ -1594,7 +1594,7 @@ class Trainer:
         )
 
     def _bc_data(self) -> tuple[Any, Any, Any]:
-        """Features, scripted actions and scripted returns of `bc_episodes` scripted training episodes."""
+        """Features, scripted actions and scripted returns of the cloning scripted training episodes."""
         if self._dataset is None:
             c = self.config
             env = self._bc_env()
