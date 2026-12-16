@@ -700,6 +700,69 @@ class MadeFactory:
         return self._factory(env, task)
 
 
+def _start_elo_worker(
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    settings: GameSettings,
+    makers: Mapping[str, Callable[[], PolicyFactory]],
+) -> None:
+    _WORKER.update(
+        regions=regions, config=config, settings=settings, factories={n: MadeFactory(m) for n, m in makers.items()}
+    )
+
+
+def _play_elo_group(
+    pair: tuple[str, str], seed: int, group: int, tables: ExplosiveTables | None
+) -> list[tuple[float, float, float]]:
+    w = _WORKER
+    return _play_seats(
+        group, w["regions"], w["config"], w["factories"][pair[0]], w["factories"][pair[1]], "mid", w["settings"],
+        seed, lambda _sim: tables, {},
+    )  # fmt: skip
+
+
+def _pooled_pairs(  # noqa: PLR0917
+    pairs: Sequence[tuple[str, str]],
+    seeds: Mapping[tuple[str, str], int],
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    settings: GameSettings,
+    tables_for: TablesFor,
+    games: int,
+    workers: int,
+    makers: Mapping[str, Callable[[], PolicyFactory]],
+) -> Iterator[tuple[str, str, float]]:
+    """`(a, b, win rate of a)` of each pair in order, every group of every pair played by one set of spawned
+    workers (`games` groups per pair, each with both seatings: the points are added up in group order, as in
+    `play_cell`)."""
+    ticker = startup.Ticker("elo games played")
+    total = len(pairs) * games
+    context = multiprocessing.get_context("spawn")
+    with worker_pool(
+        ProcessPoolExecutor,
+        max_workers=min(workers, total),
+        mp_context=context,
+        initializer=_start_elo_worker,
+        initargs=(regions, config, settings, makers),
+    ) as executor:
+        futures = []
+        for pair in pairs:
+            row = []
+            for group in range(games):
+                sim_map = group_inputs(regions, config, group, seeds[pair])[0]
+                row.append(executor.submit(_play_elo_group, pair, seeds[pair], group, tables_for(sim_map)))
+            futures.append(row)
+        finished = 0
+        for pair, row in zip(pairs, futures, strict=True):
+            points = 0.0
+            for future in row:
+                seats = future.result()
+                finished += 1
+                ticker(2 * finished, 2 * total)
+                points += sum(score for score, _, _ in seats)
+            yield pair[0], pair[1], points / (2 * games)
+
+
 def elo_ratings(
     pool: Mapping[str, PolicyFactory],
     regions: Sequence[SimMap],
@@ -724,11 +787,28 @@ def elo_ratings(
             elo.add(name)
     one_game = replace(config, rounds=1)
     pairs = list(itertools.combinations(sorted(elo.players), 2))
+    seeds = {(a, b): random.Random(f"{seed}:{a}:{b}").randrange(2**31) for a, b in pairs}
     started = time.monotonic()
+
+    def record(done: int, a: str, b: str, win_rate: float) -> None:
+        elo.record(MatchResult(a, b, games, win_rate * games))
+        spent = time.monotonic() - started
+        left = spent / done * (len(pairs) - done)
+        print(
+            f"mapgen: elo pair {done} of {len(pairs)}: {a} vs {b}, score {win_rate:.3f}, "
+            f"{spent:.0f} s so far, about {left:.0f} s left",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    if workers > 1 and makers is not None and games > 1:
+        # One set of worker processes plays every pair, so JAX compiles once per worker, not once per pair.
+        for done, (a, b, win_rate) in enumerate(
+            _pooled_pairs(pairs, seeds, regions, one_game, settings, tables_for, games, workers, makers), 1
+        ):
+            record(done, a, b, win_rate)
+        return elo.ratings()
     for done, (a, b) in enumerate(pairs, 1):
-        pooled = None
-        if workers > 1 and makers is not None:
-            pooled = PlayPool(workers, makers[a], MadeFactory(makers[b]))
         cell = play_cell(
             regions,
             one_game,
@@ -737,19 +817,10 @@ def elo_ratings(
             skill="mid",
             settings=settings,
             games=2 * games,
-            seed=random.Random(f"{seed}:{a}:{b}").randrange(2**31),
+            seed=seeds[(a, b)],
             tables_for=tables_for,
-            pool=pooled,
         )
-        elo.record(MatchResult(a, b, games, cell["win_rate"] * games))
-        spent = time.monotonic() - started
-        left = spent / done * (len(pairs) - done)
-        print(
-            f"mapgen: elo pair {done} of {len(pairs)}: {a} vs {b}, score {cell['win_rate']:.3f}, "
-            f"{spent:.0f} s so far, about {left:.0f} s left",
-            file=sys.stderr,
-            flush=True,
-        )
+        record(done, a, b, cell["win_rate"])
     return elo.ratings()
 
 

@@ -447,6 +447,26 @@ def test_the_exam_of_a_checkpoint_plays_the_scripted_level0_and_writes_its_repor
     assert level2pin.previous_observations(tmp_path) == report["observations"]
 
 
+def test_the_exam_of_a_checkpoint_plays_its_elo_games_in_workers_with_a_maker_for_every_player(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _small_exam(monkeypatch)
+    monkeypatch.setenv("MAPGEN_WARM_WORKERS", "2")
+    seen: dict[str, Any] = {}
+    small = level1exam.run
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.update(workers=kwargs["elo_workers"], names=sorted(kwargs["elo_makers"]))
+        return small(*args, **kwargs)
+
+    checkpoint = _trained_run(tmp_path)
+    monkeypatch.setattr(level1exam, "run", spy)
+    level2pin.examine_level1(checkpoint)
+    assert seen == {"workers": 2, "names": ["checkpoint", "scripted_benchmark", "warm_start"]}
+    report = json.loads((tmp_path / "exams" / level1exam.RESULTS_NAME).read_text(encoding="utf-8"))
+    assert set(report["elo"]) == {"checkpoint", "scripted_benchmark", "warm_start"}
+
+
 def _pinned_level0_run(folder: Path, level0: Path) -> Path:
     """A level-1 run folder whose config pins a level-0 checkpoint (built by `_checkpoint` under `level0`) whose
     run's last level-0 exam gives the scripted controller a path error of 0, so any intent error is over the limit."""
