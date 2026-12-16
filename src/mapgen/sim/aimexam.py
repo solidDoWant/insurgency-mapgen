@@ -33,6 +33,7 @@ current position scores 0 and one that lags behind scores below 0. It is reporte
 
 from __future__ import annotations
 
+import functools
 import itertools
 from collections.abc import Callable
 from dataclasses import replace
@@ -288,36 +289,63 @@ def _view(state: Level0State, info: Any, fire: Any) -> ViewTrace:
     )
 
 
-def rollout(key: jax.Array, config: Level0Config, policy: Policy, kinds: jax.Array) -> Rollout:
+class BoundPolicy(NamedTuple):
+    """A policy `act(params, obs, key)` and the `params` it plays with. `params` goes to the compiled rollout as an
+    argument, so an exam of a new checkpoint reuses the program of the last one; a closure over the params would
+    compile again for every checkpoint. `act` must be one stable object (not a new closure per call)."""
+
+    act: Callable[[Any, Observation, jax.Array], IntentArrays]
+    params: Any
+
+
+def rollout(key: jax.Array, config: Level0Config, policy: Policy | BoundPolicy, kinds: jax.Array) -> Rollout:
     """Play `config.batch` whole episodes with targets of `kinds` (a copy of `level0env.rollout`)."""
     return rollout_with_views(key, config, policy, kinds)[0]
 
 
 def rollout_with_views(
-    key: jax.Array, config: Level0Config, policy: Policy, kinds: jax.Array
+    key: jax.Array, config: Level0Config, policy: Policy | BoundPolicy, kinds: jax.Array
 ) -> tuple[Rollout, ViewTrace]:
     """`rollout`, and the view of the bot in every step."""
     k_reset, k_policy = jax.random.split(key)
     state, obs = reset_kinds(k_reset, config, kinds)
-    observations, actions, rewards, infos, views = [], [], [], [], []
-    for k in jax.random.split(k_policy, config.steps):
-        action = policy(obs, k)
-        before = state
+    keys = jax.random.split(k_policy, config.steps)
+    if isinstance(policy, BoundPolicy):
+        played, views = _scan_views(policy.act, policy.params, state, obs, keys)
+    else:
+        played, views = _scan_views(policy, None, state, obs, keys)
+    return played, views
+
+
+@functools.partial(jax.jit, static_argnums=(0,))
+def _scan_views(
+    policy: Callable[..., IntentArrays],
+    params: Any,
+    state: Level0State,
+    obs: Observation,
+    keys: jax.Array,
+) -> tuple[Rollout, ViewTrace]:
+    """Every step of a rollout as one compiled `lax.scan`: one launch per rollout, not one per step and op. The
+    program is cached for each policy object (`params`, when given, is an argument, not part of the key), so many
+    rollouts with one policy compile once."""
+
+    def body(carry: tuple[Level0State, Observation], k: jax.Array) -> Any:
+        state, obs = carry
+        action = policy(obs, k) if params is None else policy(params, obs, k)
         result = step(state, action)
         # With a gun, a shot attempt is a round actually fired (the same `shots > 0` as the hit test); without
         # one, the held trigger.
         fired = action.fire if result.info.shots is None else result.info.shots > 0
-        views.append(_view(before, result.info, fired))
-        observations.append(obs)
-        actions.append(action)
-        rewards.append(result.reward)
-        infos.append(result.info)
-        state, obs = result.state, result.observation
+        return (result.state, result.observation), (
+            obs,
+            action,
+            result.reward,
+            result.info,
+            _view(state, result.info, fired),
+        )
 
-    def stack(items: list[Any]) -> Any:
-        return jax.tree.map(lambda *xs: jnp.stack(xs), *items)
-
-    return Rollout(stack(observations), stack(actions), jnp.stack(rewards), stack(infos)), stack(views)
+    _, (observations, actions, rewards, infos, views) = jax.lax.scan(body, (state, obs), keys)
+    return Rollout(observations, actions, rewards, infos), views
 
 
 def _bearing(origin: np.ndarray[Any, Any], target: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
