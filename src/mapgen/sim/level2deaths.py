@@ -57,6 +57,11 @@ class DeathLog:
         self._seen.extend([-math.inf] * rounds)
         return list(range(first, first + rounds))
 
+    def extend(self, other: DeathLog) -> None:
+        """Append the rounds of `other` (the log of a cell played elsewhere) after this log's."""
+        self.rounds.extend(other.rounds)
+        self._seen.extend(other._seen)
+
     def observe(
         self, env: Level2Env, indices: Sequence[int], died: np.ndarray[Any, Any], stages_before: np.ndarray[Any, Any]
     ) -> None:

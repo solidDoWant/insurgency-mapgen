@@ -5,13 +5,15 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
+import os
+import time
 from pathlib import Path
 from typing import Any
 
 import jax
 import pytest
 
-from mapgen.sim import level2exam
+from mapgen.sim import level2exam, startup
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
 from mapgen.sim.jaxcache import drain_compiles
@@ -248,3 +250,102 @@ def test_a_second_exam_of_the_same_setup_plays_no_benchmark_cell(monkeypatch: py
     played.clear()
     sit(8)
     assert len(played) == 2 * cells
+
+
+@pytest.mark.xdist_group("level2_exam_scripted")
+def test_the_exam_played_in_worker_processes_has_the_bytes_of_the_serial_exam() -> None:
+    report = level2exam.run(
+        None,
+        policy_for=scripted_commander,
+        maps={"fixture_checkpoint": _sim()},
+        inference_p99_ms=BUDGET_OK,
+        rounds=2,
+        seconds=45.0,
+        config=CONFIG,
+        workers=2,
+    )
+    assert level2exam.report_bytes(report) == _exam("scripted")
+
+
+def _slow_first(i: int) -> tuple[int, int]:
+    time.sleep(0.5 if i == 0 else 0.0)
+    return i, os.getpid()
+
+
+def test_jobs_come_back_in_job_order_whichever_worker_finishes_first() -> None:
+    with level2exam._Jobs({}, 2) as jobs:
+        out = jobs.play(_slow_first, [(i,) for i in range(4)], "test jobs")
+    assert [i for i, _ in out] == [0, 1, 2, 3]
+    assert os.getpid() not in {pid for _, pid in out}
+
+
+def _backend() -> tuple[str, str | None]:
+    return jax.default_backend(), os.environ.get("JAX_PLATFORMS")
+
+
+def test_workers_run_on_the_cpu_and_the_environment_is_restored(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JAX_PLATFORMS", "gpu_that_is_not_there")
+    with level2exam._Jobs({}, 2) as jobs:
+        out = jobs.play(_backend, [(), ()], "test jobs")
+    assert out == [("cpu", "cpu")] * 2
+    assert os.environ["JAX_PLATFORMS"] == "gpu_that_is_not_there"
+
+
+def test_one_pool_serves_every_batch_of_jobs() -> None:
+    with level2exam._Jobs({}, 2) as jobs:
+        first = {pid for _, pid in jobs.play(_slow_first, [(i,) for i in range(4)], "a")}
+        second = {pid for _, pid in jobs.play(_slow_first, [(i,) for i in range(4)], "b")}
+    assert second <= first
+
+
+def test_a_long_run_prints_a_progress_line(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(startup.Ticker, "INTERVAL", 0.0)
+    with level2exam._Jobs({}, 1) as jobs:
+        jobs.play(int, [("1",), ("2",), ("3",)], "exam cells played")
+    assert "exam cells played: 1 of 3" in capsys.readouterr().err
+
+
+def _two_maps() -> dict[str, SimMap]:
+    return {"first": _sim(), "second": _sim()}
+
+
+def test_two_maps_with_a_death_log_play_in_workers_with_the_serial_bytes() -> None:
+    contract = dataclasses.replace(CONFIG, contract=True)
+    reports = [
+        level2exam.report_bytes(
+            level2exam.run(
+                None,
+                policy_for=functools.partial(scripted_commander, contract=True),
+                maps=_two_maps(),
+                inference_p99_ms=BUDGET_OK,
+                rounds=1,
+                seconds=12.0,
+                config=contract,
+                workers=workers,
+            )
+        )
+        for workers in (1, 2)
+    ]
+    assert reports[0] == reports[1]
+    assert "deaths" in _load(reports[0])
+
+
+def test_the_defend_exam_played_in_workers_has_the_serial_bytes() -> None:
+    scripted = functools.partial(scripted_commander, contract=False)
+    reports = [
+        level2exam.report_bytes(
+            level2exam.run_defend(
+                scripted,
+                scripted,
+                scripted,
+                maps=_two_maps(),
+                stage_index=2,
+                rounds=1,
+                seconds=8.0,
+                config=dataclasses.replace(CONFIG, stage=LEVEL2_STAGES[2]),
+                workers=workers,
+            )
+        )
+        for workers in (1, 2)
+    ]
+    assert reports[0] == reports[1]
