@@ -1570,6 +1570,32 @@ def _add_export_regions_parser(sim_commands: "argparse._SubParsersAction[argpars
     parser.set_defaults(handler=_sim_export_regions)
 
 
+def _sim_perf(arguments: argparse.Namespace) -> int:
+    from mapgen.sim import perfbench, perfgate  # noqa: PLC0415
+
+    try:
+        results = perfbench.run_all(arguments.only)
+        rates = {r["name"]: float(r["rate"]) for r in results}
+        verdicts: list[perfgate.Verdict] = []
+        history: dict[str, list[float]] = {}
+        if arguments.history is not None:
+            history = perfgate.load_history(arguments.history)
+        if arguments.history is not None or arguments.budgets.exists():
+            verdicts = perfgate.decide(rates, perfgate.load_budgets(arguments.budgets), history)
+        print(perfbench.table(results, verdicts))
+        if arguments.out is not None:
+            arguments.out.write_bytes(perfbench.report_bytes(perfbench.report(results, verdicts)))
+        failures = [f for v in verdicts for f in v.failures]
+        for failure in failures:
+            print(f"mapgen: perf gate: {failure}", file=sys.stderr)
+        if arguments.history is not None and arguments.save_history and not failures:
+            perfgate.save_history(arguments.history, perfgate.record(history, rates))
+    except (perfbench.PerfBenchError, perfgate.PerfGateError, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    return 1 if failures else 0
+
+
 def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     bench = sim_commands.add_parser(
         "bench",
@@ -1626,6 +1652,25 @@ def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
     bench.add_argument("--seed", type=int, default=1)
     bench.add_argument("--out", type=Path, default=None, help="the JSON file (default: print to stdout)")
     bench.set_defaults(handler=_sim_bench)
+    perf = sim_commands.add_parser(
+        "perf",
+        help="time each sim path on a small fixed workload, and gate the rates",
+        description=(
+            "Play a fixed, small workload for each sim path (the level-0 env, a level-1 round, a level-2 game and "
+            "the three exams) 3 times and print the median rate of each with its unit. With --history the rates are "
+            "gated: one fails when it is below its budget in --budgets, or more than 25%% below the median of the "
+            "last 5 saved master rates. --save-history adds this run's rates to the history (master runs only). "
+            "Exit status 1 when a rate fails. The rates differ from machine to machine."
+        ),
+    )
+    perf.add_argument(
+        "--only", action="append", default=[], metavar="NAME", help="run only this benchmark (repeatable)"
+    )
+    perf.add_argument("--budgets", type=Path, default=Path("perf-budgets.json"), help="the budgets JSON file")
+    perf.add_argument("--history", type=Path, default=None, help="the saved master rates (turns the gate on)")
+    perf.add_argument("--save-history", action="store_true", help="add this run's rates to --history when it passes")
+    perf.add_argument("--out", type=Path, default=None, help="also write the report JSON here")
+    perf.set_defaults(handler=_sim_perf)
 
 
 def _sim_net_latency(arguments: argparse.Namespace) -> int:

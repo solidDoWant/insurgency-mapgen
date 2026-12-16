@@ -212,6 +212,7 @@ SIM_5_TESTS += tests/sim/test_walls.py
 SIM_6_TESTS :=
 SIM_6_TESTS += tests/sim/test_advance_on_fail.py
 SIM_6_TESTS += tests/sim/test_aim_warm_start.py
+SIM_6_TESTS += tests/sim/test_perfgate.py
 SIM_6_TESTS += tests/sim/test_aimed_zoom.py
 SIM_6_TESTS += tests/sim/test_benchmark_floor.py
 SIM_6_TESTS += tests/sim/test_breaks.py
@@ -537,6 +538,11 @@ test-sim-slow-3-py: ## Run the third of the slowest JAX simulator test files (th
 test-solve-py: ## Run only the slow solver property tests (the CI `solve` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
 	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SOLVE_TESTS)
+
+.PHONY: perf
+perf: ## Time each sim path on a small fixed workload and print the rates (CI `perf` stage: PERF_ARGS="--history DIR/history.json" gates them).
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
+	./scripts/ci/timed.sh perf $(UV_RUN) mapgen sim perf $(PERF_ARGS)
 
 .PHONY: test-scripts
 test-scripts: ## Run the tests of the agent, CI and check scripts (the three slow ones in parallel). Prints the time of each.
