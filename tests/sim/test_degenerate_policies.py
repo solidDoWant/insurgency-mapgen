@@ -329,25 +329,30 @@ def _grenade_policies() -> dict[str, Callable[[Any, int], Action]]:
     }
 
 
-GRENADE_KNOWN_TO_FAIL = {
-    "hesitate with the cook": "a half cook pays about what the scripted one does, so cooking to the fuse gains nothing",
-}
+# A cook only shortens the flight, so a thrower that cooks lands the blast where an uncooked one does.
+CAN_TIE = {"hesitate with the cook"}
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=GRENADE_KNOWN_TO_FAIL[n]))
-        if n in GRENADE_KNOWN_TO_FAIL
-        else n
-        for n in sorted(_grenade_policies())
-    ],
-)
+@pytest.mark.parametrize("name", sorted(set(_grenade_policies()) - CAN_TIE))
 def test_the_scripted_thrower_beats_a_degenerate_thrower(name: str) -> None:
     episode, config = _throws()
     scripted = float(np.mean(grenadeenv.throw(episode, grenadeenv.scripted_policy(episode, 11), config).reward))
     got = float(np.mean(grenadeenv.throw(episode, _grenade_policies()[name](episode, 11), config).reward))
     assert scripted > got + MARGIN
+
+
+def test_a_half_cook_ties_the_scripted_thrower_only_where_the_blast_point_is_the_same() -> None:
+    """With the target standing still, cooking changes only the seconds on the ground, which no reward grades."""
+    episode, config = _throws()
+    scripted = grenadeenv.throw(episode, grenadeenv.scripted_policy(episode, 11), config)
+    half = grenadeenv.throw(episode, _grenade_policies()["hesitate with the cook"](episode, 11), config)
+    same = half.error == scripted.error
+    np.testing.assert_array_equal(half.reward[same], scripted.reward[same])
+    assert np.all(half.reward <= scripted.reward)
+    # A grenade that goes off in the air (the short fuse) lands short: the scripted throw beats it outright.
+    assert np.any(same)
+    assert np.any(~same)
+    assert np.all(half.reward[~same] < scripted.reward[~same])
 
 
 TIMED = {"path_error": 0.1, "hit": 1.0, "time": 0.5, "fall": 20.0, "exposed": 0.2}
