@@ -39,7 +39,7 @@ import numpy as np
 import optax
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import fingerprint, level0order
+from mapgen.sim import fingerprint, level0order, startup
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.elo import BENCHMARK_NAME
 from mapgen.sim.explosives import ExplosiveTables
@@ -949,19 +949,20 @@ class _Trainer:
         batches: list[Batch] = []
         for group in range(cfg.bc_groups):
             sim_map, tasks, gseed = group_inputs(regions, self.level1, group, cfg.seed + 1)
-            *_, steps, reward, ends = play_recorded(
-                sim_map,
-                self.level1,
-                Demonstrator,
-                scripted_benchmark,
-                tasks,
-                Level1Episode(self._knobs(gseed), settings),
-                gseed,
-                tables_for(sim_map),
-                cfg.rewards,
-                gamma=cfg.gamma,
-                level0=level0,
-            )
+            with startup.step("demonstrations", f"group {group + 1} of {cfg.bc_groups}"):
+                *_, steps, reward, ends = play_recorded(
+                    sim_map,
+                    self.level1,
+                    Demonstrator,
+                    scripted_benchmark,
+                    tasks,
+                    Level1Episode(self._knobs(gseed), settings),
+                    gseed,
+                    tables_for(sim_map),
+                    cfg.rewards,
+                    gamma=cfg.gamma,
+                    level0=level0,
+                )
             batches.append(
                 _stack(
                     steps, np.zeros_like(np.stack([x.value for x in steps])), _returns(steps, reward, cfg.gamma, ends)
@@ -985,15 +986,17 @@ class _Trainer:
         begin = self.bc_epoch
         while True:
             # Clone up to the next check, then play the warm start against the scripted policy.
-            for epoch in range(begin, (begin // cfg.bc_epochs + 1) * cfg.bc_epochs):
-                if stop is not None and stop.is_set():
-                    self.bc_epoch = epoch
-                    self.save_resume(league, state)
-                    return False
-                self.params, state, logged = _update(self.net, _bc_loss, optimizer, cfg, self.params, state, jb)
-                self.record({"phase": "bc", "step": epoch, **{k: float(v) for k, v in logged.items()}})
+            with startup.step("clone", f"epochs {begin} to {(begin // cfg.bc_epochs + 1) * cfg.bc_epochs}"):
+                for epoch in range(begin, (begin // cfg.bc_epochs + 1) * cfg.bc_epochs):
+                    if stop is not None and stop.is_set():
+                        self.bc_epoch = epoch
+                        self.save_resume(league, state)
+                        return False
+                    self.params, state, logged = _update(self.net, _bc_loss, optimizer, cfg, self.params, state, jb)
+                    self.record({"phase": "bc", "step": epoch, **{k: float(v) for k, v in logged.items()}})
             begin = epoch = (begin // cfg.bc_epochs + 1) * cfg.bc_epochs
-            rate, games = self.warm_win_rate(regions, tables_for, settings, level0)
+            with startup.step("warm_check", f"epoch {epoch}"):
+                rate, games = self.warm_win_rate(regions, tables_for, settings, level0)
             ready = warm_start_ready(rate, cfg.warm_target, cfg.warm_band)
             self.record({"phase": "warm_check", "step": epoch, "win_rate": rate, "games": games, "ready": ready})
             if ready:

@@ -224,7 +224,8 @@ def test_a_region_cache_keeps_the_sampled_regions(tmp_path: Path) -> None:
     assert len(list(cache.glob("regions-*.json"))) == 1
 
 
-def test_a_stage_without_explosives_builds_no_tables(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_stage_without_explosives_builds_no_tables(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("MAPGEN_SIM_CACHE", str(tmp_path))
     built: list[SimMap] = []
     real = explosives.build_tables
 
@@ -232,7 +233,7 @@ def test_a_stage_without_explosives_builds_no_tables(monkeypatch: pytest.MonkeyP
         built.append(sim)
         return real(sim, mesh)
 
-    monkeypatch.setattr(level1run, "build_tables", counting)
+    monkeypatch.setattr(explosives, "build_tables", counting)
     regions = [(_sim(), _source())]
     features = replace(LEVEL1_1V1.stage.features, explosives=ExplosiveFeatures(), flash=False)
     off = Level1Config(stage=replace(LEVEL1_1V1.stage, features=features), area_rows=6)

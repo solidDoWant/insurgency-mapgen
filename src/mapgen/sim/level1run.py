@@ -33,8 +33,9 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_memory_stats, process_memory_bytes
+from mapgen.sim import setuptiming, startup
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.explosives import ExplosiveTables, build_tables
+from mapgen.sim.explosives import ExplosiveTables, cached_tables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.heartbeat import FINISHED, Heartbeat, write_bytes_atomic
 from mapgen.sim.hullfield import HullField
@@ -59,7 +60,7 @@ from mapgen.sim.level1trainer import (
     TrainResult,
     train,
 )
-from mapgen.sim.map import SimMap
+from mapgen.sim.map import SimMap, sim_cache_dir
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import STOCK_MAPS, Region, RegionSource, sample_regions, shared_sources
 from mapgen.sim.trainer import TIMING_NAME, TrainConfig, TrainerError, prepare_run, read_config
@@ -208,7 +209,8 @@ def live_level0(plugged: LiveLevel0 | None, regions: list[tuple[Region, SimMap, 
 
     def hull_field_for(sim: SimMap) -> HullField | None:
         if id(sim) not in built:
-            built[id(sim)] = region_hull_field(*cut[id(sim)])
+            with startup.step("hull_field", cut[id(sim)][0].name):
+                built[id(sim)] = region_hull_field(*cut[id(sim)])
         return built[id(sim)]
 
     return plugged._replace(hull_field_for=hull_field_for)
@@ -230,7 +232,8 @@ def explosive_tables_for(level1: Level1Config, regions: list[tuple[SimMap, Regio
 
     def tables_for(sim: SimMap) -> ExplosiveTables:
         if id(sim) not in tables:
-            tables[id(sim)] = build_tables(sim, meshes[id(sim)] or _NO_MESH)
+            with startup.step("explosive_tables", sim.map_name):
+                tables[id(sim)] = cached_tables(sim, meshes[id(sim)] or _NO_MESH, tables_cache_dir())
         return tables[id(sim)]
 
     return tables_for
@@ -271,16 +274,29 @@ def _check_level0(run_dir: Path, level1: Mapping[str, Any]) -> LiveLevel0 | None
     return pinned_plug(pinned)
 
 
+def tables_cache_dir() -> Path:
+    """Where the explosive tables of the region maps are kept between runs."""
+    return sim_cache_dir() / "explosive-tables"
+
+
 def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.Event | None = None) -> TrainResult:
-    """Run the level-1 trainer of `run_dir/config.yaml` (a given file is copied there); SIGTERM stops it."""
+    """Run the level-1 trainer of `run_dir/config.yaml` (a given file is copied there); SIGTERM stops it. Each startup
+    step prints its seconds on stderr (`mapgen.sim.startup`) and goes to `timing.jsonl`."""
     prepare_run(run_dir, config)
+    with setuptiming.written_to(run_dir / TIMING_NAME, phase="setup", stage="level1", step=0):
+        return _train_level1(run_dir, stop)
+
+
+def _train_level1(run_dir: Path, stop: threading.Event | None) -> TrainResult:
     settings = read_config(run_dir / "config.yaml")
     if settings.curriculum != "level1":
         raise TrainerError("the config does not name curriculum: level1")
     try:
         level1, trainer_config = settings_of(settings.level1)
-        plugged = _check_level0(run_dir, settings.level1)
-        sampled = _sampled_regions(settings, trainer_config.seed)
+        with startup.step("pin_level0"):
+            plugged = _check_level0(run_dir, settings.level1)
+        with startup.step("regions", f"{settings.region_count} regions"):
+            sampled = _sampled_regions(settings, trainer_config.seed)
         regions = [(sim, source) for _, sim, source in sampled]
         tables_for = explosive_tables_for(level1, regions)
 
