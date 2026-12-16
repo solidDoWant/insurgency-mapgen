@@ -174,7 +174,7 @@ MOVEMENT_STAGE_WITHOUT_COLLISION = "521aae3ae61e8e8ac6ec032ef10935c4b2b580c98adf
 def _movement_trainer(tmp_path: Path, collision: bool) -> Trainer:
     return Trainer(
         tmp_path,
-        TrainConfig(stage="movement", bc_episodes=8, exam_episodes=8, episode_seconds=4.0, bot_collision=collision),
+        TrainConfig(stage="movement", exam_episodes=8, episode_seconds=4.0, bot_collision=collision),
     )
 
 

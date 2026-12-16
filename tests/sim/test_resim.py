@@ -12,10 +12,7 @@ from mapgen.sim.curriculum import LEVEL0_MOVE_AND_SHOOT, LEVEL0_MOVEMENT, LEVEL0
 
 CONFIG = """seed: 3
 hidden: 8
-bc_steps: 5
-bc_episodes: 4
-bc_batch: 32
-ppo_iterations: 5
+ppo_iterations: 10
 rollout_episodes: 4
 ppo_epochs: 2
 episode_seconds: 3.0

@@ -16,7 +16,7 @@ from mapgen.sim.level0env import Level0Config, reset, step
 from mapgen.sim.shootstage import START_ROUNDS, MoveAndShootEnvironment, shooting_gun
 from mapgen.sim.trainer import ACTION, GAUSSIAN, TrainConfig, to_intent
 
-SMALL = TrainConfig(hidden=8, bc_steps=2, bc_episodes=4, bc_batch=16, rollout_episodes=4, episode_seconds=1.0)
+SMALL = TrainConfig(hidden=8, rollout_episodes=4, episode_seconds=1.0)
 
 
 def test_the_aim_stage_plays_the_full_gun() -> None:

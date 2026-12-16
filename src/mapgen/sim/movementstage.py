@@ -2,7 +2,7 @@
 
 It implements `mapgen.sim.curriculum_trainer.StageEnvironment` on the level-0 trainer (`mapgen.sim.trainer`)
 with `stage: movement`: the reward counts reaching the goal, time and falls (`curriculum.MOVEMENT_REWARD`),
-the warm-up steps play flat micro-maps, and the later steps play regions of the stock maps when the
+the steps play regions of the stock maps when the
 configuration has a corpus. Each exam gives the numbers of `mapgen.sim.movementexam` for the policy and the
 scripted mover on the training and the hold-out maps. The hold-out part also has a `spread` for each metric: the
 difference between two exams of the same policy with different seeds, which the plateau rule uses as the
@@ -26,7 +26,7 @@ from mapgen.sim.trainer import REPLAY_DIR, TrainConfig, Trainer, _State, level0_
 
 
 class MovementEnvironment:
-    """One movement stage of a curriculum run. A step is a behaviour-cloning step or a PPO iteration."""
+    """One movement stage of a curriculum run. A step is a PPO iteration."""
 
     name = LEVEL0_MOVEMENT.name
 
@@ -130,7 +130,7 @@ class MovementEnvironment:
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in any stage's checkpoint, without training it."""
         params = self.trainer.params_from_bytes(level0_checkpoint(checkpoint))
-        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), self.trainer.config.bc_steps + 1))
+        return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), self.trainer.cloning.steps + 1))
 
     def exam(self, state: Any) -> dict[str, Any]:
         trainer = self.trainer

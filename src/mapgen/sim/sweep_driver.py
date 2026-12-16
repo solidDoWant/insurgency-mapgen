@@ -60,7 +60,7 @@ STUDY: Final = "sweep"
 UNRANKED: Final = -1.0e9  # the rank of a checkpoint with no rule that has a value
 SLOWDOWN_LIMIT: Final = 1.5
 MIN_IMPORTANCE_TRIALS: Final = 4
-SIZE_SETTINGS: Final = ("bc_steps", "rollout_episodes")  # what makes a trial long
+SIZE_SETTINGS: Final = ("rollout_episodes",)  # what makes a trial long
 
 
 @dataclass(frozen=True)

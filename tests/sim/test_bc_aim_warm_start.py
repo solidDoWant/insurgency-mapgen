@@ -5,11 +5,12 @@ from dataclasses import replace
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
-from mapgen.sim import aimexam, level0env
+from mapgen.sim import aimexam, aimstage, level0env
 from mapgen.sim.aimstage import AimEnvironment
 from mapgen.sim.level0env import scripted_policy
-from mapgen.sim.trainer import TrainConfig, features, to_intent
+from mapgen.sim.trainer import Cloning, TrainConfig, features, to_intent
 
 BC_STEPS = 3000
 # The share of the teacher's static hit rate the warm start must reach. Without the view-error features the
@@ -67,15 +68,14 @@ def test_the_features_hold_the_view_error_to_the_seen_target() -> None:
     assert np.allclose(_error(0.0, 0.0, (100.0, 0.0, 100.0))[2], 0.5, atol=1e-6)
 
 
-def _share_of_teacher(policy_rounds: int) -> float:
+def _share_of_teacher(policy_rounds: int, monkeypatch: pytest.MonkeyPatch) -> float:
+    monkeypatch.setattr(
+        aimstage, "STAGE_CLONING", Cloning(steps=BC_STEPS, episodes=256, batch=1024, policy_rounds=policy_rounds)
+    )
     config = TrainConfig(
         seed=1,
         hidden=64,
-        bc_steps=BC_STEPS,
-        aim_bc_steps=BC_STEPS,  # the stage clones 4x bc_steps unless told otherwise
-        bc_episodes=256,
-        bc_batch=1024,
-        bc_policy_rounds=policy_rounds,
+        aim_bc_steps=BC_STEPS,  # the stage clones 4x the base steps unless told otherwise
         exam_episodes=128,
         rollout_episodes=64,
     )
@@ -94,9 +94,11 @@ def _share_of_teacher(policy_rounds: int) -> float:
     return float(policy / teacher)
 
 
-def test_a_short_warm_start_copies_the_teacher_with_the_policy_controlled_view() -> None:
-    assert _share_of_teacher(0) >= MIN_SHARE
+def test_a_short_warm_start_copies_the_teacher_with_the_policy_controlled_view(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _share_of_teacher(0, monkeypatch) >= MIN_SHARE
 
 
-def test_cloning_on_the_policys_own_states_gets_closer_to_the_teacher() -> None:
-    assert _share_of_teacher(2) >= MIN_SHARE_WITH_POLICY_STATES
+def test_cloning_on_the_policys_own_states_gets_closer_to_the_teacher(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _share_of_teacher(2, monkeypatch) >= MIN_SHARE_WITH_POLICY_STATES

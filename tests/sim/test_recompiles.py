@@ -63,7 +63,7 @@ def test_a_level0_reset_draws_the_same_episodes_and_compiles_once_per_configurat
     from mapgen.sim.trainer import TrainConfig  # noqa: PLC0415
 
     config = aimstage.AimEnvironment(
-        TrainConfig(hidden=8, rollout_episodes=8, exam_episodes=8, episode_seconds=1.0, bc_steps=1, ppo_iterations=2)
+        TrainConfig(hidden=8, rollout_episodes=8, exam_episodes=8, episode_seconds=1.0, ppo_iterations=2)
     ).train_config
     jax.clear_caches()  # type: ignore[no-untyped-call]
     key = jax.random.key(1)

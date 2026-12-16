@@ -84,7 +84,7 @@ def test_smoke_run_is_the_same_for_a_seed_and_writes_what_the_exam_reads(tmp_pat
 
 def test_level2_starts_from_the_initialized_policy_without_cloning(tmp_path: Path) -> None:
     # Cloning with these sizes would not finish; the stage must not read them.
-    config = _config(tmp_path, bc_steps=10**9, bc_episodes=10**6, bc_batch=10**9)
+    config = _config(tmp_path)
     run = tmp_path / "run"
     first = environments(config, run)[LEVEL2[0].name]
     assert isinstance(first, Level2Environment)

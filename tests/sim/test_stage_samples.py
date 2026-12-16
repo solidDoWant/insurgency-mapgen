@@ -9,9 +9,7 @@ import pytest
 from mapgen.sim import aimstage, positionalstage, shootstage
 from mapgen.sim.trainer import TrainConfig
 
-CONFIG = TrainConfig(
-    hidden=8, rollout_episodes=8, exam_episodes=8, episode_seconds=1.0, bc_steps=1, ppo_iterations=2, ppo_epochs=1
-)
+CONFIG = TrainConfig(hidden=8, rollout_episodes=8, exam_episodes=8, episode_seconds=1.0, ppo_iterations=2, ppo_epochs=1)
 
 
 @pytest.mark.parametrize(

@@ -12,10 +12,7 @@ pytestmark = pytest.mark.xdist_group("heavy-sim-files")
 
 CONFIG = """seed: 3
 hidden: 8
-bc_steps: 10
-bc_episodes: 4
-bc_batch: 32
-ppo_iterations: 10
+ppo_iterations: 20
 rollout_episodes: 4
 ppo_epochs: 2
 episode_seconds: 1.0

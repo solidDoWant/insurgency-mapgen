@@ -1,4 +1,4 @@
-"""The trainer: the level-0 policy, warm-started by behaviour cloning and then trained with PPO, in a run folder.
+"""The trainer: the level-0 policy, trained with PPO from the initialized network, in a run folder.
 
 The environment is the level-0 curriculum stage of `mapgen.sim.level0env`: one learning bot follows a
 route on a micro-map and shoots at a passive target, with skill knobs sampled per episode. The policy is
@@ -9,16 +9,9 @@ Gaussian move offset, a Gaussian view change (yaw and pitch for the tick, like a
 the turn limit) and Bernoulli choices: fire, peek, pie corner and side. There is no aim choice: the policy
 aims by turning its view (the operator's decision on the level-0 gate). A separate MLP head gives the value.
 
-Training has two parts, counted on one step axis:
-
-1. Steps 1 to `bc_steps`: behaviour cloning of `level0env.scripted_policy` on scripted episodes of the
-   training maps, its aim given as the teacher's view change (`level0env.teacher_view`): mean squared error
-   on the move offset and the view change, cross-entropy on the choices, and the value on the scripted
-   returns. The checkpoint at `bc_steps` is the warm start. `bc_policy_rounds` times, `bc_steps` is split
-   into equal parts and each new part also learns from scripted-labelled states of the policy's own episodes,
-   because a policy that drifts off the teacher's states meets states the teacher never showed it.
-2. Each later step is one PPO iteration: a batch of whole episodes played on the device (`lax.scan` over
-   `level0env.step`, no host transfer inside), then `ppo_epochs` full-batch updates.
+Each step is one PPO iteration: a batch of whole episodes played on the device (`lax.scan` over
+`level0env.step`, no host transfer inside), then `ppo_epochs` full-batch updates. The aim, positional and grenade
+stages of a curriculum run still clone the scripted controller first (`Cloning`), which the movement stage does not.
 
 The host runs several steps in one call of one compiled function (`Trainer.train_steps`): the key of each
 step, the reset of its episodes, the rollout, the advantages and every update stay on the device, and the
@@ -45,7 +38,7 @@ The run folder holds everything needed to read the run, and the trainer writes n
     run.json               the device and its memory
 
 Every draw is a function of the seed and the step, and a checkpoint is written every `checkpoint_every`
-steps and at the warm start. A stopped run (SIGTERM, or `stop_after_steps`) saves a checkpoint first, and a
+steps. A stopped run (SIGTERM, or `stop_after_steps`) saves a checkpoint first, and a
 resumed run gives the same files as an uninterrupted one, except `timing.jsonl` and `run.json`, which hold
 the wall clock and the machine. Everything else depends on the seed and config only.
 """
@@ -366,9 +359,28 @@ RAY_STEP: Final = rays.STEP
 DEFAULT_RAY_STEP: Final = 32.0
 
 
-# The level-2 keys of the scripted-commander warm start, which no longer exists.
-REMOVED_LEVEL2_KEYS: Final = frozenset({"level2_warm_start_floor"})
-LEVEL2_WARM_START_REMOVED: Final = "the level-2 warm start was removed; level 2 starts from the initialized policy"
+# The keys of the warm starts that no longer exist: the level-2 scripted commander and the level-0 movement cloning.
+REMOVED_KEYS: Final = frozenset(
+    {"level2_warm_start_floor", "bc_steps", "bc_episodes", "bc_batch", "bc_policy_rounds", "bc_plateau_exams"}
+)
+WARM_START_REMOVED: Final = "the warm start was removed; training starts from the initialized policy"
+
+
+@dataclass(frozen=True)
+class Cloning:
+    """Behaviour cloning of a stage that still has its own: scripted episodes, samples per step, rounds on the
+    policy's own states and the plateau rule. The movement stage has none."""
+
+    steps: int = 0
+    episodes: int = 1024
+    batch: int = 4096
+    policy_rounds: int = 2
+    plateau_exams: int = 0
+
+
+NO_CLONING: Final = Cloning()
+# The cloning of the positional and grenade stages, and the base of the aim stage's.
+STAGE_CLONING: Final = Cloning(steps=1000)
 
 
 class TrainConfig(BaseModel):
@@ -396,18 +408,6 @@ class TrainConfig(BaseModel):
     # How the network reads the ring of local perception rays: `concat` leaves them in the flat input, `conv`
     # runs a circular 1-D convolution over the ring first. With no rays it has no effect.
     ring_encoder: Literal["concat", "conv"] = "concat"
-    # Behaviour cloning: steps (0 starts PPO from the random policy), scripted episodes, samples per step.
-    bc_steps: int = Field(default=200, ge=0)
-    bc_episodes: int = Field(default=64, ge=1)
-    bc_batch: int = Field(default=512, ge=1)
-    # Rounds of behaviour cloning on the states the policy itself reaches (labelled by the teacher), each after an
-    # equal share of `bc_steps`; 0 clones the teacher's own states only.
-    bc_policy_rounds: int = Field(default=2, ge=0)
-    # Ends the cloning early: when the last this-many exams of the cloning part (one every `checkpoint_every` steps)
-    # did not lift the hold-out return above the best earlier one by more than the exam's noise band, the run jumps
-    # to `bc_steps` and starts PPO. `bc_steps` stays the cap; 0 turns the rule off. It applies to the movement
-    # stage; the aim stage's own cloning reads `aim_bc_plateau_exams`.
-    bc_plateau_exams: int = Field(default=3, ge=0)
     aim_bc_plateau_exams: int = Field(default=0, ge=0)
     # PPO: iterations, episodes per iteration, full-batch updates per iteration.
     ppo_iterations: int = Field(default=100, ge=0)
@@ -447,8 +447,8 @@ class TrainConfig(BaseModel):
     grenade_lr_decay_iterations: int | None = Field(default=None, ge=0)
     target_kl: float | None = Field(default=None, gt=0)
     value_clip: float | None = Field(default=None, gt=0)
-    # Cloning steps of the aim stage's own warm start (None: four times `bc_steps`; 0: none). Aim starts from a
-    # policy that learned to walk and never saw a target, so it needs more steps than movement's own cloning.
+    # Cloning steps of the aim stage's own warm start (None: four times the base cloning steps; 0: none). Aim
+    # starts from a policy that learned to walk and never saw a target, so it needs more steps than the other stages.
     aim_bc_steps: int | None = Field(default=None, ge=0)
     initial_log_std: float = -1.5
     # A floor on the move noise's log standard deviation, so the policy keeps exploring (None: no floor).
@@ -533,7 +533,7 @@ class TrainConfig(BaseModel):
     exam_seed: int = 7
     exam_episodes: int = Field(default=MIN_RATE_EPISODES, ge=1)
     # The corpus folder: when set, the PPO steps and the exams play regions of the stock maps, and only the
-    # behaviour-cloning warm-up plays micro-maps. Without it every step plays micro-maps.
+    # cloning of the aim, positional and grenade stages plays micro-maps. Without it every step plays micro-maps.
     corpus: str | None = None
     # A folder `mapgen sim export-regions` wrote: the same regions as `corpus`, with no game file present.
     # Set at most one of the two.
@@ -555,7 +555,7 @@ class TrainConfig(BaseModel):
     # reach rate, time and fall rate by terrain kind (`mapgen.sim.movementexam`).
     stage: Literal["aim", "movement"] = "aim"
     # `level0` runs the level-0 sub-stages in order (`mapgen.sim.curriculum_trainer`) instead of one stage:
-    # movement takes `bc_steps + ppo_iterations` steps at most, aim takes `aim_iterations` and move-and-shoot
+    # movement takes `ppo_iterations` steps at most, aim takes `aim_iterations` and move-and-shoot
     # takes `shoot_iterations`, positional `positional_iterations` and grenades `grenade_iterations`.
     # `continue_after_cap` lets a stage that hit its step cap without passing hand its best checkpoint to the next.
     curriculum: Literal["level0", "level1", "level2"] | None = None
@@ -616,7 +616,7 @@ class TrainConfig(BaseModel):
     @classmethod
     def _no_removed_keys(cls, data: Any) -> Any:
         if isinstance(data, dict):
-            reject_removed_keys(data, REMOVED_LEVEL2_KEYS, LEVEL2_WARM_START_REMOVED, ValueError)
+            reject_removed_keys(data, REMOVED_KEYS, WARM_START_REMOVED, ValueError)
         return data
 
     @model_validator(mode="after")
@@ -668,7 +668,7 @@ class TrainConfig(BaseModel):
 
     @property
     def steps(self) -> int:
-        return self.bc_steps + self.ppo_iterations
+        return self.ppo_iterations
 
     @property
     def seconds(self) -> float:
@@ -1339,8 +1339,10 @@ class Trainer:
         *,
         lr_decay: int | None = None,
         stage_name: str | None = None,
+        cloning: Cloning = NO_CLONING,
     ) -> None:
-        """`lr_decay`: the stage's own learning-rate decay length in PPO iterations (None: the config's shared one).
+        """`cloning`: the behaviour cloning of the aim, positional and grenade stages (none for movement).
+        `lr_decay`: the stage's own learning-rate decay length in PPO iterations (None: the config's shared one).
         `stage_name`: the curriculum stage this trainer records for (None: the one the config names)."""
         self.run_dir = run_dir
         self.stage_name = stage_name
@@ -1351,7 +1353,7 @@ class Trainer:
         self._pending: list[Future[None]] = []
         self._scripted = ScriptedReference()
         self._first_exam_done = False
-        self._warm_up_stop: str | None = None
+        self.cloning = cloning
         self.config = config if config is not None else read_config(run_dir / CONFIG_NAME)
         c = self.config
         self.net = level0_net(c)
@@ -1470,11 +1472,11 @@ class Trainer:
     # Behaviour cloning.
 
     def _policy_data(self, params: Any, round_: int) -> tuple[Any, Any, Any]:
-        """Features, teacher actions and teacher returns of `bc_episodes` episodes played by the greedy
+        """Features, teacher actions and teacher returns of the cloning episodes played by the greedy
         policy `params`: the states it reaches, each labelled with the action the scripted controller takes there."""
         c = self.config
         env = Level0Config(
-            batch=c.bc_episodes,
+            batch=self.cloning.episodes,
             episode_seconds=c.seconds,
             with_target=c.stage != "movement" or c.bot_collision,
             goal_ranges=c.stage == "movement",
@@ -1526,12 +1528,11 @@ class Trainer:
 
     def _add_policy_data(self, params: Any, step: int, base: Any) -> None:
         """Adds the states of the policy to the cloning data when `step` is at or past the start of a part of
-        `bc_steps` whose data is missing. A run resumed inside the cloning part has lost the earlier parts' data,
+        the cloning steps whose data is missing. A run resumed inside the cloning part has lost the earlier parts' data,
         so it replays the cloning from the start (it is deterministic) to rebuild them: a resumed run equals an
         uninterrupted one."""
-        c = self.config
-        part = max(c.bc_steps // (c.bc_policy_rounds + 1), 1)
-        wanted = min(step // part, c.bc_policy_rounds)
+        part = max(self.cloning.steps // (self.cloning.policy_rounds + 1), 1)
+        wanted = min(step // part, self.cloning.policy_rounds)
         if self._policy_rounds >= wanted:
             return
         if self._policy_rounds == wanted - 1 and step == wanted * part:
@@ -1564,7 +1565,7 @@ class Trainer:
         """The environment of the scripted behaviour-cloning episodes."""
         c = self.config
         return Level0Config(
-            batch=c.bc_episodes,
+            batch=self.cloning.episodes,
             episode_seconds=c.seconds,
             with_target=c.stage != "movement" or c.bot_collision,
             goal_ranges=c.stage == "movement",
@@ -1593,7 +1594,7 @@ class Trainer:
         )
 
     def _bc_data(self) -> tuple[Any, Any, Any]:
-        """Features, scripted actions and scripted returns of `bc_episodes` scripted training episodes."""
+        """Features, scripted actions and scripted returns of the cloning scripted training episodes."""
         if self._dataset is None:
             c = self.config
             env = self._bc_env()
@@ -1613,7 +1614,7 @@ class Trainer:
 
     def _bc(self, params: Any, opt_state: Any, key: Any, data: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
         x_all, a_all, r_all = data
-        pick = jax.random.randint(key, (self.config.bc_batch,), 0, x_all.shape[0])
+        pick = jax.random.randint(key, (self.cloning.batch,), 0, x_all.shape[0])
         x, a, r = x_all[pick], a_all[pick], r_all[pick]
 
         def loss_fn(p: Any) -> Any:
@@ -2025,7 +2026,7 @@ class Trainer:
         def iteration(p: Any, s: Any, step: Any, skill_: Any) -> tuple[Any, Any, Any]:
             k_reset, k_play = jax.random.split(jax.random.fold_in(base, step))
             env_state, obs = level0env.reset(k_reset, self.env, tables)
-            return self._ppo(p, s, env_state, obs, k_play, iteration=step - self.config.bc_steps, skill=skill_)
+            return self._ppo(p, s, env_state, obs, k_play, iteration=step - self.cloning.steps, skill=skill_)
 
         def one(i: Any, carry: tuple[Any, Any, Any]) -> tuple[Any, Any, Any]:
             p, s, before = carry
@@ -2049,16 +2050,15 @@ class Trainer:
         Returns the new state, the logged numbers of the last step (still on the device) and the episodes
         played. Every result is the same as `count` single steps.
         """
-        c = self.config
         logged: dict[str, Any] = {}
         played = 0
         self.samples_played = 0
         aim_skill = state.aim_skill
         while count > 0:
-            if state.step < c.bc_steps:
-                part = max(c.bc_steps // (c.bc_policy_rounds + 1), 1)
+            if state.step < self.cloning.steps:
+                part = max(self.cloning.steps // (self.cloning.policy_rounds + 1), 1)
                 self._add_policy_data(state.params, state.step, base)
-                n = min(count, c.bc_steps - state.step, part - state.step % part)
+                n = min(count, self.cloning.steps - state.step, part - state.step % part)
                 first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
                 params, opt_state, logged = self._bc_steps(
                     state.params, state.opt_state, base, first, many, data=self._bc_data()
@@ -2066,7 +2066,7 @@ class Trainer:
             else:
                 n = count
                 opt_state = state.opt_state
-                if state.step == c.bc_steps:
+                if state.step == self.cloning.steps:
                     opt_state = self.ppo_optimizer.init(state.params)
                 self._release_cloning_data()
                 first, many = jax.device_put(np.int32(state.step)), jax.device_put(np.int32(n))
@@ -2092,7 +2092,7 @@ class Trainer:
 
     def _template(self, step: int) -> _State:
         state = self._initial()
-        if step > self.config.bc_steps:
+        if step > self.cloning.steps:
             state.opt_state = self.ppo_optimizer.init(state.params)
         return state
 
@@ -2213,7 +2213,7 @@ class Trainer:
     @property
     def _plateau_exams(self) -> int:
         """The plateau rule's count for a plain run: it applies to the movement stage only."""
-        return self.config.bc_plateau_exams if self.config.stage == "movement" else 0
+        return self.cloning.plateau_exams
 
     def _exam(
         self, state: _State, exams: list[dict[str, Any]], *, spread: bool = True
@@ -2226,7 +2226,7 @@ class Trainer:
         def policy(obs: Observation, _key: Any) -> IntentArrays:
             return self._intent(state.params, obs)
 
-        entry: dict[str, Any] = {"step": state.step, "phase": "bc" if state.step <= self.config.bc_steps else "ppo"}
+        entry: dict[str, Any] = {"step": state.step, "phase": "bc" if state.step <= self.cloning.steps else "ppo"}
         replay = None
         marks = None
         if not self._first_exam_done:
@@ -2250,21 +2250,19 @@ class Trainer:
                 entry[split]["policy"].update(
                     movementexam.sit(policy, env, self.config.exam_seed, holdout=split == "holdout")
                 )
-        if spread and self._plateau_exams and state.step < self.config.bc_steps:
+        if spread and self._plateau_exams and state.step < self.cloning.steps:
             again = self._score(
                 level0env.rollout(jax.random.key(self.config.exam_seed + 1), self._split_env(holdout=True), policy)
             )
             first = entry["holdout"]["policy"]
             entry["holdout"]["spread"] = {k: round(abs(first[k] - again[k]), 4) for k in sorted(first) if k in again}
-        warm = next((e for e in exams if e["step"] == self.config.bc_steps), None)
+        warm = next((e for e in exams if e["step"] == self.cloning.steps), None)
         # Information only: no pass rule reads it (the stage's return rule compares with the scripted controller).
         entry["improved_over_warm_start"] = (
             None
-            if warm is None or state.step <= self.config.bc_steps
+            if warm is None or state.step <= self.cloning.steps
             else entry["training"]["policy"]["return"] > warm["training"]["policy"]["return"]
         )
-        if self._warm_up_stop is not None and state.step == self.config.bc_steps:
-            entry["warm_up_stop"] = self._warm_up_stop
         assert replay is not None
         return entry, replay
 
@@ -2516,12 +2514,12 @@ class Trainer:
         line: dict[str, Any] = {
             "step": state.step,
             "stage": self._stage_name(),
-            "phase": "bc" if state.step <= c.bc_steps else "ppo",
+            "phase": "bc" if state.step <= self.cloning.steps else "ppo",
         }
         line.update({name: round(float(value), 6) for name, value in logged.items() if name != "samples"})
         line.update(self._ladder_cover())
-        if state.step > c.bc_steps:
-            iterations = state.step - c.bc_steps
+        if state.step > self.cloning.steps:
+            iterations = state.step - self.cloning.steps
             line["episodes"] = iterations * c.rollout_episodes
             line["env_steps"] = iterations * c.rollout_episodes * self.env.steps
         timing: dict[str, Any] = dict(usage)
@@ -2572,19 +2570,10 @@ class Trainer:
         c = self.config
         last, samples = started, 0
         while state.step < steps:
-            if state.step < c.bc_steps and exams and exams[-1]["step"] == state.step:
-                reason = warm_up_plateau(exams, self._plateau_exams, c.bc_steps)
-                if reason is not None:
-                    print(f"trainer: cloning stopped at step {state.step}: {reason}", file=sys.stderr)
-                    self._warm_up_stop = f"step {state.step}: {reason}"
-                    state = _State(state.params, state.opt_state, c.bc_steps, state.aim_skill)
-                    self._log(state, {})
-                    self._checkpoint(state, exams)
-                    continue
             if self.stop.is_set() or (stop_after_steps is not None and done >= stop_after_steps):
                 break
             # Run up to the next step that is logged or checkpointed, or the stop, in one call.
-            ahead = [steps, c.bc_steps] + [state.step // n * n + n for n in (c.log_every, c.checkpoint_every)]
+            ahead = [steps, self.cloning.steps] + [state.step // n * n + n for n in (c.log_every, c.checkpoint_every)]
             if stop_after_steps is not None:
                 ahead.append(state.step + stop_after_steps - done)
             count = min(a for a in ahead if a > state.step) - state.step
@@ -2592,10 +2581,10 @@ class Trainer:
             done += count
             episodes += played
             samples = add_counts(samples, self.samples_played)
-            if state.step % c.log_every == 0 or state.step in {c.bc_steps, steps}:
+            if state.step % c.log_every == 0 or state.step in {self.cloning.steps, steps}:
                 self._log(state, logged, (time.monotonic() - last, samples))
                 last, samples = time.monotonic(), 0
-            if state.step % c.checkpoint_every == 0 or state.step in {c.bc_steps, steps}:
+            if state.step % c.checkpoint_every == 0 or state.step in {self.cloning.steps, steps}:
                 self._checkpoint(state, exams)
         if episodes:
             self.episodes_per_minute = episodes / max(time.monotonic() - started, 1e-9) * 60
@@ -2606,11 +2595,11 @@ class Trainer:
         return state.step
 
 
-def warm_up_plateau(exams: list[dict[str, Any]], checks: int, bc_steps: int) -> str | None:
+def warm_up_plateau(exams: list[dict[str, Any]], checks: int, cloning_steps: int) -> str | None:
     """Why the cloning should stop now, or None. `exams` are the run's exams in step order. The last `checks` exams
     of the cloning part must each fail to beat the best exam before them by more than its noise band; the start
     (step 0) is no reference, so `checks` + 1 exams after it are needed."""
-    cloning = [e for e in exams if 0 < e["step"] < bc_steps]
+    cloning = [e for e in exams if 0 < e["step"] < cloning_steps]
     if checks <= 0 or len(cloning) < checks + 1:
         return None
     scores = [exam_score(e, "holdout", "policy", "return") for e in cloning]

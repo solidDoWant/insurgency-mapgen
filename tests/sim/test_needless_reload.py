@@ -127,7 +127,6 @@ def test_a_few_ppo_steps_from_dont_reload_do_not_raise_the_reload_probability() 
         rollout_episodes=16,
         exam_episodes=8,
         episode_seconds=6.0,
-        bc_steps=1,
         ppo_iterations=PPO_STEPS,
         ppo_epochs=2,
         exam_rewards=True,

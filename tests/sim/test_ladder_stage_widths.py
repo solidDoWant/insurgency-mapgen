@@ -12,7 +12,7 @@ from mapgen.sim.trainer import TrainConfig, Trainer, feature_count, features
 
 
 def _config() -> TrainConfig:
-    return TrainConfig(hidden=8, rollout_episodes=4, bc_steps=1, ladder_training=True)
+    return TrainConfig(hidden=8, rollout_episodes=4, ladder_training=True)
 
 
 def test_the_observation_is_as_wide_as_the_network_input_with_ladder_training(tmp_path: Path) -> None:

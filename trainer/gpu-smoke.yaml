@@ -8,9 +8,6 @@ curriculum: level0
 continue_after_cap: true
 force_pass: true
 hidden: 64
-bc_steps: 200
-bc_episodes: 256
-bc_batch: 2048
 ppo_iterations: 200
 aim_iterations: 200
 shoot_iterations: 200

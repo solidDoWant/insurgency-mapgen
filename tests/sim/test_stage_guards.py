@@ -115,7 +115,7 @@ def test_level2_metrics_carry_the_guard_numbers(tmp_path: Path) -> None:
 
 
 def _grenade_env() -> grenadestage.GrenadeEnvironment:
-    config = TrainConfig(hidden=8, rollout_episodes=8, exam_episodes=8, bc_steps=1, grenade_lr_decay_iterations=10)
+    config = TrainConfig(hidden=8, rollout_episodes=8, exam_episodes=8, grenade_lr_decay_iterations=10)
     env = grenadestage.GrenadeEnvironment(config)
     env.train_config = replace(_config(FLOOR, WALL), batch=8)
     return env

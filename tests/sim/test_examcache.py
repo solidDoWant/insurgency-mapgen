@@ -164,9 +164,7 @@ def test_regions_sampled_or_not_give_the_same_key() -> None:
     assert context_digest(config) == before
 
 
-_STAGE = TrainConfig(
-    hidden=8, rollout_episodes=4, exam_episodes=2, episode_seconds=1.0, bc_steps=1, ppo_iterations=2, ppo_epochs=1
-)
+_STAGE = TrainConfig(hidden=8, rollout_episodes=4, exam_episodes=2, episode_seconds=1.0, ppo_iterations=2, ppo_epochs=1)
 
 
 def _scripted_bytes(env: movementstage.MovementEnvironment, state: Any) -> bytes:

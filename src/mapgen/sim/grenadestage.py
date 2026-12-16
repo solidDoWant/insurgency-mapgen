@@ -41,6 +41,7 @@ from mapgen.sim.grenadeenv import GEOMETRIES, GRENADES, Action, Episode, scripte
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.trainer import (
     ORDER_FEATURES,
+    STAGE_CLONING,
     TrainConfig,
     Trainer,
     _State,
@@ -126,7 +127,10 @@ class GrenadeEnvironment:
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
             self.trainer = Trainer(
-                Path(folder), lr_decay=config.grenade_lr_decay_iterations, stage_name=LEVEL0_GRENADES.name
+                Path(folder),
+                lr_decay=config.grenade_lr_decay_iterations,
+                stage_name=LEVEL0_GRENADES.name,
+                cloning=STAGE_CLONING,
             )
         self.train_config: Level0Config = replace(self.trainer.env, batch=config.rollout_episodes, holdout=False)
         self.head = ThrowHead(config.hidden)
@@ -238,7 +242,7 @@ class GrenadeEnvironment:
             level0 = self.trainer.params_from_bytes(checkpoint)
         params = {"level0": level0, "throw": self._fresh_head()}
         opt_state = self.optimizer.init(params["throw"])
-        for index in range(self.config.bc_steps):
+        for index in range(self.trainer.cloning.steps):
             ep = self._episodes(self.warm_start_seed + index, self.train_config)
             target = from_action(scripted_policy(ep, 0))
             params, opt_state = self._clone(params, opt_state, jnp.asarray(features(ep, self.config.orders)), target)

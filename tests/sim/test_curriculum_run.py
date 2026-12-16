@@ -38,10 +38,7 @@ CONFIG = """\
 curriculum: level0
 continue_after_cap: true
 hidden: 16
-bc_steps: 4
-bc_episodes: 2
-bc_batch: 16
-ppo_iterations: 2
+ppo_iterations: 6
 aim_iterations: 4
 shoot_iterations: 4
 positional_iterations: 4

@@ -65,7 +65,7 @@ def test_the_exam_is_the_same_bytes_twice() -> None:
 
 def _environment() -> shootstage.MoveAndShootEnvironment:
     config = TrainConfig(
-        hidden=8, rollout_episodes=8, exam_episodes=8, episode_seconds=1.0, bc_steps=1, ppo_iterations=2, ppo_epochs=1
+        hidden=8, rollout_episodes=8, exam_episodes=8, episode_seconds=1.0, ppo_iterations=2, ppo_epochs=1
     )
     return shootstage.MoveAndShootEnvironment(config)
 

@@ -168,9 +168,11 @@ def test_the_exam_rules_match_the_declared_pass_rule() -> None:
     assert set(curriculum.THROW_KINDS) == {"frag_open", "frag_over", "smoke_open", "smoke_over"}
 
 
-def _environment(bc_steps: int = 2, hidden: int = 8) -> grenadestage.GrenadeEnvironment:
-    config = TrainConfig(hidden=hidden, rollout_episodes=8, exam_episodes=8, bc_steps=bc_steps, ppo_iterations=2)
+def _environment(cloning_steps: int | None = None, hidden: int = 8) -> grenadestage.GrenadeEnvironment:
+    config = TrainConfig(hidden=hidden, rollout_episodes=8, exam_episodes=8, ppo_iterations=2)
     env = grenadestage.GrenadeEnvironment(config)
+    if cloning_steps is not None:
+        env.trainer.cloning = replace(env.trainer.cloning, steps=cloning_steps)
     env.train_config = replace(_config(FLOOR, WALL), batch=8)
     return env
 
@@ -203,7 +205,7 @@ def test_a_level0_checkpoint_keeps_every_weight_it_has_and_training_never_change
 
 def test_behaviour_cloning_brings_the_network_to_the_scripted_throw() -> None:
     # Enough steps that the bound does not hang on the random start of the frozen level-0 trunk.
-    env = _environment(bc_steps=600, hidden=16)
+    env = _environment(cloning_steps=600, hidden=16)
     state = env.start(None)
     ep = env._episodes(5, env.train_config)
     learned = env._greedy(state.params, jnp.asarray(grenadestage.features(ep)))

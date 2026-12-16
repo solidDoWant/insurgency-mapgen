@@ -9,9 +9,7 @@ import numpy as np
 from mapgen.sim import aimexam, aimstage
 from mapgen.sim.trainer import TrainConfig
 
-CONFIG = TrainConfig(
-    hidden=8, rollout_episodes=8, exam_episodes=8, episode_seconds=1.0, bc_steps=1, ppo_iterations=2, ppo_epochs=1
-)
+CONFIG = TrainConfig(hidden=8, rollout_episodes=8, exam_episodes=8, episode_seconds=1.0, ppo_iterations=2, ppo_epochs=1)
 
 
 def test_the_compiled_reset_draws_the_episodes_of_the_eager_reset() -> None:

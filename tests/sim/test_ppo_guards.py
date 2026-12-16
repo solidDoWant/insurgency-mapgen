@@ -13,9 +13,6 @@ from mapgen.sim import trainer
 BASE: dict[str, Any] = {
     "seed": 3,
     "hidden": 8,
-    "bc_steps": 10,
-    "bc_episodes": 4,
-    "bc_batch": 32,
     "ppo_iterations": 10,
     "rollout_episodes": 4,
     "ppo_epochs": 4,
@@ -54,7 +51,7 @@ def _run(base: Path, name: str, **settings: Any) -> tuple[Path, list[dict[str, A
 
 
 def _largest_difference(first: Path, second: Path) -> float:
-    a, b = trainer.Trainer(first).load_params(11), trainer.Trainer(second).load_params(11)
+    a, b = trainer.Trainer(first).load_params(1), trainer.Trainer(second).load_params(1)
     return max(
         float(np.max(np.abs(np.asarray(x) - np.asarray(y))))
         for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b), strict=True)
@@ -89,9 +86,9 @@ def test_a_stopped_update_leaves_the_parameters_of_its_last_epoch(tmp_path: Path
 
 def test_the_learning_rate_falls_linearly_and_then_holds(tmp_path: Path) -> None:
     _, lines = _run(tmp_path, "run", ppo_learning_rate=4e-4, ppo_lr_decay_iterations=8, ppo_lr_final_fraction=0.25)
-    # The line of step N is the PPO iteration N - bc_steps - 1, counted from 0.
+    # The line of step N is the PPO iteration N - 1, counted from 0.
     # The log rounds to six decimal places.
-    rates = {line["step"] - 11: line["learning_rate"] for line in lines}
+    rates = {line["step"] - 1: line["learning_rate"] for line in lines}
     assert rates[0] == pytest.approx(4e-4, abs=1e-6)
     assert rates[4] == pytest.approx(4e-4 * (1 - 0.75 * 4 / 8), abs=1e-6)
     assert rates[7] == pytest.approx(4e-4 * (1 - 0.75 * 7 / 8), abs=1e-6)

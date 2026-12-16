@@ -126,9 +126,6 @@ def test_the_aim_and_move_and_shoot_exams_report_the_fire_checks_with_orders() -
 
     config = TrainConfig(
         hidden=8,
-        bc_steps=1,
-        bc_episodes=4,
-        bc_batch=8,
         rollout_episodes=4,
         exam_episodes=4,
         episode_seconds=4.0,
