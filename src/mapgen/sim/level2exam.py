@@ -44,6 +44,7 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.sim.examcache import ScriptedReference, context_digest
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
 from mapgen.sim.level2deaths import DeathLog
 from mapgen.sim.level2env import (
@@ -275,6 +276,7 @@ def run(
     budget_ms: float = DEFAULT_BUDGET_MS,
     config: Level2Config | None = None,
     benchmark: Callable[[SimMap], CommanderPolicy] | None = None,
+    reference: ScriptedReference | None = None,
 ) -> dict[str, Any]:
     """Sit `policy` on every cell of the hold-out `maps` and compare it with the benchmark commander.
 
@@ -282,6 +284,9 @@ def run(
     the config's encoding (`Level2Config.contract`).
 
     A policy that reads map tables (a learned commander) is given as `policy_for`, which builds it for each map.
+
+    With a `reference`, the default scripted benchmark's results are kept on it, keyed by the maps, rounds,
+    seconds, seed and config, so a later exam of the same setup plays no benchmark cell.
 
     `inference_p99_ms` is p99 per tick from the inference benchmark of the checkpoint under test.
     """
@@ -293,14 +298,18 @@ def run(
     if not math.isfinite(inference_p99_ms) or inference_p99_ms < 0.0:
         raise ExamError("inference_p99_ms must be a finite time of at least 0")
     config = replace(config or Level2Config(stage=LEVEL2_STAGES[stage_index]), rounds=rounds, time_limit=seconds)
+    default_benchmark = benchmark is None
     if benchmark is None:
         benchmark = functools.partial(scripted_commander, contract=config.contract)
     # The diagnostic needs the sighting events, so it runs only under the level contract.
     deaths = DeathLog() if config.contract else None
-    results = {
-        "policy": _results(build, maps, config, seed, deaths),
-        "benchmark": _results(functools.cache(benchmark), maps, config, seed),
-    }
+
+    def play_benchmark() -> dict[str, Any]:
+        return _results(functools.cache(benchmark), maps, config, seed)
+
+    key = context_digest(sorted(maps), rounds, seconds, seed, config) if default_benchmark else None
+    scored = play_benchmark() if reference is None or key is None else reference.get(key, play_benchmark)
+    results = {"policy": _results(build, maps, config, seed, deaths), "benchmark": scored}
     rules = pass_rules(results["policy"], results["benchmark"], inference_p99_ms, budget_ms)
     report: dict[str, Any] = {
         "schema": SCHEMA_NAME,

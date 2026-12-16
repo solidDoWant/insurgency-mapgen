@@ -41,6 +41,7 @@ from flax import serialization
 
 from mapgen.sim import fingerprint, level2exam
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
+from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
 from mapgen.sim.jaxscripted import AttackTables
 from mapgen.sim.level2env import (
@@ -336,6 +337,7 @@ class Level2Environment:
     """A `StageEnvironment` for one level-2 stage."""
 
     def __init__(self, config: TrainConfig, run_dir: Path, index: int) -> None:
+        self._scripted = ScriptedReference()
         self.config, self.run_dir, self.index = config, run_dir, index
         if config.corpus is not None and not (config.level2_train_maps or config.level2_holdout_maps):
             train, hold = _stock_paths(Path(config.corpus))
@@ -614,6 +616,7 @@ class Level2Environment:
             seconds=c.level2_exam_seconds,
             seed=c.exam_seed,
             config=replace(self.env, attackers=c.level2_attackers, defenders=c.level2_defenders),
+            reference=self._scripted,
         )
         level2exam.write(report, self.run_dir)
         if self.stage.features.objectives != "none":

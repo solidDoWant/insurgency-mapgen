@@ -12,6 +12,7 @@ import jax
 import pytest
 
 from mapgen.sim import level2exam
+from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
 from mapgen.sim.jaxcache import drain_compiles
 from mapgen.sim.level2env import (
@@ -211,3 +212,39 @@ def test_a_cell_with_other_server_settings_compiles_nothing() -> None:
     drain_compiles()
     level2exam.play_cell(sim, config, commander, ("strong", "mid", other), 3)
     assert drain_compiles() == {}
+
+
+def test_a_second_exam_of_the_same_setup_plays_no_benchmark_cell(monkeypatch: pytest.MonkeyPatch) -> None:
+    sim = _sim()
+    played: list[int] = []
+    real = level2exam.play_cell
+
+    def spy(*args: Any, **kwargs: Any) -> dict[str, float]:
+        played.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(level2exam, "play_cell", spy)
+    reference = ScriptedReference()
+    cells = len(level2exam.cells(dataclasses.replace(CONFIG, rounds=1, time_limit=5.0)))
+
+    def sit(seed: int) -> dict[str, Any]:
+        return level2exam.run(
+            scripted_commander(sim),
+            maps={"fixture_checkpoint": sim},
+            inference_p99_ms=BUDGET_OK,
+            rounds=1,
+            seconds=5.0,
+            seed=seed,
+            config=CONFIG,
+            reference=reference,
+        )
+
+    first = sit(7)
+    assert len(played) == 2 * cells
+    played.clear()
+    second = sit(7)
+    assert len(played) == cells
+    assert second["results"]["benchmark"] == first["results"]["benchmark"]
+    played.clear()
+    sit(8)
+    assert len(played) == 2 * cells
