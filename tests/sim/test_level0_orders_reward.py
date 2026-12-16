@@ -14,7 +14,7 @@ from mapgen.sim.curriculum import (
     LEVEL0_POSITIONAL,
     TACTIC_TERMS,
 )
-from mapgen.sim.grenadeenv import OPEN, scripted_policy
+from mapgen.sim.grenadeenv import OPEN, aimed
 from mapgen.sim.level0env import Level0Config, Level0EnvError, rollout
 from mapgen.sim.trainer import TrainConfig, stage_reward_weights
 from tests.sim.test_grenadeexam import FLOOR, _config, _episode
@@ -60,8 +60,8 @@ def test_time_in_the_targets_sight_costs_nothing_with_orders_and_is_still_report
 def test_seconds_on_the_ground_cost_nothing_and_are_still_reported() -> None:
     config = _config(FLOOR)
     ep = _episode(config, OPEN, 0, 1)
-    before = grenadeenv.throw(ep, scripted_policy(ep, 0), config)
-    after = grenadeenv.throw(ep, scripted_policy(ep, 0), replace(config, orders=True))
+    before = grenadeenv.throw(ep, aimed(ep, 0), config)
+    after = grenadeenv.throw(ep, aimed(ep, 0), replace(config, orders=True))
     assert float(before.dwell[0]) > 0.0
     assert float(after.dwell[0]) == float(before.dwell[0])
     damage = max(1.0 - float(after.error[0]) / grenadeenv.SCORE_RADIUS, 0.0)

@@ -188,7 +188,7 @@ The audit of every reward term:
 | 0 | `pickup_done` (the ordered item picked up) | `level0env.py`, `REWARD_TERMS` | outcome | kept |
 | 0 | `taken` (health the target's rounds take, per full health) | `level0env.py`, `REWARD_TERMS` | outcome | new; only with `target_fires`; `reward_taken` |
 | 0 | grenade blast damage at the target | `grenadeenv.py`, `throw` | outcome | kept |
-| 0 | grenade dwell cost (seconds on the ground) | `grenadeenv.py`, `throw` | process | removed |
+| 0 | grenade dwell cost (seconds on the ground) | `grenadeenv.py`, `throw` | process | removed; the target runs off a grenade that lies longer than the measured reaction time (`grenade_reaction.py`), so a long dwell misses |
 | 1 | `dealt`, `taken`, `teammates` (damage) | `level1trainer.py`, `Rewards` | outcome | kept |
 | 1 | `goal`, `time`, `urgency_time` (time scaled by the order's urgency) | `level1trainer.py`, `Rewards` | outcome | kept |
 | 1 | `utility_done` (the ordered grenade went off in its area) | `level1trainer.py`, `Rewards` | outcome | kept |
