@@ -100,8 +100,11 @@ def _level1_env(bsp: Path) -> Any:
 
 
 def _prepare_level1_round(bsp: Path) -> Callable[[], float]:
+    # An env plays its rounds once, so each repetition gets a fresh one, built here and not timed (the first is the warm-up).
+    envs = [_level1_env(bsp) for _ in range(REPETITIONS + 1)]
+
     def play() -> float:
-        env = _level1_env(bsp)
+        env = envs.pop()
         env.play(None, seconds=ROUND_SECONDS)
         return float(env.time)
 
@@ -118,8 +121,10 @@ def _level2_env(bsp: Path) -> Any:
 def _prepare_level2_game(bsp: Path) -> Callable[[], float]:
     from mapgen.sim.level2env import scripted_commander  # noqa: PLC0415
 
+    envs = [_level2_env(bsp) for _ in range(REPETITIONS + 1)]
+
     def play() -> float:
-        env = _level2_env(bsp)
+        env = envs.pop()
         env.play(scripted_commander(env.sim_map), seconds=GAME_SECONDS)
         return float(env.time)
 
