@@ -35,7 +35,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_memory_stats, process_memory_bytes
 from mapgen.sim import setuptiming, startup
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.explosives import ExplosiveTables, cached_tables
+from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.heartbeat import FINISHED, Heartbeat, write_bytes_atomic
 from mapgen.sim.hullfield import HullField
@@ -60,7 +60,7 @@ from mapgen.sim.level1trainer import (
     TrainResult,
     train,
 )
-from mapgen.sim.map import SimMap, sim_cache_dir
+from mapgen.sim.map import SimMap
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import STOCK_MAPS, Region, RegionSource, sample_regions, shared_sources
 from mapgen.sim.trainer import TIMING_NAME, TrainConfig, TrainerError, prepare_run, read_config
@@ -233,7 +233,7 @@ def explosive_tables_for(level1: Level1Config, regions: list[tuple[SimMap, Regio
     def tables_for(sim: SimMap) -> ExplosiveTables:
         if id(sim) not in tables:
             with startup.step("explosive_tables", sim.map_name):
-                tables[id(sim)] = cached_tables(sim, meshes[id(sim)] or _NO_MESH, tables_cache_dir())
+                tables[id(sim)] = build_tables(sim, meshes[id(sim)] or _NO_MESH)
         return tables[id(sim)]
 
     return tables_for
@@ -272,11 +272,6 @@ def _check_level0(run_dir: Path, level1: Mapping[str, Any]) -> LiveLevel0 | None
         raise
     record_level0(run_dir, pinned)
     return pinned_plug(pinned)
-
-
-def tables_cache_dir() -> Path:
-    """Where the explosive tables of the region maps are kept between runs."""
-    return sim_cache_dir() / "explosive-tables"
 
 
 def train_level1(run_dir: Path, *, config: Path | None = None, stop: threading.Event | None = None) -> TrainResult:

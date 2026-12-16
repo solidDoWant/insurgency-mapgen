@@ -50,6 +50,7 @@ from typing import Any, Final, Literal, NamedTuple
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.sim import startup
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.elo import BENCHMARK_NAME, EloPool
 from mapgen.sim.explosives import ExplosiveTables
@@ -462,7 +463,10 @@ def play_cell(
     rounds = config.rounds
     points = kills = deaths = 0.0
     played = 0
-    for group in range(math.ceil(games / (2 * rounds))):
+    groups = math.ceil(games / (2 * rounds))
+    ticker = startup.Ticker("games played")
+    for group in range(groups):
+        ticker(played, groups * 2 * rounds)
         sim_map, tasks, group_seed = group_inputs(regions, config, group, seed)
         learners, opponents = config.team_sizes()
         extra: dict[str, Any] = {}

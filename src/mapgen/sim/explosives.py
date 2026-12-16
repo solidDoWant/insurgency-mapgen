@@ -20,8 +20,6 @@ The tables are written beside the map files as `<map>.simexp.npy`. The explosive
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -226,48 +224,6 @@ def build_tables(sim: SimMap, mesh: CollisionMesh, values: Mapping[str, object] 
     )
 
 
-def tables_key(sim: SimMap, mesh: CollisionMesh, values: Mapping[str, object] | None = None) -> str:
-    """A hash of everything `build_tables` reads: the areas (ids, centres, eye heights), both visibility matrices,
-    every array of the collision mesh, the theater values and the source of this module (so a changed rule makes
-    a new key)."""
-    document = theater_values.load() if values is None else values
-    h = hashlib.sha256()
-    h.update(json.dumps(document, sort_keys=True, default=str).encode())
-    h.update(Path(__file__).read_bytes())
-    h.update(repr(sim.nav_sha256).encode())
-    for area in sim.areas:
-        h.update(repr((area.id, [float(x) for x in area.center], float(eye_height(area)))).encode())
-    for matrix in (sim.visibility, sim.ray_visibility):
-        h.update(b"-" if matrix is None else np.ascontiguousarray(matrix).tobytes())
-    for array in (mesh.vertices, mesh.faces, mesh.prop_faces, mesh.clip_faces, mesh.sheet_faces, mesh.no_floor_faces):
-        h.update(
-            b"-" if array is None else f"{array.dtype}{array.shape}".encode() + np.ascontiguousarray(array).tobytes()
-        )
-    return h.hexdigest()
-
-
-def cached_tables(sim: SimMap, mesh: CollisionMesh, cache: Path | None) -> ExplosiveTables:
-    """`build_tables`, kept as `<cache>/<key>.simexp.npy` (see `tables_key`) and read from there when it exists. A
-    file that cannot be read is built again; a cache folder that cannot be written is skipped."""
-    if cache is None:
-        return build_tables(sim, mesh)
-    path = cache / f"{tables_key(sim, mesh)}{_SUFFIX}"
-    if path.is_file():
-        try:
-            return read_tables(path, sim)
-        except SimMapError:
-            pass
-    tables = build_tables(sim, mesh)
-    try:
-        cache.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(".tmp")
-        write_tables(tables, temporary)
-        temporary.replace(path)
-    except OSError:
-        pass
-    return tables
-
-
 def tables_path(map_path: Path) -> Path:
     """The `.npy` tables file that belongs to the simulator map JSON file at `map_path`."""
     name = map_path.name.removesuffix(".simmap.json") if map_path.name.endswith(".simmap.json") else map_path.stem
@@ -334,11 +290,9 @@ __all__ = [
     "blast_exposure",
     "blast_radii",
     "build_tables",
-    "cached_tables",
     "explosive_facts",
     "fire_radii",
     "read_tables",
-    "tables_key",
     "tables_path",
     "throw_reach",
     "throw_speed",
