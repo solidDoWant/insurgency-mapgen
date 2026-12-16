@@ -159,3 +159,26 @@ The input times of levels 1 and 2 are the simulator's Python and JAX builders (`
 - For the level-1 and level-2 input builders (host code): `function_calls_per_call` and the top functions by own time, from `cProfile`.
 
 The timings change from machine to machine. The other fields (levels, team size, threads, schema) do not.
+
+## The perf gate
+
+`mapgen sim perf` times each sim path on a small, fixed workload and prints a table of rates. Run it on the host to compare machines (for example the CI runner and the RTX 4090). It needs a checkout, because it plays the fixture map in `tests/fixtures/`.
+
+| Benchmark | Workload | Unit |
+| --- | --- | --- |
+| `level0_env` | one scripted rollout of 8 episodes of 1 s | env steps/s |
+| `level1_round` | one 3 s level-1 round with the scripted policy | game seconds/s |
+| `level2_game` | one 6 s level-2 game with the scripted commander | game seconds/s |
+| `warm_check` | the games of the level-1 warm-start gate (`play_cell` on a region map, scripted policy in the warm start's place) | games/s |
+| `level0_exam` | one cell of the level-0 exam (mixed setting) | cells/s |
+| `level1_exam` | one cell of the level-1 exam (`play_cell`, no Elo) | games/s |
+| `level2_exam` | one cell of the level-2 exam (`play_cell`, first cross cell) | cells/s |
+
+Each benchmark plays its workload once to compile (not timed), then 3 times. The rate is the median of the 3. `--only NAME` runs one benchmark; `--out FILE` writes the rates as JSON (`sim_perf_bench`).
+
+The CI stage `perf` is its own stage. It passes `--history` and fails when a rate:
+
+- is below its budget in `perf-budgets.json` (a benchmark with no budget has only the next check), or
+- is more than 25% below master's rate: the median of the last 5 master rates. With no saved master rate yet, only the budget applies.
+
+A master run saves its rates to `perf/history.json` in the CI cache when the gate passes (`--save-history`), the same way as the compile counts. A pull request run only reads it. The decision logic is `mapgen.sim.perfgate`. Do not run the stage again to beat noise.

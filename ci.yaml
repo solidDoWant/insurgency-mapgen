@@ -428,6 +428,27 @@ stages:
       - "src/**"
       - "tests/**"
       - "uv.lock"
+  perf:
+    # Fixed-size benchmarks of each sim path (`mapgen sim perf`): each runs 3 times and the gate compares the median rate
+    # with the budgets in perf-budgets.json and with the median of the last 5 master runs, saved in the golden cache
+    # (`perf/history.json`, beside the compile counts). The rates are wall-clock, so the stage runs on its own: it
+    # must not queue behind or beside heavy stages more than the others do. A master run saves its rates when the gate passes.
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-perf JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/perf" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PERF_ARGS="--history $(uv cache dir)/perf/history.json --save-history --out perf-report.json" timeout -s INT -k 10 1200 make perf
+    run-pull-request: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-perf JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/perf" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PERF_ARGS="--history $(uv cache dir)/perf/history.json --out perf-report.json" timeout -s INT -k 10 1200 make perf
+    paths:
+      - ".tekton/chart-push.yaml"
+      - ".tekton/engine-check.yaml"
+      - ".tekton/pull-request.yaml"
+      - ".tekton/push.yaml"
+      - "Makefile"
+      - "ci.yaml"
+      - "flake.lock"
+      - "flake.nix"
+      - "packages/**"
+      - "perf-budgets.json"
+      - "pyproject.toml"
+      - "src/**"
+      - "uv.lock"
   scripts:
     # The agent, CI and check scripts' tests; they don't use the mapgen venv.
     run: MAPGEN_HULL_LINK_WORKERS=1 make test-scripts
