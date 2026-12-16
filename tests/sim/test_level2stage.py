@@ -196,6 +196,7 @@ def _one_step(tmp_path: Path, name: str, **extra: Any) -> tuple[bytes, str]:
     run = tmp_path / name
     config = _config(tmp_path, **extra).model_copy(update={"rollout_episodes": 4, "ppo_minibatches": 1})
     stage = environments(config, run)[LEVEL2[0].name]
+    assert isinstance(stage, Level2Environment)
     try:
         state = stage.step(stage.start(None), 0)
     finally:
@@ -242,6 +243,7 @@ def test_a_rollout_worker_is_pinned_to_the_cpu(tmp_path: Path) -> None:
 def test_closing_a_stage_stops_its_rollout_workers(tmp_path: Path) -> None:
     config = _config(tmp_path, rollout_workers=2).model_copy(update={"rollout_episodes": 2, "ppo_minibatches": 1})
     stage = environments(config, tmp_path / "close")[LEVEL2[0].name]
+    assert isinstance(stage, Level2Environment)
     stage.step(stage.start(None), 0)
     pool = stage._pool
     workers = list(pool._pool)
