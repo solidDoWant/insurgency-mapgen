@@ -412,6 +412,9 @@ class TrainConfig(BaseModel):
     # PPO: iterations, episodes per iteration, full-batch updates per iteration.
     ppo_iterations: int = Field(default=100, ge=0)
     rollout_episodes: int = Field(default=64, ge=1)
+    # Level-2 PPO plays the episodes of an iteration in this many forked processes (1 plays them in turn); the
+    # result does not depend on it.
+    rollout_workers: int = Field(default=1, ge=1)
     ppo_epochs: int = Field(default=4, ge=1)
     # Each update sums the gradient over slices of this many episodes of the rollout, one slice at a time: the
     # update's memory then does not grow with the episode count, and the result is the full-batch gradient up to

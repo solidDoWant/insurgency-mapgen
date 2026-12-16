@@ -187,3 +187,36 @@ def test_a_level2_checkpoint_gets_a_fingerprint_that_names_the_token_width(tmp_p
     assert found["layout"]["guns"] is False
     assert found["layout"]["observation"]["token"] == TOKEN
     assert found["layout"]["input_width"] == TOKEN
+
+
+def _one_step(tmp_path: Path, name: str, **extra: Any) -> tuple[bytes, str]:
+    run = tmp_path / name
+    config = _config(tmp_path, **extra).model_copy(update={"rollout_episodes": 4, "ppo_minibatches": 1})
+    stage = environments(config, run)[LEVEL2[0].name]
+    state = stage.step(stage.start(None), 0)
+    return stage.save(state), (run / "metrics.jsonl").read_text()
+
+
+def test_forked_rollout_workers_give_the_result_of_one_process(tmp_path: Path) -> None:
+    serial = _one_step(tmp_path, "serial")
+    forked = _one_step(tmp_path, "forked", rollout_workers=2)
+    assert serial[1] == forked[1]
+    assert serial[0] == forked[0]
+
+
+def test_a_progress_line_prints_inside_the_iteration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("mapgen.sim.level2stage.PROGRESS_SECONDS", 0.0)
+    _one_step(tmp_path, "progress")
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "episodes" in ln]
+    assert [ln.split(": ")[1].split(" ")[0] for ln in lines] == ["1/4", "2/4", "3/4", "4/4"]
+
+
+def test_environments_of_one_map_share_its_tables() -> None:
+    sim = load_sim_map(FIXTURE / "fixture_checkpoint.bsp")
+    config = Level2Config(attackers=3, defenders=3, rounds=1, time_limit=4.0)
+    one, two = Level2Env(sim, config, 1), Level2Env(sim, config, 2)
+    assert one.tables is two.tables
+    assert one._walk_graph is two._walk_graph
+    assert one._walk_to(one.sim_map.areas[0].id) is two._walk_to(one.sim_map.areas[0].id)
