@@ -27,7 +27,7 @@ import multiprocessing
 import sys
 import time
 from collections.abc import Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
@@ -60,6 +60,8 @@ RESULTS_NAME: Final = "level1_team_exam.json"
 DEFAULT_WINDOW_SECONDS: Final = 5.0
 DEFAULT_GAMES: Final = 192
 DEFAULT_REGIONS: Final = 8
+# How often a pooled run says it is alive while no game finishes (the workers start and compile first).
+HEARTBEAT_SECONDS: Final = 20.0
 
 
 @dataclass
@@ -278,6 +280,7 @@ def _init_worker(shipped: Shipped) -> None:
     from mapgen.sim.level1run import _NO_MESH  # noqa: PLC0415
     from mapgen.sim.level1trainer import policy_factory  # noqa: PLC0415
 
+    started = time.monotonic()
     tables: dict[int, ExplosiveTables] = {}
 
     def tables_for(sim: SimMap) -> ExplosiveTables | None:
@@ -285,11 +288,18 @@ def _init_worker(shipped: Shipped) -> None:
             return None
         if id(sim) not in tables:
             mesh = shipped.meshes[[id(r) for r in shipped.regions].index(id(sim))]
+            built = time.monotonic()
             tables[id(sim)] = build_tables(sim, mesh or _NO_MESH)
+            print(
+                f"team exam: worker built explosive tables in {time.monotonic() - built:.1f} s",
+                file=sys.stderr,
+                flush=True,
+            )
         return tables[id(sim)]
 
     _worker["shipped"] = shipped
     _worker["tables_for"] = tables_for
+    print(f"team exam: worker ready after {time.monotonic() - started:.1f} s", file=sys.stderr, flush=True)
     _worker["policy"] = (
         level1exam.scripted_benchmark if shipped.params is None else policy_factory(shipped.params, shipped.net)
     )
@@ -331,10 +341,24 @@ def _play_pooled(
         mp_context=multiprocessing.get_context("spawn"),
         initializer=functools.partial(_init_worker, shipped),
     ) as pool:
+        print(
+            f"team exam: starting {min(workers, len(jobs))} workers (each imports JAX first)",
+            file=sys.stderr,
+            flush=True,
+        )
         futures = {pool.submit(_play_task, job): number for number, job in enumerate(jobs)}
-        for future in as_completed(futures):
-            played[futures[future]] = future.result()
-            progress.done()
+        waiting = set(futures)
+        while waiting:
+            finished, waiting = wait(waiting, timeout=HEARTBEAT_SECONDS, return_when=FIRST_COMPLETED)
+            if not finished:
+                print(
+                    f"team exam: still working, {progress.finished}/{progress.total} games done",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            for future in sorted(finished, key=futures.__getitem__):
+                played[futures[future]] = future.result()
+                progress.done()
     return played
 
 
