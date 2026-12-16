@@ -13,6 +13,7 @@ from mapgen.sim.curriculum import (
     MIN_RATE_EPISODES,
     movement_stage,
 )
+from mapgen.sim.trainer import TrainConfig
 
 
 def _exam(policy: float, scripted: float, extra: dict[str, float] | None = None) -> dict[str, Any]:
@@ -51,14 +52,22 @@ def test_rate_rule_with_fewer_episodes_than_the_minimum_is_reported_as_too_few()
     assert next(r for r in results if r["metric"] == "reach_rate_flat")["status"] == "not_measured"
 
 
-def test_every_rate_rule_of_level0_has_a_count_key_and_the_minimum() -> None:
+def test_every_rule_judging_a_share_of_episodes_has_the_minimum() -> None:
     for stage in LEVEL0:
         for rule in stage.rules:
-            if "rate" in rule.metric or rule.metric.startswith("success_"):
-                if rule.unused:
-                    continue
+            if rule.unused or rule.reference == "value":
+                continue
+            if "rate" in rule.metric or rule.metric.startswith("success_") or rule.metric == "fire_on_target":
                 assert rule.count_key is not None, (stage.name, rule.metric)
                 assert rule.min_count >= MIN_RATE_EPISODES, (stage.name, rule.metric)
+            # Whatever the name, a rule with a count of its own kind (not a 0/1 flag) needs the minimum.
+            counts_episodes = rule.count_key is not None and rule.count_key.startswith(("episodes_", "fire_"))
+            if counts_episodes and "health" not in rule.metric and not rule.metric.startswith(("error", "dwell")):
+                assert rule.min_count >= MIN_RATE_EPISODES, (stage.name, rule.metric)
+
+
+def test_the_default_exam_size_meets_the_rate_minimum() -> None:
+    assert TrainConfig().exam_episodes >= MIN_RATE_EPISODES
 
 
 def test_aim_kind_rule_is_not_judged_on_too_few_episodes() -> None:

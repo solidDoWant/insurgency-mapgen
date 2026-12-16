@@ -17,7 +17,7 @@ when all of these hold:
 
 - for every kind and setting, the hit rate is no more than `HIT_MARGIN` below the scripted benchmark's;
 - for every kind and setting, the time to first hit is at most `TIME_MARGIN` seconds above the benchmark's;
-- for every kind, the mixed-setting hit rate beats the warm start's;
+- for every kind, the mixed-setting hit rate beats the warm start's (not the curriculum's return rule);
 - for every kind, the hit rate never falls from low to mid to high skill;
 - for every kind, setting and range bucket, the reach rate is at least the benchmark's;
 - for every kind and setting, the mean path error is at most `PATH_MARGIN` units above the benchmark's.
@@ -380,6 +380,13 @@ def fire_on_target(trace: ViewTrace) -> float | None:
     if not chosen.any():
         return None
     return float(np.asarray(trace.hit)[chosen].mean())
+
+
+def fire_attempts(trace: ViewTrace) -> int:
+    """The shot attempts `fire_on_target` is the share of: the number that share is judged on."""
+    if trace.fire is None or trace.sight is None:
+        return 0
+    return int((np.asarray(trace.fire) & np.asarray(trace.sight) & np.asarray(trace.counted)).sum())
 
 
 def aim_scores(played: Rollout, config: Level0Config) -> dict[str, float]:

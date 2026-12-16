@@ -106,6 +106,7 @@ from mapgen.sim.curriculum import (
     LEVEL0_MOVEMENT,
     LEVEL0_POSITIONAL,
     LEVEL0_STAGE,
+    MIN_RATE_EPISODES,
     MOVEMENT_REWARD,
     POSITIONAL_SHOT_COST,
     POSITIONAL_TIME_COST,
@@ -564,7 +565,7 @@ class TrainConfig(BaseModel):
     # less memory held between checkpoints, more compile time.
     free_exam_programs: bool = False
     exam_seed: int = 7
-    exam_episodes: int = Field(default=32, ge=1)
+    exam_episodes: int = Field(default=MIN_RATE_EPISODES, ge=1)
     # The corpus folder: when set, the PPO steps and the exams play regions of the stock maps, and only the
     # behaviour-cloning warm-up plays micro-maps. Without it every step plays micro-maps.
     corpus: str | None = None
@@ -2298,6 +2299,7 @@ class Trainer:
             first = entry["holdout"]["policy"]
             entry["holdout"]["spread"] = {k: round(abs(first[k] - again[k]), 4) for k in sorted(first) if k in again}
         warm = next((e for e in exams if e["step"] == self.config.bc_steps), None)
+        # Information only: no pass rule reads it (the stage's return rule compares with the scripted controller).
         entry["improved_over_warm_start"] = (
             None
             if warm is None or state.step <= self.config.bc_steps

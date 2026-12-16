@@ -765,8 +765,9 @@ LEVEL0_MOVEMENT: Final = movement_stage()
 # The aim sub-stage is examined by target kind (`mapgen.sim.aimexam`). Its pass rule: on the hold-out maps the hit
 # rate of each kind (static, moving, above, below) is at least the better of the stop-and-aim benchmark's and the
 # walker's (a shortfall inside the exam's spread is a tie), the moving-target hit rate is better than the warm
-# start's, and the training return beats
-# the warm start. The full exam (`aimexam.run`) adds the skill sweep: low, mid and high skill never fall in hit rate,
+# start's, and the training return is at least the stop-and-aim benchmark's (the aim exam's scripted entry takes
+# every value but the hit rates from the stop-and-aim policy, `aimexam.hit_rate_benchmark`).
+# The full exam (`aimexam.run`) adds the skill sweep: low, mid and high skill never fall in hit rate,
 # the hit-rate bar is again the better of the two, and the time to first hit is at most 0.5 s longer than the
 # benchmark's.
 # The seconds the policy's mean time to first hit may exceed the scripted benchmark's.
@@ -798,9 +799,15 @@ _AIM_RULES: Final = (
     ),
     _PATH_RULE,
     *_REACH_RULES,
-    ExamRule("fire_on_target", "scripted", 0.0, count_key="fire_measured"),
+    ExamRule("fire_on_target", "scripted", 0.0, count_key="fire_attempts", min_count=MIN_RATE_EPISODES),
     ExamRule("hit_rate_in_sight_long", "scripted", 0.0, count_key="episodes_long", min_count=MIN_RATE_EPISODES),
-    ExamRule("time_to_first_hit_long", "scripted", -AIM_TIME_MARGIN, count_key="episodes_long"),
+    ExamRule(
+        "time_to_first_hit_long",
+        "scripted",
+        -AIM_TIME_MARGIN,
+        count_key="episodes_long",
+        min_count=MIN_RATE_EPISODES,
+    ),
 )
 LEVEL0_AIM: Final = _level0(
     "level0-2-aim",
@@ -836,7 +843,8 @@ LEVEL0_MOVE_AND_SHOOT: Final = _level0(
 # The positional sub-stage is examined by scenario (`mapgen.sim.positionalexam`): the bot starts in cover, the
 # target cannot see it, and the bot may peek, slice the corner or do neither. Its pass rule: on the hold-out maps the
 # hit rate of each kind is at least the scripted controller's and the seconds the bot spends in the target's
-# sight (the stand-in for damage taken) are at most its, and the training return beats the warm start. With
+# sight (the stand-in for damage taken) are at most its, and the training return is at least the scripted controller's.
+# With
 # orders on, a peek ordered with each hold at each gait must be carried out and leave the target's sight within a fixed
 # limit after the hold (`sight_after_hold_over_limit_<gait>` is 0, with no benchmark). The full exam
 # (`positionalexam.run`) adds the skill sweep: the hit rate never falls from low to mid to high skill.
@@ -953,7 +961,7 @@ POSITIONAL_TIME_COST: Final = MOVEMENT_REWARD["time"]
 # arc is clear; both found with the map's collision mesh) the share of throws that go off within 150 units of the
 # target is at least the scripted thrower's, the mean distance of the blast to the target is at most its
 # and the mean seconds the grenade lies on the ground before it goes off are at most its; and the return on the
-# training maps beats the warm start. A bank shot off a wall is left out: nobody has measured the bounce.
+# training maps is at least the scripted thrower's. A bank shot off a wall is left out: nobody has measured the bounce.
 THROW_GRENADES: Final = ("frag", "smoke")
 THROW_GEOMETRIES: Final = ("open", "over")
 THROW_KINDS: Final = tuple(f"{g}_{c}" for g in THROW_GRENADES for c in THROW_GEOMETRIES)

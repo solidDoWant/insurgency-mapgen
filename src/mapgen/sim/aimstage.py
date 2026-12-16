@@ -199,6 +199,7 @@ class AimEnvironment(Rehearsing):
             result["lead"] = round(lead, 4)
         on_target = aimexam.fire_on_target(trace)
         result["fire_measured"] = 0.0 if on_target is None else 1.0
+        result["fire_attempts"] = float(aimexam.fire_attempts(trace))
         if on_target is not None:
             result["fire_on_target"] = round(on_target, 4)
         return aimexam.aim_scores(played, env)

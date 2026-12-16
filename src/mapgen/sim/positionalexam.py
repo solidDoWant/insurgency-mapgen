@@ -23,7 +23,7 @@ exposed seconds. The stage passes when all of these hold:
 
 - for every kind and setting, the hit rate is no more than `HIT_MARGIN` below the benchmark's;
 - for every kind and setting, the exposed seconds are at most `EXPOSURE_MARGIN` above the benchmark's;
-- for every kind, the mixed-setting hit rate beats the warm start's;
+- for every kind, the mixed-setting hit rate beats the warm start's (not the curriculum's return rule);
 - for every kind, the hit rate never falls from low to mid to high skill;
 - for every gait and ordered hold, the seconds the target sees the bot after the hold ends are at most `sight_limit`
   (no comparison to a benchmark).

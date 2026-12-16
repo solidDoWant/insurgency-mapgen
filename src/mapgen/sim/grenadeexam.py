@@ -8,7 +8,7 @@ lay on the ground before it went off and the mean return. The stage passes when 
 - for every kind and geometry, the success rate is no more than `SUCCESS_MARGIN` below the scripted benchmark's;
 - for every kind and geometry, the landing error is at most `ERROR_MARGIN` units above the benchmark's;
 - for every kind and geometry, the seconds on the ground are at most `DWELL_MARGIN` above the benchmark's;
-- for every kind and geometry, the return beats the warm start's;
+- for every kind and geometry, the return beats the warm start's (not the curriculum's return rule);
 - the level 0 behind the order rules passes every throw, reload and draw-time check of `mapgen.sim.grenadeconflicts`
   (the draw time is an interim stand-in until the weapon's is measured).
 """
