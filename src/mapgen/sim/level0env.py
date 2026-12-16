@@ -3341,13 +3341,15 @@ def _with_placed_defaults(state: Level0State, config: Level0Config) -> Level0Sta
 
 def _route_ordered(state: Level0State, progress: Any, route_at: Any, position: Any) -> Any:
     """One episode's order, when the episode issues its order along the route (`route_order`), with its move point
-    in the route's next area after the one the bot at `position` stands in (`route_ahead`, searched from the later of
-    the waypoint `progress` and the route place `route_at`), else as it is. The point moves on as soon as the bot
-    enters that area, not when it comes within `REACHED` of a centre: a bot steered to each centre in turn would
-    brake at every one, and one heading for the foot area's centre would not face the ladder it is to mount."""
+    in the route's next area after the one the bot at `position` stands in (`route_ahead`, searched from the route
+    place `route_at`), else as it is. The point moves on as soon as the bot enters that area, not when it comes
+    within `REACHED` of a centre: a bot steered to each centre in turn would brake at every one, and one heading for
+    the foot area's centre would not face the ladder it is to mount. The search does not start at the waypoint
+    `progress`: on a route into a dead end and back, the waypoint at the start's centre is already in the dead end, and
+    a search from it would find the start area's later visit and skip the dead end, where the goal can lie."""
     if state.route_order is None:
         return state.order
-    index = progress if route_at is None else jnp.maximum(progress, route_at)
+    index = progress if route_at is None else route_at
     ahead = route_ahead(episode_centers(state), state.area_count, state.route, index, position)
     point = jnp.where(state.route_order, ahead, state.order.move_point)
     return state.order._replace(move_point=point)
