@@ -141,6 +141,7 @@ from mapgen.sim.regions import (
     shared_sources,
     training_ladder_total,
 )
+from mapgen.sim.removedkeys import reject_removed_keys
 from mapgen.sim.settings import DEFAULT_KNOBS, HUMAN_AIM, HUMAN_LIMITS_VERSION_OFFSET, HUMAN_TURN
 from mapgen.sim.walls import outside_areas, wall_slices
 
@@ -363,6 +364,11 @@ DEFAULT_EPISODE_SECONDS: Final = 5.0
 
 RAY_STEP: Final = rays.STEP
 DEFAULT_RAY_STEP: Final = 32.0
+
+
+# The level-2 keys of the scripted-commander warm start, which no longer exists.
+REMOVED_LEVEL2_KEYS: Final = frozenset({"level2_warm_start_floor"})
+LEVEL2_WARM_START_REMOVED: Final = "the level-2 warm start was removed; level 2 starts from the initialized policy"
 
 
 class TrainConfig(BaseModel):
@@ -599,14 +605,19 @@ class TrainConfig(BaseModel):
     level2_exam_rounds: int = Field(default=4, ge=1)
     level2_exam_seconds: float = Field(default=60.0, gt=0)
     level2_iterations: int = Field(default=100, ge=1)
-    # The warm start must reach this share of the scripted commander's result on the training maps.
-    level2_warm_start_floor: float = Field(default=0.9, ge=0)
     # The level-1 run (`curriculum: level1`): the fields of `Level1Config` and `Level1TrainConfig` that a config may
     # set (`mapgen.sim.level1run`); the regions come from `corpus` or `region_files` as at level 0.
     level1: dict[str, Any] = Field(default_factory=dict)
     # The level-2 run (`curriculum: level2`): the lower levels it plays over, `level1` and `level0`, each `scripted` or
     # a mapping with the `path` and `sha256` of a checkpoint (`mapgen.sim.level2pin`).
     level2: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_removed_keys(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            reject_removed_keys(data, REMOVED_LEVEL2_KEYS, LEVEL2_WARM_START_REMOVED, ValueError)
+        return data
 
     @model_validator(mode="after")
     def _fire_mode_follows_crouch(self) -> TrainConfig:
