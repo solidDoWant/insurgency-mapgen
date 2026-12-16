@@ -33,7 +33,8 @@ SEEN = positionalexam.ROUTE_KINDS.index("route_seen") + len(positionalexam.KINDS
 # It moved again when the motor state gained `primitive_hold`, one more leaf the digest hashes.
 # It moved again when the state gained `picked` and `pickup_search` and the reward weights gained `pickup_done`:
 # more leaves, all zero or None with the switch off.
-MASTER_DRAW_DIGEST = "ff186435b9fb338f17b842b3880f4c14359af9928e1371ce7939750a5e0236bb"
+# It moved again when the reward weights gained `taken`: one more number (zero here) in every state's weights.
+MASTER_DRAW_DIGEST = "49a9576348fa978dea31e43c403bad418c849cf45be7f61215a506d2242960be"
 
 
 def _draw_digest(state: Level0State, obs: Observation) -> str:

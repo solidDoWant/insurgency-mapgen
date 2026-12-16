@@ -28,7 +28,7 @@ ALWAYS = ("tests/ci",)
 # Each worker imports JAX and holds a few hundred MiB; four fit the 4 GiB pull request pod beside the other stages.
 MAX_WORKERS = 4
 # Mirrors `not-code` in ci.yaml.
-NOT_CODE = ("*.md", "docs/**", ".claude/**", "LICENSE", ".github/renovate.json5", ".github/renovate/**", "spikes/**")
+NOT_CODE = ("*.md", "docs/**", ".claude/**", "LICENSE", ".github/renovate.json5", ".github/renovate/**")
 # Changes to these alter how CI runs, not what a test imports; `master` validates them.
 CONFIG_FILES = set(sc.ENVIRONMENT_FILES)
 

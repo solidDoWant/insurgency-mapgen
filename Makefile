@@ -29,7 +29,7 @@ PHASE ?= 1
 MAPS ?=
 
 # Shell scripts that shellcheck reads: everything under scripts/ and the
-# images' entrypoints. spikes/ is frozen and not linted.
+# images' entrypoints.
 SHELL_SCRIPTS = $$(git ls-files --cached --others --exclude-standard -- 'scripts/*.sh' 'scripts/**/*.sh' 'scripts/agents/sched-status' 'images/*/bin/*' 'trainer/*.sh')
 
 ##@ General
@@ -133,6 +133,7 @@ SIM_3_TESTS += tests/sim/test_screen.py
 SIM_3_TESTS += tests/sim/test_simdevice.py
 SIM_3_TESTS += tests/sim/test_stage_resume.py
 SIM_3_TESTS += tests/sim/test_step_together.py
+SIM_3_TESTS += tests/sim/test_level1games.py
 SIM_3_TESTS += tests/sim/test_walks.py
 SIM_4_TESTS :=
 SIM_4_TESTS += tests/build/test_puppet_brain.py
@@ -149,6 +150,7 @@ SIM_4_TESTS += tests/sim/test_jaxbatch.py
 SIM_4_TESTS += tests/sim/test_kit_reports.py
 SIM_4_TESTS += tests/sim/test_level0_knobs.py
 SIM_4_TESTS += tests/sim/test_level0env.py
+SIM_4_TESTS += tests/sim/test_level0env_target_fire.py
 SIM_4_TESTS += tests/sim/test_level0hook.py
 SIM_4_TESTS += tests/sim/test_level0io.py
 SIM_4_TESTS += tests/sim/test_level1_stages.py
@@ -179,6 +181,9 @@ SIM_5_TESTS += tests/sim/test_level0_launcher.py
 SIM_5_TESTS += tests/sim/test_level0_launcher_switch.py
 SIM_5_TESTS += tests/sim/test_level1live.py
 SIM_5_TESTS += tests/sim/test_level1intent.py
+SIM_5_TESTS += tests/sim/test_level1_play_pool.py
+SIM_5_TESTS += tests/sim/test_startup_log.py
+SIM_5_TESTS += tests/sim/test_level1pinned_pool.py
 SIM_5_TESTS += tests/sim/test_calibrate_memory.py
 SIM_5_TESTS += tests/sim/test_calibrate_stages.py
 SIM_5_TESTS += tests/sim/test_crouch_areas.py

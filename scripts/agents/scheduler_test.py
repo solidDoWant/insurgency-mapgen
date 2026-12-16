@@ -33,20 +33,60 @@ MS2 = "Phase 2 — Security model and web UI"
 MILESTONES = {MS1: 1, MS2: 2}
 
 
-def issue(n, title=None, status="status:todo", milestone=MS1, labels=(), parent=None, blocked_by=(), author="solidDoWant",
-          sub_issues=0, comments=0):
+def issue(
+    n,
+    title=None,
+    status="status:todo",
+    milestone=MS1,
+    labels=(),
+    parent=None,
+    blocked_by=(),
+    author="solidDoWant",
+    sub_issues=0,
+    comments=0,
+):
     lab = set(labels) | ({status} if status else set())
-    return s.Issue(n, title or f"feat(x): issue {n}", author, lab, milestone, parent, list(blocked_by), sub_issues, comments)
+    return s.Issue(
+        n, title or f"feat(x): issue {n}", author, lab, milestone, parent, list(blocked_by), sub_issues, comments
+    )
 
 
 def review(verdict, commit, url="https://example/r", headline=""):
     return s.Review(verdict, commit, url, "2026-10-21T00:00:00Z", headline or f"**Verdict: {verdict}**")
 
 
-def pr(n, issue_n, head="h" * 40, check="success", draft=False, auto=False, mergeable="MERGEABLE", reviews=(),
-       author="solidDoWant", branch=None, files=("src/mapgen/x.py",), failed=(), body=""):
-    return s.PR(n, f"feat(x): pr {n}", author, draft, branch or f"feat/x-{issue_n}", head, mergeable, "CLEAN", auto,
-                [issue_n] if issue_n else [], list(files), list(reviews), check, list(failed), body=body)
+def pr(
+    n,
+    issue_n,
+    head="h" * 40,
+    check="success",
+    draft=False,
+    auto=False,
+    mergeable="MERGEABLE",
+    reviews=(),
+    author="solidDoWant",
+    branch=None,
+    files=("src/mapgen/x.py",),
+    failed=(),
+    body="",
+):
+    return s.PR(
+        n,
+        f"feat(x): pr {n}",
+        author,
+        draft,
+        branch or f"feat/x-{issue_n}",
+        head,
+        mergeable,
+        "CLEAN",
+        auto,
+        [issue_n] if issue_n else [],
+        list(files),
+        list(reviews),
+        check,
+        list(failed),
+        body=body,
+    )
 
 
 def snap(issues=(), prs=()):
@@ -117,8 +157,13 @@ class DefaultsTest(unittest.TestCase):
 class PlanTest(unittest.TestCase):
     def test_priority_order_across_tiers(self):
         sn = snap(
-            [issue(1), issue(2, status="status:in-review"), issue(3, status="status:in-review"),
-             issue(4, status="status:in-review"), issue(5, status="status:in-review")],
+            [
+                issue(1),
+                issue(2, status="status:in-review"),
+                issue(3, status="status:in-review"),
+                issue(4, status="status:in-review"),
+                issue(5, status="status:in-review"),
+            ],
             [
                 pr(10, 2, head="a" * 40, check="success"),  # T2 review
                 pr(11, 3, head="b" * 40, reviews=[review("changes", "b" * 40)]),  # T3 worker
@@ -183,23 +228,34 @@ class PlanTest(unittest.TestCase):
         self.assertIn("stage: e2e (https://x/1)", plan.jobs[0].trigger)
 
     def test_armed_lint_failure_goes_to_the_worker_without_a_rerun(self):
-        failed = [{"name": "stage: lint", "url": "https://x/1", "run": "run-99"}, {"name": "stage: unit", "url": "https://x/2", "run": "run-99"}]
-        plan = plan_for(snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)]))
+        failed = [
+            {"name": "stage: lint", "url": "https://x/1", "run": "run-99"},
+            {"name": "stage: unit", "url": "https://x/2", "run": "run-99"},
+        ]
+        plan = plan_for(
+            snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)])
+        )
         self.assertEqual(plan.reruns, [])
         self.assertEqual(keys(plan), ["worker:2"])
         self.assertIn("stage: lint (https://x/1)", plan.jobs[0].trigger)
         self.assertIn("reproduce the failing tests locally", plan.jobs[0].trigger)
         failed = [{"name": "stage: scoreboard", "url": "https://x/3", "run": "run-98"}]
-        plan = plan_for(snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)]))
+        plan = plan_for(
+            snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)])
+        )
         self.assertEqual((plan.reruns, keys(plan)), ([], ["worker:2"]))
 
     def test_armed_assertion_failure_goes_to_the_worker_without_a_rerun(self):
         failed = [{"name": "stage: e2e", "url": "https://x/1", "run": "run-99", "assertion": True}]
-        plan = plan_for(snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)]))
+        plan = plan_for(
+            snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)])
+        )
         self.assertEqual((plan.reruns, keys(plan)), ([], ["worker:2"]))
         self.assertIn("assertion failures, so it was not re-run", plan.jobs[0].trigger)
         failed[0]["assertion"] = False
-        plan = plan_for(snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)]))
+        plan = plan_for(
+            snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)])
+        )
         self.assertEqual((plan.reruns, keys(plan)), ([(10, ["run-99"], ["stage: e2e"])], []))
 
     def test_red_unarmed_pr_goes_to_reviewer(self):
@@ -211,7 +267,9 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(keys(plan_for(snap([issue(2, status="status:in-review")], [approved]), cfg=REVIEWED)), [])
         # The worker pushed after a change request: back to a reviewer once CI finishes.
         moved = pr(10, 2, head="c" * 40, reviews=[review("changes", "a" * 40)])
-        self.assertEqual(keys(plan_for(snap([issue(2, status="status:in-review")], [moved]), cfg=REVIEWED)), ["reviewer:pr-10"])
+        self.assertEqual(
+            keys(plan_for(snap([issue(2, status="status:in-review")], [moved]), cfg=REVIEWED)), ["reviewer:pr-10"]
+        )
 
     def test_fixer_that_found_nothing_is_not_launched_again_on_the_same_heads(self):
         sn = snap([issue(2, status="status:in-review")], [pr(10, 2, mergeable="CONFLICTING")])
@@ -226,8 +284,10 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(keys(plan_for(moved, state={"fixer_noop": noop, "master_sha": "m1"})), ["fixer:pr-10"])
 
     def test_reviewed_conflicting_pr_goes_to_the_fixer_not_a_worker(self):
-        sn = snap([issue(2, status="status:in-review")],
-                  [pr(10, 2, mergeable="CONFLICTING", reviews=[review("merge", "h" * 40)])])
+        sn = snap(
+            [issue(2, status="status:in-review")],
+            [pr(10, 2, mergeable="CONFLICTING", reviews=[review("merge", "h" * 40)])],
+        )
         self.assertEqual(keys(plan_for(sn)), ["fixer:pr-10"])
 
     def test_armed_conflicting_pr_obeys_the_fixer_record_too(self):
@@ -245,50 +305,60 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(keys(plan_for(sn, cfg=REVIEWED)), ["reviewer:pr-10"])
 
     def test_skips_drafts_renovate_foreign_prs_and_holds(self):
-        sn = snap([issue(2, status="status:in-review"), issue(3, status="status:in-review")], [
-            pr(10, 2, draft=True),
-            pr(11, None, author="renovate", branch="renovate/go"),
-            pr(12, None, branch="renovate/npm"),
-            pr(13, 3),
-        ])
+        sn = snap(
+            [issue(2, status="status:in-review"), issue(3, status="status:in-review")],
+            [
+                pr(10, 2, draft=True),
+                pr(11, None, author="renovate", branch="renovate/go"),
+                pr(12, None, branch="renovate/npm"),
+                pr(13, 3),
+            ],
+        )
         self.assertEqual(keys(plan_for(sn, holds={"pr:13": "operator"})), [])
         self.assertEqual(keys(plan_for(sn, holds={"issue:3": "wait for bug hunt"})), [])
         self.assertEqual(keys(plan_for(sn, cfg=REVIEWED)), ["reviewer:pr-13"])
 
     def test_ready_issue_filters(self):
-        sn = snap([
-            issue(1),
-            issue(2, author="mallory"),
-            issue(3, labels=["needs-human"]),
-            issue(4, blocked_by=[(1, "OPEN")]),
-            issue(5, blocked_by=[(1, "CLOSED")]),
-            issue(6, status="status:triage"),
-            issue(7, sub_issues=3),  # a tracker
-            issue(8, author="github-actions"),  # no workflow here files issues
-            issue(9, status="status:blocked"),
-        ])
+        sn = snap(
+            [
+                issue(1),
+                issue(2, author="mallory"),
+                issue(3, labels=["needs-human"]),
+                issue(4, blocked_by=[(1, "OPEN")]),
+                issue(5, blocked_by=[(1, "CLOSED")]),
+                issue(6, status="status:triage"),
+                issue(7, sub_issues=3),  # a tracker
+                issue(8, author="github-actions"),  # no workflow here files issues
+                issue(9, status="status:blocked"),
+            ]
+        )
         plan = plan_for(sn, holds={"issue:5": "x"})
         self.assertEqual(sorted(keys(plan)), ["worker:1"])
         self.assertIn(("#4", "blocked by #1"), plan.skipped)
 
     def test_ready_order_phase_critical_dependents(self):
-        sn = snap([
-            issue(1, labels=["severity:high"], milestone=MS2),  # later phase, even if critical
-            issue(2),  # current phase, other
-            issue(3, parent=77),  # child of a configured critical parent
-            issue(4, parent=100),  # planned (parent is the phase epic)
-            issue(100, labels=["epic"], status=None, sub_issues=5),
-            issue(5, labels=["follow-up"], parent=100),  # follow-up: not planned
-            issue(6),  # unblocks 7 and (transitively) 8
-            issue(7, blocked_by=[(6, "OPEN")]),
-            issue(8, blocked_by=[(7, "OPEN")]),
-        ])
+        sn = snap(
+            [
+                issue(1, labels=["severity:high"], milestone=MS2),  # later phase, even if critical
+                issue(2),  # current phase, other
+                issue(3, parent=77),  # child of a configured critical parent
+                issue(4, parent=100),  # planned (parent is the phase epic)
+                issue(100, labels=["epic"], status=None, sub_issues=5),
+                issue(5, labels=["follow-up"], parent=100),  # follow-up: not planned
+                issue(6),  # unblocks 7 and (transitively) 8
+                issue(7, blocked_by=[(6, "OPEN")]),
+                issue(8, blocked_by=[(7, "OPEN")]),
+            ]
+        )
         cfg = s.deep_merge(CFG, {"critical_parents": [77], "later_phase_work": True})
-        self.assertEqual(keys(plan_for(sn, cfg=cfg)), ["worker:3", "worker:4", "worker:6", "worker:2", "worker:5", "worker:1"])
+        self.assertEqual(
+            keys(plan_for(sn, cfg=cfg)), ["worker:3", "worker:4", "worker:6", "worker:2", "worker:5", "worker:1"]
+        )
 
     def test_in_progress_issue_without_pr_or_agent_is_resumed(self):
-        sn = snap([issue(1, status="status:in-progress"), issue(2, status="status:in-progress")],
-                  [pr(10, 2, check="pending")])
+        sn = snap(
+            [issue(1, status="status:in-progress"), issue(2, status="status:in-progress")], [pr(10, 2, check="pending")]
+        )
         plan = plan_for(sn)
         self.assertEqual(keys(plan), ["worker:1"])
         self.assertEqual(plan.jobs[0].tier, 4)
@@ -296,14 +366,17 @@ class PlanTest(unittest.TestCase):
     def test_in_progress_issue_after_done_handoff_waits_for_the_planner(self):
         def worker(**extra):
             return {"worker:1": {"role": "issue-worker", "issue": 1, **extra}}
+
         for state in ("done", "pr-ready"):
-            plan = plan_for(snap([issue(1, status="status:in-progress")]),
-                            {"sessions": worker(handoff={"state": state})})
+            plan = plan_for(
+                snap([issue(1, status="status:in-progress")]), {"sessions": worker(handoff={"state": state})}
+            )
             self.assertEqual(keys(plan), [])
             self.assertTrue(any(t == "#1" and state in why for t, why in plan.skipped))
         # A worker that never handed back is restarted.
-        self.assertEqual(keys(plan_for(snap([issue(1, status="status:in-progress")]), {"sessions": worker()})),
-                         ["worker:1"])
+        self.assertEqual(
+            keys(plan_for(snap([issue(1, status="status:in-progress")]), {"sessions": worker()})), ["worker:1"]
+        )
         # The planner sets the issue back to todo: the worker is queued.
         plan = plan_for(snap([issue(1)]), {"sessions": worker(handoff={"state": "done"})})
         self.assertEqual(keys(plan), ["worker:1"])
@@ -352,8 +425,9 @@ class PlanTest(unittest.TestCase):
         cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
         for auto in (False, True):
             failed = pr(10, 1, check="failure", auto=auto)
-            wait = lambda n: {"sessions": {"worker:1": {"role": "issue-worker", "issue": 1,
-                                                       "handoff": {"state": "wait-pr", "pr": n}}}}
+            wait = lambda n: {
+                "sessions": {"worker:1": {"role": "issue-worker", "issue": 1, "handoff": {"state": "wait-pr", "pr": n}}}
+            }
             sn = snap([issue(1, status="status:in-review")], [failed, pr(80, 2, check="pending")])
             plan = plan_for(sn, wait(80), cfg=cfg)
             self.assertEqual(keys(plan), [])
@@ -376,8 +450,14 @@ class PlanTest(unittest.TestCase):
         for auto in (False, True):
             first = pr(10, 1, check="failure", auto=auto, failed=[run(1)])
             seen = {"fp": s.ci_failure_fingerprint(first), "at": s.iso(NOW - dt.timedelta(seconds=60))}
-            sessions = {"worker:1": {"role": "issue-worker", "issue": 1, "wait_own": seen,
-                                     "handoff": {"state": "wait-pr", "pr": 10}}}
+            sessions = {
+                "worker:1": {
+                    "role": "issue-worker",
+                    "issue": 1,
+                    "wait_own": seen,
+                    "handoff": {"state": "wait-pr", "pr": 10},
+                }
+            }
             issues = [issue(1, status="status:in-review")]
             # Same head and same failed run, over several polls: never started.
             for _ in range(3):
@@ -388,7 +468,9 @@ class PlanTest(unittest.TestCase):
             new_head = pr(10, 1, head="g" * 40, check="failure", auto=auto, failed=[run(1)])
             for changed in (new_run, new_head):
                 self.assertEqual(keys(plan_for(snap(issues, [changed]), {"sessions": sessions}, cfg=cfg)), ["worker:1"])
-            old = {"worker:1": dict(sessions["worker:1"], wait_own={**seen, "at": s.iso(NOW - dt.timedelta(seconds=1800))})}
+            old = {
+                "worker:1": dict(sessions["worker:1"], wait_own={**seen, "at": s.iso(NOW - dt.timedelta(seconds=1800))})
+            }
             self.assertEqual(keys(plan_for(snap(issues, [first]), {"sessions": old}, cfg=cfg)), ["worker:1"])
 
     def test_wait_on_an_open_issue_number_holds_the_worker_while_its_pr_is_red(self):
@@ -396,8 +478,14 @@ class PlanTest(unittest.TestCase):
         run = lambda n: {"name": "stage: unit", "url": f"u{n}", "run": "r", "check_id": n, "conclusion": "FAILURE"}
         first = pr(10, 1, check="failure", failed=[run(1)])
         seen = {"fp": s.ci_failure_fingerprint(first), "at": s.iso(NOW - dt.timedelta(seconds=60))}
-        sessions = {"worker:1": {"role": "issue-worker", "issue": 1, "wait_own": seen,
-                                 "handoff": {"state": "wait-pr", "pr": 80}}}
+        sessions = {
+            "worker:1": {
+                "role": "issue-worker",
+                "issue": 1,
+                "wait_own": seen,
+                "handoff": {"state": "wait-pr", "pr": 80},
+            }
+        }
         issues = [issue(1, status="status:in-review"), issue(80, status="status:blocked")]
         for _ in range(3):
             self.assertEqual(keys(plan_for(snap(issues, [first]), {"sessions": sessions}, cfg=cfg)), [])
@@ -416,17 +504,25 @@ class PlanTest(unittest.TestCase):
                 first = pr(10, 1, check="failure", auto=auto, failed=[run(1)])
                 issues = [issue(1, status="status:in-review", comments=2)]
                 stalled = s.stalled_state(first, issues[0])
-                sessions = {"worker:1": {"role": "issue-worker", "issue": 1, "stalled_on": stalled,
-                                         "handoff": {"state": state}}}
+                sessions = {
+                    "worker:1": {"role": "issue-worker", "issue": 1, "stalled_on": stalled, "handoff": {"state": state}}
+                }
                 for _ in range(3):
                     self.assertEqual(keys(plan_for(snap(issues, [first]), {"sessions": sessions}, cfg=cfg)), [])
                 # A new check run, a new head, a new status or a new comment routes the PR again.
                 new_run = pr(10, 1, check="failure", auto=auto, failed=[run(2)])
                 new_head = pr(10, 1, head="g" * 40, check="failure", auto=auto, failed=[run(1)])
                 for changed in (new_run, new_head):
-                    self.assertEqual(keys(plan_for(snap(issues, [changed]), {"sessions": sessions}, cfg=cfg)), ["worker:1"])
-                for other in (issue(1, status="status:todo", comments=2), issue(1, status="status:in-review", comments=3)):
-                    self.assertEqual(keys(plan_for(snap([other], [first]), {"sessions": sessions}, cfg=cfg)), ["worker:1"])
+                    self.assertEqual(
+                        keys(plan_for(snap(issues, [changed]), {"sessions": sessions}, cfg=cfg)), ["worker:1"]
+                    )
+                for other in (
+                    issue(1, status="status:todo", comments=2),
+                    issue(1, status="status:in-review", comments=3),
+                ):
+                    self.assertEqual(
+                        keys(plan_for(snap([other], [first]), {"sessions": sessions}, cfg=cfg)), ["worker:1"]
+                    )
 
     def test_pr_listing_undone_steps_is_not_armed_and_goes_to_the_planner(self):
         cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
@@ -526,8 +622,9 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(plan_for(snap([issue(1, status="status:in-review")], [pr(10, 1)]), running, cfg=cfg).arms, [])
         # A conflict goes to the cheap merge-fixer, armed or not.
         for auto in (False, True):
-            plan = plan_for(snap([issue(1, status="status:in-review")], [pr(10, 1, mergeable="CONFLICTING", auto=auto)]),
-                            cfg=cfg)
+            plan = plan_for(
+                snap([issue(1, status="status:in-review")], [pr(10, 1, mergeable="CONFLICTING", auto=auto)]), cfg=cfg
+            )
             self.assertEqual([(j.key, j.role) for j in plan.jobs], [("fixer:pr-10", "merge-fixer")])
         # A CI failure on an unarmed PR goes to its worker.
         plan = plan_for(snap([issue(1, status="status:in-review")], [pr(10, 1, check="failure")]), cfg=cfg)
@@ -560,7 +657,9 @@ class PlanTest(unittest.TestCase):
         plan = plan_for(snap([], [pr(20, None, mergeable="CONFLICTING", **bot)]), cfg=cfg)
         self.assertEqual(keys(plan), ["fixer:pr-20"])
         # Held, drafted, or armed and still running CI: left alone.
-        self.assertEqual(keys(plan_for(snap([], [pr(20, None, check="failure", **bot)]), holds={"pr:20": "x"}, cfg=cfg)), [])
+        self.assertEqual(
+            keys(plan_for(snap([], [pr(20, None, check="failure", **bot)]), holds={"pr:20": "x"}, cfg=cfg)), []
+        )
         self.assertEqual(keys(plan_for(snap([], [pr(20, None, check="failure", draft=True, **bot)]), cfg=cfg)), [])
         self.assertEqual(plan_for(snap([], [pr(20, None, auto=True, check="pending", **bot)]), cfg=cfg).arms, [])
         # A renovate/ branch from anyone else is never touched.
@@ -578,14 +677,22 @@ class PlanTest(unittest.TestCase):
     def test_later_phase_work_off_starts_only_current_phase(self):
         cfg = s.deep_merge(CFG, {"later_phase_work": False})
         sessions = {"worker:4": {"role": "issue-worker", "issue": 4, "handoff": {"state": "question"}}}
-        sn = snap([issue(1), issue(2, milestone=MS2), issue(3, milestone=MS2, status="status:in-progress"),
-                   issue(4, milestone=MS2)])
+        sn = snap(
+            [
+                issue(1),
+                issue(2, milestone=MS2),
+                issue(3, milestone=MS2, status="status:in-progress"),
+                issue(4, milestone=MS2),
+            ]
+        )
         plan = plan_for(sn, {"sessions": sessions}, cfg=cfg)
         # Started later-phase work continues; a new later-phase issue does not start.
         self.assertEqual(sorted(keys(plan)), ["worker:1", "worker:3", "worker:4"])
         self.assertIn(("#2", "outside the current phase (later_phase_work off)"), plan.skipped)
         # On, a later-phase issue is filler work.
-        self.assertIn("worker:2", keys(plan_for(sn, {"sessions": sessions}, cfg=s.deep_merge(CFG, {"later_phase_work": True}))))
+        self.assertIn(
+            "worker:2", keys(plan_for(sn, {"sessions": sessions}, cfg=s.deep_merge(CFG, {"later_phase_work": True})))
+        )
 
     def test_time_box_note_gives_an_absolute_deadline(self):
         now = dt.datetime(2026, 10, 21, 18, 0, tzinfo=dt.timezone.utc)
@@ -597,12 +704,21 @@ class PlanTest(unittest.TestCase):
         self.assertIn("ends at 18:45 UTC", s.time_box_note(job, now, "feat(ui): designer page"))
 
     def test_special_jobs_and_release_lock(self):
-        specials = {"hunt-1": {"role": "bug-hunter", "brief": "policy under concurrent rule changes", "priority": 0},
-                    "rel": {"role": "release-manager", "brief": "release 0.2.0", "priority": 1}}
-        sessions = {"worker:2": {"role": "issue-worker", "issue": 2, "handoff": {"state": "incomplete"},
-                                 "last_trigger": "Implement issue #2"}}
-        plan = plan_for(snap([issue(1), issue(2, status="status:in-progress")]),
-                        {"specials": specials, "sessions": sessions})
+        specials = {
+            "hunt-1": {"role": "bug-hunter", "brief": "policy under concurrent rule changes", "priority": 0},
+            "rel": {"role": "release-manager", "brief": "release 0.2.0", "priority": 1},
+        }
+        sessions = {
+            "worker:2": {
+                "role": "issue-worker",
+                "issue": 2,
+                "handoff": {"state": "incomplete"},
+                "last_trigger": "Implement issue #2",
+            }
+        }
+        plan = plan_for(
+            snap([issue(1), issue(2, status="status:in-progress")]), {"specials": specials, "sessions": sessions}
+        )
         self.assertEqual(keys(plan), ["worker:2", "special:hunt-1", "special:rel", "worker:1"])
         self.assertIn("Its trigger was: Implement issue #2", plan.jobs[0].trigger)
         self.assertEqual(plan.jobs[2].locks, ("release",))
@@ -645,8 +761,16 @@ LOCKED_REVIEWED = s.deep_merge(LOCKED, {"reviews": True})
 
 
 class PlannerRaceTest(unittest.TestCase):
-    RUNNING = {"running": {"p": {"key": "planner", "planner_reasons": [
-        "/pm instruction https://github.com/o/r/issues/5#issuecomment-1: make it a tracker"]}}}
+    RUNNING = {
+        "running": {
+            "p": {
+                "key": "planner",
+                "planner_reasons": [
+                    "/pm instruction https://github.com/o/r/issues/5#issuecomment-1: make it a tracker"
+                ],
+            }
+        }
+    }
 
     def test_worker_waits_for_planner_that_names_its_issue(self):
         plan = plan_for(snap([issue(5), issue(6)]), self.RUNNING)
@@ -682,8 +806,10 @@ class SelectTest(unittest.TestCase):
 
     def test_lock_held_by_in_flight_issue(self):
         step = "feat(db): migration {}"
-        sn = snap([issue(1, step.format(5), status="status:in-review"), issue(2, step.format(6))],
-                  [pr(10, 1, check="success")])
+        sn = snap(
+            [issue(1, step.format(5), status="status:in-review"), issue(2, step.format(6))],
+            [pr(10, 1, check="success")],
+        )
         locks = s.in_flight_locks(sn, {"running": {}}, LOCKED)
         self.assertEqual(locks, {"migrations": "#1"})
         chosen, _ = s.select_jobs(plan_for(sn, cfg=LOCKED_REVIEWED), {"running": {}}, LOCKED_REVIEWED, 5, locks, NOW)
@@ -691,8 +817,14 @@ class SelectTest(unittest.TestCase):
         self.assertEqual([j.key for j in chosen], ["reviewer:pr-10"])
 
     def test_issues_with_the_same_files_label_never_run_together(self):
-        sn = snap([issue(1, labels=["files:level2env"]), issue(2, labels=["files:level2env"]),
-                   issue(3, labels=["files:trainer"]), issue(4)])
+        sn = snap(
+            [
+                issue(1, labels=["files:level2env"]),
+                issue(2, labels=["files:level2env"]),
+                issue(3, labels=["files:trainer"]),
+                issue(4),
+            ]
+        )
         plan = plan_for(sn)
         chosen, queue = s.select_jobs(plan, {"running": {}}, CFG, 5, {}, NOW)
         self.assertEqual([j.key for j in chosen], ["worker:1", "worker:3", "worker:4"])
@@ -708,14 +840,20 @@ class SelectTest(unittest.TestCase):
     def test_blocked_or_needs_human_issue_with_a_pr_does_not_hold_its_files_lock(self):
         for parked in (dict(status="status:blocked"), dict(status="status:in-review")):
             extra = ["needs-human"] if parked["status"] == "status:in-review" else []
-            sn = snap([issue(1, labels=["files:trainer", *extra], **parked), issue(2, labels=["files:trainer"])],
-                      [pr(10, 1, check="failure")])
+            sn = snap(
+                [issue(1, labels=["files:trainer", *extra], **parked), issue(2, labels=["files:trainer"])],
+                [pr(10, 1, check="failure")],
+            )
             self.assertEqual(s.in_flight_locks(sn, {"running": {}}, CFG), {})
 
     def test_new_work_cap_keeps_slots_for_reviews(self):
         sn = snap([issue(n) for n in range(1, 6)], [])
-        state = {"running": {"a": {"key": "worker:9", "claims": [], "locks": [], "tier": 5},
-                             "b": {"key": "reviewer:pr-8", "claims": [], "locks": [], "tier": 2}}}
+        state = {
+            "running": {
+                "a": {"key": "worker:9", "claims": [], "locks": [], "tier": 5},
+                "b": {"key": "reviewer:pr-8", "claims": [], "locks": [], "tier": 2},
+            }
+        }
         capped = s.deep_merge(CFG, {"max_new_work_slots": 3})
         chosen, queue = s.select_jobs(plan_for(sn, cfg=capped), state, capped, 3, {}, NOW)
         status = dict((j.key, st) for j, st in queue)
@@ -727,8 +865,7 @@ class SelectTest(unittest.TestCase):
         # Issue 9 has a draft PR sent back for more work; issues 1-3 are new work. The cap of 1 is already used.
         sn = snap([issue(n) for n in (1, 2, 3, 9)], [pr(19, 9, draft=True)])
         sessions = {"worker:9": {"role": "issue-worker", "issue": 9, "handoff": {"state": "pr-ready"}}}
-        state = {"sessions": sessions,
-                 "running": {"a": {"key": "worker:7", "claims": [], "locks": [], "tier": 5}}}
+        state = {"sessions": sessions, "running": {"a": {"key": "worker:7", "claims": [], "locks": [], "tier": 5}}}
         capped = s.deep_merge(CFG, {"max_new_work_slots": 1})
         plan = plan_for(sn, state, cfg=capped)
         self.assertEqual(keys(plan)[0], "worker:9")
@@ -745,8 +882,7 @@ class SelectTest(unittest.TestCase):
         # of a PR already written, so it goes ahead of new work and outside the new-work cap.
         sn = snap([issue(n) for n in (1, 9)], [pr(19, 9, draft=True)])
         sessions = {"worker:9": {"role": "issue-worker", "issue": 9, "handoff": {"state": "question"}}}
-        state = {"sessions": sessions,
-                 "running": {"a": {"key": "worker:7", "claims": [], "locks": [], "tier": 5}}}
+        state = {"sessions": sessions, "running": {"a": {"key": "worker:7", "claims": [], "locks": [], "tier": 5}}}
         capped = s.deep_merge(CFG, {"max_new_work_slots": 1})
         plan = plan_for(sn, state, cfg=capped)
         self.assertEqual(keys(plan)[0], "worker:9")
@@ -761,8 +897,7 @@ class SelectTest(unittest.TestCase):
         # comment only, so the fingerprint is unchanged. The rework must still run.
         draft = pr(19, 9, draft=True)
         fp = s.pr_fingerprint(draft, "sent back: rework of PR #19")
-        sessions = {"worker:9": {"role": "issue-worker", "issue": 9, "handoff": {"state": "pr-ready"},
-                                 "pr_ready": fp}}
+        sessions = {"worker:9": {"role": "issue-worker", "issue": 9, "handoff": {"state": "pr-ready"}, "pr_ready": fp}}
         plan = plan_for(snap([issue(9)], [draft]), {"sessions": sessions})
         self.assertEqual(keys(plan), ["worker:9"])
         self.assertIn("sent back", plan.jobs[0].reason)
@@ -774,8 +909,10 @@ class SelectTest(unittest.TestCase):
 
     def test_claims_backoff_and_free_slots(self):
         sn = snap([issue(1), issue(2), issue(3), issue(4, status="status:in-review")], [pr(10, 4)])
-        state = {"running": {"j": {"key": "worker:9", "claims": ["issue:4", "pr:10"], "locks": []}},
-                 "failures": {"worker:2": {"count": 1, "next_allowed": s.iso(NOW + dt.timedelta(minutes=5))}}}
+        state = {
+            "running": {"j": {"key": "worker:9", "claims": ["issue:4", "pr:10"], "locks": []}},
+            "failures": {"worker:2": {"count": 1, "next_allowed": s.iso(NOW + dt.timedelta(minutes=5))}},
+        }
         chosen, queue = s.select_jobs(plan_for(sn, cfg=REVIEWED), state, REVIEWED, 1, {}, NOW)
         status = dict((j.key, st) for j, st in queue)
         self.assertEqual([j.key for j in chosen], ["worker:1"])
@@ -798,13 +935,17 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(s.decide_session(sess, normal, limit)[0], "resume")
         self.assertEqual(s.decide_session({**sess, "context_tokens": limit}, normal, limit)[0], "fresh")
         self.assertEqual(s.decide_session({**sess, "interrupted": "exit 1"}, normal, limit)[0], "fresh")
-        self.assertEqual(s.decide_session({k: v for k, v in sess.items() if k != "interrupted"}, normal, limit)[0],
-                         "fresh")
+        self.assertEqual(
+            s.decide_session({k: v for k, v in sess.items() if k != "interrupted"}, normal, limit)[0], "fresh"
+        )
 
     def test_fresh_prompt_after_interruption_names_start_and_log(self):
         job = s.Job("special:x", "bug-hunter", None, (), "r", "hunt", None, None)
-        sess = {"interrupted": "usage limit", "interrupted_started": "2026-11-30T19:00:00Z",
-                "interrupted_logs": ["/logs/jobs/a.jsonl"]}
+        sess = {
+            "interrupted": "usage limit",
+            "interrupted_started": "2026-11-30T19:00:00Z",
+            "interrupted_logs": ["/logs/jobs/a.jsonl"],
+        }
         text = s.fresh_prompt(job, Path("/wt"), "note", sess, "context 9 >= 1")
         self.assertIn("interrupted (usage limit)", text)
         self.assertIn("2026-11-30T19:00:00Z", text)
@@ -832,14 +973,24 @@ class ParseTest(unittest.TestCase):
         # config lists and gh use "app/ghgate". A user named "ghgate" is not
         # the bot and must not match it.
         def node(author):
-            return {"number": 1, "title": "t", "author": author, "labels": {"nodes": []},
-                    "milestone": None, "parent": None, "blockedBy": {"nodes": []}}
+            return {
+                "number": 1,
+                "title": "t",
+                "author": author,
+                "labels": {"nodes": []},
+                "milestone": None,
+                "parent": None,
+                "blockedBy": {"nodes": []},
+            }
+
         self.assertEqual(s.parse_issue(node({"login": "ghgate", "__typename": "Bot"})).author, "app/ghgate")
         self.assertEqual(s.parse_issue(node({"login": "ghgate", "__typename": "User"})).author, "ghgate")
         self.assertEqual(s.parse_issue(node({"login": "solidDoWant", "__typename": "User"})).author, "solidDoWant")
         self.assertEqual(s.parse_issue(node(None)).author, "ghost")
-        self.assertEqual(s.actor_login({"login": "infra-mk3-renovate-operator", "__typename": "Bot"}),
-                         "app/infra-mk3-renovate-operator")
+        self.assertEqual(
+            s.actor_login({"login": "infra-mk3-renovate-operator", "__typename": "Bot"}),
+            "app/infra-mk3-renovate-operator",
+        )
 
     def test_limit_reset(self):
         cases = [
@@ -865,8 +1016,11 @@ class ParseTest(unittest.TestCase):
         self.assertIsNone(s.parse_handoff(None))
 
     def test_classify_exit(self):
-        limit = {"result": "You've hit your session limit · resets 3am (UTC)", "is_error": True,
-                 "api_error": "usage_limit_reached"}
+        limit = {
+            "result": "You've hit your session limit · resets 3am (UTC)",
+            "is_error": True,
+            "api_error": "usage_limit_reached",
+        }
         self.assertEqual(s.classify_exit(1, limit, ""), "limit")
         self.assertEqual(s.classify_exit(0, {"result": "ok", "is_error": False}, ""), "ok")
         self.assertEqual(s.classify_exit(1, {"result": None}, "boom"), "failed")
@@ -878,18 +1032,40 @@ class ParseTest(unittest.TestCase):
             path = Path(tmp) / "t.jsonl"
             events = [
                 {"type": "system", "subtype": "init", "session_id": "S"},
-                {"type": "assistant", "session_id": "S", "parent_tool_use_id": None, "message": {"usage": {
-                    "input_tokens": 1, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 10,
-                    "output_tokens": 5}}},
-                {"type": "assistant", "session_id": "S", "parent_tool_use_id": "sub", "message": {"usage": {
-                    "input_tokens": 1, "cache_read_input_tokens": 99999}}},
-                {"type": "result", "session_id": "S", "result": "done", "is_error": False, "total_cost_usd": 0.5,
-                 "num_turns": 2, "usage": {"input_tokens": 2}},
+                {
+                    "type": "assistant",
+                    "session_id": "S",
+                    "parent_tool_use_id": None,
+                    "message": {
+                        "usage": {
+                            "input_tokens": 1,
+                            "cache_read_input_tokens": 100,
+                            "cache_creation_input_tokens": 10,
+                            "output_tokens": 5,
+                        }
+                    },
+                },
+                {
+                    "type": "assistant",
+                    "session_id": "S",
+                    "parent_tool_use_id": "sub",
+                    "message": {"usage": {"input_tokens": 1, "cache_read_input_tokens": 99999}},
+                },
+                {
+                    "type": "result",
+                    "session_id": "S",
+                    "result": "done",
+                    "is_error": False,
+                    "total_cost_usd": 0.5,
+                    "num_turns": 2,
+                    "usage": {"input_tokens": 2},
+                },
             ]
             path.write_text("\n".join(json.dumps(e) for e in events) + "\nnot json\n")
             info = s.parse_stream(path)
-            self.assertEqual((info["session_id"], info["context_tokens"], info["cost_usd"], info["result"]),
-                             ("S", 116, 0.5, "done"))
+            self.assertEqual(
+                (info["session_id"], info["context_tokens"], info["cost_usd"], info["result"]), ("S", 116, 0.5, "done")
+            )
 
 
 # --------------------------------------------------------------------------
@@ -947,7 +1123,9 @@ class LogClassifierTest(unittest.TestCase):
     def test_assertion_failure(self):
         # The connection error before the report is ordinary startup noise.
         self.assertTrue(s.is_assertion_failure(ASSERTION_LOG))
-        self.assertTrue(s.is_assertion_failure("E       assert 1 == 2\nFAILED tests/test_x.py::test_x - assert 1 == 2\n"))
+        self.assertTrue(
+            s.is_assertion_failure("E       assert 1 == 2\nFAILED tests/test_x.py::test_x - assert 1 == 2\n")
+        )
         # A test module that doesn't import is the code's fault too.
         self.assertTrue(s.is_assertion_failure("E   ImportError: cannot import name 'x'\nERROR tests/test_x.py\n"))
 
@@ -966,22 +1144,42 @@ class LogClassifierTest(unittest.TestCase):
 
     def test_pipelinerun_from_url(self):
         self.assertEqual(
-            s.pipelinerun_from_url("https://tekton.example/#/namespaces/ci-x/pipelineruns/insurgency-mapgen-pull-request-abc12"),
-            "insurgency-mapgen-pull-request-abc12")
+            s.pipelinerun_from_url(
+                "https://tekton.example/#/namespaces/ci-x/pipelineruns/insurgency-mapgen-pull-request-abc12"
+            ),
+            "insurgency-mapgen-pull-request-abc12",
+        )
         self.assertIsNone(s.pipelinerun_from_url("https://github.com/o/r/runs/5"))
         self.assertIsNone(s.pipelinerun_from_url(None))
 
 
 def check_run(name, status="COMPLETED", conclusion="SUCCESS", url=None, check_id=1):
-    return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion,
-            "detailsUrl": url, "databaseId": check_id}
+    return {
+        "__typename": "CheckRun",
+        "name": name,
+        "status": status,
+        "conclusion": conclusion,
+        "detailsUrl": url,
+        "databaseId": check_id,
+    }
 
 
 def pr_node(contexts):
-    return {"number": 10, "title": "t", "author": {"login": "solidDoWant"}, "isDraft": False, "headRefName": "b",
-            "headRefOid": "h" * 40, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "autoMergeRequest": None,
-            "closingIssuesReferences": {"nodes": []}, "files": {"nodes": []}, "reviews": {"nodes": []},
-            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": contexts}}}}]}}
+    return {
+        "number": 10,
+        "title": "t",
+        "author": {"login": "solidDoWant"},
+        "isDraft": False,
+        "headRefName": "b",
+        "headRefOid": "h" * 40,
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "autoMergeRequest": None,
+        "closingIssuesReferences": {"nodes": []},
+        "files": {"nodes": []},
+        "reviews": {"nodes": []},
+        "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": contexts}}}}]},
+    }
 
 
 class ParsePRTest(unittest.TestCase):
@@ -1020,9 +1218,18 @@ class ParsePRTest(unittest.TestCase):
             check_run("stage: lint", url=self.RUN_URL, check_id=8),
         ]
         got = s.parse_pr(pr_node(contexts), CFG)
-        self.assertEqual(got.failed_runs, [{"name": "stage: e2e", "url": self.RUN_URL,
-                                            "run": "insurgency-mapgen-pull-request-abc12", "check_id": 7,
-                                            "conclusion": "FAILURE"}])
+        self.assertEqual(
+            got.failed_runs,
+            [
+                {
+                    "name": "stage: e2e",
+                    "url": self.RUN_URL,
+                    "run": "insurgency-mapgen-pull-request-abc12",
+                    "check_id": 7,
+                    "conclusion": "FAILURE",
+                }
+            ],
+        )
 
 
 class RetestTest(unittest.TestCase):
@@ -1031,7 +1238,9 @@ class RetestTest(unittest.TestCase):
         github = s.GitHub({"repo": "o/r"})
         github._gh = lambda *args, **kwargs: calls.append(args) or ""
         github.retest(10, "insurgency-mapgen-pull-request-abc12")
-        self.assertEqual(calls, [("pr", "comment", "10", "-R", "o/r", "--body", "/retest insurgency-mapgen-pull-request-")])
+        self.assertEqual(
+            calls, [("pr", "comment", "10", "-R", "o/r", "--body", "/retest insurgency-mapgen-pull-request-")]
+        )
 
     def ready_github(self, view, dry_run=False):
         calls = []
@@ -1040,6 +1249,7 @@ class RetestTest(unittest.TestCase):
         def fake(*args, **kwargs):
             calls.append(args)
             return view if args[:2] in (("pr", "view"), ("pr", "list")) else ""
+
         github._gh = fake
         return github, calls
 
@@ -1062,8 +1272,9 @@ class RetestTest(unittest.TestCase):
     def test_ready_draft_pr_finds_the_pr_by_branch(self):
         github, calls = self.ready_github('[{"number": 77}]')
         github.find_pr(None, "fix/x-1")
-        self.assertIn(("pr", "list", "--repo", "o/r", "--head", "fix/x-1", "--state", "open", "--json", "number"),
-                      calls)
+        self.assertIn(
+            ("pr", "list", "--repo", "o/r", "--head", "fix/x-1", "--state", "open", "--json", "number"), calls
+        )
 
     def test_ready_draft_pr_dry_run_writes_nothing(self):
         github, calls = self.ready_github("true\n", dry_run=True)
@@ -1072,8 +1283,11 @@ class RetestTest(unittest.TestCase):
 
     def test_stage_report_is_the_check_run_output_text(self):
         github = s.GitHub({"repo": "o/r"})
-        github._gh = lambda *args, **kwargs: json.dumps({"output": {"text": "FAILED tests/test_x.py::test_x"}}) if args == (
-            "api", "repos/o/r/check-runs/7") else ""
+        github._gh = lambda *args, **kwargs: (
+            json.dumps({"output": {"text": "FAILED tests/test_x.py::test_x"}})
+            if args == ("api", "repos/o/r/check-runs/7")
+            else ""
+        )
         self.assertEqual(github.stage_report(7), "FAILED tests/test_x.py::test_x")
 
 
@@ -1174,7 +1388,8 @@ class SchedulerTest(unittest.TestCase):
             git(*args, cwd=self.repo)
         (self.repo / ".claude" / "agents").mkdir(parents=True)
         (self.repo / ".claude" / "agents" / "issue-worker.md").write_text(
-            "---\nname: issue-worker\ndescription: Works one issue.\n---\n\nYou implement one issue.\n")
+            "---\nname: issue-worker\ndescription: Works one issue.\n---\n\nYou implement one issue.\n"
+        )
         (self.repo / ".gitignore").write_text(".pm/\n.claude/worktrees/\n")
         git("add", ".gitignore", ".claude/agents/issue-worker.md", cwd=self.repo)
         git("commit", "-q", "-m", "init", cwd=self.repo)
@@ -1189,19 +1404,26 @@ class SchedulerTest(unittest.TestCase):
         fake.chmod(0o755)
         self.calls = root / "calls.jsonl"
         self.env = {"FAKE_CLAUDE_CALLS": str(self.calls), "FAKE_CLAUDE_MODE": "ok"}
-        self.old_env = {k: os.environ.get(k) for k in list(self.env) + ["FAKE_CLAUDE_CONTEXT", "FAKE_CLAUDE_RESULT", "FAKE_CLAUDE_SLEEP"]}
+        self.old_env = {
+            k: os.environ.get(k)
+            for k in list(self.env) + ["FAKE_CLAUDE_CONTEXT", "FAKE_CLAUDE_RESULT", "FAKE_CLAUDE_SLEEP"]
+        }
         os.environ.update(self.env)
         self.gh = FakeGitHub(snap([issue(1)]))
-        self.sched = s.Scheduler(self.repo, github=self.gh, claude_bin=str(fake), log_dir=root / "logs",
-                                 out=io.StringIO())
+        self.sched = s.Scheduler(
+            self.repo, github=self.gh, claude_bin=str(fake), log_dir=root / "logs", out=io.StringIO()
+        )
         self.sched.housekeeping = lambda: None
+        # The real precheck runs the repository's tests: tests that finish runs stub it.
+        self.sched.precheck_failures = lambda run: []
         self.scratch = root / "scratch"
         self.scratch.mkdir()
         self.sched.cfg["scratch_root"] = str(self.scratch)
         self.sched.cfg["disk_check_paths"] = []
         (self.repo / ".pm").mkdir(exist_ok=True)
         (self.repo / ".pm" / "scheduler.json").write_text(
-            json.dumps({"scratch_root": str(self.scratch), "disk_check_paths": []}))
+            json.dumps({"scratch_root": str(self.scratch), "disk_check_paths": []})
+        )
 
     def test_job_scratch_folder_is_used_then_removed_on_exit(self):
         self.sched.poll()
@@ -1241,8 +1463,9 @@ class SchedulerTest(unittest.TestCase):
     def test_orphan_capped_scope_is_stopped_and_logged(self):
         dead = subprocess.Popen(["true"])
         dead.wait()
-        calls = self.fake_systemctl([f"pytest-capped-{dead.pid}.scope", f"run-capped-{dead.pid}.scope",
-                                     "other-1.scope"])
+        calls = self.fake_systemctl(
+            [f"pytest-capped-{dead.pid}.scope", f"run-capped-{dead.pid}.scope", "other-1.scope"]
+        )
         self.sched.stop_orphan_capped_scopes()
         stopped = [c[-1] for c in calls if c[0] == "stop"]
         self.assertEqual(stopped, [f"pytest-capped-{dead.pid}.scope", f"run-capped-{dead.pid}.scope"])
@@ -1257,8 +1480,9 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.events("cleanup"), [])
 
     def test_low_disk_blocks_launches_and_is_reported(self):
-        self.write_config(json.dumps({"scratch_root": str(self.scratch), "disk_check_paths": ["/"],
-                                      "min_free_gb": 10 ** 9}))
+        self.write_config(
+            json.dumps({"scratch_root": str(self.scratch), "disk_check_paths": ["/"], "min_free_gb": 10**9})
+        )
         self.sched.poll()
         self.assertEqual(self.calls_made(), [])
         self.assertIn("low disk: /", self.sched.state["blocked_by"])
@@ -1266,7 +1490,9 @@ class SchedulerTest(unittest.TestCase):
 
     def test_assertion_failure_skips_the_rerun(self):
         failed = [{"name": "stage: e2e", "url": "https://x/1", "run": "run-99", "check_id": 7, "conclusion": "FAILURE"}]
-        self.gh.snap = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)])
+        self.gh.snap = snap(
+            [issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)]
+        )
         self.gh.logs = {7: ASSERTION_LOG}
         self.sched.poll()
         self.assertNotIn(("retest", 10, "run-99"), self.gh.writes)
@@ -1275,8 +1501,15 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.gh.log_reads, [7])  # read once, then cached
 
     def test_queued_build_report_triggers_a_counted_infrastructure_rerun(self):
-        failed = [{"name": "Tekton CI / engine-check", "url": "https://x/1", "run": "run-99", "check_id": 7,
-                   "conclusion": "FAILURE"}]
+        failed = [
+            {
+                "name": "Tekton CI / engine-check",
+                "url": "https://x/1",
+                "run": "run-99",
+                "check_id": 7,
+                "conclusion": "FAILURE",
+            }
+        ]
         self.gh.snap = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", failed=failed)])
         self.gh.logs = {7: "INFRA: build queued: build-X waited 420 s for a worker\n"}
         self.sched.poll()
@@ -1287,8 +1520,15 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.gh.writes.count(("retest", 10, "run-99")), 1)
 
     def test_engine_check_failure_without_the_queue_line_goes_to_the_worker(self):
-        failed = [{"name": "Tekton CI / engine-check", "url": "https://x/1", "run": "run-99", "check_id": 7,
-                   "conclusion": "FAILURE"}]
+        failed = [
+            {
+                "name": "Tekton CI / engine-check",
+                "url": "https://x/1",
+                "run": "run-99",
+                "check_id": 7,
+                "conclusion": "FAILURE",
+            }
+        ]
         self.gh.snap = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", failed=failed)])
         self.gh.logs = {7: "FAIL: the results do not match the golden values\n"}
         self.sched.poll()
@@ -1296,15 +1536,23 @@ class SchedulerTest(unittest.TestCase):
 
     def test_environment_failure_report_keeps_the_rerun(self):
         failed = [{"name": "stage: e2e", "url": "https://x/1", "run": "run-99", "check_id": 7, "conclusion": "FAILURE"}]
-        self.gh.snap = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)])
-        self.gh.logs = {7: "E       Failed: Timeout >900.0s\nFAILED tests/test_x.py::test_x - Failed: Timeout >900.0s\n"}
+        self.gh.snap = snap(
+            [issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)]
+        )
+        self.gh.logs = {
+            7: "E       Failed: Timeout >900.0s\nFAILED tests/test_x.py::test_x - Failed: Timeout >900.0s\n"
+        }
         self.sched.poll()
         self.assertIn(("retest", 10, "run-99"), self.gh.writes)
 
     def test_unreadable_report_or_timed_out_stage_keeps_the_rerun(self):
-        failed = [{"name": "stage: e2e", "url": "https://x/1", "run": "run-99", "check_id": 7, "conclusion": "FAILURE"},
-                  {"name": "stage: e2e", "url": "https://x/1", "run": "run-99", "check_id": 9, "conclusion": "TIMED_OUT"}]
-        self.gh.snap = snap([issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)])
+        failed = [
+            {"name": "stage: e2e", "url": "https://x/1", "run": "run-99", "check_id": 7, "conclusion": "FAILURE"},
+            {"name": "stage: e2e", "url": "https://x/1", "run": "run-99", "check_id": 9, "conclusion": "TIMED_OUT"},
+        ]
+        self.gh.snap = snap(
+            [issue(2, status="status:in-review")], [pr(10, 2, check="failure", auto=True, failed=failed)]
+        )
         self.sched.poll()  # check run 7's report is missing (404); 9 timed out, so it is read only for infrastructure signs
         self.assertEqual(self.gh.writes.count(("retest", 10, "run-99")), 1)
         self.assertEqual(self.gh.log_reads, [7, 9])
@@ -1394,21 +1642,29 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(agents["issue-worker"]["prompt"], "You implement one issue.")
         sess = self.sched.state["sessions"]["worker:1"]
         first_sid = argv[argv.index("--session-id") + 1]
-        self.assertEqual((sess["session_id"], sess["context_tokens"], sess["handoff"]["state"]),
-                         (first_sid, 1000, "pr-ready"))
+        self.assertEqual(
+            (sess["session_id"], sess["context_tokens"], sess["handoff"]["state"]), (first_sid, 1000, "pr-ready")
+        )
         self.assertTrue(json.loads(self.sched.state_path.read_text())["sessions"]["worker:1"])
 
         # Review requested changes: the same session resumes in the same worktree.
-        self.gh.snap = snap([issue(1, status="status:in-review")],
-                            [pr(10, 1, head="a" * 40, reviews=[review("changes", "a" * 40)])])
+        self.gh.snap = snap(
+            [issue(1, status="status:in-review")], [pr(10, 1, head="a" * 40, reviews=[review("changes", "a" * 40)])]
+        )
         self.sched.poll()
         self.wait_idle()
         call = self.calls_made()[1]
         self.assertEqual(call["argv"][call["argv"].index("--resume") + 1], first_sid)
         self.assertEqual(Path(call["cwd"]).name, "issue-1")
         self.assertIn("requested changes", call["argv"][call["argv"].index("-p") + 1])
-        self.assertEqual([e["event"] for e in map(json.loads, self.sched.event_log.read_text().splitlines())
-                          if e["event"] in ("fresh", "resume")], ["fresh", "resume"])
+        self.assertEqual(
+            [
+                e["event"]
+                for e in map(json.loads, self.sched.event_log.read_text().splitlines())
+                if e["event"] in ("fresh", "resume")
+            ],
+            ["fresh", "resume"],
+        )
         # The fake reports a cumulative session cost like claude does.
         self.assertEqual([e["cost_usd"] for e in self.events("exit")], [0.25, 0.25])
         self.assertEqual(self.sched.state["sessions"]["worker:1"]["cost_usd"], 0.5)
@@ -1417,8 +1673,9 @@ class SchedulerTest(unittest.TestCase):
         self.disable_planner()
         self.sched.poll()
         self.wait_idle()
-        self.gh.snap = snap([issue(1, status="status:in-review")],
-                            [pr(10, 1, head="a" * 40, reviews=[review("changes", "a" * 40)])])
+        self.gh.snap = snap(
+            [issue(1, status="status:in-review")], [pr(10, 1, head="a" * 40, reviews=[review("changes", "a" * 40)])]
+        )
         self.sched.poll()
         self.wait_idle()
         argv = self.calls_made()[1]["argv"]
@@ -1426,14 +1683,20 @@ class SchedulerTest(unittest.TestCase):
 
     def test_resume_prompt_shows_comments_posted_since_the_last_run(self):
         self.gh.new_issue_comments = [
-            {"number": 1, "author": "app/ghgate", "created_at": "2999-01-01T00:00:00Z",
-             "body": "Planner: use option B. Do not hand back question again."}]
+            {
+                "number": 1,
+                "author": "app/ghgate",
+                "created_at": "2999-01-01T00:00:00Z",
+                "body": "Planner: use option B. Do not hand back question again.",
+            }
+        ]
         text = self.resumed_prompt()
         self.assertIn("#1 by app/ghgate at 2999-01-01T00:00:00Z: Planner: use option B.", text)
 
     def test_resume_prompt_without_new_comments_has_no_comment_section(self):
         self.gh.new_issue_comments = [
-            {"number": 1, "author": "app/ghgate", "created_at": "2000-01-01T00:00:00Z", "body": "old comment"}]
+            {"number": 1, "author": "app/ghgate", "created_at": "2000-01-01T00:00:00Z", "body": "old comment"}
+        ]
         text = self.resumed_prompt()
         self.assertNotIn("old comment", text)
         self.assertNotIn("Comments posted since", text)
@@ -1443,25 +1706,69 @@ class SchedulerTest(unittest.TestCase):
         self.disable_planner()
         started = s.iso(s.now_utc())
         log = Path(self.tmp.name) / "mid.jsonl"
-        log.write_text(json.dumps({"type": "result", "result": "x\nHANDOFF: pr-ready", "is_error": False,
-                                   "session_id": "M"}) + "\n")
+        log.write_text(
+            json.dumps({"type": "result", "result": "x\nHANDOFF: pr-ready", "is_error": False, "session_id": "M"})
+            + "\n"
+        )
         self.gh.new_issue_comments = comments
         self.sched.state["running"]["mid"] = {
-            "key": "worker:1", "role": "issue-worker", "started": started, "mode": "fresh", "claims": [],
-            "locks": [], "trigger": "t", "issue": 1, "pr": 10, "log": str(log), "fingerprint": "fp",
-            **run_extra}
+            "key": "worker:1",
+            "role": "issue-worker",
+            "started": started,
+            "mode": "fresh",
+            "claims": [],
+            "locks": [],
+            "trigger": "t",
+            "issue": 1,
+            "pr": 10,
+            "log": str(log),
+            "fingerprint": "fp",
+            **run_extra,
+        }
         self.sched.finish("mid", 0)
         return self.sched.state["sessions"]["worker:1"]
 
     def test_pr_ready_with_an_operator_comment_from_the_session_resumes_the_worker(self):
-        sess = self.finish_pr_ready_run([
-            {"number": 10, "author": "app/ghgate", "created_at": "2999-01-01T00:00:00Z", "body": "my own note"},
-            {"number": 10, "author": "solidDoWant", "created_at": "2999-01-01T00:00:01Z", "body": "/pm review failed"}])
+        sess = self.finish_pr_ready_run(
+            [
+                {"number": 10, "author": "app/ghgate", "created_at": "2999-01-01T00:00:00Z", "body": "my own note"},
+                {
+                    "number": 10,
+                    "author": "solidDoWant",
+                    "created_at": "2999-01-01T00:00:01Z",
+                    "body": "/pm review failed",
+                },
+            ]
+        )
         self.assertNotIn("pr_ready", sess)
         self.assertEqual(sess["handoff"]["state"], "incomplete")
-        prompt = s.resume_prompt(s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, 10, ()),
-                                 sess, self.sched.new_comments_for(s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, 10, ()), sess))
+        prompt = s.resume_prompt(
+            s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, 10, ()),
+            sess,
+            self.sched.new_comments_for(s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, 10, ()), sess),
+        )
         self.assertIn("/pm review failed", prompt)
+
+    def test_failed_precheck_on_a_pr_ready_hand_back_resumes_the_worker_and_leaves_the_pr_draft(self):
+        self.gh.draft_prs = (10,)
+        self.sched.precheck_failures = lambda run: ["FAIL: tests/ci consistency tests - test_stage_timeout_signal"]
+        sess = self.finish_pr_ready_run([])
+        self.assertEqual(sess["handoff"]["state"], "incomplete")
+        self.assertNotIn("pr_ready", sess)
+        self.assertNotIn(("ready", 10), self.gh.writes)
+        self.assertEqual(sess["precheck_failed"], ["FAIL: tests/ci consistency tests - test_stage_timeout_signal"])
+        events = self.events("precheck_failed")
+        self.assertEqual(events[0]["lines"], sess["precheck_failed"])
+
+    def test_precheck_failures_are_the_fail_lines_of_make_precheck(self):
+        wt = Path(self.tmp.name) / "wt"
+        wt.mkdir()
+        (wt / "Makefile").write_text("precheck:\n\t@echo 'PASS: a'; echo 'FAIL: b - why'; exit 1\n")
+        self.assertEqual(
+            s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)}), ["FAIL: b - why"]
+        )
+        (wt / "Makefile").write_text("precheck:\n\t@echo 'PASS: a'\n")
+        self.assertEqual(s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)}), [])
 
     def test_pr_ready_hand_back_on_a_draft_pr_marks_it_ready(self):
         self.gh.draft_prs = (10,)
@@ -1481,8 +1788,17 @@ class SchedulerTest(unittest.TestCase):
 
     def test_sent_back_draft_with_a_review_comment_is_not_readied(self):
         self.gh.draft_prs = (10,)
-        self.finish_pr_ready_run([{"number": 10, "author": "solidDoWant", "created_at": "2999-01-01T00:00:00Z",
-                                   "body": "/pm Operator: review FAIL"}], pr_draft_at_start=True)
+        self.finish_pr_ready_run(
+            [
+                {
+                    "number": 10,
+                    "author": "solidDoWant",
+                    "created_at": "2999-01-01T00:00:00Z",
+                    "body": "/pm Operator: review FAIL",
+                }
+            ],
+            pr_draft_at_start=True,
+        )
         self.assertNotIn(("ready", 10), self.gh.writes)
 
     def test_failed_comment_check_does_not_ready_the_pr(self):
@@ -1503,15 +1819,26 @@ class SchedulerTest(unittest.TestCase):
 
     def test_a_failed_comment_check_then_a_human_comment_keeps_the_draft(self):
         self.gh.draft_prs = (10,)
-        calls = iter([RuntimeError("github down"),
-                      [{"number": 10, "author": "solidDoWant", "created_at": "2999-01-01T00:00:01Z",
-                        "body": "/pm review failed"}]])
+        calls = iter(
+            [
+                RuntimeError("github down"),
+                [
+                    {
+                        "number": 10,
+                        "author": "solidDoWant",
+                        "created_at": "2999-01-01T00:00:01Z",
+                        "body": "/pm review failed",
+                    }
+                ],
+            ]
+        )
 
         def flaky(numbers, since):
             got = next(calls)
             if isinstance(got, Exception):
                 raise got
             return got
+
         self.gh.new_comments = flaky
         self.finish_pr_ready_run([], pr_draft_at_start=True)
         self.assertNotIn(("ready", 10), self.gh.writes)
@@ -1525,8 +1852,10 @@ class SchedulerTest(unittest.TestCase):
         self.gh.snap = snap([issue(1, status="status:todo")], [p])
         seen = []
         real = self.sched.finish
-        self.sched.finish = lambda job_id, rc: (seen.append(dict(self.sched.state["running"][job_id])),
-                                                real(job_id, rc))
+        self.sched.finish = lambda job_id, rc: (
+            seen.append(dict(self.sched.state["running"][job_id])),
+            real(job_id, rc),
+        )
         self.sched.poll()
         self.wait_idle()
         self.assertEqual([r.get("pr_draft_at_start") for r in seen], [True])
@@ -1550,6 +1879,7 @@ class SchedulerTest(unittest.TestCase):
 
         def broken(*a, **k):
             raise RuntimeError("git: rc=128")
+
         self.sched.git = broken
         sess = self.finish_pr_ready_run([], pr=None, worktree="/wt")
         self.assertEqual(sess["ready_failed_step"], "branch lookup")
@@ -1565,6 +1895,7 @@ class SchedulerTest(unittest.TestCase):
     def test_failed_pr_lookup_has_its_own_step(self):
         def broken(pr, branch):
             raise RuntimeError("gh pr view: rc=1")
+
         self.gh.find_pr = broken
         self.assertEqual(self.finish_pr_ready_run([])["ready_failed_step"], "pr lookup")
 
@@ -1599,8 +1930,13 @@ class SchedulerTest(unittest.TestCase):
 
     def failed_session(self, **extra):
         self.sched.state["sessions"]["worker:1"] = {
-            "role": "issue-worker", "issue": 1, "pr": None, "handoff": {"state": "pr-ready", "pr": None},
-            "ready_failed": "t", **extra}
+            "role": "issue-worker",
+            "issue": 1,
+            "pr": None,
+            "handoff": {"state": "pr-ready", "pr": None},
+            "ready_failed": "t",
+            **extra,
+        }
 
     def cleared_by_poll(self, world):
         self.disable_planner()
@@ -1637,8 +1973,15 @@ class SchedulerTest(unittest.TestCase):
         p = pr(10, 1)
         p.draft = True
         for step in ("comment check", "branch lookup", "ready call"):
-            base = {"sessions": {"worker:1": {"handoff": {"state": "pr-ready", "pr": None}, "ready_failed": "t",
-                                              "ready_failed_step": step}}}
+            base = {
+                "sessions": {
+                    "worker:1": {
+                        "handoff": {"state": "pr-ready", "pr": None},
+                        "ready_failed": "t",
+                        "ready_failed_step": step,
+                    }
+                }
+            }
             plan = plan_for(snap([issue(1, status="status:in-progress")], [p]), base)
             self.assertTrue(any(t == "PR #10" and f"the {step} failed" in why for t, why in plan.skipped), plan.skipped)
 
@@ -1661,8 +2004,10 @@ class SchedulerTest(unittest.TestCase):
         world = snap([issue(1, status="status:todo")], [p])
         seen = []
         real = self.sched.finish
-        self.sched.finish = lambda job_id, rc: (seen.append(dict(self.sched.state["running"][job_id])),
-                                                real(job_id, rc))
+        self.sched.finish = lambda job_id, rc: (
+            seen.append(dict(self.sched.state["running"][job_id])),
+            real(job_id, rc),
+        )
         self.sched.launch(s.Job("worker:1", "issue-worker", 4, 1, "r", "t", 1, None, ()), world)
         self.wait_idle()
         self.assertEqual([r.get("pr_draft_at_start") for r in seen], [False])
@@ -1688,8 +2033,9 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual([w for t, w in plan.skipped if t == "PR #10"], ["draft (sent back)"])
 
     def test_pr_ready_without_an_operator_comment_stays_ready(self):
-        sess = self.finish_pr_ready_run([
-            {"number": 10, "author": "app/ghgate", "created_at": "2999-01-01T00:00:00Z", "body": "my own note"}])
+        sess = self.finish_pr_ready_run(
+            [{"number": 10, "author": "app/ghgate", "created_at": "2999-01-01T00:00:00Z", "body": "my own note"}]
+        )
         self.assertEqual(sess["pr_ready"], "fp")
         self.assertEqual(sess["handoff"]["state"], "pr-ready")
 
@@ -1704,8 +2050,9 @@ class SchedulerTest(unittest.TestCase):
         os.environ["FAKE_CLAUDE_RESULT"] = "Implemented X; PR #10.\nHANDOFF: pr-ready"
         self.sched.poll()
         self.wait_idle()
-        self.gh.snap = snap([issue(1, status="status:in-review")],
-                            [pr(10, 1, head="a" * 40, reviews=[review("changes", "a" * 40)])])
+        self.gh.snap = snap(
+            [issue(1, status="status:in-review")], [pr(10, 1, head="a" * 40, reviews=[review("changes", "a" * 40)])]
+        )
         self.sched.poll()
         self.wait_idle()
         argv = self.calls_made()[1]["argv"]
@@ -1715,8 +2062,9 @@ class SchedulerTest(unittest.TestCase):
 
     def test_worker_on_existing_pr_branch(self):
         self.disable_planner()
-        self.gh.snap = snap([issue(2, status="status:in-review")],
-                            [pr(10, 2, head="a" * 40, reviews=[review("changes", "a" * 40)])])
+        self.gh.snap = snap(
+            [issue(2, status="status:in-review")], [pr(10, 2, head="a" * 40, reviews=[review("changes", "a" * 40)])]
+        )
         self.sched.poll()
         self.wait_idle()
         wt = self.repo / ".claude" / "worktrees" / "issue-2"
@@ -1728,8 +2076,9 @@ class SchedulerTest(unittest.TestCase):
         self.sched.poll()
         self.wait_idle()  # first run ok: session has context
         os.environ["FAKE_CLAUDE_MODE"] = "limit"
-        self.gh.snap = snap([issue(1, status="status:in-review")],
-                            [pr(10, 1, head="a" * 40, reviews=[review("changes", "a" * 40)])])
+        self.gh.snap = snap(
+            [issue(1, status="status:in-review")], [pr(10, 1, head="a" * 40, reviews=[review("changes", "a" * 40)])]
+        )
         self.sched.poll()
         self.wait_idle()
         until = s.parse_iso(self.sched.state["limit_until"])
@@ -1771,8 +2120,7 @@ class SchedulerTest(unittest.TestCase):
 
     def test_reconcile_adopts_live_jobs_and_finishes_dead_ones(self):
         marker = "sched-20261021T000000Z-worker-7"
-        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", marker],
-                                start_new_session=True)
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", marker], start_new_session=True)
         try:
             # Under load the command line can read empty for a moment after start-up:
             # wait until the sleeper is visible by its marker.
@@ -1781,10 +2129,18 @@ class SchedulerTest(unittest.TestCase):
                 time.sleep(0.05)
             self.assertTrue(s.proc_alive(proc.pid, marker))
             log = Path(self.tmp.name) / "dead.jsonl"
-            log.write_text(json.dumps({"type": "result", "result": "x\nHANDOFF: done", "is_error": False,
-                                       "session_id": "D"}) + "\n")
-            base = {"role": "issue-worker", "started": s.iso(s.now_utc()), "mode": "fresh", "claims": [],
-                    "locks": [], "trigger": "t"}
+            log.write_text(
+                json.dumps({"type": "result", "result": "x\nHANDOFF: done", "is_error": False, "session_id": "D"})
+                + "\n"
+            )
+            base = {
+                "role": "issue-worker",
+                "started": s.iso(s.now_utc()),
+                "mode": "fresh",
+                "claims": [],
+                "locks": [],
+                "trigger": "t",
+            }
             self.sched.state["running"] = {
                 "live": dict(base, key="worker:7", marker=marker, pid=proc.pid, issue=7, log=str(log)),
                 "launching": dict(base, key="worker:7b", marker=marker, pid=None, issue=7, log=str(log)),
@@ -1827,8 +2183,9 @@ class SchedulerTest(unittest.TestCase):
         self.assertNotIn("worker:1", self.sched.state["sessions"])
 
     def test_failing_fetch_in_sync_main_checkout_is_logged_not_raised(self):
-        s.subprocess.run(["git", "remote", "set-url", "origin", str(self.repo / "no-such-remote")],
-                         cwd=self.repo, check=True)
+        s.subprocess.run(
+            ["git", "remote", "set-url", "origin", str(self.repo / "no-such-remote")], cwd=self.repo, check=True
+        )
         self.sched.sync_main_checkout()
         errors = self.events("git_sync_error")
         self.assertEqual(len(errors), 1)
@@ -1841,8 +2198,15 @@ class SchedulerTest(unittest.TestCase):
         sched.sync_main_checkout = lambda: None
         sched.refresh_env_file = lambda: None
         sched.sh = lambda cmd, timeout=600: cmds.append((cmd, timeout)) or subprocess.CompletedProcess(cmd, 0, "", "")
-        sched.state["running"]["x"] = {"key": "worker:9", "claims": [], "locks": [], "marker": "m", "pid": None,
-                                       "log": "/nonexistent", "started": s.iso(s.now_utc())}
+        sched.state["running"]["x"] = {
+            "key": "worker:9",
+            "claims": [],
+            "locks": [],
+            "marker": "m",
+            "pid": None,
+            "log": "/nonexistent",
+            "started": s.iso(s.now_utc()),
+        }
         sched.housekeeping()
         prunes = [(cmd, timeout) for cmd, timeout in cmds if "uv cache prune" in cmd]
         self.assertEqual(len(prunes), 1)
@@ -1866,7 +2230,9 @@ class SchedulerTest(unittest.TestCase):
         self.disable_planner()
         qdir = self.repo / ".pm" / "queue"
         qdir.mkdir(parents=True)
-        (qdir / "hunt-policy.json").write_text(json.dumps({"role": "bug-hunter", "brief": "Focus: policy under concurrent rule changes"}))
+        (qdir / "hunt-policy.json").write_text(
+            json.dumps({"role": "bug-hunter", "brief": "Focus: policy under concurrent rule changes"})
+        )
         (qdir / "bad.json").write_text(json.dumps({"role": "issue-worker", "brief": "x"}))
         self.gh.snap = snap([])
         self.sched.poll()
@@ -1884,8 +2250,10 @@ class SchedulerTest(unittest.TestCase):
         self.gh.snap = snap([issue(n) for n in range(1, 8)] + [issue(50, status="status:triage")])
         self.sched.poll()
         self.wait_idle()
-        roles = [c["argv"][c["argv"].index("--agent") + 1] if "--agent" in c["argv"] else "planner"
-                 for c in self.calls_made()]
+        roles = [
+            c["argv"][c["argv"].index("--agent") + 1] if "--agent" in c["argv"] else "planner"
+            for c in self.calls_made()
+        ]
         self.assertEqual(roles.count("issue-worker"), 5)
         self.assertEqual(roles.count("planner"), 1)
         planner = [c for c in self.calls_made() if "--agent" not in c["argv"]][0]
@@ -1898,8 +2266,12 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(len([c for c in self.calls_made() if "--agent" not in c["argv"]]), 1)
 
     def pm_comment(self, cid, updated_at):
-        return {"id": cid, "url": f"https://github.com/o/r/issues/51#issuecomment-{cid}",
-                "updated_at": updated_at, "line": f"/pm do thing {cid}"}
+        return {
+            "id": cid,
+            "url": f"https://github.com/o/r/issues/51#issuecomment-{cid}",
+            "updated_at": updated_at,
+            "line": f"/pm do thing {cid}",
+        }
 
     def flake_reasons(self):
         return [r for r in self.sched.state["planner"].get("pending", []) if r.startswith("flake:")]
@@ -1943,15 +2315,23 @@ class SchedulerTest(unittest.TestCase):
         open_pr.body = "Refs #4\n\n## After merge (operator)\n- Run the compile.\n"
         self.refs_poll([issue(4, status="status:in-review")], [open_pr])
         self.refs_poll([issue(4, status="status:in-review")], [], merged={9})
-        self.assertEqual(self.refs_reasons(), [
-            "PR #9 merged with Refs #4: decide from the design whether it is done; "
-            "ask the operator only for a check the design cannot settle"])
+        self.assertEqual(
+            self.refs_reasons(),
+            [
+                "PR #9 merged with Refs #4: decide from the design whether it is done; "
+                "ask the operator only for a check the design cannot settle"
+            ],
+        )
 
     def test_merged_refs_pr_reason_lists_the_open_issues_it_blocks(self):
         open_pr = pr(9, 4)
         open_pr.body = "Refs #4\n\n## After merge (operator)\n- Run the compile.\n"
-        blocked = [issue(4, status="status:in-review"), issue(5, blocked_by=[(4, "OPEN")]),
-                   issue(6, blocked_by=[(4, "OPEN")]), issue(7, blocked_by=[(4, "CLOSED")])]
+        blocked = [
+            issue(4, status="status:in-review"),
+            issue(5, blocked_by=[(4, "OPEN")]),
+            issue(6, blocked_by=[(4, "OPEN")]),
+            issue(7, blocked_by=[(4, "CLOSED")]),
+        ]
         self.refs_poll(blocked, [open_pr])
         self.refs_poll(blocked, [], merged={9})
         self.assertIn("it blocks #5 #6:", self.refs_reasons()[0])
@@ -1992,8 +2372,11 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.refs_reasons(), [])
 
     def test_merged_refs_pr_without_operator_step_adds_no_reason(self):
-        for body in ("Refs #4\n", "Refs #4\n\n## After merge\n- read the stage times\n",
-                     "Refs #4\n\n## After merge (operator)\nNothing\n"):
+        for body in (
+            "Refs #4\n",
+            "Refs #4\n\n## After merge\n- read the stage times\n",
+            "Refs #4\n\n## After merge (operator)\nNothing\n",
+        ):
             open_pr = pr(9, 4)
             open_pr.body = body
             self.refs_poll([issue(4, status="status:in-review")], [open_pr])
@@ -2078,20 +2461,30 @@ class SchedulerTest(unittest.TestCase):
 
 class GitHubPmCommentsTest(unittest.TestCase):
     def comment(self, cid, login, body, updated_at):
-        return {"id": cid, "user": {"login": login}, "body": body,
-                "html_url": f"https://github.com/o/r/issues/1#issuecomment-{cid}", "updated_at": updated_at}
+        return {
+            "id": cid,
+            "user": {"login": login},
+            "body": body,
+            "html_url": f"https://github.com/o/r/issues/1#issuecomment-{cid}",
+            "updated_at": updated_at,
+        }
 
     def test_paginates_and_encodes_since(self):
         gh = s.GitHub(CFG)
         human = CFG["human"]
-        pages = [[self.comment(1, "bot", "/pm no", "2026-10-28T09:01:00Z")] * 100,
-                 [self.comment(2, human, "  /pm go\nmore", "2026-10-28T09:27:29Z"),
-                  self.comment(3, human, "not pm", "2026-10-28T09:30:00Z")]]
+        pages = [
+            [self.comment(1, "bot", "/pm no", "2026-10-28T09:01:00Z")] * 100,
+            [
+                self.comment(2, human, "  /pm go\nmore", "2026-10-28T09:27:29Z"),
+                self.comment(3, human, "not pm", "2026-10-28T09:30:00Z"),
+            ],
+        ]
         calls = []
 
         def fake_gh(*args, **kwargs):
             calls.append(args)
             return json.dumps(pages)
+
         gh._gh = fake_gh
         found = gh.pm_comments("2026-10-28T09:00:00+00:00")
         self.assertEqual([c["id"] for c in found], [2])
@@ -2108,23 +2501,40 @@ DASH = "https://tekton.example/#/namespaces/ci-insurgency-mapgen/pipelineruns/"
 
 
 def push_run(id_, conclusion, run, text="", status="completed"):
-    return {"id": id_, "name": s.master_guard.PUSH_CHECK, "status": status, "conclusion": conclusion,
-            "details_url": DASH + run, "output": {"title": "Failed" if conclusion == "failure" else "Success",
-                                                  "summary": f"Tekton CI/insurgency-mapgen-push- has <b>{conclusion}</b>.",
-                                                  "text": text}}
+    return {
+        "id": id_,
+        "name": s.master_guard.PUSH_CHECK,
+        "status": status,
+        "conclusion": conclusion,
+        "details_url": DASH + run,
+        "output": {
+            "title": "Failed" if conclusion == "failure" else "Success",
+            "summary": f"Tekton CI/insurgency-mapgen-push- has <b>{conclusion}</b>.",
+            "text": text,
+        },
+    }
 
 
 def stage_run(id_, name, conclusion, text, run):
-    return {"id": id_, "name": f"stage: {name}", "status": "completed", "conclusion": conclusion,
-            "details_url": DASH + run, "output": {"title": f"{name} {'passed' if conclusion == 'success' else 'failed'}",
-                                                  "summary": "", "text": text}}
+    return {
+        "id": id_,
+        "name": f"stage: {name}",
+        "status": "completed",
+        "conclusion": conclusion,
+        "details_url": DASH + run,
+        "output": {"title": f"{name} {'passed' if conclusion == 'success' else 'failed'}", "summary": "", "text": text},
+    }
 
 
-UNIT_FAILED = ("FAILED tests/sim/test_walk.py::test_walk_table_is_symmetric - assert 3 == 4\n"
-               "====== 1 failed, 2294 passed, 3 skipped in 155.68s ======\n"
-               "make: *** [Makefile:75: test-unit-py] Error 1\n")
-TIME_LIMIT = ("......................................make: *** [Makefile:85: test-sim-slow-py] Terminated\n"
-              "sim-slow stage stopped after its hang guard of 1800 s\n")
+UNIT_FAILED = (
+    "FAILED tests/sim/test_walk.py::test_walk_table_is_symmetric - assert 3 == 4\n"
+    "====== 1 failed, 2294 passed, 3 skipped in 155.68s ======\n"
+    "make: *** [Makefile:75: test-unit-py] Error 1\n"
+)
+TIME_LIMIT = (
+    "......................................make: *** [Makefile:85: test-sim-slow-py] Terminated\n"
+    "sim-slow stage stopped after its hang guard of 1800 s\n"
+)
 SIDECAR_OOM = "<td>🔴 Failed</td><td>ci</td><td>SidecarOOM: the sidecar container ran out of memory</td>"
 
 
@@ -2146,8 +2556,11 @@ def green(n, run):
 
 
 def red(n, run, stage="unit", text=UNIT_FAILED):
-    return [push_run(n, "failure", run), stage_run(n + 1, "lint", "success", "lint passed", run),
-            stage_run(n + 2, stage, "failure", text, run)]
+    return [
+        push_run(n, "failure", run),
+        stage_run(n + 1, "lint", "success", "lint passed", run),
+        stage_run(n + 2, stage, "failure", text, run),
+    ]
 
 
 class FakeGuardGitHub:
@@ -2211,15 +2624,18 @@ class MasterGuardTest(unittest.TestCase):
         self.lines = []
         state = {} if state is None else state
         extra = {} if clock is None else {"clock": clock}
-        return s.master_guard.MasterGuard(gh, state, {"commits": 10}, lambda kind, **f: self.lines.append((kind, f)),
-                                          dry_run=dry_run, **extra), state
+        return s.master_guard.MasterGuard(
+            gh, state, {"commits": 10}, lambda kind, **f: self.lines.append((kind, f)), dry_run=dry_run, **extra
+        ), state
 
     def kinds(self, gh):
         return [w[0] for w in gh.writes]
 
     def test_a_merge_that_fails_a_test_is_reverted_and_its_issue_reopened(self):
-        gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "insurgency-mapgen-push-x1"),
-                                                self.B: green(1, "insurgency-mapgen-push-b1")})
+        gh = FakeGuardGitHub(
+            [self.C, self.B],
+            {self.C: red(10, "insurgency-mapgen-push-x1"), self.B: green(1, "insurgency-mapgen-push-b1")},
+        )
         guard, state = self.guard(gh)
         guard.step()
         self.assertEqual(self.kinds(gh), ["revert", "arm", "reopen", "status"])
@@ -2248,19 +2664,36 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(len(gh.writes), 4)
 
     def test_no_revert_when_a_newer_commit_has_a_run_where_every_stage_passed(self):
-        sup = lambda n, run: [push_run(n, "success", run), stage_run(n + 1, "unit", "skipped", "superseded: superseded by eeeeeeeeeeee", run)]
+        sup = lambda n, run: [
+            push_run(n, "success", run),
+            stage_run(n + 1, "unit", "skipped", "superseded: superseded by eeeeeeeeeeee", run),
+        ]
         e = "e" * 40
-        for newer in (green(40, "run-e"), [push_run(40, None, "run-e", status="in_progress"),
-                                           stage_run(41, "unit", "success", "unit passed", "run-e")]):
-            gh = FakeGuardGitHub([e, self.D, self.C, self.B, self.A],
-                                 {self.A: red(1, "run-a"), self.B: sup(10, "run-b"), self.C: sup(20, "run-c"),
-                                  self.D: sup(30, "run-d"), e: newer})
+        for newer in (
+            green(40, "run-e"),
+            [
+                push_run(40, None, "run-e", status="in_progress"),
+                stage_run(41, "unit", "success", "unit passed", "run-e"),
+            ],
+        ):
+            gh = FakeGuardGitHub(
+                [e, self.D, self.C, self.B, self.A],
+                {
+                    self.A: red(1, "run-a"),
+                    self.B: sup(10, "run-b"),
+                    self.C: sup(20, "run-c"),
+                    self.D: sup(30, "run-d"),
+                    e: newer,
+                },
+            )
             guard, state = self.guard(gh)
             guard.step()
             self.assertEqual(gh.writes, [])
             self.assertEqual(state["handled"], {})
         # The failure is also seen when the newer commits are listed above the red one.
-        gh = FakeGuardGitHub([self.D, self.A], {self.A: red(1, "run-a"), self.D: [push_run(30, None, "run-d", status="in_progress")]})
+        gh = FakeGuardGitHub(
+            [self.D, self.A], {self.A: red(1, "run-a"), self.D: [push_run(30, None, "run-d", status="in_progress")]}
+        )
         gh.master = [e, self.D, self.A]
         gh.runs[e] = green(40, "run-e")
         gh.runs[self.D] = [push_run(30, None, "run-d", status="in_progress")]
@@ -2270,8 +2703,11 @@ class MasterGuardTest(unittest.TestCase):
 
     def test_no_revert_when_a_newer_run_passes_the_failing_tests_but_fails_other_stages(self):
         e = "e" * 40
-        newer = [push_run(40, "cancelled", "run-e"), stage_run(41, "unit", "success", "unit passed", "run-e"),
-                 stage_run(42, "scripts", "failure", TIME_LIMIT, "run-e")]
+        newer = [
+            push_run(40, "cancelled", "run-e"),
+            stage_run(41, "unit", "success", "unit passed", "run-e"),
+            stage_run(42, "scripts", "failure", TIME_LIMIT, "run-e"),
+        ]
         gh = FakeGuardGitHub([e, self.A], {self.A: red(1, "run-a"), e: newer})
         guard, state = self.guard(gh)
         guard.step()
@@ -2289,11 +2725,18 @@ class MasterGuardTest(unittest.TestCase):
 
     def test_newer_commits_that_are_pending_cancelled_or_red_do_not_hide_the_revert(self):
         e = "e" * 40
-        gh = FakeGuardGitHub([e, self.D, self.C, self.A],
-                             {self.A: red(1, "run-a"), self.C: [push_run(20, "cancelled", "run-c")],
-                              self.D: [push_run(30, None, "run-d", status="in_progress")],
-                              e: [push_run(40, None, "run-e", status="in_progress"),
-                                  stage_run(41, "lint", "success", "lint passed", "run-e")]})
+        gh = FakeGuardGitHub(
+            [e, self.D, self.C, self.A],
+            {
+                self.A: red(1, "run-a"),
+                self.C: [push_run(20, "cancelled", "run-c")],
+                self.D: [push_run(30, None, "run-d", status="in_progress")],
+                e: [
+                    push_run(40, None, "run-e", status="in_progress"),
+                    stage_run(41, "lint", "success", "lint passed", "run-e"),
+                ],
+            },
+        )
         gh.changes[self.D] = (self.C, ["docs/user/x.md"])
         gh.changes[e] = (self.D, ["docs/user/y.md"])
         self.guard(gh)[0].step()
@@ -2349,19 +2792,24 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
     def test_the_first_red_merge_is_reverted_not_the_newest(self):
-        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: red(10, "run-c"),
-                                                        self.B: green(1, "run-b")})
+        gh = FakeGuardGitHub(
+            [self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: red(10, "run-c"), self.B: green(1, "run-b")}
+        )
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
     def selective_green(self, n, run):
-        return [push_run(n, "success", run),
-                stage_run(n + 1, "unit", "success", "unit passed\n::: fast-lane: selective since " + "a" * 12, run)]
+        return [
+            push_run(n, "success", run),
+            stage_run(n + 1, "unit", "success", "unit passed\n::: fast-lane: selective since " + "a" * 12, run),
+        ]
 
     def test_a_green_selective_run_does_not_end_the_row_so_the_merge_it_hides_is_reverted(self):
         # C ran only some tests and passed; the failing test's file changed in C, so C is the first red merge.
-        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: self.selective_green(10, "run-c"),
-                                                        self.B: green(1, "run-b")})
+        gh = FakeGuardGitHub(
+            [self.D, self.C, self.B],
+            {self.D: red(30, "run-d"), self.C: self.selective_green(10, "run-c"), self.B: green(1, "run-b")},
+        )
         gh.changes[self.C] = (self.B, ["tests/sim/test_walk.py"])
         gh.changes[self.D] = (self.C, ["docs/user/x.md"])
         self.guard(gh)[0].step()
@@ -2371,10 +2819,16 @@ class MasterGuardTest(unittest.TestCase):
         # The stage passed on X; a cancelled run sits between X and the red head. Both the merge below X and the
         # merge above it change the failing test's file: only the one above X can have broken it.
         x, below = "e" * 40, "f" * 40
-        gh = FakeGuardGitHub([self.D, self.C, x, below, self.A],
-                             {self.D: red(30, "run-d"), self.C: [push_run(20, "cancelled", "run-c")],
-                              x: self.selective_green(10, "run-x"), below: red(5, "run-below"),
-                              self.A: green(1, "run-a")})
+        gh = FakeGuardGitHub(
+            [self.D, self.C, x, below, self.A],
+            {
+                self.D: red(30, "run-d"),
+                self.C: [push_run(20, "cancelled", "run-c")],
+                x: self.selective_green(10, "run-x"),
+                below: red(5, "run-below"),
+                self.A: green(1, "run-a"),
+            },
+        )
         gh.changes[self.D] = (self.C, ["docs/user/x.md"])
         gh.changes[self.C] = (x, ["tests/sim/test_walk.py"])
         gh.changes[x] = (below, ["docs/user/x.md"])
@@ -2383,16 +2837,20 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
     def test_a_green_selective_run_that_changed_no_input_of_the_failing_test_is_not_reverted(self):
-        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: self.selective_green(10, "run-c"),
-                                                        self.B: green(1, "run-b")})
+        gh = FakeGuardGitHub(
+            [self.D, self.C, self.B],
+            {self.D: red(30, "run-d"), self.C: self.selective_green(10, "run-c"), self.B: green(1, "run-b")},
+        )
         gh.changes[self.C] = (self.B, ["docs/user/x.md"])
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.D))
 
     def test_a_green_selective_run_does_not_show_a_failure_fixed(self):
         n = "e" * 40
-        gh = FakeGuardGitHub([n, self.C, self.B], {n: self.selective_green(40, "run-n"), self.C: red(10, "run-c"),
-                                                   self.B: green(1, "run-b")})
+        gh = FakeGuardGitHub(
+            [n, self.C, self.B],
+            {n: self.selective_green(40, "run-n"), self.C: red(10, "run-c"), self.B: green(1, "run-b")},
+        )
         gh.changes[n] = (self.C, ["docs/user/x.md"])
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
@@ -2406,9 +2864,14 @@ class MasterGuardTest(unittest.TestCase):
         sim_red = red(90, "run-head", stage="sim", text=UNIT_FAILED)
         gh = FakeGuardGitHub(
             [head, armour, later, middle, culprit, old],
-            {head: sim_red, armour: self.lint_only_green(70, "run-armour"), later: self.lint_only_green(60, "run-later"),
-             middle: self.lint_only_green(50, "run-middle"), culprit: self.lint_only_green(40, "run-culprit"),
-             old: green(1, "run-old") + [stage_run(5, "sim", "success", "sim passed", "run-old")]},
+            {
+                head: sim_red,
+                armour: self.lint_only_green(70, "run-armour"),
+                later: self.lint_only_green(60, "run-later"),
+                middle: self.lint_only_green(50, "run-middle"),
+                culprit: self.lint_only_green(40, "run-culprit"),
+                old: green(1, "run-old") + [stage_run(5, "sim", "success", "sim passed", "run-old")],
+            },
         )
         # Only the culprit's merge, and the armour merge through the closure, change an input of the test.
         gh.changes[culprit] = (old, ["tests/sim/test_walk.py"])
@@ -2421,24 +2884,32 @@ class MasterGuardTest(unittest.TestCase):
 
     def test_a_green_full_run_on_top_means_master_is_green(self):
         n = "e" * 40
-        gh = FakeGuardGitHub([n, self.C, self.B], {n: green(40, "run-n"), self.C: red(10, "run-c"),
-                                                   self.B: green(1, "run-b")})
+        gh = FakeGuardGitHub(
+            [n, self.C, self.B], {n: green(40, "run-n"), self.C: red(10, "run-c"), self.B: green(1, "run-b")}
+        )
         gh.changes[n] = (self.C, ["docs/user/x.md"])
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes, [])
         self.assertIn("no action: success", self.lines[-1][1]["line"])
 
     def test_a_cancelled_older_run_does_not_hide_the_newest_failure_or_the_first_red_merge(self):
-        gh = FakeGuardGitHub([self.D, self.C, self.B, self.A],
-                             {self.D: red(30, "run-d"), self.C: [push_run(20, "cancelled", "run-c")],
-                              self.B: red(10, "run-b"), self.A: green(1, "run-a")})
+        gh = FakeGuardGitHub(
+            [self.D, self.C, self.B, self.A],
+            {
+                self.D: red(30, "run-d"),
+                self.C: [push_run(20, "cancelled", "run-c")],
+                self.B: red(10, "run-b"),
+                self.A: green(1, "run-a"),
+            },
+        )
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.B))
 
     def test_a_cancelled_older_run_leaves_the_newest_failure_as_the_revert(self):
-        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"),
-                                                        self.C: [push_run(20, "cancelled", "run-c")],
-                                                        self.B: green(1, "run-b")})
+        gh = FakeGuardGitHub(
+            [self.D, self.C, self.B],
+            {self.D: red(30, "run-d"), self.C: [push_run(20, "cancelled", "run-c")], self.B: green(1, "run-b")},
+        )
         gh.changes[self.C] = (self.B, ["docs/user/x.md"])
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.D))
@@ -2453,33 +2924,48 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
     def test_a_superseded_skipped_run_is_cancelled_not_success(self):
-        runs = [push_run(20, "skipped", "run-c"), stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c")]
+        runs = [
+            push_run(20, "skipped", "run-c"),
+            stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c"),
+        ]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "cancelled")
 
     def test_a_superseded_run_whose_push_check_succeeded_is_cancelled(self):
-        runs = [push_run(20, "success", "run-c"), stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c"),
-                stage_run(22, "lint", "skipped", "superseded: superseded by abc", "run-c")]
+        runs = [
+            push_run(20, "success", "run-c"),
+            stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c"),
+            stage_run(22, "lint", "skipped", "superseded: superseded by abc", "run-c"),
+        ]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "cancelled")
 
     def test_a_successful_run_with_one_unsuperseded_skipped_stage_stays_success(self):
-        runs = [push_run(20, "success", "run-c"), stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c"),
-                stage_run(22, "lint", "success", "lint passed", "run-c")]
+        runs = [
+            push_run(20, "success", "run-c"),
+            stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c"),
+            stage_run(22, "lint", "success", "lint passed", "run-c"),
+        ]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "success")
 
     def test_a_superseded_parent_is_not_a_passing_run_and_the_row_reaches_the_older_red_commit(self):
-        superseded = [push_run(20, "success", "run-c"),
-                      stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c")]
-        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: superseded,
-                                                        self.B: red(10, "run-b")})
+        superseded = [
+            push_run(20, "success", "run-c"),
+            stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c"),
+        ]
+        gh = FakeGuardGitHub(
+            [self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: superseded, self.B: red(10, "run-b")}
+        )
         gh.changes[self.D] = (self.C, ["docs/user/x.md"])
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.B))
 
     def test_a_commit_that_passed_once_is_not_the_culprit_when_a_later_superseded_run_hides_it(self):
-        hidden = green(1, "run-c1") + [push_run(20, "success", "run-c2"),
-                                       stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c2")]
-        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: hidden,
-                                                        self.B: red(10, "run-b")})
+        hidden = green(1, "run-c1") + [
+            push_run(20, "success", "run-c2"),
+            stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c2"),
+        ]
+        gh = FakeGuardGitHub(
+            [self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: hidden, self.B: red(10, "run-b")}
+        )
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.D))
 
@@ -2529,39 +3015,50 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(s.master_guard.classify(runs)["kind"], "success")
 
     def test_a_later_failure_is_tied_to_a_superseded_commit_that_touched_the_test(self):
-        superseded = [push_run(20, "skipped", "run-c"),
-                      stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c")]
-        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: superseded,
-                                                        self.B: green(1, "run-b")})
+        superseded = [
+            push_run(20, "skipped", "run-c"),
+            stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c"),
+        ]
+        gh = FakeGuardGitHub(
+            [self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: superseded, self.B: green(1, "run-b")}
+        )
         gh.changes[self.C] = (self.B, ["tests/sim/test_walk.py"])
         gh.changes[self.D] = (self.C, ["docs/user/x.md"])
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
     def test_the_failing_runs_own_commit_is_the_culprit_before_a_superseded_commit_tied_by_data(self):
-        superseded = [push_run(20, "success", "run-c"),
-                      stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c")]
-        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: superseded,
-                                                        self.B: green(1, "run-b")})
+        superseded = [
+            push_run(20, "success", "run-c"),
+            stage_run(21, "unit", "skipped", "superseded: superseded by abc", "run-c"),
+        ]
+        gh = FakeGuardGitHub(
+            [self.D, self.C, self.B], {self.D: red(30, "run-d"), self.C: superseded, self.B: green(1, "run-b")}
+        )
         gh.changes[self.C] = (self.B, ["tests/fixtures/fixture_measure/fixture_measure.nav"])
         gh.changes[self.D] = (self.C, ["tests/sim/test_walk.py"])
-        gh.inputs[self.C] = {"tests/sim/test_walk.py": ["tests/sim/test_walk.py",
-                                                        "tests/fixtures/fixture_measure/fixture_measure.nav"]}
+        gh.inputs[self.C] = {
+            "tests/sim/test_walk.py": ["tests/sim/test_walk.py", "tests/fixtures/fixture_measure/fixture_measure.nav"]
+        }
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.D))
 
     def test_a_cancelled_run_with_no_failed_stage_stays_cancelled(self):
-        runs = [push_run(20, "cancelled", "run-c"), stage_run(21, "unit", "cancelled", "stopped", "run-c"),
-                stage_run(22, "lint", "success", "lint passed", "run-c")]
+        runs = [
+            push_run(20, "cancelled", "run-c"),
+            stage_run(21, "unit", "cancelled", "stopped", "run-c"),
+            stage_run(22, "lint", "success", "lint passed", "run-c"),
+        ]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "cancelled")
         gh = FakeGuardGitHub([self.C, self.B], {self.C: runs, self.B: green(1, "run-b")})
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes, [])
 
     def test_a_cancelled_commit_whose_merge_touched_the_failing_test_is_reverted_not_the_later_one(self):
-        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"),
-                                                        self.C: [push_run(20, "cancelled", "run-c")],
-                                                        self.B: green(1, "run-b")})
+        gh = FakeGuardGitHub(
+            [self.D, self.C, self.B],
+            {self.D: red(30, "run-d"), self.C: [push_run(20, "cancelled", "run-c")], self.B: green(1, "run-b")},
+        )
         gh.changes[self.C] = (self.B, ["tests/sim/test_walk.py"])
         gh.changes[self.D] = (self.C, ["docs/user/x.md"])
         self.guard(gh)[0].step()
@@ -2569,9 +3066,10 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual([w[1] for w in gh.writes if w[0] == "revert"], [self.C])
 
     def test_no_revert_when_no_cancelled_commit_can_be_named_and_the_report_lists_them(self):
-        gh = FakeGuardGitHub([self.D, self.C, self.B], {self.D: red(30, "run-d"),
-                                                        self.C: [push_run(20, "cancelled", "run-c")],
-                                                        self.B: green(1, "run-b")})
+        gh = FakeGuardGitHub(
+            [self.D, self.C, self.B],
+            {self.D: red(30, "run-d"), self.C: [push_run(20, "cancelled", "run-c")], self.B: green(1, "run-b")},
+        )
         gh.changes[self.C] = (self.B, ["docs/user/x.md"])
         gh.changes[self.D] = (self.C, ["docs/user/y.md"])
         guard, _ = self.guard(gh)
@@ -2594,12 +3092,16 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual([k for k, _ in self.lines if k == "master_guard_retry"], [])
 
     def test_stages_failing_together_with_pytest_failures_or_collection_errors_are_test_failures(self):
-        collection = ("ERROR tests/build/test_a.py - ImportError: cannot import name 'SPRINT_SHARE'\n"
-                      "!!! Interrupted: 1 error during collection !!!\n")
-        runs = [push_run(1, "failure", "run-c"),
-                stage_run(2, "unit", "failure", collection, "run-c"),
-                stage_run(3, "sim", "failure", UNIT_FAILED, "run-c"),
-                stage_run(4, "lint", "failure", "====== 2 failed, 5 passed in 3.10s ======\n", "run-c")]
+        collection = (
+            "ERROR tests/build/test_a.py - ImportError: cannot import name 'SPRINT_SHARE'\n"
+            "!!! Interrupted: 1 error during collection !!!\n"
+        )
+        runs = [
+            push_run(1, "failure", "run-c"),
+            stage_run(2, "unit", "failure", collection, "run-c"),
+            stage_run(3, "sim", "failure", UNIT_FAILED, "run-c"),
+            stage_run(4, "lint", "failure", "====== 2 failed, 5 passed in 3.10s ======\n", "run-c"),
+        ]
         for r in runs[1:]:
             r["completed_at"] = "2026-12-08T08:22:17Z"
         verdict = s.master_guard.classify(runs)
@@ -2612,8 +3114,11 @@ class MasterGuardTest(unittest.TestCase):
         run = "insurgency-mapgen-push-7hglf"
         push = push_run(1, "failure", run)
         push["started_at"] = push["completed_at"] = "2026-12-08T08:22:17Z"
-        push["output"] = {"title": "CI has Started",
-                          "summary": "Tekton CI/insurgency-mapgen-push- is running.", "text": ""}
+        push["output"] = {
+            "title": "CI has Started",
+            "summary": "Tekton CI/insurgency-mapgen-push- is running.",
+            "text": "",
+        }
         self.assertEqual(s.master_guard.classify([push]), {"kind": "pending"})
         gh = FakeGuardGitHub([self.C], {self.C: [push]})
         guard, _ = self.guard(gh)
@@ -2626,8 +3131,7 @@ class MasterGuardTest(unittest.TestCase):
         run = "insurgency-mapgen-push-start"
         push = push_run(1, "failure", run)
         push["started_at"] = push["completed_at"] = "2026-12-09T20:57:39Z"
-        push["output"] = {"title": "pipelinerun start failure",
-                          "summary": "etcdserver: request timed out", "text": ""}
+        push["output"] = {"title": "pipelinerun start failure", "summary": "etcdserver: request timed out", "text": ""}
         self.assertEqual(s.master_guard.classify([push])["kind"], "infra")
         gh = FakeGuardGitHub([self.C], {self.C: [push]})
         self.guard(gh)[0].step()
@@ -2656,13 +3160,18 @@ class MasterGuardTest(unittest.TestCase):
         gh = FakeGuardGitHub([self.C], {self.C: fixture_runs("time_limit_stop")})
         self.guard(gh)[0].step()
         self.assertEqual([w[0] for w in gh.writes], ["ci-health"])
-        self.assertEqual(self.decisions()[0], "insurgency-mapgen-push-nbzvc: stages stopped at their time limit, report to ci-health, no revert")
+        self.assertEqual(
+            self.decisions()[0],
+            "insurgency-mapgen-push-nbzvc: stages stopped at their time limit, report to ci-health, no revert",
+        )
 
     def test_a_pytest_summary_printed_before_a_time_limit_stop_is_not_a_test_failure(self):
         runs = fixture_runs("time_limit_stop")
         sim = next(r for r in runs if r["name"] == "stage: sim")
         out = sim["output"]
-        out["text"] = out["text"].replace("::: peak memory", "====== 2 failed, 640 passed in 291.07s ======\n::: peak memory")
+        out["text"] = out["text"].replace(
+            "::: peak memory", "====== 2 failed, 640 passed in 291.07s ======\n::: peak memory"
+        )
         self.assertTrue(s.master_guard.has_test_result(out["text"]))
         gh = FakeGuardGitHub([self.C], {self.C: runs})
         self.guard(gh)[0].step()
@@ -2691,10 +3200,13 @@ class MasterGuardTest(unittest.TestCase):
         run = "insurgency-mapgen-push-66hfj"
         summary = "====== 1 failed, 40 passed in 9.00s ======\n"
         stopped = "ci-stages: stopped after its limit: the run's time limit\n"
-        runs = [push_run(1, "failure", run), stage_run(2, "unit", "success", "unit passed", run),
-                stage_run(3, "sim", "failure", "..." + summary + "sim stage stopped after its hang guard of 1800 s\n", run),
-                stage_run(4, "sim-3", "failure", summary + stopped, run),
-                stage_run(5, "sim-pipeline", "failure", stopped, run)]
+        runs = [
+            push_run(1, "failure", run),
+            stage_run(2, "unit", "success", "unit passed", run),
+            stage_run(3, "sim", "failure", "..." + summary + "sim stage stopped after its hang guard of 1800 s\n", run),
+            stage_run(4, "sim-3", "failure", summary + stopped, run),
+            stage_run(5, "sim-pipeline", "failure", stopped, run),
+        ]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "slow")
         gh = FakeGuardGitHub([self.C], {self.C: runs})
         guard, state = self.guard(gh)
@@ -2709,10 +3221,12 @@ class MasterGuardTest(unittest.TestCase):
     def test_stages_whose_failure_line_was_cut_short_are_test_failures_even_when_the_run_hit_its_limit(self):
         run = "insurgency-mapgen-push-fgvbl"
         stopped = "ci-stages: stopped after its limit: the run's time limit\n"
-        runs = [push_run(1, "failure", run),
-                stage_run(2, "sim-5", "failure", "FAILED tes", run),
-                stage_run(3, "sim-9", "failure", "FAILED tes", run),
-                stage_run(4, "sim-pipeline", "failure", stopped, run)]
+        runs = [
+            push_run(1, "failure", run),
+            stage_run(2, "sim-5", "failure", "FAILED tes", run),
+            stage_run(3, "sim-9", "failure", "FAILED tes", run),
+            stage_run(4, "sim-pipeline", "failure", stopped, run),
+        ]
         for r in runs[1:3]:
             r["output"]["summary"] = r["output"]["title"] = r["name"].removeprefix("stage: ") + " failed in 1887s"
         verdict = s.master_guard.classify(runs)
@@ -2730,23 +3244,31 @@ class MasterGuardTest(unittest.TestCase):
         run = "insurgency-mapgen-push-66hfj"
         stopped = "ci-stages: stopped after its limit: the run's time limit\n"
         text = "...\n====== 2 failed, 40 passed in 9.00s ======\n" + stopped
-        runs = [push_run(1, "failure", run), stage_run(2, "sim", "failure", text, run),
-                stage_run(3, "sim-pipeline", "failure", stopped.replace("limit:", "limit (not started):"), run)]
+        runs = [
+            push_run(1, "failure", run),
+            stage_run(2, "sim", "failure", text, run),
+            stage_run(3, "sim-pipeline", "failure", stopped.replace("limit:", "limit (not started):"), run),
+        ]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "slow")
 
     def test_a_summary_only_failure_in_a_stage_that_finished_is_a_test_failure_in_a_stopped_run(self):
         run = "insurgency-mapgen-push-66hfj"
         finished = "....F.. [100%]\n====== 2 failed, 40 passed in 9.00s ======\nmake: *** [test-unit-py] Error 1\n"
-        runs = [push_run(1, "failure", run), stage_run(2, "unit", "failure", finished, run),
-                stage_run(3, "sim", "failure", "....\nsim stage stopped after its hang guard of 1800 s\n", run)]
+        runs = [
+            push_run(1, "failure", run),
+            stage_run(2, "unit", "failure", finished, run),
+            stage_run(3, "sim", "failure", "....\nsim stage stopped after its hang guard of 1800 s\n", run),
+        ]
         verdict = s.master_guard.classify(runs)
         self.assertEqual(verdict["kind"], "test")
         self.assertEqual([st["name"] for st in verdict["stages"]], ["unit"])
 
     def test_a_stage_that_failed_without_pytest_output_is_infrastructure_in_a_stopped_run(self):
         run = "insurgency-mapgen-push-66hfj"
-        runs = [push_run(1, "failure", run, text="ci-stages: stopped after its limit: the run's time limit\n"),
-                stage_run(2, "lint", "failure", "ruff: 3 errors\n", run)]
+        runs = [
+            push_run(1, "failure", run, text="ci-stages: stopped after its limit: the run's time limit\n"),
+            stage_run(2, "lint", "failure", "ruff: 3 errors\n", run),
+        ]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "infra")
 
     STOP_LINE = "ci-stages: stopped after its limit: the run's time limit\n"
@@ -2755,8 +3277,11 @@ class MasterGuardTest(unittest.TestCase):
         run = "insurgency-mapgen-push-66hfj"
         interrupted = "tests/sim/test_calibrate_fit.py::test_the_report_is_identical_for_any_report_chunk_size"
         text = f"E   KeyboardInterrupt\nFAILED {interrupted}\n" + self.STOP_LINE
-        runs = [push_run(1, "failure", run, text=self.STOP_LINE), stage_run(2, "sim", "failure", text, run),
-                stage_run(3, "sim-3", "failure", "....\n" + self.STOP_LINE.replace("limit:", "limit (not started):"), run)]
+        runs = [
+            push_run(1, "failure", run, text=self.STOP_LINE),
+            stage_run(2, "sim", "failure", text, run),
+            stage_run(3, "sim-3", "failure", "....\n" + self.STOP_LINE.replace("limit:", "limit (not started):"), run),
+        ]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "slow")
 
     def title_only_stage(self, id_, name, run):
@@ -2773,15 +3298,22 @@ class MasterGuardTest(unittest.TestCase):
 
     def test_a_stage_with_a_stop_line_keeps_the_stopped_reason_next_to_a_title_only_one(self):
         run = "insurgency-mapgen-push-gf4m7"
-        runs = [push_run(1, "failure", run), stage_run(2, "sim", "failure", "....\nsim stage was killed or crashed\n", run)]
+        runs = [
+            push_run(1, "failure", run),
+            stage_run(2, "sim", "failure", "....\nsim stage was killed or crashed\n", run),
+        ]
         verdict = s.master_guard.classify(runs)
         self.assertEqual(verdict["kind"], "infra")
         self.assertEqual(verdict["reason"], "a stage was killed or crashed")
         runs = [push_run(1, "failure", run), stage_run(2, "lint", "failure", "ruff: 3 errors\n", run)]
-        self.assertEqual(s.master_guard.classify(runs)["reason"], "failed stages show no test result (killed or stopped)")
+        self.assertEqual(
+            s.master_guard.classify(runs)["reason"], "failed stages show no test result (killed or stopped)"
+        )
 
     def test_the_bug_issue_for_a_repeated_missing_stage_report_names_the_case(self):
-        gh = FakeGuardGitHub([self.C], {self.C: [push_run(10, "failure", "run-1"), self.title_only_stage(11, "sim-5", "run-1")]})
+        gh = FakeGuardGitHub(
+            [self.C], {self.C: [push_run(10, "failure", "run-1"), self.title_only_stage(11, "sim-5", "run-1")]}
+        )
         guard, _ = self.guard(gh)
         guard.step()
         gh.runs[self.C] = [push_run(20, "failure", "run-2"), self.title_only_stage(21, "sim-5", "run-2")]
@@ -2792,28 +3324,41 @@ class MasterGuardTest(unittest.TestCase):
 
     def test_a_stage_the_docker_client_reports_killed_in_a_stopped_run_is_infrastructure(self):
         run = "insurgency-mapgen-push-66hfj"
-        runs = [push_run(1, "failure", run, text=self.STOP_LINE),
-                stage_run(2, "sim", "failure", "....\nci-stages: docker run ended with status 137 (signal 9): the stage, its container or "
-                          "the docker client was killed or crashed\n", run),
-                stage_run(3, "sim-pipeline", "failure", "", run)]
+        runs = [
+            push_run(1, "failure", run, text=self.STOP_LINE),
+            stage_run(
+                2,
+                "sim",
+                "failure",
+                "....\nci-stages: docker run ended with status 137 (signal 9): the stage, its container or "
+                "the docker client was killed or crashed\n",
+                run,
+            ),
+            stage_run(3, "sim-pipeline", "failure", "", run),
+        ]
         self.assertEqual(s.master_guard.classify(runs)["kind"], "infra")
 
     def test_a_named_failure_in_one_stage_is_reverted_while_another_stage_was_stopped_or_never_started(self):
         run = "run-c"
-        runs = [push_run(1, "failure", run, text=self.STOP_LINE),
-                stage_run(2, "unit", "failure", UNIT_FAILED, run),
-                stage_run(3, "sim", "failure", "..." + self.STOP_LINE, run),
-                stage_run(4, "sim-2", "failure", "....\nsim-2 stage stopped after its hang guard of 1800 s\n", run),
-                stage_run(5, "sim-pipeline", "failure", "", run)]
+        runs = [
+            push_run(1, "failure", run, text=self.STOP_LINE),
+            stage_run(2, "unit", "failure", UNIT_FAILED, run),
+            stage_run(3, "sim", "failure", "..." + self.STOP_LINE, run),
+            stage_run(4, "sim-2", "failure", "....\nsim-2 stage stopped after its hang guard of 1800 s\n", run),
+            stage_run(5, "sim-pipeline", "failure", "", run),
+        ]
         gh = FakeGuardGitHub([self.C], {self.C: runs})
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
     def test_an_older_slow_commit_stays_blameable_for_a_failure_in_a_stage_it_never_ran(self):
-        slow = [push_run(5, "failure", "run-b", text=self.STOP_LINE),
-                stage_run(6, "sim-pipeline", "failure", "", "run-b")]
-        gh = FakeGuardGitHub([self.C, self.B, self.A], {self.C: red(10, "run-c"), self.B: slow,
-                                                        self.A: green(1, "run-a")})
+        slow = [
+            push_run(5, "failure", "run-b", text=self.STOP_LINE),
+            stage_run(6, "sim-pipeline", "failure", "", "run-b"),
+        ]
+        gh = FakeGuardGitHub(
+            [self.C, self.B, self.A], {self.C: red(10, "run-c"), self.B: slow, self.A: green(1, "run-a")}
+        )
         gh.changes[self.C] = (self.B, ["docs/user/x.md"])
         gh.changes[self.B] = (self.A, ["src/mapgen/sim/walk.py"])
         gh.inputs[self.B] = {"tests/sim/test_walk.py": ["tests/sim/test_walk.py", "src/mapgen/sim/walk.py"]}
@@ -2823,9 +3368,7 @@ class MasterGuardTest(unittest.TestCase):
     def test_a_test_interrupted_by_the_time_limit_is_not_a_failing_test(self):
         run = "insurgency-mapgen-push-ttq7g"
         interrupted = "tests/sim/test_calibrate_fit.py::test_the_report_is_identical_for_any_report_chunk_size"
-        text = ("E   KeyboardInterrupt\n"
-                f"FAILED {interrupted}\n"
-                "sim-slow-2 stage stopped after its hang guard of 1800 s\n")
+        text = f"E   KeyboardInterrupt\nFAILED {interrupted}\nsim-slow-2 stage stopped after its hang guard of 1800 s\n"
         runs = [push_run(1, "failure", run)]
         for i, name in enumerate(["unit", "sim", "sim-2", "sim-slow", "sim-slow-2"]):
             runs.append(stage_run(10 + i, name, "failure", text, run))
@@ -2836,8 +3379,10 @@ class MasterGuardTest(unittest.TestCase):
     def test_a_hang_guard_stop_reports_to_ci_health_and_never_reverts_for_the_stopped_stage(self):
         run = "insurgency-mapgen-push-kwc54"
         failed = "tests/sim/test_walk.py::test_walk_table_is_symmetric"
-        text = (f"....\nFAILED {failed} - assert 3 == 4\nFAILED {self.LONG_ID}\n"
-                "sim stage stopped after its hang guard of 1800 s\n")
+        text = (
+            f"....\nFAILED {failed} - assert 3 == 4\nFAILED {self.LONG_ID}\n"
+            "sim stage stopped after its hang guard of 1800 s\n"
+        )
         runs = [push_run(1, "failure", run), stage_run(2, "sim", "failure", text, run)]
         verdict = s.master_guard.classify(runs)
         self.assertEqual(verdict["kind"], "slow")
@@ -2851,8 +3396,11 @@ class MasterGuardTest(unittest.TestCase):
     def test_a_real_failure_in_another_stage_still_reverts_when_a_stage_hit_its_hang_guard(self):
         run = "insurgency-mapgen-push-kwc54"
         stopped = f"....\nFAILED {self.LONG_ID}\nsim stage stopped after its hang guard of 1800 s\n"
-        runs = [push_run(1, "failure", run), stage_run(2, "sim", "failure", stopped, run),
-                stage_run(3, "unit", "failure", UNIT_FAILED, run)]
+        runs = [
+            push_run(1, "failure", run),
+            stage_run(2, "sim", "failure", stopped, run),
+            stage_run(3, "unit", "failure", UNIT_FAILED, run),
+        ]
         verdict = s.master_guard.classify(runs)
         self.assertEqual(verdict["kind"], "test")
         self.assertEqual([st["name"] for st in verdict["stages"]], ["unit"])
@@ -2874,7 +3422,9 @@ class MasterGuardTest(unittest.TestCase):
     def test_a_pytest_summary_without_a_named_test_is_reverted_also_when_another_stage_was_time_stopped(self):
         summary = "....F.. [100%]\n====== 3 failed, 90 passed in 12.34s ======\nmake: *** Error 1\n"
         runs = red(10, "run-c", text=summary)
-        runs.append(stage_run(14, "sim", "failure", "....\nsim stage stopped after its hang guard of 1800 s\n", "run-c"))
+        runs.append(
+            stage_run(14, "sim", "failure", "....\nsim stage stopped after its hang guard of 1800 s\n", "run-c")
+        )
         for r in runs[1:]:
             r["completed_at"] = "2026-12-05T03:26:46Z" if r["conclusion"] == "failure" else "2026-12-05T03:20:00Z"
         runs[3]["completed_at"] = "2026-12-05T03:26:50Z"
@@ -2885,8 +3435,11 @@ class MasterGuardTest(unittest.TestCase):
     def test_failing_tests_finds_a_long_node_id_in_the_last_230_characters_of_a_stage_report(self):
         node = "tests/sim/test_server.py::test_" + "x" * 59
         self.assertEqual(len(node), 90)
-        tail = ("::: 164s  pytest\nmake: *** [Makefile:75: test-unit-py] Error 1\n"
-                "::: peak memory of unit: 1718 MiB\n" f"FAILED {node}\n")
+        tail = (
+            "::: 164s  pytest\nmake: *** [Makefile:75: test-unit-py] Error 1\n"
+            "::: peak memory of unit: 1718 MiB\n"
+            f"FAILED {node}\n"
+        )
         text = "a" * 400 + "\n[...]\n" + tail[-230:]
         self.assertEqual(s.master_guard.failing_tests(text), [node])
 
@@ -2912,8 +3465,13 @@ class MasterGuardTest(unittest.TestCase):
         return [f["line"] for kind, f in self.lines if kind == "master_guard" and "decision" in f]
 
     def test_the_retry_is_not_made_when_the_failed_commit_is_no_longer_the_head(self):
-        gh = FakeGuardGitHub([self.D, self.C], {self.D: [push_run(30, None, "run-d", status="in_progress")],
-                                                self.C: [push_run(10, "failure", "run-c", text=SIDECAR_OOM)]})
+        gh = FakeGuardGitHub(
+            [self.D, self.C],
+            {
+                self.D: [push_run(30, None, "run-d", status="in_progress")],
+                self.C: [push_run(10, "failure", "run-c", text=SIDECAR_OOM)],
+            },
+        )
         guard, state = self.guard(gh)
         guard.step()
         self.assertEqual(gh.writes, [])
@@ -2928,8 +3486,14 @@ class MasterGuardTest(unittest.TestCase):
         guard.step()
         guard.step()
         self.assertEqual(self.kinds(gh), ["retest", "issue"])
-        self.assertEqual(self.decisions(), ["run-1: infrastructure, retry once", "run-2: infrastructure twice, file the bug issue",
-                                            "run-2: already handled"])
+        self.assertEqual(
+            self.decisions(),
+            [
+                "run-1: infrastructure, retry once",
+                "run-2: infrastructure twice, file the bug issue",
+                "run-2: already handled",
+            ],
+        )
 
     def test_every_step_logs_the_newest_run_and_the_decision(self):
         gh = FakeGuardGitHub([self.C], {self.C: [push_run(10, "failure", "run-c", text=SIDECAR_OOM)]})
@@ -2942,17 +3506,25 @@ class MasterGuardTest(unittest.TestCase):
         guard.step()
         gh.runs[self.C] = [push_run(40, "cancelled", "run-x")]
         guard.step()
-        self.assertEqual(self.decisions(), ["run-c: infrastructure, retry once", "run-c: already handled",
-                                            "run-g: no action: success",
-                                            f"{self.C[:10]} (pending): no action: pending",
-                                            "run-x: no action: cancelled"])
+        self.assertEqual(
+            self.decisions(),
+            [
+                "run-c: infrastructure, retry once",
+                "run-c: already handled",
+                "run-g: no action: success",
+                f"{self.C[:10]} (pending): no action: pending",
+                "run-x: no action: cancelled",
+            ],
+        )
 
     def test_a_test_failure_whose_merge_was_already_reverted_logs_already_handled(self):
         gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
         guard, _ = self.guard(gh)
         guard.step()
         guard.step()
-        self.assertEqual(self.decisions(), [f"run-c: test failure, revert {self.C[:10]}", "run-c: no action: waiting for the revert"])
+        self.assertEqual(
+            self.decisions(), [f"run-c: test failure, revert {self.C[:10]}", "run-c: no action: waiting for the revert"]
+        )
         gh.merged[77] = self.R
         gh.master = [self.R, self.C, self.B]
         gh.runs[self.R] = red(20, "run-r")
@@ -2967,8 +3539,10 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(self.decisions(), ["run-c: no action: success"])
 
     def test_a_cancelled_or_running_run_is_neither_retried_nor_reverted(self):
-        gh = FakeGuardGitHub([self.D, self.C], {self.D: [push_run(30, "cancelled", "run-d")],
-                                                self.C: [push_run(10, None, "run-c", status="in_progress")]})
+        gh = FakeGuardGitHub(
+            [self.D, self.C],
+            {self.D: [push_run(30, "cancelled", "run-d")], self.C: [push_run(10, None, "run-c", status="in_progress")]},
+        )
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes, [])
 
@@ -3028,8 +3602,10 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(len([w for w in gh.writes if w[0] == "issue"]), 1)
 
     def superseded(self, n, run):
-        return [push_run(n, "success", run),
-                stage_run(n + 1, "unit", "skipped", "superseded: a newer commit took over", run)]
+        return [
+            push_run(n, "success", run),
+            stage_run(n + 1, "unit", "skipped", "superseded: a newer commit took over", run),
+        ]
 
     def reverted_with_superseded_run(self):
         gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
@@ -3104,8 +3680,10 @@ class MasterGuardTest(unittest.TestCase):
 
     def infra_row(self, b_changed):
         """Master [C, B, A]: C fails a sim test, B died of infrastructure, A is green."""
-        gh = FakeGuardGitHub([self.C, self.B, self.A], {self.C: red(10, "run-c"), self.B: [push_run(5, "failure", "run-b")],
-                                                       self.A: green(1, "run-a")})
+        gh = FakeGuardGitHub(
+            [self.C, self.B, self.A],
+            {self.C: red(10, "run-c"), self.B: [push_run(5, "failure", "run-b")], self.A: green(1, "run-a")},
+        )
         gh.changes[self.C] = (self.B, ["docs/user/x.md"])
         gh.changes[self.B] = (self.A, [b_changed])
         gh.inputs[self.B] = {"tests/sim/test_walk.py": ["tests/sim/test_walk.py", "src/mapgen/sim/walk.py"]}
@@ -3121,16 +3699,23 @@ class MasterGuardTest(unittest.TestCase):
         gh = self.infra_row("docs/user/z.md")
         self.guard(gh)[0].step()
         self.assertEqual(self.kinds(gh), ["issue"])
-        self.assertEqual(self.decisions(), [f"run-c: test failure not tied to {self.C[:10]}, no revert "
-                                            f"(infrastructure-failed commits: {self.B[:10]})"])
+        self.assertEqual(
+            self.decisions(),
+            [
+                f"run-c: test failure not tied to {self.C[:10]}, no revert "
+                f"(infrastructure-failed commits: {self.B[:10]})"
+            ],
+        )
 
     def test_a_failing_test_outside_the_merge_with_no_passing_parent_run_is_not_reverted(self):
         gh = self.not_tied([push_run(1, "cancelled", "run-b")])
         guard, state = self.guard(gh)
         guard.step()
         self.assertEqual(self.kinds(gh), ["issue"])
-        self.assertEqual(self.decisions(), [f"run-c: test failure not tied to {self.C[:10]}, no revert "
-                                            f"(cancelled commits: {self.B[:10]})"])
+        self.assertEqual(
+            self.decisions(),
+            [f"run-c: test failure not tied to {self.C[:10]}, no revert (cancelled commits: {self.B[:10]})"],
+        )
         guard.step()
         self.assertEqual(self.kinds(gh), ["issue"])
 
@@ -3196,20 +3781,37 @@ class MasterGuardTest(unittest.TestCase):
         the stock policy, which imports the scripted policy, which imports the motor model."""
         node = "tests/sim/test_calibrate_emd.py::test_large_grids_stay_within_a_memory_bound"
         report = f"FAILED {node} - AssertionError: peak 812 MiB\n====== 1 failed, 640 passed in 291.07s ======\n"
-        gh = FakeGuardGitHub([self.C, self.B], {self.C: red(10, "insurgency-mapgen-push-df779", stage="sim",
-                                                            text=report),
-                                                self.B: green(1, "insurgency-mapgen-push-b1")})
+        gh = FakeGuardGitHub(
+            [self.C, self.B],
+            {
+                self.C: red(10, "insurgency-mapgen-push-df779", stage="sim", text=report),
+                self.B: green(1, "insurgency-mapgen-push-b1"),
+            },
+        )
         gh.prs[self.C] = {"number": 1746, "title": "feat(sim): the slide", "body": "Fixes #1742\n"}
         gh.changes[self.C] = (self.B, changed)
-        closure = ["src/mapgen/__init__.py", "src/mapgen/sim/__init__.py", "src/mapgen/sim/calibrate.py",
-                   "src/mapgen/sim/jaxmotor.py", "src/mapgen/sim/jaxscripted.py", "src/mapgen/sim/jaxstock.py",
-                   "tests/conftest.py", "tests/sim/test_calibrate_emd.py", "uv.lock"]
+        closure = [
+            "src/mapgen/__init__.py",
+            "src/mapgen/sim/__init__.py",
+            "src/mapgen/sim/calibrate.py",
+            "src/mapgen/sim/jaxmotor.py",
+            "src/mapgen/sim/jaxscripted.py",
+            "src/mapgen/sim/jaxstock.py",
+            "tests/conftest.py",
+            "tests/sim/test_calibrate_emd.py",
+            "uv.lock",
+        ]
         gh.inputs = {sha: {"tests/sim/test_calibrate_emd.py": closure} for sha in (self.C, self.B)}
         return gh, node
 
     def test_a_flaky_failure_after_a_merge_outside_its_imports_is_not_reverted(self):
-        slide = ["docs/dev/sim-trainer.md", "src/mapgen/sim/features.py", "src/mapgen/sim/level0env.py",
-                 "src/mapgen/sim/trainer.py", "tests/sim/test_slide.py"]
+        slide = [
+            "docs/dev/sim-trainer.md",
+            "src/mapgen/sim/features.py",
+            "src/mapgen/sim/level0env.py",
+            "src/mapgen/sim/trainer.py",
+            "tests/sim/test_slide.py",
+        ]
         gh, node = self.memory_test_failure(slide)
         guard, state = self.guard(gh)
         guard.step()
@@ -3219,8 +3821,9 @@ class MasterGuardTest(unittest.TestCase):
         self.assertIsNone(state.get("revert"))
 
     def test_a_merge_that_changed_a_module_the_failing_test_imports_indirectly_is_reverted(self):
-        gh, _ = self.memory_test_failure(["src/mapgen/sim/jaxmotor.py", "src/mapgen/sim/trainer.py",
-                                          "tests/sim/test_slide.py"])
+        gh, _ = self.memory_test_failure(
+            ["src/mapgen/sim/jaxmotor.py", "src/mapgen/sim/trainer.py", "tests/sim/test_slide.py"]
+        )
         self.guard(gh)[0].step()
         self.assertEqual(self.kinds(gh), ["revert", "arm", "reopen", "status"])
         self.assertEqual(gh.writes[2][1], 1742)
@@ -3249,10 +3852,12 @@ class QueueWatchTest(unittest.TestCase):
         self.gh = FakeGuardGitHub(shas, runs)
         self.filed = []
         self.gh.file_or_update_issue = lambda title, body, labels, milestone=None: self.filed.append(
-            (title, body, labels, milestone))
+            (title, body, labels, milestone)
+        )
         self.state = {}
-        return s.stage_watch.StageWatch(self.gh, self.state, {}, lambda kind, **f: None,
-                                        lambda: ("Phase 4", 4), lambda: WATCH_NOW)
+        return s.stage_watch.StageWatch(
+            self.gh, self.state, {}, lambda kind, **f: None, lambda: ("Phase 4", 4), lambda: WATCH_NOW
+        )
 
     def test_three_waiting_runs_are_reported_with_the_running_one(self):
         self.watch(3).step()
@@ -3295,8 +3900,9 @@ class RetestCommentTest(unittest.TestCase):
         gh = s.GitHub({"repo": "o/r"})
         gh._gh = lambda *args, **kw: calls.append(args) or ""
         gh.retest_commit("c" * 40)
-        self.assertEqual(calls, [("api", "-X", "POST", f"repos/o/r/commits/{'c' * 40}/comments",
-                                  "-f", "body=/retest branch:master")])
+        self.assertEqual(
+            calls, [("api", "-X", "POST", f"repos/o/r/commits/{'c' * 40}/comments", "-f", "body=/retest branch:master")]
+        )
 
 
 # Stage watch ----------------------------------------------------------------
@@ -3320,15 +3926,26 @@ class StageWatchTest(unittest.TestCase):
     def watch(self, times, state=None, dry_run=False, gap=12, **extra):
         """`times` lists (unit seconds, sim seconds) of master runs, newest first, `gap` hours apart (the newest 1 h old)."""
         shas = [f"{i:040x}" for i in range(len(times))]
-        runs = {sha: watch_run(i, 1 + gap * i, {"unit": u, "sim": m}, **extra) for i, (sha, (u, m)) in enumerate(zip(shas, times))}
+        runs = {
+            sha: watch_run(i, 1 + gap * i, {"unit": u, "sim": m}, **extra)
+            for i, (sha, (u, m)) in enumerate(zip(shas, times))
+        }
         self.gh = FakeGuardGitHub(shas, runs)
         self.filed = []
         self.gh.file_or_update_issue = lambda title, body, labels, milestone=None: self.filed.append(
-            (title, body, labels, milestone))
+            (title, body, labels, milestone)
+        )
         self.lines = []
         state = {} if state is None else state
-        w = s.stage_watch.StageWatch(self.gh, state, {}, lambda kind, **f: self.lines.append(f.get("line")),
-                                     lambda: ("Phase 4", 4), lambda: WATCH_NOW, dry_run=dry_run)
+        w = s.stage_watch.StageWatch(
+            self.gh,
+            state,
+            {},
+            lambda kind, **f: self.lines.append(f.get("line")),
+            lambda: ("Phase 4", 4),
+            lambda: WATCH_NOW,
+            dry_run=dry_run,
+        )
         return w, state
 
     def test_superseded_runs_are_left_out_of_stage_times(self):
@@ -3447,6 +4064,7 @@ class StageWatchTest(unittest.TestCase):
         w.step()
         self.assertEqual(self.filed, [])
 
+
 class StagePeakWatchTest(unittest.TestCase):
     """Peak memory growth of a stage and SidecarOOM runs."""
 
@@ -3461,10 +4079,12 @@ class StagePeakWatchTest(unittest.TestCase):
         self.gh = FakeGuardGitHub(shas, runs)
         self.filed = []
         self.gh.file_or_update_issue = lambda title, body, labels, milestone=None: self.filed.append(
-            (title, body, labels, milestone))
+            (title, body, labels, milestone)
+        )
         self.state = {}
-        return s.stage_watch.StageWatch(self.gh, self.state, {}, lambda kind, **f: None,
-                                        lambda: ("Phase 4", 4), lambda: WATCH_NOW)
+        return s.stage_watch.StageWatch(
+            self.gh, self.state, {}, lambda kind, **f: None, lambda: ("Phase 4", 4), lambda: WATCH_NOW
+        )
 
     def test_a_median_peak_20_percent_over_the_baseline_is_reported(self):
         self.watch([1200] * 5 + [1000] * 3).step()
@@ -3577,16 +4197,25 @@ class SchedulerMasterGuardTest(unittest.TestCase):
         pr_n, head = self.sched.open_revert_pr(sha, "revert: feat(x): break it", "body")
         self.assertEqual((pr_n, opened), (77, [(f"revert/auto-{sha[:10]}-master", "revert: feat(x): break it")]))
         origin = self.repo.parent / "origin.git"
-        master = subprocess.run(["git", "rev-parse", "master"], cwd=origin, capture_output=True, text=True).stdout.strip()
+        master = subprocess.run(
+            ["git", "rev-parse", "master"], cwd=origin, capture_output=True, text=True
+        ).stdout.strip()
         self.assertEqual(master, sha)
-        tree = subprocess.run(["git", "ls-tree", "--name-only", head], cwd=origin, capture_output=True, text=True).stdout
+        tree = subprocess.run(
+            ["git", "ls-tree", "--name-only", head], cwd=origin, capture_output=True, text=True
+        ).stdout
         self.assertNotIn("x.txt", tree)
         self.assertFalse((self.repo / ".claude" / "worktrees" / f"revert-{sha[:10]}").exists())
 
     def test_test_inputs_reads_the_import_closure_on_the_commit_not_the_working_tree(self):
-        files = {"tests/__init__.py": "", "tests/conftest.py": "", "tests/helper.py": "VALUE = 1\n",
-                 "tests/test_a.py": "from tests.helper import VALUE\n\ndef test_a():\n    open('table.json')\n",
-                 "tests/table.json": "{}\n", "uv.lock": "lock\n"}
+        files = {
+            "tests/__init__.py": "",
+            "tests/conftest.py": "",
+            "tests/helper.py": "VALUE = 1\n",
+            "tests/test_a.py": "from tests.helper import VALUE\n\ndef test_a():\n    open('table.json')\n",
+            "tests/table.json": "{}\n",
+            "uv.lock": "lock\n",
+        }
         for name, text in files.items():
             (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / name).write_text(text)
@@ -3595,8 +4224,19 @@ class SchedulerMasterGuardTest(unittest.TestCase):
         sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
         (self.repo / "tests" / "test_a.py").write_text("def test_a():\n    pass\n")  # not committed
         found = self.sched.test_inputs(sha, ["tests/test_a.py", "tests/test_gone.py"])
-        self.assertEqual(found, {"tests/test_a.py": ["tests/__init__.py", "tests/conftest.py", "tests/helper.py",
-                                                     "tests/table.json", "tests/test_a.py", "uv.lock"]})
+        self.assertEqual(
+            found,
+            {
+                "tests/test_a.py": [
+                    "tests/__init__.py",
+                    "tests/conftest.py",
+                    "tests/helper.py",
+                    "tests/table.json",
+                    "tests/test_a.py",
+                    "uv.lock",
+                ]
+            },
+        )
         self.assertFalse((self.repo / ".claude" / "worktrees" / f"closure-{sha[:10]}").exists())
 
     def test_a_sidecar_oom_on_a_pr_is_rerun_once_then_filed_as_a_bug(self):
@@ -3625,8 +4265,14 @@ class RunCancelTest(unittest.TestCase):
         return dict(push_run(1, None, run, status=status), started_at=self.at(5000))
 
     def stage(self, name, seconds):
-        return {"id": 2, "name": f"stage: {name}", "status": "in_progress", "started_at": self.at(seconds),
-                "details_url": DASH + "x", "output": {}}
+        return {
+            "id": 2,
+            "name": f"stage: {name}",
+            "status": "in_progress",
+            "started_at": self.at(seconds),
+            "details_url": DASH + "x",
+            "output": {},
+        }
 
     def decide(self, *runs):
         shas = [f"{i:040x}" for i in range(len(runs))]
@@ -3646,7 +4292,9 @@ class RunCancelTest(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_a_long_run_with_stages_within_the_limit_is_not_cancelled(self):
-        found, _ = self.decide([self.push("new", "queued")], [self.push("old", "in_progress"), self.stage("unit", 1700)])
+        found, _ = self.decide(
+            [self.push("new", "queued")], [self.push("old", "in_progress"), self.stage("unit", 1700)]
+        )
         self.assertEqual(found, [])
 
     def test_a_superseded_in_progress_run_with_no_stage_check_may_be_deep_in_its_stages(self):

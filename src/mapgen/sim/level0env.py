@@ -26,7 +26,7 @@ aim of an intent as a view change.
 The stage teaches movement and aim only. Everything else is absent: the stage's feature switches turn
 off respawns, counterattacks, objectives and teammates; the level-0 primitives (pie corner, peek, strafe
 and shoot) are taken out of every intent unless the configuration sets `primitives` (the positional stage
- sets it; `mapgen.sim.positionalexam`), and the target never fires.
+ sets it; `mapgen.sim.positionalexam`), and the target never fires unless `Level0Config.target_fires` is set.
 
 `reset(key, config)` and `step(state, action)` work on a batch of episodes; `scripted_policy` is the
 scripted level-0 controller with the signature of a policy, `policy(obs, key) -> action`.
@@ -49,6 +49,7 @@ import numpy as np
 from mapgen.model.navgraph import JUMP_HEIGHT, LADDER_SPEED
 from mapgen.sim import (
     bullet_damage,
+    bullet_hits,
     hullfield,
     jaxcache,
     jaxdrops,
@@ -186,6 +187,7 @@ REWARD_TERMS: Final = (
     "bad_reload",
     "miss_extra",
     "pickup_done",
+    "taken",
 )
 # An episode is playable when the target is in sight from the scripted route for at least this share of the steps.
 MIN_SIGHT_SHARE: Final = 0.3
@@ -379,9 +381,9 @@ class Level0Config:
     # (`mapgen.sim.level0weapons`). The gun, the recoil, the spread and the damage are the drawn, perturbed weapon's,
     # and `own_weapon` is its stat vector from the same numbers. The gun starts unracked and fires no sooner than its
     # drawn, perturbed rack time, so the episode is longer by the draw's mean rack time (`played_seconds`). The
-    # target's weapon is drawn on its own key stream and kept in the state; the level-0 target is passive by design,
-    # so it never plays (the target's weapon plays where opponents shoot, in level 1). Off: every episode plays
-    # `weapon`, racked, for `episode_seconds`.
+    # target's weapon is drawn on its own key stream and kept in the state; the target plays it only with
+    # `target_fires` (else it is passive and the weapon plays where opponents shoot, in level 1). Off: every
+    # episode plays `weapon`, racked, for `episode_seconds`.
     weapon_draw: bool = False
     # With `draws_weapon`: the held-out weapon (`level0draw.DrawConfig.held_out`) every episode's learner plays, in
     # place of its draw. The factors, the target's draw and every other key stay as the draw makes them, so the exam
@@ -415,6 +417,15 @@ class Level0Config:
     # some ticks later, and the health the landing costs (the engine's rule, `hullfield.fall_damage`) adds to
     # `fall_lost`. Off: it lands in the tick it leaves the ledge, and the state, the steps and the output are as before.
     falling: bool = False
+    # Let the target fire back at the learner (needs `falling`, whose health pool the damage comes off, and a gun).
+    # The target aims through the same motor as the learner, with the episode's `reaction_time` and `aim_spread`:
+    # each time the learner comes into its clear line of sight is a new aim target, so its aim holds still for the
+    # reaction time and carries one aim error. It holds the trigger while it has that line, as the scripted
+    # shooter does, and its gun (the drawn target weapon with `weapon_draw`, else `weapon`) has its own cycle time and
+    # never runs dry. The damage of each round that lands (one bullet a round) comes off the learner's health, and
+    # the `taken` term charges it as a share of a full health. Off: the target never fires and the state, steps and
+    # output are as before.
+    target_fires: bool = False
     # A folder that keeps the sampled regions between runs (see `sample_regions`).
     region_cache: Path | None = field(default=None, compare=False, repr=False)
     _regions: dict[bool, tuple[Region, ...]] = field(default_factory=dict, init=False, compare=False, repr=False)
@@ -492,6 +503,8 @@ class Level0Config:
             raise Level0EnvError(f"guns must be one of {list(level0guns.GUN_MODES)}, not {self.guns!r}")
         if not 0.0 <= self.start_rounds <= 1.0:
             raise Level0EnvError(f"start_rounds must be a share from 0 to 1, not {self.start_rounds}")
+        if self.target_fires and (not self.falling or self.guns == "off" or self.launcher is not None):
+            raise Level0EnvError("target_fires needs falling (the health it takes) and a gun (guns aim or full)")
         if self.launcher is not None and self.guns == "off":
             raise Level0EnvError("a launcher needs a gun: set guns to aim or full")
         if self.launcher is not None and self.target_health:
@@ -744,6 +757,13 @@ class Level0State(NamedTuple):
     # it back on the goal step, so reaching the goal never costs path error: a bot that reaches it always ends
     # above one that does not.
     path_paid: Any = None
+    # With `target_fires` (else None): the target's gun state and its gun table (one row per episode), the hit model of
+    # its rounds against the learner (shared; with a drawn weapon each episode's row is `target_weapon`), and whether
+    # it had a clear line to the learner at the end of the last step.
+    target_gun: Any = None
+    target_gun_table: Any = None
+    target_hit_model: Any = None
+    target_sees: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -759,6 +779,7 @@ SHARED_FIELDS: Final = (
     "link_floors",
     "hull_heights",
     "gun_table",
+    "target_hit_model",
     "recoil_table",
     "ray_stride",
     "ray_reach",
@@ -824,6 +845,9 @@ class StepInfo(NamedTuple):
     # step; and with a gun (else None): a reload is under way at the end of the step, in sight or not.
     reload_asked: Any = None
     reload_running: Any = None
+    # With `target_fires` (else None): the health the target's rounds took from the learner this step (at most what
+    # it had left; 0 once the episode is over).
+    taken: Any = None
 
 
 class StepResult(NamedTuple):
@@ -1753,6 +1777,31 @@ def _health_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> d
     }
 
 
+def _target_fire_fields(config: Level0Config, drawn: Any = None) -> dict[str, Any]:
+    """The target's gun and hit model of a new batch: none without `target_fires`. The target fires the drawn target
+    weapon with `weapon_draw`, else the configured weapon; its rounds aim at the learner's chest."""
+    if not config.target_fires:
+        return {}
+    base = hit_model(config.weapon)
+    if drawn is None:
+        tables, gun = level0guns.initial(level0guns.learner_gun(config.weapon, config.gun), config.batch)
+        tables = jax.tree.map(lambda a: jnp.broadcast_to(a, (config.batch, *jnp.shape(a))), tables)
+    else:
+        _, (target, target_factors) = drawn
+        tables = jax.vmap(level0weapons.episode_guns)(target, target_factors)
+        gun = jax.vmap(level0weapons.gun_start)(tables)
+        cat = level0weapons.catalogue()
+        base = base._replace(
+            distances=jnp.asarray(cat.distances), damages=jnp.asarray(cat.damages), factors=jnp.asarray(cat.factors)
+        )
+    return {
+        "target_gun": gun,
+        "target_gun_table": tables,
+        "target_hit_model": base,
+        "target_sees": jnp.zeros(config.batch, jnp.bool_),
+    }
+
+
 def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any) -> dict[str, Any]:
     (index, factors), (target, target_factors) = drawn
     _, armour = level0loadout.draw(key, config.batch, 1)
@@ -1981,6 +2030,8 @@ def _step_one(
     obs = jax.tree.map(lambda frozen, moved: jnp.where(over, frozen, moved), _observe(new, False), obs)
     ended = new.reached & new.ends_at_goal
     info = info._replace(reached=new.reached, goal_done=ended, fired=jnp.where(over, 0.0, info.fired))
+    if info.taken is not None:
+        info = info._replace(taken=jnp.where(over, 0.0, info.taken))
     if info.damage is not None:
         # An episode that is over records no more damage, rounds or kills: the frozen health says if the target died.
         info = info._replace(
@@ -2013,6 +2064,19 @@ class _Motion(NamedTuple):
     target: Any  # the same for the target
     crouch: Any  # whether the target crouches
     style: Any  # the target's movement style
+
+
+def _target_hits(state: Level0State, learner_crouched: Any) -> Any:
+    """The hit model of the target's rounds against the learner: the shared model, with the drawn target weapon's row
+    and damage factor when the episode drew one (one bullet a round), and the learner's stance."""
+    model = state.target_hit_model
+    if state.target_weapon is not None:
+        model = model._replace(
+            shooter=state.target_weapon,
+            damage_factor=state.target_factors[level0draw.FACTOR_NAMES.index("damage")],
+        )
+    stance = jnp.where(learner_crouched, bullet_hits.STANCES.index("crouch"), bullet_hits.STANCES.index("stand"))
+    return model._replace(stance=stance.astype(jnp.int32))
 
 
 def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
@@ -2079,7 +2143,16 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         peek_hold=None if state.order is None else resolved_order(state)[0].primitive_hold,
         **lowering,
     )._replace(tracking_lag=before.tracking_lag)
-    target = motor_step(target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target)
+    target_hits = None
+    if state.target_gun is not None:
+        # The target aims at the learner while it had a clear line to it, and holds the trigger: a new sighting is a
+        # new aim target, so the motor holds its aim for the reaction time and draws one aim error.
+        sees = state.target_sees & state.has_target
+        target_intent = target_intent._replace(aim_at=jnp.where(sees, LEARNER, -1).astype(jnp.int32), fire=sees)
+        target_hits = _target_hits(state, applied.crouch)
+    target = motor_step(
+        target, target_intent, now, state.dt, agents, present, nowhere, no_walk, k_target, hits=target_hits
+    )
     return _Motion(key, history, applied, lag, before, learner, target, crouch, style)
 
 
@@ -2297,7 +2370,26 @@ def _picks_up(state: Level0State, learner: MotorState, time: Any) -> Any:
     return order.has_pickup & ~state.picked & (time <= state.pickup_search + SLACK) & found
 
 
-def _play_step(
+def _target_round(state: Level0State, target: MotorState, key: jax.Array, exposed: Any) -> tuple[Any, Any]:
+    """The target's gun after this step and the health its round took from the learner (None without
+    `target_fires`): a round that lands takes its damage, at most the health the learner has left."""
+    if state.target_gun is None:
+        return None, None
+    gun, shots = level0guns.tick(
+        state.target_gun_table,
+        state.target_gun,
+        unlimited=jnp.bool_(True),
+        firing=state.target_sees & state.has_target,
+        reload=jnp.bool_(False),
+        sees=exposed,
+        key=jax.random.fold_in(key, 11),
+    )
+    left = jnp.maximum(hullfield.FALL_FULL_HEALTH - state.fall_lost[LEARNER], 0.0)
+    landed = target.fired & (shots > 0) & exposed
+    return gun, jnp.minimum(jnp.where(landed, target.landing[1], 0.0), left)
+
+
+def _play_step(  # noqa: PLR0915
     state: Level0State, motion: _Motion, positions: jax.Array, seen: jax.Array, targets: jax.Array
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
     key, history, applied, lag, before, learner, target, _, style = motion
@@ -2388,6 +2480,7 @@ def _play_step(
         lambda: jnp.zeros((), jnp.bool_),
     )
     exposed = exposed & (target_clear | ~state.has_hull)
+    target_gun, taken = _target_round(state, target, key, exposed)
     # The hit term pays the hit count; with target health it pays the health removed, as a share of a full health.
     paid = hit.astype(jnp.float32) if target_health is None else removed / bullet_damage.FULL_HEALTH
     reward = (
@@ -2403,6 +2496,8 @@ def _play_step(
         - state.weights[8] * (applied.fire if shots is None else shots).astype(jnp.float32) * (~hit).astype(jnp.float32)
         + state.weights[9] * _picks_up(state, learner, time).astype(jnp.float32)
     )
+    if taken is not None:
+        reward = reward - state.weights[10] * taken / hullfield.FALL_FULL_HEALTH
     if shots is not None:
         reward = reward - state.weights[7] * jnp.where(seen, charged, 0.0).astype(jnp.float32)
     new = state._replace(
@@ -2410,7 +2505,9 @@ def _play_step(
         step=state.step + 1,
         time=time,
         # The landing is read this step only; the stored motors keep the shape they had at reset.
-        motors=jax.tree.map(lambda a, b: jnp.stack([a, b]), learner._replace(landing=None), target),
+        motors=jax.tree.map(
+            lambda a, b: jnp.stack([a, b]), learner._replace(landing=None), target._replace(landing=None)
+        ),
         progress=progress,
         followed=followed,
         target_next=target_next,
@@ -2424,6 +2521,8 @@ def _play_step(
         recoil=recoil if gun is not None else None,
         target_health=target_health,
         has_target=has_target,
+        target_gun=target_gun,
+        target_sees=None if taken is None else exposed,
         picked=None if state.picked is None else state.picked | _picks_up(state, learner, time),
     )
     new = _remember(new, seen)
@@ -2456,6 +2555,7 @@ def _play_step(
             speed=None if state.order is None else jnp.linalg.norm(velocity[:2]),
             reload_asked=None if gun is None or state.order is None else resolved_order(state)[0].reload,
             reload_running=None if gun is None else gun["kind"][0] != 0,
+            taken=taken,
         ),
     )
 
@@ -2554,10 +2654,11 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
             climb_time=jnp.where(over, state.climb_time, climbs[1]),
         )
     if fall is not None:
-        new = new._replace(fall_speed=fall[0], fall_lost=fall[1])
-        # The learner's own health follows its falls, and a fall that takes all of it ends the episode.
-        obs = obs._replace(health=_health(fall[1]))
-        done = done | _dead(fall[1])
+        lost = fall[1] if info.taken is None else fall[1].at[:, LEARNER].add(info.taken)
+        new = new._replace(fall_speed=fall[0], fall_lost=lost)
+        # The learner's own health follows its falls and the target's rounds, and losing all of it ends the episode.
+        obs = obs._replace(health=_health(lost))
+        done = done | _dead(lost)
     # Like the eye lines, the exposure is read for the whole batch or not at all: inside the per-episode map
     # a branch on one episode's target would run both sides.
     exposure = jax.lax.cond(
@@ -3056,6 +3157,7 @@ def _draw(
         ray_heights=rays.stance_heights(config.ray_crouch),
         **_gun_fields(config, jax.random.fold_in(key, 9), drawn := _weapon_draws(config, key)),
         **_health_fields(config, jax.random.fold_in(key, 10), drawn),
+        **_target_fire_fields(config, drawn),
         **_climb_fields(config, t),
         urgency=_episode_urgency(config, key, batch, fixed_urgency),
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
@@ -3464,6 +3566,32 @@ def kill_scores(played: Rollout, dt: float) -> dict[str, float]:
     }
 
 
+def reward_breakdown(played: Rollout, weights: Mapping[str, float], dt: float) -> dict[str, float]:
+    """The mean over the episodes of what the goal and fall terms paid and what the rest of the return is.
+
+    `goal` is the goal weight on the step the bot first reached its goal, `fall` minus the fall weight times `dt`
+    for each step it is fallen, both over each episode's own steps. `rest` is the mean return less those two: the
+    time cost, plus the hit term when the stage weights it. The three sum to the mean return of
+    `trainer.episode_returns`."""
+    info = played.info
+    rewards = np.asarray(played.rewards, np.float64)
+    reached = np.asarray(info.reached)
+    fell = np.asarray(info.fell)
+    if played.lengths is not None:
+        inside = np.arange(rewards.shape[0])[:, None] < np.asarray(played.lengths)[None, :]
+    else:
+        inside = np.ones(rewards.shape, bool)
+    first = reached & ~np.concatenate([np.zeros_like(reached[:1]), reached[:-1]]) & inside
+    goal = float(weights.get("goal", 0.0)) * first.sum(axis=0)
+    fall = -float(weights.get("fall", 0.0)) * dt * (fell & inside).sum(axis=0)
+    total = np.where(inside, rewards, 0.0).sum(axis=0)
+    return {
+        "reward_goal": float(goal.mean()),
+        "reward_fall": float(fall.mean()),
+        "reward_rest": float((total - goal - fall).mean()),
+    }
+
+
 def scores(played: Rollout, dt: float = 0.1) -> dict[str, float]:
     """The mean path-following error (units), the hit rate over the counted steps of a rollout and the hit
     measures of the steps in sight (`sight_scores`)."""
@@ -3504,6 +3632,7 @@ __all__ = [
     "reset",
     "reset_counted",
     "reset_setups",
+    "reward_breakdown",
     "rollout",
     "scores",
     "scripted_policy",

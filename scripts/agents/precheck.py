@@ -5,7 +5,9 @@
 
 1. `tests/sim/test_model_versions.py` (model versions and source hashes);
 2. `ruff check` and `ruff format --check` on the changed Python files;
-3. the changed and new test files.
+3. the changed and new test files;
+4. the `tests/ci` consistency tests, except `test_select_tests.py` (it takes minutes), when the branch changes
+   `ci.yaml`, `Makefile`, `.tekton/` or `scripts/ci/`, or adds a file under `tests/`.
 
 A new `tests/sim/test_*.py` file needs no group: `tests/ci/sim_groups.py` shards every simulator file over the `sim` stages.
 
@@ -35,6 +37,16 @@ def changed_files() -> tuple[list[str], list[str]]:
         git("ls-files", "--others", "--exclude-standard")
     )
     return sorted(c for c in changed if (ROOT / c).exists()), sorted(a for a in added if (ROOT / a).exists())
+
+
+CI_PATHS = ("ci.yaml", "Makefile", ".tekton/", "scripts/ci/")
+
+
+def needs_ci_tests(changed: list[str], added: list[str]) -> bool:
+    """True when the branch touches CI config or adds a test file."""
+    return any(f in ("ci.yaml", "Makefile") or f.startswith(CI_PATHS[2:]) for f in changed) or any(
+        f.startswith("tests/") for f in added
+    )
 
 
 def run(cmd: list[str]) -> tuple[bool, str]:
@@ -72,6 +84,14 @@ def main() -> int:
         results.append((f"changed test files ({len(tests)})", ok, "" if ok else out[-600:]))
     else:
         results.append(("changed test files", True, "none changed"))
+
+    if needs_ci_tests(changed, added):
+        ok, out = run(
+            ["./scripts/agents/pytest-capped.sh", "tests/ci", "--ignore", "tests/ci/test_select_tests.py", "-q"]
+        )
+        results.append(("tests/ci consistency tests", ok, "" if ok else out[-600:]))
+    else:
+        results.append(("tests/ci consistency tests", True, "no CI config change and no new test file"))
 
     for name, ok, detail in results:
         print(f"{'PASS' if ok else 'FAIL'}: {name}" + (f" - {detail}" if detail else ""))

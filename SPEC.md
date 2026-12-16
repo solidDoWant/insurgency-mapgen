@@ -101,7 +101,6 @@ src/mapgen/        package: corpus/, model/ (bsp, nav, mapscript), analyze/, rep
 tests/             unit tests; fixtures/ (own maps); corpus/expected.json
 docs/              README.md (audiences), user/, admin/, dev/, agents/
 images/            compile/, client/ (operator-run container images)
-spikes/            Phase 0 experiments (frozen)
 .tekton/           CI runs
 ```
 

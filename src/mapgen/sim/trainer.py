@@ -103,6 +103,7 @@ from mapgen.sim.curriculum import (
     MIN_RATE_EPISODES,
     MOVEMENT_REWARD,
     POSITIONAL_TIME_COST,
+    STAGE_REWARD_TERMS,
     exam_score,
     noise_band,
     stage_reward_terms,
@@ -315,10 +316,15 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
         "goal": config.reward_goal,
         "time": config.reward_time,
         "fall": config.reward_fall,
+        "taken": config.reward_taken,
     }
-    terms = stage_reward_terms(stage, config.orders)
+    # The target's rounds cost health only where it fires (`Level0Config.target_fires`).
+    terms = tuple(t for t in stage_reward_terms(stage, config.orders) if t != "taken")
     if not config.exam_rewards and stage != LEVEL0_MOVEMENT.name:
         terms = ("hit",)
+    if config.target_fires and "taken" in STAGE_REWARD_TERMS[stage] and "taken" not in terms:
+        # The damage is charged in the shooting stages.
+        terms = (*terms, "taken")
     if config.urgency and stage == LEVEL0_POSITIONAL.name:
         # With urgency (not with orders, which refuse it) the positional stage pays for time too, so a slow pie is
         # not always the best choice.
@@ -449,6 +455,9 @@ class TrainConfig(BaseModel):
     reward_fall: float = Field(default=MOVEMENT_REWARD["fall"], gt=0)
     reward_time: float = Field(default=MOVEMENT_REWARD["time"], gt=0)
     reward_hit: float = Field(default=1.0, gt=0)
+    # The weight of the health the target's rounds take from the bot, per full health (the same scale as a hit's
+    # share of the target's health); used only with `target_fires`.
+    reward_taken: float = Field(default=1.0, gt=0)
     # The positional stage's time weight per second, used only with `urgency` (which multiplies it by the urgency;
     # `orders` refuses `urgency`).
     reward_positional_time: float = Field(default=POSITIONAL_TIME_COST, gt=0)
@@ -492,6 +501,10 @@ class TrainConfig(BaseModel):
     # bot its own health: the input grows by `HEALTH_FEATURES`, so a run with it does not load a checkpoint
     # without (not with `orders`, whose input has no health). Off by default.
     falling: bool = False
+    # Let the target fire back at the bot in the shooting stages (`Level0Config.target_fires`; needs `falling`, whose
+    # health the damage comes off): the bot's death ends the episode, and the `taken` term charges the damage. It
+    # changes no input, so a checkpoint loads either way. Off by default.
+    target_fires: bool = False
     # Let the bot crouch (`Level0Config.crouch`): the network gets the `LEAN_CHOICES` and `CROUCH_CHOICES` more
     # choices. Off by default.
     crouch: bool = False
@@ -1416,6 +1429,7 @@ class Trainer:
             order_stage="movement" if c.stage == "movement" else "aim",
             bot_collision=c.bot_collision,
             falling=c.falling,
+            target_fires=c.target_fires and c.guns != "off",
             urgency_value=self.exam_urgency,
             crouch=c.crouch,
             fire_mode=c.fire_mode,
@@ -1464,6 +1478,7 @@ class Trainer:
             order_stage="movement" if c.stage == "movement" else "aim",
             bot_collision=c.bot_collision,
             falling=c.falling,
+            target_fires=c.target_fires and c.guns != "off",
             crouch=c.crouch,
             fire_mode=c.fire_mode,
             low_cover=c.low_cover,
@@ -1553,6 +1568,7 @@ class Trainer:
             order_stage="movement" if c.stage == "movement" else "aim",
             bot_collision=c.bot_collision,
             falling=c.falling,
+            target_fires=c.target_fires and c.guns != "off",
             crouch=c.crouch,
             fire_mode=c.fire_mode,
             low_cover=c.low_cover,
@@ -2178,6 +2194,8 @@ class Trainer:
     def _score(self, played: level0env.Rollout) -> dict[str, float]:
         result = level0env.scores(played, self.env.dt)
         result["return"] = float(np.mean(episode_returns(played)))
+        if self.config.stage == "movement":
+            result.update(level0env.reward_breakdown(played, self._reward_weights(), self.env.dt))
         return {name: round(value, 4) for name, value in sorted(result.items())}
 
     @property
