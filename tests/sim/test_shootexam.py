@@ -7,7 +7,6 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 
 from mapgen.sim import shootexam, shootstage
 from mapgen.sim.jaxmotor import IntentArrays
@@ -83,10 +82,3 @@ def test_the_smoke_run_gives_the_same_checkpoint_and_exam_for_a_seed() -> None:
     assert first == second
     assert {"path_error", "hit_rate", "return"} <= set(first[1]["holdout"]["policy"])
     assert "spread" in first[1]["training"]
-
-
-def test_a_saved_checkpoint_starts_the_next_run() -> None:
-    env = _environment()
-    state = env.step(env.start(None), 0)
-    again = env.start(env.save(state))
-    assert jax.tree.all(jax.tree.map(lambda a, b: bool(np.array_equal(a, b)), again.params, state.params))

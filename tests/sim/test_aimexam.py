@@ -160,13 +160,6 @@ def test_the_smoke_run_gives_the_same_checkpoint_and_exam_for_a_seed() -> None:
     assert "spread" in exam["training"]  # type: ignore[operator]
 
 
-def test_a_saved_checkpoint_starts_the_next_run() -> None:
-    env = _environment()
-    state = env.step(env.start(None), 0)
-    again = env.start(env.save(state))
-    assert jax.tree.all(jax.tree.map(lambda a, b: bool(np.array_equal(a, b)), again.params, state.params))
-
-
 def test_the_recorded_replay_names_the_map_each_episode_was_played_on(tmp_path: Path) -> None:
     env = _environment()
     env.record(env.start(None), 3, tmp_path)
@@ -426,9 +419,9 @@ def test_aim_reset_runs_inside_jit_on_regions_with_a_hull_field() -> None:
     assert obs.position.shape[0] == 4
 
 
-def test_leaving_the_route_costs_reward_in_the_aim_stage() -> None:
+def test_leaving_the_route_costs_no_reward_in_the_aim_stage() -> None:
     weights = aimexam.aim_config(Level0Config()).reward_weights
-    assert weights["path_error"] > 0.0
+    assert weights["path_error"] == 0.0
     assert weights["hit"] > 0.0
 
 

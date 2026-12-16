@@ -67,6 +67,10 @@ def test_the_scripted_policies_play_the_same_bytes_as_full_walks() -> None:
     assert _played_digest() == PLAYED_SHA256
 
 
+def test_the_scripted_policies_play_the_same_bytes_on_every_run() -> None:
+    assert _played_digest() == _played_digest()
+
+
 def _played_digest() -> str:
     scenario = objective_scenario(corridor_map(), 2, 2, time_limit=60.0)
     _, arrays, records = play.play(scenario, seed=5, rounds=4, record=[0, 3])

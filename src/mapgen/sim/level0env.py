@@ -237,8 +237,9 @@ class Level0Config:
     # each step the bot holds the trigger without a hit; a round that hits costs nothing; with `orders` only while
     # the order says fire = no). `bad_reload`:
     # - bad_reload x (the seconds of avoidable bad gun timing in sight, `StepInfo.bad_reload`; 0 without the full gun).
-    # `miss_extra`: - miss_extra x (each round fired that does not hit, on top of `shot`). The trainer sets it each
-    # iteration from the learner's measured skill (`trainer.skill_scaled_miss_cost`), so it is not a config weight.
+    # `miss_extra`: - miss_extra x (each round fired that does not hit, on top of `shot`).
+    # The training stages weight only the outcome terms (`curriculum.OUTCOME_TERMS`); the others stay here so the
+    # environment can still measure them.
     # With `orders` `exposed`, `bad_reload` and `miss_extra` (`curriculum.TACTIC_TERMS`) are refused, and each
     # remaining term grades one part of the order: `path_error`, `goal` and `fall` the move point, `time` the move
     # point with the ordered stance and gait (a share of `ideal_seconds`), `hit` the aim point and fire, `shot` fire

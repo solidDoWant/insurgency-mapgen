@@ -167,7 +167,8 @@ def test_orders_accept_senses_and_falling_and_give_them_no_input() -> None:
 
 
 def test_orders_keep_the_switches_the_level1_hook_plays() -> None:
-    TrainConfig(orders=True, lean=True, crouch=True, weapon_lowering=True, ladder_training=True)
+    config = TrainConfig(orders=True, lean=True, crouch=True, weapon_lowering=True, ladder_training=True)
+    assert (config.orders, config.lean, config.crouch, config.weapon_lowering, config.ladder_training) == (True,) * 5
 
 
 def test_an_order_checkpoint_of_the_old_layout_reads_retrain(tmp_path: Path) -> None:

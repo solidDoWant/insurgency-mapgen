@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import jax
@@ -12,12 +13,15 @@ from mapgen.analyze.output import dumps
 from mapgen.sim import positionalexam
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.level0env import EPISODE_AXES, Level0Config, Level0State, Rollout, reset, seen_from, step
-from mapgen.sim.positionalexam import EXPOSED_WEIGHT
 from mapgen.sim.regions import SIGHT_GRID, Region
 
 G = SIGHT_GRID
 CENTERS = np.array([[0, 0, 0], [300, 0, 0], [0, 300, 0]], np.float32)
 BOUNDS = np.array([[-20, -20, 20, 20], [200, -100, 400, 100], [-100, 200, 100, 400]], np.float32)
+
+
+# The environment's exposure term, which no stage's reward uses; this test checks that it counts what the exam counts.
+EXPOSED_WEIGHT = 0.2
 
 
 def _region(sight: np.ndarray) -> Region:
@@ -85,7 +89,8 @@ def test_a_bot_that_stands_in_the_open_is_exposed_for_the_whole_episode() -> Non
 
 
 def test_the_reward_and_the_exam_count_the_same_exposure() -> None:
-    config = _config(_region(_sight_with_cover()))
+    weights = {"path_error": 0.0, "hit": 1.0, "exposed": EXPOSED_WEIGHT}
+    config = replace(_config(_region(_sight_with_cover())), reward_weights=weights)
     state, _ = reset(jax.random.key(0), config)
     state = _held(state, np.array([300, 80, 0]))
     idle = idle_intents(config.batch)

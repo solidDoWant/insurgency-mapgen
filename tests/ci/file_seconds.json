@@ -73,14 +73,14 @@
   "tests/sim/test_sight_episodes.py": 103.92,
   "tests/sim/test_sight_memory_walls.py": 21.05,
   "tests/sim/test_slide.py": 72.32,
+  "tests/sim/test_stage_checkpoint.py": 90.53,
   "tests/sim/test_stage_guards.py": 23.69,
   "tests/sim/test_stage_lr_schedule.py": 141.42,
   "tests/sim/test_stage_resume.py": 175.22,
-  "tests/sim/test_stage_step_cost.py": 190.21,
   "tests/sim/test_sweep.py": 189.95,
   "tests/sim/test_sweep_driver.py": 450.89,
   "tests/sim/test_target_styles.py": 26.82,
   "tests/sim/test_trainer.py": 441.35,
-  "tests/sim/test_trainprofile.py": 435.48,
+  "tests/sim/test_trainprofile.py": 215.55,
   "tests/smoke/test_calibrate_smoke.py": 31.15
 }

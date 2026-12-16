@@ -194,13 +194,6 @@ def test_the_smoke_run_gives_the_same_checkpoint_and_exam_for_a_seed() -> None:
     assert "spread" in exam["training"]
 
 
-def test_a_saved_checkpoint_starts_the_next_run() -> None:
-    env = _environment()
-    state = env.step(env.start(None), 0)
-    again = env.start(env.save(state))
-    assert jax.tree.all(jax.tree.map(lambda a, b: bool(np.array_equal(a, b)), again.params, state.params))
-
-
 def test_a_level0_checkpoint_keeps_every_weight_it_has_and_training_never_changes_them() -> None:
     env = _environment()
     level0 = env.trainer._initial().params
