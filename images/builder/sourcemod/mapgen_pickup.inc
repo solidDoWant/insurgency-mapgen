@@ -1148,6 +1148,10 @@ void PickupEnd(int client)
 // - wall: the puppet stands at the lane's far end (3000 units short of the target) and fires level at a
 //   wall spawned LAUNCHER_NEAR_DISTANCES units ahead of its eye.
 // - puppet: the target stands LAUNCHER_NEAR_DISTANCES units ahead of the puppet, which aims at its chest.
+// - puppet_enemy: as puppet, at LAUNCHER_ENEMY_DISTANCES, with a target puppet of the other team (no_enemy
+//   when there is none), so a round that skips a teammate can hit it.
+// - spread_aimed_still and spread_aimed_move: LAUNCHER_AIMED_SHOTS shots each as the spread tries, with the
+//   aim button held; the shot waits for the iron sights (or LAUNCHER_AIM_SECONDS).
 // - spread_still and spread_move: LAUNCHER_SPREAD_SHOTS shots each at a wall spawned
 //   LAUNCHER_SPREAD_DISTANCE units ahead of the eye, fired level; a spread_move try strafes to its left
 //   at LAUNCHER_MOVE_SPEED units per second and fires once it moves that fast (or after
@@ -1168,11 +1172,20 @@ void PickupEnd(int client)
 #define LAUNCHER_PUPPET 2
 #define LAUNCHER_SPREAD_STILL 3
 #define LAUNCHER_SPREAD_MOVE 4
-char LAUNCHER_TRIES[][] = {"flight", "wall", "puppet", "spread_still", "spread_move"};
+#define LAUNCHER_PUPPET_ENEMY 5
+#define LAUNCHER_AIMED_STILL 6
+#define LAUNCHER_AIMED_MOVE 7
+char LAUNCHER_TRIES[][] = {"flight", "wall", "puppet", "spread_still", "spread_move", "puppet_enemy", "spread_aimed_still", "spread_aimed_move"};
 int LAUNCHER_FLIGHT_DISTANCES[] = {1000, 2000, 3000};
 int LAUNCHER_NEAR_DISTANCES[] = {100, 200};
 #define LAUNCHER_SPREAD_DISTANCE 2000
 #define LAUNCHER_SPREAD_SHOTS 30
+// The distances of a puppet_enemy try: inside and beyond the arming distance of a 40 mm round.
+int LAUNCHER_ENEMY_DISTANCES[] = {300, 1000};
+// The shots of each aimed spread try.
+#define LAUNCHER_AIMED_SHOTS 15
+// The longest wait, from the start of the try, for the iron sights to come up before the shot.
+#define LAUNCHER_AIM_SECONDS 3.0
 // The far end of the damage lane: the wall and spread tries fire from there.
 #define LAUNCHER_LANE 3000.0
 #define LAUNCHER_MOVE_SPEED 200.0
@@ -1287,6 +1300,11 @@ void LauncherAddTries()
             LauncherLanePoint(target, float(LAUNCHER_NEAR_DISTANCES[i]), station);
             LauncherAdd(station, LAUNCHER_PUPPET, LAUNCHER_NEAR_DISTANCES[i], 0, weapons[w]);
         }
+        for (int i = 0; i < sizeof(LAUNCHER_ENEMY_DISTANCES); i++)
+        {
+            LauncherLanePoint(target, float(LAUNCHER_ENEMY_DISTANCES[i]), station);
+            LauncherAdd(station, LAUNCHER_PUPPET_ENEMY, LAUNCHER_ENEMY_DISTANCES[i], 0, weapons[w]);
+        }
         for (int kind = LAUNCHER_SPREAD_STILL; kind <= LAUNCHER_SPREAD_MOVE; kind++)
         {
             for (int shot = 0; shot < LAUNCHER_SPREAD_SHOTS; shot++)
@@ -1294,7 +1312,52 @@ void LauncherAddTries()
                 LauncherAdd(far, kind, LAUNCHER_SPREAD_DISTANCE, shot, weapons[w]);
             }
         }
+        for (int kind = LAUNCHER_AIMED_STILL; kind <= LAUNCHER_AIMED_MOVE; kind++)
+        {
+            for (int shot = 0; shot < LAUNCHER_AIMED_SHOTS; shot++)
+            {
+                LauncherAdd(far, kind, LAUNCHER_SPREAD_DISTANCE, shot, weapons[w]);
+            }
+        }
     }
+}
+
+// Whether a try of `variant` has its target at the try's distance ahead of the station.
+bool LauncherTargetAhead(int variant)
+{
+    return variant == LAUNCHER_PUPPET || variant == LAUNCHER_FLIGHT || variant == LAUNCHER_PUPPET_ENEMY;
+}
+
+// Whether a try of `variant` is a spread try (a level shot at a wall 2000 units ahead).
+bool LauncherSpreadVariant(int variant)
+{
+    return (variant >= LAUNCHER_SPREAD_STILL && variant <= LAUNCHER_SPREAD_MOVE) || variant >= LAUNCHER_AIMED_STILL;
+}
+
+// Whether a try of `variant` holds the aim button, and whether it strafes.
+bool LauncherAimedVariant(int variant)
+{
+    return variant == LAUNCHER_AIMED_STILL || variant == LAUNCHER_AIMED_MOVE;
+}
+
+bool LauncherMovingVariant(int variant)
+{
+    return variant == LAUNCHER_SPREAD_MOVE || variant == LAUNCHER_AIMED_MOVE;
+}
+
+// A living puppet on the other team than `client`, or 0 when there is none.
+int LauncherEnemy(int client)
+{
+    int team = PuppetTeam(client);
+    for (int i = 0; i < g_puppetCount; i++)
+    {
+        int other = g_puppets[i];
+        if (other != client && g_puppetTeam[i] != team && IsClientInGame(other) && IsPlayerAlive(other))
+        {
+            return other;
+        }
+    }
+    return 0;
 }
 
 // Where the target stands in the running try: at measure_damage_target, or for a puppet try at the try's
@@ -1302,7 +1365,7 @@ void LauncherAddTries()
 void LauncherTargetPoint(int t, float point[3])
 {
     point = g_tryStation[t];
-    if (g_tryVariant[t] == LAUNCHER_PUPPET || g_tryVariant[t] == LAUNCHER_FLIGHT)
+    if (LauncherTargetAhead(g_tryVariant[t]))
     {
         point[1] += float(g_tryHeight[t]);
     }
@@ -1359,7 +1422,7 @@ void LauncherView(int client, float angles[3])
     int t = g_measureTry;
     angles[0] = 0.0;
     angles[1] = 90.0;
-    if (g_tryVariant[t] != LAUNCHER_PUPPET)
+    if (g_tryVariant[t] != LAUNCHER_PUPPET && g_tryVariant[t] != LAUNCHER_PUPPET_ENEMY)
     {
         return;
     }
@@ -1534,16 +1597,17 @@ void LauncherAct(int client, int &buttons, float vel[3], float now)
     if (g_measureStep == 0)
     {
         LauncherReset();
-        g_launcherTarget = GrenadeTeammate(client);
+        bool enemy = kind == LAUNCHER_PUPPET_ENEMY;
+        g_launcherTarget = enemy ? LauncherEnemy(client) : GrenadeTeammate(client);
         if (g_launcherTarget == 0)
         {
-            MeasureFail(client, "no_teammate");
+            MeasureFail(client, enemy ? "no_enemy" : "no_teammate");
             return;
         }
         DamageFriendlyFireOn(client);
         LauncherTargetPoint(t, g_launcherTargetAt);
         LauncherPlaceTarget();
-        if ((kind == LAUNCHER_WALL || kind == LAUNCHER_SPREAD_STILL || kind == LAUNCHER_SPREAD_MOVE)
+        if ((kind == LAUNCHER_WALL || LauncherSpreadVariant(kind))
             && !LauncherSpawnWall(client, kind == LAUNCHER_WALL ? float(g_tryHeight[t]) : float(LAUNCHER_SPREAD_DISTANCE)))
         {
             MeasureFail(client, "no_wall");
@@ -1565,7 +1629,13 @@ void LauncherAct(int client, int &buttons, float vel[3], float now)
             MeasureFail(client, "weapon_gone");
             return;
         }
-        bool moving = kind == LAUNCHER_SPREAD_MOVE;
+        bool moving = LauncherMovingVariant(kind);
+        bool aimed = LauncherAimedVariant(kind);
+        if (aimed)
+        {
+            // Hold the aim button from the start: the shot waits for the iron sights to come up.
+            buttons |= INS_AIM;
+        }
         if (moving)
         {
             // Sidemove to the left of the view (+y is ahead, so the left is -x), as fast as the try wants:
@@ -1574,10 +1644,11 @@ void LauncherAct(int client, int &buttons, float vel[3], float now)
             buttons |= INS_LEFT;
         }
         float speed = SquareRoot(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+        bool sights = !aimed || MeasureAimRangeSights(client) || now - g_measureSince >= LAUNCHER_AIM_SECONDS;
         bool fast = !moving || speed >= LAUNCHER_MOVE_SPEED * 0.95 || now - g_measureSince >= LAUNCHER_MOVE_SECONDS;
-        if (!fast || !WeaponReady(weapon) || InReload(weapon))
+        if (!fast || !sights || !WeaponReady(weapon) || InReload(weapon))
         {
-            if (now - g_measureSince >= MEASURE_EQUIP_SECONDS + LAUNCHER_MOVE_SECONDS)
+            if (now - g_measureSince >= MEASURE_EQUIP_SECONDS + LAUNCHER_MOVE_SECONDS + LAUNCHER_AIM_SECONDS)
             {
                 MeasureFail(client, "not_ready");
             }
@@ -1597,10 +1668,14 @@ void LauncherAct(int client, int &buttons, float vel[3], float now)
         g_measureStep = 2;
         return;
     }
-    if (kind == LAUNCHER_SPREAD_MOVE && g_measureStep == 2)
+    if (LauncherMovingVariant(kind) && g_measureStep == 2)
     {
         vel[1] = -LAUNCHER_MOVE_SPEED;
         buttons |= INS_LEFT;
+    }
+    if (LauncherAimedVariant(kind) && g_measureStep == 2)
+    {
+        buttons |= INS_AIM;
     }
     if (g_measureStep == 2)
     {
@@ -1652,7 +1727,7 @@ void LauncherAct(int client, int &buttons, float vel[3], float now)
     }
     g_launcherLast = at;
     g_launcherLastVelocity = speed;
-    if (kind != LAUNCHER_SPREAD_STILL && kind != LAUNCHER_SPREAD_MOVE)
+    if (!LauncherSpreadVariant(kind))
     {
         char map[64];
         GetCurrentMap(map, sizeof(map));

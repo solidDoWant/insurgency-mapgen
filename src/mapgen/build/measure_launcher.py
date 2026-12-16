@@ -4,8 +4,10 @@ Each try of the ``launcher_fire`` step is one shot of a launcher ``weapon``, fir
 fixture_measure. Its ``try`` names what the shot was for (``TRIES``) and ``distance`` the try's distance in
 units: ``flight``, a level shot toward a target puppet ``distance`` units away (1000, 2000 or 3000);
 ``wall``, a level shot at a wall ``distance`` units ahead of the eye (inside the arming distance);
-``puppet``, a shot at the chest of a target puppet ``distance`` units away; ``spread_still`` and
-``spread_move``, level shots at a wall ``distance`` units away, standing or strafing. ``shot`` numbers the
+``puppet``, a shot at the chest of a target puppet ``distance`` units away;
+``puppet_enemy``, the same with a target puppet on the other team;
+``spread_still`` and ``spread_move``, level shots at a wall ``distance`` units away, standing or strafing;
+``spread_aimed_still`` and ``spread_aimed_move``, the same with the aim button held (iron sights). ``shot`` numbers the
 shots of one weapon, try and distance.
 
 Three kinds of line make up one shot, all with ``map``, ``uid``, ``weapon``, ``try``, ``distance`` and ``shot``:
@@ -53,8 +55,17 @@ TICK_KIND = "launcher_tick"
 EVENT_KIND = "launcher_event"
 SHOT_KIND = "launcher_shot"
 KINDS = (TICK_KIND, EVENT_KIND, SHOT_KIND)
-TRIES = ("flight", "wall", "puppet", "spread_still", "spread_move")
-SPREAD_TRIES = ("spread_still", "spread_move")
+TRIES = (
+    "flight",
+    "wall",
+    "puppet",
+    "spread_still",
+    "spread_move",
+    "puppet_enemy",
+    "spread_aimed_still",
+    "spread_aimed_move",
+)
+SPREAD_TRIES = ("spread_still", "spread_move", "spread_aimed_still", "spread_aimed_move")
 EVENTS = ("spawn", "bounce", "detonate", "removed", "live", "hurt")
 VICTIMS = ("none", "target", "shooter")
 OUTCOMES = ("detonated", "removed", "live", "none")
