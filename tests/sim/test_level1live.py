@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import level1exam
+from mapgen.sim import level1exam, startup
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.level0hook import scripted_level0
@@ -250,7 +250,7 @@ def test_elo_ratings_play_a_different_region_and_goal_pair_each_game(
 def test_the_setup_balance_prints_how_many_of_its_groups_it_has_played(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(level1exam.startup.Ticker, "INTERVAL", 0.0)
+    monkeypatch.setattr(startup.Ticker, "INTERVAL", 0.0)
     level1exam.setup_balance(
         level1exam.scripted_benchmark,
         [_region_map()],
