@@ -16,13 +16,13 @@ floor of the area under it: it lands there. A round still flying after `MAX_FLIG
 sample. This is an area-level approximation of the engine's trace against world geometry: the core holds no
 wall geometry.
 
-A round that stops before its arming delay (counted from the launch) is a dud: it makes no blast, and a
-player within `DIRECT_HIT_RADIUS` of where it stops takes the round's impact damage at its impact speed. These
-inside-arming rules are the operator's interim reading of the server library until a live run confirms them.
-A direct hit reaches `DIRECT_HIT_HEIGHT` (72 units, a standing player) over the player's feet.
+A round that stops before its arming delay (counted from the launch) is a dud: it makes no blast and, as
+measured in the game, it does no damage to a player it hits.
 
-Not modelled: the rocket's wobble (``rocketwobble`` and ``rocketwobblefrequency`` in the theater), so a rocket
-flies straight; and the drag of a grenade round, a known gap until it is measured.
+The flight values in `MEASURED_FLIGHT` are the operator's measurements in the game, not the theater's: the
+engine's gravity, drag, arming time and the time a rocket takes to appear differ from the theater keys.
+
+Not modelled: the rocket's wobble (up to about 1.3 degrees at 2000 units), so a rocket flies straight.
 """
 
 from __future__ import annotations
@@ -40,17 +40,41 @@ from mapgen.sim.launchers import LauncherTableError, load_table
 # Samples of the flight in one tick: a 40 mm round moves 300 units a tick, more than a corridor area is long.
 SUBSTEPS: Final = 8
 MAX_FLIGHT_TICKS: Final = 64
-# A dud hits a player directly when it stops within a player's half width (`mapgen.sim.hullfield`) of the player.
-DIRECT_HIT_RADIUS: Final = 16.0
-# The height over the player's feet that a direct hit reaches: a standing player.
-DIRECT_HIT_HEIGHT: Final = 72.0
 # The stances of the `launcher_spread` setting. ``aimed`` is reserved: nothing uses it yet.
 STANCES: Final = ("stand", "move", "aimed")
 # The side of a cell of the area grid, units.
 GRID_CELL: Final = 256.0
-# The launcher spread of the stages until the game's spread is measured: none, so the only error is the
-# shooter's own aim. Interim, not a measured value.
+# The launcher spread of the stages: the launch angle was measured as 0 degrees for every launcher, standing and
+# strafing (operator measurement of the launchers, 30 shots each), and a round does not take the shooter's sideways
+# speed. The aimed (iron-sight) spread is not measured yet; it keeps 0.
 INTERIM_LAUNCHER_SPREAD: Final = {"stand": 0.0, "move": 0.0, "aimed": 0.0}
+
+
+# The engine arms a round this long after the theater's `ArmDelay`: 3 game ticks at 64 a second, measured as
+# 0.04-0.05 s for the 40 mm rounds (HE 0.16-0.17 s in all, smoke 0.09-0.11 s). The exact HE arm time between
+# ticks is not measured yet: the sum of the theater delay and this is kept.
+ARM_EXTRA_SECONDS: Final = 3 / 64
+# Game ticks per second: a rocket's ``RocketAcceleration`` is added once a game tick.
+GAME_TICK_RATE: Final = 64
+# The theater's `ArmDelay` of the 40 mm smoke round (0.06 s), which the launcher table lacks for it.
+SMOKE_THEATER_DELAY: Final = {"grenade_m203_smoke": 0.06, "grenade_m79_smoke": 0.06, "grenade_gp25_smoke": 0.06}
+# Measured by the operator in the game (launcher runs on the 11 launchers), by entity:
+# (gravity u/s^2, horizontal drag u/s^2, seconds from the trigger until the round appears).
+# 40 mm rounds: gravity 675 and drag 92 (3000 -> 2949 u/s in 0.42 s); the napalm round 680, no drag; the rifle
+# grenade 800, no drag; rockets none, and a rocket appears 0.31 s (RPG-7) or 0.34 s (AT4) after the trigger.
+MEASURED_FLIGHT: Final = {
+    "grenade_m203_he": (675.0, 92.0, 0.0),
+    "grenade_m203_smoke": (675.0, 92.0, 0.0),
+    "grenade_m203_incid": (675.0, 92.0, 0.0),
+    "grenade_gp25_he": (675.0, 92.0, 0.0),
+    "grenade_gp25_smoke": (675.0, 92.0, 0.0),
+    "grenade_m79": (675.0, 92.0, 0.0),
+    "grenade_m79_smoke": (675.0, 92.0, 0.0),
+    "grenade_m79_napalm": (680.0, 0.0, 0.0),
+    "grenade_rifle_enfield": (800.0, 0.0, 0.0),
+    "rocket_rpg7": (0.0, 0.0, 0.31),
+    "rocket_at4": (0.0, 0.0, 0.34),
+}
 
 
 @dataclass(frozen=True)
@@ -62,6 +86,8 @@ class RoundValues:
     top_speed: float
     gravity: float
     arm_delay: float
+    drag: float
+    appear_delay: float
     impact_speeds: tuple[float, ...]
     impact_damage: tuple[float, ...]
 
@@ -95,16 +121,29 @@ def round_values(entity: str, rows: Mapping[str, Any] | None = None) -> RoundVal
             arm_delay = 0.0
         else:
             raise LauncherTableError(f"{entity}: the launcher table gives no arming delay and no on_touch")
+        gravity = value(projectile, "gravity", None)
+        acceleration = value(projectile, "rocketacceleration", 0.0)
+        drag = appear = 0.0
+        if entity in MEASURED_FLIGHT:
+            gravity, drag, appear = MEASURED_FLIGHT[entity]
+        if acceleration > 0:
+            # The theater's 400 is per game tick, not per second.
+            acceleration *= GAME_TICK_RATE
+        arm_delay = SMOKE_THEATER_DELAY.get(entity, arm_delay)
+        if arm_delay > 0:
+            arm_delay += ARM_EXTRA_SECONDS
         curve = row["blast"].get("impact_damage_by_speed") or {}
         speeds = sorted((float(k), float(v["value"])) for k, v in curve.items())
         if arm_delay > 0 and not speeds:
             raise LauncherTableError(f"{entity}: a round with an arming delay needs its impact damage curve")
         return RoundValues(
             start_speed=start,
-            acceleration=value(projectile, "rocketacceleration", 0.0),
+            acceleration=acceleration,
             top_speed=max(value(projectile, "rockettopspeed", start), start),
-            gravity=value(projectile, "gravity", None),
+            gravity=gravity,
             arm_delay=arm_delay,
+            drag=drag,
+            appear_delay=appear,
             impact_speeds=tuple(s for s, _ in speeds) or (0.0,),
             impact_damage=tuple(d for _, d in speeds) or (0.0,),
         )
@@ -194,9 +233,10 @@ def fly(  # noqa: PLR0917
     grid: tuple[Any, Any, Any],
 ) -> tuple[Any, Any, Any, Any, Any]:
     """Where one round stops: (the tick of the flight it stops in, from 1; its point; its area index; whether it
-    was armed; its speed there). `values` is (start speed, acceleration, top speed, gravity, arm delay); `grid`
-    is `area_grid` of `rects`, as arrays of `xp`."""
-    start, accel, top, gravity, arm = (values[i] for i in range(5))
+    was armed; its speed there). `values` is (start speed, acceleration, top speed, gravity, arm delay, drag,
+    appear delay); `grid` is `area_grid` of `rects`, as arrays of `xp`. A round is at the eye until it appears."""
+    start, accel, top, gravity, arm, drag, appear = (values[i] for i in range(7))
+    times = xp.maximum(times - appear, 0.0)
     to_top = xp.where(accel > 0, (top - start) / xp.where(accel > 0, accel, 1.0), 0.0)
     climbing = times < to_top
     along = xp.where(
@@ -204,7 +244,8 @@ def fly(  # noqa: PLR0917
         start * times + 0.5 * accel * times**2,
         start * to_top + 0.5 * accel * to_top**2 + top * (times - to_top),
     )
-    speed = xp.where(climbing, start + accel * times, top)
+    along = along - 0.5 * drag * times**2
+    speed = xp.where(climbing, start + accel * times, top) - drag * times
     points = origin[None, :] + along[:, None] * direction[None, :]
     points = points - xp.stack([0.0 * times, 0.0 * times, 0.5 * gravity * times**2], axis=-1)
     area, covered, under = area_under(xp, points, rects, heights, grid)
@@ -229,14 +270,7 @@ def fly(  # noqa: PLR0917
     return tick, point, where, elapsed >= arm, impact
 
 
-def impact_damage(xp: Any, speed: Any, speeds: Any, damage: Any) -> Any:
-    """The direct-hit damage of a dud at `speed` from the round's impact curve (flat past its ends)."""
-    return xp.interp(speed, speeds, damage)
-
-
 __all__ = [
-    "DIRECT_HIT_HEIGHT",
-    "DIRECT_HIT_RADIUS",
     "GRID_CELL",
     "INTERIM_LAUNCHER_SPREAD",
     "MAX_FLIGHT_TICKS",
@@ -247,7 +281,6 @@ __all__ = [
     "area_under",
     "flight_times",
     "fly",
-    "impact_damage",
     "round_values",
     "spread_degrees",
     "turned",

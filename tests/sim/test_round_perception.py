@@ -12,7 +12,7 @@ from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import GONE_OFF, KINDS, PENDING
 from mapgen.sim.fireperception import hearing_range
-from mapgen.sim.grenadeperception import DUD_DB, IMPACT_DB, IMPACT_SECONDS_TICKS, LAUNCHER_DB
+from mapgen.sim.grenadeperception import DUD_DB, IMPACT_DB, IMPACT_SECONDS_TICKS, IMPACT_SEEN_SECONDS, LAUNCHER_DB
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.level1env import Level1Env
 from tests.sim.support import BACKENDS
@@ -253,6 +253,11 @@ def test_the_round_state_keeps_where_the_round_stopped_and_never_the_aim_point(b
 )
 def test_each_launcher_has_its_measured_firing_level(entity: str, db: float) -> None:
     assert LAUNCHER_DB[entity] == db
+
+
+def test_an_armed_impact_stays_in_sight_for_the_measured_six_seconds() -> None:
+    assert IMPACT_SEEN_SECONDS == 6.0
+    assert IMPACT_SECONDS_TICKS == 60
 
 
 def test_the_armed_impact_is_140_and_a_dud_is_80_decibels() -> None:

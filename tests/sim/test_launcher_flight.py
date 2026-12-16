@@ -5,20 +5,17 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.sim.core import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand
-from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.launcher_flight import area_grid, flight_times, fly, round_values
 from mapgen.sim.launchers import LauncherTableError, load_table
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import BACKENDS, checkpoint_rules, new_batch
 from tests.sim.test_explosive_use import ALL_ON, _batch, _cache_map, _hook, _own, _tables
-from tests.sim.test_health import _watch
 
 GRENADE = {"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "grenade_m203_he"}
 ROCKET = {"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "rocket_rpg7"}
@@ -74,10 +71,11 @@ def test_an_armed_round_blasts_the_player_beside_where_it_lands(backend: str) ->
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_a_dud_hurts_the_player_it_hits_directly(backend: str) -> None:
-    # A dud at about 3000 units per second takes about 140 health on the impact curve: the defender dies.
+def test_a_dud_does_no_damage_to_the_player_it_hits(backend: str) -> None:
+    # 105 dud tries in the game, 79 of them on a player, hurt nobody.
     batch, _ = _fired(backend, 3, places=(1, 3))
-    assert not bool(np.asarray(batch.alive)[0, 1])
+    assert bool(np.asarray(batch.alive)[0, 1])
+    assert float(np.asarray(batch.health)[0, 1]) == 100.0
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -185,36 +183,6 @@ def test_the_move_spread_scatters_a_shooter_that_moved_and_not_one_that_stood(ba
     assert np.ptp(moved[:, 1]) > 20.0
 
 
-def test_a_dud_kill_is_recorded_like_a_blast_kill() -> None:
-    # The dud of the direct-hit test, on the core that records blast victims, damage and hit direction (kept
-    # with policy throws, so a policy team publishes the throw requests).
-    teams = {DEFEND: JaxTeam(_watch, lambda players: jnp.zeros(players, jnp.float32), jnp.float32(0))}
-    batch, hook = _batch(
-        "jax",
-        corridor_map(),
-        (1, 3),
-        [{"launcher": 1}, {}],
-        [ExplosiveCommand(0, 2, 0, "launcher", 3)],
-        features=ALL_ON,
-        definitions=GRENADE,
-        policy_throws=True,
-        record_victims=True,
-        record_damage=True,
-        extra=(JaxPolicies(corridor_map(), teams, [6]),),
-    )
-    # The record holds the victims of the tick just played: stop at the tick the defender dies.
-    for _ in range(20):
-        batch.step()
-        if not bool(np.asarray(batch.alive)[0, 1]):
-            break
-    own = _own("jax", batch, hook)
-    assert not bool(own["launch_armed"][0])
-    assert bool(own["command_victims"][0][1])
-    assert float(own["command_damage"][0][1]) == 100.0
-    assert int(np.asarray(batch.state["blast_hit_tick"])[0, 1]) > 0
-    np.testing.assert_allclose(np.asarray(batch.state["blast_from"])[0, 1], own["launch_point"][0])
-
-
 @pytest.mark.parametrize(
     ("change", "message"),
     [
@@ -237,7 +205,7 @@ def test_a_round_fired_straight_down_hits_at_its_speed_plus_its_fall() -> None:
     rects = np.array([[-100.0, -100.0, 100.0, 100.0]])
     heights = np.zeros((1, 4))
     times = np.asarray(flight_times())
-    values = np.array([3000.0, 0.0, 3000.0, 800.0, 0.0])
+    values = np.array([3000.0, 0.0, 3000.0, 800.0, 0.0, 0.0, 0.0])
     _, _, _, _, speed = fly(
         np, np.array([0.0, 0.0, 100.0]), np.array([0.0, 0.0, -1.0]), values, 0, rects, heights,
         np.ones((1, 1), bool), times, area_grid(rects),
@@ -274,3 +242,61 @@ def test_level1_gives_each_bot_its_own_sampled_aim_knob() -> None:
     assert hook is not None
     assert hook.aim_spread == pytest.approx(knobs[: len(hook.aim_spread)])
     assert len(set(hook.aim_spread)) > 1
+
+
+@pytest.mark.parametrize(
+    ("entity", "gravity", "drag"),
+    [
+        ("grenade_m203_he", 675.0, 92.0),
+        ("grenade_m79_smoke", 675.0, 92.0),
+        ("grenade_m79_napalm", 680.0, 0.0),
+        ("grenade_rifle_enfield", 800.0, 0.0),
+        ("rocket_rpg7", 0.0, 0.0),
+        ("rocket_at4", 0.0, 0.0),
+    ],
+)
+def test_a_round_falls_and_slows_at_the_measured_gravity_and_drag(entity: str, gravity: float, drag: float) -> None:
+    values = round_values(entity)
+    assert (values.gravity, values.drag) == (gravity, drag)
+
+
+@pytest.mark.parametrize(
+    ("entity", "arms"),
+    [
+        ("grenade_m203_he", 0.12 + 3 / 64),
+        ("grenade_m203_incid", 0.12 + 3 / 64),
+        ("grenade_m203_smoke", 0.06 + 3 / 64),
+        ("grenade_m79_napalm", 0.0),
+        ("grenade_rifle_enfield", 0.0),
+        ("rocket_rpg7", 0.0),
+        ("rocket_at4", 0.0),
+    ],
+)
+def test_a_round_arms_three_game_ticks_after_the_theater_delay(entity: str, arms: float) -> None:
+    assert round_values(entity).arm_delay == pytest.approx(arms, abs=1e-9)
+
+
+def test_a_rocket_speeds_up_by_its_acceleration_each_game_tick_and_appears_after_the_trigger() -> None:
+    rpg, at4 = round_values("rocket_rpg7"), round_values("rocket_at4")
+    assert (rpg.start_speed, rpg.top_speed, rpg.acceleration) == (200.0, 2600.0, 400.0 * 64)
+    assert (at4.top_speed, at4.appear_delay, rpg.appear_delay) == (3500.0, 0.34, 0.31)
+
+
+def test_a_round_is_at_the_eye_until_a_rocket_appears_and_slows_by_its_drag() -> None:
+    rects = np.array([[-5000.0, -100.0, 5000.0, 100.0]])
+    heights = np.zeros((1, 4))
+    times = np.asarray(flight_times())
+    sight = np.ones((1, 1), bool)
+    grid = area_grid(rects)
+    eye, ahead = np.array([0.0, 0.0, 50.0]), np.array([1.0, 0.0, 0.0])
+
+    def stop_point(values: list[float]) -> tuple[Any, Any]:
+        tick, point, *_ = fly(np, eye, ahead, np.array(values), 0, rects, heights, sight, times, grid)
+        return int(tick), point
+
+    plain_tick, plain = stop_point([1000.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.0])
+    late_tick, late = stop_point([1000.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.5])
+    _, slowed = stop_point([1000.0, 0.0, 1000.0, 0.0, 0.0, 100.0, 0.0])
+    assert late_tick >= plain_tick + 4
+    assert late[0] == pytest.approx(plain[0], abs=1e-6) or late[0] <= plain[0]
+    assert slowed[0] < plain[0]

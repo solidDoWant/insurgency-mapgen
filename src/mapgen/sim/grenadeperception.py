@@ -58,10 +58,13 @@ LAUNCHER_DB: Final[dict[str, float]] = {
 }
 # The explosion of an armed round (a rocket or a 40 mm HE round), dB. Same source.
 IMPACT_DB: Final = 140.0
-# A dud or the bounce of a launcher round, dB. Same source. Whether a dud is seen is interim.
+# A dud or the bounce of a launcher round, dB. Same source. A dud is not seen: the game sends no detonation, so
+# there is no flash and no smoke (operator measurement of duds).
 DUD_DB: Final = 80.0
-# How long the impact of an armed round stays in sight after it stops, seconds. Interim: not measured yet.
-IMPACT_SEEN_SECONDS: Final = 1.0
+# How long the impact of an armed round stays clearly in sight after it stops, seconds. Measured on a rocket
+# filmed in the client from 500 units: a dense cloud for 6 s, faint for about 16 s. The 40 mm round was not
+# filmed: its particle lifetimes say about 8 s, so this is not measured for it yet.
+IMPACT_SEEN_SECONDS: Final = 6.0
 # The layout of the launcher rows in the grenade rows. The network input has the same width with and without them,
 # so a checkpoint records this value (`mapgen.sim.fingerprint`) and one trained without launcher rows is retrained.
 ROUND_ROWS_LAYOUT: Final = 1
