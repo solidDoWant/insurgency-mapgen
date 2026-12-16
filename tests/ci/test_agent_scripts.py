@@ -24,6 +24,7 @@ def load(name: str, file: str) -> ModuleType:
 precheck = load("precheck", "precheck.py")
 model_hashes = load("model_hashes", "model-hashes.py")
 
+
 def test_precheck_accepts_a_timings_section_with_a_measured_time() -> None:
     assert precheck.has_measured_timings("## Summary\nx\n## Timings\nstep_games 3.98 s vs 12 ms\n## Other\n")
 
