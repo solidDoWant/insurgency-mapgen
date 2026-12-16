@@ -935,7 +935,8 @@ AIM_SKILL_SMOOTHING: Final = 0.1
 POSITIONAL_TIME_COST: Final = MOVEMENT_REWARD["time"]
 # The grenade sub-stage is examined by the geometry of the throw (`mapgen.sim.grenadeexam`). Its pass rule: on the
 # hold-out maps, for each thrown kind (frag, smoke) and each geometry (open: the low arc is clear, over: only the high
-# arc is clear; both found with the map's collision mesh) the share of throws that go off within 150 units of the
+# arc is clear; both found with the map's collision mesh) the share of throws that go off within
+# `grenadeenv.SUCCESS_RADIUS` of the
 # target is at least the scripted thrower's, the mean distance of the blast to the target is at most its
 # and the mean seconds the grenade lies on the ground before it goes off are at most its; and the return on the
 # training maps is at least the scripted thrower's. A bank shot off a wall is left out: nobody has measured the bounce.

@@ -38,6 +38,7 @@ import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import GRAVITY
+from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.curriculum import THROW_GEOMETRIES, THROW_GRENADES
 from mapgen.sim.explosives import LAND_HEIGHT, explosive_facts, throw_speed
 from mapgen.sim.level0env import Level0Config
@@ -60,8 +61,6 @@ MIN_DISTANCE: Final = 250.0
 MAX_DISTANCE: Final = 1100.0
 # How many pairs of areas an episode looks at to find the geometry it was asked for.
 CANDIDATES: Final = 24
-# A throw succeeds when the grenade goes off this near the target point (units).
-SUCCESS_RADIUS: Final = 150.0
 MAX_COOK: Final = 5.2
 ARC_SEGMENTS: Final = 24
 
@@ -72,13 +71,21 @@ class GrenadeEnvError(ValueError):
     """A configuration the throw environment cannot run."""
 
 
-def _facts() -> tuple[tuple[float, float], float, float]:
+def _facts() -> tuple[tuple[float, float], float, float, float]:
     facts = explosive_facts()
     fuses = (facts[ENTITIES["frag"]]["fuse"].value, facts[ENTITIES["smoke"]]["fuse"].value)
-    return fuses, facts[ENTITIES["frag"]]["radius"].value, throw_speed().value
+    frag = facts[ENTITIES["frag"]]
+    return fuses, frag["radius"].value, frag["damage"].value, throw_speed().value
 
 
-FUSES, SCORE_RADIUS, THROW_SPEED = _facts()
+FUSES, SCORE_RADIUS, FRAG_DAMAGE, THROW_SPEED = _facts()
+
+# A throw succeeds when the grenade goes off this near the target point (units): the farthest a frag still deals
+# `FULL_HEALTH`. The blast falls off linearly from its theater damage at the blast to 0 at its theater radius
+# (`grenade_m67` `detonatedamage` 160, `detonatedamageradius` 750; the same falloff as `SCORE_RADIUS`), so a target
+# at `radius * (1 - FULL_HEALTH / damage)` = 281.25 units takes exactly 100 damage. The falloff shape is the
+# simulator's model, not an engine measurement.
+SUCCESS_RADIUS: Final = SCORE_RADIUS * (1.0 - FULL_HEALTH / FRAG_DAMAGE)
 
 
 class Episode(NamedTuple):

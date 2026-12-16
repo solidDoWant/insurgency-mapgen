@@ -358,7 +358,7 @@ def _strides(starts: npt.NDArray[np.float32], ends: npt.NDArray[np.float32]) -> 
 START_SHARE: Final = 0.8
 # The reach (units) and the tick length (seconds) the bot's mover is walked with: `level0env.REACH_RADIUS` and
 # the default tick of `Level0Config`.
-MOVER_REACH: Final = 48.0
+MOVER_REACH: Final = 64.0
 MOVER_DT: Final = 0.1
 
 
