@@ -120,6 +120,7 @@ CI time is a cost on every change: longer runs mean slower and more expensive de
 - Phase 1 has no game in CI, so a pull request run should stay **under 5 minutes**.
 - Later stages that start a server or client have fixed start-up costs. They run only when the files they test change, in parallel with everything else, and their setup is measured step by step so it can be cut down.
 - Workers report a noticeable change in CI time in the PR; the planner investigates when master runs grow. Only the owner sets a hard limit.
+- Each sim path has a throughput budget that CI enforces: see Performance budgets in `docs/design/phase-4.md`.
 
 ## Phases
 
