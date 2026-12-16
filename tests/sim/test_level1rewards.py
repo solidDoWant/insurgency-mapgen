@@ -15,6 +15,7 @@ from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level1env import Level1Config, Level1Env
+from mapgen.sim.level1run import settings_of
 from mapgen.sim.level1trainer import Level1TrainConfig, Rewards, Step, _advantages, _returns, bot_rewards
 from tests.sim.test_level1env import _region_map, _tables
 
@@ -355,3 +356,29 @@ def test_rewards_reject_an_unknown_share_mode_and_a_negative_radius() -> None:
     with pytest.raises(ValueError, match="share_radius"):
         Rewards(share_radius=-1.0)
     assert Rewards(share_radius=0.0).share_radius == 0.0
+
+
+def _targets(mode: str, info: Any) -> np.ndarray[Any, Any]:
+    """The return targets the update trains on for two steps in which bot 0 deals damage, under `mode`."""
+    z = np.zeros((1, 3, 1), np.float32)
+    steps = [Step(z, z, z, z.astype(np.int32)[..., 0], z[..., 0], z[..., 0], np.ones((1, 3), bool)) for _ in range(2)]
+    step = bot_rewards(info, Rewards(time=0.0, share_mode=mode, share_radius=1500.0), many=True)
+    reward = np.stack([step, step])
+    return _returns(steps, reward, 1.0)[:, 0, :]
+
+
+def test_the_three_share_modes_give_the_update_different_targets_when_one_teammate_is_out_of_the_fight() -> None:
+    # Bot 0 deals damage; bot 1 stands beside it; bot 2 is far away and sees nobody.
+    info = _fight([0.0, 100.0, 9000.0])
+    none, local, team = (_targets(m, info) for m in ("none", "local", "team"))
+    np.testing.assert_allclose(none[0], [2.0, 0.0, 0.0])
+    np.testing.assert_allclose(local[0], [2.0, 1.0, 0.0])
+    np.testing.assert_allclose(team[0], [2.0, 0.25 * 2.0, 0.25 * 2.0])
+    assert not np.allclose(none, local)
+    assert not np.allclose(local, team)
+
+
+def test_the_run_config_passes_the_share_mode_to_the_rewards() -> None:
+    for mode in ("none", "local", "team"):
+        _, train = settings_of({"rewards": {"share_mode": mode}})
+        assert train.rewards.share_mode == mode
