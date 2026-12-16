@@ -268,3 +268,15 @@ def test_played_rounds_play_the_same_bytes_with_the_loadout_observed() -> None:
     sim = load_sim_map(BSP)
     played = play(sim, _policies(sim), attackers=3, defenders=3, seed=7, rounds=4, time_limit=60.0)
     assert hashlib.sha256(dumps(played.rules.document(played.batch))).hexdigest() == PLAYED_SHA256
+
+
+def test_played_rounds_are_the_same_bytes_for_a_seed_and_differ_for_another() -> None:
+    sim = load_sim_map(BSP)
+
+    def document(seed: int) -> bytes:
+        played = play(sim, _policies(sim), attackers=3, defenders=3, seed=seed, rounds=4, time_limit=60.0)
+        return dumps(played.rules.document(played.batch))
+
+    first = document(7)
+    assert first == document(7)
+    assert first != document(8)

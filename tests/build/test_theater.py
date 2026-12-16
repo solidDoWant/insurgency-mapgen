@@ -252,7 +252,9 @@ def chain(length: int) -> dict[str, str]:
 
 
 def test_a_base_chain_of_exactly_the_depth_bound_loads() -> None:
-    th.load(reader(chain(th.MAX_BASE_DEPTH)), "n_0.theater")
+    theater = th.load(reader(chain(th.MAX_BASE_DEPTH)), "n_0.theater")
+    assert theater.entry == "n_0.theater"
+    assert len(theater.files) == th.MAX_BASE_DEPTH + 1
 
 
 def test_a_base_chain_one_deeper_than_the_bound_is_refused() -> None:

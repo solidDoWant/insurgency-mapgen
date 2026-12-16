@@ -212,3 +212,5 @@ def test_a_run_with_the_aim_on_and_no_recorded_model_is_refused(
 def test_the_aim_model_does_not_matter_when_the_aim_is_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _write(tmp_path, monkeypatch, "turn")
     _write(tmp_path, monkeypatch, "turn")
+    limits = json.loads((tmp_path / "run.json").read_text(encoding="utf-8"))["human_limits"]
+    assert (limits["turn"], limits["aim"]) == (True, False)

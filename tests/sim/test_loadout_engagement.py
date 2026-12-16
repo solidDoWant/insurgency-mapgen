@@ -15,8 +15,9 @@ from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.kits import kit_guns
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
-from tests.sim.test_observed_loadout import PLAYED_SHA256
 
+# The round document of the fixture round below, played with the loadout variety off.
+PLAYED_SHA256 = "bd72569135f4fc8c7b3057bb30d5846b842ac53908d0c9277d60a2f9d4ff180b"
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 
 
