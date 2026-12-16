@@ -51,7 +51,7 @@ def _run(base: Path, name: str, **settings: Any) -> tuple[Path, list[dict[str, A
 
 
 def _largest_difference(first: Path, second: Path) -> float:
-    a, b = trainer.Trainer(first).load_params(11), trainer.Trainer(second).load_params(11)
+    a, b = trainer.Trainer(first).load_params(1), trainer.Trainer(second).load_params(1)
     return max(
         float(np.max(np.abs(np.asarray(x) - np.asarray(y))))
         for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b), strict=True)

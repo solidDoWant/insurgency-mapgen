@@ -301,8 +301,9 @@ def test_steps_run_together_equal_the_same_steps_run_one_at_a_time(tmp_path: Pat
 def test_the_timing_lines_give_the_samples_per_second_of_the_ppo_steps(shared_run: tuple[Path, int]) -> None:
     folder, _step = shared_run
     lines = [json.loads(line) for line in (folder / "timing.jsonl").read_text().splitlines()]
-    assert [line["step"] for line in lines] == [5, 10, 15, 20]
-    assert all(line["samples_per_second"] > 0 for line in lines)
+    rates = [line for line in lines if "samples_per_second" in line]
+    assert [line["step"] for line in rates] == [5, 10, 15, 20]
+    assert all(line["samples_per_second"] > 0 for line in rates)
 
 
 def test_the_recorded_trajectories_carry_one_return_per_episode(shared_run: tuple[Path, int]) -> None:

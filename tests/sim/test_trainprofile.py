@@ -175,7 +175,7 @@ def test_the_profile_logs_each_setup_phase_to_standard_error(
     lines = captured.err.splitlines()
     for phase in (
         "trainer build",
-        "warm start and compile step",
+        "compile step",
         "timing: steps in one call",
         "timing: rollout",
     ):
