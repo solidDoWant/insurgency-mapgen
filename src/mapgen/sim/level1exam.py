@@ -43,7 +43,9 @@ from __future__ import annotations
 import itertools
 import math
 import multiprocessing
+import random
 import sys
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
@@ -55,7 +57,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.sim import startup
 from mapgen.sim.curriculum import LEVEL1_1V1
-from mapgen.sim.elo import BENCHMARK_NAME, EloPool
+from mapgen.sim.elo import BENCHMARK_NAME, EloPool, MatchResult
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
@@ -684,6 +686,20 @@ def setup_balance(
     return balance
 
 
+class MadeFactory:
+    """A policy factory that builds its policy from `maker()` on first use, so a pickled one carries only `maker`
+    (a module-level function or a `functools.partial` of one): the opponent of a pooled Elo pair."""
+
+    def __init__(self, maker: Callable[[], PolicyFactory]) -> None:
+        self._maker = maker
+        self._factory: PolicyFactory | None = None
+
+    def __call__(self, env: Level1Env, task: Task) -> Level1Policy:
+        if self._factory is None:
+            self._factory = self._maker()
+        return self._factory(env, task)
+
+
 def elo_ratings(
     pool: Mapping[str, PolicyFactory],
     regions: Sequence[SimMap],
@@ -693,15 +709,26 @@ def elo_ratings(
     settings: GameSettings,
     seed: int,
     tables_for: TablesFor = _no_tables,
+    workers: int = 1,
+    makers: Mapping[str, Callable[[], PolicyFactory]] | None = None,
 ) -> dict[str, float]:
-    """The Bradley-Terry ratings of the pool, with the scripted benchmark fixed at 1000; every pair plays `games`."""
+    """The Bradley-Terry ratings of the pool, with the scripted benchmark fixed at 1000; every pair plays `games`.
+
+    Each pair plays its games in one `play_cell` call: group `g` is the `g`-th region and goal pair, with both
+    seatings. With `workers` of two or more and a picklable `makers` entry for every name of the pool, the groups
+    of a pair play in the worker processes of `play_cell` (the same bytes as one process). Each pair prints a
+    progress line, and `play_cell` prints one while its groups play."""
     elo = EloPool(seed)
     for name in pool:
         if name != BENCHMARK_NAME:
             elo.add(name)
     one_game = replace(config, rounds=1)
-
-    def play(a: str, b: str, game: int) -> float:
+    pairs = list(itertools.combinations(sorted(elo.players), 2))
+    started = time.monotonic()
+    for done, (a, b) in enumerate(pairs, 1):
+        pooled = None
+        if workers > 1 and makers is not None:
+            pooled = PlayPool(workers, makers[a], MadeFactory(makers[b]))
         cell = play_cell(
             regions,
             one_game,
@@ -709,13 +736,20 @@ def elo_ratings(
             pool[b],
             skill="mid",
             settings=settings,
-            games=1,
-            seed=game,
+            games=2 * games,
+            seed=random.Random(f"{seed}:{a}:{b}").randrange(2**31),
             tables_for=tables_for,
+            pool=pooled,
         )
-        return cell["win_rate"]
-
-    elo.play_round(play, games)
+        elo.record(MatchResult(a, b, games, cell["win_rate"] * games))
+        spent = time.monotonic() - started
+        left = spent / done * (len(pairs) - done)
+        print(
+            f"mapgen: elo pair {done} of {len(pairs)}: {a} vs {b}, score {cell['win_rate']:.3f}, "
+            f"{spent:.0f} s so far, about {left:.0f} s left",
+            file=sys.stderr,
+            flush=True,
+        )
     return elo.ratings()
 
 
@@ -783,6 +817,8 @@ def run(
     intent_limits: Mapping[str, Mapping[str, float]] | None = None,
     previous_observations: Mapping[str, Any] | None = None,
     level0: LiveLevel0 | None = None,
+    elo_workers: int = 1,
+    elo_makers: Mapping[str, Callable[[], PolicyFactory]] | None = None,
 ) -> dict[str, Any]:
     """Sit `policy` on the exam in the hold-out `regions` (maps of regions) against the benchmark.
 
@@ -857,7 +893,17 @@ def run(
             **earlier,
             CHECKPOINT_NAME: policy,
         }
-        ratings = elo_ratings(pool, regions, config, games=elo_games, settings=centre, seed=seed, tables_for=tables_for)
+        ratings = elo_ratings(
+            pool,
+            regions,
+            config,
+            games=elo_games,
+            settings=centre,
+            seed=seed,
+            tables_for=tables_for,
+            workers=elo_workers,
+            makers=elo_makers,
+        )
         balance = setup_balance(
             benchmark, regions, config, settings=centre, games=elo_games, seed=seed, tables_for=tables_for
         )

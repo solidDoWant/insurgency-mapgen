@@ -34,7 +34,7 @@ import os
 import re
 import time
 import warnings
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -508,6 +508,7 @@ def _sample(
     max_areas: int = MAX_AREAS,
     min_height_span: float = 0.0,
     split_maps: Collection[str] = (),
+    cover_ladders: bool = False,
 ) -> tuple[Region, ...]:
     """`count` regions, drawn with `seed`: from the maps outside the held-out set for training, from the
     held-out maps alone when `holdout` is true. `held_out` defaults to the calibration's held-out maps.
@@ -515,6 +516,9 @@ def _sample(
     Each region has at least `min_height_span` units between its lowest and highest area centre.
     The maps in `split_maps` are split by ladder instead (`split_anchors`): such a map gives regions to both
     sides, and the regions of the two sides share no area.
+    With `cover_ladders` on a training draw, every ladder of the training side that no drawn region holds gets one
+    more region, added after the drawn ones in the order of map name and ladder; more than `MAX_LADDER_REGIONS`
+    added regions is an error.
     Raises `RegionError` when no region of the side of the split can be found."""
     if count < 1:
         raise RegionError("count must be at least 1")
@@ -564,7 +568,99 @@ def _sample(
                 break
         else:
             raise RegionError(f"no region of at least {min_height_span} units of height found in {TRIES} tries")
+    regions += _ladder_regions(
+        sources,
+        names,
+        regions,
+        side_areas,
+        cover=cover_ladders and not holdout,
+        radius=radius,
+        max_areas=max_areas,
+        min_height_span=min_height_span,
+    )
     return _complete_all(sources, regions)
+
+
+# The most regions that covering the ladders may add to a draw.
+MAX_LADDER_REGIONS: Final = 64
+
+
+def _training_ladders(source: RegionSource, name: str, side: Sequence[int] | None) -> list[tuple[int, int]]:
+    """The ladders of one map's training side as sorted pairs of area ids. On a map split by ladder (`side` is its
+    training anchors), only the ladders the split keeps for training, with both ends among the anchors."""
+    found = {
+        (min(a, b), max(a, b))
+        for a, b, data in source._graph.edges(data=True)
+        if data.get("kind") == "ladder" and (side is None or (a in side and b in side))
+    }
+    return sorted(found)
+
+
+def _holds_ladder(region: Region, name: str, low: int, high: int) -> bool:
+    if region.map_name != name or low not in region.area_ids or high not in region.area_ids:
+        return False
+    pair = (region.area_ids.index(low), region.area_ids.index(high))
+    return region.edge_kinds.get(pair) == "ladder"
+
+
+def _ladder_regions(
+    sources: Mapping[str, RegionSource],
+    names: Sequence[str],
+    drawn: Sequence[Region],
+    side_areas: Mapping[str, list[int]],
+    *,
+    cover: bool,
+    radius: float,
+    max_areas: int,
+    min_height_span: float,
+) -> list[Region]:
+    """One region around each training ladder that no region of `drawn` holds, in the order of map name and area
+    ids; none when `cover` is off. A ladder no region can hold (the cap on areas cuts it off) is left out and
+    counted in the log."""
+    if not cover:
+        return []
+    added: list[Region] = []
+    available = held = 0
+    for name in names:
+        side = side_areas.get(name)
+        for low, high in _training_ladders(sources[name], name, side):
+            available += 1
+            if any(_holds_ladder(r, name, low, high) for r in drawn):
+                held += 1
+                continue
+            source = sources[name]
+            for anchor, other in ((low, high), (high, low)):
+                if not source._graph.has_edge(anchor, other):
+                    continue
+                region = _region(source, name, anchor, radius, max_areas, must_keep=(other,))
+                if (
+                    region is not None
+                    and _holds_ladder(region, name, low, high)
+                    and region.height_span >= min_height_span
+                ):
+                    added.append(region)
+                    break
+            else:
+                available -= 1
+    if len(added) > MAX_LADDER_REGIONS:
+        raise RegionError(
+            f"covering every training ladder needs {len(added)} more regions, over the limit of {MAX_LADDER_REGIONS}"
+        )
+    _LOG.info(
+        "training ladders: %d available, %d held by the drawn regions, %d regions added", available, held, len(added)
+    )
+    return added
+
+
+def ladder_counts(regions: Sequence[Region]) -> tuple[int, int]:
+    """For a set of regions: the number of distinct ladders they hold and the regions that hold one."""
+    keys = {
+        (r.map_name, tuple(sorted((r.area_ids[i], r.area_ids[j]))))
+        for r in regions
+        for (i, j), kind in r.edge_kinds.items()
+        if kind == "ladder"
+    }
+    return len(keys), sum(any(k == "ladder" for k in r.edge_kinds.values()) for r in regions)
 
 
 # The sources the worker processes of `_complete_all` read; set before they fork, so no source is pickled.
@@ -687,6 +783,7 @@ def sample_regions(
     min_height_span: float = 0.0,
     cache: Path | None = None,
     split_maps: Collection[str] = (),
+    cover_ladders: bool = False,
 ) -> tuple[Region, ...]:
     """`_sample` with a memory of what it drew: the same inputs return the regions already drawn in this
     process, or those saved in the `cache` folder, and a changed source, count, seed, split or limit draws
@@ -697,6 +794,8 @@ def sample_regions(
     inputs = [names, [sources[n].digest for n in names], count, seed, holdout, sorted(held), radius, max_areas]
     if split_maps:
         inputs.append([sorted(split_maps), SPLIT_HOLDOUT_SHARE])
+    if cover_ladders and not holdout:
+        inputs.append(["cover_ladders", MAX_LADDER_REGIONS])
     key = hashlib.sha256(json.dumps([*inputs, min_height_span, CACHE_VERSION]).encode()).hexdigest()
     if key in _MEMO:
         return _MEMO[key]
@@ -717,6 +816,7 @@ def sample_regions(
                 max_areas=max_areas,
                 min_height_span=min_height_span,
                 split_maps=split_maps,
+                cover_ladders=cover_ladders,
             )
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)

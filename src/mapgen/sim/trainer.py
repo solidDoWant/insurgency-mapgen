@@ -1396,6 +1396,7 @@ class Trainer:
             region_sources=self.sources,
             region_count=c.region_count,
             ladder_training=c.ladder_training,
+            cover_ladders=c.stage == "movement",
             # Ladders are a share of the training episodes like the other non-flat kinds.
             terrain_shares=level0env.LADDER_TRAINING_SHARES if c.ladder_training else level0env.DEFAULT_TERRAIN_SHARES,
             split_region_maps=c.extra_region_maps if c.stage == "movement" and self.sources is not None else (),

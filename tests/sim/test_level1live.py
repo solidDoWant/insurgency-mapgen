@@ -206,3 +206,42 @@ def test_a_level0_without_bullet_damage_is_refused_so_no_round_count_can_read_ze
             level0=Level0Plug(scripted_level0),
             hull_field=_fixture_field(),
         )
+
+
+def _scripted_maker() -> Any:
+    return level1exam.scripted_benchmark
+
+
+def _elo(workers: int) -> dict[str, float]:
+    pool = {"scripted_benchmark": level1exam.scripted_benchmark, "other": level1exam.scripted_benchmark}
+    return level1exam.elo_ratings(
+        pool,
+        [_region_map()],
+        CONFIG,
+        games=3,
+        settings=GameSettings(),
+        seed=level1exam.EXAM_SEED,
+        tables_for=lambda _m: _tables(),
+        workers=workers,
+        makers=dict.fromkeys(pool, _scripted_maker),
+    )
+
+
+def test_elo_ratings_over_two_workers_equal_the_ratings_of_one_process() -> None:
+    assert _elo(2) == _elo(1)
+
+
+def test_elo_ratings_play_a_different_region_and_goal_pair_each_game(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    groups: list[int] = []
+    real = level1exam.group_inputs
+
+    def spy(regions: Any, config: Any, group: int, seed: int) -> Any:
+        groups.append(group)
+        return real(regions, config, group, seed)
+
+    monkeypatch.setattr(level1exam, "group_inputs", spy)
+    _elo(1)
+    assert groups == [0, 1, 2]
+    assert "elo pair 1 of 1: other vs scripted_benchmark" in capsys.readouterr().err

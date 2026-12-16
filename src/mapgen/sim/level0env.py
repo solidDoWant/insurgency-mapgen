@@ -233,6 +233,9 @@ class Level0Config:
     # Maps of `region_sources` split between training and the exam by ladder (`regions.split_anchors`)
     # instead of by map name, so real-map ladders are examined too. Empty: the split is by map name alone.
     split_region_maps: tuple[str, ...] = ()
+    # With `ladder_training`, the training regions hold every ladder of the training side: a ladder that the drawn
+    # regions miss gets one more region (`regions.sample_regions`). Hold-out regions are not changed.
+    cover_ladders: bool = False
     # name -> (lowest, highest), sampled uniformly per agent and episode; lower is better for each.
     knob_ranges: Mapping[str, tuple[float, float]] = field(default_factory=lambda: dict(DEFAULT_KNOB_RANGES))
     turn_rate: float = DEFAULT_KNOBS.turn_rate
@@ -550,6 +553,7 @@ class Level0Config:
                     min_height_span=self.min_height_span,
                     cache=self.region_cache,
                     split_maps=self.split_region_maps,
+                    cover_ladders=self.cover_ladders and self.ladder_training,
                 )
             return self._regions[self.holdout] + self._exam_ladder_maps()
         sizes = dict(self.map_sizes)

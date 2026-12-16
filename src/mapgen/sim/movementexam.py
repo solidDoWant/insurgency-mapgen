@@ -393,7 +393,7 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
     in which a target stood against the bot (`blocked_rate`) and the share of their steps (`blocked_time`; both only for
     episodes played with `bot_collision`, with `schema_version`), and the
     same over all episodes with no suffix. A kind with no episode has no entry. `reach_radius` is the radius in
-    force."""
+    force. `time_<kind>` averages the reached episodes only and has no entry when none reached."""
     out: dict[str, float] = {}
     # Only episodes played with `bot_collision` record the target's blocking; without it the numbers are as they were.
     with_blocks = any("blocked_steps" in e for e in episodes)
@@ -402,7 +402,10 @@ def scores(episodes: list[dict[str, Any]]) -> dict[str, float]:
             continue
         n = len(chosen)
         out[f"reach_rate{name}"] = round(sum(e["reached"] for e in chosen) / n, 4)
-        out[f"time{name}"] = round(sum(e["time"] for e in chosen) / n, 4)
+        reached = [e for e in chosen if e["reached"]]
+        # Unreached episodes run to the time limit, so counting them would only restate the reach rate.
+        if reached:
+            out[f"time{name}"] = round(sum(e["time"] for e in reached) / len(reached), 4)
         out[f"fall_rate{name}"] = round(sum(e["fell"] for e in chosen) / n, 4)
         out[f"episodes{name}"] = float(n)
         out[f"start_distance_p90{name}"] = round(float(np.percentile([e["start_distance"] for e in chosen], 90)), 2)
