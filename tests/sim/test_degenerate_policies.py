@@ -342,9 +342,8 @@ def test_the_scripted_thrower_beats_a_degenerate_thrower(name: str) -> None:
 
 
 def test_a_half_cook_ties_the_scripted_thrower_only_where_the_blast_point_is_the_same() -> None:
-    """With the target standing still, cooking changes only the seconds on the ground, which `orders` does not grade."""
+    """With the target standing still, cooking changes only the seconds on the ground, which no reward grades."""
     episode, config = _throws()
-    config = replace(config, orders=True)
     scripted = grenadeenv.throw(episode, grenadeenv.scripted_policy(episode, 11), config)
     half = grenadeenv.throw(episode, _grenade_policies()["hesitate with the cook"](episode, 11), config)
     same = half.error == scripted.error
