@@ -169,7 +169,10 @@ The timings change from machine to machine. The other fields (levels, team size,
 | `level0_env` | one scripted rollout of 8 episodes of 1 s | env steps/s |
 | `level1_round` | one 3 s level-1 round with the scripted policy | game seconds/s |
 | `level2_game` | one 6 s level-2 game with the scripted commander | game seconds/s |
-| `level0_exam`, `level1_exam`, `level2_exam` | one small exam of that level | exams/s |
+| `warm_check` | the games of the level-1 warm-start gate (`play_cell` on a region map, scripted policy in the warm start's place) | games/s |
+| `level0_exam` | one cell of the level-0 exam (mixed setting) | cells/s |
+| `level1_exam` | one cell of the level-1 exam (`play_cell`, no Elo) | games/s |
+| `level2_exam` | one cell of the level-2 exam (`play_cell`, first cross cell) | cells/s |
 
 Each benchmark plays its workload once to compile (not timed), then 3 times. The rate is the median of the 3. `--only NAME` runs one benchmark; `--out FILE` writes the rates as JSON (`sim_perf_bench`).
 
