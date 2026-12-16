@@ -33,7 +33,7 @@ The functions of a level 0 work on one bot's arrays (no leading axis); `jax.vmap
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from typing import Any, Final, NamedTuple
 
 import jax
@@ -432,7 +432,10 @@ class Level0Hook:
         idle = _order_of(jax.tree.map(lambda leaf: leaf[0], idle_intents(1)))
         one_queue = order_queue(idle, self.latency)
         # What a respawned bot starts from again: a fresh motor (at its new place), carry and order queue.
-        self._fresh = (motors[0], _stack(self.carry, 1, len(players)), _stack(one_queue, 1, len(players)))
+        # On the device, so they are inputs of the tick and not constants of its trace.
+        self._fresh = jax.tree.map(
+            jnp.asarray, (motors[0], _stack(self.carry, 1, len(players)), _stack(one_queue, 1, len(players)))
+        )
         tree = {
             "motor": jax.tree.map(lambda *xs: jnp.stack(xs), *motors),
             "carry": _stack(self.carry, rounds, len(players)),
@@ -444,6 +447,28 @@ class Level0Hook:
         self._names = [f"level0.{k}" for k in range(len(leaves))]
         own.update({f"level0.{k}": np.asarray(leaf) for k, leaf in enumerate(leaves)})
         return own
+
+    def inner_owners(self) -> tuple[object, ...]:
+        """The policies this hook plays through, whose device arrays are inputs of its tick too."""
+        return (self.policies,)
+
+    def trace_key(self) -> Hashable:
+        """What the tick reads as Python values. The level 0 and the hull field are held as they are: the level 0's
+        params and the field's grids are constants of the trace, so only the same objects share a program."""
+        return (
+            self.policies.trace_key(),
+            self.team,
+            self.level0,
+            _Same(self.field),
+            self.latency,
+            self.rays,
+            self.switches,
+            self.slides,
+            self.ray_step,
+            self.ray_crouch,
+            self._tree,
+            tuple(self._names),
+        )
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         names = self._names
@@ -649,6 +674,21 @@ class Level0Hook:
             if value is not None and f"{field}.{team}" in own:
                 own[f"{field}.{team}"] = value.astype(own[f"{field}.{team}"].dtype)
         return core, own
+
+
+class _Same:
+    """A key part equal only to another holding the same object; it keeps the object alive while the key is."""
+
+    __slots__ = ("held",)
+
+    def __init__(self, held: object) -> None:
+        self.held = held
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Same) and other.held is self.held
+
+    def __hash__(self) -> int:
+        return id(self.held)
 
 
 def _crouched(moved: MotorState, intents: IntentArrays) -> Any:
