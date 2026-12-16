@@ -10,7 +10,14 @@ import numpy as np
 import pytest
 
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.explosive_use import FIRE, FIRE_KINDS, INCENDIARY, ExplosiveFeatures, ticks
+from mapgen.sim.explosive_use import (
+    EYE_HEIGHT,
+    FIRE,
+    FIRE_KINDS,
+    INCENDIARY,
+    ExplosiveFeatures,
+    ticks,
+)
 from mapgen.sim.fire import FireValues
 from mapgen.sim.level1env import Level1Config, Level1Env, Level1EnvError
 from mapgen.sim.level1learned import flat_input
@@ -171,20 +178,80 @@ def test_two_fires_with_the_same_first_sight_read_the_same_whatever_their_start(
         assert np.asarray(getattr(a, field)).tobytes() == np.asarray(getattr(b, field)).tobytes(), field
 
 
-def test_smoke_between_the_learner_and_the_fire_hides_it_but_it_is_still_heard() -> None:
-    clear, smoked = _env(), _env()
-    for env in (clear, smoked):
-        _light(env, (300.0, 0.0, 0.0))
-    state = smoked.batch.state
+def _cloud(env: Level1Env, offset: float, *, side: float = 0.0, ticks_up: int = 100000) -> None:
+    """A cloud, up for `ticks_up` more ticks, `offset` units in front of and `side` units beside the first learner of
+    every round, at the height a thrown smoke grenade makes it."""
+    state = env.batch.state
     centre = np.asarray(state["smoke_center"]).copy()
-    centre[:, 0] = np.asarray(state["positions"])[:, 0] + np.array([150.0, 0.0, 0.0], np.float32)
+    centre[:, 0] = np.asarray(state["positions"])[:, 0] + np.array([offset, side, EYE_HEIGHT], np.float32)
     until = np.asarray(state["smoke_until"]).copy()
-    until[:, 0] = int(smoked.batch.tick) + 100
+    until[:, 0] = int(env.batch.tick) + ticks_up
     state["smoke_center"], state["smoke_until"] = jnp.asarray(centre), jnp.asarray(until)
-    assert np.asarray(clear.observation().flame_seen_known)[:, 0, 0].all()
-    through = smoked.observation()
-    assert not np.asarray(through.flame_seen_known)[:, 0].any()
-    assert np.asarray(through.flame_heard_known)[:, 0, 0].all()
+
+
+def _seen_share(env: Level1Env, samples: int = 80) -> float:
+    """The share of `samples` ticks (in every round) at which the first learner first sees the fire. The memory of
+    a seen fire is cleared each time, so every tick is a new first look."""
+    base, seen = int(env.batch.tick), []
+    for i in range(samples):
+        env.batch.tick = base + i
+        env._flame_memory.clear()
+        seen.append(np.asarray(env.observation().flame_seen_known)[:, 0, 0])
+    return float(np.mean(seen))
+
+
+def _smoked(distance: float, *, offset: float, side: float = 0.0) -> Level1Env:
+    env = _env(lifetime=1000.0, sound_db=70.0)
+    _light(env, (distance, 0.0, 0.0))
+    _cloud(env, offset, side=side)
+    return env
+
+
+@pytest.mark.parametrize(
+    ("distance", "offset", "side", "chance"),
+    [
+        (300.0, 0.0, 200.0, 0.9),  # nearer than 400: no extrapolation
+        (400.0, 100.0, 0.0, 0.9),
+        (700.0, 200.0, 0.0, 0.7),  # straight line between the two points
+        (1000.0, 300.0, 0.0, 0.5),
+        (1500.0, 300.0, 0.0, 0.5),  # farther than 1,000: no extrapolation
+    ],
+)
+def test_a_cloud_between_the_learner_and_the_fire_hides_it_by_the_range(
+    distance: float, offset: float, side: float, chance: float
+) -> None:
+    assert _seen_share(_smoked(distance, offset=offset, side=side)) == pytest.approx(chance, abs=0.1)
+
+
+def test_a_fire_with_no_smoke_is_seen_at_every_range() -> None:
+    for distance in (400.0, 1000.0, 1500.0):
+        env = _env(lifetime=1000.0)
+        _light(env, (distance, 0.0, 0.0))
+        assert _seen_share(env, 20) == 1.0
+
+
+def test_smoke_hides_the_fire_the_same_way_on_every_run() -> None:
+    first, second = _smoked(700.0, offset=200.0), _smoked(700.0, offset=200.0)
+    assert _seen_share(first, 40) == _seen_share(second, 40)
+
+
+def test_a_cloud_that_is_gone_hides_nothing() -> None:
+    env = _env(lifetime=1000.0)
+    _light(env, (1000.0, 0.0, 0.0))
+    _cloud(env, 300.0, ticks_up=0)
+    assert _seen_share(env, 100) == 1.0
+
+
+def test_a_cloud_landed_on_the_fire_never_hides_it() -> None:
+    env = _env(lifetime=1000.0)
+    _light(env, (1000.0, 0.0, 0.0))
+    _cloud(env, 1000.0)
+    assert _seen_share(env, 100) == 1.0
+
+
+def test_smoke_between_the_learner_and_the_fire_leaves_it_heard() -> None:
+    env = _smoked(600.0, offset=150.0)
+    assert np.asarray(env.observation().flame_heard_known)[:, 0, 0].all()
 
 
 def test_a_learner_blinded_by_a_fresh_flash_does_not_see_the_fire() -> None:
