@@ -147,5 +147,5 @@ def test_batches_stepped_together_match_each_batch_stepped_alone() -> None:
             assert np.array_equal(np.asarray(t.sight), np.asarray(a.sight))
     # The short batch finished first and stayed as it was while the long one played on.
     assert together[0].tick < together[1].tick == ticks
-    # The tick played something: grenades went off and players were placed by the motor.
+    # The ticks played something: a grenade or a smoke cloud went off.
     assert any(np.asarray(v).any() for k, v in together[1].hook_state[1].items() if "blast" in k or "smoke" in k)
