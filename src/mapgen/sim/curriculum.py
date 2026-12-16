@@ -886,7 +886,7 @@ LEVEL0_POSITIONAL: Final = _level0(
 # than 0.
 OUTCOME_TERMS: Final = (
     # Level 0 (`mapgen.sim.level0env.REWARD_TERMS`): a hit on the target (or the damage it did), reaching the goal,
-    # the time taken, a fall, and the ordered item picked up.
+    # the time taken, a fall, the ordered item picked up, and the health the target's rounds took.
     "hit",
     "goal",
     "time",
@@ -910,9 +910,9 @@ OUTCOME_TERMS: Final = (
 # are config keys (`mapgen.sim.trainer.TrainConfig`, `reward_<term>`).
 STAGE_REWARD_TERMS: Final = {
     LEVEL0_MOVEMENT.name: ("goal", "time", "fall"),
-    LEVEL0_AIM.name: ("hit", "goal", "time"),
-    LEVEL0_MOVE_AND_SHOOT.name: ("hit", "goal", "time"),
-    LEVEL0_POSITIONAL.name: ("hit",),
+    LEVEL0_AIM.name: ("hit", "goal", "time", "taken"),
+    LEVEL0_MOVE_AND_SHOOT.name: ("hit", "goal", "time", "taken"),
+    LEVEL0_POSITIONAL.name: ("hit", "taken"),
 }
 
 # The terms that grade a tactic rather than an outcome. A run with `Level0Config.orders` has none of them: the
