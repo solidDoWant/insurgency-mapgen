@@ -20,6 +20,7 @@ not build. A network with a wrong input width fails when it first plays.
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -170,6 +171,10 @@ def _live_level0(run_dir: Path, drawn: Sequence[Any], regions: Sequence[tuple[An
     return played._replace(hull_field_for=lambda sim: fields.get(id(sim)))
 
 
+def _the(value: Any) -> Any:
+    return value
+
+
 def _no_field(_sim: Any) -> None:
     return None
 
@@ -179,9 +184,13 @@ def examine_level1(checkpoint: Path) -> list[str]:
     config of its run folder names. Returns the rules that fail, as text. The inference benchmark is not run here, so
     its rule reads 0 ms. Raises `Level2PinError` when the level 0 the run now pins (`run.json`) is not the one the
     checkpoint was trained over (its fingerprint file)."""
-    from mapgen.sim import level1exam  # noqa: PLC0415
+    import jax  # noqa: PLC0415
+
+    from mapgen.sim import level1exam, startup  # noqa: PLC0415
+    from mapgen.sim.elo import BENCHMARK_NAME  # noqa: PLC0415
     from mapgen.sim.league import WARM_START_NAME  # noqa: PLC0415
     from mapgen.sim.level1areanet import AreaNet  # noqa: PLC0415
+    from mapgen.sim.level1exam import CHECKPOINT_NAME  # noqa: PLC0415
     from mapgen.sim.level1run import explosive_tables_for, settings_of, training_sources  # noqa: PLC0415
     from mapgen.sim.level1trainer import (  # noqa: PLC0415
         CHECKPOINT_SUFFIX,
@@ -213,9 +222,16 @@ def examine_level1(checkpoint: Path) -> list[str]:
         difference = level0_difference(checkpoint_level0(checkpoint), level0_identity(level0))
         if difference is not None:
             raise Level2PinError(f"the level-1 exam cannot run on {checkpoint}: {difference}")
+        params, warm_params = jax.device_get(load_params(checkpoint)), jax.device_get(load_params(warm))
+        # A worker rebuilds each policy of the Elo pool from these; the benchmark is a plain function.
+        makers = {
+            CHECKPOINT_NAME: functools.partial(policy_factory, params, net),
+            WARM_START_NAME: functools.partial(policy_factory, warm_params, net),
+            BENCHMARK_NAME: functools.partial(_the, level1exam.scripted_benchmark),
+        }
         report = level1exam.run(
-            policy_factory(load_params(checkpoint), net),
-            warm_start=policy_factory(load_params(warm), net),
+            policy_factory(params, net),
+            warm_start=policy_factory(warm_params, net),
             regions=[sim for sim, _ in regions],
             inference_p99_ms=0.0,
             config=level1,
@@ -223,6 +239,8 @@ def examine_level1(checkpoint: Path) -> list[str]:
             intent_limits=intent_limits(run_dir),
             previous_observations=previous_observations(run_dir),
             level0=level0,
+            elo_workers=startup.auto_workers(),
+            elo_makers=makers,
         )
         level1exam.write(report, run_dir)
     except Level2PinError:

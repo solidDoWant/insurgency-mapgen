@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 from dataclasses import replace
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -284,3 +285,30 @@ def test_a_bucket_the_maps_cannot_hold_is_counted_as_a_fallback() -> None:
     _, _, setups = level0env.reset_counted(jax.random.key(SEED), config)
     totals = level0env.setup_totals(setups)
     assert totals["range_fallbacks_long"] == totals["range_episodes_drawn_long"] > 0
+
+
+def _episode(kind: str, reached: bool, time: float) -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "reached": reached,
+        "time": time,
+        "fell": False,
+        "start_distance": 10.0,
+        "final_distance": 0.0 if reached else 5.0,
+        "closest_distance": 0.0 if reached else 4.0,
+    }
+
+
+def test_time_is_averaged_over_the_reached_episodes_only() -> None:
+    episodes = [_episode("ladder", True, 2.0), _episode("ladder", True, 4.0), _episode("ladder", False, 30.0)]
+    scores = movementexam.scores(episodes)
+    assert scores["time_ladder"] == 3.0
+    assert scores["time"] == 3.0
+    assert scores["reach_rate_ladder"] == round(2 / 3, 4)
+
+
+def test_a_kind_where_nothing_was_reached_has_no_time() -> None:
+    scores = movementexam.scores([_episode("ladder", False, 30.0), _episode("flat", True, 1.0)])
+    assert "time_ladder" not in scores
+    assert scores["time_flat"] == 1.0
+    assert scores["reach_rate_ladder"] == 0.0

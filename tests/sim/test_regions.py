@@ -335,6 +335,59 @@ def test_level_two_holds_out_the_calibration_maps(tmp_path: Path) -> None:
     assert {Path(p).stem for p in training} == set(STOCK_MAPS) - CALIBRATION_HELD_OUT_MAPS - {"buhriz_coop"}
 
 
+def _ladder_sources(spots: tuple[int, ...] = (5, 15, 25, 35)) -> dict[str, RegionSource]:
+    """Two training maps (and a held-out one) of 40 areas in a row with ladders after the areas in `spots`."""
+    out = {}
+    for n in ("a_coop", "b_coop", "c_coop"):
+        areas = tuple(_area(i, i * STEP, 0.0, i * 40.0) for i in range(40))
+        edges = tuple(e for i in range(39) for e in _edge(i, i + 1, "ladder" if i in spots else "walk"))
+        everyone = {a.id: [b.id for b in areas] for a in areas}
+        out[n] = RegionSource(
+            SimMap(n, None, areas, edges, visibility_matrix([a.id for a in areas], everyone), ()), None
+        )
+    return out
+
+
+LADDER_DRAW: dict[str, Any] = {"held_out": frozenset({"b_coop"}), "radius": 300.0, "max_areas": 8}
+
+
+def test_covering_ladders_gives_every_training_ladder_a_region() -> None:
+    sources = _ladder_sources()
+    plain = sample_regions(sources, 3, 5, holdout=False, **LADDER_DRAW)
+    covered = sample_regions(sources, 3, 5, holdout=False, cover_ladders=True, **LADDER_DRAW)
+    # Two training maps with four ladders each.
+    assert regions_module.ladder_counts(plain)[0] < 8
+    assert regions_module.ladder_counts(covered)[0] == 8
+    assert _signature(covered[:3]) == _signature(plain)
+    assert {r.map_name for r in covered} == {"a_coop", "c_coop"}
+
+
+def test_covering_ladders_off_is_byte_identical_to_the_plain_draw() -> None:
+    sources = _ladder_sources()
+    first = sample_regions(sources, 6, 5, holdout=False, **LADDER_DRAW)
+    again = sample_regions(sources, 6, 5, holdout=False, cover_ladders=False, **LADDER_DRAW)
+    assert _signature(first) == _signature(again)
+
+
+def test_covering_ladders_leaves_the_holdout_draw_alone() -> None:
+    sources = _ladder_sources()
+    plain = sample_regions(sources, 3, 5, holdout=True, **LADDER_DRAW)
+    covered = sample_regions(sources, 3, 5, holdout=True, cover_ladders=True, **LADDER_DRAW)
+    assert _signature(covered) == _signature(plain)
+
+
+def test_covering_ladders_over_the_limit_is_an_error_that_names_the_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(regions_module, "MAX_LADDER_REGIONS", 3)
+    with pytest.raises(RegionError, match=r"needs \d+ more regions"):
+        sample_regions(_ladder_sources(), 1, 5, holdout=False, cover_ladders=True, **LADDER_DRAW)
+
+
+def test_the_training_side_counts_its_ladders() -> None:
+    sources = _ladder_sources()
+    assert regions_module.training_ladder_total(sources, held_out={"b_coop"}, radius=300.0) == 8
+    assert regions_module.training_ladder_total(sources, held_out=set(), radius=300.0) == 12
+
+
 def test_reading_the_maps_says_so_once_on_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
