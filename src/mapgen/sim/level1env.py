@@ -146,6 +146,7 @@ from mapgen.sim.settings import (
     PositionNoise,
     sample_settings,
 )
+from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.teamchannels import CHANNELS
 from mapgen.sim.utilityorder import ordered_item_went_off
@@ -1042,6 +1043,7 @@ def _check_plugged_level0(config: Level1Config, hull_field: HullField | None) ->
         raise Level1EnvError("a level 0 needs the region's hull_field")
 
 
+@on_sim_device
 class Level1Env:
     """A batch of level-1 rounds on one region: build one, then `step` it with goals."""
 

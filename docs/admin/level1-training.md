@@ -130,6 +130,8 @@ uv run mapgen sim team-exam RUN --out RUN/team_exam.json
 
 The command reads `RUN/config.yaml` and the last `RUN/checkpoints/level1-N.msgpack`. It plays 192 games (`--games`) on up to 8 hold-out regions (`--regions`) against the scripted benchmark, with the seats swapped. The trade window is 5 seconds (`--window`). Use `--checkpoint level1-00012` for a different checkpoint and `--training-regions` to play the training regions. The same inputs give the same bytes. The report labels itself with the `share_mode` of the run, and it holds `benchmark_measures` for the benchmark's team in the same games.
 
+Level 1 and level 2 envs run JAX on the CPU by default, also on a machine with a GPU. They copy the whole game state to the host on every tick, and a GPU makes that slower: a team exam took 34 ms per tick on the CPU and 205 ms on the GPU, with the same results. This covers `sim team-exam`, the level 1 and level 2 exams, warm checks and `setup-value`. Training keeps the GPU for the network update, because only the env's own calls move to the CPU. To let the env use the GPU, set `MAPGEN_SIM_DEVICE=default`. The default is `cpu`. Level 0 is not changed.
+
 Return these items:
 
 - `RUN_NONE/team_exam.json`, `RUN_LOCAL/team_exam.json` and `RUN_TEAM/team_exam.json`.
