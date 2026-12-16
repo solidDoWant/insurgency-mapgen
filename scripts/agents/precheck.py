@@ -10,13 +10,14 @@
 3. `ruff check` and `ruff format --check` on the changed Python files;
 4. the changed and new test files;
 5. the `tests/ci` consistency tests, except `test_select_tests.py` (it takes minutes), when the branch changes
-   `ci.yaml`, `Makefile`, `.tekton/` or `scripts/ci/`, or adds a file under `tests/`.
+   `ci.yaml`, `Makefile`, `.tekton/` or `scripts/ci/`, or adds a file under `tests/`;
+6. when the branch changes a file under `src/mapgen/sim/`, the open PR's body has a `## Timings` section with a
+   measured, labelled time (skipped when there is no PR yet or the PR cannot be read);
+7. the body of the branch's open PR, when there is one: a body that says `Refs #N` with no closing keyword, lists
+   nothing under `## Not done` and has no operator step would leave its issue open with no reason.
 
 "Changed" means changed on this branch since `origin/master`, plus uncommitted and untracked files. The exit status is
 non-zero when any check fails.
-
-6. the body of the branch's open PR, when there is one: a body that says `Refs #N` with no closing keyword, lists
-   nothing under `## Not done` and has no operator step would leave its issue open with no reason.
 """
 
 import re
@@ -32,6 +33,45 @@ def ungrouped(new_test_files: list[str], makefile_text: str) -> list[str]:
     """New simulator test files that no `SIM_*_TESTS` group lists."""
     named = set(NAMED.findall(makefile_text))
     return sorted(f for f in new_test_files if f.startswith("tests/sim/") and f not in named)
+
+
+SIM_SOURCE = "src/mapgen/sim/"
+TIMINGS_HEADING = re.compile(r"^##[ \t]+Timings[ \t]*$", re.M)
+NEXT_HEADING = re.compile(r"^#{1,2}[ \t]+\S", re.M)
+MEASURED = re.compile(
+    r"^.*[A-Za-z`].*?\d+(?:\.\d+)?[ \t]*(?:ms|µs|us|s|secs?|seconds?|mins?|minutes?|h|hours?)\b", re.I | re.M
+)
+
+
+def has_measured_timings(body: str) -> bool:
+    """True when the body has a `## Timings` section holding a number with a time unit."""
+    for heading in TIMINGS_HEADING.finditer(body):
+        rest = body[heading.end() :]
+        following = NEXT_HEADING.search(rest)
+        if MEASURED.search(rest[: following.start()] if following else rest):
+            return True
+    return False
+
+
+def read_pr_body(returncode: int, stdout: str, stderr: str) -> tuple[str | None, str]:
+    """(body, skip reason) from a finished `gh pr view`; the body is None when the check is skipped."""
+    if returncode == 0:
+        return stdout.replace("\r\n", "\n").replace("\r", "\n"), ""
+    message = stderr.strip()
+    if "no pull requests found" in message:
+        return None, "no open PR yet"
+    return None, f"could not read the PR (gh pr view failed): {message[-300:]}"
+
+
+def pr_body() -> tuple[str | None, str]:
+    """The open PR's body for the current branch, or None with the reason the check is skipped."""
+    try:
+        done = subprocess.run(
+            ["gh", "pr", "view", "--json", "body", "--jq", ".body"], cwd=ROOT, capture_output=True, text=True
+        )
+    except OSError as error:
+        return None, f"could not read the PR (cannot run gh): {error}"
+    return read_pr_body(done.returncode, done.stdout, done.stderr)
 
 
 NOT_DONE_RE = re.compile(r"^#{1,6}[ \t]+not done[ \t]*:?[ \t]*$", re.I | re.M)
@@ -64,12 +104,6 @@ def orphaning_refs(body: str) -> list[str]:
     if any(s.strip() and not NOTHING_RE.fullmatch(s) for s in _sections(body, AFTER_MERGE_RE)):
         return []
     return sorted(refs, key=int)
-
-
-def pr_body() -> str | None:
-    """Body of the open PR for this branch, or None when there is none (or `gh` is unavailable)."""
-    ok, out = run(["gh", "pr", "view", "--json", "body", "--jq", ".body"])
-    return out if ok else None
 
 
 def git(*args: str) -> list[str]:
@@ -150,8 +184,23 @@ def main() -> int:
     else:
         results.append(("tests/ci consistency tests", True, "no CI config change and no new test file"))
 
-    body = pr_body()
-    orphans = orphaning_refs(body) if body else []
+    if any(f.startswith(SIM_SOURCE) for f in changed):
+        body, reason = pr_body()
+        if body is None:
+            results.append(("PR body has a measured `## Timings` section", True, f"skipped: {reason}"))
+        else:
+            ok = has_measured_timings(body)
+            detail = (
+                ""
+                if ok
+                else "the branch changes src/mapgen/sim but the PR body has no `## Timings` section with a measured number and unit (for example `3.98 s`)"
+            )
+            results.append(("PR body has a measured `## Timings` section", ok, detail))
+    else:
+        results.append(("PR body has a measured `## Timings` section", True, "skipped: no src/mapgen/sim file changed"))
+
+    refs_body, refs_reason = pr_body()
+    orphans = orphaning_refs(refs_body) if refs_body else []
     results.append(
         (
             "PR body closes or explains its issue",
@@ -160,7 +209,7 @@ def main() -> int:
                 f"says `Refs #{', #'.join(orphans)}` but lists nothing under `## Not done` and has no operator "
                 "step: use `Fixes #N`, or list the undone step under `## Not done`"
                 if orphans
-                else ("" if body else "no open PR for this branch")
+                else ("" if refs_body else refs_reason)
             ),
         )
     )
