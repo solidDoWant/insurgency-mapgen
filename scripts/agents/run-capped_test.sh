@@ -16,6 +16,10 @@ if [[ $* == "-n true" ]]; then
 	[[ -z ${FAKE_NO_SUDO:-} ]]
 	exit
 fi
+if [[ $2 == systemctl ]]; then
+	printf "%s\n" "${@:3}" >>"$FAKE_SUDO_LOG.systemctl"
+	exit 0
+fi
 printf '%s\n' "$@" >"$FAKE_SUDO_LOG"
 pairs=("PATH=$PATH")
 while [[ $1 != -- ]]; do
@@ -65,7 +69,7 @@ fail() {
 # run STATUS EVENTS_FILE ARGS...: runs the script, leaves its exit status in $got.
 run() {
 	got=0
-	rm -f "$work/sudo.log" "$work/cmd.log"
+	rm -f "$work/sudo.log" "$work/cmd.log" "$work/sudo.log.systemctl"
 	FAKE_STATUS=$1 TMPDIR="$work/tmp" RUN_CAPPED_EVENTS="$work/$2" FAKE_SUDO_LOG="$work/sudo.log" \
 		FAKE_CMD_LOG="$work/cmd.log" PATH="$work/bin:$PATH" "$script" "${@:3}" >"$work/out" 2>&1 || got=$?
 }
@@ -80,6 +84,18 @@ for line in -n systemd-run --scope MemoryMax=4G MemorySwapMax=0 OOMPolicy=contin
 	has_line sudo.log "$line"
 done
 for line in "two words" --flag -k x; do has_line cmd.log "$line"; done
+
+has_line sudo.log --slice=mapgen-capped.slice
+has_line sudo.log.systemctl MemoryMax=8G
+has_line sudo.log.systemctl mapgen-capped.slice
+
+# A cap above the slice budget is refused, and a cap equal to it is not.
+RUN_CAPPED_MEMORY_MAX=9G run 0 events-clean fakecmd
+[[ $got -eq 2 ]] || fail "cap above budget: exit $got, want 2"
+grep -qF 'shared budget of 8G' "$work/out" || fail "budget line missing"
+[[ ! -e $work/sudo.log ]] || fail "refused cap started a scope"
+RUN_CAPPED_MEMORY_MAX=8G run 0 events-clean fakecmd
+[[ $got -eq 0 ]] || fail "cap equal to budget: exit $got, want 0"
 
 RUN_CAPPED_MEMORY_MAX=2G run 0 events-clean fakecmd
 has_line sudo.log MemoryMax=2G
@@ -128,3 +144,26 @@ if kill -0 "$cmd_pid" 2>/dev/null; then
 	fail "command still running after the run was killed"
 fi
 [[ -z $(ls -A "$work/tmp") ]] || fail "environment file left behind after a kill"
+
+# With real sudo and systemd: two runs whose caps add up to more than a small
+# slice are killed inside the slice, and a process outside it is left alone.
+if sudo -n true 2>/dev/null && command -v systemd-run >/dev/null; then
+	slice=mapgen-capped-test-$$.slice
+	eater='b = b"a" * (140 << 20); import time; time.sleep(4)'
+	sleep 30 &
+	bystander=$!
+	for i in 1 2; do
+		RUN_CAPPED_SLICE=$slice RUN_CAPPED_SLICE_MAX=200M RUN_CAPPED_MEMORY_MAX=150M \
+			"$script" python3 -c "$eater" >"$work/real$i" 2>&1 &
+		eaters[i]=$!
+	done
+	killed=0
+	for i in 1 2; do
+		wait "${eaters[i]}" || true
+		grep -qF 'killed for memory (cap 150M)' "$work/real$i" && killed=$((killed + 1))
+	done
+	kill -0 "$bystander" 2>/dev/null || fail "a process outside the slice was killed"
+	kill "$bystander"
+	sudo -n systemctl stop "$slice" 2>/dev/null || true
+	[[ $killed -ge 1 ]] || fail "no run was killed when the slice was full"
+fi
