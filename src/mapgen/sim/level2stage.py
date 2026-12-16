@@ -26,9 +26,12 @@ Every draw is a function of the seed and the step, so a run gives the same check
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
+import multiprocessing
 import time
+import weakref
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -292,6 +295,25 @@ class _Recorder:
         return orders
 
 
+PROGRESS_SECONDS = 30.0
+_WORKER: Level2Environment | None = None
+
+
+def _worker_init(config: TrainConfig, run_dir: Path, index: int) -> None:
+    """A rollout worker holds its own copy of the stage."""
+    global _WORKER  # noqa: PLW0603 - one stage per worker process
+    # The workers run on the CPU, whatever the host has: the parent keeps the GPU for the update, and the envs
+    # copy the game state to the host every tick. Set before this process starts a backend.
+    jax.config.update("jax_platforms", "cpu")
+    _WORKER = Level2Environment(config, run_dir, index)
+
+
+def _play_job(job: tuple[_State, int, int, float]) -> tuple[dict[str, Any] | None, dict[str, float]]:
+    assert _WORKER is not None
+    state, step, i, spirit = job
+    return _WORKER._rollout(state, step, i, spirit)
+
+
 def _spirit(stage: int, fraction: float) -> float:
     """The weight of the team's reward: 0.2 to 1.0 over the first two stages, then 1.0."""
     if stage >= 2:
@@ -390,6 +412,7 @@ class Level2Environment:
         )
         self._update = jax.jit(self._update_fn)
         self._exam_p99 = 0.0
+        self._pool: Any = None
 
     # -- maps
 
@@ -502,45 +525,97 @@ class Level2Environment:
             return env, commander_of(self.net, state.hall[pick], env.tables, limit)
         return env, scripted_of(other, sim, env.tables, contract=self.env.contract)
 
-    def step(self, state: _State, step: int) -> _State:
+    def _rollout(
+        self, state: _State, step: int, i: int, spirit: float
+    ) -> tuple[dict[str, Any] | None, dict[str, float]]:
+        """Episode `i` of an iteration: its training rows (none for an episode with no decision) and its outcomes.
+        Everything it draws comes from the seed, the step and `i`, so where it is played does not change it."""
         c = self.config
         train, _ = self.maps()
         names = sorted(train)
+        limit = float(self.env.time_limit or 0.0)
+        key = jax.random.fold_in(self.base, step)
+        sim = train[names[(step * c.rollout_episodes + i) % len(names)]]
+        side: Side = SIDES[i % 2]
+        seed = c.seed * 100_003 + step * 997 + i
+        env, opponent = self._episode(sim, side, seed, state, step, i)
+        recorder = _Recorder(self.net, state.params, env.tables, limit, jax.random.fold_in(key, i), True)
+        roll = _play(env, recorder, opponent, spirit, limit)
+        roll.outcomes["side"] = float(side == "defend")
+        if not len(roll.seconds):
+            return None, roll.outcomes
+        discount = DISCOUNT_PER_SECOND ** np.repeat(roll.seconds[:, None], self.env.rounds, axis=1)
+        adv, target = advantages(roll.reward, roll.value, roll.final, discount, c.gae_lambda)
+        t, r = roll.alive.shape[:2]
+        rows = t * r
+        rows_of = {
+            "tokens": roll.tokens.reshape(rows, *roll.tokens.shape[2:]),
+            "context": roll.context.reshape(rows, -1),
+            "alive": roll.alive.reshape(rows, -1),
+            "mask_area": roll.mask_area.reshape(rows, -1),
+            "mask_route": roll.mask_route.reshape(rows, -1),
+            "actions": roll.actions.reshape(rows, roll.actions.shape[2], -1),
+            "logp": roll.logp.reshape(rows, -1),
+            "value": roll.value.reshape(rows, -1),
+            "advantage": adv.reshape(rows, -1),
+            "target": target.reshape(rows, -1),
+        }
+        # Plain arrays, so a worker can send them to the parent.
+        return {k: np.asarray(v) for k, v in rows_of.items()}, roll.outcomes
+
+    def close(self) -> None:
+        """Stop the rollout workers, if any started."""
+        if self._pool is not None:
+            self._pool.terminate()
+            self._pool.join()
+            self._pool = None
+
+    def _rollouts(
+        self, state: _State, step: int, spirit: float
+    ) -> list[tuple[dict[str, Any] | None, dict[str, float]]]:
+        """Every episode of the iteration, in episode order: in this process, or across `rollout_workers` worker
+        processes, each holding its own copy of this stage and sent the parameters with each episode. A progress
+        line prints every `PROGRESS_SECONDS`."""
+        count = self.config.rollout_episodes
+        began = last = time.monotonic()
+        out: list[tuple[dict[str, Any] | None, dict[str, float]]] = []
+
+        def progress() -> None:
+            nonlocal last
+            now = time.monotonic()
+            if now - last >= PROGRESS_SECONDS:
+                last = now
+                print(
+                    f"[{self.stage.name}] step {step + 1}: {len(out)}/{count} episodes, {now - began:.0f}s", flush=True
+                )
+
+        if min(self.config.rollout_workers, count) <= 1:
+            for i in range(count):
+                out.append(self._rollout(state, step, i, spirit))
+                progress()
+            return out
+        if self._pool is None:
+            # Not forked: a process forked after JAX has run can hang in its thread pool.
+            self._pool = multiprocessing.get_context("spawn").Pool(
+                self.config.rollout_workers, _worker_init, (self.config, self.run_dir, self.index)
+            )
+            # The workers end with this stage, or with the run if nothing closed it before.
+            weakref.finalize(self, self._pool.terminate)
+        sent = _State(jax.device_get(state.params), None, state.step, jax.device_get(state.hall))
+        pending = self._pool.imap(_play_job, [(sent, step, i, spirit) for i in range(count)])
+        while len(out) < count:
+            with contextlib.suppress(multiprocessing.TimeoutError):
+                out.append(pending.next(timeout=PROGRESS_SECONDS))
+            progress()
+        return out
+
+    def step(self, state: _State, step: int) -> _State:
+        c = self.config
         fraction = state.step / max(LEVEL2[self.index].step_cap, 1)
         spirit = _spirit(self.index, fraction)
-        key = jax.random.fold_in(self.base, step)
-        limit = float(self.env.time_limit or 0.0)
-        flat: list[dict[str, Any]] = []
-        returns: list[dict[str, float]] = []
-        for i in range(c.rollout_episodes):
-            sim = train[names[(step * c.rollout_episodes + i) % len(names)]]
-            side: Side = SIDES[i % 2]
-            seed = c.seed * 100_003 + step * 997 + i
-            env, opponent = self._episode(sim, side, seed, state, step, i)
-            recorder = _Recorder(self.net, state.params, env.tables, limit, jax.random.fold_in(key, i), True)
-            roll = _play(env, recorder, opponent, spirit, limit)
-            roll.outcomes["side"] = float(side == "defend")
-            if not len(roll.seconds):
-                continue
-            discount = DISCOUNT_PER_SECOND ** np.repeat(roll.seconds[:, None], self.env.rounds, axis=1)
-            adv, target = advantages(roll.reward, roll.value, roll.final, discount, c.gae_lambda)
-            t, r = roll.alive.shape[:2]
-            rows = t * r
-            flat.append(
-                {
-                    "tokens": roll.tokens.reshape(rows, *roll.tokens.shape[2:]),
-                    "context": roll.context.reshape(rows, -1),
-                    "alive": roll.alive.reshape(rows, -1),
-                    "mask_area": roll.mask_area.reshape(rows, -1),
-                    "mask_route": roll.mask_route.reshape(rows, -1),
-                    "actions": roll.actions.reshape(rows, roll.actions.shape[2], -1),
-                    "logp": roll.logp.reshape(rows, -1),
-                    "value": roll.value.reshape(rows, -1),
-                    "advantage": adv.reshape(rows, -1),
-                    "target": target.reshape(rows, -1),
-                }
-            )
-            returns.append(roll.outcomes)
+        results = self._rollouts(state, step, spirit)
+        flat = [f for f, _ in results if f is not None]
+        returns = [r for f, r in results if f is not None]
         if not flat:
             return _State(state.params, state.opt_state, state.step + 1, state.hall)
         batch = {k: jnp.asarray(np.concatenate([f[k] for f in flat])) for k in flat[0]}

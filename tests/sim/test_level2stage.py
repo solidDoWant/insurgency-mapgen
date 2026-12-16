@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -11,12 +13,13 @@ import jax
 import numpy as np
 import pytest
 
-from mapgen.sim import level2exam
+from mapgen.sim import level2env, level2exam, level2stage
 from mapgen.sim.curriculum_run import environments, stages_for
 from mapgen.sim.curriculum_trainer import FingerprintedEnvironment
 from mapgen.sim.level2env import Level2Config, Level2Env, Level2EnvError, scripted_commander
 from mapgen.sim.level2policy import TOKEN
 from mapgen.sim.level2stage import LEVEL2, Level2Environment
+from mapgen.sim.routes import DEFAULT_PARAMS
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.trainer import TrainConfig, TrainerError
 
@@ -187,3 +190,85 @@ def test_a_level2_checkpoint_gets_a_fingerprint_that_names_the_token_width(tmp_p
     assert found["layout"]["guns"] is False
     assert found["layout"]["observation"]["token"] == TOKEN
     assert found["layout"]["input_width"] == TOKEN
+
+
+def _one_step(tmp_path: Path, name: str, **extra: Any) -> tuple[bytes, str]:
+    run = tmp_path / name
+    config = _config(tmp_path, **extra).model_copy(update={"rollout_episodes": 4, "ppo_minibatches": 1})
+    stage = environments(config, run)[LEVEL2[0].name]
+    try:
+        state = stage.step(stage.start(None), 0)
+    finally:
+        stage.close()
+    return stage.save(state), (run / "metrics.jsonl").read_text()
+
+
+def test_rollout_workers_give_the_result_of_one_process(tmp_path: Path) -> None:
+    serial = _one_step(tmp_path, "serial")
+    parallel = _one_step(tmp_path, "parallel", rollout_workers=2)
+    assert serial[1] == parallel[1]
+    assert serial[0] == parallel[0]
+
+
+def test_a_progress_line_prints_inside_the_iteration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("mapgen.sim.level2stage.PROGRESS_SECONDS", 0.0)
+    _one_step(tmp_path, "progress")
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "episodes" in ln]
+    assert [ln.split(": ")[1].split(" ")[0] for ln in lines] == ["1/4", "2/4", "3/4", "4/4"]
+
+
+def test_environments_of_one_map_share_its_tables() -> None:
+    sim = load_sim_map(FIXTURE / "fixture_checkpoint.bsp")
+    config = Level2Config(attackers=3, defenders=3, rounds=1, time_limit=4.0)
+    one, two = Level2Env(sim, config, 1), Level2Env(sim, config, 2)
+    assert one.tables is two.tables
+    assert one._walk_graph is two._walk_graph
+    assert one._walk_to(one.sim_map.areas[0].id) is two._walk_to(one.sim_map.areas[0].id)
+
+
+def _platforms_after_init(_: int) -> Any:
+    return jax.config.jax_platforms
+
+
+def test_a_rollout_worker_is_pinned_to_the_cpu(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    context = multiprocessing.get_context("spawn")
+    with context.Pool(1, level2stage._worker_init, (config, tmp_path / "w", 0)) as pool:
+        assert pool.apply(_platforms_after_init, (0,)) == "cpu"
+
+
+def test_closing_a_stage_stops_its_rollout_workers(tmp_path: Path) -> None:
+    config = _config(tmp_path, rollout_workers=2).model_copy(update={"rollout_episodes": 2, "ppo_minibatches": 1})
+    stage = environments(config, tmp_path / "close")[LEVEL2[0].name]
+    stage.step(stage.start(None), 0)
+    pool = stage._pool
+    workers = list(pool._pool)
+    assert all(w.is_alive() for w in workers)
+    stage.close()
+    assert not any(w.is_alive() for w in workers)
+    assert stage._pool is None
+
+
+def _tables_of(sim: Any, **config: Any) -> Any:
+    return Level2Env(sim, Level2Config(attackers=3, defenders=3, rounds=1, time_limit=4.0, **config), 1).tables
+
+
+def test_the_map_cache_keys_on_the_scripted_parameters() -> None:
+    sim = load_sim_map(FIXTURE / "fixture_checkpoint.bsp")
+    base = _tables_of(sim)
+    other = _tables_of(sim, scripted=replace(DEFAULT_PARAMS, spread=DEFAULT_PARAMS.spread + 1))
+    assert other is not base
+    assert _tables_of(sim) is base
+
+
+def test_the_map_cache_drops_its_entries_at_the_size_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    sim = load_sim_map(FIXTURE / "fixture_checkpoint.bsp")
+    monkeypatch.setattr(level2env, "MAP_CACHE_SIZE", 2)
+    level2env._MAP_TABLES.clear()
+    first = _tables_of(sim)
+    for extra in (1.0, 2.0):
+        _tables_of(sim, scripted=replace(DEFAULT_PARAMS, spread=DEFAULT_PARAMS.spread + extra))
+    assert len(level2env._MAP_TABLES) <= 2
+    assert _tables_of(sim) is not first

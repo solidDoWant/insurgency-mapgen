@@ -116,7 +116,7 @@ from mapgen.sim.sightings import KnownEnemies, SightingQueue
 from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.utilityorder import ordered_item_went_off
-from mapgen.sim.walks import walk_graph
+from mapgen.sim.walks import WalkGraph, walk_graph
 from mapgen.sim.weapon_stats import KIT_WIDTH
 
 POSTURE_NONE, POSTURE_AGGRESSIVE, POSTURE_CAUTIOUS, POSTURE_HOLD, POSTURE_OVERWATCH = range(5)
@@ -965,6 +965,41 @@ class _SideState:
     decided_at: float = -math.inf
 
 
+@dataclass
+class _MapTables:
+    """What a map gives every episode on it, whatever the seed: built once per process."""
+
+    source: SimMap  # kept so the cache key (its id) stays valid
+    played: SimMap
+    tables: AttackTables
+    walk: WalkGraph
+    walk_seconds: dict[int, np.ndarray[Any, Any]]
+
+
+MAP_CACHE_SIZE = 32
+_MAP_TABLES: dict[tuple[int, Any, Any], _MapTables] = {}
+
+
+def _map_tables(sim_map: SimMap, config: Level2Config) -> _MapTables:
+    """The per-map tables of `sim_map` under the config's features and scripted parameters, shared across
+    every `Level2Env` of the process (they are never written to, except the walk cache, which only fills)."""
+    key = (id(sim_map), repr(config.stage.features), repr(config.scripted))
+    found = _MAP_TABLES.get(key)
+    if found is None or found.source is not sim_map:
+        played = config.stage.features.play_map(sim_map)
+        found = _MapTables(
+            sim_map,
+            played,
+            attack_tables(played, RouteBook(config.scripted)),
+            walk_graph(played, "human"),
+            {},
+        )
+        if len(_MAP_TABLES) >= MAP_CACHE_SIZE:
+            _MAP_TABLES.clear()
+        _MAP_TABLES[key] = found
+    return found
+
+
 @on_sim_device
 class Level2Env:
     """A batch of level-2 episodes: build one to reset, then `step` it with a commander policy."""
@@ -984,7 +1019,8 @@ class Level2Env:
             raise Level2EnvError(f"map {sim_map.map_name!r} has no attacking team")
         self.config = config
         self.seed = seed
-        self.sim_map = features.play_map(sim_map)
+        shared = _map_tables(sim_map, config)
+        self.sim_map = shared.played
         # An exam passes the episode it wants; training lets the seed draw one.
         self.episode = episode or sample_episode(config, seed)
         self.settings = features.game_settings(self.episode.settings)
@@ -999,7 +1035,7 @@ class Level2Env:
             AgentSpec(self.defend_team, ((d_areas[i % len(d_areas)],),)) for i in range(config.defenders)
         ]
         self.rules = JaxCheckpointRules(self.sim_map, self.settings)
-        self.tables = attack_tables(self.sim_map, RouteBook(config.scripted))
+        self.tables = shared.tables
         self.explosives = replace(features.explosives, flash=features.flash)
         self._throws = any(self.explosives.enabled())
         if self._throws and explosive_tables is None:
@@ -1038,8 +1074,7 @@ class Level2Env:
         self._next_replan = 0.0
         self._sides: dict[Side, _SideState] = {}
         self._area_index = {a.id: i for i, a in enumerate(self.sim_map.areas)}
-        self._walk_seconds: dict[int, np.ndarray[Any, Any]] = {}
-        self._walk_graph = walk_graph(self.sim_map, "human")
+        self._walk_graph, self._walk_seconds = shared.walk, shared.walk_seconds
         self._objectives = sum(st.objective is not None for st in self.sim_map.stages)
         self._reward = np.zeros((2, config.rounds), np.float64)
         self._last_stage = np.full(config.rounds, -1, np.int32)
