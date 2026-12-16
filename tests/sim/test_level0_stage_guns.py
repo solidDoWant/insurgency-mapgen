@@ -19,12 +19,13 @@ from mapgen.sim.trainer import ACTION, GAUSSIAN, TrainConfig, to_intent
 SMALL = TrainConfig(hidden=8, bc_steps=2, bc_episodes=4, bc_batch=16, rollout_episodes=4, episode_seconds=1.0)
 
 
-def test_the_aim_stage_plays_the_aim_gun() -> None:
+def test_the_aim_stage_plays_the_full_gun() -> None:
     env = AimEnvironment(SMALL)
-    assert env.train_config.guns == "aim"
+    assert env.train_config.guns == "full"
+    assert env.train_config.start_rounds == START_ROUNDS
     state, obs = env.draw_episodes(jax.random.key(0), env.train_config)
     assert obs.ammo_estimate is not None
-    assert bool(state.gun_unlimited.all())
+    assert not bool(state.gun_unlimited.any())
 
 
 def test_the_move_and_shoot_stage_plays_the_full_gun() -> None:

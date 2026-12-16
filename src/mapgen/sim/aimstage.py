@@ -34,6 +34,7 @@ from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix
+from mapgen.sim.shootstage import shooting_gun
 from mapgen.sim.trainer import (
     TrainConfig,
     Trainer,
@@ -55,7 +56,11 @@ class AimEnvironment(Rehearsing):
         # The stage's own trainer clones for `aim_bc_steps`, so its `bc_steps` is that count.
         cloning = 4 * config.bc_steps if config.aim_bc_steps is None else config.aim_bc_steps
         own = config.model_copy(
-            update={"bc_steps": cloning, "guns": "aim", "bc_plateau_exams": config.aim_bc_plateau_exams}
+            update={
+                "bc_steps": cloning,
+                **shooting_gun(config),
+                "bc_plateau_exams": config.aim_bc_plateau_exams,
+            }
         )
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.yaml").write_text(own.model_dump_json(), encoding="utf-8")

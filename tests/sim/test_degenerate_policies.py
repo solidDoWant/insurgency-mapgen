@@ -226,10 +226,10 @@ def _returns(config: Level0Config, stage: Stage, policy: Policy) -> float:
     return float(np.mean(np.asarray(played.rewards).sum(axis=0)))
 
 
-# The aim stage's gun has no magazine and no reload, so a round costs the bot no time and a spray lands more hits
-# than waiting for the aim to settle. The sim fix that makes rounds cost time removes this.
+# The aim stage plays the full gun, so a spray pays reload time (see the test below), but the reward is still hits
+# only, and with no cost on time a spray's extra hits out-earn the scripted policy's aimed fire.
 SPRAY_COSTS_NO_TIME = (
-    "the aim stage's gun has unlimited ammo, so firing without pause costs no time and its extra hits out-earn "
+    "the reward counts hits and no term charges the time the reloads of a spray take, so its extra hits out-earn "
     "the scripted policy's aimed fire"
 )
 
@@ -254,6 +254,21 @@ PAIRS = [
     for stage in STAGES
     for name in STAGES[stage].degenerate
 ]
+
+
+def test_firing_without_pause_in_the_aim_stage_spends_time_reloading_that_the_scripted_policy_does_not(
+    configs: Callable[[str], Level0Config],
+) -> None:
+    config = configs("aim")
+    stage = STAGES["aim"]
+
+    def reload_seconds(policy: Policy) -> float:
+        played = stage.play(jax.random.key(7), config, policy)
+        return float(np.asarray(played.info.reload_running).sum()) * config.dt / BATCH
+
+    spray = reload_seconds(stage.degenerate["fire continuously"])
+    aimed = reload_seconds(stage.scripted)
+    assert spray > aimed + 1.0, (spray, aimed)
 
 
 @pytest.fixture(scope="module")
