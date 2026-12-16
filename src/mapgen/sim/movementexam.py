@@ -251,7 +251,8 @@ def play(
     # With orders: per episode the steps counted, those that held the ordered speed and those in the ordered stance.
     tally = np.zeros((3, batch), int) if state.order is not None else None
     # A ladder episode counts a fall only below the start and both ends of its ladders (a bot still at the foot while
-    # the pace point climbs has not fallen); the other kinds count it against the pace point alone.
+    # the pace point climbs has not fallen); the other kinds count it against the lower of the pace point and the
+    # route waypoint the bot heads for, as the reward does (`level0env._fallen`).
     ladder, low = _ladder_floors(state, config, kinds, goal_index, before)
     for index, k in enumerate(jax.random.split(k_policy, config.steps)):
         result = level0env.step(state, policy(obs, k))
@@ -274,8 +275,9 @@ def play(
             )
             blocked_steps += touching & playing & ~reached
         tally = _count_order_steps(tally, state, before, position, dt=config.dt, counting=playing & ~reached)
+        route_floor = np.minimum(np.asarray(obs.route_point)[:, 2], np.asarray(obs.waypoint)[:, 2])
         fell |= (
-            (position[:, 2] < np.asarray(obs.route_point)[:, 2] - FALL_DEPTH) & (position[:, 2] < low - FALL_DEPTH)
+            (position[:, 2] < route_floor - FALL_DEPTH) & (position[:, 2] < low - FALL_DEPTH)
             | (ladder & dropped_past_safe_height(before, position))
         ) & playing
         before = position
