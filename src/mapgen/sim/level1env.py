@@ -162,6 +162,21 @@ ROUTE_WIDTH: Final = 4
 SCRIPTED_FIRE: Final = ((4.0, "fire"), (12.0, "incendiary"))
 # The fires of each kind a learner keeps in its observation.
 FIRE_SLOTS: Final = 2
+
+# The chance a fire is seen through a smoke cloud on the sight line: 0.9 at `SMOKED_FIRE_NEAR` units or less, 0.5 at
+# `SMOKED_FIRE_FAR` or more, a straight line between. From one capture at 720p (night map): the fire was mostly
+# visible through a cloud at 400 units and a faint glow showed in about half the frames at 1,000. Refine them if a
+# later capture disagrees. A cloud that lands on the fire never hides it, and a fire without smoke has no range fade.
+SMOKED_FIRE_NEAR: Final = 400.0
+SMOKED_FIRE_FAR: Final = 1000.0
+SMOKED_FIRE_SEEN: Final = (0.9, 0.5)
+
+
+def smoked_fire_seen_chance(distance: Any) -> Any:
+    """The chance a fire `distance` units from the eye is seen through a cloud (`SMOKED_FIRE_SEEN`)."""
+    return np.interp(distance, (SMOKED_FIRE_NEAR, SMOKED_FIRE_FAR), SMOKED_FIRE_SEEN)
+
+
 DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1))
 # The level-0 knobs a bot may have, as (lowest, highest) by field of `Level0Knobs`: the reaction time of
 # 150 to 600 ms is the owner's range; the others are interim until calibration fits them.
@@ -1835,12 +1850,13 @@ class Level1Env:
         )
         return seen & self._clear_of_smoke_and_flash(world["where"])
 
-    def _clear_of_smoke_and_flash(self, where: Any, *, cloud_on_point_hides: bool = True) -> Any:
+    def _clear_of_smoke_and_flash(self, where: Any, *, fire: bool = False) -> Any:
         """R x A x C: the observer's eye can see the grenade through the smoke clouds up and its flash blindness, by
         the rules of the core's lines of sight (a blinded agent detects with the chance `1 - strength`).
-        With `cloud_on_point_hides` False, a cloud that holds the point itself (its centre is within the smoke
-        radius of the point) does not hide it: a fire is seen under the cloud that lands on it, because the cloud
-        sits above the ground. Clouds between the eye and such a point hide it as before."""
+        With `fire`, a cloud that holds the point itself (its centre is within the smoke radius of the point) does not
+        hide it: a fire is seen under the cloud that lands on it, because the cloud sits above the ground. A
+        cloud between the eye and the fire hides it with the chance `1 - smoked_fire_seen_chance(range)`, scaled
+        by the cloud's density (1 while it is up, as in `cover_volumes`), drawn from the seeded key of the tick."""
         state, tick = self.batch.state, int(self.batch.tick)
         agents = np.asarray(state["alive"]).shape[1]
         clear = np.ones((*np.asarray(state["alive"]).shape, where.shape[1]), bool)
@@ -1852,10 +1868,12 @@ class Level1Env:
             for r in range(clear.shape[0]):
                 points = np.concatenate([eyes[r], where[r]], axis=0)
                 centers, until = np.asarray(state["smoke_center"])[r], np.asarray(state["smoke_until"])[r]
-                if cloud_on_point_hides:
+                if not fire:
                     blocked = smoke_blocks(np, points, centers, until, radius=radius, tick=tick)
                     clear[r] &= ~blocked[:agents, agents:]
                     continue
+                key = jax.random.fold_in(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), 1 + r)
+                draws = np.asarray(jax.random.uniform(key, (agents, where.shape[1])))
                 for c in range(where.shape[1]):
                     covers = ((centers - where[r, c]) ** 2).sum(-1) <= radius**2
                     open_until = np.where(covers, 0, until)
@@ -1866,8 +1884,10 @@ class Level1Env:
                         open_until,
                         radius=radius,
                         tick=tick,
-                    )
-                    clear[r, :, c] &= ~through[:agents, agents]
+                    )[:agents, agents]
+                    distance = np.linalg.norm(eyes[r] - where[r, c], axis=-1)
+                    hidden = 1.0 - smoked_fire_seen_chance(distance)
+                    clear[r, :, c] &= ~(through & (draws[:, c] < hidden))
         if "blind_peak" in state:
             strength = blind_strength(
                 np,
@@ -2036,7 +2056,7 @@ class Level1Env:
         area = np.asarray(self.batch.state["area_index"])[:, players]
         target = np.asarray(point_area)
         area_sees = sight[area[:, :, None], target[:, None, :]] | (area[:, :, None] == target[:, None, :])
-        clear = self._clear_of_smoke_and_flash(np.asarray(points), cloud_on_point_hides=False)[:, players]
+        clear = self._clear_of_smoke_and_flash(np.asarray(points), fire=True)[:, players]
         return area_sees & clear
 
     def _fire_memory(self, team: int, looking: Any, start: Any, burning: Any, tick: int) -> tuple[Any, Any]:
