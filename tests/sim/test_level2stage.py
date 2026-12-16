@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import jax
 import numpy as np
 import pytest
 
@@ -43,13 +44,9 @@ def _config(tmp_path: Path, **extra: Any) -> TrainConfig:
         level2_seconds=8.0,
         level2_exam_rounds=1,
         level2_exam_seconds=4.0,
-        bc_episodes=2,
-        bc_steps=20,
-        bc_batch=64,
         rollout_episodes=1,
         ppo_epochs=1,
         hidden=16,
-        level2_warm_start_floor=0.0,
         **extra,
     )
 
@@ -85,13 +82,26 @@ def test_smoke_run_is_the_same_for_a_seed_and_writes_what_the_exam_reads(tmp_pat
     assert (tmp_path / "a" / "metrics.jsonl").read_text().count('"phase": "ppo"') == 2
 
 
-def test_warm_start_logs_its_held_back_loss(tmp_path: Path) -> None:
-    config = _config(tmp_path)
-    environments(config, tmp_path / "run")[LEVEL2[0].name].start(None)
-    rows = [json.loads(line) for line in (tmp_path / "run" / "metrics.jsonl").read_text().splitlines()]
-    assert rows[0]["phase"] == "clone"
-    assert rows[0]["held_loss"] > 0.0
-    assert rows[0]["warm_start_ratio"] >= 0.0
+def test_level2_starts_from_the_initialized_policy_without_cloning(tmp_path: Path) -> None:
+    # Cloning with these sizes would not finish; the stage must not read them.
+    config = _config(tmp_path, bc_steps=10**9, bc_episodes=10**6, bc_batch=10**9)
+    run = tmp_path / "run"
+    first = environments(config, run)[LEVEL2[0].name]
+    assert isinstance(first, Level2Environment)
+    state = first.start(None)
+    expected = first._init()
+    assert jax.tree_util.tree_all(jax.tree_util.tree_map(lambda a, b: bool((a == b).all()), state.params, expected))
+    assert not (run / "metrics.jsonl").exists()
+
+
+@pytest.mark.parametrize("attribute", ["_clone", "_scripted_data", "_warm_ratio"])
+def test_the_level2_environment_has_no_cloning_step(attribute: str) -> None:
+    assert not hasattr(Level2Environment, attribute)
+
+
+def test_the_removed_warm_start_floor_is_refused_by_name() -> None:
+    with pytest.raises(ValueError, match=r"level2_warm_start_floor.*warm start was removed"):
+        TrainConfig(curriculum="level2", level2_warm_start_floor=0.9)  # type: ignore[call-arg]
 
 
 def test_a_hold_out_map_is_never_a_training_map(tmp_path: Path) -> None:
@@ -142,12 +152,6 @@ def test_teams_of_unequal_size_are_refused_because_one_model_plays_both_sides(tm
     config = _config(tmp_path).model_copy(update={"level2_defenders": 4})
     with pytest.raises(TrainerError, match="both sides"):
         Level2Environment(config, tmp_path, 1)
-
-
-def test_a_warm_start_under_the_floor_stops_the_run(tmp_path: Path) -> None:
-    config = _config(tmp_path).model_copy(update={"level2_warm_start_floor": 10.0})
-    with pytest.raises(TrainerError, match="warm start"):
-        environments(config, tmp_path / "floor")[LEVEL2[0].name].start(None)
 
 
 def test_the_attackers_benchmark_is_half_scripted_defenders_and_half_stock_defenders(tmp_path: Path) -> None:

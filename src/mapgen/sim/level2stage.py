@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import functools
 import json
-import math
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -72,9 +71,7 @@ from mapgen.sim.level2policy import (
     Masks,
     Net,
     advantages,
-    clone_loss,
     decode_orders,
-    encode_orders,
     features,
     greedy,
     head_shares,
@@ -89,9 +86,6 @@ from mapgen.sim.weapon_stats import KIT_WIDTH
 
 DISCOUNT_PER_SECOND: Final = 0.995
 SPIRIT_START: Final = 0.2
-HELD_BACK: Final = 0.1
-CLONE_PATIENCE: Final = 3
-CLONE_CHECK: Final = 10
 TIMING_REPEATS: Final = 20
 SELF_SHARE: Final = 0.5
 HALL_SHARE: Final = 0.2
@@ -395,116 +389,6 @@ class Level2Environment:
             masks,
         )
 
-    # -- the warm start
-
-    def _scripted_data(self) -> tuple[dict[str, Any], dict[str, Any]]:
-        """The scripted commander's decisions on scripted rounds of the training maps: training and held-back parts."""
-        c = self.config
-        train, _ = self.maps()
-        names = sorted(train)
-        rows: list[dict[str, Any]] = []
-        for i in range(c.bc_episodes):
-            sim = train[names[i % len(names)]]
-            side: Side = SIDES[(i // len(names)) % 2]
-            other: Side = "defend" if side == "attack" else "attack"
-            config = replace(self.env, learner=side, opponent_commanded=True)
-            env = Level2Env(sim, config, c.seed + i)
-            tables = env.tables
-            contract = self.env.contract
-            scripted = scripted_of(side, sim, tables, contract=contract)
-            opponent = scripted_of(other, sim, tables, contract=contract)
-            seen: list[tuple[Any, ...]] = []
-
-            def recording(
-                obs: CommanderObs, scripted: Any = scripted, tables: Any = tables, seen: Any = seen
-            ) -> Orders:
-                orders: Orders = scripted(obs)
-                tokens, context = features(obs, self.env.time_limit or 0.0)
-                masks = masks_of(tables, obs.stage)
-                seen.append(
-                    (tokens, context, obs.alive, masks.area, masks.route, encode_orders(orders, tables, obs.stage))
-                )
-                return orders
-
-            limit = self.env.time_limit or 0.0
-            while not env.done and env.time < limit - 1e-6:
-                env.step(recording, opponent)
-            rows.append(
-                {
-                    k: np.concatenate([np.asarray(s[j]) for s in seen])
-                    for j, k in enumerate(("tokens", "context", "alive", "mask_area", "mask_route", "target"))
-                }
-            )
-        data = {k: np.concatenate([r[k] for r in rows]) for k in rows[0]}
-        count = len(data["tokens"])
-        held = max(1, int(count * HELD_BACK))
-        order = np.random.default_rng(c.seed).permutation(count)
-        return ({k: v[order[held:]] for k, v in data.items()}, {k: v[order[:held]] for k, v in data.items()})
-
-    def _warm_ratio(self, params: Any) -> float:
-        """The cloned commander's measure over the scripted commander's on the training maps, against the
-        scripted defenders (the objectives per round, or the lives ratio on a stage with no objective). 1 when
-        the scripted commander scores nothing."""
-        train, _ = self.maps()
-        limit = float(self.env.time_limit or 0.0)
-        cell = ("mid", "mid", level2exam.centre_settings(self.env.settings))
-        seed = self.config.exam_seed
-        learned = scripted = 0.0
-        for name in sorted(train):
-            sim = train[name]
-            tables = Level2Env(sim, self.env, 0).tables
-            net = commander_of(self.net, params, tables, limit)
-            learned += level2exam.play_cell(sim, self.env, net, cell, seed)["measure"]
-            benchmark = scripted_commander(sim, tables=tables, contract=self.env.contract)
-            scripted += level2exam.play_cell(sim, self.env, benchmark, cell, seed)["measure"]
-        return learned / scripted if scripted > 0.0 else 1.0
-
-    def _clone(self, params: Any) -> Any:
-        c = self.config
-        fit, held = self._scripted_data()
-        optimizer = optax.adam(c.learning_rate)
-        opt_state = optimizer.init(params)
-
-        def loss(p: Any, d: Any) -> Any:
-            logits, _ = self.net.apply(p, d["tokens"], d["context"], d["alive"], Masks(d["mask_area"], d["mask_route"]))
-            return clone_loss(logits, d["target"], d["alive"].astype(jnp.float32))
-
-        grad = jax.jit(jax.value_and_grad(loss))
-        measure = jax.jit(loss)
-        held_batch = {k: jnp.asarray(v) for k, v in held.items()}
-        rng = np.random.default_rng(c.seed + 1)
-        best, best_params, waited = math.inf, params, 0
-        for step in range(c.bc_steps):
-            pick = rng.integers(0, len(fit["tokens"]), min(c.bc_batch, len(fit["tokens"])))
-            _, grads = grad(params, {k: jnp.asarray(v[pick]) for k, v in fit.items()})
-            updates, opt_state = optimizer.update(grads, opt_state)
-            params = optax.apply_updates(params, updates)
-            if (step + 1) % CLONE_CHECK and step + 1 < c.bc_steps:
-                continue
-            now = float(measure(params, held_batch))
-            if now < best - 1e-6:
-                best, best_params, waited = now, params, 0
-            else:
-                waited += 1
-                if waited >= CLONE_PATIENCE:
-                    break
-        ratio = self._warm_ratio(best_params)
-        self._log(
-            {
-                "step": 0,
-                "stage": self.stage.name,
-                "phase": "clone",
-                "held_loss": round(best, 6),
-                "warm_start_ratio": round(ratio, 6),
-            }
-        )
-        if ratio < c.level2_warm_start_floor:
-            raise TrainerError(
-                f"the warm start reaches {ratio:.3f} of the scripted commander's result on the training maps, "
-                f"under the floor of {c.level2_warm_start_floor}"
-            )
-        return best_params
-
     # -- the StageEnvironment protocol
 
     def start(self, checkpoint: bytes | None) -> _State:
@@ -523,8 +407,6 @@ class Level2Environment:
                 params = serialization.from_bytes({"params": params, "resume": saved["resume"]}, checkpoint)["params"]
             else:
                 params = serialization.from_bytes(params, checkpoint)
-        elif self.index == 0:
-            params = self._clone(params)
         return _State(params, self.optimizer.init(params), 0)
 
     def _log(self, row: dict[str, Any]) -> None:

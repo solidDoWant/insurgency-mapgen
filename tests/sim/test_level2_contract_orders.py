@@ -342,13 +342,9 @@ def test_one_contract_training_step_logs_the_shares_of_its_decoded_orders(tmp_pa
         level2_rounds=2,
         level2_seconds=8.0,
         level2_contract=True,
-        bc_episodes=1,
-        bc_steps=2,
-        bc_batch=64,
         rollout_episodes=1,
         ppo_epochs=1,
         hidden=16,
-        level2_warm_start_floor=0.0,
     )
     run = tmp_path / "run"
     stage = environments(config, run)[LEVEL2[0].name]
