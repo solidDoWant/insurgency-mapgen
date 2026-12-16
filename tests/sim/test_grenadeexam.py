@@ -13,7 +13,7 @@ from flax import serialization
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import curriculum, grenadeenv, grenadeexam, grenadestage
-from mapgen.sim.grenadeenv import OPEN, OVER, Action, Episode, cooking, cover_blind, scripted_policy
+from mapgen.sim.grenadeenv import OPEN, OVER, Action, Episode, aimed, cooking, cover_blind
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.regions import Region, RegionSource
 from mapgen.sim.trainer import TrainConfig
@@ -76,8 +76,8 @@ def _action(pitch: float, cook: float = 0.0, yaw: float = 0.0, underhand: bool =
 def test_a_cook_moves_the_blast_to_the_landing() -> None:
     config = _config(FLOOR)
     ep = _episode(config, OPEN, 0, 1)
-    uncooked = grenadeenv.throw(ep, scripted_policy(ep, 0), config)
-    cooked = grenadeenv.throw(ep, cooking(scripted_policy)(ep, 0), config)
+    uncooked = grenadeenv.throw(ep, aimed(ep, 0), config)
+    cooked = grenadeenv.throw(ep, cooking(aimed)(ep, 0), config)
     assert float(uncooked.dwell[0]) > 2.0
     assert float(cooked.dwell[0]) < 0.3
     assert float(cooked.error[0]) <= grenadeenv.SUCCESS_RADIUS
@@ -86,7 +86,7 @@ def test_a_cook_moves_the_blast_to_the_landing() -> None:
 def test_a_cook_shorter_than_the_release_time_changes_nothing() -> None:
     config = _config(FLOOR)
     ep = _episode(config, OPEN, 0, 1)
-    pitch = float(scripted_policy(ep, 0).pitch[0])
+    pitch = float(aimed(ep, 0).pitch[0])
     first = grenadeenv.throw(ep, _action(pitch, cook=0.0), config)
     second = grenadeenv.throw(ep, _action(pitch, cook=grenadeenv.RELEASE[0]), config)
     assert float(first.error[0]) == float(second.error[0])
@@ -97,7 +97,7 @@ def test_a_flat_throw_into_a_wall_falls_short_and_a_high_arc_clears_it() -> None
     config = _config(FLOOR, WALL)
     ep = _episode(config, OVER, 0, 2)
     low = grenadeenv.throw(ep, cooking(cover_blind)(ep, 0), config)
-    high = grenadeenv.throw(ep, cooking(scripted_policy)(ep, 0), config)
+    high = grenadeenv.throw(ep, cooking(aimed)(ep, 0), config)
     assert not bool(low.success[0])
     assert float(low.error[0]) > 300.0
     assert bool(high.success[0])
@@ -105,12 +105,8 @@ def test_a_flat_throw_into_a_wall_falls_short_and_a_high_arc_clears_it() -> None
 
 def test_the_fuse_of_a_smoke_grenade_is_shorter_than_a_frags() -> None:
     config = _config(FLOOR)
-    frag = grenadeenv.throw(
-        _episode(config, OPEN, 0, 1, FRAG), scripted_policy(_episode(config, OPEN, 0, 1), 0), config
-    )
-    smoke = grenadeenv.throw(
-        _episode(config, OPEN, 0, 1, SMOKE), scripted_policy(_episode(config, OPEN, 0, 1), 0), config
-    )
+    frag = grenadeenv.throw(_episode(config, OPEN, 0, 1, FRAG), aimed(_episode(config, OPEN, 0, 1), 0), config)
+    smoke = grenadeenv.throw(_episode(config, OPEN, 0, 1, SMOKE), aimed(_episode(config, OPEN, 0, 1), 0), config)
     assert abs((float(frag.dwell[0]) - float(smoke.dwell[0])) - (grenadeenv.FUSES[0] - grenadeenv.FUSES[1])) < 0.05
 
 
@@ -119,7 +115,7 @@ def test_a_throw_beyond_the_range_of_the_arm_misses() -> None:
     ep = _episode(config, OPEN, 0, 1)._replace(
         target=np.array([[3000.0, 0.0, 8.0]]), distance=np.array([3000.0]), rise=np.array([-56.0])
     )
-    out = grenadeenv.throw(ep, scripted_policy(ep, 0), config)
+    out = grenadeenv.throw(ep, aimed(ep, 0), config)
     assert not bool(out.success[0])
 
 
@@ -136,19 +132,19 @@ def _exam(policy: grenadeenv.Policy, benchmark: grenadeenv.Policy, warm: grenade
 
 
 def test_the_exam_passes_a_stronger_thrower() -> None:
-    result = _exam(cooking(scripted_policy), scripted_policy, cover_blind)
+    result = _exam(cooking(aimed), aimed, cover_blind)
     assert result["passed"]
 
 
 def test_the_exam_fails_the_scripted_thrower_against_itself() -> None:
-    result = _exam(scripted_policy, scripted_policy, scripted_policy)
+    result = _exam(aimed, aimed, aimed)
     assert all(result["near_benchmark"].values())
     assert not any(result["beats_warm_start"].values())
     assert not result["passed"]
 
 
 def test_the_exam_fails_a_thrower_that_ignores_cover() -> None:
-    result = _exam(cover_blind, scripted_policy, cover_blind)
+    result = _exam(cover_blind, aimed, cover_blind)
     assert not result["near_benchmark"]["frag_over"]
     assert not result["near_benchmark"]["smoke_over"]
     assert not result["passed"]
@@ -156,7 +152,7 @@ def test_the_exam_fails_a_thrower_that_ignores_cover() -> None:
 
 def test_the_exam_is_the_same_bytes_twice(tmp_path: Path) -> None:
     def run(name: str) -> bytes:
-        report = _exam(cooking(scripted_policy), scripted_policy, cover_blind)
+        report = _exam(cooking(aimed), aimed, cover_blind)
         return grenadeexam.write(report, tmp_path / name).read_bytes()
 
     (tmp_path / "a").mkdir()
@@ -211,7 +207,7 @@ def test_behaviour_cloning_brings_the_network_to_the_scripted_throw() -> None:
     state = env.start(None)
     ep = env._episodes(5, env.train_config)
     learned = env._greedy(state.params, jnp.asarray(grenadestage.features(ep)))
-    target = scripted_policy(ep, 0)
+    target = aimed(ep, 0)
     assert float(np.mean(np.abs(np.asarray(learned.pitch) - np.asarray(target.pitch)))) < 0.1
 
 

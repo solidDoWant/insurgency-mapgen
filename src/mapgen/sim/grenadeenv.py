@@ -20,8 +20,9 @@ its first contact with the mesh: the blast is placed where the flight ended, and
 count as seconds on the ground. A bank shot off a wall needs the bounce and is left out until it is measured.
 
 The reward counts outcomes only: the share of the blast's damage at the target (the frag's linear falloff over its
-blast radius, used as the scoring scale of both kinds). The seconds the grenade lay on the ground are measured but
-not charged: they grade how the throw was made, not what it did. Every result depends on its inputs and the seed only.
+blast radius, used as the scoring scale of both kinds). The target runs off a grenade that lies on the ground
+after the measured reaction time (`mapgen.sim.grenade_reaction`), so a grenade that lies too long misses: that is
+an outcome, not a charge for the seconds. Every result depends on its inputs and the seed only.
 """
 
 from __future__ import annotations
@@ -43,8 +44,10 @@ from mapgen.model.navgraph import GRAVITY
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.curriculum import THROW_GEOMETRIES, THROW_GRENADES
 from mapgen.sim.explosives import LAND_HEIGHT, explosive_facts, throw_speed
+from mapgen.sim.grenade_reaction import REACTION_SECONDS
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.map import EYE_HEIGHT
+from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.regions import Region
 
 GEOMETRIES: Final = THROW_GEOMETRIES
@@ -325,7 +328,9 @@ def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
     blast = points[np.arange(count), hit]
     touched = hit < steps
     dwell = np.where(touched, np.maximum(flight - hit * DT, 0.0), 0.0)
-    error = np.linalg.norm(blast - ep.target, axis=1)
+    # The target moves off a grenade on the ground once it has lain for the reaction time: it runs straight away
+    # from it, so the blast reaches the point the target left.
+    error = np.linalg.norm(blast - ep.target, axis=1) + RUN_SPEED * np.maximum(dwell - REACTION_SECONDS, 0.0)
     damage = np.maximum(1.0 - error / SCORE_RADIUS, 0.0)
     return Outcome(error, error <= SUCCESS_RADIUS, dwell, damage)
 
@@ -336,9 +341,8 @@ def landing_time(ep: Episode, action: Action) -> Any:
     return (up + np.sqrt(np.maximum(up**2 - 2 * GRAVITY * ep.rise, 0.0))) / GRAVITY
 
 
-def scripted_policy(ep: Episode, seed: int) -> Action:
-    """The scripted throwers (this project's own design): the low arc to the target in the open, the high arc over
-    cover, thrown overhand and let go at once: they never cook."""
+def aimed(ep: Episode, seed: int) -> Action:
+    """The low arc to the target in the open, the high arc over cover, thrown overhand and let go at once."""
     del seed
     high = ep.geometry == OVER
     pitch = np.where(
@@ -363,9 +367,14 @@ def cooking(policy: Policy) -> Policy:
     return timed
 
 
+scripted_policy: Policy = cooking(aimed)
+"""The scripted throwers (this project's own design): the aimed arc, cooked so the grenade goes off as it lands. A
+target runs off a grenade that lies on the ground, so a thrower that lets go at once misses."""
+
+
 def cover_blind(ep: Episode, seed: int) -> Action:
-    """A thrower that throws the low arc at the target as if nothing stood in the way."""
-    return scripted_policy(ep._replace(geometry=np.full_like(ep.geometry, OPEN)), seed)
+    """A thrower that throws the low arc at the target as if nothing stood in the way (and lets go at once)."""
+    return aimed(ep._replace(geometry=np.full_like(ep.geometry, OPEN)), seed)
 
 
 __all__ = [
@@ -378,6 +387,7 @@ __all__ = [
     "GrenadeEnvError",
     "Outcome",
     "Policy",
+    "aimed",
     "arc_pitch",
     "cooking",
     "cover_blind",
