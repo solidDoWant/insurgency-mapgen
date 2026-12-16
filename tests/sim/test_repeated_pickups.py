@@ -238,3 +238,24 @@ def test_a_batched_sighting_clears_only_the_spots_of_the_bots_that_saw_an_item_t
     t.order(seer, (0, 1), SPOT, 1.0)
     t.order(blind, (0, 2), SPOT, 1.0)
     assert t.repeated == 1
+
+
+def test_an_item_a_bot_sees_at_a_not_found_spot_through_the_env_step_ends_that_spot_only() -> None:
+    env = _level1_env(drops=True)
+    env.step()
+    p = int(env._players[1])
+    where = np.asarray(env.batch.state["positions"])[:, p].copy()
+    far = where[0] + np.array([900.0, 0.0, 0.0])
+    seer, tracker = (LEARNER_TEAM, 0, 0), env.repeated_pickups
+    tracker.not_found(seer, where[0], env.time)
+    tracker.not_found(seer, far, env.time)
+    # A free slot lies at the origin, away from the death; seeing a free slot is not seeing an item.
+    origin = np.zeros(3)
+    assert np.linalg.norm(where[0] - origin) > tracker.radius
+    tracker.not_found(seer, origin, env.time)
+    _kill_learner_1_and_step(env)
+    # The drop lies at the first spot in sight of the bot; the far spot is untouched.
+    tracker.order(seer, (0, 1), where[0], env.time)
+    tracker.order(seer, (0, 2), far, env.time)
+    tracker.order(seer, (0, 3), origin, env.time)
+    assert (tracker.orders, tracker.repeated) == (3, 2)
