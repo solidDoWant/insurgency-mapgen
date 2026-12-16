@@ -733,6 +733,10 @@ class Level0State(NamedTuple):
     ladder_ends: Any = None
     climb_link: Any = None
     climb_time: Any = None
+    # With `ladder_training` (else None): the index of the learner's route (`route_index`) in the area it stands in.
+    # The ladder mount and the next-link input read the route from there: the learner's waypoint (`progress`)
+    # moves on only when it walks within `REACHED` of an area centre, which its move points do not aim at.
+    route_at: Any = None
     # With `ladder_training` (else None): the lowest height a bot can be at without having fallen on a route that
     # takes a ladder: the lower of the start and the ends of the ladders it takes (infinite on a route with none).
     # The fall term charges a bot only below it, as the exam counts falls (`movementexam.ladder_floors`).
@@ -1062,14 +1066,46 @@ def _area_of(centers: jax.Array, count: jax.Array, point: jax.Array, height_weig
     return jnp.argmin(jnp.where(jnp.arange(centers.shape[0]) < count, distance, jnp.inf))
 
 
-def route_ahead(centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, position: jax.Array) -> Any:
-    """The point of `route` (the area centres a bot walks, one episode) in the next area after the one the bot at
-    `position` is in: the waypoint `index`, or the point after it when the waypoint is in the bot's own area. A bot
-    passes a waypoint only within `REACHED` of it, so a bot that cuts the corner past an area's centre still has
-    that centre as its waypoint while it stands at the link out of the area."""
+# How many route points from the bot's last route index `route_index` and `route_ahead` look at. Route points are
+# at least `MIN_ROUTE_SPACING` apart and a step moves a bot less than that (or one ladder), so a bot that stays on
+# its route is within the first few of them; finding the area of every route point on every step cost about 20
+# times as much as the rest of the route read on a CPU batch of 1,024 episodes on a map of 512 areas.
+ROUTE_WINDOW: Final = 8
+
+
+def _route_window(centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array) -> tuple[Any, Any, Any]:
+    """`ROUTE_WINDOW` points of `route` from `index` on (from the window's own start when `index` is too near the
+    end): their indices into `route`, the points and their areas."""
+    size = min(ROUTE_WINDOW, route.shape[0])
+    first = jnp.minimum(index, route.shape[0] - size)
+    points = jax.lax.dynamic_slice_in_dim(route, first, size)
+    areas = jax.vmap(lambda point: _area_of(centers, count, point))(points)
+    return first + jnp.arange(size), points, areas
+
+
+def route_index(centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, position: jax.Array) -> Any:
+    """The index of the first point of `route` (the area centres a bot walks, one episode), from `index` on, in the
+    area of the bot at `position`; `index` when none of the next `ROUTE_WINDOW` points is. Kept from step to step it
+    says where on the route the bot is, also for a bot that does not walk through the area centres (the learner,
+    whose move points never land on them): it passes a waypoint only within `REACHED` of it. Searched from the last
+    index, a route that turns back through an area it crossed before gives the later visit."""
     here = _area_of(centers, count, position)
-    later = jnp.minimum(index + 1, route.shape[0] - 1)
-    return jnp.where(_area_of(centers, count, route[index]) == here, route[later], route[index])
+    order, _, areas = _route_window(centers, count, route, index)
+    inside = (order >= index) & (areas == here)
+    return jnp.where(jnp.any(inside), order[jnp.argmax(inside)], index).astype(jnp.int32)
+
+
+def route_ahead(centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, position: jax.Array) -> Any:
+    """The point of `route` (one episode) in the next area after the one the bot at `position` is in: the first
+    point after the bot's own area, searched from `index` on (`route_index`), whose area is another; the last point
+    of the window (`ROUTE_WINDOW`) when the window ends in the bot's area. A bot in no area of the window gets the
+    point `index`."""
+    here = _area_of(centers, count, position)
+    order, points, areas = _route_window(centers, count, route, index)
+    inside = (order >= index) & (areas == here)
+    onward = (order > order[jnp.argmax(inside)]) & (areas != here)
+    after = jnp.where(jnp.any(onward), points[jnp.argmax(onward)], points[-1])
+    return jnp.where(jnp.any(inside), after, route[index])
 
 
 def _walk(
@@ -1592,7 +1628,7 @@ def _next_link(state: Level0State) -> jax.Array:
     centers, count = episode_centers(state), state.area_count
     here = _area_of(centers, count, state.motors.position[LEARNER])
     there = _area_of(
-        centers, count, route_ahead(centers, count, state.route, state.progress, state.motors.position[LEARNER])
+        centers, count, route_ahead(centers, count, state.route, state.route_at, state.motors.position[LEARNER])
     )
     ends = state.ladder_ends[state.map_id][here]
     slots = (state.links[state.map_id][here] == there) & ~jnp.isnan(ends[:, 0, 0])
@@ -2658,7 +2694,7 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
             centers, count = episode_centers(ep), ep.area_count
             return jnp.stack(
                 [
-                    route_ahead(centers, count, ep.route, ep.progress, ep.motors.position[LEARNER]),
+                    route_ahead(centers, count, ep.route, ep.route_at, ep.motors.position[LEARNER]),
                     route_ahead(centers, count, ep.target_route, ep.target_next, ep.motors.position[TARGET]),
                 ]
             )
@@ -2683,6 +2719,7 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
             climb_link=jnp.where(over, state.climb_link, climbs[0]),
             climb_time=jnp.where(over, state.climb_time, climbs[1]),
         )
+        new = new._replace(route_at=jnp.where(over[:, 0], state.route_at, _route_at(new)))
     if fall is not None:
         lost = fall[1] if info.taken is None else fall[1].at[:, LEARNER].add(info.taken)
         new = new._replace(fall_speed=fall[0], fall_lost=lost)
@@ -3301,15 +3338,26 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     return state._replace(order=order)
 
 
+def _route_at(state: Level0State) -> jax.Array:
+    """Each episode's `Level0State.route_at` for its learner where it now stands."""
+
+    def one(ep: Level0State) -> Any:
+        return route_index(episode_centers(ep), ep.area_count, ep.route, ep.route_at, ep.motors.position[LEARNER])
+
+    result: jax.Array = jax.vmap(one, in_axes=(EPISODE_AXES,))(state)
+    return result
+
+
 def _climb_fields(config: Level0Config, tables: MapTables) -> dict[str, Any]:
     """The ladder fields of a new batch: only the shared ladder table without `ladder_training`, else also no bot
-    on a ladder."""
+    on a ladder, and each learner at the route's start."""
     if not config.ladder_training:
         return {"ladder_ends": tables.ladder_ends}
     return {
         "ladder_ends": tables.ladder_ends,
         "climb_link": jnp.full((config.batch, 2), -1, jnp.int32),
         "climb_time": jnp.zeros((config.batch, 2), jnp.int32),
+        "route_at": jnp.zeros(config.batch, jnp.int32),
     }
 
 

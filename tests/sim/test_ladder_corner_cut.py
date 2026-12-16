@@ -6,12 +6,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import level0env
+from mapgen.sim import level0env, level0io
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.hullfield import SAFE_DROP
 from mapgen.sim.jaxmotor import IntentArrays, idle_intents
 from mapgen.sim.level0env import Level0Config
-from mapgen.sim.micromaps import micro_map
+from mapgen.sim.micromaps import LADDER_SIZES, micro_map
 from tests.sim.test_hullfall import _ledge_yard
 
 
@@ -153,3 +153,65 @@ def test_a_ladder_rollout_is_byte_identical_for_the_same_seed() -> None:
         return np.asarray(out.rewards).tobytes() + np.asarray(out.observations.position).tobytes()
 
     assert play() == play()
+
+
+def _follow_next_link(obs: level0env.Observation, key: jax.Array) -> IntentArrays:
+    """A bot driven through the learner's action path (`level0io.action_intents`, no requested speed) that reads only
+    the learner's next-link input: it walks at the ladder's foot and then up its face, and on a walk aims past the
+    next area's centre, so its move points never land on a centre, as a network's do not."""
+    link = obs.next_link
+    ladder = link[:, 0] > 0.5
+    foot, top = link[:, 1:4], link[:, 4:7]
+    short_of_foot = jnp.linalg.norm(foot[:, :2], axis=-1) * level0io.MOVE_SCALE > 8.0
+    offset = jnp.where((ladder & short_of_foot)[:, None], foot + 0.3 * (top - foot), 1.5 * top)
+    offset = jnp.where(jnp.any(link != 0.0, axis=-1)[:, None], offset, 0.0)
+    action = jnp.zeros((obs.time.shape[0], level0io.ACTION), jnp.float32).at[:, :3].set(offset)
+    return level0io.action_intents(obs.position, action, lambda: obs.position)
+
+
+def test_a_bot_on_the_learners_action_path_reaches_the_far_end_of_its_ladders() -> None:
+    maps = tuple(micro_map("ladder", size, seed) for size in LADDER_SIZES for seed in range(4))
+    config = replace(_config(), batch=64, fixed_maps=maps, orders=True)
+    state, obs = level0env.reset(jax.random.key(3), config)
+    goal, lengths = state.goal, np.asarray(state.steps)
+    step, policy = jax.jit(level0env.step), jax.jit(_follow_next_link)
+    reached = np.zeros(config.batch, bool)
+    for t in range(int(lengths.max())):
+        result = step(state, policy(obs, jax.random.key(t)))
+        state, obs = result.state, result.observation
+        near = np.asarray(level0env.within_reach(state.motors.position[:, level0env.LEARNER], goal))
+        reached |= near & (t < lengths)
+    # Read from the waypoint, which this bot never touches, the next link pointed back down the ladder after the
+    # climb, and 36 of these 64 episodes arrived.
+    assert reached.sum() >= 56
+
+
+def test_the_route_index_takes_the_later_visit_of_an_area_the_route_turns_back_through() -> None:
+    centers = jnp.asarray([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [200.0, 0.0, 0.0]], jnp.float32)
+    count = jnp.int32(3)
+    route = centers[jnp.asarray([0, 1, 2, 1, 0])]
+    in_second = jnp.asarray([95.0, 5.0, 0.0], jnp.float32)
+    assert int(level0env.route_index(centers, count, route, jnp.int32(0), in_second)) == 1
+    assert int(level0env.route_index(centers, count, route, jnp.int32(2), in_second)) == 3
+    ahead = level0env.route_ahead(centers, count, route, jnp.int32(2), in_second)
+    np.testing.assert_array_equal(np.asarray(ahead), [0.0, 0.0, 0.0])
+    off_route = jnp.asarray([210.0, 0.0, 0.0], jnp.float32)
+    assert int(level0env.route_index(centers, count, route, jnp.int32(3), off_route)) == 3
+
+
+def test_a_step_moves_the_learners_route_index_to_the_area_it_stands_in() -> None:
+    state, _ = level0env.reset(jax.random.key(0), _config())
+    batch = int(state.map_id.shape[0])
+    positions = np.asarray(state.motors.position).copy()
+    expected = np.zeros(batch, int)
+    for i in range(batch):
+        m = int(state.map_id[i])
+        centers, count = np.asarray(state.centers[m]), int(state.area_count[i])
+        areas = [_nearest(centers, count, p) for p in np.asarray(state.route[i])]
+        later = next(k for k in range(1, len(areas)) if areas[k] != areas[0])
+        expected[i] = areas.index(areas[later])
+        positions[i, 0] = np.asarray(state.route[i, later])
+    motors = state.motors._replace(position=jnp.asarray(positions, jnp.float32))
+    result = level0env.step(state._replace(motors=motors), idle_intents(batch))
+    assert np.asarray(state.route_at).tolist() == [0] * batch
+    assert np.asarray(result.state.route_at).tolist() == expected.tolist()
