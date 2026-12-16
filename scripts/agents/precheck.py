@@ -35,7 +35,7 @@ SIM_SOURCE = "src/mapgen/sim/"
 TIMINGS_HEADING = re.compile(r"^##[ \t]+Timings[ \t]*$", re.M)
 NEXT_HEADING = re.compile(r"^#{1,2}[ \t]+\S", re.M)
 MEASURED = re.compile(
-    r"^.*[A-Za-z`].*?\d+(?:\.\d+)?[ \t]*(?:ms|µs|us|s|sec|secs|seconds|min|mins|minutes|h|hours)\b", re.I | re.M
+    r"^.*[A-Za-z`].*?\d+(?:\.\d+)?[ \t]*(?:ms|µs|us|s|secs?|seconds?|mins?|minutes?|h|hours?)\b", re.I | re.M
 )
 
 
@@ -49,12 +49,25 @@ def has_measured_timings(body: str) -> bool:
     return False
 
 
-def pr_body() -> str | None:
-    """The open PR's body for the current branch, or None when there is none."""
-    done = subprocess.run(
-        ["gh", "pr", "view", "--json", "body", "--jq", ".body"], cwd=ROOT, capture_output=True, text=True
-    )
-    return done.stdout if done.returncode == 0 else None
+def read_pr_body(returncode: int, stdout: str, stderr: str) -> tuple[str | None, str]:
+    """(body, skip reason) from a finished `gh pr view`; the body is None when the check is skipped."""
+    if returncode == 0:
+        return stdout.replace("\r\n", "\n").replace("\r", "\n"), ""
+    message = stderr.strip()
+    if "no pull requests found" in message:
+        return None, "no open PR yet"
+    return None, f"could not read the PR (gh pr view failed): {message[-300:]}"
+
+
+def pr_body() -> tuple[str | None, str]:
+    """The open PR's body for the current branch, or None with the reason the check is skipped."""
+    try:
+        done = subprocess.run(
+            ["gh", "pr", "view", "--json", "body", "--jq", ".body"], cwd=ROOT, capture_output=True, text=True
+        )
+    except OSError as error:
+        return None, f"could not read the PR (cannot run gh): {error}"
+    return read_pr_body(done.returncode, done.stdout, done.stderr)
 
 
 def git(*args: str) -> list[str]:
@@ -118,9 +131,9 @@ def main() -> int:
         results.append(("changed test files", True, "none changed"))
 
     if any(f.startswith(SIM_SOURCE) for f in changed):
-        body = pr_body()
+        body, reason = pr_body()
         if body is None:
-            results.append(("PR body has a measured `## Timings` section", True, "skipped: no open PR yet"))
+            results.append(("PR body has a measured `## Timings` section", True, f"skipped: {reason}"))
         else:
             ok = has_measured_timings(body)
             detail = (

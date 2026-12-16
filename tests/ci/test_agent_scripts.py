@@ -58,6 +58,29 @@ def test_precheck_rejects_a_body_without_a_measured_timings_section(body: str) -
     assert not precheck.has_measured_timings(body)
 
 
+def test_precheck_accepts_a_crlf_body_with_a_measured_timings_section() -> None:
+    body, _reason = precheck.read_pr_body(0, "## Summary\r\nx\r\n## Timings\r\nstep_games: 3.98 s\r\n", "")
+    assert body is not None
+    assert precheck.has_measured_timings(body)
+
+
+@pytest.mark.parametrize("unit", ["second", "seconds", "minute", "minutes", "hour", "hours", "ms", "min", "h"])
+def test_precheck_accepts_every_spelling_of_a_time_unit(unit: str) -> None:
+    assert precheck.has_measured_timings(f"## Timings\nstartup: 1 {unit}\n")
+
+
+def test_precheck_skips_with_gh_stderr_when_gh_pr_view_fails() -> None:
+    body, reason = precheck.read_pr_body(1, "", "error connecting to api.github.com\n")
+    assert body is None
+    assert "error connecting to api.github.com" in reason
+
+
+def test_precheck_says_no_open_pr_when_the_branch_has_none() -> None:
+    body, reason = precheck.read_pr_body(1, "", 'no pull requests found for branch "x"\n')
+    assert body is None
+    assert reason == "no open PR yet"
+
+
 def test_the_real_makefile_names_every_group_file_the_check_reads() -> None:
     named = (ROOT / "Makefile").read_text()
     assert precheck.ungrouped(["tests/sim/test_model_versions.py"], named) == []
