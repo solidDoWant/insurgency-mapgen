@@ -37,7 +37,7 @@ from mapgen.sim.level0env import Level0Config, Policy, rollout, scores
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 
 SCHEMA_NAME: Final = "move_and_shoot_exam"
-SCHEMA_VERSION: Final = 11
+SCHEMA_VERSION: Final = 12
 RESULTS_NAME: Final = "move_and_shoot_exam.json"
 EXAM_SEED: Final = 20263
 DEFAULT_BATCH: Final = 64

@@ -44,7 +44,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import hullfield, level0env, ranges
-from mapgen.sim.curriculum import EXPOSED_COST, POSITIONAL_KINDS
+from mapgen.sim.curriculum import POSITIONAL_KINDS
 from mapgen.sim.jaxmotor import PEEK, PIE_CORNER, IntentArrays, idle_intents
 from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_OFFSET
 from mapgen.sim.level0env import (
@@ -65,7 +65,7 @@ from mapgen.sim.level0orderinput import PRIMITIVE_HOLDS
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 
 SCHEMA_NAME: Final = "positional_exam"
-SCHEMA_VERSION: Final = 7
+SCHEMA_VERSION: Final = 8
 RESULTS_NAME: Final = "positional_exam.json"
 KINDS: Final = POSITIONAL_KINDS
 EXAM_SEED: Final = 20264
@@ -73,8 +73,6 @@ DEFAULT_BATCH: Final = 64
 # The most the hit rate may fall below the benchmark's, and the most the exposed seconds may exceed it.
 HIT_MARGIN: Final = 0.05
 EXPOSURE_MARGIN: Final = 0.25
-# The reward per second in the target's sight, against 1 per hit, when the training weights name none.
-EXPOSED_WEIGHT: Final = EXPOSED_COST
 # The target stands at least this far from the opening.
 MIN_RANGE: Final = 100.0
 CANDIDATES: Final = 256  # (opening, target) pairs tried for each episode
@@ -99,17 +97,11 @@ def kinds_for(config: Level0Config) -> tuple[str, ...]:
 
 
 def positional_config(training: Level0Config) -> Level0Config:
-    """The training configuration with the reward of the positional stage (hits, the cost of each second in the
-    target's sight and of each shot, as the training weights give them; with `Level0Config.urgency` also their
-    time weight, which orders refuse) and primitives allowed."""
+    """The training configuration with the reward of the positional stage (hits, as the training weights give them;
+    with `Level0Config.urgency` also their time weight, which orders refuse) and primitives allowed. The seconds in
+    the target's sight are measured, never charged: they grade how the bot played, not what came of it."""
     given = training.reward_weights
-    weights = {
-        "path_error": 0.0,
-        "hit": given["hit"],
-        "shot": given.get("shot", 0.0),
-    }
-    if not training.orders:
-        weights["exposed"] = given.get("exposed", EXPOSED_WEIGHT)
+    weights = {"path_error": 0.0, "hit": given["hit"]}
     if training.urgency and "time" in given:
         # With urgency (never with orders, which refuse it) the stage also pays for time, weighted by each
         # episode's urgency.

@@ -58,19 +58,12 @@ rehearsal_share: 0.25
 checkpoint_every: 250
 log_every: 10
 exam_episodes: 256
-# Level-0 reward weights (outcomes only; docs/dev/sim-trainer.md). path_error, time, fall, exposed and bad_reload
-# are per second. With `orders` on, reward_exposed, reward_bad_reload, reward_aim_miss_share and reward_aim_miss_cap
-# are refused (no reward term grades a tactic), so this file leaves them out. These are the defaults; a sweep trial
+# Level-0 reward weights, outcomes only (docs/dev/sim-trainer.md): no weight grades the route taken, a round
+# fired, a reload, time in sight or a throw. time and fall are per second. These are the defaults; a sweep trial
 # sets them.
 reward_goal: 5.0
 reward_fall: 20.0
-reward_path_error: 0.1
 reward_time: 0.5
 reward_hit: 1.0
-reward_shot: 0.02
-reward_aim_shot: 0.003
-reward_positional_shot: 0.003
-# true: the aim, move-and-shoot and positional stages train on every term their exam checks (shot, bad_reload,
-# exposed, ...; with `orders` on, outcome terms only). false: they keep the earlier reward (hits and the path term;
-# hits and a fixed exposure cost, which `orders` drops).
+# true: the aim and move-and-shoot stages train on hits, reaching the goal and time. false: on hits alone.
 exam_rewards: false

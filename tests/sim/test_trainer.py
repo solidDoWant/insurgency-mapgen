@@ -148,7 +148,6 @@ def test_ppo_steps_log_the_training_curve(shared_run: tuple[Path, int]) -> None:
         "aim_paid",
         "aim_missed",
         "aim_skill",
-        "aim_miss_cost",
     }
     assert lines[-1]["episodes"] == 10 * 4
     assert lines[-1]["env_steps"] == 10 * 4 * 10
