@@ -250,3 +250,39 @@ def test_the_launcher_step_names_a_weapon_the_class_table_need_not_list() -> Non
     steps = _read([step])["steps"]
     assert isinstance(steps, list)
     assert steps[0]["name"] == "launcher_fire"
+
+
+def _fall(distance: int, ticks: int, *, bounce: bool = False) -> list[str]:
+    """A level shot of a round that falls 3e-5 * across**2 (an arc of 40 at 1155) and hits the floor at 1300."""
+    lines = [_event("flight", distance, 0, "spawn")]
+    for i in range(1, ticks + 1):
+        across = 100.0 * i
+        lines.append(_tick("flight", distance, 0, i / 10.0, (0.0, EYE[1] + across, EYE[2] - 3e-5 * across**2)))
+    if bounce:
+        # Back toward the shooter: the tick lines still repeat the launch velocity, as for a physics round.
+        lines.append(_tick("flight", distance, 0, (ticks + 1) / 10.0, (0.0, EYE[1] + 100.0 * ticks - 150.0, 5.0)))
+    lines.append(_shot("flight", distance, 0, "removed"))
+    return lines
+
+
+def test_a_round_that_hits_the_floor_before_the_try_distance_gets_an_extrapolated_drop() -> None:
+    (row,) = _rows(_fall(2000, 12))
+    assert row["drop"] == pytest.approx(3e-5 * 2000.0**2, rel=1e-6)
+    assert row["drop_extrapolated"] == 1
+
+
+def test_a_drop_read_from_the_ticks_is_not_marked_extrapolated() -> None:
+    (row,) = _rows(_flight(1e-5, 1000))
+    assert row["drop_extrapolated"] == 0
+
+
+def test_a_round_that_fell_short_of_the_fit_range_has_no_drop() -> None:
+    (row,) = _rows(_fall(3000, 11))
+    assert row["drop"] is None
+    assert row["drop_extrapolated"] == 0
+
+
+def test_a_bounce_shows_in_the_tick_positions_when_the_logged_velocity_is_stale() -> None:
+    bounced, straight = _rows(_fall(2000, 10, bounce=True) + _fall(1000, 10), "launcher")[::-1]
+    assert (bounced["distance"], bounced["bounced"]) == (2000, 1)
+    assert (straight["distance"], straight["bounced"]) == (1000, 0)

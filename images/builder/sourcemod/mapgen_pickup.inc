@@ -1211,6 +1211,7 @@ int g_launcherKnownCount = 0;
 float g_launcherShotAt = -1.0;
 float g_launcherLast[3];
 float g_launcherLastVelocity[3];
+float g_launcherLastAt;
 bool g_launcherBounced = false;
 bool g_launcherDetonated = false;
 int g_launcherDamage = 0;
@@ -1615,6 +1616,7 @@ void LauncherAct(int client, int &buttons, float vel[3], float now)
         g_launcherRound = EntIndexToEntRef(round);
         GetEntPropVector(round, Prop_Data, "m_vecAbsOrigin", g_launcherLast);
         GetEntPropVector(round, Prop_Data, "m_vecAbsVelocity", g_launcherLastVelocity);
+        g_launcherLastAt = now;
         LauncherEvent(client, "spawn", g_launcherLast, g_launcherLastVelocity, "none", 0);
         g_measureStep = 3;
         return;
@@ -1630,6 +1632,17 @@ void LauncherAct(int client, int &buttons, float vel[3], float now)
     float speed[3];
     GetEntPropVector(round, Prop_Data, "m_vecAbsOrigin", at);
     GetEntPropVector(round, Prop_Data, "m_vecAbsVelocity", speed);
+    // A physics round (a 40 mm grenade) keeps its launch velocity in this property: take the move since the
+    // last command instead.
+    float elapsed = now - g_launcherLastAt;
+    if (elapsed > 0.0)
+    {
+        for (int axis = 0; axis < 3; axis++)
+        {
+            speed[axis] = (at[axis] - g_launcherLast[axis]) / elapsed;
+        }
+    }
+    g_launcherLastAt = now;
     float before = GetVectorLength(g_launcherLastVelocity);
     if (before >= LAUNCHER_BOUNCE_SPEED
         && (GetVectorDotProduct(speed, g_launcherLastVelocity) < 0.0 || GetVectorLength(speed) < before * LAUNCHER_BOUNCE_SHARE))

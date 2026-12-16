@@ -100,3 +100,11 @@ def test_the_light_rounds_of_a_request_reach_the_light_runs_settings(tmp_path: P
     assert len(lights) == 3
     assert all(f'{ROUNDS_CVAR} "10"' in cfg for cfg in lights)
     assert not [entry for entry in seen if ROUNDS_CVAR in entry["cfg"] and entry["run"] != ec.LIGHT_RUN]
+
+
+@pytest.mark.parametrize("kind", ["launcher_tick", "launcher_event", "launcher_shot"])
+def test_a_launcher_line_counts_as_progress_so_a_long_launcher_step_is_not_timed_out(kind: str) -> None:
+    progress = ec.RunProgress()
+    line = f"L 12/09/2026 - 12:00:00: mapgen_puppet measure {kind} map=m uid=2 weapon=grenade_m79 try=flight"
+    assert progress.read(line, 5.0)
+    assert progress.last_step_at is None
