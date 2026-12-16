@@ -9,6 +9,7 @@ merge. The benchmarks use the fixture map of this repository (`tests/fixtures`),
 from __future__ import annotations
 
 import functools
+import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -163,7 +164,7 @@ def _prepare_level1_exam(bsp: Path) -> Callable[[], float]:
     from mapgen.sim.curriculum import LEVEL1_1V1  # noqa: PLC0415
     from mapgen.sim.level1env import Level1Config  # noqa: PLC0415
 
-    config = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=ROUND_SECONDS)
+    config = Level1Config(stage=LEVEL1_1V1.stage, rounds=1, episode_seconds=ROUND_SECONDS)
     regions, tables = [_source(bsp)], _tables(bsp)
 
     def play() -> float:
@@ -179,7 +180,7 @@ def _prepare_warm_check(bsp: Path) -> Callable[[], float]:
     from mapgen.sim.curriculum import LEVEL1  # noqa: PLC0415
     from mapgen.sim.level1env import Level1Config  # noqa: PLC0415
 
-    config = Level1Config(stage=LEVEL1[0].stage, learners=2, opponents_count=2, rounds=2, episode_seconds=ROUND_SECONDS)
+    config = Level1Config(stage=LEVEL1[0].stage, learners=2, opponents_count=2, rounds=1, episode_seconds=ROUND_SECONDS)
     regions, tables = [_region_map(bsp)], _tables(bsp)
 
     def play() -> float:
@@ -220,14 +221,20 @@ BENCHES: Final = (
 )
 
 
+def _progress(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+
+
 def measure(bench: Bench, bsp: Path = FIXTURE_BSP, repetitions: int = REPETITIONS) -> dict[str, Any]:
     """Prepare `bench`, play it `repetitions` times and report each rate and their median."""
+    _progress(f"perf: {bench.name}: building and compiling")
     play = bench.prepare(bsp)
     rates = []
-    for _ in range(repetitions):
+    for index in range(repetitions):
         started = time.perf_counter()
         work = play()
         rates.append(work / (time.perf_counter() - started))
+        _progress(f"perf: {bench.name}: repetition {index + 1} of {repetitions}: {rates[-1]:.4g} {bench.unit}")
     return {"name": bench.name, "unit": bench.unit, "rates": rates, "rate": median(rates)}
 
 
@@ -236,7 +243,13 @@ def run_all(names: Sequence[str] = (), bsp: Path = FIXTURE_BSP) -> list[dict[str
     unknown = sorted(set(names) - known.keys())
     if unknown:
         raise PerfBenchError(f"unknown benchmark {unknown}; the benchmarks are {sorted(known)}")
-    return [measure(b, bsp) for b in BENCHES if not names or b.name in names]
+    results = []
+    for bench in BENCHES:
+        if names and bench.name not in names:
+            continue
+        results.append(measure(bench, bsp))
+        _progress(f"perf: {bench.name}: median {results[-1]['rate']:.4g} {bench.unit}")
+    return results
 
 
 def report(results: Sequence[dict[str, Any]], verdicts: Sequence[Verdict] = ()) -> dict[str, Any]:

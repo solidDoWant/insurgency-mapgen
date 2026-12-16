@@ -74,3 +74,38 @@ def test_budgets_load_and_a_missing_file_is_no_budgets(tmp_path: Path) -> None:
     path.write_text('{"schema_version": 1, "budgets": {"a": -1}}')
     with pytest.raises(PerfGateError):
         load_budgets(path)
+
+
+def _fake_run(monkeypatch: pytest.MonkeyPatch, rate: float) -> None:
+    from mapgen.sim import perfbench  # noqa: PLC0415
+
+    monkeypatch.setattr(
+        perfbench, "run_all", lambda names=(): [{"name": "a", "unit": "x/s", "rates": [rate], "rate": rate}]
+    )
+
+
+def test_the_perf_command_fails_on_a_rate_below_master_and_saves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from mapgen.cli import main  # noqa: PLC0415
+
+    history = tmp_path / "history.json"
+    perfgate.save_history(history, {"a": [100.0]})
+    _fake_run(monkeypatch, 70.0)
+    code = main(["sim", "perf", "--budgets", str(tmp_path / "none.json"), "--history", str(history), "--save-history"])
+    assert code == 1
+    assert "below master" in capsys.readouterr().err
+    assert perfgate.load_history(history) == {"a": [100.0]}
+
+
+def test_the_perf_command_saves_a_passing_rate_when_asked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen.cli import main  # noqa: PLC0415
+
+    history = tmp_path / "history.json"
+    perfgate.save_history(history, {"a": [100.0]})
+    _fake_run(monkeypatch, 90.0)
+    args = ["sim", "perf", "--budgets", str(tmp_path / "none.json"), "--history", str(history)]
+    assert main(args) == 0
+    assert perfgate.load_history(history) == {"a": [100.0]}
+    assert main([*args, "--save-history"]) == 0
+    assert perfgate.load_history(history) == {"a": [100.0, 90.0]}
