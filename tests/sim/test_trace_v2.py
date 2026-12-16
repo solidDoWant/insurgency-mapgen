@@ -143,7 +143,7 @@ def test_identity_value_is_refused_without_repeating_it(value: str) -> None:
 def test_a_sliding_stance_sample_reads() -> None:
     doc = copy.deepcopy(document())
     doc["players"][0]["lives"][0]["samples"][3][8] = 3
-    parse(doc)
+    assert parse_trace(doc).players[0].lives[0].samples[3].stance == 3
 
 
 def with_ladder_and_jump() -> dict[str, Any]:
@@ -602,14 +602,14 @@ def test_cache_damage_health_accepts_a_whole_number_float_and_refuses_a_fraction
 def test_cache_damage_amount_accepts_the_largest_damage() -> None:
     doc = document()
     next(e for e in doc["events"] if e["type"] == "cache_damage")["amount"] = 100_000.0
-    parse(doc)
+    assert next(e.amount for e in parse_trace(doc).events if e.type == "cache_damage") == 100_000.0
 
 
 @pytest.mark.parametrize("amount", [141_031, 5e9])
 def test_damage_amount_accepts_raw_damage_before_health_clamping(amount: float) -> None:
     doc = document()
     next(e for e in doc["events"] if e["type"] == "damage")["amount"] = amount
-    parse(doc)
+    assert next(e.amount for e in parse_trace(doc).events if e.type == "damage") == amount
 
 
 @pytest.mark.parametrize("amount", [-0.5, float("inf")])
@@ -622,7 +622,9 @@ def test_damage_amount_refuses_negative_and_infinite(amount: float) -> None:
 def test_trace_without_cache_damage_still_reads() -> None:
     doc = document()
     doc["events"] = [e for e in doc["events"] if e["type"] != "cache_damage"]
-    parse(doc)
+    events = parse_trace(doc).events
+    assert events
+    assert not any(e.type == "cache_damage" for e in events)
 
 
 def test_cache_destroyed_accepts_an_empty_weapon() -> None:

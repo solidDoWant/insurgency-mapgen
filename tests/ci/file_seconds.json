@@ -77,11 +77,11 @@
   "tests/sim/test_stage_guards.py": 23.69,
   "tests/sim/test_stage_lr_schedule.py": 141.42,
   "tests/sim/test_stage_resume.py": 175.22,
-  "tests/sim/test_stage_step_cost.py": 190.21,
   "tests/sim/test_sweep.py": 189.95,
   "tests/sim/test_sweep_driver.py": 450.89,
+  "tests/sim/test_stage_checkpoint.py": 100.0,
   "tests/sim/test_target_styles.py": 26.82,
   "tests/sim/test_trainer.py": 441.35,
-  "tests/sim/test_trainprofile.py": 435.48,
+  "tests/sim/test_trainprofile.py": 130.0,
   "tests/smoke/test_calibrate_smoke.py": 31.15
 }

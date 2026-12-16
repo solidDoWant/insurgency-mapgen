@@ -169,7 +169,8 @@ def test_a_suppression_line_out_of_its_bounds_stops_the_read(bad: str) -> None:
     ],
 )
 def test_a_suppression_line_at_the_edge_of_its_bounds_is_read(edge: str) -> None:
-    read([edge])
+    doc = read([edge])
+    assert doc["suppression"] or doc["suppression_decay"] or doc["suppression_spread"] or doc["suppression_sway"]
 
 
 def test_two_levels_of_one_try_at_the_same_time_stop_the_read() -> None:

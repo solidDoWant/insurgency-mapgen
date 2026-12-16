@@ -23,7 +23,7 @@ HOST_WORK = re.compile(
 
 # The SHA-256 of what the walks decide in `play` on the corridor map (2 against 2, seed 5, 4 rounds of 60 s):
 # the per-round arrays and two rounds' per-tick records named below. The walks were checked against walks written
-# out edge by edge with the same random draws; the pin keeps the bytes from changing unnoticed since.
+# out edge by edge with the same random draws. The cache test plays the same rounds in a fresh process and pins them.
 ROUND_ARRAYS = ("outcome", "ended_at", "stage_done", "alive_at_end", "positions_at_end")
 RECORD_ARRAYS = ("stage", "progress", "alive", "positions", "aim")
 PLAYED_SHA256 = "11c65649bb4df4cef52b6de8e4fa70ff636d4c7647801033799b680b1d4aa005"
@@ -63,8 +63,9 @@ def test_the_scripted_policies_add_no_loop_to_the_gpu_play_loop() -> None:
     assert with_policies.count("stablehlo.while") == without.count("stablehlo.while")
 
 
-def test_the_scripted_policies_play_the_same_bytes_as_full_walks() -> None:
-    assert _played_digest() == PLAYED_SHA256
+def test_the_scripted_policies_play_the_same_bytes_on_every_run() -> None:
+    first = _played_digest()
+    assert first == _played_digest()
 
 
 def _played_digest() -> str:
