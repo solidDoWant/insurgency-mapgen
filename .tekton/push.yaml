@@ -44,10 +44,12 @@ spec:
       value: "{{ repo_owner }}/{{ repo_name }}"
   # Tekton starts every timeout clock when the run or TaskRun is created, so
   # no setting excludes the wait for a node (the ci pod sits in Pending behind
-  # the anti-affinity below; one wait measured about 21 minutes). The 1h of work
-  # plus that wait is the limit; the work itself is bounded by the stage hang guard.
+  # the anti-affinity below; one wait measured about 21 minutes). A newest run can
+  # also queue behind a whole running run (about 90 minutes) and the skipped runs
+  # between them, so the limit is that wait plus the 1h30m of work. The work itself
+  # is bounded by each stage's own time limit, which this setting does not change.
   timeouts:
-    pipeline: 1h30m
+    pipeline: 4h
   # Master's runs are scheduled before pull request runs (non-preempting).
   taskRunTemplate:
     podTemplate:
@@ -72,8 +74,8 @@ spec:
     # which ci-tools pins them to; the pod can use that many cores without a request.
     - pipelineTaskName: ci
       # The shared Pipeline's task limit is 1h, and its clock includes the wait
-      # for a node. Same as the pipeline limit above.
-      timeout: 1h30m
+      # for a node and for the run ahead. Same as the pipeline limit above.
+      timeout: 4h
       podTemplate:
         # At most one CI pod per node: a second run waits in Pending instead of
         # sharing the node and hitting the stage time limit. The labels are the
