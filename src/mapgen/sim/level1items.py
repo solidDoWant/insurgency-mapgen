@@ -316,4 +316,60 @@ __all__ = [
     "REUSE_DISTANCE",
     "SLOTS",
     "KnownItems",
+    "RepeatedPickups",
 ]
+
+
+class RepeatedPickups:
+    """Counts the pickup orders given at a spot where the same bot's pickup just ended `not found`.
+
+    A `not found` marks a spot. A later pickup order of the same bot (a new order, not the held one given again
+    at the next decision) within `radius` of the spot, at most `window` seconds after the `not found`, with no
+    sighting of an item near the spot since, is a repeated pickup. Information only: no pass rule reads the count.
+    Keys are `(team, round, bot)`.
+    """
+
+    def __init__(self, radius: float = PICKUP_RANGE, window: float = 30.0) -> None:
+        self.radius, self.window = radius, window
+        self.orders = 0
+        self.repeated = 0
+        self._held: dict[tuple[int, int, int], tuple[int, int]] = {}
+        self._spots: dict[tuple[int, int, int], list[tuple[np.ndarray[Any, Any], float]]] = {}
+
+    def order(self, key: tuple[int, int, int], handle: tuple[int, int], point: Any, now: float) -> None:
+        """The bot holds the pickup order `handle` going to `point` at time `now`; counted when it is a new one."""
+        if self._held.get(key) == handle:
+            return
+        self._held[key] = handle
+        self.orders += 1
+        point = np.asarray(point, np.float64)
+        spots = [(s, t) for s, t in self._spots.get(key, []) if now - t <= self.window]
+        self._spots[key] = spots
+        if any(float(np.linalg.norm(point - s)) <= self.radius for s, _ in spots):
+            self.repeated += 1
+
+    def not_found(self, key: tuple[int, int, int], spot: Any, now: float) -> None:
+        """The bot's pickup order ended `not found` at `spot`."""
+        self._held.pop(key, None)
+        self._spots.setdefault(key, []).append((np.asarray(spot, np.float64), now))
+
+    def done(self, key: tuple[int, int, int]) -> None:
+        """The bot's pickup order ended with the pickup done."""
+        self._held.pop(key, None)
+
+    def saw_items(self, team: int, visible: Any, item_pos: Any) -> None:
+        """Every bot of `team` saw the items `visible` (R x L x capacity) at `item_pos` (R x capacity x 3). Only the
+        bots that hold a `not found` spot are looked at, so a tick with none costs nothing."""
+        for key in [k for k, v in self._spots.items() if k[0] == team and v]:
+            _, r, i = key
+            self.saw(key, item_pos[r][np.asarray(visible)[r, i]])
+
+    def saw(self, key: tuple[int, int, int], item_points: Any) -> None:
+        """The bot saw items at `item_points` (K x 3): an unmatched spot near one is no longer an empty spot."""
+        points = np.asarray(item_points, np.float64).reshape(-1, 3)
+        if points.size and key in self._spots:
+            spots = self._spots[key]
+            gap = np.linalg.norm(points[None, :, :] - np.stack([s for s, _ in spots])[:, None, :], axis=-1)
+            self._spots[key] = [
+                spot for spot, near in zip(spots, (gap <= self.radius).any(axis=1), strict=True) if not near
+            ]

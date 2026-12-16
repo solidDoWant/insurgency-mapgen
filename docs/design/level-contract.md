@@ -15,7 +15,7 @@ The contract replaces these behaviours:
 - Nothing from level 2 sets the urgency of level 1. No goal status goes up.
 - `sees_enemy` is a latch. `seen_enemy` is set at the first sight in the round and never cleared. It holds no position.
 - `_allowed_utility` checks the true item count of each bot.
-- `jaxdrops.py` turns the held gun and the grenades of a dead bot into items at the death position. A pickup takes the item the use search finds from the eye and view. A grenade item has a count and a kind. With `Features.drops` on, the engagement hook (`JaxEngagement`) plays the drops and the pickups: the use press is `use_press` in the core state, the view is level 0's view after the turn limits, and an item hidden from the eye by the area sight test is not found. No stage turns `drops` on yet.
+- `jaxdrops.py` turns the held gun and the grenades of a dead bot into items at the death position. A pickup takes the item the use search finds from the eye and view. A grenade item has a count and a kind. With `Features.drops` on, the engagement hook (`JaxEngagement`) plays the drops and the pickups: the use press is `use_press` in the core state, the view is level 0's view after the turn limits, and an item hidden from the eye by the area sight test is not found. The level-1 respawn stage and every level-2 stage turn `drops` on in their tables, but an environment plays drops only with its `contract` switch, so every config without it gives the same output as before. A level-2 stage with the contract on needs `guns`. Level 1 feeds each bot's item memory with the items it sees by the area sight table of the explosives hook, the eye's line through smoke and flash blindness included (`Level1Env._sees_points`); a stage without explosives uses the area table alone.
 
 ## 1. The order: level 2 to level 1
 
@@ -183,6 +183,7 @@ The distribution is not measured yet. The switch stays off until it is, and no p
 ### 4.4 Rewards and stages
 
 - Level 1 gets no reward for a pickup. Level 0 is graded only on carrying out the order.
+- With the contract on, the exam of a stage with drops reports `repeated_pickups` (`mapgen.sim.level1pickup`): `orders` is the number of pickup orders the learner's bots gave, and `repeated` is how many were within the search radius of the same bot's `not found` spot, at most 30 s after it, with no sighting of an item there since. No pass rule reads it. A stage with drops off reports only `not_measured`.
 - `drops` is off in L1 1v1 and L1 many-v-many. It is on in L1 many-v-many with respawns, and `drop_settle` joins there once it is measured. Level 0 passes the exam of its pickup order first, in a level-0 stage with `drops` on. `drops` is on in every level-2 stage from L2-a, to match the frozen level 1.
 
 ## 5. Rewards and urgency

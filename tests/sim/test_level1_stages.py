@@ -32,7 +32,9 @@ def test_many_v_many_stage_adds_only_teammates() -> None:
 
 
 def test_respawn_stage_adds_respawns_and_class_mix_but_no_counterattacks() -> None:
-    expected = Features(**{**_BASE.__dict__, "teammates": True, "respawns": True, "loadout_variety": True})
+    expected = Features(
+        **{**_BASE.__dict__, "teammates": True, "respawns": True, "loadout_variety": True, "drops": True}
+    )
     assert _features("level1-3-many-v-many-respawns") == expected
 
 
@@ -43,6 +45,7 @@ def test_fire_stage_is_the_respawn_stage_with_fire_switched_on() -> None:
             "teammates": True,
             "respawns": True,
             "loadout_variety": True,
+            "drops": True,
             "explosives": ExplosiveFeatures(frag=True, smoke=True, launcher=False, fire=True),
         }
     )
