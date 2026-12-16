@@ -1835,9 +1835,12 @@ class Level1Env:
         )
         return seen & self._clear_of_smoke_and_flash(world["where"])
 
-    def _clear_of_smoke_and_flash(self, where: Any) -> Any:
+    def _clear_of_smoke_and_flash(self, where: Any, *, cloud_on_point_hides: bool = True) -> Any:
         """R x A x C: the observer's eye can see the grenade through the smoke clouds up and its flash blindness, by
-        the rules of the core's lines of sight (a blinded agent detects with the chance `1 - strength`)."""
+        the rules of the core's lines of sight (a blinded agent detects with the chance `1 - strength`).
+        With `cloud_on_point_hides` False, a cloud that holds the point itself (its centre is within the smoke
+        radius of the point) does not hide it: a fire is seen under the cloud that lands on it, because the cloud
+        sits above the ground. Clouds between the eye and such a point hide it as before."""
         state, tick = self.batch.state, int(self.batch.tick)
         agents = np.asarray(state["alive"]).shape[1]
         clear = np.ones((*np.asarray(state["alive"]).shape, where.shape[1]), bool)
@@ -1848,15 +1851,23 @@ class Level1Env:
             )
             for r in range(clear.shape[0]):
                 points = np.concatenate([eyes[r], where[r]], axis=0)
-                blocked = smoke_blocks(
-                    np,
-                    points,
-                    np.asarray(state["smoke_center"])[r],
-                    np.asarray(state["smoke_until"])[r],
-                    radius=radius,
-                    tick=tick,
-                )
-                clear[r] &= ~blocked[:agents, agents:]
+                centers, until = np.asarray(state["smoke_center"])[r], np.asarray(state["smoke_until"])[r]
+                if cloud_on_point_hides:
+                    blocked = smoke_blocks(np, points, centers, until, radius=radius, tick=tick)
+                    clear[r] &= ~blocked[:agents, agents:]
+                    continue
+                for c in range(where.shape[1]):
+                    covers = ((centers - where[r, c]) ** 2).sum(-1) <= radius**2
+                    open_until = np.where(covers, 0, until)
+                    through = smoke_blocks(
+                        np,
+                        np.concatenate([eyes[r], where[r, c : c + 1]]),
+                        centers,
+                        open_until,
+                        radius=radius,
+                        tick=tick,
+                    )
+                    clear[r, :, c] &= ~through[:agents, agents]
         if "blind_peak" in state:
             strength = blind_strength(
                 np,
@@ -2025,7 +2036,7 @@ class Level1Env:
         area = np.asarray(self.batch.state["area_index"])[:, players]
         target = np.asarray(point_area)
         area_sees = sight[area[:, :, None], target[:, None, :]] | (area[:, :, None] == target[:, None, :])
-        clear = self._clear_of_smoke_and_flash(np.asarray(points))[:, players]
+        clear = self._clear_of_smoke_and_flash(np.asarray(points), cloud_on_point_hides=False)[:, players]
         return area_sees & clear
 
     def _fire_memory(self, team: int, looking: Any, start: Any, burning: Any, tick: int) -> tuple[Any, Any]:

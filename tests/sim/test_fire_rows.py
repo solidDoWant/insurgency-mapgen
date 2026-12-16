@@ -10,7 +10,15 @@ import numpy as np
 import pytest
 
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.explosive_use import FIRE, FIRE_KINDS, INCENDIARY, ExplosiveFeatures, ticks
+from mapgen.sim.explosive_use import (
+    DEFAULT_SMOKE_RADIUS,
+    EYE_HEIGHT,
+    FIRE,
+    FIRE_KINDS,
+    INCENDIARY,
+    ExplosiveFeatures,
+    ticks,
+)
 from mapgen.sim.fire import FireValues
 from mapgen.sim.level1env import Level1Config, Level1Env, Level1EnvError
 from mapgen.sim.level1learned import flat_input
@@ -171,20 +179,41 @@ def test_two_fires_with_the_same_first_sight_read_the_same_whatever_their_start(
         assert np.asarray(getattr(a, field)).tobytes() == np.asarray(getattr(b, field)).tobytes(), field
 
 
+def _cloud(env: Level1Env, offset: float) -> None:
+    """A cloud, up for 100 more ticks, `offset` units in front of the first learner of every round, at the height
+    a thrown smoke grenade makes it."""
+    state = env.batch.state
+    centre = np.asarray(state["smoke_center"]).copy()
+    centre[:, 0] = np.asarray(state["positions"])[:, 0] + np.array([offset, 0.0, EYE_HEIGHT], np.float32)
+    until = np.asarray(state["smoke_until"]).copy()
+    until[:, 0] = int(env.batch.tick) + 100
+    state["smoke_center"], state["smoke_until"] = jnp.asarray(centre), jnp.asarray(until)
+
+
 def test_smoke_between_the_learner_and_the_fire_hides_it_but_it_is_still_heard() -> None:
     clear, smoked = _env(), _env()
     for env in (clear, smoked):
-        _light(env, (300.0, 0.0, 0.0))
-    state = smoked.batch.state
-    centre = np.asarray(state["smoke_center"]).copy()
-    centre[:, 0] = np.asarray(state["positions"])[:, 0] + np.array([150.0, 0.0, 0.0], np.float32)
-    until = np.asarray(state["smoke_until"]).copy()
-    until[:, 0] = int(smoked.batch.tick) + 100
-    state["smoke_center"], state["smoke_until"] = jnp.asarray(centre), jnp.asarray(until)
+        _light(env, (600.0, 0.0, 0.0))
+    _cloud(smoked, 150.0)
     assert np.asarray(clear.observation().flame_seen_known)[:, 0, 0].all()
     through = smoked.observation()
     assert not np.asarray(through.flame_seen_known)[:, 0].any()
     assert np.asarray(through.flame_heard_known)[:, 0, 0].all()
+
+
+def test_a_cloud_landed_on_the_fire_does_not_hide_it() -> None:
+    env = _env()
+    _light(env, (300.0, 0.0, 0.0))
+    _cloud(env, 300.0)
+    assert np.asarray(env.observation().flame_seen_known)[:, 0, 0].all()
+
+
+def test_a_cloud_just_outside_the_fire_that_the_sight_line_crosses_hides_it() -> None:
+    env = _env()
+    _light(env, (300.0, 0.0, 0.0))
+    # 300 units off the centre of the cloud, the fire is just outside its radius, and the line to it crosses the cloud.
+    _cloud(env, 300.0 - (DEFAULT_SMOKE_RADIUS + 20.0))
+    assert not np.asarray(env.observation().flame_seen_known)[:, 0].any()
 
 
 def test_a_learner_blinded_by_a_fresh_flash_does_not_see_the_fire() -> None:
