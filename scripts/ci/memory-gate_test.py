@@ -65,8 +65,10 @@ class MemoryGate(unittest.TestCase):
 
     def test_unit_goes_before_a_longer_and_bigger_waiting_stage(self) -> None:
         # Budget is 800 MiB: unit (300) and long (600) do not fit together; long runs longer but unit goes first.
-        long = self.launch("long", 600, seconds=900)
-        unit = self.launch("unit", 300, seconds=10)
+        # A long settle gives the second gate process time to register on a loaded node, so the order
+        # does not depend on how fast each process starts.
+        long = self.launch("long", 600, seconds=900, settle="6")
+        unit = self.launch("unit", 300, seconds=10, settle="6")
         for p in (long, unit):
             p.communicate(timeout=60)
         self.assertEqual(self.events(), ["start unit", "end unit", "start long", "end long"])
