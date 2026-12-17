@@ -16,7 +16,10 @@ import unittest
 SCRIPT = pathlib.Path(__file__).resolve().parent / "memory-gate.sh"
 
 # Each fake stage logs its start and end with a timestamp-free counter, so the order is exact.
-BODY = 'echo "start $0" >>"$LOG"; sleep "${NAP:-1}"; echo "end $0" >>"$LOG"'
+BODY = (
+    'echo "start $0" >>"$LOG"; while [ -n "${HOLD:-}" ] && [ "$0" = hold ] && [ ! -e "$HOLD" ]; do sleep 0.05; done; '
+    'sleep "${NAP:-1}"; echo "end $0" >>"$LOG"'
+)
 
 
 def descendants(pid: int) -> list[int]:
@@ -84,43 +87,60 @@ class MemoryGate(unittest.TestCase):
         self.addCleanup(stop, process)
         return process
 
+    def without_hold(self) -> list[str]:
+        return [e for e in self.events() if not e.endswith(" hold")]
+
     def events(self) -> list[str]:
         return self.log.read_text().split("\n")[:-1]
 
+    def launch_waiting_together(self, stages: list[tuple[str, int, int]]) -> list[subprocess.Popen[str]]:
+        """Start `(label, MiB, seconds)` stages so all of them are waiting at the same moment, whatever the
+        speed of the machine: a `hold` stage takes the whole budget until every other stage has registered."""
+        release = self.dir / "release"
+        os.environ["HOLD"] = str(release)
+        try:
+            hold = self.launch("hold", 800, settle="0")
+            deadline = time.monotonic() + 30
+            while not (self.dir / "gate" / "run.hold").exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            launched = [self.launch(label, mib, settle="0", seconds=secs) for label, mib, secs in stages]
+            while time.monotonic() < deadline:
+                if all((self.dir / "gate" / f"wait.{label}").exists() for label, _, _ in stages):
+                    break
+                time.sleep(0.05)
+        finally:
+            del os.environ["HOLD"]
+        release.touch()
+        hold.communicate(timeout=60)
+        return launched
+
     def test_stages_over_the_budget_run_in_sequence_biggest_first(self) -> None:
         # Budget is 800 MiB: 500 and 400 together do not fit.
-        small = self.launch("small", 400)
-        big = self.launch("big", 500)
+        small, big = self.launch_waiting_together([("small", 400, 100), ("big", 500, 100)])
         for p in (small, big):
             p.communicate(timeout=60)
-        self.assertEqual(self.events(), ["start big", "end big", "start small", "end small"])
+        self.assertEqual(self.without_hold(), ["start big", "end big", "start small", "end small"])
 
     def test_the_stage_with_more_memory_times_seconds_goes_first_even_when_smaller(self) -> None:
         # Budget is 800 MiB: 500 and 400 together do not fit; 400 MiB for 900 s outweighs 500 MiB for 100 s.
-        # A long settle keeps the order independent of how fast each gate process starts on a loaded node.
-        big = self.launch("big", 500, seconds=100, settle="4")
-        long = self.launch("long", 400, seconds=900, settle="4")
+        big, long = self.launch_waiting_together([("big", 500, 100), ("long", 400, 900)])
         for p in (big, long):
             p.communicate(timeout=60)
-        self.assertEqual(self.events(), ["start long", "end long", "start big", "end big"])
+        self.assertEqual(self.without_hold(), ["start long", "end long", "start big", "end big"])
 
     def test_unit_goes_before_a_longer_and_bigger_waiting_stage(self) -> None:
         # Budget is 800 MiB: unit (300) and long (600) do not fit together; long runs longer but unit goes first.
-        # A long settle gives the second gate process time to register on a loaded node, so the order
-        # does not depend on how fast each process starts.
-        long = self.launch("long", 600, seconds=900, settle="6")
-        unit = self.launch("unit", 300, seconds=10, settle="6")
+        long, unit = self.launch_waiting_together([("long", 600, 900), ("unit", 300, 10)])
         for p in (long, unit):
             p.communicate(timeout=60)
-        self.assertEqual(self.events(), ["start unit", "end unit", "start long", "end long"])
+        self.assertEqual(self.without_hold(), ["start unit", "end unit", "start long", "end long"])
 
     def test_unit_goes_before_a_bigger_waiting_stage(self) -> None:
         # Budget is 800 MiB: unit (300) and big (600) do not fit together; big is bigger but unit goes first.
-        big = self.launch("big", 600)
-        unit = self.launch("unit", 300)
+        big, unit = self.launch_waiting_together([("big", 600, 100), ("unit", 300, 100)])
         for p in (big, unit):
             p.communicate(timeout=60)
-        self.assertEqual(self.events(), ["start unit", "end unit", "start big", "end big"])
+        self.assertEqual(self.without_hold(), ["start unit", "end unit", "start big", "end big"])
 
     def test_stages_that_fit_together_run_together(self) -> None:
         a = self.launch("a", 300)
