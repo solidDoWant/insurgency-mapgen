@@ -354,14 +354,11 @@ def test_a_field_one_stage_leaves_off_is_named_when_the_stages_cannot_mix() -> N
         mix_episodes(own, [Bare(_config(MOVEMENT_WEIGHTS, orders=True))], 0.25, jax.random.key(3))
 
 
-
 def _plays_its_maps(state: Level0State, maps: tuple[Any, ...]) -> bool:
     """Whether the batch's map tables hold `maps` in order and each episode's route starts on an area centre of
     the map its `map_id` names."""
     centers = np.asarray(state.centers)
-    held = all(
-        np.allclose(centers[i][: len(m.centers)], np.asarray(m.centers, np.float32)) for i, m in enumerate(maps)
-    )
+    held = all(np.allclose(centers[i][: len(m.centers)], np.asarray(m.centers, np.float32)) for i, m in enumerate(maps))
     starts = np.asarray(state.route)[:, 0]
     ids = np.asarray(state.map_id)
     return held and all(
