@@ -113,6 +113,33 @@ def free_compiled_loops() -> Iterator[None]:
     _release_compiled_loops()
 
 
+# A test process over this many MiB of resident memory after a test drops its compiled loops at once, not at the end
+# of the module. Modules of many tests that each compile their own loops (parametrized policies, stages, maps) grew a
+# CI stage's single test process from 0.6 GiB to over 4 GiB before the module ended. 0 turns it off.
+RELEASE_OVER_MIB = int(os.environ.get("MAPGEN_TEST_RELEASE_OVER_MIB", "1536"))
+
+
+def _resident_mib() -> int:
+    """The resident memory of this process in MiB, or 0 where /proc is missing."""
+    try:
+        pages = int(Path("/proc/self/statm").read_text(encoding="ascii").split()[1])
+    except OSError:
+        return 0
+    return pages * os.sysconf("SC_PAGE_SIZE") // (1 << 20)
+
+
+@pytest.fixture(autouse=True)
+def free_compiled_loops_over_budget() -> Iterator[None]:
+    """Drop the compiled JAX loops after a test that leaves the process over `RELEASE_OVER_MIB`.
+
+    The next test of the module then loads its compiles from JAX's on-disk cache and traces them again (about 10 s
+    for each release in a simulator module); a module that stays under the limit keeps its loops until it ends.
+    """
+    yield
+    if RELEASE_OVER_MIB > 0 and _resident_mib() > RELEASE_OVER_MIB:
+        _release_compiled_loops()
+
+
 @pytest.fixture
 def free_compiled_loops_each_test() -> Iterator[None]:
     """Drop the compiled JAX loops after every test of a module that opts in.
