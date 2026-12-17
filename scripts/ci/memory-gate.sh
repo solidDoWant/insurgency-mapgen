@@ -169,8 +169,10 @@ live() {
 }
 
 lock="$dir/lock"
+# Fails when the gate directory is gone (the run's tree is being removed): no lock can ever be taken then.
 take_lock() {
 	until mkdir "$lock" 2>/dev/null; do
+		[ -d "$dir" ] || return 1
 		# A lock held for over 10 s was left by a killed stage.
 		if [ "$(($(date +%s) - $(stat -c %Y "$lock" 2>/dev/null || date +%s)))" -gt 10 ]; then
 			rmdir "$lock" 2>/dev/null
@@ -187,7 +189,10 @@ started=$SECONDS
 last_log=$SECONDS
 log_every=${MEMORY_GATE_LOG_EVERY:-60}
 while true; do
-	take_lock
+	if ! take_lock; then
+		echo "::: memory gate: $label starts ungated: the gate directory $dir is gone" >&2
+		break
+	fi
 	running_list=$(live run)
 	running=$(printf '%s\n' "$running_list" | awk '{ s += $1 } END { print s + 0 }')
 	# Waiting stages that go before this one and are about to start (they fit now, or the pod is empty).
@@ -218,14 +223,16 @@ while true; do
 done
 # The seconds spent waiting, for the stage's table line (MEMORY_GATE_WAITED_FILE), so a slow stage can be told from a queued one.
 [ -z "${MEMORY_GATE_WAITED_FILE:-}" ] || echo "$((SECONDS - started))" >"$MEMORY_GATE_WAITED_FILE" 2>/dev/null || true
-echo "::: memory plan of $label: expected $mine MiB, budget $budget MiB, running $running MiB, waited $((SECONDS - started)) s, planned run $mysecs s" >&2
+echo "::: memory plan of $label: expected $mine MiB, budget $budget MiB, running ${running:-0} MiB, waited $((SECONDS - started)) s, planned run $mysecs s" >&2
 
+# The heartbeat ends with the gate, even when the gate is killed without its EXIT trap, and holds none of
+# the gate's output: a caller that reads the gate's output to its end would otherwise wait for it.
 (
-	while true; do
+	while kill -0 "$$" 2>/dev/null; do
 		sleep 5
-		touch "$dir/run.$label"
+		touch "$dir/run.$label" 2>/dev/null
 	done
-) &
+) </dev/null >/dev/null 2>&1 &
 beat=$!
 # shellcheck disable=SC2329  # runs from the EXIT trap
 release() {
