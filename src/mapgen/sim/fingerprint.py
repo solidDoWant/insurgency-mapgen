@@ -122,6 +122,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
                 fire_mode=config.fire_mode,
                 health=config.falling and not config.orders,
                 armour_seen=config.armour_seen,
+                own_armour=config.own_armour,
             ),
             "senses": config.senses,
             "weapon_lowering": config.weapon_lowering,
@@ -136,6 +137,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             **({"fire_mode": True} if config.fire_mode else {}),
             # And the armour read off the target.
             **({"armour_seen": True} if config.armour_seen else {}),
+            # And the bot's own armour class.
+            **({"own_armour": True} if config.own_armour else {}),
             # And the health input (an order run reads none, so falling leaves its layout as it was).
             **({"falling": True} if config.falling and not config.orders else {}),
         },

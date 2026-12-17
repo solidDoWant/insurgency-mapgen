@@ -85,6 +85,8 @@ LEVEL0: Final[dict[str, Source]] = {
     # factors) of the class read, misread more often with range, and never the target's ammo. The misread curve is
     # interim (`level0loadout.MISREAD_CURVE`).
     "armour_seen": P,
+    # The armour class the bot wears itself (`level0loadout.ARMOUR_CLASSES`), one-hot: it knows what it put on.
+    "own_armour": OWN,
     # The level-0 command's weight of time against risk: level 1 sets it, as it sets the route.
     "urgency": K,
     # The level-0 order: level 1 gives it, as it gives the route.
