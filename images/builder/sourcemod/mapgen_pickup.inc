@@ -1322,27 +1322,27 @@ void LauncherAddTries()
     }
 }
 
-// Whether a try of `variant` has its target at the try's distance ahead of the station.
-bool LauncherTargetAhead(int variant)
+// Whether a try of `tryKind` has its target at the try's distance ahead of the station.
+bool LauncherTargetAhead(int tryKind)
 {
-    return variant == LAUNCHER_PUPPET || variant == LAUNCHER_FLIGHT || variant == LAUNCHER_PUPPET_ENEMY;
+    return tryKind == LAUNCHER_PUPPET || tryKind == LAUNCHER_FLIGHT || tryKind == LAUNCHER_PUPPET_ENEMY;
 }
 
-// Whether a try of `variant` is a spread try (a level shot at a wall 2000 units ahead).
-bool LauncherSpreadVariant(int variant)
+// Whether a try of `tryKind` is a spread try (a level shot at a wall 2000 units ahead).
+bool LauncherSpreadVariant(int tryKind)
 {
-    return (variant >= LAUNCHER_SPREAD_STILL && variant <= LAUNCHER_SPREAD_MOVE) || variant >= LAUNCHER_AIMED_STILL;
+    return (tryKind >= LAUNCHER_SPREAD_STILL && tryKind <= LAUNCHER_SPREAD_MOVE) || tryKind >= LAUNCHER_AIMED_STILL;
 }
 
-// Whether a try of `variant` holds the aim button, and whether it strafes.
-bool LauncherAimedVariant(int variant)
+// Whether a try of `tryKind` holds the aim button, and whether it strafes.
+bool LauncherAimedVariant(int tryKind)
 {
-    return variant == LAUNCHER_AIMED_STILL || variant == LAUNCHER_AIMED_MOVE;
+    return tryKind == LAUNCHER_AIMED_STILL || tryKind == LAUNCHER_AIMED_MOVE;
 }
 
-bool LauncherMovingVariant(int variant)
+bool LauncherMovingVariant(int tryKind)
 {
-    return variant == LAUNCHER_SPREAD_MOVE || variant == LAUNCHER_AIMED_MOVE;
+    return tryKind == LAUNCHER_SPREAD_MOVE || tryKind == LAUNCHER_AIMED_MOVE;
 }
 
 // A living puppet on the other team than `client`, or 0 when there is none.
