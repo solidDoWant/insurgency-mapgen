@@ -148,6 +148,7 @@ def mixed(
         catalogue = gun_tables(guns)
         start = {k: jnp.asarray(v) for k, v in gun_state(guns, catalogue, 1, bursting=True).items()}
         switch = jnp.asarray([0.0, *(launcher_values(row)["switch_time"] for row in rows)], jnp.float32)
+        switch_out = jnp.asarray([0.0, *(launcher_values(row)["switch_out_time"] for row in rows)], jnp.float32)
     k_use, k_row = jax.random.split(key)
     use = jax.random.uniform(k_use, (batch,)) < share
     pick = jnp.where(use, 1 + jax.random.randint(k_row, (batch,), 0, len(rows)), 0)
@@ -162,6 +163,7 @@ def mixed(
         "out": jnp.ones((batch, 1), jnp.bool_),
         "armed": armed,
         "switch_seconds": seconds,
+        "switch_out_seconds": switch_out[pick][:, None],
         "switch_left": seconds,
     }
     arming = jnp.asarray([0.0, *(launcher_values(row)["arming_distance"] for row in rows)], jnp.float32)
