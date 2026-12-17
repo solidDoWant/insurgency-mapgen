@@ -268,6 +268,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             if config.live_grenades and config.stage.features.explosives.launcher
             else None,
             "respawn_lives": config.respawn_lives,
+            # The armour one-hots join the input with the switch on.
+            **({"armour_classes": True} if config.armour_classes else {}),
             # Which kit-block columns the simulator plays: per-weapon work that plays more of them changes this.
             "kit_stats": {
                 "kit": weapon_stats.kit_fingerprint(weapon_stats.load()),

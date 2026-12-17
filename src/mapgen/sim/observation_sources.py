@@ -204,6 +204,9 @@ LEVEL1: Final[dict[str, Source]] = {
     # gives a place, not a kit), from `weapon_stats.played_kit_vectors`.
     "own_kit": OWN,
     "enemy_kit": M,
+    # The armour class the bot wears, and the class of each enemy it saw itself (one-hot, all 0 for an unseen one).
+    "own_armour": OWN,
+    "enemy_armour": M,
     # Reserved columns of the contract switch, all 0 for now. A teammate's velocity is seen, else told after the
     # share delay; its goal, class and kit come over the team channel. The rest is the bot's own:
     # the allowed items are what the class gives, the resupply timer, budget and pending flag its own

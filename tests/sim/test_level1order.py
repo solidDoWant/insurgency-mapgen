@@ -266,7 +266,7 @@ def test_a_stage_with_a_fixed_urgency_builds_its_tasks_with_it(urgency: float) -
     assert [t.urgency for t in tasks] == [urgency, urgency]
     _, tasks, _ = setup_inputs([_region_map()], config, 1, 5)
     assert [t.urgency for t in tasks] == [urgency, urgency]
-    assert settings_of({"task_urgency": urgency})[0].task_urgency == urgency
+    assert settings_of({"kit_stats": True, "task_urgency": urgency})[0].task_urgency == urgency
 
 
 def test_a_stage_without_a_fixed_urgency_samples_it() -> None:

@@ -50,6 +50,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import firesight, weapon_stats
 from mapgen.sim import grenadeperception as grenades
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
+from mapgen.sim.armour import armour_factor
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.core import TICK, AgentSpec
@@ -114,7 +115,7 @@ from mapgen.sim.level0hook import (
     scripted_level0,
     under_order_rules,
 )
-from mapgen.sim.level0loadout import ARMOUR_CLASSES
+from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS
 from mapgen.sim.level0order import PICKUP_DONE, PICKUP_NOT_FOUND
 from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
@@ -202,6 +203,8 @@ SETTING_NAMES: Final = (
     "wave_dpr_defenders",
 )
 SCRIPTED_URGENCY: Final = 0.5
+# The damage factor of each armour class (`mapgen.sim.armour.armour_factor`).
+ARMOUR_FACTORS: Final = tuple(armour_factor(item) for item in ARMOUR_ITEMS)
 Opponents = Literal["passive", "shooting", "goals"]
 
 
@@ -285,6 +288,12 @@ class Level1Config:
     # are filled, the rest are 0. An enemy's kit is known only once the learner itself saw that enemy; a teammate's
     # callout does not tell it. Off: both are None and nothing changes.
     kit_stats: bool = False
+    # The armour switch (needs `combat`): each bot wears an armour class (none, light or heavy) drawn for each episode
+    # from the seed. The class scales the damage the bot takes, the bot reads its own class as a one-hot
+    # (`Observation.own_armour`), and reads the class of an enemy (`enemy_armour`) once it has seen that enemy itself,
+    # as a player can tell the class from the model. A teammate's callout does not tell it. Off: both are None, the
+    # kit reports say no armour and nothing changes.
+    armour_classes: bool = False
     # The seconds an order of level 1 takes to reach level 0 (the measured live delay). It takes effect at the
     # first level-0 step at or after the delay (`mapgen.sim.level0hook.latency_steps`): one step at the default.
     order_latency: float = 0.0625
@@ -308,6 +317,8 @@ class Level1Config:
             raise Level1EnvError("bullet damage needs combat")
         if self.kit_stats and not self.combat:
             raise Level1EnvError("the kit blocks need combat: without it no bot plays a gun")
+        if self.armour_classes and not self.combat:
+            raise Level1EnvError("the armour classes need combat: without it no bot takes damage")
         if self.level0_state and not self.heads:
             raise Level1EnvError("the level-0 state needs the heads switch")
         if self.area_rows < 0:
@@ -606,6 +617,11 @@ class Observation(NamedTuple):
     # Never a weapon name or index.
     own_kit: Any = None
     enemy_kit: Any = None
+    # With `Level1Config.armour_classes` (else None): R x L x `ARMOUR_CLASSES`, each learner's own armour class as a
+    # one-hot, and R x L x E x `ARMOUR_CLASSES`, the class of each enemy slot once the learner itself has seen that
+    # enemy (all 0 for an enemy not seen: no class is known).
+    own_armour: Any = None
+    enemy_armour: Any = None
     # With `Level1Config.contract` (else None), reserved at their final width (`mapgen.sim.level1contract`) and 0
     # until the parts that fill them exist. R x L x L (x 3, x width): each teammate's velocity and next waypoint,
     # seen or told after the share delay, with a known flag (0: no report yet) and the report's
@@ -685,6 +701,7 @@ class OwnState(NamedTuple):
     magazine_capacity: Any = None
     area_offset: Any = None
     own_kit: Any = None  # with `Level1Config.kit_stats`, else None
+    own_armour: Any = None  # with `Level1Config.armour_classes`, else None
     # With `Level1Config.level0_state` (else None): the learners' own level-0 state, the fields of the same names in
     # `Observation` (`mapgen.sim.level1own.OwnLevel0`).
     own_speed: Any = None
@@ -761,6 +778,7 @@ class Memory(NamedTuple):
     enemy_event_known: Any
     enemy_shot_count: Any
     enemy_kit: Any = None  # with `Level1Config.kit_stats`, else None: the kits of the enemies it saw itself
+    enemy_armour: Any = None  # with `Level1Config.armour_classes`, else None: the classes of the enemies it saw
     # With `Level1Config.contract` (else None): the item slots of `Observation` (all but `item_in_sight`).
     item_known: Any = None
     item_position: Any = None
@@ -908,6 +926,8 @@ def observe(knowledge: Knowledge) -> Observation:
         grenade_heard_known=seen.grenade_heard_known,
         own_kit=own.own_kit,
         enemy_kit=memory.enemy_kit,
+        own_armour=own.own_armour,
+        enemy_armour=memory.enemy_armour,
         ally_velocity=team.ally_velocity,
         ally_known=team.ally_known,
         ally_report_age=team.ally_report_age,
@@ -1217,6 +1237,14 @@ class Level1Env:
             if config.kit_stats and guns is not None
             else None
         )
+        # R x A: the armour class (an index into `ARMOUR_CLASSES`) each agent wears in each episode.
+        self.armour_class: np.ndarray[Any, Any] | None = (
+            np.random.default_rng(np.random.SeedSequence([seed, 6])).integers(
+                0, len(ARMOUR_CLASSES), (config.rounds, len(agents))
+            )
+            if config.armour_classes
+            else None
+        )
         reactions = [k.reaction_time for k in self.episode.knobs[: self.learners]]
         reactions += [k.reaction_time for k in self.episode.knobs[self.learners : len(agents)]]
         self._engagement = JaxEngagement(
@@ -1228,6 +1256,7 @@ class Level1Env:
             team_kill_credit=config.combat,
             count_rounds=level0 is not None,
             drops=drops,
+            armour_rounds=None if self.armour_class is None else np.asarray(ARMOUR_FACTORS)[self.armour_class],
         )
         hooks.append(self._engagement)
         self._areas = area_features(self.sim_map) if config.area_rows > 0 else None
@@ -1494,6 +1523,7 @@ class Level1Env:
                 **self._health_reading(players, alive),
                 **heads,
                 **self._own_kit(players, rounds),
+                **self._own_armour(players),
                 **own_flames,
                 **{n: reserved[n] for n in OWN_RESERVED if n in reserved},
                 **(self._order_reading(team, players, position) if self.config.contract else {}),
@@ -1514,6 +1544,7 @@ class Level1Env:
                 area_features=rows["area_features"],
                 **self._event_reading(team, remembered["order"]),
                 **self._enemy_kit(remembered),
+                **self._enemy_armour(remembered),
                 **items,
             ),
             team=TeamChannels(
@@ -1566,7 +1597,7 @@ class Level1Env:
             stats = kit_stats(
                 counts[:, p],
                 [ENGAGEMENT_CLASSES.index(ENGAGEMENT_CLASS[self._weapons[i]]) for i in p],
-                [ARMOUR_CLASSES.index("none")] * len(p),
+                [ARMOUR_CLASSES.index("none")] * len(p) if self.armour_class is None else self.armour_class[:, p],
             )
             reports.send(self.time, stats, spawned[:, p], resupplied[:, p], self.config.report_drop)
 
@@ -2353,6 +2384,23 @@ class Level1Env:
         kits = self._kits[np.asarray(remembered["enemies"])[order]]
         blocks = np.where(seen[..., None], kits, weapon_stats.unknown_kit())
         return {"enemy_kit": jnp.asarray(blocks.astype(np.float32))}
+
+    def _own_armour(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """R x L x `ARMOUR_CLASSES`: the one-hot class each of `players` wears; nothing without `armour_classes`."""
+        if self.armour_class is None:
+            return {}
+        return {"own_armour": jnp.asarray(np.eye(len(ARMOUR_CLASSES), dtype=np.float32)[self.armour_class[:, players]])}
+
+    def _enemy_armour(self, remembered: Mapping[str, Any]) -> dict[str, Any]:
+        """R x L x E x `ARMOUR_CLASSES`: the one-hot class of each enemy slot, set only for an enemy the player itself
+        saw; nothing without `armour_classes`."""
+        if self.armour_class is None:
+            return {}
+        order, seen = np.asarray(remembered["order"]), np.asarray(remembered["own_seen"])
+        enemies = np.asarray(remembered["enemies"])[order]
+        classes = np.take_along_axis(self.armour_class[:, None, :], enemies, axis=-1)
+        hot = np.eye(len(ARMOUR_CLASSES), dtype=np.float32)[classes] * seen[..., None]
+        return {"enemy_armour": jnp.asarray(hot)}
 
     def _remembered_cover(self, players: Any, where: Any, cover: Concealment, now: int) -> Any:
         """R x P x E: the depth of cover from each player's eye to the place of each of its enemy slots."""

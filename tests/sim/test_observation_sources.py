@@ -114,7 +114,8 @@ def test_a_dead_enemy_moves_no_callout_and_the_enemy_count_is_absent_with_team_c
 def test_no_observation_field_carries_an_enemys_health_or_ammo(name: str) -> None:
     observation, _ = REGISTRIES[name]
     for field in observation._fields:
-        if field.startswith(("enemy", "target", "ally")):
+        # A player tells an enemy's armour class from its model, so the class of an enemy seen is allowed.
+        if field.startswith(("enemy", "target", "ally")) and field != "enemy_armour":
             assert not any(word in field for word in ("health", "ammo", "armour", "armor", "magazine")), field
 
 

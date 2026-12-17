@@ -139,6 +139,10 @@ def flat_input(obs: Observation) -> Any:
         # scaled to about -1 to 1.
         parts.append(own(obs.own_kit))
         parts.append(own(obs.enemy_kit))
+    if obs.own_armour is not None:
+        # Only with the armour switch on, so the input keeps its width with it off.
+        parts.append(own(obs.own_armour))
+        parts.append(own(obs.enemy_armour))
     if obs.allowed_items is not None:
         # Only with the contract switch on, so the input keeps its width with it off. All 0 until they are filled.
         parts += [own(getattr(obs, name)) for name in level1contract.FIELDS]

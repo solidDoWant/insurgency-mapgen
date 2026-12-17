@@ -35,7 +35,7 @@ from tests.sim.test_level1pinnedlevel0 import _checkpoint
 pytestmark = pytest.mark.xdist_group("level1trainer")
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
-LEVEL1 = {"rounds": 2, "episode_seconds": 1.0, "area_rows": 6}
+LEVEL1 = {"rounds": 2, "episode_seconds": 1.0, "area_rows": 6, "kit_stats": True}
 TRAINER = {
     "seed": 5,
     "iterations": 2,
@@ -96,7 +96,7 @@ def _files(run: Path) -> dict[str, bytes]:
 def _direct(run: Path, config_path: Path) -> None:
     regions = level1run.training_regions(read_config(config_path), 5)
     tables = {id(sim): explosives.build_tables(sim, MESH) for sim, _ in regions}
-    level1 = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=1.0, area_rows=6)
+    level1 = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=1.0, area_rows=6, kit_stats=True)
     config = Level1TrainConfig(
         seed=5,
         iterations=2,
@@ -174,7 +174,7 @@ def test_the_run_writes_the_peak_memory_read_after_the_update(tmp_path: Path, mo
 
 
 def test_a_config_can_turn_the_heads_on() -> None:
-    level1, _ = level1run.settings_of({"heads": True, "urgency": True})
+    level1, _ = level1run.settings_of({"kit_stats": True, "heads": True, "urgency": True})
     assert level1.heads
     assert level1.urgency
 
@@ -393,19 +393,23 @@ def test_a_resumed_run_writes_its_resumed_step_before_the_first_update(
 
 
 def test_the_fire_settings_of_the_level1_mapping_reach_the_environment() -> None:
-    environment, train_settings = level1run.settings_of({"fire_rows": True, "scripted_fire": False, "rounds": 2})
+    environment, train_settings = level1run.settings_of(
+        {"kit_stats": True, "fire_rows": True, "scripted_fire": False, "rounds": 2}
+    )
     assert environment.fire_rows is True
     assert environment.scripted_fire is False
     assert train_settings == Level1TrainConfig()
 
 
 def test_the_level_0_state_setting_of_the_level1_mapping_reaches_the_environment() -> None:
-    environment, _ = level1run.settings_of({"heads": True, "level0_state": True, "rounds": 2})
+    environment, _ = level1run.settings_of({"kit_stats": True, "heads": True, "level0_state": True, "rounds": 2})
     assert environment.level0_state is True
 
 
 def test_the_lives_and_team_count_settings_of_the_level1_mapping_reach_the_environment() -> None:
-    environment, train_settings = level1run.settings_of({"respawn_lives": True, "team_counts": True, "rounds": 2})
+    environment, train_settings = level1run.settings_of(
+        {"kit_stats": True, "respawn_lives": True, "team_counts": True, "rounds": 2}
+    )
     assert environment.respawn_lives is True
     assert environment.team_counts is True
     assert train_settings == Level1TrainConfig()
@@ -530,9 +534,11 @@ def test_the_exam_refuses_a_checkpoint_trained_over_another_level0_than_the_run_
 
 
 def test_the_stage_key_selects_a_level1_stage_and_the_team_sizes_follow() -> None:
-    default, _ = level1run.settings_of({"learners": 3, "opponents_count": 2})
+    default, _ = level1run.settings_of({"kit_stats": True, "learners": 3, "opponents_count": 2})
     assert default.team_sizes() == (1, 1)
-    chosen, _ = level1run.settings_of({"stage": "level1-2-many-v-many", "learners": 3, "opponents_count": 2})
+    chosen, _ = level1run.settings_of(
+        {"kit_stats": True, "stage": "level1-2-many-v-many", "learners": 3, "opponents_count": 2}
+    )
     assert chosen.stage.name == "level1-2-many-v-many"
     assert chosen.team_sizes() == (3, 2)
 
