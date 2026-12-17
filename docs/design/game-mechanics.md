@@ -2716,6 +2716,28 @@ The library gives the formula for the arm time and the explosion time. It does n
 
 The operator measures the empty reload again with no round in the chamber for acr, mp7 and scar. If that measurement shows that the earlier one was a tactical reload, the derived empty reload replaces those cells.
 
+### Audit of the weapon stat-vector columns
+
+Each column of `mapgen.sim.weapon_stats.LAYOUT` has one status. A test (`tests/sim/test_weapon_stat_audit.py`) fails when a column is missing from this table or a listed column no longer exists.
+
+| Status | Meaning |
+|---|---|
+| theater as is | The value is read from the theater as it is. |
+| derived | The value comes from the model-data rules above, within one tick of the measured value. |
+| measured (interim) | The value comes from the measured table, for the cells that the rules do not settle (`MEASURED_CELLS`, and the stand-in weapons of `INTERIM_STAND_INS`). The operator's new measurement replaces it. |
+| placeholder | The column holds a place in the layout and is 0 until the simulator plays the mechanic. No theater value feeds it, so a theater cannot give it a wrong value. |
+
+| Status | Columns |
+|---|---|
+| theater as is | `class_rifle_automatic_fire` `class_rifle_controlled_fire` `class_smg` `class_lmg` `class_sniper_rifle` `class_shotgun` `class_pistol` `class_launcher` (the `weapon_class` key) |
+| theater as is | `damage_chest_none_10` `damage_chest_none_500` `damage_chest_none_1000` `damage_chest_none_2000` `damage_chest_none_4000` `damage_chest_none_8000` `damage_chest_light_10` `damage_chest_light_500` `damage_chest_light_1000` `damage_chest_light_2000` `damage_chest_light_4000` `damage_chest_light_8000` `damage_chest_heavy_10` `damage_chest_heavy_500` `damage_chest_heavy_1000` `damage_chest_heavy_2000` `damage_chest_heavy_4000` `damage_chest_heavy_8000` `damage_head_10` `damage_head_4000` (the ammo damage curve and the gear hit-group factors) |
+| theater as is | `fire_cycle` (from `rounds_per_minute`), `magazine` (`clip_max_rounds`), `spare_magazines` (`clip_default` and the gear `extra_ammo`), `spread` `recoil_vertical_lo` `recoil_vertical_hi` `recoil_lateral_lo` `recoil_lateral_hi` `recoil_aim_punch_lo` `recoil_aim_punch_hi` `recoil_additive_factor` `recoil_rest_rate` `recoil_rest_per_shot` `recoil_rest_delay` `recoil_reset_time` `recoil_crouch_at_200` `recoil_crouch_at_400` `recoil_crouch_at_640` `aimed_zoom` (the recoil, spread and `fov_plr_ironsight` keys) |
+| theater as is | `fire_semi` `fire_full` `chamber` `drop_partial` `cycling_burst_count` `cycling_burst_delay` `projectile_pellets` `cycling_burst` `carriage_underbarrel` (the fire modes, burst keys, `bulletcount` and the upgrade that adds an underbarrel) |
+| derived | `reload_tactical` (all weapons with a view model) |
+| derived | `reload_empty` and `rack` where the model rules give a value (36 of 64 empty reloads, 50 of 78 racks) |
+| measured (interim) | `reload_empty` and `rack` for the cells of `MEASURED_CELLS`, and any column of a weapon that takes its values from a stand-in weapon. See the open cells of the interim table. |
+| placeholder | `projectile_travels` `projectile_muzzle_speed` `projectile_gravity` `payload_blast` `payload_detonate_damage` `payload_detonate_radius` `payload_detonate_penetration_radius` `payload_arming_distance` `payload_dud` `payload_impact_damage` `payload_smoke` `payload_incendiary` `payload_flash` `carriage_switch_to` `carriage_switch_back` `carriage_ammo_shared` `carriage_one_shot` `carriage_reloadable` `carriage_rounds_carried` `cycling_automatic` `cycling_semi` `cycling_bolt` `cycling_pump` `cycling_round_by_round` `cycling_closed_bolt` |
+
 ## Inventory
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
