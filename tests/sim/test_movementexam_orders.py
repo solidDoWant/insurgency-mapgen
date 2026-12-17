@@ -56,10 +56,12 @@ def test_a_policy_that_ignores_the_ordered_speed_and_stance_is_graded_down() -> 
 
 def test_the_time_ratio_is_the_time_over_the_ideal_seconds_of_the_episodes_that_arrived() -> None:
     scores = _sit(_follows_the_order)
-    # A bot that goes as ordered takes about the ideal time to come within reach of the goal, whatever the gait.
-    assert 0.85 <= scores["time_ratio"] <= 1.05
+    # A bot that goes as ordered takes at most about the ideal time to come within reach of the goal, whatever the
+    # gait. The ideal walks the route's area centres, and the order's move point is in the next area, so the bot cuts
+    # the corners and can arrive sooner.
+    assert 0.7 <= scores["time_ratio"] <= 1.05
     for gait in ("stand_walk", "stand_run", "crouch_walk", "crouch_run"):
-        assert 0.85 <= scores[f"time_ratio_{gait}"] <= 1.1
+        assert 0.7 <= scores[f"time_ratio_{gait}"] <= 1.1
     # A walk order met with a run takes under the walk's time.
     assert _sit(_ignores_the_order)["time_ratio_stand_walk"] < 0.75 * scores["time_ratio_stand_walk"]
 
