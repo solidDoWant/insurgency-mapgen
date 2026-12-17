@@ -35,8 +35,13 @@ not-code:
 # On push runs, before any stage: exit 0 means a newer commit is already master's head, so no stage
 # runs and the run ends as skipped (the command's first output line becomes the report text).
 superseded-check: sh scripts/ci/run-superseded.sh "$(git rev-parse HEAD)"
+# Once per run, before any stage starts (docs/dev/ci-fast-lane.md, "Planned once per run"): builds the one
+# Python environment every stage uses read-only, and on a pull request writes every stage's test files at
+# once and skips the stages with none, so no container starts for them. If it fails, the stages do both themselves.
+prepare: ./scripts/ci/prepare.sh
 stages:
-  # Stages run at the same time in one source tree, so each uv-using stage
+  # The run's prepare command builds one environment for all stages (the Makefile uses it, and
+  # UV_PROJECT_ENVIRONMENT below is then ignored). Without it: stages run at the same time in one source tree, so each uv-using stage
   # gets its own virtualenv: with a shared .venv, one stage deleted it while
   # another was installing into it. The venvs live in /tmp and die with the
   # pod, so they symlink to uv's cache instead of copying it. uv syncs run through
