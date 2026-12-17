@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
-from mapgen.sim import movementstage
+from mapgen.sim import level0env, movementstage
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.trainer import (
     CRITIC_CONTEXT_FEATURES,
     TrainConfig,
     Trainer,
+    TrainerError,
+    critic_context,
+    features,
     initial_params,
     level0_net,
     plain_width,
@@ -64,3 +70,26 @@ def test_the_movement_stage_trains_with_the_critic_inputs(tmp_path: Path) -> Non
     env = MovementEnvironment(CONFIG, tmp_path)
     assert env.config.critic_context
     assert isinstance(env.trainer, Trainer)
+
+
+def test_the_time_left_is_the_share_of_each_episodes_own_step_limit() -> None:
+    state = SimpleNamespace(
+        steps=jnp.asarray([10, 20, 20]), step=jnp.asarray([5, 5, 25]), goal=jnp.zeros((3, 3), jnp.float32)
+    )
+    obs = SimpleNamespace(position=jnp.zeros((3, 3), jnp.float32))
+    left = critic_context(state, obs)[:, 0]  # type: ignore[arg-type]
+    assert np.allclose(np.asarray(left), [0.5, 0.75, 0.0])
+
+
+def test_the_policy_value_reads_the_goal_and_time_left_of_the_episode(tmp_path: Path) -> None:
+    trainer = MovementEnvironment(CONFIG, tmp_path).trainer
+    params = trainer._initial().params
+    state, obs = level0env.reset(jax.random.key(0), replace(trainer.env, batch=1))
+    with pytest.raises(TrainerError):
+        trainer.policy_outputs(params, obs)
+    plain = features(obs, trainer.config.senses)
+    expected = trainer.net.apply(params, jnp.concatenate([plain, critic_context(state, obs)], axis=-1))[3]  # type: ignore[misc]
+    padded = trainer.net.apply(params, jnp.concatenate([plain, jnp.zeros((1, CRITIC_CONTEXT_FEATURES))], axis=-1))[3]  # type: ignore[misc]
+    assert float(expected[0]) != float(padded[0])
+    value = trainer.policy_outputs(params, obs, state)["value"]
+    assert abs(value - float(expected[0]) / trainer.config.return_scale) < 1e-4

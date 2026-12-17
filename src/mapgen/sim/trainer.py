@@ -1397,12 +1397,12 @@ def plain_width(c: TrainConfig) -> int:
     ) + rays.ray_features(c.rays)
 
 
-def critic_context(state: level0env.Level0State, obs: Observation, steps: int) -> Any:
+def critic_context(state: level0env.Level0State, obs: Observation) -> Any:
     """What only the critic reads (`TrainConfig.critic_context`): the share of the episode's own step limit still
     to play, and the goal relative to the bot (its three offsets and its distance, in `SCALE` units). The return
     of a step is the goal reward less the time to reach it, so it depends on both; the actor's input has neither
     (it sees the next waypoint, not the goal), which leaves the value mostly unexplained."""
-    left = jnp.clip((state.steps - state.step) / steps, 0.0, 1.0)
+    left = jnp.clip((state.steps - state.step) / jnp.maximum(state.steps, 1), 0.0, 1.0)
     offset = (state.goal - obs.position) / SCALE
     return jnp.concatenate([left[..., None], offset, jnp.linalg.norm(offset, axis=-1, keepdims=True)], axis=-1).astype(
         jnp.float32
@@ -1625,7 +1625,7 @@ class Trainer:
             state, observation = carry
             x = features(observation, self.config.senses)
             if self.config.critic_context:
-                x = jnp.concatenate([x, critic_context(state, observation, self.env.steps)], axis=-1)
+                x = jnp.concatenate([x, critic_context(state, observation)], axis=-1)
             mean, logits, log_std, value = self._apply(params, x)
             k_move, k_bits = jax.random.split(k)
             move = mean + jnp.exp(log_std) * jax.random.normal(k_move, mean.shape)
@@ -2406,11 +2406,19 @@ class Trainer:
             raise TrainerError(f"{path} is missing")
         return self._load(path).params
 
-    def policy_outputs(self, params: Any, obs: Observation) -> dict[str, Any]:
+    def policy_outputs(
+        self, params: Any, obs: Observation, state: level0env.Level0State | None = None
+    ) -> dict[str, Any]:
         """What the policy at `params` makes of a batch of one observation: its value (in return units), the
         probabilities of the four fire and peek choices (best first, as `[code, probability]` with code
-        `2 * peek + fire`; the three most likely are kept) and its entropy."""
-        _, logits, log_std, value = self._apply(params, features(obs, self.config.senses))
+        `2 * peek + fire`; the three most likely are kept) and its entropy. A critic with `critic_context` reads the
+        goal and the time left, so it needs the episode's `state`; `TrainerError` without it."""
+        x = features(obs, self.config.senses)
+        if self.config.critic_context:
+            if state is None:
+                raise TrainerError("this critic reads the goal and the time left: pass the episode's state")
+            x = jnp.concatenate([x, critic_context(state, obs)], axis=-1)
+        _, logits, log_std, value = self._apply(params, x)
         p_fire, p_peek = (float(q) for q in np.asarray(jax.nn.sigmoid(logits))[0][:2])
         choices = [
             [2 * k + f, (p_peek if k else 1 - p_peek) * (p_fire if f else 1 - p_fire)] for k in (0, 1) for f in (0, 1)
