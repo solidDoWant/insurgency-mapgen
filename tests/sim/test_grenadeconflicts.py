@@ -11,6 +11,7 @@ from mapgen.sim import grenadeconflicts, grenadeexam
 from mapgen.sim.grenadeconflicts import CHECKS
 from mapgen.sim.grenadeenv import aimed, cooking, cover_blind
 from mapgen.sim.level0hook import Level0, Level0Input, scripted_level0
+from mapgen.sim.level0io import level0_features
 from mapgen.sim.level0order import DRAW_SECONDS, Order, to_intents
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from tests.sim.test_grenadeexam import FLOOR, WALL, _config
@@ -34,6 +35,16 @@ def test_the_scripted_level0_passes_every_check() -> None:
     results = grenadeconflicts.check(scripted_level0)
     assert set(results) == set(CHECKS)
     assert _failed(scripted_level0) == set()
+
+
+def test_a_level0_that_reads_the_network_input_passes_every_check() -> None:
+    """The checks give a learned level 0 every input its network reads, the route lookahead included."""
+
+    def level0(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[Any, Any]:
+        intents, carry = scripted_level0(params, carry, own, order)
+        return intents._replace(speed=intents.speed + 0.0 * jnp.sum(level0_features(own, order))), carry
+
+    assert _failed(level0) == set()
 
 
 def test_the_first_round_comes_the_draw_time_after_the_release() -> None:
