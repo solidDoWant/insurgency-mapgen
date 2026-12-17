@@ -1617,6 +1617,16 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.sched.cfg["current_phase"], 2)
         self.assertEqual(len(self.events("config_error")), 1)
 
+    def test_a_disabled_run_cancel_is_logged_once_and_again_when_switched_on(self):
+        self.write_config(json.dumps({"run_cancel": {"enabled": False}}))
+        for _ in range(3):
+            self.sched.reload_config()
+            self.sched.cancel_superseded_runs()
+        self.write_config("{}")
+        self.sched.reload_config()
+        self.sched.cancel_superseded_runs()
+        self.assertEqual((len(self.events("run_cancel_off")), len(self.events("run_cancel_on"))), (1, 1))
+
     def events(self, kind):
         log = self.sched.event_log
         return [e for e in map(json.loads, log.read_text().splitlines()) if e["event"] == kind] if log.exists() else []
@@ -4411,6 +4421,19 @@ class RunCancelTest(unittest.TestCase):
     def test_finished_runs_are_left_alone(self):
         found, _ = self.decide([self.push("new", "in_progress")], [self.push("old", "completed")])
         self.assertEqual(found, [])
+
+    def test_pending_runs_behind_a_running_run_with_no_stage_check_runs_are_cancelled(self):
+        # Master on 2026-12-17: the running run's stages posted no check runs, newer runs waited in Pending,
+        # and the operator had cancelled some of them.
+        found, shas = self.decide(
+            [self.push("hss6r", "in_progress")],
+            [self.push("4l6cz", "in_progress")],
+            [self.push("t4sbs", "completed")],
+            [self.push("vsmvt", "in_progress")],
+            [self.push("cqvhk", "in_progress")],
+            [self.push("n9fkr", "completed")],
+        )
+        self.assertEqual([(c["run"], c["by"]) for c in found], [("4l6cz", shas[0]), ("vsmvt", shas[0])])
 
     def test_step_cancels_once_and_logs(self):
         shas = ["a" * 40, "b" * 40]
