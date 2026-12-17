@@ -111,3 +111,37 @@ def test_without_a_hit_model_the_motor_state_has_the_same_structure_as_before() 
     lowered = jax.jit(motor_step, static_argnames="dt").lower(start, *args).as_text()
     with_model = jax.jit(motor_step, static_argnames="dt").lower(start, *args, hits=hit_model(WEAPON)).as_text()
     assert len(with_model) > len(lowered)
+
+
+def test_a_round_inside_the_hit_disc_but_off_the_silhouette_is_not_a_hit() -> None:
+    from mapgen.sim.jaxmotor import hit_box_offset  # noqa: PLC0415
+
+    hit_map = bullet_hits.committed_map()
+    aim = hit_map.middle("stand", "chest")
+    table = bullet_hits.damage_table([WEAPON])
+    inside_miss, inside_hit = None, None
+    for yaw in np.linspace(-6.0, 6.0, 25):
+        for pitch in np.linspace(-10.0, 10.0, 41):
+            if float(hit_box_offset(yaw, pitch, DISTANCE)) > 1.0:
+                continue
+            group, _ = bullet_hits.round_damage(
+                hit_map,
+                table,
+                shooter=np.array([0]),
+                stance=np.array([0]),
+                distance=np.array([DISTANCE]),
+                aim_height=np.array([aim]),
+                yaw_error=np.array([math.radians(yaw)]),
+                pitch_error=np.array([math.radians(pitch)]),
+            )
+            if int(group[0]) < 0 and inside_miss is None:
+                inside_miss = (float(yaw), float(pitch))
+            if int(group[0]) >= 0 and inside_hit is None:
+                inside_hit = (float(yaw), float(pitch))
+    assert inside_miss is not None
+    assert inside_hit is not None
+    for point, expect in ((inside_miss, False), (inside_hit, True)):
+        # The punch is the round's turn off the aim point.
+        out = _step(hit_model(WEAPON), (point[0], point[1]))
+        assert bool(out.fired) is expect
+        assert (int(np.asarray(out.landing)[0]) >= 0) is expect

@@ -601,7 +601,8 @@ def hit_box_offset(yaw_error: Any, pitch_error: Any, distance: Any) -> Any:
     """How far a shot line is from the centre of a target's hit box, in hit box sizes: the angle between the line
     and the line to the target's aim point (yaw and pitch errors in degrees), divided by the angle that a hit box
     of `BODY_RADIUS` subtends at `distance`. A shot hits when this is at most 1, so the same angle that hits at
-    5 m misses at 50 m. The simulator's hit test uses this function."""
+    5 m misses at 50 m. The simulator's hit test uses this function when no hit model is set; with one, the
+    silhouette decides."""
     size = jnp.degrees(jnp.arctan2(BODY_RADIUS, distance))
     return jnp.hypot(yaw_error, pitch_error) / size
 
@@ -823,6 +824,8 @@ def motor_step(  # noqa: PLR0915, PLR0917
             pitch_off = pitch + shot_error[1] + pellet_punch[:, 1] - pitch_t
             each = jax.vmap(lambda y, p: landing_damage(hits, y, p, distance))(yaw_off, pitch_off)
             landed = pellet_sum(each, hits.pellet_mask)
+        # With a hit model, a round hits when it lands on a silhouette cell, the same shape that pays the damage.
+        on_target = turning & (landed[0] >= 0)
         shooting = intent.fire & ~sliding & (kind != AIM_NONE)
         landing = jnp.where(shooting, landed, jnp.array([float(-1), 0.0]))
     lean, lean_offsets = None, None
