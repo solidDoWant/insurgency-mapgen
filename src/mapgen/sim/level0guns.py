@@ -35,6 +35,8 @@ GUN_MODES: Final = ("off", "aim", "full")
 DEFAULT_WEAPON: Final = "weapon_m4a1"
 # The m4a1's measured draw: what a weapon with no measured draw time takes.
 DEFAULT_DRAW: Final = DRAW_SECONDS
+# The fire cycle of a launcher that has no reload (single use), so the shot count stays finite.
+SINGLE_USE_CYCLE: Final = 1.0
 # Nobody shoots the learner in this environment, so the estimate's under-fire error never applies.
 _NOISE: Final = replace(DEFAULT_AMMO_NOISE, under_fire=0.0)
 
@@ -84,6 +86,15 @@ def blast_damage(row: str) -> float:
     return float(cell["value"])
 
 
+def put_away_after_fire_seconds(row: str, rifle: Gun) -> float:
+    """Seconds to put the launcher of table `row` away after it fired: the row's ``switch_out_time_after_fire`` (plus
+    the rifle's draw for a holster-only row, as `put_away_seconds`). A row without that value takes its plain put-away
+    time."""
+    values = launcher_values(row)
+    draw = DEFAULT_DRAW if rifle.draw is None else rifle.draw
+    return values.get("switch_out_time_after_fire", values["switch_out_time"]) + values["adds_draw"] * draw
+
+
 def put_away_seconds(row: str, rifle: Gun) -> float:
     """Seconds to put the launcher of table `row` away while the episode plays `rifle`: the row's switch-out time,
     and for a holster-only row (the AT4, RPG-7, M79) also the rifle's own draw time, the m4a1's when its theater
@@ -99,7 +110,8 @@ def launcher_gun(row: str) -> Gun:
     values = launcher_values(row)
     reload = values["reload_time"]
     return Gun(
-        cycle=reload,
+        # A single-use launcher has no reload (0 s); a zero cycle would make the shot count divide by zero.
+        cycle=max(reload, SINGLE_USE_CYCLE),
         magazine=1,
         spares=int(values["rounds"]) - 1,
         chamber=False,
@@ -158,6 +170,8 @@ def with_launcher(g: dict[str, Any], row: str, rifle: Gun) -> dict[str, Any]:
         "out": jnp.ones((batch, 1), jnp.bool_),
         "switch_seconds": jnp.full((batch, 1), switch, jnp.float32),
         "switch_out_seconds": jnp.full((batch, 1), put_away_seconds(row, rifle), jnp.float32),
+        "switch_out_fired_seconds": jnp.full((batch, 1), put_away_after_fire_seconds(row, rifle), jnp.float32),
+        "fired": jnp.zeros((batch, 1), jnp.bool_),
         # Seconds of the switch still to run: the bot sees that a switch is under way, as it sees its own gun.
         "switch_left": jnp.full((batch, 1), switch, jnp.float32),
     }
@@ -176,6 +190,7 @@ def mixed(
         start = {k: jnp.asarray(v) for k, v in gun_state(guns, catalogue, 1, bursting=True).items()}
         switch = jnp.asarray([0.0, *(launcher_values(row)["switch_time"] for row in rows)], jnp.float32)
         switch_out = jnp.asarray([0.0, *(put_away_seconds(row, rifle) for row in rows)], jnp.float32)
+        switch_out_fired = jnp.asarray([0.0, *(put_away_after_fire_seconds(row, rifle) for row in rows)], jnp.float32)
     k_use, k_row = jax.random.split(key)
     use = jax.random.uniform(k_use, (batch,)) < share
     pick = jnp.where(use, 1 + jax.random.randint(k_row, (batch,), 0, len(rows)), 0)
@@ -191,6 +206,8 @@ def mixed(
         "armed": armed,
         "switch_seconds": seconds,
         "switch_out_seconds": switch_out[pick][:, None],
+        "switch_out_fired_seconds": switch_out_fired[pick][:, None],
+        "fired": jnp.zeros((batch, 1), jnp.bool_),
         "switch_left": seconds,
     }
     arming = jnp.asarray([0.0, *(launcher_values(row)["arming_distance"] for row in rows)], jnp.float32)
@@ -246,6 +263,8 @@ def tick(
             "out": g["out"],
             "switch_seconds": g["switch_seconds"],
             "switch_out_seconds": g["switch_out_seconds"],
+            "switch_out_fired_seconds": g["switch_out_fired_seconds"],
+            "fired": g["fired"],
             "switch_left": g["switch_left"],
         }
         if "armed" in g:
@@ -288,14 +307,19 @@ def tick(
         frozen = {k: jnp.where(was_out, kept[k], g.get(k, kept[k])) for k in kept}
         frozen["wait"] = jnp.where(was_out, kept["wait"], jnp.maximum(g["wait"] - TICK, 0.0))
         changed = wanted != was_out
-        # Putting it away (it was out) takes the holster time; bringing it out takes the draw time.
-        switch_seconds = jnp.where(was_out, extra["switch_out_seconds"][0], extra["switch_seconds"][0])
+        # Putting it away (it was out) takes the holster time, a longer one after a shot; bringing it out takes the
+        # draw time and clears the shot.
+        holster = jnp.where(extra["fired"][0], extra["switch_out_fired_seconds"][0], extra["switch_out_seconds"][0])
+        switch_seconds = jnp.where(was_out, holster, extra["switch_seconds"][0])
+        fired = jnp.where(changed, False, extra["fired"][0] | (shots > 0))
         kept = {
             **frozen,
             "wait": jnp.where(changed, jnp.maximum(frozen["wait"], switch_seconds), frozen["wait"]),
             "out": jnp.where(changed, ~extra["out"], extra["out"]),
             "switch_seconds": extra["switch_seconds"],
             "switch_out_seconds": extra["switch_out_seconds"],
+            "switch_out_fired_seconds": extra["switch_out_fired_seconds"],
+            "fired": fired[None],
             "switch_left": jnp.where(changed, switch_seconds, jnp.maximum(extra["switch_left"][0] - TICK, 0.0))[None],
             **({"armed": extra["armed"]} if "armed" in extra else {}),
         }

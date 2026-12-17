@@ -25,6 +25,7 @@ NO_ERROR = {
 RPG = "weapon_rpg7"
 UNDERBARREL = "weapon_m203_he+underbarrel_m203_he"
 STEPS = 120
+AT4_AFTER_FIRE = 1.29
 
 
 def _config(launcher: str | None = RPG, **extra: Any) -> Level0Config:
@@ -159,12 +160,15 @@ def _put_away_steps(rifle_draw: float | None, launcher: str = "weapon_at4") -> i
 
 
 @pytest.mark.parametrize("draw", [0.3, 1.5])
-def test_putting_the_at4_away_takes_its_holster_plus_the_played_weapons_draw(draw: float) -> None:
-    assert abs(_put_away_steps(draw) - (1.0 + draw) * 10) <= 1
+def test_putting_the_at4_away_after_a_shot_takes_its_after_fire_holster_plus_the_played_weapons_draw(
+    draw: float,
+) -> None:
+    # The scripted bot has fired the AT4 by the time it is asked away.
+    assert abs(_put_away_steps(draw) - (AT4_AFTER_FIRE + draw) * 10) <= 1
 
 
 def test_a_played_weapon_with_no_draw_time_adds_the_m4a1_draw() -> None:
-    assert abs(_put_away_steps(None) - (1.0 + 0.7187) * 10) <= 1
+    assert abs(_put_away_steps(None) - (AT4_AFTER_FIRE + 0.7187) * 10) <= 1
 
 
 def test_a_measured_put_away_row_does_not_add_the_played_weapons_draw() -> None:
@@ -266,3 +270,32 @@ def test_a_launcher_with_a_rifle_gun_that_is_not_measured_is_refused() -> None:
     unmeasured = dataclasses.replace(GUNS["weapon_m4a1"], cycle=None)
     with pytest.raises(Level0EnvError, match="no value for"):
         _config("weapon_at4", gun=unmeasured)
+
+
+def _away_seconds(fire_first: bool) -> float:
+    """Seconds the AT4 takes to go away: five steps hold the trigger (or not), the next step asks for it away."""
+    rifle = GUNS["weapon_m4a1"]
+    tables, state = level0guns.initial(level0guns.launcher_gun("weapon_at4"), 1)
+    drawn = level0guns.with_launcher(state, "weapon_at4", rifle)
+    g = {k: v[0] for k, v in drawn.items()}
+    g["wait"] = jnp.zeros_like(g["wait"])
+    g["switch_left"] = jnp.zeros_like(g["switch_left"])
+    for i, (fire, switch) in enumerate([(fire_first, True)] * 5 + [(False, False)]):
+        g, _ = level0guns.tick(
+            tables,
+            g,
+            unlimited=jnp.bool_(False),
+            firing=jnp.bool_(fire),
+            reload=jnp.bool_(False),
+            sees=jnp.bool_(True),
+            key=jax.random.key(i),
+            switch=jnp.bool_(switch),
+        )
+    return float(g["switch_left"][0])
+
+
+def test_putting_a_launcher_away_after_firing_takes_the_after_fire_time() -> None:
+    cells = load_table()["weapon_at4"]["timing"]
+    draw = level0guns.DEFAULT_DRAW
+    assert _away_seconds(True) == pytest.approx(cells["switch_out_time_after_fire"]["value"] + draw, abs=1e-5)
+    assert _away_seconds(False) == pytest.approx(cells["switch_out_time"]["value"] + draw, abs=1e-5)
