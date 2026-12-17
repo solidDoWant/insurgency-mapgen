@@ -112,6 +112,8 @@ URGENCY_STREAM = 0x59
 ORDER_STREAM = 0x5A
 # Folded into a reset key to draw each episode's learner and target weapons and their factors.
 WEAPON_STREAM = 0x5B
+# Folded into a reset key to draw each episode's follow-up order (`Level0Config.follow_up_share`).
+FOLLOW_STREAM = 0x5C
 
 jaxcache.configure()
 
@@ -145,6 +147,12 @@ VERTICAL_GAP: Final = JUMP_HEIGHT
 MIN_START_SEPARATION: Final = 100.0
 # The goal of an episode is the route's point that the scripted mover reaches after this share of the episode.
 GOAL_FRACTION: Final = 0.8
+# The follow-up order an episode still has to come (`Level0Config.follow_up_share`).
+FOLLOW_NONE: Final = 0
+FOLLOW_ON_ARRIVAL: Final = 1
+FOLLOW_MID_ROUTE: Final = 2
+# Where an episode with a follow-up places its first goal: a uniform share of the usual goal distance in this range.
+FIRST_GOAL_SHARES: Final = (0.3, 0.7)
 # With goals drawn by range, an episode lasts its route to the goal at full speed over this share (the
 # inverse of the slack): the same share as the fixed-length goal.
 GOAL_ROUTE_SHARE: Final = GOAL_FRACTION
@@ -422,6 +430,10 @@ class Level0Config:
     # The theater's `allow_reload_sprint` for the conflict rows: False is the stock engine default (a reload pressed
     # in a sprint is dropped), True is TUG's (it runs, at a capped speed).
     allow_reload_sprint: bool = False
+    # With `orders` and the movement order stage: the share of episodes that get a follow-up order on the same route
+    # (half on arrival at a nearer first goal, half at a drawn time before it). Each leg's `time` term is graded
+    # against its own `ideal_seconds`, and only the last goal ends the episode. 0: every episode has one order.
+    follow_up_share: float = 0.0
     # Let the learner and the target block each other as enemy players do (`hullfield.players_move`): neither ends a
     # step inside the other's hull. Off: they move as before, through each other, and the step is the same program.
     bot_collision: bool = False
@@ -496,6 +508,8 @@ class Level0Config:
             if not (math.isfinite(low) and math.isfinite(high) and 0.0 <= low <= high):
                 raise Level0EnvError(f"knob range {name} must be finite with 0 <= low <= high, not {(low, high)}")
         self._check_reward_weights()
+        if not 0.0 <= self.follow_up_share <= 1.0:
+            raise Level0EnvError(f"follow_up_share must be in [0, 1], not {self.follow_up_share}")
         shares = self.terrain_shares
         if not set(shares) <= set(TERRAIN_KINDS) - {"flat"} or not all(v >= 0.0 for v in shares.values()):
             raise Level0EnvError("terrain_shares must name non-flat terrain kinds with shares of 0 or more")
@@ -840,6 +854,15 @@ class Level0State(NamedTuple):
     target_gun_table: Any = None
     target_hit_model: Any = None
     target_sees: Any = None
+    # With `orders` (else None): the follow-up still to come in each episode (`FOLLOW_NONE`, `FOLLOW_ON_ARRIVAL` or
+    # `FOLLOW_MID_ROUTE`; it turns to `FOLLOW_NONE` once given), the goal it sets, and the time a mid-route one is
+    # given. The current order's leg: the time it was given and the route length it covers (NaN: the whole route
+    # to the goal, `goal_distance`).
+    follow_up: Any = None
+    follow_goal: Any = None
+    follow_time: Any = None
+    leg_start: Any = None
+    leg_distance: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -2500,10 +2523,47 @@ def goal_distance(state: Level0State) -> Any:
 def ideal_seconds(state: Level0State) -> Any:
     """The seconds a bot needs to come within `REACH_RADIUS` of the goal at the speed of its order's stance and
     gait (the path to the goal less the radius, over the pace, at least one step); None without an order. Arrival
-    counts at the radius, so a bot that goes exactly as ordered takes this long."""
+    counts at the radius, so a bot that goes exactly as ordered takes this long. The path is the current order's
+    leg (`Level0State.leg_distance`): with a follow-up, each order is graded from where it was given."""
     if state.order is None:
         return None
-    return jnp.maximum(goal_distance(state) - REACH_RADIUS, ordered_pace(state) * state.dt) / ordered_pace(state)
+    distance = goal_distance(state)
+    if state.leg_distance is not None:
+        # NaN: an episode with one order, whose leg is the whole route to the goal.
+        distance = jnp.where(jnp.isnan(state.leg_distance), distance, state.leg_distance)
+    return jnp.maximum(distance - REACH_RADIUS, ordered_pace(state) * state.dt) / ordered_pace(state)
+
+
+class _FollowUp(NamedTuple):
+    """One step's follow-up order (`_follow_up`): whether one is still to come before this step's arrival counts
+    (`pending`), and the goal, follow-up, leg start and leg length the episode has after the step."""
+
+    pending: Any
+    goal: Any
+    follow_up: Any
+    leg_start: Any
+    leg_distance: Any
+
+
+def _follow_up(state: Level0State, near: Any, time: Any, position: Any) -> _FollowUp:
+    """The follow-up order of one episode this step. An on-arrival follow-up is given when the bot reaches its first
+    goal, a mid-route one at its drawn time or on that arrival, whichever comes first. Giving it moves the goal to
+    the follow-up goal and starts a new leg: its time counts from now, over the route left from the bot to the goal
+    (from the first goal on arrival, else from the route point nearest the bot)."""
+    if state.follow_up is None:
+        return _FollowUp(jnp.bool_(False), state.goal, None, None, None)
+    pending = state.follow_up != FOLLOW_NONE
+    give = pending & (near | ((state.follow_up == FOLLOW_MID_ROUTE) & (time >= state.follow_time)))
+    total = jnp.minimum(goal_distance(state), state.route_arc[-1])
+    nearest = state.route_arc[jnp.argmin(jnp.linalg.norm(state.route - position, axis=-1))]
+    covered = jnp.where(near, state.leg_distance, jnp.minimum(nearest, state.leg_distance))
+    return _FollowUp(
+        pending,
+        jnp.where(give, state.follow_goal, state.goal),
+        jnp.where(give, FOLLOW_NONE, state.follow_up),
+        jnp.where(give, time, state.leg_start),
+        jnp.where(give, jnp.maximum(total - covered, 0.0), state.leg_distance),
+    )
 
 
 def _time_paid(state: Level0State) -> Any:
@@ -2666,6 +2726,9 @@ def _play_step(  # noqa: PLR0915
     counted = now >= learner.reaction_time
     # Arrival is outcome only: the bot is within reach of the goal, by whatever path it took.
     near = within_reach(learner.position, state.goal)
+    follow = _follow_up(state, near, time, learner.position)
+    # Reaching a goal with a follow-up still to come issues the follow-up and nothing else.
+    near = near & ~follow.pending
     reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, ordered_pace(state) * time)
     # The learner's waypoint moves on only within `REACHED` of an area centre, which its move points do not aim at.
@@ -2726,6 +2789,10 @@ def _play_step(  # noqa: PLR0915
         lag=lag,
         reached=state.reached | near,
         path_paid=_path_paid(state, path_error),
+        goal=follow.goal,
+        follow_up=follow.follow_up,
+        leg_start=follow.leg_start,
+        leg_distance=follow.leg_distance,
         velocity=velocity,
         view_rate=view_rate.astype(jnp.float32),
         gun=gun,
@@ -3108,7 +3175,11 @@ def _choose(take: jax.Array, new: Level0State, old: Level0State) -> Level0State:
 def _arrived_at_start(state: Level0State) -> Level0State:
     """`state` with the episodes whose bot starts within reach of its goal (no draw made them valid) marked as
     arrived: they are paid no goal and charged no time, rather than paid a goal for standing still."""
-    return state._replace(reached=within_reach(state.motors.position[:, LEARNER], state.goal))
+    arrived = within_reach(state.motors.position[:, LEARNER], state.goal)
+    if state.follow_up is not None:
+        # A first goal within reach gives its follow-up on the first step instead.
+        arrived = arrived & (state.follow_up == FOLLOW_NONE)
+    return state._replace(reached=arrived)
 
 
 def _own_steps(config: Level0Config, knob_ranges: jax.Array | None) -> jax.Array:
@@ -3538,7 +3609,35 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     # are still graded at the goal.
     follows = jnp.full(state.step.shape[0], config.order_stage == "movement")
     state = state._replace(order=order, route_order=follows)
+    state = _with_follow_ups(state, config, jax.random.fold_in(key, FOLLOW_STREAM))
     return state._replace(order=_ordered_now(state))
+
+
+def _with_follow_ups(state: Level0State, config: Level0Config, key: jax.Array) -> Level0State:
+    """`state` with each episode's follow-up order drawn (`Level0Config.follow_up_share`, movement orders only): half
+    the share on arrival and half mid-route. An episode with one has its first goal at a drawn share
+    (`FIRST_GOAL_SHARES`) of the usual goal distance, and the follow-up goal at the usual goal. A mid-route follow-up
+    is given at a uniform time within the first leg's `ideal_seconds`."""
+    batch = state.step.shape[0]
+    total = goal_distance(state)
+    share = config.follow_up_share if config.order_stage == "movement" else 0.0
+    k_kind, k_share, k_time = jax.random.split(key, 3)
+    u = jax.random.uniform(k_kind, (batch,))
+    kind = jnp.where(u < share / 2.0, FOLLOW_ON_ARRIVAL, jnp.where(u < share, FOLLOW_MID_ROUTE, FOLLOW_NONE)).astype(
+        jnp.int32
+    )
+    low, high = FIRST_GOAL_SHARES
+    first = jnp.where(
+        kind != FOLLOW_NONE, total * jax.random.uniform(k_share, (batch,), minval=low, maxval=high), total
+    )
+    state = state._replace(
+        follow_up=kind,
+        follow_goal=state.goal,
+        goal=jax.vmap(_route_point)(state.route, state.route_arc, first),
+        leg_start=jnp.zeros(batch, jnp.float32),
+        leg_distance=jnp.where(kind != FOLLOW_NONE, first, jnp.nan).astype(jnp.float32),
+    )
+    return state._replace(follow_time=jax.random.uniform(k_time, (batch,)) * ideal_seconds(state))
 
 
 def _climb_fields(config: Level0Config, tables: MapTables) -> dict[str, Any]:
@@ -3751,7 +3850,8 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
     """Play `config.batch` whole episodes with `policy`. The observations are those the actions saw."""
     k_reset, k_policy = jax.random.split(key)
     state, obs = reset(k_reset, config)
-    lengths, goal = state.steps, state.goal
+    # An episode with a follow-up order ends at the follow-up's goal, the usual goal along the route.
+    lengths, goal = state.steps, state.goal if state.follow_goal is None else state.follow_goal
     goal_tick = (
         lengths.astype(jnp.float32) * jnp.float32(GOAL_FRACTION)
         if config.goal_ranges or config.orders  # with orders the goal lies 0.8 of the episode at the ordered pace
