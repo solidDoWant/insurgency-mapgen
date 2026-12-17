@@ -3,9 +3,11 @@ skip them when the official corpus is absent: CI has no game files."""
 
 import ctypes
 import gc
+import logging
 import os
 import sys
 import tempfile
+import warnings
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
@@ -111,6 +113,76 @@ def free_compiled_loops() -> Iterator[None]:
     """
     yield
     _release_compiled_loops()
+
+
+# A test process over this many MiB of resident memory after a test drops its compiled loops at once, not at the end
+# of the module. Modules of many tests that each compile their own loops (parametrized policies, stages, maps) grew a
+# CI stage's single test process from 0.6 GiB to over 4 GiB before the module ended. 0 turns it off.
+RELEASE_ENV = "MAPGEN_TEST_RELEASE_OVER_MIB"
+DEFAULT_RELEASE_OVER_MIB = 1536
+
+_log = logging.getLogger(__name__)
+
+
+def release_limit(value: str | None) -> int:
+    """The release limit in MiB from the value of `RELEASE_ENV`: the default when unset or not a whole number."""
+    if value is None or not value.strip():
+        return DEFAULT_RELEASE_OVER_MIB
+    try:
+        return int(value)
+    except ValueError:
+        warnings.warn(
+            f"{RELEASE_ENV}={value!r} is not a whole number of MiB; using {DEFAULT_RELEASE_OVER_MIB}", stacklevel=1
+        )
+        return DEFAULT_RELEASE_OVER_MIB
+
+
+RELEASE_OVER_MIB = release_limit(os.environ.get(RELEASE_ENV))
+
+# False after a release that left the process still over the limit: its memory is then not the compiled loops, and
+# releasing again after every later test would only cost each one a reload. True again once it drops under the limit.
+_release_armed = {"armed": True}
+
+
+def _resident_mib() -> int:
+    """The resident memory of this process in MiB, or 0 where /proc is missing."""
+    try:
+        pages = int(Path("/proc/self/statm").read_text(encoding="ascii").split()[1])
+    except OSError:
+        return 0
+    return pages * os.sysconf("SC_PAGE_SIZE") // (1 << 20)
+
+
+def release_if_over_limit() -> bool:
+    """Drop the compiled JAX loops when the process is over `RELEASE_OVER_MIB`; True when it released.
+
+    After a release that leaves the process over the limit, the next release waits until it has been under it once.
+    """
+    limit = RELEASE_OVER_MIB
+    if limit <= 0:
+        return False
+    before = _resident_mib()
+    if before <= limit:
+        _release_armed["armed"] = True
+        return False
+    if not _release_armed["armed"]:
+        return False
+    _release_compiled_loops()
+    after = _resident_mib()
+    _release_armed["armed"] = after <= limit
+    _log.warning("released compiled JAX loops: %d MiB -> %d MiB (limit %d MiB)", before, after, limit)
+    return True
+
+
+@pytest.fixture(autouse=True)
+def free_compiled_loops_over_budget() -> Iterator[None]:
+    """Drop the compiled JAX loops after a test that leaves the process over `RELEASE_OVER_MIB`.
+
+    The next test of the module then loads its compiles from JAX's on-disk cache and traces them again (about 10 s
+    for each release in a simulator module); a module that stays under the limit keeps its loops until it ends.
+    """
+    yield
+    release_if_over_limit()
 
 
 @pytest.fixture

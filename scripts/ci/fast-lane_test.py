@@ -31,9 +31,17 @@ def run(
     cached: bool = False,
     workers: str = "3",
     command: tuple[str, ...] = ("echo", "FULL-RAN"),
+    plan: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ, SELECTION=selection, CACHED="1" if cached else "", PYTEST_WORKERS=workers)
+    env.pop("CI_SHARED_DIR", None)
     with tempfile.TemporaryDirectory() as tmp:
+        if plan is not None:
+            # The run's plan, as scripts/ci/prepare.sh leaves it in the shared folder.
+            (pathlib.Path(tmp) / "shared" / "plan").mkdir(parents=True)
+            for stage, files in plan.items():
+                (pathlib.Path(tmp) / "shared" / "plan" / stage).write_text(files)
+            env["CI_SHARED_DIR"] = str(pathlib.Path(tmp) / "shared")
         for name, body in (
             ("python3", FAKE_PYTHON),
             ("uv", 'echo "$TMPDIR_FAKE"'),
@@ -93,6 +101,23 @@ class FastLane(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertNotIn("MAKE", result.stdout)
         self.assertIn("nothing to run", result.stdout)
+
+    def test_a_stage_reads_the_run_plan_instead_of_selecting_again(self) -> None:
+        result = run(
+            "sim-4", selection="tests/sim/test_wrong.py", plan={"sim-4": "tests/sim/test_a.py\n"}, command=SHOW_ENV
+        )
+        self.assertIn("ENV 1 loadgroup tests/sim/test_a.py", result.stdout)
+        unit = run("unit", selection="tests/wrong.py", plan={"unit": "tests/ci\ntests/a.py\n"})
+        self.assertIn("MAKE test-selected-py TESTS=tests/ci tests/a.py", unit.stdout)
+
+    def test_an_empty_plan_skips_the_stage(self) -> None:
+        result = run("sim-2", selection="tests/sim/test_wrong.py", plan={"sim-2": ""}, command=SHOW_ENV)
+        self.assertNotIn("ENV", result.stdout)
+        self.assertIn("skipped", result.stdout)
+
+    def test_a_stage_with_no_plan_file_selects_its_own_tests(self) -> None:
+        result = run("sim-4", selection="tests/sim/test_b.py", plan={}, command=SHOW_ENV)
+        self.assertIn("ENV 1 loadgroup tests/sim/test_b.py", result.stdout)
 
 
 if __name__ == "__main__":

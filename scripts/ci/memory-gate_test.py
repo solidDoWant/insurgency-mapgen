@@ -165,7 +165,7 @@ class MemoryGate(unittest.TestCase):
 
     def test_a_stage_without_an_expected_peak_is_not_gated(self) -> None:
         env = {**os.environ, "MEMORY_GATE_DIR": str(self.dir / "gate")}
-        result = subprocess.run([str(SCRIPT), "lint", "echo", "hi"], env=env, capture_output=True, text=True)
+        result = subprocess.run([str(SCRIPT), "chart", "echo", "hi"], env=env, capture_output=True, text=True)
         self.assertEqual(result.stdout, "hi\n")
 
     def plan_of(self, label: str, plan: str) -> str:
@@ -186,11 +186,11 @@ class MemoryGate(unittest.TestCase):
         self.assertIn("expected 3161 MiB", self.plan_of("sim-9", "pull-request"))
 
     def test_a_pull_request_keeps_the_master_plan_of_a_stage_without_a_measured_peak(self) -> None:
-        self.assertIn("expected 448 MiB", self.plan_of("solve", "pull-request"))
+        self.assertIn("expected 576 MiB", self.plan_of("solve", "pull-request"))
 
     def test_a_pull_request_plans_unit_below_its_master_plan(self) -> None:
         self.assertIn("expected 2706 MiB", self.plan_of("unit", "pull-request"))
-        self.assertIn("expected 2368 MiB", self.plan_of("unit", ""))
+        self.assertIn("expected 2496 MiB", self.plan_of("unit", ""))
 
     def test_a_pull_request_plans_sim_2_and_sim_3_at_their_pull_request_peaks(self) -> None:
         self.assertIn("expected 3161 MiB", self.plan_of("sim-2", "pull-request"))
@@ -207,8 +207,20 @@ class MemoryGate(unittest.TestCase):
         self.assertIn("expected 2382 MiB", self.plan_of("sim-slow-3", "pull-request"))
 
     def test_master_keeps_its_plan(self) -> None:
-        self.assertIn("expected 3328 MiB", self.plan_of("sim-9", ""))
-        self.assertIn("expected 3328 MiB", self.plan_of("sim-4", ""))
+        self.assertIn("expected 2816 MiB", self.plan_of("sim-9", ""))
+        self.assertIn("expected 3968 MiB", self.plan_of("sim-4", ""))
+
+    def test_a_push_run_plans_lint_and_perf(self) -> None:
+        self.assertIn("expected 1152 MiB", self.plan_of("lint", ""))
+        self.assertIn("expected 1664 MiB", self.plan_of("perf", ""))
+
+    def test_the_default_budget_is_80_percent_of_the_8_gib_push_pod(self) -> None:
+        env = {**os.environ, "MEMORY_GATE_DIR": str(self.dir / "gate"), "MEMORY_GATE_SETTLE": "0"}
+        for name in ("MEMORY_POD_LIMIT_MIB", "MEMORY_EXPECTED_MIB", "MEMORY_GATE_PLAN", "MEMORY_CGROUP_DIR"):
+            env.pop(name, None)
+        env["MEMORY_CGROUP_DIR"] = str(self.dir)
+        result = subprocess.run([str(SCRIPT), "lint", "true"], env=env, capture_output=True, text=True)
+        self.assertIn("budget 6553 MiB", result.stderr)
 
     def test_a_stage_plans_no_less_than_half_the_recorded_times_of_its_files(self) -> None:
         root = SCRIPT.parents[2]

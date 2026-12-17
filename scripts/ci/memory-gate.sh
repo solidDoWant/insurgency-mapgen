@@ -21,7 +21,8 @@
 # directory, runs at once.
 #
 # The budget is MEMORY_BUDGET_PERCENT (default 80) of the pod limit:
-# MEMORY_POD_LIMIT_MIB (default 12288), or the cgroup's memory.max when that is lower.
+# MEMORY_POD_LIMIT_MIB (default 8192, the push pod's dind limit in .tekton/push.yaml), or the cgroup's memory.max
+# when that is lower.
 #
 # Usage: scripts/ci/memory-gate.sh LABEL COMMAND [ARGS...]
 set -u
@@ -34,30 +35,33 @@ shift
 # was split off another, or gave files to one, starts its window again; a stage no run has measured yet
 # plans the highest peak of the stages its files came from. Lower values let stages start together whose
 # real peaks add up past the dind limit; the sidecar then stalls and every stage runs into its hang guard.
-# `sim` and `sim-2` to `sim-11` are sharded by file time (tests/ci/sim_groups.py), so no run measured them. Each plans the highest
-# value above of the stages its files ran in before the shards (a file in no list ran in `sim`), the highest peak any of its
-# files was measured at; tests/ci/test_sim_groups.py checks that every such plan fits the pod. The first runs of the shards replace them.
-# The runs: push-8hkvf, push-bdklr and push-5kkvj (2026-12-13 12:18Z to 16:01Z), the last three after the files moved between stages.
-# docs/dev/ci-fast-lane.md says how to refresh this table.
+# The runs: the last five master runs of each stage up to push-2sgvx (2026-12-16 22:22Z), from 2026-12-15 on.
+# `sim-7` and `sim-5` plan their peak measured in one local process with the test-memory release of tests/conftest.py
+# (1,770 and 2,170 MiB; the master runs before it peaked at 4,166 and 3,787 MiB) plus 256 MiB for the xdist
+# controller and page cache; the next master runs replace them. `lint` (mypy) and `perf` plan the 1.1 and 1.6 GiB
+# their stages showed in the run tables of the same runs. tests/ci/test_sim_groups.py checks that every
+# `sim` shard's plan fits the pull request pod. docs/dev/ci-fast-lane.md says how to refresh this table.
 expected_mib() {
 	case $1 in
-	sim-4) echo 3328 ;;
-	sim-pipeline) echo 3648 ;;
-	sim-slow-2) echo 2496 ;;
-	sim) echo 3136 ;;
-	sim-7) echo 3136 ;;
-	sim-slow-3) echo 2304 ;;
-	sim-2) echo 3136 ;;
-	sim-slow) echo 2496 ;;
-	sim-8) echo 3136 ;;
-	sim-3) echo 3136 ;;
-	sim-5) echo 3136 ;;
-	sim-10) echo 3328 ;;
-	sim-11) echo 3328 ;;
-	sim-6) echo 3328 ;;
-	sim-9) echo 3328 ;;
-	unit) echo 2368 ;;
-	solve) echo 448 ;;
+	sim) echo 2304 ;;
+	sim-2) echo 2688 ;;
+	sim-3) echo 2944 ;;
+	sim-4) echo 3968 ;;
+	sim-5) echo 2432 ;;
+	sim-6) echo 2624 ;;
+	sim-7) echo 2048 ;;
+	sim-8) echo 2624 ;;
+	sim-9) echo 2816 ;;
+	sim-10) echo 3008 ;;
+	sim-11) echo 3648 ;;
+	sim-pipeline) echo 4544 ;;
+	sim-slow) echo 2112 ;;
+	sim-slow-2) echo 2944 ;;
+	sim-slow-3) echo 2496 ;;
+	unit) echo 2496 ;;
+	solve) echo 576 ;;
+	lint) echo 1152 ;;
+	perf) echo 1664 ;;
 	*) echo 0 ;;
 	esac
 }
@@ -68,7 +72,8 @@ expected_mib() {
 # files moved between them (measured on a slow node: wall minus queued seconds, then summed); a master run replaces them.
 # `sim` and `sim-2` to `sim-11` are sharded from the file times (tests/ci/sim_groups.py), so each holds 1260 s, the bound the shards
 # plan under (each plans about 1,205 s, the 45 s fixed cost included); tests/ci/test_sim_groups.py bounds the plan and this value.
-# `sim-pipeline` holds the summed times of its files in tests/ci/file_seconds.json.
+# `sim-pipeline` holds the summed times of its files in tests/ci/file_seconds.json. `lint` and `perf` hold about the
+# times of their push runs (116 to 436 s and 164 to 221 s).
 expected_seconds() {
 	case $1 in
 	sim-5) echo 1260 ;;
@@ -88,6 +93,8 @@ expected_seconds() {
 	sim-slow) echo 1320 ;;
 	unit) echo 135 ;;
 	solve) echo 75 ;;
+	lint) echo 300 ;;
+	perf) echo 250 ;;
 	*) echo 0 ;;
 	esac
 }
@@ -133,7 +140,7 @@ poll=${MEMORY_GATE_POLL:-2}
 # A stage named here goes before the others (a pull request run sets it to `unit`, the one that always runs).
 first=${MEMORY_GATE_FIRST:-}
 
-limit=${MEMORY_POD_LIMIT_MIB:-12288}
+limit=${MEMORY_POD_LIMIT_MIB:-8192}
 max=$(cat "${MEMORY_CGROUP_DIR:-/sys/fs/cgroup}/memory.max" 2>/dev/null || true)
 if [ -n "$max" ] && [ "$max" -gt 0 ] 2>/dev/null && [ "$((max / 1048576))" -lt "$limit" ]; then
 	limit=$((max / 1048576))

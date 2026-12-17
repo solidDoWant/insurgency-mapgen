@@ -4,6 +4,12 @@ SHELL = /usr/bin/env bash -o pipefail
 # Every Python tool runs from .venv, built by uv from uv.lock (`--locked`
 # fails when uv.lock is out of date with pyproject.toml instead of rewriting it).
 UV_RUN := uv run --locked
+# In CI, the run's prepare command (scripts/ci/prepare.sh) builds one environment for every stage before they
+# start; the stages see it read-only, so they use it as it is and never sync.
+ifneq ($(wildcard $(CI_SHARED_DIR)/venv.ready),)
+export UV_PROJECT_ENVIRONMENT := $(CI_SHARED_DIR)/venv
+export UV_NO_SYNC := 1
+endif
 
 # The stock checkpoint maps, space separated. The workshop ladder maps are a training-only role and stay out of
 # the corpus ranges.
@@ -255,7 +261,7 @@ test-scripts: ## Run the tests of the agent, CI and check scripts (the three slo
 	./scripts/ci/timed.sh wait-ci_test.sh ./scripts/agents/wait-ci_test.sh & p2=$$!; \
 	./scripts/ci/timed.sh memory-gate_test.py ./scripts/ci/memory-gate_test.py & p3=$$!; \
 	status=0; \
-	for t in ./scripts/agents/wait-deploy_test.sh ./scripts/agents/pytest-capped_test.sh ./scripts/agents/run-capped_test.sh ./scripts/ci/test-guard_test.py ./scripts/ci/builder-image-tag_test.py ./scripts/ci/image-superseded_test.py ./scripts/ci/run-superseded_test.py ./scripts/ci/harbor-trust_test.py ./scripts/ci/stage-memory_test.py ./scripts/ci/fast-lane_test.py ./scripts/ci/master-lane_test.py ./scripts/acceptance-scoreboard_test.py ./scripts/scoreboard_test.py ./scripts/check-images_test.py ./scripts/check-tracking-ids_test.py ./scripts/check-game-files_test.py; do \
+	for t in ./scripts/agents/wait-deploy_test.sh ./scripts/agents/pytest-capped_test.sh ./scripts/agents/run-capped_test.sh ./scripts/ci/test-guard_test.py ./scripts/ci/builder-image-tag_test.py ./scripts/ci/image-superseded_test.py ./scripts/ci/run-superseded_test.py ./scripts/ci/harbor-trust_test.py ./scripts/ci/stage-memory_test.py ./scripts/ci/fast-lane_test.py ./scripts/ci/prepare_test.py ./scripts/ci/master-lane_test.py ./scripts/acceptance-scoreboard_test.py ./scripts/scoreboard_test.py ./scripts/check-images_test.py ./scripts/check-tracking-ids_test.py ./scripts/check-game-files_test.py; do \
 	./scripts/ci/timed.sh "$$(basename $$t)" "$$t" || status=1; done; \
 	wait $$p1 || status=1; wait $$p2 || status=1; wait $$p3 || status=1; \
 	exit $$status
@@ -298,12 +304,12 @@ scoreboard: ## Run every test named on a checklist `Tests:` line (corpus tests t
 	PHASE=$(PHASE) ./scripts/scoreboard.sh
 
 .PHONY: docs-check
-docs-check: ## Check the human-facing Markdown: links and anchors (lychee, offline), agent-prose tells, every docs/ page listed in docs/README.md. The plain-English style report is separate and advisory.
+docs-check: ## Check the human-facing Markdown: links and anchors (lychee, offline), agent-prose tells, every docs/ page listed in docs/README.md. The plain-English style report is separate (docs-style-report).
 	./scripts/docs/check.sh
 
 .PHONY: docs-style-report
-docs-style-report: ## Print the advisory plain-English style counts for the human-facing pages changed since origin/master. Never fails.
-	./scripts/docs/style_report.sh
+docs-style-report: ## Print the plain-English style violations the change adds to human-facing pages since origin/master. Fails if it adds any. FULL=1 also prints whole-page totals (for cleaning up a page).
+	./scripts/docs/style_report.sh $(if $(FULL),--full)
 
 ##@ Dependencies
 

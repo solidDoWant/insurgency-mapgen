@@ -1,5 +1,7 @@
 """The unit tests a pull request runs: those that import a changed file."""
 
+from pathlib import Path
+
 import pytest
 
 from tests.ci import select_tests as st
@@ -312,3 +314,21 @@ def test_the_tests_ci_files_get_more_than_one_worker_under_the_unit_cap() -> Non
 def test_a_file_with_no_measured_time_adds_no_seconds() -> None:
     assert st.measured_total(["tests/ci/test_select_tests.py"], {"tests/ci/test_select_tests.py": 92.0}) == 92.0
     assert st.measured_total(["tests/ci/test_select_tests.py"], {}) == 0.0
+
+
+def test_the_plan_writes_every_stage_once_from_one_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def plan(changed: list[str], seconds: int = st.PR_SECONDS) -> tuple[list[str], list[str]]:
+        calls.append(changed)
+        return ["tests/generate/test_solvers.py"], ["tests/generate/test_held_territory.py"]
+
+    monkeypatch.setattr(st, "pull_request_plan", plan)
+    monkeypatch.setattr(st, "affected", lambda changed: ["tests/ci", "tests/test_a.py"])
+    left = st.write_plan(tmp_path / "plan", ["src/mapgen/x.py"])
+    assert calls == [["src/mapgen/x.py"]]
+    assert left == ["tests/generate/test_held_territory.py"]
+    assert sorted(p.name for p in (tmp_path / "plan").iterdir()) == sorted(["unit", *st.SPLIT_STAGES])
+    assert (tmp_path / "plan" / "unit").read_text() == "tests/ci\ntests/test_a.py\n"
+    assert (tmp_path / "plan" / "solve").read_text() == "tests/generate/test_solvers.py\n"
+    assert (tmp_path / "plan" / "sim").read_text() == ""

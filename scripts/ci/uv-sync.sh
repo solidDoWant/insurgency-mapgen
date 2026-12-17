@@ -16,9 +16,17 @@
 #
 # uv logs "Waiting to acquire exclusive lock" at info level; it stays visible
 # in the stage log, so a wait shows up again if the lock files ever collide.
+#
+# In CI the run's prepare command (scripts/ci/prepare.sh) builds one environment for every stage before
+# they start, and the Makefile then sets UV_NO_SYNC=1 and points UV_PROJECT_ENVIRONMENT at it: the stage
+# installs nothing.
 set -eu
 
 venv=${UV_PROJECT_ENVIRONMENT:-.venv}
+if [ "${UV_NO_SYNC:-}" = 1 ] && [ -x "$venv/bin/python" ]; then
+  echo "uv-sync: $venv is the run's environment, built once before the stages and read-only here; nothing to install" >&2
+  exit 0
+fi
 lock_dir="${venv%/}.uv-tmp"
 mkdir -p "$lock_dir"
 export TMPDIR=$lock_dir RUST_LOG=${RUST_LOG:-uv=info}
@@ -34,6 +42,9 @@ mkdir -p "$(dirname "$install_lock")"
 # a tmpfs would count them against the pod's memory.
 cache_fs=$(stat -f -c %T "$(uv cache dir)" 2>/dev/null || echo unknown)
 echo "uv-sync: cache $(uv cache dir) is on a $cache_fs file system: $(df -Pk "$(uv cache dir)" 2>/dev/null | awk 'NR == 2 { printf "%.1f GiB, %.1f GiB used", $2 / 1048576, $3 / 1048576 }')" >&2
+# uv links packages from its cache: hard links only work when the venv is on the same file system.
+mkdir -p "$(dirname "$venv")"
+echo "uv-sync: link mode ${UV_LINK_MODE:-default}; cache on device $(stat -c %d "$(uv cache dir)" 2>/dev/null || echo unknown), venv folder on device $(stat -c %d "$(dirname "$venv")" 2>/dev/null || echo unknown) ($(stat -f -c %T "$(dirname "$venv")" 2>/dev/null || echo unknown))" >&2
 python3 -c '
 import fcntl, subprocess, sys, time
 start = time.monotonic()
