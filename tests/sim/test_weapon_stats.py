@@ -960,7 +960,9 @@ def test_every_gun_row_plays_as_the_stat_table_gun_once_its_stand_in_fills_it() 
         if row.cycle is None:
             assert played.cycle == MEASURED[source].cycle, weapon
             filled = replace(filled, cycle=played.cycle)
-        assert filled == played, weapon
+        # The played gun also carries the default kit gear's extra ammo, pinned in its own tests.
+        assert replace(played, spares=row.spares) == filled, weapon
+        assert (played.spares or 0) >= (row.spares or 0), weapon
 
 
 def test_the_kit_rows_of_the_firearms_hold_the_stat_table_values() -> None:
@@ -1024,3 +1026,76 @@ def test_the_fingerprint_changes_when_a_measured_time_changes(monkeypatch: pytes
     monkeypatch.setattr(ws, "TUG_TIMES", changed)
     assert ws.fingerprint(doc) != before
     assert ws.kit_fingerprint(doc) != kit_before
+
+
+def _geared_doc(rig: str) -> dict[str, Any]:
+    """The test table with a vest that carries extra ammo, a tube pump with no default spares and a pistol."""
+    text = THEATER.replace('"clip_default" "24"', '"clip_default" "0"')
+    text = text.replace('"weapon_class" "smg"', '"weapon_class" "pistol"')
+    vest = f'"player_gear"\n    {{\n        "{rig}"\n        {{\n            "extra_ammo"\n            {{\n'
+    vest += '                "primary" "2"\n                "secondary" "3"\n'
+    vest += '                "explosive"\n                {\n                    "6" "3"\n                }\n'
+    vest += "            }\n        }\n"
+    return ws.table(_theater(text.replace('"player_gear"\n    {\n', vest, 1)))
+
+
+def test_the_table_holds_the_extra_ammo_counts_of_the_gear() -> None:
+    doc = _geared_doc(ws.KIT_GEAR)
+    assert doc["gear"][ws.KIT_GEAR] == {"extra_ammo/primary": 2.0, "extra_ammo/secondary": 3.0}
+
+
+def test_a_gear_with_extra_ammo_adds_magazines_for_a_magazine_weapon_and_a_pistol() -> None:
+    doc = _geared_doc(ws.KIT_GEAR)
+    assert ws.gun(doc, ws.configure(doc, "weapon_testauto")).spares == 5 + 2
+    assert ws.gun(doc, ws.configure(doc, "weapon_testsmg")).spares == 3 + 3
+
+
+def test_a_gear_with_extra_ammo_gives_a_round_by_round_weapon_loose_rounds_by_the_tube() -> None:
+    doc = _geared_doc(ws.KIT_GEAR)
+    tube = ws.gun(doc, ws.configure(doc, "weapon_testpump"))
+    assert (tube.round_by_round, tube.magazine, tube.spares) == (True, 6, 2 * 6)
+    assert _raw(doc, "weapon_testpump")["spare_magazines"] == 0.0
+
+
+def test_a_theater_without_the_kit_gear_leaves_the_spares_as_the_weapon_says() -> None:
+    doc = _geared_doc("sec_other_vest")
+    assert ws.gun(doc, ws.configure(doc, "weapon_testauto")).spares == 5
+    assert ws.gun(doc, ws.configure(doc, "weapon_testpump")).spares == 0
+
+
+def test_a_drawn_weapon_that_starts_with_no_default_spares_reloads_from_the_gear_rounds() -> None:
+    doc = _geared_doc(ws.KIT_GEAR)
+    played = ws.gun(doc, ws.configure(doc, "weapon_testpump"))
+    start = guns_tables_start(played)
+    assert start == 12
+    assert guns_tables_start(ws.gun(_geared_doc("sec_other_vest"), ws.configure(doc, "weapon_testpump"))) == 0
+
+
+def guns_tables_start(played: guns.Gun) -> int:
+    from mapgen.sim import jaxguns  # noqa: PLC0415
+
+    return int(np.asarray(jaxguns.gun_tables([played]).start_mags)[0, 0])
+
+
+def test_the_committed_table_pins_the_extra_ammo_of_the_gear_items_that_carry_some() -> None:
+    gear = ws.load()["gear"]
+    counts = {
+        name: (item["extra_ammo/primary"], item["extra_ammo/secondary"])
+        for name, item in gear.items()
+        if "extra_ammo/primary" in item
+    }
+    assert counts == {
+        "ins_chest_carrier": (3.0, 4.0),
+        "ins_chest_rig": (2.0, 2.0),
+        "sec_chest_carrier": (4.0, 4.0),
+        "sec_chest_rig": (2.0, 2.0),
+        "sec_medic_tactical_carrier": (8.0, 8.0),
+        "sec_tactical_carrier": (8.0, 8.0),
+    }
+
+
+def test_a_drawn_ksg_starts_with_loose_rounds_from_the_gear_and_can_reload() -> None:
+    doc = ws.load()
+    assert doc["weapons"]["weapon_ksg"]["values"]["ammo_clip/clip_default"] == 0.0
+    played = ws.gun(doc, ws.configure(doc, "weapon_ksg"))
+    assert (played.round_by_round, played.magazine, played.spares) == (True, 14, 2 * 14)

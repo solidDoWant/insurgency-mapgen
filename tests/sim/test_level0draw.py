@@ -193,10 +193,11 @@ def test_factors_apply_to_raw_values_by_name() -> None:
 
 def test_counts_stay_whole_numbers_after_perturbation() -> None:
     raw = ws.raw_values(DOC, ws.configure(DOC, "weapon_m4a1"))
-    assert raw["spare_magazines"] == 4
+    # The theater's 4 and the default kit gear's 2 extra magazines.
+    assert raw["spare_magazines"] == 6
     low = d.apply_factors(raw, np.full(len(d.FACTOR_NAMES), 0.9))
     high = d.apply_factors(raw, np.full(len(d.FACTOR_NAMES), 1.1))
-    assert (low["spare_magazines"], high["spare_magazines"]) == (4, 4)
+    assert (low["spare_magazines"], high["spare_magazines"]) == (5, 7)
     assert (low["magazine"], high["magazine"]) == (27, 33)
     big = d.apply_factors({**raw, "spare_magazines": 10.0}, np.full(len(d.FACTOR_NAMES), 1.1))
     assert big["spare_magazines"] == 11

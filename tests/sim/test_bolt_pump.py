@@ -6,7 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level0draw, level0weapons
+from mapgen.sim import level0draw, level0weapons, weapon_stats
 from mapgen.sim.guns import GUNS
 
 # The cycle, first round, each round, chamber, interrupt and rack seconds the engine check measured for each weapon
@@ -78,8 +78,13 @@ def test_a_perturbed_magazine_loads_the_extra_rounds_at_the_scaled_pace() -> Non
 
 def test_the_loose_rounds_of_a_bolt_rifle_stay_in_the_first_slot() -> None:
     row = level0weapons.episode_guns(_index("weapon_m40a1"), _factors(spare_magazines=1.1))
-    assert int(row.start_mags[0, 0]) == int(GUNS["weapon_m40a1"].spares or 0)
-    assert int(row.start_mags[0].sum()) == int(GUNS["weapon_m40a1"].spares or 0)
+    # The theater's loose rounds plus the default kit gear's tubes of them.
+    doc = weapon_stats.load()
+    rounds = int(GUNS["weapon_m40a1"].spares or 0) + int(
+        doc["gear"][weapon_stats.KIT_GEAR]["extra_ammo/primary"]
+    ) * int(GUNS["weapon_m40a1"].magazine or 0)
+    assert int(row.start_mags[0, 0]) == rounds
+    assert int(row.start_mags[0].sum()) == rounds
 
 
 def test_the_enfield_flag_reaches_the_episode_table() -> None:

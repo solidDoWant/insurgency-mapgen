@@ -3442,7 +3442,7 @@ The stat table is `src/mapgen/sim/weapon_stats.json`. It holds the firearms, the
 
 The vector describes the gun that the simulator plays. The simulator's own code builds it:
 
-- The fire cycle, the magazine, the spare magazines and the kind of reload come from the theater for every weapon. The kind of reload is `ballistics/singleReload`: 1 loads round by round, else the weapon loads by magazine.
+- The fire cycle, the magazine, the spare magazines and the kind of reload come from the theater for every weapon. The played gun's spares also hold the gear's `extra_ammo`. The server's kit hand-out (`CPlayerInventory::GiveItemsFromTemplate`, static read) adds the count for the weapon's slot to `clip_default`. A weapon with magazine ammo gets that many more magazines. A weapon with loose-round ammo gets that count times its magazine capacity, a tube of rounds for each count. A drawn `weapon_ksg` has `clip_default` 0, so only the gear gives it loose rounds: 2 tubes of 14 with the default kit gear. Level 0 equips no gear on its shooter, so it plays `weapon_stats.KIT_GEAR` (`sec_chest_rig`, the least ammo a security vest carries). A table without that item changes nothing. `mapgen.sim.guns.GUNS` keeps the theater's own spares, as the engine baselines played them. The kind of reload is `ballistics/singleReload`: 1 loads round by round, else the weapon loads by magazine.
 - The measured fields (the reloads, the rack time, `chamber`) come from the weapon's row in `guns.MEASURED`. A weapon whose row loads the other way than the theater stops the script with an error. `kits.kit_guns` fills each field that the weapon does not have from a stand-in, one field at a time.
 - The reload upgrades go through `guns.with_upgrade`. They divide only magazine reloads, and speed reload sets `drop_partial`.
 - The recoil and the spread come from `level0recoil.table_of` and `level0recoil.weight_factors`.
@@ -3482,7 +3482,7 @@ Pellets in level 0: the stat table keeps the ammo's `bulletcount` (`weapon_stats
 | `damage_head_10`, `damage_head_4000` (no armour) | as above | damage |
 | `fire_cycle`: seconds for each round | 60 / `rounds_per_minute`. Without it, the measured cycle of the weapon or of its stand-in. | log |
 | `magazine` | `ammo_clip/clip_max_rounds`, then `magsize_override` | log |
-| `spare_magazines` | `ammo_clip/clip_default`. It is 0 for a round-by-round weapon, because its spares are loose rounds. | log |
+| `spare_magazines` | `ammo_clip/clip_default` plus the `extra_ammo` of the default kit's gear (`weapon_stats.KIT_GEAR`: `primary`, or `secondary` for a pistol). It is 0 for a round-by-round weapon, because its spares are loose rounds. | log |
 | `reload_empty`, `reload_tactical`: seconds | the `Gun` reloads. For a round-by-round weapon: `first_round` + `per_round` × (magazine − 1), plus `chamber_time` for the empty reload | log |
 | `spread`: degrees | `RecoilTable.spread`: the first `ballistics/spread` value | log |
 | `recoil_<r>_lo`, `recoil_<r>_hi` for r = vertical, lateral, aim_punch | the two ends of `recoil/recoil_vertical_range`, `recoil_lateral_range`, `recoil_aim_punch` | linear |
