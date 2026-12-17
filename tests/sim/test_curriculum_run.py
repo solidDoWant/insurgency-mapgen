@@ -23,6 +23,7 @@ from tests.sim.test_grenadeexam import FLOOR, WALL, _config
 
 CONFIG = """\
 curriculum: level0
+fixed_weapon: true
 continue_after_cap: true
 hidden: 16
 ppo_iterations: 6

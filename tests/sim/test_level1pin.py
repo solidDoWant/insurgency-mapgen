@@ -153,7 +153,7 @@ def _run_folder(
     spec = _checkpoint(tmp_path, step=10)
     assert spec.path is not None
     run = spec.path.parent.parent
-    (run / "config.yaml").write_text("curriculum: level0\nhidden: 8\n", encoding="utf-8")
+    (run / "config.yaml").write_text("curriculum: level0\nfixed_weapon: true\nhidden: 8\n", encoding="utf-8")
     warm = _exam(0, reach=0.2, time=9.0, fall=0.3, ret=-9.0)
     best = _exam(10, reach=0.95, time=5.0, fall=0.02, ret=-2.0)
     exams = [{**e, "stage": LEVEL0_MOVEMENT.name} for e in (warm, best)] + (extra or [])

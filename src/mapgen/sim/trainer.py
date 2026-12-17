@@ -500,6 +500,10 @@ class TrainConfig(BaseModel):
     # With `episode_loadout` and a gun: each episode plays a weapon drawn from the pool of `mapgen.sim.level0draw`,
     # perturbed (`Level0Config.weapon_draw`), and the bot reads that gun's stat vector. Off by default.
     weapon_draw: bool = False
+    # Play one fixed weapon on purpose. A `curriculum: level0` run has aim and shooting stages, which must train across
+    # weapons (`episode_loadout` and `weapon_draw`); without both switches the config is refused unless this is set.
+    # For unit tests and profile runs only. Off by default.
+    fixed_weapon: bool = False
     # Draw each episode's urgency (`Level0Config.urgency`): the bot sees it, every stage's `time` reward term is
     # multiplied by it (with `orders`, which refuses it, `time` grades the ordered stance and gait instead), and the
     # positional stage gets a time term (`reward_positional_time`). The input grows by
@@ -656,6 +660,13 @@ class TrainConfig(BaseModel):
             raise ValueError("armour_seen needs episode_loadout")
         if self.orders:
             self._check_orders()
+        if self.curriculum == "level0" and not self.fixed_weapon:
+            missing = [k for k in ("episode_loadout", "weapon_draw") if not getattr(self, k)]
+            if missing:
+                raise ValueError(
+                    f"curriculum: level0 has aim and shooting stages, which train across weapons: turn on "
+                    f"{' and '.join(missing)} (or set fixed_weapon: true to play one fixed weapon on purpose)"
+                )
         return self
 
     @model_validator(mode="after")

@@ -5,6 +5,8 @@
 # Set `corpus` to the corpus folder (or `region_files` to exported region files) to play stock-map regions.
 seed: 1
 curriculum: level0
+episode_loadout: true
+weapon_draw: true
 continue_after_cap: true
 force_pass: true
 hidden: 64

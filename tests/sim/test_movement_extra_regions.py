@@ -398,6 +398,7 @@ def test_the_curriculum_movement_stage_plays_community_regions(tmp_path: Path, m
         ladder_training=False,
         community_region_files=str(_community_folder(tmp_path)),
         curriculum="level0",
+        fixed_weapon=True,
     )
     stage = MovementEnvironment(config, tmp_path / "stage")
     assert stage.config.community_region_files == config.community_region_files
