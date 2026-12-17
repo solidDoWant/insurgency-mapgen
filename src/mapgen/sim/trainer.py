@@ -1255,6 +1255,22 @@ def restore_checked(target: Any, data: bytes) -> Any:
     return loaded
 
 
+def _fit_critic_context(want: Any, got: Any) -> Any:
+    """`got` (checkpoint parameters) with each kernel that differs from `want` only by the critic-only inputs
+    resized to `want`'s rows. Those inputs are the trailing rows of the critic's first layer: a stage with
+    `critic_context` off drops them, one with it on adds them as zeros, so the actor and the rest of the critic
+    carry over unchanged."""
+    if isinstance(want, dict) and isinstance(got, dict):
+        return {k: _fit_critic_context(want[k], v) if k in want else v for k, v in got.items()}
+    have, need = np.shape(got), np.shape(want)
+    if len(have) == 2 and len(need) == 2 and have[1] == need[1] and abs(have[0] - need[0]) == CRITIC_CONTEXT_FEATURES:
+        array = np.asarray(got)
+        if have[0] > need[0]:
+            return array[: need[0]]
+        return np.concatenate([array, np.zeros((need[0] - have[0], need[1]), array.dtype)], axis=0)
+    return got
+
+
 def level0_checkpoint(data: bytes) -> bytes:
     """The `{"params": ...}` checkpoint of the level-0 network inside any stage checkpoint.
 
@@ -2050,7 +2066,15 @@ class Trainer:
     def params_from_bytes(self, data: bytes) -> Any:
         """The network parameters of a stage checkpoint (`{"params": ...}`), the warm start of a later stage.
         Raises `TrainerError` when the checkpoint is of another network layout."""
-        loaded: Any = restore_checked({"params": self._initial().params}, data)["params"]
+        template = {"params": self._initial().params}
+        try:
+            stored = serialization.msgpack_restore(data)
+        except (ValueError, KeyError, TypeError) as error:
+            raise TrainerError(f"not a usable checkpoint: {error}") from error
+        if isinstance(stored, dict) and isinstance(stored.get("params"), dict):
+            stored["params"] = _fit_critic_context(template["params"], stored["params"])
+            data = bytes(serialization.msgpack_serialize(stored))
+        loaded: Any = restore_checked(template, data)["params"]
         return loaded
 
     def _save(self, state: _State) -> None:
