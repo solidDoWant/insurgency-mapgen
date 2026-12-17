@@ -52,24 +52,24 @@ def _areas(centers: np.ndarray, count: int, points: np.ndarray) -> np.ndarray:
     return np.asarray(distance.argmin(axis=1))
 
 
-def _goal_end(route: np.ndarray, goal: np.ndarray) -> int:
-    """The index of the first route point whose segment from the point before it holds the goal."""
+def _goal_ends(route: np.ndarray, goal: np.ndarray) -> list[int]:
+    """The indices of the route points whose segment from the point before it holds the goal: more than one when the
+    route walks the goal's segment again, back and forth."""
 
     def gap(j: int) -> float:
         run = route[j] - route[j - 1]
         share = float(np.clip(np.dot(goal - route[j - 1], run) / max(float(np.dot(run, run)), 1e-9), 0.0, 1.0))
         return float(np.linalg.norm(goal - (route[j - 1] + share * run)))
 
-    return next(j for j in range(1, len(route)) if gap(j) < 1e-2)
+    return [j for j in range(1, len(route)) if gap(j) < 1e-2]
 
 
-def _expected(
-    centers: np.ndarray, count: int, route: np.ndarray, index: int, move_point: np.ndarray, goal: np.ndarray
+def _expected(  # noqa: PLR0917
+    centers: np.ndarray, count: int, route: np.ndarray, index: int, move_point: np.ndarray, end: int
 ) -> np.ndarray:
     """The route point after the move point's area, read off the whole route: the first point, from the move point's
-    own visit on, in another area, and no further than the point that ends the goal's segment. None when the route
-    ends in the move point's area, or the move point is that end: the order goes no further than the goal."""
-    end = _goal_end(route, goal)
+    own visit on, in another area, and no further than the point `end` that ends the goal's segment. None when the
+    route ends in the move point's area, or the move point is that end: the order goes no further than the goal."""
     if (move_point == route[end]).all():
         return np.full(3, np.nan)
     areas = _areas(centers, count, route)
@@ -77,7 +77,7 @@ def _expected(
     visit = next(j for j in range(index, len(route)) if areas[j] == own)
     after = [k for k in range(visit + 1, len(route)) if areas[k] != own]
     if after and after[0] >= end:
-        return route[end]
+        return np.asarray(route[end])
     return route[after[0]] if after else np.full(3, np.nan)
 
 
@@ -88,21 +88,26 @@ def test_the_lookahead_is_the_route_point_one_area_past_the_move_point_at_every_
     for index in range(40):
         position = np.asarray(obs.position)
         for episode in range(position.shape[0]):
-            point = _expected(
-                centers,
-                int(np.asarray(state.area_count)[episode]),
-                np.asarray(state.route)[episode],
-                int(np.asarray(state.route_at)[episode]),
-                np.asarray(state.order.move_point)[episode],
-                np.asarray(state.goal)[episode],
-            )
+            route = np.asarray(state.route)[episode]
+            # Each segment that holds the goal gives one reading of where the order ends; the lookahead must match one.
             ahead = np.asarray(obs.lookahead)[episode]
-            if np.isnan(point).any():
-                assert (ahead == 0.0).all()
-                continue
-            assert ahead[3] == 1.0
-            np.testing.assert_allclose(ahead[:3], (point - position[episode]) / MOVE_SCALE, rtol=1e-5, atol=1e-5)
-            checked += 1
+            readings = []
+            for end in _goal_ends(route, np.asarray(state.goal)[episode]):
+                point = _expected(
+                    centers,
+                    int(np.asarray(state.area_count)[episode]),
+                    route,
+                    int(np.asarray(state.route_at)[episode]),
+                    np.asarray(state.order.move_point)[episode],
+                    end,
+                )
+                if np.isnan(point).any():
+                    readings.append(np.zeros(4, np.float32))
+                else:
+                    readings.append(np.append((point - position[episode]) / MOVE_SCALE, 1.0))
+            assert readings
+            assert any(np.allclose(ahead, reading, rtol=1e-5, atol=1e-5) for reading in readings)
+            checked += int(ahead[3] == 1.0)
         result = level0env.step(state, _straight_to_the_order(obs, jax.random.key(index)))
         state, obs = result.state, result.observation
     assert checked > 32 * 30
