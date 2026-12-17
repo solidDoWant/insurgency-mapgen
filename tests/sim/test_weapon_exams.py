@@ -270,8 +270,9 @@ def test_one_failing_rare_class_fails_the_stage_and_the_report_has_a_row_for_eac
 
 def test_every_episode_of_a_class_exam_plays_a_weapon_of_that_class() -> None:
     for group in GROUPS:
-        state, _ = reset(jax.random.key(3), replace(SMALL, batch=32, exam_class=group))
-        seen = np.asarray(state.loadout_ammo).tolist()
+        drawn = _weapon_draws(replace(SMALL, batch=32, exam_class=group), jax.random.key(3))
+        assert drawn is not None
+        seen = np.asarray(drawn[0][0]).tolist()
         assert {_class_group(i) for i in seen} == {group}
         assert set(seen) <= {level0weapons.pool().weapons.index(w) for w in level0weapons.class_members(group)}
 
