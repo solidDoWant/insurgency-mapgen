@@ -51,8 +51,11 @@ def _config(draw: bool = True, guns: str = "full", seconds: float = 2.0) -> Leve
 def _expected(index: int, factors: np.ndarray) -> dict[str, float]:
     """The perturbed values from the stat table and the shared rule, not from the environment's tables."""
     doc = weapon_stats.load()
-    weapon = level0weapons.pool().weapons[index]
-    return level0draw.apply_factors(weapon_stats.raw_values(doc, weapon_stats.configure(doc, weapon)), factors)
+    weapon = level0weapons.catalogue_weapons()[index]
+    return level0draw.apply_factors(
+        weapon_stats.raw_values(doc, weapon_stats.configure(doc, weapon, level0weapons.catalogue_upgrades()[index])),
+        factors,
+    )
 
 
 def _scaled(name: str, value: float) -> float:
@@ -127,7 +130,9 @@ def test_the_same_key_gives_the_same_weapon_and_perturbation_in_the_env() -> Non
     assert float(np.min(a.weapon_factors)) >= low
     assert float(np.max(a.weapon_factors)) <= high
     held = set(level0draw.DrawConfig().held_out)
-    drawn = {level0weapons.pool().weapons[int(i)] for i in (*np.asarray(a.loadout_ammo), *np.asarray(a.target_weapon))}
+    drawn = {
+        level0weapons.catalogue_weapons()[int(i)] for i in (*np.asarray(a.loadout_ammo), *np.asarray(a.target_weapon))
+    }
     assert not drawn & held
 
 

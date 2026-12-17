@@ -413,3 +413,30 @@ def test_a_checkpoint_from_a_pool_without_the_pump_shotguns_reads_retrain() -> N
     older = copy.deepcopy(current)
     older["layout"]["observation"]["weapon_pool"] = [w for w in pool if w not in ("weapon_nova", "weapon_toz")]
     assert compare(older, current) == Verdict("retrain", ("observation",))
+
+
+def _ORIGINAL_POOL() -> Any:
+    from mapgen.sim import level0draw, weapon_stats  # noqa: PLC0415
+
+    return level0draw.pool(weapon_stats.load())
+
+
+def _drawn_fingerprint(monkeypatch: pytest.MonkeyPatch, **changes: Any) -> dict[str, Any]:
+    from dataclasses import replace  # noqa: PLC0415
+
+    from mapgen.sim import level0weapons  # noqa: PLC0415
+
+    changed = replace(_ORIGINAL_POOL(), **changes)
+    monkeypatch.setattr(level0weapons, "pool", lambda: changed)
+    return fingerprint.level0_fingerprint(TrainConfig(episode_loadout=True, guns="full", weapon_draw=True))
+
+
+def test_another_upgrade_set_or_share_in_the_draw_reads_retrain(monkeypatch: pytest.MonkeyPatch) -> None:
+
+    pool = _ORIGINAL_POOL()
+    current = _drawn_fingerprint(monkeypatch)
+    assert pool.variants
+    fewer = _drawn_fingerprint(monkeypatch, variants=pool.variants[1:])
+    assert compare(fewer, current) == Verdict("retrain", ("observation",))
+    other_share = _drawn_fingerprint(monkeypatch, upgrade_share=pool.upgrade_share / 2)
+    assert compare(other_share, current) == Verdict("retrain", ("observation",))

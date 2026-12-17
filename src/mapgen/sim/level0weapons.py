@@ -56,7 +56,9 @@ class Catalogue(NamedTuple):
 @cache
 def pool() -> level0draw.Pool:
     """The weapons an episode may draw, with the chance of each."""
-    return level0draw.pool(weapon_stats.load())
+    # The first call may come while a reset is traced; the upgrade scan reads plain numbers.
+    with jax.ensure_compile_time_eval():
+        return level0draw.pool(weapon_stats.load())
 
 
 def held_out() -> tuple[str, ...]:
@@ -65,8 +67,15 @@ def held_out() -> tuple[str, ...]:
 
 
 def catalogue_weapons() -> tuple[str, ...]:
-    """The catalogue's rows: the pool's weapons, then the held-out ones (never drawn; only an exam plays them)."""
-    return (*pool().weapons, *held_out())
+    """The catalogue's rows: the pool's weapons, then the held-out ones (never drawn; only an exam plays them), then
+    the upgraded forms of pool weapons (`catalogue_upgrades` gives each one's upgrade; here, its bare weapon)."""
+    return (*pool().weapons, *held_out(), *(w for w, _ in pool().variants))
+
+
+def catalogue_upgrades() -> tuple[tuple[str, ...], ...]:
+    """The upgrades each row of `catalogue_weapons` plays: none for a bare weapon, one for an upgraded form."""
+    bare = len(pool().weapons) + len(held_out())
+    return ((),) * bare + tuple((u,) for _, u in pool().variants)
 
 
 def catalogue_index(weapon: str) -> int:
@@ -97,7 +106,9 @@ def catalogue() -> Catalogue:
 def _catalogue() -> Catalogue:
     doc = weapon_stats.load()
     weapons = catalogue_weapons()
-    guns = [weapon_stats.gun(doc, weapon_stats.configure(doc, w)) for w in weapons]
+    recoils_cache: dict[str, dict[str, float]] = {}
+    configs = [weapon_stats.configure(doc, w, u) for w, u in zip(weapons, catalogue_upgrades(), strict=True)]
+    guns = [weapon_stats.gun(doc, c) for c in configs]
     tables = gun_tables(guns)
     # Room for the most spare magazines a factor can give.
     high = level0draw.DrawConfig().perturbation[1]
@@ -122,19 +133,14 @@ def _catalogue() -> Catalogue:
         spares=np.asarray([int(g.spares or 0) for g in guns], np.int32),
         recoil=recoil,
         raw=np.asarray(
-            [
-                [weapon_stats.raw_values(doc, weapon_stats.configure(doc, w))[n] for n in _CONTINUOUS_NAMES]
-                for w in weapons
-            ],
+            [[weapon_stats.raw_values(doc, c, recoils_cache)[n] for n in _CONTINUOUS_NAMES] for c in configs],
             np.float32,
         ),
-        base=np.stack([weapon_stats.vector(doc, w) for w in weapons]),
+        base=np.stack([weapon_stats.vector(doc, w, u) for w, u in zip(weapons, catalogue_upgrades(), strict=True)]),
         distances=np.asarray([[d for d, _ in c] for c in padded], np.float32),
         damages=np.asarray([[v for _, v in c] for c in padded], np.float32),
         factors=np.asarray([groups for _, groups in curves], np.float32),
-        pellets=np.asarray(
-            [weapon_stats.pellets_of(doc, weapon_stats.configure(doc, w).ammo) for w in weapons], np.int32
-        ),
+        pellets=np.asarray([weapon_stats.pellets_of(doc, c.ammo) for c in configs], np.int32),
     )
 
 
