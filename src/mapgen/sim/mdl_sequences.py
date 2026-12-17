@@ -138,7 +138,7 @@ def game_path(name: str) -> str:
     return str(PurePosixPath(name.replace("\\", "/").lower()))
 
 
-def load(read: Callable[[str], bytes | None], path: str, depth: int = 0) -> list[Model]:
+def load(read: Callable[[str], bytes | None], path: str) -> list[Model]:
     """The model at game path `path` and, after it, every model it includes (depth first, in file order).
 
     `read` takes a `game_path` and returns the file's bytes, or `None` when the game ships no such file; a
@@ -164,4 +164,4 @@ def load(read: Callable[[str], bytes | None], path: str, depth: int = 0) -> list
             found.extend(walk(inc, level + 1))
         return found
 
-    return walk(path, depth)
+    return walk(path, 0)
