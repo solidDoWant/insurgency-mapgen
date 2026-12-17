@@ -3784,6 +3784,13 @@ def _route_ordered(state: Level0State, progress: Any, route_at: Any, position: A
         return state.order
     index = progress if route_at is None else route_at
     ahead = route_ahead(episode_centers(state), state.area_count, state.route, index, position)
+    centers = episode_centers(state)
+    # In the area that holds the goal the point is the goal: a route that turns back there (a ladder's top and the
+    # way down again) would otherwise point away from the goal as soon as the bot enters the area.
+    # A goal out of vertical reach of the bot's floor is not one the bot can walk to from here.
+    same_area = _area_of(centers, state.area_count, position) == _area_of(centers, state.area_count, state.goal)
+    in_goal_area = same_area & (jnp.abs(position[2] - state.goal[2]) <= VERTICAL_GAP)
+    ahead = jnp.where(in_goal_area, state.goal, ahead)
     point = jnp.where(state.route_order, ahead, state.order.move_point)
     return state.order._replace(move_point=point)
 

@@ -229,3 +229,34 @@ def test_the_route_place_does_not_skip_a_loop_the_bot_has_not_walked() -> None:
     assert int(level0env.route_index(centers, count, route, jnp.int32(1), in_two)) == 2
     ahead = level0env.route_ahead(centers, count, route, jnp.int32(1), in_zero)
     np.testing.assert_array_equal(np.asarray(ahead), np.asarray(route[2]))
+
+
+def test_the_order_points_at_the_goal_while_the_bot_is_in_the_goals_area_where_the_route_turns_back() -> None:
+    config = replace(_config(), batch=4, orders=True)
+    state, _ = level0env.reset(jax.random.key(0), config)
+    batch = int(state.map_id.shape[0])
+    m = int(state.map_id[0])
+    centers = np.asarray(state.centers[m])
+    count = int(state.area_count[0])
+    assert count >= 3
+    # Up from area 0 to area 1, then straight back down: the goal is in area 1, off its centre.
+    top = centers[1]
+    goal = top + np.asarray([20.0, 10.0, 0.0])
+    assert _nearest(centers, count, goal) == 1
+    route = np.stack([centers[0], top, centers[0], centers[0]])
+    route = np.tile(route[None], (batch, 1, 1)).astype(np.float32)
+    padded = np.asarray(state.route).copy()
+    padded[:, :4] = route
+    padded[:, 4:] = centers[0]
+    position = np.tile(top + np.asarray([-15.0, 0.0, 0.0]), (batch, 1))
+    motors = state.motors._replace(position=state.motors.position.at[:, level0env.LEARNER].set(position))
+    state = state._replace(
+        route=jnp.asarray(padded, jnp.float32),
+        goal=jnp.asarray(np.tile(goal, (batch, 1)), jnp.float32),
+        motors=motors,
+        route_order=jnp.ones(batch, jnp.bool_),
+        progress=jnp.ones(batch, jnp.int32),
+        route_at=None if state.route_at is None else jnp.ones(batch, jnp.int32),
+    )
+    ordered = level0env._ordered_now(state)
+    np.testing.assert_allclose(np.asarray(ordered.move_point), np.tile(goal, (batch, 1)), atol=1e-3)
