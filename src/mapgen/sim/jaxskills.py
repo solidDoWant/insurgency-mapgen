@@ -94,6 +94,12 @@ class SkillState(NamedTuple):
     known: Any  # A: the team has seen the agent
 
 
+def idle_skill_intents(players: int) -> IntentArrays:
+    """The intents of skills that ask for nothing: the motor's idle intents with no next area (`move_next` -1). It
+    has every leaf the skills' intents have, so a state that holds them can start from it."""
+    return idle_intents(players)._replace(move_next=jnp.full(players, -1, jnp.int32))
+
+
 def skill_state(players: int, agents: int, width: int) -> SkillState:
     """The skills' state before their first call."""
     return SkillState(
@@ -103,7 +109,7 @@ def skill_state(players: int, agents: int, width: int) -> SkillState:
         next_peek=jnp.full(players, -jnp.inf, jnp.float32),
         first_seen=jnp.full(players, jnp.nan, jnp.float32),
         next_decision=jnp.full(players, -jnp.inf, jnp.float32),
-        last=idle_intents(players)._replace(move_next=jnp.full(players, -1, jnp.int32)),
+        last=idle_skill_intents(players),
         known_first=jnp.zeros(agents, jnp.float32),
         known_last=jnp.zeros(agents, jnp.float32),
         known_position=jnp.zeros((agents, 3), jnp.float32),
@@ -178,7 +184,7 @@ def skills(  # noqa: PLR0915
     ready = has_target & sees_nearest & (now - engage_first >= jnp.maximum(params.reaction, MIN_REACTION) - SLACK)
     near_crouch = has_target & (near_distance <= params.angle_crouch_range)
     # Only the route skill names a next area: every other intent has none.
-    base = idle_intents(players)._replace(move_next=jnp.full(players, -1, jnp.int32))
+    base = idle_skill_intents(players)
     here = obs.nav_area
     speed = jnp.full(players, jnp.clip(params.speed, 0.0, RUN_SPEED), jnp.float32)
 
@@ -359,6 +365,7 @@ __all__ = [
     "Goals",
     "JaxSkillParams",
     "SkillState",
+    "idle_skill_intents",
     "jax_skill_params",
     "no_goals",
     "skill_state",

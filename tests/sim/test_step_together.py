@@ -15,9 +15,8 @@ from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam, next_power_of_two, step_together
 from mapgen.sim.jaxexplosives import JaxExplosives
-from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.jaxsightmemory import JaxSightMemory
-from mapgen.sim.jaxskills import MOVE_TO, jax_skill_params, skill_state
+from mapgen.sim.jaxskills import MOVE_TO, idle_skill_intents, jax_skill_params, skill_state
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level0hook import Level0Hook, frozen_level0, level0_carry, scripted_level0
 from mapgen.sim.level1env import (
@@ -61,7 +60,7 @@ def _learner_init(target: int, players: int) -> LearnerState:
     goals = GoalState(*no_action(players))._replace(
         kind=jnp.full(players, MOVE_TO, jnp.int32), area=jnp.full(players, target, jnp.int32)
     )
-    return LearnerState(goals, skill_state(players, LEARNERS + OPPONENTS, ROUTE_WIDTH), idle_intents(players))
+    return LearnerState(goals, skill_state(players, LEARNERS + OPPONENTS, ROUTE_WIDTH), idle_skill_intents(players))
 
 
 def _opponent_init(players: int) -> Any:

@@ -13,7 +13,7 @@ from mapgen.sim.core import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam, next_power_of_two
 from mapgen.sim.jaxdrops import FIREARM, GRENADE
 from mapgen.sim.jaxmotor import idle_intents
-from mapgen.sim.jaxskills import jax_skill_params, skill_state
+from mapgen.sim.jaxskills import idle_skill_intents, jax_skill_params, skill_state
 from mapgen.sim.kits import attacker_weapons, kit_guns
 from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.level1env import (
@@ -59,7 +59,7 @@ def _batch(*, drops: bool) -> tuple[JaxBatch, Level0Hook]:
 
     def init(players: int) -> LearnerState:
         goals = GoalState(*no_action(players))
-        return LearnerState(goals, skill_state(players, LEARNERS + OPPONENTS, ROUTE_WIDTH), idle_intents(players))
+        return LearnerState(goals, skill_state(players, LEARNERS + OPPONENTS, ROUTE_WIDTH), idle_skill_intents(players))
 
     teams = {
         LEARNER_TEAM: JaxTeam(learners, init, _PARAMS),
