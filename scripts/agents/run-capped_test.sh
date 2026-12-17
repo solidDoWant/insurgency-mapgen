@@ -22,7 +22,7 @@ if [[ $2 == systemctl ]]; then
 fi
 printf '%s\n' "$@" >"$FAKE_SUDO_LOG"
 pairs=("PATH=$PATH")
-while [[ $1 != -- ]]; do
+while [[ $# -gt 0 && $1 != -- ]]; do
 	if [[ $1 == -E ]]; then
 		pairs+=("$2")
 		[[ $2 == RUN_CAPPED_ENVFILE=* ]] && stat -c %a "${2#*=}" >"$FAKE_SUDO_LOG.mode"
