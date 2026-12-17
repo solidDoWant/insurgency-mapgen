@@ -849,9 +849,10 @@ class GitHub:
                     f"repos/{self.cfg['repo']}/commits/{sha}/comments", "-f", "body=/retest branch:master")
 
     def cancel_run(self, sha: str, run: str) -> None:
-        """Cancels one master push run: PaC reads `/cancel <run> branch:master` on the run's commit."""
+        """Cancels the master push run of one commit (`run` is only for the log): PaC matches the name in the
+        comment against the run's `original-prname`, and cancels only the runs on the commented commit."""
         self._write(f"/cancel {run} on {sha[:10]}", "api", "-X", "POST",
-                    f"repos/{self.cfg['repo']}/commits/{sha}/comments", "-f", f"body=/cancel {run} branch:master")
+                    f"repos/{self.cfg['repo']}/commits/{sha}/comments", "-f", f"body={run_cancel.cancel_comment()}")
 
     def file_or_update_issue(self, title: str, body: str, labels: list[str], milestone: str | None = None) -> int | None:
         """Comments on the open issue with this exact title, or files it."""
