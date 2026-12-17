@@ -132,3 +132,17 @@ def test_pr_body_reads_the_body_file_when_no_pr_is_open(tmp_path: Path, monkeypa
     assert body == f.read_text()
     assert reason == ""
     assert precheck.pr_body(None) == (None, "no open PR yet")
+
+
+def test_unreadable_body_file_fails_the_timings_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Done:
+        returncode = 1
+        stdout = ""
+        stderr = 'no pull requests found for branch "x"'
+
+    monkeypatch.setattr(precheck.subprocess, "run", lambda *a, **k: Done())
+    body, reason = precheck.pr_body(str(tmp_path / "typo.md"))
+    assert body is None
+    ok, detail = precheck.timings_result(body, reason)
+    assert not ok
+    assert "typo.md" in detail

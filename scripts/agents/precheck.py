@@ -11,7 +11,7 @@
 5. when the branch changes a file under `src/mapgen/sim/`, the open PR's body has a `## Timings` section with a
    measured, labelled time. With no PR yet the body comes from `BODY=<file>` (the body the worker will pass to
    `gh pr create`); with neither, the check fails. It is skipped only when the PR cannot be read;
-6. the body of the branch's open PR (or the `BODY=` file), when there is one: a body that says `Refs #N` with no closing keyword, lists
+6. the body of the open PR (or the `BODY=` file), when there is one: a body that says `Refs #N` with no closing keyword, lists
    nothing under `## Not done` and has no operator step would leave its issue open with no reason.
 
 7. when the branch changes a human-facing Markdown page (`scripts/docs/human_pages.sh`), the docs style report
@@ -80,6 +80,8 @@ def pr_body(body_file: str | None = None) -> tuple[str | None, str]:
 def timings_result(body: str | None, reason: str) -> tuple[bool, str]:
     """(ok, detail) of the Timings rule for a branch that changes the simulator."""
     if body is None:
+        if reason.startswith("cannot read BODY file"):
+            return False, reason
         if reason == "no open PR yet":
             return False, (
                 "no PR yet and no body file: write the PR body to a file with a measured `## Timings` section "
