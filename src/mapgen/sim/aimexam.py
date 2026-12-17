@@ -210,38 +210,57 @@ def _observe(state: Level0State) -> Observation:
 # by op from the host and costs far more than the episodes it sets up.
 _RESETS: dict[
     str,
-    Callable[[jax.Array, jax.Array, level0env.MapTables, jax.Array], tuple[Level0State, Observation, level0env.Setups]],
+    Callable[
+        [jax.Array, jax.Array, level0env.MapTables, jax.Array, jax.Array | None],
+        tuple[Level0State, Observation, level0env.Setups],
+    ],
 ] = {}
 
 
 def reset_counted(
-    key: jax.Array, config: Level0Config, kinds: jax.Array, tables: level0env.MapTables | None = None
+    key: jax.Array,
+    config: Level0Config,
+    kinds: jax.Array,
+    tables: level0env.MapTables | None = None,
+    draw_shares: jax.Array | None = None,
 ) -> tuple[Level0State, Observation, level0env.Setups]:
     """`config.batch` new episodes whose targets are of `kinds`, and the setups kept and rejected for each map.
+    `draw_shares` replaces the weapon draw's group shares (`level0env.reset_counted`).
 
     A setup whose target is out of sight for most of the episode (`Level0Config.min_sight_share`) is drawn again."""
     tables = level0env.map_tables(config) if tables is None else tables
-    state, obs, setups = compiled_reset(config)(key, kinds, tables, level0env.knob_range_array(config))
+    state, obs, setups = compiled_reset(config)(key, kinds, tables, level0env.knob_range_array(config), draw_shares)
     return level0env.with_tables(state, tables), obs, setups
 
 
 def compiled_reset(
     config: Level0Config,
 ) -> Callable[
-    [jax.Array, jax.Array, level0env.MapTables, jax.Array], tuple[Level0State, Observation, level0env.Setups]
+    [jax.Array, jax.Array, level0env.MapTables, jax.Array, jax.Array | None],
+    tuple[Level0State, Observation, level0env.Setups],
 ]:
     """`reset_counted` for `config` as one compiled program taking the key, the kinds and the maps' tables
     (`level0env.map_tables`): an argument, so the program holds no copy of them. The state comes back without
     them (`level0env.without_tables`). The knob ranges (`level0env.knob_range_array`) are its last argument, so
-    configurations that differ only in them, such as the skill settings, share it."""
+    configurations that differ only in them, such as the skill settings, share it. The weapon draw's group shares
+    follow them (None: the pool's own)."""
     name = level0env.draw_program_key(config)
     if name not in _RESETS:
 
         def reset(
-            k: jax.Array, kind_of: jax.Array, tables: level0env.MapTables, ranges: jax.Array
+            k: jax.Array,
+            kind_of: jax.Array,
+            tables: level0env.MapTables,
+            ranges: jax.Array,
+            shares: jax.Array | None = None,
         ) -> tuple[Level0State, Observation, level0env.Setups]:
             state, _, setups = level0env.reset_counted(
-                k, config, lambda s, key_: with_kinds(s, kind_of, key_), tables=tables, knob_ranges=ranges
+                k,
+                config,
+                lambda s, key_: with_kinds(s, kind_of, key_),
+                tables=tables,
+                knob_ranges=ranges,
+                draw_shares=shares,
             )
             return level0env.without_tables(state), _observe(state), setups
 
@@ -250,11 +269,16 @@ def compiled_reset(
 
 
 def reset_kinds(
-    key: jax.Array, config: Level0Config, kinds: jax.Array, tables: level0env.MapTables | None = None
+    key: jax.Array,
+    config: Level0Config,
+    kinds: jax.Array,
+    tables: level0env.MapTables | None = None,
+    draw_shares: jax.Array | None = None,
 ) -> tuple[Level0State, Observation]:
     """`config.batch` new episodes whose targets are of `kinds`. A compiled caller passes `tables`
-    (`level0env.map_tables(config)`) as one of its arguments, so its program holds no copy of them."""
-    state, obs, _ = reset_counted(key, config, kinds, tables)
+    (`level0env.map_tables(config)`) as one of its arguments, so its program holds no copy of them, and may pass
+    the weapon draw's group shares (`draw_shares`)."""
+    state, obs, _ = reset_counted(key, config, kinds, tables, draw_shares)
     return state, obs
 
 

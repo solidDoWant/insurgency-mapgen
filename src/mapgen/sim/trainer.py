@@ -504,6 +504,10 @@ class TrainConfig(BaseModel):
     # weapons (`episode_loadout` and `weapon_draw`); without both switches the config is refused unless this is set.
     # For unit tests and profile runs only. Off by default.
     fixed_weapon: bool = False
+    # With `weapon_draw` in a curriculum run: after each checkpoint's per-class exam, a stage's training draw moves
+    # its group shares toward the classes that lag (`level0draw.adapted_shares`), and the exam records them as
+    # `draw_shares`. Off: the draw keeps its equal shares.
+    adapt_draw_shares: bool = False
     # Draw each episode's urgency (`Level0Config.urgency`): the bot sees it, every stage's `time` reward term is
     # multiplied by it (with `orders`, which refuses it, `time` grades the ordered stance and gait instead), and the
     # positional stage gets a time term (`reward_positional_time`). The input grows by
@@ -658,6 +662,8 @@ class TrainConfig(BaseModel):
     def _armour_needs_loadout_and_no_orders(self) -> TrainConfig:
         if self.armour_seen and not self.episode_loadout:
             raise ValueError("armour_seen needs episode_loadout")
+        if self.adapt_draw_shares and not self.weapon_draw:
+            raise ValueError("adapt_draw_shares needs weapon_draw")
         if self.orders:
             self._check_orders()
         if self.curriculum == "level0" and not self.fixed_weapon:

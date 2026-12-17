@@ -88,6 +88,7 @@ class MoveAndShootEnvironment(Rehearsing):
         *,
         guns: str,
         cells: tuple[int, int] | None,
+        shares: jax.Array | None = None,
     ) -> tuple[Level0State, Observation]:
         state, obs = level0env.reset(
             key,
@@ -101,6 +102,7 @@ class MoveAndShootEnvironment(Rehearsing):
                 guns=guns,
             ),
             tables,
+            shares,
         )
         return level0env.without_tables(state), obs
 
@@ -129,6 +131,7 @@ class MoveAndShootEnvironment(Rehearsing):
             config.min_degree,
             guns=config.guns,
             cells=config.min_hull_cells,
+            shares=self.shares_argument(),
         )
         return level0env.with_tables(drawn[0], tables), drawn[1]
 

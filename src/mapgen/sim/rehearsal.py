@@ -43,6 +43,14 @@ class Rehearsing:
 
     rehearsal_share: float = 0.0
     rehearsed: tuple[EpisodeSource, ...] = ()
+    # The weapon draw's group shares (`level0draw.GROUPS` order) of this stage's training episodes, which the
+    # curriculum trainer moves after each per-class exam (`level0draw.adapted_shares`). None: the pool's own shares.
+    # The exams never read them.
+    draw_shares: tuple[float, ...] | None = None
+
+    def shares_argument(self) -> jax.Array | None:
+        """`draw_shares` as the traced argument of the stage's compiled reset."""
+        return None if self.draw_shares is None else jnp.asarray(self.draw_shares, jnp.float32)
 
     def rehearse_with(self, share: float, earlier: Sequence[EpisodeSource]) -> None:
         """Train on `share` of the batch from `earlier` stages, split evenly (none: no rehearsal)."""

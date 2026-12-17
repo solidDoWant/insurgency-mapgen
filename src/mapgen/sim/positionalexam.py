@@ -342,14 +342,21 @@ _RESETS: dict[
 
 
 def reset_counted(
-    key: jax.Array, config: Level0Config, kinds: jax.Array, tables: level0env.MapTables | None = None
+    key: jax.Array,
+    config: Level0Config,
+    kinds: jax.Array,
+    tables: level0env.MapTables | None = None,
+    draw_shares: jax.Array | None = None,
 ) -> tuple[Level0State, Observation, level0env.Setups]:
     """`config.batch` new episodes of the scenarios `kinds`, and the setups kept and rejected for each map.
+    `draw_shares` (a compiled caller's only) replaces the weapon draw's group shares (`level0env.reset_counted`).
 
     A setup whose target cannot be shown by a peek at the opening (`peekable`) is drawn again."""
 
     if isinstance(key, jax.core.Tracer):
-        return _reset(config, key, kinds, tables)
+        return _reset(config, key, kinds, tables, draw_shares=draw_shares)
+    if draw_shares is not None:
+        raise ValueError("draw_shares are an argument of a compiled caller's reset only")
     tables = level0env.map_tables(config) if tables is None else tables
     state, obs, setups = compiled_reset(config)(key, kinds, tables, level0env.knob_range_array(config))
     return level0env.with_tables(state, tables), obs, setups
@@ -361,6 +368,8 @@ def _reset(
     kind_of: jax.Array,
     tables: level0env.MapTables | None,
     ranges: jax.Array | None = None,
+    *,
+    draw_shares: jax.Array | None = None,
 ) -> tuple[Level0State, Observation, level0env.Setups]:
     state, _, setups = level0env.reset_counted(
         k,
@@ -369,6 +378,7 @@ def _reset(
         lambda s: acceptable(s, kind_of),
         tables=tables,
         knob_ranges=ranges,
+        draw_shares=draw_shares,
     )
     return state, _observe(state), setups
 
@@ -401,11 +411,16 @@ def compiled_reset(
 
 
 def reset_kinds(
-    key: jax.Array, config: Level0Config, kinds: jax.Array, tables: level0env.MapTables | None = None
+    key: jax.Array,
+    config: Level0Config,
+    kinds: jax.Array,
+    tables: level0env.MapTables | None = None,
+    draw_shares: jax.Array | None = None,
 ) -> tuple[Level0State, Observation]:
     """`config.batch` new episodes of the scenarios `kinds`. A compiled caller passes `tables`
-    (`level0env.map_tables(config)`) as one of its arguments, so its program holds no copy of them."""
-    state, obs, _ = reset_counted(key, config, kinds, tables)
+    (`level0env.map_tables(config)`) as one of its arguments, so its program holds no copy of them, and may pass
+    the weapon draw's group shares (`draw_shares`)."""
+    state, obs, _ = reset_counted(key, config, kinds, tables, draw_shares)
     return state, obs
 
 

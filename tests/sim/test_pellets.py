@@ -128,7 +128,7 @@ def test_the_measured_pump_shotguns_and_the_magazine_fed_one_share_the_shotgun_c
         "weapon_toz",
     ]
     chance = dict(zip(drawn.weapons, drawn.chances, strict=True))
-    assert [chance[w] for w in shotguns] == pytest.approx([0.05 / 8] * 8)
+    assert [chance[w] for w in shotguns] == pytest.approx([0.2 / 8] * 8)
     for weapon in shotguns:
         pellets = level0weapons.catalogue().pellets[drawn.weapons.index(weapon)]
         assert pellets == (10 if weapon == "weapon_doi2ins_m1897" else 25)

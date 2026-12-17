@@ -78,6 +78,7 @@ class PositionalEnvironment(Rehearsing):
         *,
         guns: str,
         cells: tuple[int, int] | None,
+        shares: jax.Array | None = None,
     ) -> tuple[Level0State, Observation]:
         config = replace(
             self.train_config,
@@ -89,7 +90,7 @@ class PositionalEnvironment(Rehearsing):
             guns=guns,
         )
         state, obs = positionalexam.reset_kinds(
-            key, config, jnp.arange(count) % len(positionalexam.kinds_for(self.train_config)), tables
+            key, config, jnp.arange(count) % len(positionalexam.kinds_for(self.train_config)), tables, shares
         )
         return level0env.without_tables(state), obs
 
@@ -118,6 +119,7 @@ class PositionalEnvironment(Rehearsing):
             config.min_degree,
             guns=config.guns,
             cells=config.min_hull_cells,
+            shares=self.shares_argument(),
         )
         return level0env.with_tables(drawn[0], tables), drawn[1]
 

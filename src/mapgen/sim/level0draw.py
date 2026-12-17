@@ -6,7 +6,11 @@ a bolt mode) or a shotgun (a magazine-fed one with a full or semi mode, or a pum
 loading times) (a semi-only rifle is drawn at the theater's
 rate; a weapon with a burst mode plays bursts when the bot asks for them, and a burst-only weapon always does).
 Pistols, unmeasured round-by-round shotguns and launchers are out, and so is every weapon of the config's held-out set.
-The class shares are `DrawConfig.shares`, and a weapon takes an equal part of its group's share. A bolt rifle
+The semi-only sniper and marksman rifles (``weapon_svd``, ``weapon_m107``, ``weapon_sandstorm_m110`` and the like) are
+in the controlled-fire class of the table, so they draw with the rifles; the table's sniper-rifle class holds only the
+bolt rifles and the grenade launchers. The group shares are `DrawConfig.shares` (equal by default), and a weapon takes
+an equal part of its group's share. `adapted_shares` moves them toward the groups that lag in the latest per-class
+exam; `draw` takes such shares as an argument, so a compiled program serves every value of them. A bolt rifle
 plays the cycle, the round-by-round load and the rack measured for it (`mapgen.sim.guns.MEASURED`).
 
 With `DrawConfig.upgrade_share` a draw is an upgraded form of its weapon (one upgrade, equally likely among those
@@ -58,24 +62,29 @@ FACTOR_NAMES: Final[tuple[str, ...]] = (
 RIFLE_CLASSES: Final = ("rifle_automatic_fire", "rifle_controlled_fire")
 BOLT_CLASS: Final = "sniper_rifle"
 DRAWN_CLASSES: Final = (*RIFLE_CLASSES, BOLT_CLASS, "smg", "lmg", "shotgun")
+GROUPS: Final = ("rifle", "bolt", "shotgun", "smg", "lmg")
 
-
-# INTERIM value: the design gives shotguns a share without a number. It comes out of the rifles' share.
-SHOTGUN_SHARE: Final = 0.05
+# Every group has the same share, so each class gets as much practice as the others whatever its size in the table.
+# Pistols are not drawn: playing one needs the switch to the secondary weapon. They are planned as a sixth group,
+# `pistol` (the table's pistol class, with one pistol held out), at an equal share of 1/6 like every other group.
+BALANCED_SHARE: Final = 1.0 / len(GROUPS)
+# How far `adapted_shares` moves a group: a lagging group's weight is this times its base share, before the shares
+# are scaled to sum to 1 again. So no group ever gets more than this times, or less than its inverse times, its base.
+ADAPT_FACTOR: Final = 2.0
 
 
 @dataclass(frozen=True)
 class DrawConfig:
     """What the draw reads: the share of each group, the perturbation range and the weapons never drawn.
 
-    `shares` are rifle, bolt, shotgun, smg and lmg (they sum to 1).
+    `shares` are rifle, bolt, shotgun, smg and lmg (`GROUPS` order; they sum to 1).
     """
 
-    rifle: float = 0.40 - SHOTGUN_SHARE
-    bolt: float = 0.15
-    shotgun: float = SHOTGUN_SHARE
-    smg: float = 0.30
-    lmg: float = 0.15
+    rifle: float = BALANCED_SHARE
+    bolt: float = BALANCED_SHARE
+    shotgun: float = BALANCED_SHARE
+    smg: float = BALANCED_SHARE
+    lmg: float = BALANCED_SHARE
     perturbation: tuple[float, float] = (0.9, 1.1)
     upgrade_share: float = 0.5
     held_out: tuple[str, ...] = (
@@ -103,6 +112,8 @@ class Pool:
     variants: tuple[tuple[str, str], ...] = ()
     offset: int = 0
     upgrade_share: float = 0.0
+    # The `GROUPS` index of each weapon: `draw` spreads shares passed as an argument over the groups' weapons.
+    groups: tuple[int, ...] = ()
 
     def weapon_at(self, row: int) -> str:
         """The weapon of catalogue row `row` of a draw (its bare weapon, for an upgraded row)."""
@@ -116,6 +127,13 @@ class Pool:
             rows[index[weapon]].append(self.offset + j)
         width = max(1, *(len(r) for r in rows))
         return np.asarray([r + [-1] * (width - len(r)) for r in rows], np.int32)
+
+    def logits_for(self, shares: jax.Array) -> jax.Array:
+        """The log chance of each weapon with the group shares `shares` (`GROUPS` order): each weapon takes an
+        equal part of its group's share."""
+        groups = jnp.asarray(self.groups, jnp.int32)
+        sizes = jnp.asarray(np.bincount(np.asarray(self.groups, np.int64), minlength=len(GROUPS)), jnp.float32)
+        return jnp.log(jnp.asarray(shares, jnp.float32)[groups]) - jnp.log(sizes[groups])
 
 
 def upgrades_of(doc: Mapping[str, Any], weapon: str, cache: dict[str, dict[str, float]] | None = None) -> list[str]:
@@ -137,9 +155,6 @@ def upgrades_of(doc: Mapping[str, Any], weapon: str, cache: dict[str, dict[str, 
 def group_of(weapon_class: str) -> str:
     """The share group of a stat table weapon class: rifle, bolt, shotgun, smg or lmg."""
     return "rifle" if weapon_class in RIFLE_CLASSES else "bolt" if weapon_class == BOLT_CLASS else weapon_class
-
-
-GROUPS: Final = ("rifle", "bolt", "shotgun", "smg", "lmg")
 
 
 def drawable(doc: Mapping[str, Any], weapon: str) -> bool:
@@ -189,14 +204,35 @@ def pool(doc: Mapping[str, Any], config: DrawConfig | None = None) -> Pool:
         variants,
         len(weapons) + len(config.held_out),
         config.upgrade_share,
+        tuple(GROUPS.index(group_of(doc["weapons"][weapons[i]]["class"])) for i in order),
     )
 
 
-def draw(key: jax.Array, drawn: Pool) -> tuple[jax.Array, jax.Array]:
+def adapted_shares(base: Mapping[str, float], margins: Mapping[str, float | None]) -> dict[str, float]:
+    """The group shares for the next training steps after a per-class exam: a group whose margin (the stage's pass
+    rules against the scripted bot playing the same class, `mapgen.sim.curriculum.StageDeclaration.class_margins`) is
+    below the mean margin of the groups, or has no margin, weighs `ADAPT_FACTOR` times its `base` share; the others
+    keep theirs; then the shares are scaled to sum to 1. With no margin at all, or all equal, the shares are `base`.
+    """
+    measured = [m for m in margins.values() if m is not None]
+    if not measured:
+        return dict(base)
+    mean = sum(measured) / len(measured)
+
+    def lags(group: str) -> bool:
+        margin = margins.get(group)
+        return margin is None or margin < mean
+
+    weights = {group: share * (ADAPT_FACTOR if lags(group) else 1.0) for group, share in base.items()}
+    total = sum(weights.values())
+    return {group: weight / total for group, weight in weights.items()}
+
+
+def draw(key: jax.Array, drawn: Pool, shares: jax.Array | None = None) -> tuple[jax.Array, jax.Array]:
     """The catalogue row (a pool weapon, or an upgraded form of one: `Pool.variants`) and the factors
-    (`FACTOR_NAMES` order) for one episode key."""
+    (`FACTOR_NAMES` order) for one episode key. `shares` (`GROUPS` order) replaces the pool's own group shares."""
     k_weapon, k_factors = jax.random.split(key)
-    logits = jnp.log(jnp.asarray(drawn.chances, dtype=jnp.float32))
+    logits = jnp.log(jnp.asarray(drawn.chances, dtype=jnp.float32)) if shares is None else drawn.logits_for(shares)
     index = jax.random.categorical(k_weapon, logits)
     if drawn.variants:
         # The upgrade comes from its own stream of the key, so the weapon and the factors stay as they were.
@@ -211,10 +247,13 @@ def draw(key: jax.Array, drawn: Pool) -> tuple[jax.Array, jax.Array]:
     return index, factors
 
 
-def draw_pair(key: jax.Array, drawn: Pool) -> tuple[tuple[jax.Array, jax.Array], tuple[jax.Array, jax.Array]]:
-    """The learner's draw and the target's, each on its own key stream of the episode key."""
+def draw_pair(
+    key: jax.Array, drawn: Pool, shares: jax.Array | None = None
+) -> tuple[tuple[jax.Array, jax.Array], tuple[jax.Array, jax.Array]]:
+    """The learner's draw and the target's, each on its own key stream of the episode key. `shares` moves the
+    learner's draw only: the target's weapon is the opponent, not the practice."""
     k_own, k_target = jax.random.split(key)
-    return draw(k_own, drawn), draw(k_target, drawn)
+    return draw(k_own, drawn, shares), draw(k_target, drawn)
 
 
 def apply_factors(raw: Mapping[str, float], factors: np.ndarray) -> dict[str, float]:

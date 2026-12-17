@@ -91,6 +91,8 @@ from mapgen.sim.curriculum import (
 )
 from mapgen.sim.heartbeat import Heartbeat
 from mapgen.sim.jaxcache import compiles_so_far
+from mapgen.sim.level0draw import GROUPS, DrawConfig, adapted_shares
+from mapgen.sim.rehearsal import Rehearsing
 from mapgen.sim.settings import HUMAN_LIMITS_VERSION_OFFSET
 from mapgen.sim.trainer import (
     TIMING_NAME,
@@ -466,6 +468,7 @@ class CurriculumTrainer:
         force_pass: bool = False,
         retest_every: int = 4,
         fire_rate_alert_share: float = FIRE_RATE_ALERT_SHARE,
+        adapt_draw_shares: bool = False,
     ) -> None:
         if checkpoint_every < 1:
             raise CurriculumError("checkpoint_every must be at least 1")
@@ -474,6 +477,8 @@ class CurriculumTrainer:
         # Every this many checkpoints of a stage, each earlier stage's exam runs on the checkpoint.
         self.retest_every = retest_every
         self.fire_rate_alert_share = fire_rate_alert_share
+        # Move each stage's weapon-draw shares after each per-class exam (`_adapt_draw_shares`).
+        self.adapt_draw_shares = adapt_draw_shares
         self.run_dir = run_dir
         self.environments = environments
         self.stages = stages
@@ -788,6 +793,9 @@ class CurriculumTrainer:
             return self._train_stage(decl, env, start, step, origin, begun=begun)
         finally:
             self._flush_replays(env)
+            # A later stage rehearses this one's episodes at the pool's own shares.
+            if isinstance(env, Rehearsing):
+                env.draw_shares = None
 
     def _train_stage(  # noqa: PLR0915 - the loop of one stage
         self,
@@ -803,6 +811,10 @@ class CurriculumTrainer:
         began = time.monotonic()
         self._log_memory(decl, step, "stage_start")
         state, exams, entry, local = self._set_up(decl, env, start, step, origin=origin, begun=begun)
+        # A resumed stage trains on at the shares its last exam set.
+        last = next((e["draw_shares"] for e in reversed(exams) if "draw_shares" in e), None)
+        if self.adapt_draw_shares and isinstance(env, Rehearsing):
+            env.draw_shares = None if last is None else tuple(float(last[g]) for g in GROUPS)
         self._log_setup(decl, step, time.monotonic() - began)
         # Setup and cloning are not training: the rate window starts here.
         self._samples, self._since = 0, time.monotonic()
@@ -837,6 +849,7 @@ class CurriculumTrainer:
             exam["rule_results"] = decl.rule_results(exam, exams[0] if exams else exam)
             exams.append(exam)
             self.exams.append(exam)
+            self._adapt_draw_shares(decl, env, exams, step)
             if len(exams) % self.retest_every == 0:
                 self._phase(decl, "retention", step)
                 with _timed(parts, "retention_seconds"):
@@ -862,6 +875,21 @@ class CurriculumTrainer:
             self._after_checkpoint = True
             self._saved += 1
             self._stop_if_asked(decl, step)
+
+    def _adapt_draw_shares(
+        self, decl: StageDeclaration, env: StageEnvironment, exams: list[dict[str, Any]], step: int
+    ) -> None:
+        """With `adapt_draw_shares`, set the stage's training draw to the shares `level0draw.adapted_shares` gives
+        for the newest exam's per-class margins, record them in that exam as `draw_shares` and log them on stderr.
+        An exam with no per-class part (the draw off, a stage with no gun) changes nothing."""
+        exam = exams[-1]
+        if not self.adapt_draw_shares or CLASSES_KEY not in exam or not isinstance(env, Rehearsing):
+            return
+        shares = adapted_shares(DrawConfig().shares(), decl.class_margins(exam, exams[0]))
+        exam["draw_shares"] = shares
+        env.draw_shares = tuple(shares[g] for g in GROUPS)
+        listed = ", ".join(f"{g} {shares[g]:.3f}" for g in GROUPS)
+        print(f"mapgen: stage {decl.name} step {step}: weapon draw shares {listed}", file=sys.stderr)
 
     def _at_cap(self, decl: StageDeclaration, entry: dict[str, Any], local: int) -> bool:
         """Whether the stage is at its cap, or a request to end it is waiting and this step is a checkpoint."""
