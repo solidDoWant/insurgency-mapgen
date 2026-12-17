@@ -1,6 +1,7 @@
 """A movement order is a destination order: its move point leads along the route only as far as the route point that
-ends the goal's segment, and its lookahead has no point past that. The bot sees the order and not the goal, so an order
-that leads on past the goal would take a bot that cuts toward its move point past a goal at a bend."""
+ends the goal's segment, or to the goal itself in the goal's area, and its lookahead has no point past that. The bot
+sees the order and not the goal, so an order that leads on past the goal would take a bot that cuts toward its move
+point past a goal at a bend."""
 
 from __future__ import annotations
 
@@ -58,13 +59,41 @@ def test_a_bot_that_walks_to_its_movement_order_stops_at_the_end_of_the_goals_se
     assert np.asarray(state.reached).all()
     move_point, position = np.asarray(obs.order.move_point), np.asarray(obs.position)
     for episode in range(config.batch):
-        # The order's last move point is a route point whose segment from the point before it holds the goal.
-        # A route can pass the same area centre more than once, so any of its visits may end that segment.
+        # The order's last move point is the goal, which the bot in the goal's area is sent to, or else a route point
+        # whose segment from the point before it holds the goal. A route can pass the same area centre more than
+        # once, so any of its visits may end that segment.
         points = np.flatnonzero(np.all(route[episode] == move_point[episode], axis=-1))
         gaps = [_segment_distance(goal[episode], route[episode, j - 1], route[episode, j]) for j in points if j > 0]
-        assert gaps
+        gaps.append(float(np.linalg.norm(move_point[episode] - goal[episode])))
         assert min(gaps) < 1e-2
         # The bot stopped there and did not walk on along the route.
         assert np.linalg.norm(position[episode, :2] - move_point[episode, :2]) < level0env.REACH_RADIUS
     # The order has no further point.
+    np.testing.assert_array_equal(np.asarray(obs.lookahead), 0.0)
+
+
+def test_an_order_to_a_goal_out_of_vertical_reach_stops_at_the_end_of_the_goals_segment() -> None:
+    # A goal on a drop or a ladder lies in the air between two floors. The bot is not sent to it, and the order must
+    # still stop at the end of the goal's segment instead of leading on along the route.
+    config = _config()
+    state, obs = level0env.reset(jax.random.key(5), config)
+    lifted = state.goal.at[:, 2].add(3.0 * level0env.VERTICAL_GAP)
+    state = state._replace(goal=lifted)
+    goal, route = np.asarray(lifted).copy(), np.asarray(state.route)
+    for index in range(int(config.episode_seconds / config.dt)):
+        result = level0env.step(state, _straight_to_the_order(obs, jax.random.key(index)))
+        state, obs = result.state, result.observation
+    assert obs.order is not None
+    assert obs.lookahead is not None
+    move_point, position = np.asarray(obs.order.move_point), np.asarray(obs.position)
+    for episode in range(config.batch):
+        points = np.flatnonzero(np.all(route[episode] == move_point[episode], axis=-1))
+        gaps = [
+            _segment_distance(goal[episode, :2], route[episode, j - 1, :2], route[episode, j, :2])
+            for j in points
+            if j > 0
+        ]
+        assert gaps
+        assert min(gaps) < 1e-2
+        assert np.linalg.norm(position[episode, :2] - move_point[episode, :2]) < level0env.REACH_RADIUS
     np.testing.assert_array_equal(np.asarray(obs.lookahead), 0.0)

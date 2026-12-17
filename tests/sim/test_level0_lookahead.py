@@ -65,12 +65,13 @@ def _goal_ends(route: np.ndarray, goal: np.ndarray) -> list[int]:
 
 
 def _expected(  # noqa: PLR0917
-    centers: np.ndarray, count: int, route: np.ndarray, index: int, move_point: np.ndarray, end: int
+    centers: np.ndarray, count: int, route: np.ndarray, index: int, move_point: np.ndarray, end: int, goal: np.ndarray
 ) -> np.ndarray:
     """The route point after the move point's area, read off the whole route: the first point, from the move point's
     own visit on, in another area, and no further than the point `end` that ends the goal's segment. None when the
-    route ends in the move point's area, or the move point is that end: the order goes no further than the goal."""
-    if (move_point == route[end]).all():
+    route ends in the move point's area, or the move point is that end or the goal: the order goes no further than
+    the goal."""
+    if (move_point == route[end]).all() or (move_point == goal).all():
         return np.full(3, np.nan)
     areas = _areas(centers, count, route)
     own = _areas(centers, count, move_point[None])[0]
@@ -100,6 +101,7 @@ def test_the_lookahead_is_the_route_point_one_area_past_the_move_point_at_every_
                     int(np.asarray(state.route_at)[episode]),
                     np.asarray(state.order.move_point)[episode],
                     end,
+                    np.asarray(state.goal)[episode],
                 )
                 if np.isnan(point).any():
                     readings.append(np.zeros(4, np.float32))

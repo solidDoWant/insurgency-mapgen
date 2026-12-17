@@ -1834,9 +1834,11 @@ def _lookahead(state: Level0State) -> jax.Array:
     centers, count, move_point = episode_centers(state), state.area_count, state.order.move_point
     at, point = _route_ahead_at(centers, count, state.route, state.route_at, move_point)
     has_next = _area_of(centers, count, point) != _area_of(centers, count, move_point)
-    # The order ends at the end of the goal's route segment (`_short_of_goal`): no point lies past it.
+    # The order ends at the end of the goal's route segment (`_short_of_goal`), or at the goal itself in the goal's
+    # area (`_route_ordered`): no point lies past either.
     point, last = _short_of_goal(state, at, point)
-    has_next = (has_next | last) & ~jnp.all(move_point == state.route[_goal_end(state)])
+    ended = jnp.all(move_point == state.route[_goal_end(state)]) | jnp.all(move_point == state.goal)
+    has_next = (has_next | last) & ~ended
     return level0io.lookahead_input(position, point, has_next & state.route_order)
 
 
