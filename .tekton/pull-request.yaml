@@ -42,6 +42,9 @@ spec:
       serviceAccountName: ci-report
     - pipelineTaskName: report
       serviceAccountName: ci-report
+    # Posts each stage's check run as the stage ends, instead of only at the end of the run.
+    - pipelineTaskName: report-live
+      serviceAccountName: ci-report
     # Every stage runs inside the dind sidecar's cgroup, so its memory is the memory of all stages
     # together. A pull request runs the fast lane: the unit tests and the split-stage test files that
     # changed or import a changed file themselves (up to about 480 s), each split stage with 1 worker, and the memory gate plans stages one after
