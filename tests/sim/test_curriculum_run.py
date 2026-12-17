@@ -258,16 +258,19 @@ def test_the_command_runs_the_curriculum_config(tmp_path_factory: pytest.TempPat
 
 
 @pytest.mark.xdist_group("curriculum_run")
-def test_a_level0_run_with_orders_trains_every_stage_on_the_order_input(tmp_path: Path) -> None:
+def test_a_level0_run_with_orders_and_a_launcher_mix_trains_every_stage_on_both_inputs(tmp_path: Path) -> None:
     folder = tmp_path / "orders"
     folder.mkdir()
-    (folder / "source.yaml").write_text(CONFIG + "orders: true\nsenses: true\nfalling: true\n", encoding="utf-8")
+    mix = "launcher_mix: [weapon_m203_he+underbarrel_m203_he, weapon_rpg7]\nlauncher_share: 0.25\n"
+    (folder / "source.yaml").write_text(CONFIG + "orders: true\nsenses: true\nfalling: true\n" + mix, encoding="utf-8")
     run = train_curriculum(folder, config=folder / "source.yaml")
     assert len(run.results) == 5
     for step in (3, 10, 14, 18, 22):
         sidecar = json.loads((folder / "checkpoints" / f"step-{step:08d}.fingerprint.json").read_text())
         assert sidecar["layout"]["order_interface"] == fingerprint.ORDER_INTERFACE_VERSION
         assert sidecar["layout"]["observation"]["orders"] is True
+        assert sidecar["layout"]["observation"]["launcher"] is True, step
+        assert sidecar["layout"]["action_heads"]["switch"] > 0, step
 
 
 @pytest.mark.xdist_group("curriculum_run")
@@ -286,20 +289,6 @@ def test_a_level0_run_with_the_weapon_draw_plays_the_drawn_gun_on_the_gun_stages
         assert "rack" in played["full"], step
         assert "magazine" in played["full"], step
         assert "magazine" not in played["aim"], step
-
-
-@pytest.mark.xdist_group("curriculum_run")
-def test_a_level0_run_with_a_launcher_mix_trains_every_stage_on_the_launcher_input(tmp_path: Path) -> None:
-    folder = tmp_path / "launcher_mix"
-    folder.mkdir()
-    mix = "launcher_mix: [weapon_m203_he+underbarrel_m203_he, weapon_rpg7]\nlauncher_share: 0.25\n"
-    (folder / "source.yaml").write_text(CONFIG + "orders: true\nsenses: true\nfalling: true\n" + mix, encoding="utf-8")
-    run = train_curriculum(folder, config=folder / "source.yaml")
-    assert len(run.results) == 5
-    for step in (3, 10, 14, 18, 22):
-        sidecar = json.loads((folder / "checkpoints" / f"step-{step:08d}.fingerprint.json").read_text())
-        assert sidecar["layout"]["observation"]["launcher"] is True, step
-        assert sidecar["layout"]["action_heads"]["switch"] > 0, step
 
 
 @pytest.mark.xdist_group("curriculum_run")
