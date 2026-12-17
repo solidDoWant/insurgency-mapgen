@@ -588,6 +588,8 @@ class Level0Config:
                     if self.target_health:
                         level0guns.blast_damage(row)
                 level0guns.learner_gun(self.weapon, self.gun, self.launcher)
+                if self.launcher is not None:
+                    level0guns.learner_gun(self.weapon, self.gun)
             except ValueError as error:
                 raise Level0EnvError(str(error)) from error
 
@@ -1929,7 +1931,7 @@ def _gun_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> dict
     if config.guns == "full" and config.start_rounds > 0.0:
         gun = level0guns.partial_start(tables, gun, config.start_rounds, key)
     if config.launcher is not None:
-        gun = level0guns.with_launcher(gun, config.launcher)
+        gun = level0guns.with_launcher(gun, config.launcher, level0guns.learner_gun(config.weapon, config.gun))
     return {
         "gun": gun,
         "gun_table": tables,

@@ -25,8 +25,9 @@ them. The document holds numbers, names and key paths, never theater text
 (principle 1), and the same theater gives the same bytes.
 
 ``timing``: the operator's measured ``switch_time`` (seconds to bring the launcher out, the "in" time),
-``switch_out_time`` (seconds to put it away: the measured "out" time, or, for a launcher with none, the rifle's own
-draw, marked ``stand_in``) and ``reload_time`` (seconds from a shot to the next possible shot) of the rows in
+``switch_out_time`` (seconds to put it away: the measured "out" time; the AT4, RPG-7 and M79 have the holster alone,
+marked ``excludes_draw``, and the AT4's holster after a shot is ``switch_out_time_after_fire``) and
+``reload_time`` (seconds from a shot to the next possible shot) of the rows in
 `MEASURED_TIMING`, each with its source (`TIMING_SOURCE`). A single-use launcher has ``reload_time`` with
 ``single_use`` and no value. A measured value is no gap and no interim.
 
@@ -177,17 +178,22 @@ TIMING_SOURCE: Final = (
 )
 _M203: Final = (0.794, 0.889, 3.867)
 _GP25: Final = (0.636, 0.788, 2.806)
-_M79: Final = (1.000, None, 4.600)
-# What the bot waits to take the rifle out again when the launcher has no put-away time of its own: the measured
-# first-draw time of weapon_m4a1, the rifle level 0 plays.
-GUN_DRAW_TIME: Final = (
-    2.25,
-    "operator measurement of the first-draw view-model animation of weapon_m4a1, " + TIMING_SOURCE,
+_M79: Final = (1.000, 1.000, 4.600)
+# The holster of the launchers with no put-away animation of their own, as the operator measured it: the time from the
+# switch command to the next attack is this holster plus the played weapon's own draw, so level 0 adds that draw.
+HOLSTER_SOURCE: Final = (
+    "operator puppet measurement, builder sha-ee6e06bbf03c, TUG 3.9 checkpoint theater (holster only: the played "
+    "weapon's draw comes on top)"
 )
-# Row name -> (switch in, switch out, reload) in seconds. `None` for out: the next weapon's own draw. `None` for
-# reload: the launcher is single use.
-MEASURED_TIMING: Final[dict[str, tuple[float, float | None, float | None]]] = {
-    "weapon_at4": (0.967, None, None),
+HOLSTER_ONLY: Final = frozenset(
+    {"weapon_at4", "weapon_m79", "weapon_m79+magazine_m79_napalm", "weapon_m79+magazine_m79_smoke", "weapon_rpg7"}
+)
+# The AT4's holster right after it fired.
+AFTER_FIRE_HOLSTER: Final = {"weapon_at4": 1.290}
+# Row name -> (switch in, switch out, reload) in seconds. A row of `HOLSTER_ONLY` has its holster as out; the others
+# have the measured out time with the next weapon's draw in it. `None` for reload: the launcher is single use.
+MEASURED_TIMING: Final[dict[str, tuple[float, float, float | None]]] = {
+    "weapon_at4": (0.967, 1.000, None),
     "weapon_m203_he+underbarrel_gp25_he": _GP25,
     "weapon_m203_he+underbarrel_m203_he": _M203,
     "weapon_m203_he+underbarrel_ugl_he": _M203,
@@ -199,7 +205,7 @@ MEASURED_TIMING: Final[dict[str, tuple[float, float | None, float | None]]] = {
     "weapon_m79+magazine_m79_napalm": _M79,
     "weapon_m79+magazine_m79_smoke": _M79,
     "weapon_rifle_grenade+underbarrel_rifle_grenade": (4.507, 4.328, 6.060),
-    "weapon_rpg7": (1.143, None, 4.800),
+    "weapon_rpg7": (1.143, 0.909, 4.800),
 }
 
 
@@ -208,23 +214,20 @@ def _measured_timing(name: str) -> dict[str, Any]:
     if name not in MEASURED_TIMING:
         return {}
     switch_in, switch_out, reload = MEASURED_TIMING[name]
-    out_note = (
-        "out (launcher back to the rifle): the next weapon's own draw"
-        if switch_out is None
-        else f"out (launcher back to the rifle): {switch_out} s"
-    )
-    if name.startswith("weapon_rifle_grenade"):
-        out_note += " (2.361 s when the launcher is empty)"
-    if switch_out is None:
+    if name in HOLSTER_ONLY:
+        out_note = f"out (launcher back to the rifle): the holster, {switch_out} s, and then the played weapon's draw"
         out_cell: dict[str, Any] = {
-            "value": GUN_DRAW_TIME[0],
+            "value": switch_out,
             "unit": "seconds",
-            "source": GUN_DRAW_TIME[1],
-            "stand_in": True,
-            "note": "the launcher has no put-away animation of its own: back to the rifle costs the rifle's draw",
+            "source": HOLSTER_SOURCE,
+            "note": "the holster alone: the played weapon's own draw is added on top",
+            "excludes_draw": True,
         }
     else:
+        out_note = f"out (launcher back to the rifle): {switch_out} s"
         out_cell = {"value": switch_out, "unit": "seconds", "source": TIMING_SOURCE}
+    if name.startswith("weapon_rifle_grenade"):
+        out_note += " (2.361 s when the launcher is empty)"
     timing: dict[str, Any] = {
         "switch_out_time": out_cell,
         "switch_time": {
@@ -234,6 +237,14 @@ def _measured_timing(name: str) -> dict[str, Any]:
             "note": f"in (rifle to the launcher); {out_note}",
         },
     }
+    if name in AFTER_FIRE_HOLSTER:
+        timing["switch_out_time_after_fire"] = {
+            "value": AFTER_FIRE_HOLSTER[name],
+            "unit": "seconds",
+            "source": HOLSTER_SOURCE,
+            "note": "the holster right after the launcher fired",
+            "excludes_draw": True,
+        }
     if reload is None:
         timing["reload_time"] = {
             "single_use": True,

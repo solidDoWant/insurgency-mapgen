@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from typing import Any
 
@@ -11,6 +12,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0env, level0guns
+from mapgen.sim.guns import GUNS
 from mapgen.sim.launchers import load_table
 from mapgen.sim.level0env import Level0Config, Level0EnvError, reset, scripted_policy, step
 
@@ -150,6 +152,26 @@ def test_putting_the_launcher_away_takes_its_holster_time_not_its_draw_time(monk
     assert abs(bringing_out - 5) <= 1
 
 
+def _put_away_steps(rifle_draw: float | None, launcher: str = "weapon_at4") -> int:
+    gun = dataclasses.replace(GUNS["weapon_m4a1"], draw=rifle_draw)
+    putting_away, _ = _switching_steps(_config(launcher, gun=gun), 20, 80)
+    return putting_away
+
+
+@pytest.mark.parametrize("draw", [0.3, 1.5])
+def test_putting_the_at4_away_takes_its_holster_plus_the_played_weapons_draw(draw: float) -> None:
+    assert abs(_put_away_steps(draw) - (1.0 + draw) * 10) <= 1
+
+
+def test_a_played_weapon_with_no_draw_time_adds_the_m4a1_draw() -> None:
+    assert abs(_put_away_steps(None) - (1.0 + 0.7187) * 10) <= 1
+
+
+def test_a_measured_put_away_row_does_not_add_the_played_weapons_draw() -> None:
+    steps = _put_away_steps(1.5, UNDERBARREL)
+    assert abs(steps - 0.889 * 10) <= 1
+
+
 def test_a_row_with_no_holster_time_uses_its_draw_time(monkeypatch: pytest.MonkeyPatch) -> None:
     table = load_table()
     del table[UNDERBARREL]["timing"]["switch_out_time"]
@@ -223,3 +245,24 @@ def test_no_launcher_leaves_the_state_and_the_intent_as_before() -> None:
 def test_a_launcher_refuses_the_target_health_models() -> None:
     with pytest.raises(Level0EnvError, match="target_health"):
         Level0Config(guns="full", launcher=RPG, target_health=True)
+
+
+@pytest.mark.parametrize("draw", [0.3, 1.5])
+def test_a_mixed_batch_charges_each_launcher_episode_the_played_rifles_draw(draw: float) -> None:
+    rifle = dataclasses.replace(GUNS["weapon_m4a1"], draw=draw)
+    _, gun, pick, _ = level0guns.mixed(rifle, ("weapon_at4", "weapon_rpg7"), 1.0, jax.random.key(0), 16)
+    holsters = {1: 1.000, 2: 0.909}
+    assert set(np.asarray(pick).tolist()) == {1, 2}
+    for index, seconds in zip(np.asarray(pick), np.asarray(gun["switch_out_seconds"])[:, 0], strict=True):
+        assert seconds == pytest.approx(holsters[int(index)] + draw, abs=1e-5)
+
+
+def test_a_launcher_with_an_unknown_rifle_weapon_is_refused() -> None:
+    with pytest.raises(Level0EnvError, match="unknown weapon"):
+        _config("weapon_at4", weapon="weapon_nonexistent")
+
+
+def test_a_launcher_with_a_rifle_gun_that_is_not_measured_is_refused() -> None:
+    unmeasured = dataclasses.replace(GUNS["weapon_m4a1"], cycle=None)
+    with pytest.raises(Level0EnvError, match="no value for"):
+        _config("weapon_at4", gun=unmeasured)
