@@ -1357,7 +1357,9 @@ class Level1Env:
 
         def learner_init(players: int) -> LearnerState:
             action = no_action(players, self.config.urgency, self.config.heads)
-            order = idle_intents(players) if level0 is None else None
+            # The skills' intents name the route's next area (`move_next`): the held order has the leaf from the start.
+            idle = idle_intents(players)._replace(move_next=jnp.full(players, -1, jnp.int32))
+            order = idle if level0 is None else None
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH), order)
 
         def goal_init(players: int) -> LearnerState:
