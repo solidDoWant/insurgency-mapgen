@@ -38,11 +38,83 @@ FILL_EVENT: Final = 46
 COLUMNS: Final = ("tactical", "empty", "rack", "draw")
 TABLE_FILE: Final = Path(__file__).with_name("weapon_timings.json")
 
+# The cells the documented formulas do not settle from the theater and the models: these take the engine-measured
+# value (`mapgen.sim.guns.MEASURED`), and every other cell takes the derived one (`apply`).
+# * empty: the measured empty reload equals the tactical one, but the fill event of ``ACT_VM_RELOADEMPTY`` comes
+#   later, and nothing says which event ends an empty reload.
+# * rack of the SMGs and pump shotguns: they do not rack under TUG; the measured rack is the redraw, and nothing
+#   says which sequence gives it.
+# * draw and rack of five weapons whose models play about 1.5 times slower than the game, with no theater rate
+#   that explains it, and of the two weapons the model data holds no view model for.
+_EMPTY: Final = [
+    "weapon_acr",
+    "weapon_car15",
+    "weapon_cm901",
+    "weapon_dragunovsvu",
+    "weapon_famas",
+    "weapon_g36c",
+    "weapon_hk417",
+    "weapon_honeybadger",
+    "weapon_l85a2",
+    "weapon_m16a1",
+    "weapon_m1a1",
+    "weapon_m1asocom16",
+    "weapon_m4a1sopmod",
+    "weapon_rpk",
+    "weapon_sandstorm_m110",
+    "weapon_sandstorm_sig_mcx",
+    "weapon_scar",
+    "weapon_scarl",
+    "weapon_sks",
+    "weapon_stg44",
+]
+_RACK: Final = [
+    "weapon_aks74u",
+    "weapon_ksg",
+    "weapon_m500",
+    "weapon_mac10",
+    "weapon_mp40",
+    "weapon_nova",
+    "weapon_ots33",
+    "weapon_ppsh41",
+    "weapon_spas12",
+    "weapon_sterling",
+    "weapon_thompson",
+    "weapon_toz",
+    "weapon_uzi",
+]
+_EMPTY_AND_RACK: Final = [
+    "weapon_colt9mm",
+    "weapon_krissvector",
+    "weapon_mp5",
+    "weapon_mp5a4",
+    "weapon_mp7",
+    "weapon_p90",
+    "weapon_spectre",
+    "weapon_ump45",
+]
+_RACK_AND_DRAW: Final = [
+    "weapon_c96carbine",
+    "weapon_enfield",
+    "weapon_m1918bar",
+    "weapon_m1garand",
+    "weapon_sten",
+    "weapon_m1014",
+    "weapon_doi2ins_m1897",
+]
+MEASURED_CELLS: Final[Mapping[str, frozenset[str]]] = {
+    **dict.fromkeys(_EMPTY, frozenset({"empty"})),
+    **dict.fromkeys(_RACK, frozenset({"rack"})),
+    **dict.fromkeys(_EMPTY_AND_RACK, frozenset({"empty", "rack"})),
+    **dict.fromkeys(_RACK_AND_DRAW, frozenset({"rack", "draw"})),
+}
+
 
 def to_tick(seconds: float) -> float:
-    """`seconds` rounded up to the next server tick, to 4 decimals as the measured tables hold them."""
+    """`seconds` rounded up to the next server tick, cut to 4 decimals as the measured tables hold them (a tick
+    of 0.71875 s is 0.7187)."""
     ticks = math.ceil(round(seconds / TICK, 6))
-    return round(ticks * TICK, 4)
+    return math.floor(ticks * TICK * 10_000) / 10_000
 
 
 def _first(models: list[mdl_sequences.Model], activity: str) -> mdl_sequences.Sequence | None:
@@ -93,6 +165,40 @@ def derive_all(
     its theater values (the stat table's ``values``); a weapon not in it plays every sequence at rate 1."""
     rates = rates or {}
     return {w: derive(mdl_sequences.load(read, view_models[w]), rates.get(w)) for w in sorted(view_models)}
+
+
+def load() -> dict[str, dict[str, float | None]]:
+    """The committed table's weapons (`TABLE_FILE`)."""
+    doc = json.loads(TABLE_FILE.read_text(encoding="utf-8"))
+    if doc.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError(f"{TABLE_FILE.name}: schema version {doc.get('schema_version')!r}, not {SCHEMA_VERSION}")
+    weapons: dict[str, dict[str, float | None]] = doc["weapons"]
+    return weapons
+
+
+def apply(
+    weapon: str,
+    measured: Mapping[str, float | None],
+    table: Mapping[str, Mapping[str, float | None]],
+    *,
+    round_by_round: bool,
+    measured_cells: Mapping[str, frozenset[str]] = MEASURED_CELLS,
+) -> dict[str, float | None]:
+    """The timing columns of `weapon`: the derived value of `table` for each column, except a cell of
+    `measured_cells` or one the table has no value for, which takes the `measured` value (`None` when not
+    measured). A round-by-round weapon has no magazine reload, so its ``tactical`` and ``empty`` are `None`."""
+    derived = table.get(weapon, {})
+    keep = measured_cells.get(weapon, frozenset())
+    out: dict[str, float | None] = {}
+    for column in COLUMNS:
+        value = derived.get(column)
+        if round_by_round and column in ("tactical", "empty"):
+            out[column] = None
+        elif column in keep or value is None:
+            out[column] = measured.get(column)
+        else:
+            out[column] = value
+    return out
 
 
 def table_json(timings: Mapping[str, Mapping[str, float | None]]) -> bytes:

@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Final
 
 import pytest
 
 from mapgen.sim import mdl_sequences as M
 from mapgen.sim import weapon_timings as T
-from mapgen.sim.guns import MEASURED
+from mapgen.sim.guns import GUNS, MEASURED
 from tests.sim.mdl_builder import build_mdl, reader
 
 
@@ -49,7 +48,9 @@ def test_a_value_the_models_do_not_hold_is_none() -> None:
     assert derived == {"tactical": None, "empty": None, "rack": 2.0, "draw": None}
 
 
-@pytest.mark.parametrize(("seconds", "tick"), [(1.0, 1.0), (1.0 + 1e-9, 1.0), (1.001, 1.0156), (0.0, 0.0)])
+@pytest.mark.parametrize(
+    ("seconds", "tick"), [(1.0, 1.0), (1.0 + 1e-9, 1.0), (1.001, 1.0156), (0.71875, 0.7187), (0.0, 0.0)]
+)
 def test_times_round_up_to_the_next_tick(seconds: float, tick: float) -> None:
     assert T.to_tick(seconds) == tick
 
@@ -98,30 +99,50 @@ def test_the_directory_reader_stays_inside_its_directory(tmp_path: Path) -> None
     assert read("missing.mdl") is None
 
 
-# The weapons whose draw the documented formulas do not give from the theater and the models, listed for the
-# owner: the models' draw is about 1.5 times slower than the game's with no theater rate that explains it, or
-# the model data holds no view model for the weapon. The empty reload and the rack are not checked here: which
-# event ends an empty reload, and which sequence stands for the rack of a weapon that does not rack, are open.
-DRAW_UNDECIDED: Final = frozenset(
-    {"weapon_enfield", "weapon_c96carbine", "weapon_m1918bar", "weapon_m1garand", "weapon_sten"}
-    | {"weapon_m1014", "weapon_doi2ins_m1897"}
-)
-
-
-@pytest.mark.parametrize("column", ["tactical", "draw"])
-def test_the_committed_table_is_within_a_tick_of_every_measured_weapon(column: str) -> None:
-    table = json.loads(T.TABLE_FILE.read_text())["weapons"]
-    skip = DRAW_UNDECIDED if column == "draw" else frozenset()
+@pytest.mark.parametrize(("column", "count"), [("tactical", 64), ("empty", 36), ("rack", 50), ("draw", 71)])
+def test_every_derived_cell_is_within_a_tick_of_the_measured_weapon(column: str, count: int) -> None:
+    table = T.load()
     checked = 0
     for weapon, gun in MEASURED.items():
         measured = getattr(gun, column)
-        if measured is None or weapon in skip:
+        if measured is None or column in T.MEASURED_CELLS.get(weapon, frozenset()):
             continue
         derived = table[weapon][column]
         assert derived is not None, weapon
+        # The measured reloads are cut to 3 decimals, the racks and draws to 4.
         assert abs(derived - measured) <= T.TICK + 1e-3, (weapon, derived, measured)
         checked += 1
-    assert checked >= 64
+    # The measured weapons less the cells the derivation does not settle.
+    assert checked == count
+
+
+def test_a_measured_cell_is_one_the_derivation_does_not_settle() -> None:
+    table = T.load()
+    for weapon, columns in T.MEASURED_CELLS.items():
+        for column in columns:
+            measured = getattr(MEASURED[weapon], column)
+            derived = table.get(weapon, {}).get(column)
+            assert measured is not None, (weapon, column)
+            assert derived is None or abs(derived - measured) > T.TICK + 1e-3, (weapon, column)
+
+
+def test_the_gun_table_plays_the_derived_value_except_in_a_measured_cell() -> None:
+    # The m4a1's tactical reload: measured 2.843 s (cut to 3 decimals), the fill event's tick is 2.84375 s.
+    assert GUNS["weapon_m4a1"].tactical == 2.8437
+    # The acr's empty reload is a measured cell: the gun plays the measured 2.312 s, not the later fill event.
+    assert GUNS["weapon_acr"].empty == 2.312
+    # A weapon the model data has no view model for keeps every measured column.
+    assert GUNS["weapon_m1014"].draw == 0.7655
+
+
+def test_apply_takes_the_measured_value_only_where_the_derivation_does_not_settle_it() -> None:
+    measured = {"tactical": 2.0, "empty": 3.0, "rack": 1.0, "draw": None}
+    table = {"weapon_a": {"tactical": 2.01, "empty": 2.5, "rack": None, "draw": 0.7}}
+    got = T.apply("weapon_a", measured, table, round_by_round=False, measured_cells={"weapon_a": frozenset({"empty"})})
+    assert got == {"tactical": 2.01, "empty": 3.0, "rack": 1.0, "draw": 0.7}
+    assert T.apply("weapon_b", measured, table, round_by_round=False, measured_cells={}) == measured
+    rounds = T.apply("weapon_a", measured, table, round_by_round=True, measured_cells={})
+    assert rounds == {"tactical": None, "empty": None, "rack": 1.0, "draw": 0.7}
 
 
 @pytest.mark.corpus

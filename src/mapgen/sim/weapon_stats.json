@@ -2572,7 +2572,7 @@
     "reload_tactical": {
       "hi": 10.9989,
       "kind": "log1p",
-      "lo": 0.5855
+      "lo": 0.5859
     },
     "spare_magazines": {
       "hi": 8.0,
