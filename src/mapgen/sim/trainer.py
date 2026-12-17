@@ -1159,6 +1159,21 @@ def _standardise(values: Any, weight: Any | None) -> Any:
     return centred / (jnp.sqrt(average(centred**2)) + 1e-8)
 
 
+def _standardise_by_source(advantages: Any, valid: Any, sources: tuple[int, ...], weighted: bool) -> Any:
+    """`advantages` (steps by episodes) flattened, each source's episodes (`sources` counts them in order, along the
+    episode axis) standardised on its own, so that every source has the same scale in the update."""
+    parts = []
+    start = 0
+    for count in sources:
+        block = slice(start, start + count)
+        start += count
+        part = advantages[:, block]
+        parts.append(
+            _standardise(part.reshape(-1), valid[:, block].reshape(-1) if weighted else None).reshape(part.shape)
+        )
+    return jnp.concatenate(parts, axis=1).reshape(-1)
+
+
 def _policy_loss(ratio: Any, advantage: Any, epsilon: float, weight: Any | None) -> Any:
     """The clipped surrogate policy loss, over the samples whose `weight` is 1 when given."""
     if weight is None:
@@ -1475,7 +1490,7 @@ class Trainer:
                 }
         self.env = self._env(c.rollout_episodes)
         self.stop = threading.Event()
-        self._ppo_step = jax.jit(self._ppo, static_argnames=("steps", "parts", "own_episodes"))
+        self._ppo_step = jax.jit(self._ppo, static_argnames=("steps", "parts", "own_episodes", "sources"))
         self._ppo_steps = jax.jit(self._ppo_loop)
         self._act = jax.jit(lambda params, obs: _greedy(*self._apply(params, features(obs, self.config.senses))[:2]))
         # The greedy policy as intents in one compiled call: run op by op, building them costs more than the network.
@@ -1669,6 +1684,7 @@ class Trainer:
         steps: int | None = None,
         parts: tuple[tuple[int, int], ...] | None = None,
         own_episodes: int | None = None,
+        sources: tuple[int, ...] | None = None,
         skill: Any = None,
     ) -> tuple[Any, Any, Any]:
         """One PPO iteration; `iteration` counts the stage's PPO iterations from 0 and sets the learning rate.
@@ -1678,8 +1694,11 @@ class Trainer:
         bootstrapped or trained on). `parts` ((episodes, steps) runs, as `rehearsal.rollout_parts` gives) rolls
         out each run for its own steps only (`_collect_parts`). `own_episodes` is how many of the batch's first
         episodes are the stage's own (the rest are rehearsed from earlier stages); the logged `own_return` is
-        their mean return. With `skill` (the aim stage's running estimate, below 0 when unmeasured; a diagnostic that
-        no reward reads) the logged values carry the moved estimate (`aim_skill`)."""
+        their mean return. `sources` is the episodes of each source in the batch's order (the stage's own, then each
+        rehearsed stage); the advantages are standardised within each source, so a source whose rewards are small
+        is not drowned out by one whose rewards are large. With `skill` (the aim stage's running estimate,
+        below 0 when unmeasured; a diagnostic that no reward reads) the logged values carry the moved estimate
+        (`aim_skill`)."""
         if steps is None and self.env.goal_ranges:
             # Episodes of different lengths (each its route's time limit): the rollout runs the longest, and each
             # episode counts only its own steps.
@@ -1694,6 +1713,7 @@ class Trainer:
             steps=steps,
             shuffle_key=jax.random.fold_in(key, SHUFFLE_STREAM) if self.config.ppo_minibatches > 1 else None,
             own_episodes=own_episodes,
+            sources=sources,
         )
         if skill is not None:
             logged = {
@@ -1713,6 +1733,7 @@ class Trainer:
         steps: int | None,
         shuffle_key: Any = None,
         own_episodes: int | None = None,
+        sources: tuple[int, ...] | None = None,
     ) -> tuple[Any, Any, Any]:
         """The PPO epochs on a collected `rollout` (features, actions, log-probs, values and rewards, each with
         the step axis first and the episode axis second); `lengths` is each episode's step count."""
@@ -1727,8 +1748,10 @@ class Trainer:
         advantages = gae(rewards, discounts, c.gae_lambda, bootstrap)
         targets = advantages + values
         weight = valid.reshape(-1).astype(jnp.float32)
-        flat_adv = advantages.reshape(-1)
-        flat_adv = _standardise(flat_adv, None if steps is None else weight)
+        if sources is not None and len(sources) > 1:
+            flat_adv = _standardise_by_source(advantages, valid.astype(jnp.float32), sources, steps is not None)
+        else:
+            flat_adv = _standardise(advantages.reshape(-1), None if steps is None else weight)
         x, actions = x.reshape(-1, x.shape[-1]), actions.reshape(-1, actions.shape[-1])
         old_logp, targets = old_logp.reshape(-1), targets.reshape(-1) * c.return_scale
         data = (x, actions, old_logp, targets, flat_adv, old_values, weight)
