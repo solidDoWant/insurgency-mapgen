@@ -252,8 +252,12 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
     from mapgen.sim.level1env import KNOB_NAMES, ROUTE_WIDTH, SETTING_NAMES, URGENCIES  # noqa: PLC0415
 
     # Only the heads that are on exist: the urgency head with `urgency`, the pickup head with `heads` and
-    # `contract`, the others with `heads`.
-    on = {"urgency": config.urgency, "pickup": config.heads and config.contract}
+    # `contract`, the weapon-switch head with `heads` and `secondary_gun`, the others with `heads`.
+    on = {
+        "urgency": config.urgency,
+        "pickup": config.heads and config.contract,
+        "switch": config.heads and config.secondary_gun,
+    }
     heads = {name: size for name, size in level1heads.HEAD_SIZES.items() if on.get(name, config.heads)}
     layout = {
         "observation": {

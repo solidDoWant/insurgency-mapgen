@@ -252,8 +252,9 @@ class Level1Config:
     # The urgency switch: each `Action` carries an urgency for its order. It does not reach level 0, which grades
     # nothing on urgency. Off: `Action.urgency` is None and nothing changes.
     urgency: bool = False
-    # The heads switch: each `Action` may carry `HeadOrders` (speed, stance, aim, fire, primitive, reload, throw)
-    # that replace the scripted skills' intents for the learners, and a learner's gun reloads only when asked.
+    # The heads switch: each `Action` may carry `HeadOrders` (speed, stance, aim, fire, primitive, reload, throw,
+    # weapon switch) that replace the scripted skills' intents for the learners, and a learner's gun reloads only when
+    # asked.
     # Off: `Action.orders` is None and nothing changes.
     heads: bool = False
     # The level-0 state switch: the observation gets the learner's own level-0 state (`mapgen.sim.level1own`): its
@@ -296,8 +297,9 @@ class Level1Config:
     armour_classes: bool = False
     # The second-gun switch (needs `combat`, excludes `bullet_damage`): each bot carries the secondary of its class kit
     # beside its primary, with its own magazines (`mapgen.sim.jaxbatch.JaxEngagement`), and a bot whose kit has one can
-    # switch to it, which costs the holster and draw times. Nothing in level 1 asks for a switch yet. Off: one gun per
-    # bot and nothing changes.
+    # switch to it, which costs the holster and draw times. With `heads` on, a learner switches when its orders ask
+    # (`HeadOrders.weapon_switch`, the switch head of `mapgen.sim.level1heads`). Off: one gun per bot and nothing
+    # changes.
     secondary_gun: bool = False
     # The seconds an order of level 1 takes to reach level 0 (the measured live delay). It takes effect at the
     # first level-0 step at or after the delay (`mapgen.sim.level0hook.latency_steps`): one step at the default.
@@ -422,11 +424,13 @@ class HeadOrders(NamedTuple):
     pickup_slot: Any = None
     has_pickup: Any = None
     pickup_point: Any = None
+    # true: swap the primary and the secondary (`Level1Config.secondary_gun`; a bot with no secondary keeps its gun).
+    weapon_switch: Any = None
 
 
 def no_orders(players: int) -> HeadOrders:
     """Orders that are not active: the skills' intents stay. Their values are run, stand, aim nowhere, hold fire, no
-    primitive, no reload and no throw."""
+    primitive, no reload, no throw and no weapon switch."""
     return HeadOrders(
         jnp.full(players, RUN_SPEED, jnp.float32),
         jnp.zeros(players, jnp.bool_),
@@ -443,6 +447,7 @@ def no_orders(players: int) -> HeadOrders:
         jnp.full(players, -1, jnp.int32),
         jnp.zeros(players, jnp.bool_),
         jnp.zeros(players, jnp.bool_),
+        weapon_switch=jnp.zeros(players, jnp.bool_),
     )
 
 
@@ -548,6 +553,7 @@ class Observation(NamedTuple):
     explosives_held: Any = None
     magazine_capacity: Any = None
     area_offset: Any = None
+    has_secondary: Any = None
     skill_intent: Any = None
     skill_aim_slot: Any = None
     # With `Level1Config.team_critic` (else None), for the host only: the true `TeamTruth` of the learners' team and
@@ -706,10 +712,12 @@ class OwnState(NamedTuple):
     health_age: Any
     # With `Level1Config.heads` (else None): what the masks of the heads need. `explosives_held` is R x L x
     # len(`explosive_use.KINDS`), `magazine_capacity` R x L (the rounds a full gun holds), `area_offset` R x L x 3
-    # (the bot's position minus the centre of its own area, the origin of the `rel_*` area columns).
+    # (the bot's position minus the centre of its own area, the origin of the `rel_*` area columns), `has_secondary`
+    # R x L (the bot carries a second gun it can switch to: always false without `Level1Config.secondary_gun`).
     explosives_held: Any = None
     magazine_capacity: Any = None
     area_offset: Any = None
+    has_secondary: Any = None
     own_kit: Any = None  # with `Level1Config.kit_stats`, else None
     own_armour: Any = None  # with `Level1Config.armour_classes`, else None
     # With `Level1Config.level0_state` (else None): the learners' own level-0 state, the fields of the same names in
@@ -907,6 +915,7 @@ def observe(knowledge: Knowledge) -> Observation:
         explosives_held=own.explosives_held,
         magazine_capacity=own.magazine_capacity,
         area_offset=own.area_offset,
+        has_secondary=own.has_secondary,
         skill_intent=knowledge.skill_intent,
         skill_aim_slot=knowledge.skill_aim_slot,
         team_truth=knowledge.team_truth,
@@ -996,7 +1005,7 @@ class TickStart(NamedTuple):
 
 def scripted_commands(intents: IntentArrays) -> TeamOrders:
     """The batch's command for the learners' intents when no level 0 plays them through the motor: the move, stance,
-    aim, fire, reload and throw intents pass through."""
+    aim, fire, reload, throw and weapon-switch intents pass through."""
     return command(intents, requests=True)
 
 
@@ -1024,8 +1033,8 @@ def _area_center(ids: Any, centers: Any, area: Any) -> Any:
 
 
 def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
-    """`intents` with the aim, stance, speed, fire, primitive, reload and throw of the active heads in place of the
-    skills'."""
+    """`intents` with the aim, stance, speed, fire, primitive, reload, throw and weapon switch of the active heads in
+    place of the skills' (the skills never switch weapons)."""
 
     def pick(order: Any, own: Any) -> Any:
         use = o.active.reshape(o.active.shape + (1,) * (jnp.ndim(order) - o.active.ndim))
@@ -1047,6 +1056,7 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
         reload=pick(o.reload, intents.reload),
         throw_kind=pick_throw(o.throw_kind, intents.throw_kind),
         throw_area=pick_throw(o.throw_area, intents.throw_area),
+        weapon_switch=None if o.weapon_switch is None else o.active & o.weapon_switch,
     )
 
 
@@ -1078,6 +1088,7 @@ def _learners(
         held = intents._replace(
             move_to=jnp.full_like(intents.move_to, -1),
             reload=jnp.zeros_like(intents.reload),
+            weapon_switch=None if intents.weapon_switch is None else jnp.zeros_like(intents.weapon_switch),
             throw_kind=jnp.full_like(intents.throw_kind, -1),
             throw_area=jnp.full_like(intents.throw_area, -1),
         )
@@ -1499,6 +1510,7 @@ class Level1Env:
                 "explosives_held": jnp.asarray(self.held_explosives(team)),
                 "magazine_capacity": jnp.asarray(self.magazine_capacity(team)),
                 "area_offset": self._area_offset(rows, position),
+                "has_secondary": jnp.asarray(self.has_secondary(team)),
             }
         mapped: dict[str, Any] = {}
         if self.config.heads and team == LEARNER_TEAM:
@@ -2866,6 +2878,15 @@ class Level1Env:
         assert tables is not None
         size = np.asarray(tables.magazine) + np.asarray(tables.chamber)
         return np.asarray(size[np.asarray(gun["gun_kit"])[:, players]], np.float32)
+
+    def has_secondary(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
+        """R x L: whether each player of `team` carries a second gun to switch to (all false without
+        `Level1Config.secondary_gun`)."""
+        players = self._team_players(team)
+        if not self.config.secondary_gun:
+            return np.zeros((self.config.rounds, len(players)), bool)
+        gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
+        return np.asarray(gun["gun_stash_kit"])[:, players] >= 0
 
     def step(
         self, action: Action | None = None, opponent_action: Action | None = None, report: int = LEARNER_TEAM

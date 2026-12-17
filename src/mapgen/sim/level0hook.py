@@ -814,6 +814,8 @@ class Level0Hook:
             "throw_request_kind": core["throw_request_kind"].at[p].set(jnp.where(decide, kind, -1)),
             "throw_request_area": core["throw_request_area"].at[p].set(jnp.where(decide, area, -1)),
         }
+        if orders.weapon_switch is not None:
+            core["switch_weapon"] = core["switch_weapon"].at[p].set(decide & orders.weapon_switch & live)
         if "aim_request" in core and orders.aim_group is not None:
             aim = jnp.where(decide, orders.aim_group.astype(jnp.int32), core["aim_request"][p])
             core["aim_request"] = core["aim_request"].at[p].set(aim)

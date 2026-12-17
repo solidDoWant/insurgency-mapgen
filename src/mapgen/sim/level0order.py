@@ -85,6 +85,9 @@ class Order(NamedTuple):
     # The nav area the route goes to after `move_to` (-1: none); None (no leaves): none. Level 0 reads it as its
     # lookahead (`mapgen.sim.level0io.lookahead_input`), not in the order features.
     move_next: Any = None
+    # Level 1 asks to swap the primary and the secondary (`mapgen.sim.jaxbatch.JaxEngagement`); None (no leaves): no
+    # swap. Level 0 passes it on as it is: its order features do not read it.
+    weapon_switch: Any = None
 
 
 class OrderContext(NamedTuple):
@@ -186,6 +189,7 @@ def order_from_intents(
         aim_group=intents.aim_group,
         switch=intents.switch,
         move_next=intents.move_next,
+        weapon_switch=intents.weapon_switch,
     )
 
 
@@ -213,6 +217,7 @@ def to_intents(order: Order) -> IntentArrays:
         aim_group=order.aim_group,
         switch=order.switch,
         move_next=order.move_next,
+        weapon_switch=order.weapon_switch,
     )
 
 

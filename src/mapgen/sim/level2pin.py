@@ -216,6 +216,7 @@ def examine_level1(checkpoint: Path) -> list[str]:
             urgency=level1.urgency,
             action_heads=level1.heads,
             pickup=level1.heads and level1.contract,
+            switch=level1.heads and level1.secondary_gun,
             critic_width=level1.critic_width(),
         )
         level0 = _live_level0(run_dir, drawn, regions)
