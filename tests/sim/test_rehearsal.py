@@ -212,7 +212,8 @@ def test_the_second_stage_rehearses_the_first_stage_that_passed_and_the_status_s
 
 
 def test_a_stage_that_did_not_pass_is_never_rehearsed(tmp_path: Path) -> None:
-    one, two = Rehearsed([0.5, 0.5, 0.5]), Rehearsed([0.9, 0.9, 0.9])
+    # Still improving, below the line, to the cap: a stalled stage would end before its cap instead.
+    one, two = Rehearsed([0.3 + 0.01 * i for i in range(20)]), Rehearsed([0.9, 0.9, 0.9])
     stages = (_stage("one"), _stage("two", "one"))
     CurriculumTrainer(
         tmp_path, {"one": one, "two": two}, stages=stages, checkpoint_every=EVERY, continue_after_cap=True

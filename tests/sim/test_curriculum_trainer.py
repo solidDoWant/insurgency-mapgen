@@ -29,6 +29,7 @@ from mapgen.sim.curriculum_trainer import (
     END_STAGE_NAME,
     CurriculumError,
     CurriculumTrainer,
+    best_exam,
     checkpoint_path,
     request_end_stage,
 )
@@ -201,7 +202,8 @@ def test_a_stage_that_plateaus_without_passing_does_not_advance(tmp_path: Path) 
     assert entry["plateaued"] is True
     assert entry["passed"] is False
     assert entry["state"] == "failed"
-    assert entry["checkpoints"] == list(range(2, 13, 2))
+    # The best checkpoint is the first exam and no later exam beats it, so the stage ends once the window is full.
+    assert entry["checkpoints"] == [2, 4, 6, 8]
     assert two.starts == []
     assert "two" not in _status(tmp_path)
     assert result.stopped is not None
@@ -1533,3 +1535,41 @@ def test_a_stop_requested_between_checkpoints_saves_a_checkpoint_at_the_next_ste
     resumed = Synthetic([0.5, 0.9, 0.9, 0.9])
     CurriculumTrainer(tmp_path, {"one": resumed}, stages=(_stage("one"),), checkpoint_every=EVERY).run()
     assert json.loads(resumed.starts[0])["steps"] == 3  # type: ignore[arg-type]
+
+
+def _gate_history(reach: list[float], time_flat: list[float]) -> list[dict[str, Any]]:
+    exams = []
+    for step, (r, t) in enumerate(zip(reach, time_flat, strict=True)):
+        exam = _ladder_exam({"reach_rate_ladder": r})
+        exam["step"] = 250 * (step + 1)
+        exam["holdout"]["policy"]["time_flat"] = t
+        exam["holdout"]["scripted"]["time_flat"] = 4.0
+        exam["holdout"]["spread"] = {}
+        exams.append(exam)
+    return exams
+
+
+def test_a_failing_stage_whose_best_checkpoint_stopped_improving_plateaus_though_a_passing_metric_creeps() -> None:
+    stage = replace(movement_stage(ladder_training=True), plateau_window=5, min_exams=4)
+    # The ladder reach rate fails its rule and peaks at the second exam; time_flat already beats the benchmark and
+    # keeps moving by about its own size, so the metrics are never flat together.
+    reach = [0.70, 0.79, 0.76, 0.73, 0.70, 0.68, 0.66]
+    time_flat = [3.9, 3.5, 3.6, 3.55, 3.6, 3.55, 3.6]
+    exams = _gate_history(reach, time_flat)
+    assert not stage.passes(exams[1], exams[0])
+    assert best_exam(stage, exams) is exams[1]
+    assert curriculum_trainer._plateau(stage, exams) == (exams[2]["step"], exams[6]["step"])
+    # While the best checkpoint is still gaining inside the window, the stage keeps running.
+    rising = _gate_history([0.60, 0.65, 0.70, 0.75, 0.79, 0.79], [3.9, 3.8, 3.7, 3.6, 3.5, 3.4])
+    assert curriculum_trainer._plateau(stage, rising) is None
+
+
+def test_a_failing_stage_whose_best_checkpoint_is_not_beaten_for_a_window_ends_before_its_cap(tmp_path: Path) -> None:
+    # Peak at the second exam, below the threshold, then a slow drift down: still not collapsed, never improving.
+    one = Synthetic([0.5, 0.6, 0.59, 0.58, 0.57, 0.56, 0.55, 0.54], spread=0.0)
+    CurriculumTrainer(tmp_path, {"one": one}, stages=(_stage("one", cap=40),), checkpoint_every=EVERY).run()
+    entry = _status(tmp_path)["one"]
+    assert entry["passed"] is False
+    assert entry["best_checkpoint"] == 4
+    assert entry["checkpoints"] == [2, 4, 6, 8, 10]
+    assert entry["capped"] is False
