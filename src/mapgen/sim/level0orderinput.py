@@ -88,6 +88,18 @@ def order_features(order: Order, position: Any) -> Any:
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
 
+def with_area_move_point(order: Order, center: Any, found: Any) -> Order:
+    """`order` with the move point level 0 is trained on, for an order that names an area (`move_to`) and gives no
+    point: the area's centre (`center`, valid where `found`), which is the route point level 0's own episodes give
+    their orders. An order that already has a move point, or names no known area, is unchanged."""
+    has = jnp.asarray(order.has_move_point, jnp.bool_)
+    fill = ~has & (jnp.asarray(order.move_to) >= 0) & jnp.asarray(found)
+    return order._replace(
+        has_move_point=fill | has,
+        move_point=jnp.where(fill[..., None], center, order.move_point),
+    )
+
+
 def _blank(position: Any, key: Any) -> Order:
     """An order that asks for nothing: no move, no aim, no fire, no primitive, no throw and no pickup."""
     zero = jnp.zeros(3, jnp.float32)
@@ -237,4 +249,5 @@ __all__ = [
     "order_features",
     "sample_orders",
     "speed_class",
+    "with_area_move_point",
 ]
