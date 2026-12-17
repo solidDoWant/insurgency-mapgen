@@ -159,3 +159,21 @@ def test_the_mount_direction_follows_the_ladder_face_not_the_far_area_centre() -
     ladder.state = ladder.state._replace(ladder_ends=ends)
     assert ladder.mounted(foot, foot + jnp.asarray([10.0, 0.0, 0.0]), ladder.far)
     assert not ladder.mounted(foot, foot + jnp.asarray([0.0, 10.0, 0.0]), ladder.far)
+
+
+def test_a_move_point_far_beyond_the_far_area_mounts() -> None:
+    ladder = _Ladder()
+    assert ladder.mounted(ladder.foot, ladder.foot + 700.0 * ladder.unit, ladder.far)
+
+
+def test_a_move_point_below_the_bot_at_the_top_mounts() -> None:
+    ladder = _Ladder()
+    below = ladder.foot + 40.0 * ladder.unit + jnp.asarray([0.0, 0.0, -200.0])
+    assert ladder.mounted(ladder.foot, below, ladder.far)
+
+
+def test_a_hull_a_few_units_past_the_foot_mounts_and_one_well_past_does_not() -> None:
+    ladder = _Ladder()
+    point = ladder.foot + 60.0 * ladder.unit
+    assert ladder.mounted(ladder.foot + 4.0 * ladder.unit, point, ladder.far)
+    assert not ladder.mounted(ladder.foot + 10.0 * ladder.unit, point, ladder.far)

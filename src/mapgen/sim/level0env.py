@@ -3871,6 +3871,10 @@ HEADING_HEIGHT_WEIGHT: Final = 0.1
 # face's normal is at least this value (60 degrees). The bot's move direction stands in for the view direction.
 MOUNT_COSINE: Final = 0.5
 
+# How far past the ladder's foot, along its face, a bot still counts as on the near side: the hull slides a few
+# units on after the bot stops short of the foot, and a bot stopped there must still mount.
+MOUNT_SLIDE: Final = 6.0
+
 
 def ladder_faces(state: Level0State, here: jax.Array, far: jax.Array, centers: jax.Array) -> jax.Array:
     """The horizontal unit direction into the face of each ladder of area `here` (its neighbour slots `far`): the
@@ -3912,8 +3916,9 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
     x and y, and less than a stair step above or below it) and heads (`going`) for a point (`heading`) in the
     area at the link's other end; the area is found mostly by x and y (`HEADING_HEIGHT_WEIGHT`). A bot whose route
     takes it (`ahead`, the point of its route it heads for) to that area also mounts when it moves toward the area
-    within `MOUNT_COSINE` of the ladder's face (`ladder_faces`), from the near side of the foot, and only standing
-    (`crouched` False): a crouched bot mounts only by heading for the far area. It then stands
+    within `MOUNT_COSINE` of the ladder's face (`ladder_faces`), from the near side of the foot (or up to
+    `MOUNT_SLIDE` past it), and only standing (`crouched` False): a crouched bot mounts only by heading for the far
+    area. It then stands
     at the foot for the mount time, moves straight up or down at `LADDER_SPEED`, stands at the far end for the
     dismount time, and steps off there: the next step the motor moves it from the far end. The step it steps off
     counts the time it has been on the ladder."""
@@ -3945,7 +3950,7 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
         along = face @ heading_xy
         facing = along >= MOUNT_COSINE * jnp.linalg.norm(heading_xy)
         facing = facing & (jnp.linalg.norm(heading_xy) > 0.0) & (far >= 0) & ~crouch
-        approaching = jnp.sum(offset[:, :2] * face, axis=-1) <= 0.0
+        approaching = jnp.sum(offset[:, :2] * face, axis=-1) <= MOUNT_SLIDE
         takes = far == _area_of(centers, count, route_point)
         mounts = near & ((far == there) | (facing & takes & approaching)) & ~jnp.isnan(foot[:, 0]) & wants & (link < 0)
         slot = jnp.argmax(mounts)
