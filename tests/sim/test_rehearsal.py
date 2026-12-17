@@ -477,3 +477,22 @@ def test_a_stage_without_rehearsal_standardises_over_the_whole_batch_as_before(t
     one, _, _ = trainer._ppo_step(state.params, opt, env_state, obs, jax.random.key(2), sources=(8,))
     for a, b in zip(jax.tree.leaves(plain), jax.tree.leaves(one), strict=True):
         assert np.array_equal(np.asarray(a), np.asarray(b))
+
+
+def test_the_update_standardises_each_source_on_its_own_when_given_the_sources(tmp_path: Path) -> None:
+    config = TrainConfig(hidden=8, rollout_episodes=8, episode_seconds=2.0, ppo_epochs=1)
+    trainer = Trainer(tmp_path, config)
+    state = trainer._initial()
+    # The own episodes pay a small path error each step; the rehearsed ones pay a reward about 300 times larger.
+    own = Source(replace(trainer.env, reward_weights={"path_error": 0.001, "hit": 0.0}))
+    loud = Source(replace(trainer.env, reward_weights={"path_error": 0.3, "hit": 0.0}))
+    env_state, obs, _ = mix_episodes(own, [loud], 0.25, jax.random.key(1))
+    opt = trainer.ppo_optimizer.init(state.params)
+    key = jax.random.key(2)
+    whole, _, _ = trainer._ppo_step(state.params, opt, env_state, obs, key, own_episodes=6)
+    split, _, _ = trainer._ppo_step(state.params, opt, env_state, obs, key, own_episodes=6, sources=(6, 2))
+    differs = [
+        not np.allclose(np.asarray(a), np.asarray(b), rtol=1e-6, atol=1e-8)
+        for a, b in zip(jax.tree.leaves(whole), jax.tree.leaves(split), strict=True)
+    ]
+    assert any(differs)
