@@ -762,3 +762,7 @@ The scripted level-0 bot (`scripted_policy` in `level0env.py`) is the reference 
 - **Semi-only rifles and marksman rifles** (`rifle_controlled_fire`, for example the M1A1, the SKS, the SR-25, the M107): one round each pull. They stay with the controlled-fire rifles, because the same settle rule plays them. Their small spread makes the bot wait longer for the punch to settle, so the sniper-sized ones fire more slowly than a rifle that taps. The table has no semi-only weapon in the bolt class (`sniper_rifle` holds only bolt rifles and launchers).
 
 `tests/sim/test_scripted_shooter_classes.py` pins these rules for each class.
+
+### Training maps are human-made only
+
+Bot training never plays maps from the project's generator (names that start with `mg_`). `TrainConfig` refuses `region_maps` or `extra_region_maps` that name one (`corpus.roles.refuse_generated_maps`). Generated maps may appear only in evaluation configs. In the movement stage, each exam entry in `exams.json` has an `overfit` block (`sim.overfit.overfit_gaps`): per terrain kind, the reach rate and fall rate on the training maps and on the held-out maps, and the gap, positive when the held-out maps do worse. No pass rule reads it.
