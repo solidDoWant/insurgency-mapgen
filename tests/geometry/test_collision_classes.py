@@ -245,3 +245,29 @@ def test_moving_and_pressable_brushes_are_floor_where_they_rest_but_not_solid(cl
 @pytest.mark.parametrize("classname", ["func_brush", "func_door", "func_illusionary", "func_clip_vphysics"])
 def test_other_brush_entities_are_not_floor(classname: str) -> None:
     assert list(labelled_collision_brushes(_as_entity(classname), floor_only=True)) == []
+
+
+def _lift_map(tmp_path: Path) -> Path:
+    """The collision-rules map with its always-solid `func_brush` (a box 64 wide, x -32..32, y -256..-128, z 0..128
+    on the hall's ground) turned into a moving platform."""
+    source = Path(__file__).parent.parent / "fixtures" / "collision_rules" / "collision_rules.bsp"
+    bsp = BSP(source)
+    entity = next(e for e in bsp.bmodels if e["targetname", ""] == "brush_always_solid")
+    entity["classname"] = "func_movelinear"
+    out = tmp_path / "lift.bsp"
+    bsp.save(out)
+    return out
+
+
+def test_a_moving_platform_is_floor_for_a_player_but_sight_passes_through_it(tmp_path: Path) -> None:
+    path = _lift_map(tmp_path)
+    with_clip = load_collision_mesh(path, player_clip=True)
+    without = load_collision_mesh(path, player_clip=False)
+    above = [[0.0, -192.0, 300.0]]
+    across = ((-100.0, -192.0, 64.0), (100.0, -192.0, 64.0))
+    assert with_clip.floor_below(above)[0] == 128.0
+    assert without.floor_below(above)[0] != 128.0
+    assert with_clip.visible(*across)
+    assert without.visible(*across)
+    assert not with_clip.walkable(*across)
+    assert without.walkable(*across)
