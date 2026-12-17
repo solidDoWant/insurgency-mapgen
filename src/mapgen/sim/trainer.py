@@ -687,6 +687,8 @@ class TrainConfig(BaseModel):
             raise ValueError("adapt_draw_shares needs weapon_draw")
         if self.orders:
             self._check_orders()
+        if self.own_armour and not self.target_fires:
+            raise ValueError("own_armour needs target_fires: the armour only scales the target's rounds")
         if self.curriculum == "level0" and not self.fixed_weapon:
             missing = [k for k in ("episode_loadout", "weapon_draw") if not getattr(self, k)]
             if missing:

@@ -2165,13 +2165,12 @@ def _target_fire_fields(config: Level0Config, drawn: Any = None) -> dict[str, An
         base = base._replace(
             distances=jnp.asarray(cat.distances), damages=jnp.asarray(cat.damages), factors=jnp.asarray(cat.factors)
         )
-    fields: dict[str, Any] = {
+    return {
         "target_gun": gun,
         "target_gun_table": tables,
         "target_hit_model": base,
         "target_sees": jnp.zeros(config.batch, jnp.bool_),
     }
-    return fields
 
 
 def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any, launcher_kind: Any = None) -> dict[str, Any]:
