@@ -88,3 +88,10 @@ def test_counts_stay_current_when_only_docs_changed() -> None:
 def test_counts_with_no_saved_commit_or_unknown_diff_are_stale() -> None:
     assert not baseline_is_current("", "def", [])
     assert not baseline_is_current("abc", "def", None)
+
+
+def test_a_run_saves_its_cache_hits_and_misses_for_the_memory_gate(tmp_path: Path) -> None:
+    path = compile_budget.stats_path(str(tmp_path), "sim-3")
+    compile_budget.save_stats(path, 75, 25)
+    assert path.read_text() == '{"hits": 75, "misses": 25}\n'
+    assert path == tmp_path / "compile-misses" / "sim-3.stats.json"

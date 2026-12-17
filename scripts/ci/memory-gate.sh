@@ -178,11 +178,15 @@ first=${MEMORY_GATE_FIRST:-}
 cold_max=${MEMORY_GATE_COLD_MAX:-2}
 
 # Why this stage's JAX compile cache is cold, or nothing (exit 1) when it is warm or not a JAX `sim` stage.
-# The cache keeps the commit its last run saved (tests/compile_budget.py writes compile-misses/STAGE.commit);
-# a run since then of simulator code or of the locked packages changes the compiled programs. The check is
-# cautious: no saved commit, or one git cannot compare (a shallow clone), counts as cold.
+# The cache keeps the commit its last run saved and that run's cache hits and misses (tests/compile_budget.py
+# writes compile-misses/STAGE.commit and STAGE.stats.json). JAX keys its cache per program, so a change to
+# src/mapgen/sim recompiles only the programs it touches: it makes the cache cold only when the last run
+# already missed more than MEMORY_GATE_COLD_MISS_PERCENT (default 25) of its programs, as a run on an empty
+# or evicted cache does. A change to uv.lock (a new JAX or XLA) changes every key and always makes it cold.
+# The check is cautious: no saved commit or no saved counts, or a commit git cannot compare (a shallow clone),
+# counts as cold.
 cold_reason() {
-	local cache=${JAX_COMPILATION_CACHE_DIR:-} saved status
+	local cache=${JAX_COMPILATION_CACHE_DIR:-} saved status hits misses
 	case $label in sim | sim-*) ;; *) return 1 ;; esac
 	[ -n "$cache" ] || return 1
 	saved=$(head -n 1 "$cache/compile-misses/$label.commit" 2>/dev/null)
@@ -190,14 +194,41 @@ cold_reason() {
 		echo "no commit saved in its compile cache"
 		return 0
 	fi
-	git diff --quiet "$saved" HEAD -- src/mapgen/sim uv.lock 2>/dev/null
+	git diff --quiet "$saved" HEAD -- uv.lock 2>/dev/null
+	status=$?
+	case $status in
+	0) ;;
+	1)
+		echo "uv.lock changed since its cache's commit ${saved:0:12}"
+		return 0
+		;;
+	*)
+		echo "git cannot compare HEAD with its cache's commit ${saved:0:12}"
+		return 0
+		;;
+	esac
+	git diff --quiet "$saved" HEAD -- src/mapgen/sim 2>/dev/null
 	status=$?
 	case $status in
 	0) return 1 ;;
-	1) echo "src/mapgen/sim or uv.lock changed since its cache's commit ${saved:0:12}" ;;
-	*) echo "git cannot compare HEAD with its cache's commit ${saved:0:12}" ;;
+	1) ;;
+	*)
+		echo "git cannot compare HEAD with its cache's commit ${saved:0:12}"
+		return 0
+		;;
 	esac
-	return 0
+	# src/mapgen/sim changed: judge the cache by its last run.
+	hits=$(sed -n 's/.*"hits": *\([0-9][0-9]*\).*/\1/p' "$cache/compile-misses/$label.stats.json" 2>/dev/null | head -n 1)
+	misses=$(sed -n 's/.*"misses": *\([0-9][0-9]*\).*/\1/p' "$cache/compile-misses/$label.stats.json" 2>/dev/null | head -n 1)
+	if [ -z "$hits" ] || [ -z "$misses" ]; then
+		echo "src/mapgen/sim changed since its cache's commit ${saved:0:12} and no cache counts are saved"
+		return 0
+	fi
+	if [ "$((misses * 100))" -gt "$(((hits + misses) * ${MEMORY_GATE_COLD_MISS_PERCENT:-25}))" ]; then
+		echo "src/mapgen/sim changed since its cache's commit ${saved:0:12} and its last run missed $misses of $((hits + misses)) programs"
+		return 0
+	fi
+	return 1
 }
 cold=0
 why_cold=
