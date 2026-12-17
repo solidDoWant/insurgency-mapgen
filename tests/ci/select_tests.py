@@ -318,11 +318,13 @@ def file_stage(file: str) -> str | None:
 def pull_request_plan(changed: list[str], seconds: int = PR_SECONDS) -> tuple[list[str], list[str]]:
     """(run, skipped) split-stage test files of a pull request.
 
-    A file is run when it changed or imports a changed file itself. Its cost is its measured time, else an
+    A file is run when it changed or imports a changed file itself, unless the `Makefile` lists it in
+    `MASTER_ONLY_TESTS`. Its cost is its measured time, else an
     estimate, plus `STAGE_SECONDS` the first time a file of its stage is picked. Files run in that order
     (changed test files first) until the time is used, and the rest are left to master.
     """
-    picked = [f for f in _direct_tests(changed) if any(_in_stage(f, s) for s in SPLIT_STAGES)]
+    master_only = set(sc.makefile_tests("MASTER_ONLY_TESTS"))
+    picked = [f for f in _direct_tests(changed) if f not in master_only and any(_in_stage(f, s) for s in SPLIT_STAGES)]
     run: list[str] = []
     skipped: list[str] = []
     used = 0.0

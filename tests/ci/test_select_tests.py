@@ -244,10 +244,20 @@ def test_a_pull_request_that_changes_the_trainer_runs_no_more_than_the_measured_
     assert skipped
 
 
-def test_a_pull_request_that_changes_only_the_live_report_leaves_the_slow_curriculum_run_to_master() -> None:
-    run, skipped = st.pull_request_plan(["src/mapgen/report/live.py"])
-    assert "tests/sim/test_curriculum_run.py" not in run
-    assert "tests/sim/test_curriculum_run.py" in skipped
+def test_a_pull_request_never_runs_the_whole_curriculum_runs_even_when_that_file_changed() -> None:
+    whole = "tests/sim/test_curriculum_full_runs.py"
+    for changed in (["src/mapgen/report/live.py"], [whole], ["tests/sim/test_curriculum_run.py"]):
+        run, skipped = st.pull_request_plan(changed)
+        assert whole not in run
+        assert whole not in skipped
+    assert whole in sc.makefile_tests("MASTER_ONLY_TESTS")
+    assert whole in sc.makefile_tests("SIM_PIPELINE_TESTS")
+
+
+def test_a_pull_request_that_changes_the_curriculum_run_helpers_runs_only_light_tests() -> None:
+    run, _skipped = st.pull_request_plan(["tests/sim/test_curriculum_run.py"])
+    assert run[0] == "tests/sim/test_curriculum_run.py"
+    assert sum(st.file_cost(f) for f in run) <= st.PR_SECONDS + st.STAGE_SECONDS * 3
 
 
 def test_the_plan_adds_up_a_measured_file_time_not_the_test_count() -> None:
