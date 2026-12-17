@@ -112,6 +112,9 @@ INTERIM_DEFAULT: Final = "weapon_m4a1"
 # round-by-round rifle), by ``ballistics/singlereload``.
 INTERIM_BY_FEED: Final[Mapping[bool, str]] = {False: "weapon_m4a1", True: "weapon_m590"}
 
+# The theater keys that scale a weapon's model sequences: a sequence plays `rate` times as fast.
+RATE_KEYS: Final = ("draw_speed", "holster_speed", "reload_speed", "bolt_speed")
+
 # The keys kept from each section. A key ending in "/" keeps every key under it.
 _WEAPON_KEYS: Final = (
     "rounds_per_minute",
@@ -127,6 +130,8 @@ _WEAPON_KEYS: Final = (
     "recoil/recoil_aim_punch",
     *level0recoil.NUMBER_DEFAULTS,
     "recoil/recoilcrouchfracbyweight/",
+    # The playback rates of the weapon's model sequences (`mapgen.sim.weapon_timings`).
+    *RATE_KEYS,
 )
 _AMMO_KEYS: Final = (
     "bulletcount",

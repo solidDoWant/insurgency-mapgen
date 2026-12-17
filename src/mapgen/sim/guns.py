@@ -4,9 +4,9 @@
 Each row is `table_row`: the values the TUG theater holds (the stat table, ``weapon_stats.json``)
 and the engine-measured fields of `MEASURED` (from the measurement puppet's ``measure.json``,
 ``mapgen.build.measure``), or ``None`` where neither holds it yet. Theater values are fixed inputs and win over
-measured ones; measured values fill what the theater does not hold, mainly the reload times. A weapon whose
-row has a ``None`` in a field the engagement model needs cannot be used yet (`Gun.missing`); tests build
-their own `Gun` values in code.
+measured ones; the reload, rack and draw times come from the model sequences, and measured values fill
+what neither holds. A weapon whose row has a ``None`` in a field the engagement model needs cannot be used yet
+(`Gun.missing`); tests build their own `Gun` values in code.
 
 Sources of the filled values:
 
@@ -15,7 +15,11 @@ Sources of the filled values:
 * ``magazine``: ``ammo_clip/clip_max_rounds``. ``spares``: ``ammo_clip/clip_default``, the magazines
   carried for a magazine weapon and the loose rounds for a round-by-round weapon.
 * ``chamber``: ``magazines[].chambered_round`` (a tactical reload gives magazine + 1 when true).
-* ``tactical`` and ``empty``: ``reload[].seconds`` by kind.
+* ``tactical``, ``empty``, ``rack`` and ``draw``: derived from the theater's rates and the weapons' model
+  sequences (`mapgen.sim.weapon_timings`, the committed ``weapon_timings.json``), except the cells of
+  `mapgen.sim.weapon_timings.MEASURED_CELLS`, which the derivation does not settle and which take the measured
+  values below. The measured values of every other cell stay here as the check of the derivation: each derived
+  value is within one tick of them. Measured, ``tactical`` and ``empty`` are ``reload[].seconds`` by kind.
 * ``first_round``, ``per_round``, ``chamber_time`` and ``interrupt``: ``round_by_round[]``.
 * ``choice``: ``next_magazine.rule`` (one rule for every weapon in the measurement).
 * ``rack``: ``rack[]`` with variant ``wait``, source ``give``: the ready time of the weapon's first draw after
@@ -50,7 +54,7 @@ from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from mapgen.sim import theater_values
+from mapgen.sim import theater_values, weapon_timings
 
 Choice = Literal["fullest", "next"]
 
@@ -416,6 +420,7 @@ MEASURED.update(
 MEASURED.update({weapon: replace(gun, draw=_DRAWS[weapon]) for weapon, gun in MEASURED.items() if weapon in _DRAWS})
 
 TABLE_FILE: Final = Path(__file__).with_name("weapon_stats.json")
+_TIMINGS: Final = weapon_timings.load()
 
 
 # The engine's defaults of the weapon keys ``bursts`` and ``burst_delay`` (`weaponDefinition_t::InitFromKV`).
@@ -423,12 +428,16 @@ ENGINE_BURSTS: Final = 2
 ENGINE_BURST_DELAY: Final = 0.1
 
 
-def table_row(doc: Mapping[str, Any], weapon: str) -> Gun:
+def table_row(
+    doc: Mapping[str, Any], weapon: str, timing_table: Mapping[str, Mapping[str, float | None]] | None = None
+) -> Gun:
     """The row of `weapon` from the stat table `doc`: the fire cycle, magazine, spares and kind of reload
-    (``ballistics/singlereload``) from the table's theater, and the engine-measured fields of `MEASURED`. A pump or
+    (``ballistics/singlereload``) from the table's theater, the timing columns from `timing_table` (default the
+    committed derived table; `mapgen.sim.weapon_timings.apply`), and the engine-measured fields of `MEASURED`. A pump or
     bolt weapon with no ``rounds_per_minute`` and no measured cycle keeps ``None``, and so do the reloads and racks
     it lacks (`mapgen.sim.weapon_stats.gun` fills them from a stand-in). Raises ValueError when the theater and
     the measured row load the weapon in different ways."""
+    timing_table = _TIMINGS if timing_table is None else timing_table
     values = doc["weapons"][weapon]["values"]
     rpm = float(values.get("rounds_per_minute", 0.0))
     own = MEASURED.get(weapon, Gun(cycle=None, magazine=None, spares=None))
@@ -442,8 +451,15 @@ def table_row(doc: Mapping[str, Any], weapon: str) -> Gun:
 
     modes = doc["weapons"][weapon]["fire_modes"]
     bursts = "burst" in modes
+    timings = weapon_timings.apply(
+        weapon, {c: getattr(own, c) for c in weapon_timings.COLUMNS}, timing_table, round_by_round=feed
+    )
     return replace(
         own,
+        tactical=timings["tactical"],
+        empty=timings["empty"],
+        rack=timings["rack"],
+        draw=timings["draw"],
         # A round-by-round row's cycle is the engine's own: a semi-auto tube gun fires slower than its theater rate.
         cycle=own.cycle if own.round_by_round and own.cycle is not None else (60.0 / rpm if rpm > 0 else own.cycle),
         magazine=count("ammo_clip/clip_max_rounds"),

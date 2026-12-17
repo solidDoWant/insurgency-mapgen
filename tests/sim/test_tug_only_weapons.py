@@ -1,4 +1,4 @@
-"""The 45 weapons that only the TUG theater defines play with the reloads and racks the operator measured."""
+"""The 45 weapons that only the TUG theater defines play reloads and racks within a tick of the measured ones."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from collections.abc import Mapping
 import pytest
 
 from mapgen.sim import weapon_stats as ws
+from mapgen.sim import weapon_timings as wt
 from mapgen.sim.guns import GUNS
 
 # The operator's measurement of the TUG-only weapons (empty reload, tactical reload, rack ready of the first
@@ -63,6 +64,12 @@ MEASURED_TIMES: Mapping[str, tuple[float, float, float, float]] = {
 NO_RACK = {"weapon_c96carbine", "weapon_sten"}
 
 
+def _near(got: float | None, measured: float) -> bool:
+    """`got` is the measured value or within one tick of it (the measured reloads are cut to 3 decimals): the gun
+    plays the time the theater and the models give, and the measurement checks it."""
+    return got is not None and abs(got - measured) <= wt.TICK + 1e-3
+
+
 def test_there_are_45_tug_only_weapons() -> None:
     assert len(MEASURED_TIMES) == 45
 
@@ -71,10 +78,10 @@ def test_there_are_45_tug_only_weapons() -> None:
 def test_a_tug_only_weapon_plays_with_its_measured_reloads_and_rack(weapon: str) -> None:
     empty, tactical, rack, redraw = MEASURED_TIMES[weapon]
     gun = GUNS[weapon]
-    assert gun.empty == empty
-    assert gun.tactical == tactical
-    assert gun.rack == (redraw if weapon in NO_RACK else rack)
-    assert gun.draw == redraw
+    assert _near(gun.empty, empty)
+    assert _near(gun.tactical, tactical)
+    assert _near(gun.rack, redraw if weapon in NO_RACK else rack)
+    assert _near(gun.draw, redraw)
     assert gun.missing() == ()
 
 
@@ -83,8 +90,9 @@ def test_the_played_gun_of_a_tug_only_weapon_takes_no_stand_in_value(weapon: str
     empty, tactical, rack, redraw = MEASURED_TIMES[weapon]
     doc = ws.load()
     played = ws.gun(doc, ws.configure(doc, weapon))
-    assert (played.empty, played.tactical) == (empty, tactical)
-    assert played.rack == (redraw if weapon in NO_RACK else rack)
+    assert _near(played.empty, empty)
+    assert _near(played.tactical, tactical)
+    assert _near(played.rack, redraw if weapon in NO_RACK else rack)
 
 
 @pytest.mark.parametrize("weapon", ["weapon_m1garand", "weapon_mk46"])

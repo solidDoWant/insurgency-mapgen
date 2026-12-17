@@ -2701,6 +2701,21 @@ The library gives the formula for the arm time and the explosion time. It does n
 | Launcher | The animation events of the fire sequence of each launcher (the event that creates the grenade, and when), and the `ArmDelay` of the explosives. | How much of the 0.04 to 0.05 s gap is the spawn delay of the grenade. |
 | Rates | For each weapon above: `draw_speed`, `holster_speed`, `reload_speed` and `bolt_speed` in the theater, and the upgrades that set the matching upgrade fields. | The rates. `mapgen theater-records` does not read them yet. |
 
+#### What the model data shows
+
+`mapgen.sim.weapon_timings` reads the view model of each weapon and the models that it includes. It writes `src/mapgen/sim/weapon_timings.json`. The table holds only weapon names and numbers. Each time is rounded up to the next tick (1/64 s). The stat table now keeps the theater keys `draw_speed`, `holster_speed`, `reload_speed` and `bolt_speed` of each weapon. In the TUG 3.9 theater, only four weapons set one of these keys, and the key is `reload_speed` each time.
+
+| Column | Rule | Agreement with the measured values |
+|---|---|---|
+| Tactical reload | The time of animation event 46 in the `ACT_VM_RELOAD` sequence, divided by `reload_speed`. The weapon can fire from this event on, before the sequence ends. | All 64 measured weapons, within one tick. |
+| Draw | The length of the `ACT_VM_DRAW` sequence, divided by `draw_speed`. | 71 of 78 weapons. For c96carbine, enfield, m1918bar, m1garand and sten, the models give a draw about 1.5 times longer than the measured draw. No theater rate explains the difference. The model data has no view model for m1014 and doi2ins_m1897. |
+| Empty reload | The same event in `ACT_VM_RELOADEMPTY`. | 36 of 64 weapons. For the other 28 weapons, the measured empty reload equals the measured tactical reload, but the event comes later. The library does not say which event ends an empty reload. |
+| Rack | The length of the `ACT_VM_READY` sequence, divided by `draw_speed`. | 50 of 78 weapons. Under TUG, the SMGs and the pump shotguns do not rack, and their measured rack is the redraw. The library does not say which sequence gives that time. |
+
+`mapgen.sim.guns` builds the tactical reload, empty reload, rack and draw of each weapon from this table. The cells of `mapgen.sim.weapon_timings.MEASURED_CELLS` are the exception: the rules above do not settle them, so they keep the measured value. These cells are the 28 empty reloads, the 28 racks and the 7 draws above, and every column of m1014 and doi2ins_m1897. A new theater uses the derived value wherever the models give one. The other measured values stay in `mapgen.sim.guns.MEASURED` as the check of the derivation. A test makes sure that each derived value is within one tick of them. Each time is cut to 4 decimals, as in the measured tables (a tick of 0.71875 s is 0.7187).
+
+The operator measures the empty reload again with no round in the chamber for acr, mp7 and scar. If that measurement shows that the earlier one was a tactical reload, the derived empty reload replaces those cells.
+
 ## Inventory
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
@@ -3328,7 +3343,7 @@ The engagement model (`mapgen.sim.settings.EngagementParams`) does not read the 
 
 The theater has no field with these names. One fitted `engagement_correction` multiplies every `base_rate`. Switching the simulator to the per-weapon values in the table above is the loadout work.
 
-The gun table (`mapgen.sim.guns.GUNS`) is built by `weapon_stats.row` from the stat table of the TUG theater (`weapon_stats.json`): the time between shots, the magazine size, the spare magazines and the kind of reload. The engine-measured fields come from `guns.MEASURED`. The table holds the five measured weapons and the weapons of the engine-baseline kits. Against the stock theater, the TUG theater changes only the spare magazines: one more for each rifle and submachine gun (4, not 3), and two more for the `weapon_m249` and the `weapon_rpk` (3, not 1). The fire cycle and magazine size of every weapon of the table are the same in both theaters, so the measured fire cycles, magazines and reloads of "Measured weapon values" still hold. The kit rows of `kit_values.json` take the same values from the stat table (`python -m mapgen.sim.weapon_stats --kit-values`); only the ammunition of the `weapon_m590` and the `weapon_toz` differs (`4buckshot`, not `buckshot`).
+The gun table (`mapgen.sim.guns.GUNS`) is built by `weapon_stats.row` from the stat table of the TUG theater (`weapon_stats.json`): the time between shots, the magazine size, the spare magazines and the kind of reload. The tactical reload, empty reload, rack and draw come from the derived timing table (see "What the model data shows"). The derivation does not settle some cells. Those cells and the other engine-measured fields come from `guns.MEASURED`. The table holds the five measured weapons and the weapons of the engine-baseline kits. Against the stock theater, the TUG theater changes only the spare magazines: one more for each rifle and submachine gun (4, not 3), and two more for the `weapon_m249` and the `weapon_rpk` (3, not 1). The fire cycle and magazine size of every weapon of the table are the same in both theaters, so the measured fire cycles, magazines and reloads of "Measured weapon values" still hold. The kit rows of `kit_values.json` take the same values from the stat table (`python -m mapgen.sim.weapon_stats --kit-values`); only the ammunition of the `weapon_m590` and the `weapon_toz` differs (`4buckshot`, not `buckshot`).
 
 With the `racking` switch on, a gun fires no sooner than its rack time (`Gun.rack`) after a spawn, a respawn or a resupply. The rack time is the "ready" time after a give. The scripted agents of both sides stay where they are until that time ends. A policy sees the wait in its observation. The first shot marks the gun racked. The simulator gives each agent one gun, so it has no redraw time, except the draw after a level-0 throw (`Gun.draw`).
 

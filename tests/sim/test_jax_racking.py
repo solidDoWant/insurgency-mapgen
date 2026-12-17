@@ -201,7 +201,9 @@ def test_the_measured_tug_weapons_play_with_their_measured_reloads_and_racks() -
     assert len(weapons) == 19
     assert rack_stand_ins(weapons) == {}
     played = kit_guns(weapons)
-    assert [(g.empty, g.tactical, g.rack) for g in played] == [TUG_MEASURED[w] for w in weapons]
+    # Within one tick and the 3 decimals the measurement is cut to: the gun plays the time the models give.
+    for weapon, gun in zip(weapons, played, strict=True):
+        assert (gun.empty, gun.tactical, gun.rack) == pytest.approx(TUG_MEASURED[weapon], abs=1 / 64 + 1e-3), weapon
     racks = report_block()["racks"]
     assert isinstance(racks, dict)
     assert not set(weapons) & set(racks)

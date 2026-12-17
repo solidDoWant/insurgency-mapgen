@@ -13,7 +13,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
-from mapgen.sim import bullet_damage, guns, kits, theater_values
+from mapgen.sim import bullet_damage, guns, kits, theater_values, weapon_timings
 from mapgen.sim import weapon_stats as ws
 
 # The base file holds the ball round; the entry file imports it into the AP round, whose damage curve has other
@@ -462,6 +462,9 @@ LAYOUT = (
     "cycling_closed_bolt",
 )
 
+# One server tick, and the 3 decimals the measured reloads are cut to.
+_TICK = weapon_timings.TICK + 1e-3
+
 
 def _theater(text: str = THEATER) -> theater_files.Theater:
     files = {"default.theater": text.encode("latin-1"), "base.theater": BASE.encode("latin-1")}
@@ -554,7 +557,10 @@ def test_the_kit_stand_in_comes_before_the_class_one(doc: dict[str, Any]) -> Non
     # The m1a1's class would give the m4a1; the kits' stand-in is the ump45. The m1a1 has its own measured times.
     assert ws.stand_in(doc, "weapon_m1a1") == "weapon_ump45"
     m1a1 = _raw(doc, "weapon_m1a1")
-    assert (m1a1["reload_empty"], m1a1["reload_tactical"], m1a1["rack"]) == (2.468, 2.468, 1.5)
+    # Within a tick of the measured times: the gun plays the derived ones.
+    assert (m1a1["reload_empty"], m1a1["reload_tactical"], m1a1["rack"]) == pytest.approx(
+        (2.468, 2.468, 1.5), abs=_TICK
+    )
 
 
 def test_a_stand_in_fills_only_the_fields_a_weapon_lacks(doc: dict[str, Any]) -> None:
@@ -563,7 +569,7 @@ def test_a_stand_in_fills_only_the_fields_a_weapon_lacks(doc: dict[str, Any]) ->
     assert (played.empty, played.tactical, played.chamber, played.rack) == (2.546, 2.546, False, 0.6562)
     # The m14 has all its own times (the TUG measurement) and takes nothing from the m4a1.
     m14 = _raw(doc, "weapon_m14")
-    assert (m14["reload_empty"], m14["reload_tactical"], m14["rack"]) == (3.015, 3.015, 1.5)
+    assert (m14["reload_empty"], m14["reload_tactical"], m14["rack"]) == pytest.approx((3.015, 3.015, 1.5), abs=_TICK)
     assert _at(ws.vector(doc, "weapon_m14"), "chamber") == -1.0
 
 
@@ -571,7 +577,7 @@ def test_the_theater_gives_cycle_magazine_and_spares_and_the_measured_row_the_re
     # The measured m4a1 row carries 3 spares at 740 rounds a minute; this theater gives 4 at 750.
     m4 = ws.gun(doc, ws.configure(doc, "weapon_m4a1"))
     assert (m4.cycle, m4.magazine, m4.spares) == (60 / 750, 30, 4)
-    assert (m4.tactical, m4.empty, m4.rack) == (2.843, 2.843, 2.25)
+    assert (m4.tactical, m4.empty, m4.rack) == pytest.approx((2.843, 2.843, 2.25), abs=_TICK)
     assert _raw(doc, "weapon_m4a1")["spare_magazines"] == 4.0
 
 
@@ -978,9 +984,16 @@ def test_every_gun_row_is_the_stat_table_row_before_the_stand_ins_fill_it() -> N
         if row.round_by_round:
             # A tube-fed gun fires at the cycle the engine measured, which the theater's rate does not give.
             assert row.cycle == MEASURED[weapon].cycle, weapon
-        # The engine-measured fields are the ones of the measured table, untouched by the theater.
-        for field in ("rack", "tactical", "empty", "first_round", "per_round", "interrupt"):
+        # The engine-measured fields are the ones of the measured table, untouched by the theater; the reloads
+        # and the rack the models give are within a tick of it.
+        for field in ("first_round", "per_round", "interrupt"):
             assert getattr(row, field) == getattr(MEASURED[weapon], field), (weapon, field)
+        for field in ("rack", "tactical", "empty"):
+            measured = getattr(MEASURED[weapon], field)
+            assert getattr(row, field) == (measured if measured is None else pytest.approx(measured, abs=_TICK)), (
+                weapon,
+                field,
+            )
 
 
 def test_every_gun_row_plays_as_the_stat_table_gun_once_its_stand_in_fills_it() -> None:
