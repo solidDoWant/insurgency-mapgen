@@ -9,7 +9,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import aimexam, level0env, level0weapons
+from mapgen.sim import aimexam, level0draw, level0env, level0weapons
 from mapgen.sim.level0env import Level0Config, scripted_policy
 from mapgen.sim.regions import SIGHT_GRID, Region
 
@@ -117,3 +117,42 @@ def test_the_reset_reads_its_steps_from_the_ranges_or_else_the_config() -> None:
     assert int(level0env._own_steps(config, ranges[: len(level0env.KNOBS) + 1])) == config.steps
     assert int(level0env._own_steps(config, None)) == config.steps
     assert int(level0env._own_steps(config, ranges.at[len(level0env.KNOBS) + 1, 1].set(9.0))) == 9
+
+
+def test_every_weapon_class_shares_one_reset_and_one_rollout_program() -> None:
+    lengths = {replace(CONFIG, exam_class=g).steps for g in level0draw.GROUPS}
+    assert len(lengths) > 2  # the classes really differ in episode length
+    resets = len(aimexam._RESETS)
+    rollouts = cache_size(aimexam._scan_views)
+    for group in level0draw.GROUPS:
+        config = replace(CONFIG, exam_class=group)
+        played, _ = aimexam.rollout_with_views(
+            jax.random.key(1), config, scripted_policy, jnp.zeros(config.batch, jnp.int32)
+        )
+        assert played.rewards.shape[0] == config.steps
+    # A program an earlier test compiled for the classes is reused, so at most one is new.
+    assert len(aimexam._RESETS) <= resets + 1
+    assert cache_size(aimexam._scan_views) <= rollouts + 1
+
+
+def test_a_class_reset_from_the_shared_program_equals_a_direct_reset_of_the_class() -> None:
+    key = jax.random.key(5)
+    for group in level0draw.GROUPS:
+        config = replace(CONFIG, exam_class=group)
+        shared = level0env.reset_counted(key, config)
+        # Ranges without the exam rows make the reset read the class and its length from the config.
+        direct = level0env.reset_counted(
+            key, config, knob_ranges=level0env.knob_range_array(config)[: len(level0env.KNOBS) + 1]
+        )
+        assert int(np.asarray(shared[0].steps)[0]) == config.steps
+        _same(shared, direct)
+
+
+def test_every_weapon_class_shares_one_level0_rollout_program() -> None:
+    sizes = []
+    for group in level0draw.GROUPS:
+        config = replace(CONFIG, exam_class=group)
+        played = level0env.rollout(jax.random.key(1), config, level0env.walking_policy)
+        assert played.rewards.shape[0] == config.steps
+        sizes.append(cache_size(level0env._scan_steps))
+    assert len(set(sizes)) == 1
