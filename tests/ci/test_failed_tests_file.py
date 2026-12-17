@@ -97,3 +97,13 @@ def test_every_report_duration_is_written_before_the_session_finishes(
         "test_sample.py::test_sees_the_first_test_while_running",
     }
     assert len(lines) == 6  # setup, call and teardown of each test
+
+
+def test_the_session_writes_its_exit_status(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 1 (some tests failed, every test ran) lets the CI save the files that passed.
+    status = pytester.path / "status.txt"
+    monkeypatch.setenv("MAPGEN_PYTEST_EXIT_FILE", str(status))
+    run_session(pytester, monkeypatch)
+    assert status.read_text() == "1\n"
+    run_session(pytester, monkeypatch, "-k", "test_passes")
+    assert status.read_text() == "0\n"

@@ -1,6 +1,7 @@
 """The test-result cache: a test file is skipped only when nothing it can depend on changed."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -152,3 +153,55 @@ def test_the_key_changes_when_a_page_the_test_names_changes(repo: Path) -> None:
     assert _key(repo, "tests/test_a.py") == before
     (repo / "docs/page.md").write_text("two\n")
     assert _key(repo, "tests/test_a.py") != before
+
+
+def test_after_a_failing_run_the_files_without_a_failed_test_are_the_passed_ones() -> None:
+    lines = ["FAILED tests/test_a.py::test_x[1-2]", "ERROR tests/test_a.py::test_y", ""]
+    assert rc.passed_files(["tests/test_a.py", "tests/test_b.py"], lines) == ["tests/test_b.py"]
+
+
+def test_a_failure_outside_the_selected_files_or_no_failed_line_saves_nothing() -> None:
+    assert rc.passed_files(["tests/test_a.py", "tests/test_b.py"], ["ERROR tests/conftest.py"]) is None
+    assert rc.passed_files(["tests/test_a.py"], []) is None
+
+
+def _cached_tests(tmp_path: Path, pytest_status: str, save: bool) -> list[str]:
+    """Runs scripts/ci/cached-tests.sh with a `make` whose pytest fails one of two files; returns the result-cache
+    commands it ran."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True)
+    calls = tmp_path / "calls"
+    calls.touch()
+    fakes = {
+        "uv": f'echo "{tmp_path}"',
+        "python3": f"""echo "$*" >>"{calls}"
+case "$*" in *filter*) shift 4; printf "%s\\n" "$@" ;; *workers*) echo 1 ;; esac""",
+        "make": f"""echo "FAILED tests/test_a.py::test_x" >>"$MAPGEN_FAILED_TESTS_FILE"
+[ -z "{pytest_status}" ] || echo "{pytest_status}" >"$MAPGEN_PYTEST_EXIT_FILE"
+exit 2""",
+    }
+    for name, body in fakes.items():
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k not in ("MAPGEN_FAILED_TESTS_FILE", "MAPGEN_SAVE_TEST_RESULTS")}
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    if save:
+        env["MAPGEN_SAVE_TEST_RESULTS"] = "1"
+    script = sc.ROOT / "scripts/ci/cached-tests.sh"
+    result = subprocess.run(
+        [str(script), "tests/test_a.py", "tests/test_b.py"], check=False, env=env, capture_output=True, text=True
+    )
+    assert result.returncode == 2, result.stderr
+    return [line for line in calls.read_text().splitlines() if "record" in line]
+
+
+def test_a_master_run_with_a_failed_test_saves_the_files_that_passed(tmp_path: Path) -> None:
+    (record,) = _cached_tests(tmp_path, "1", save=True)
+    assert record.startswith("-m tests.ci.result_cache record-passed ")
+    assert record.endswith(" tests/test_a.py tests/test_b.py")
+
+
+def test_an_interrupted_session_or_a_pull_request_saves_nothing(tmp_path: Path) -> None:
+    assert _cached_tests(tmp_path / "interrupted", "2", save=True) == []
+    assert _cached_tests(tmp_path / "killed", "", save=True) == []
+    assert _cached_tests(tmp_path / "pull-request", "1", save=False) == []

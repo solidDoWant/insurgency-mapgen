@@ -10,6 +10,10 @@ Usage:
   python3 -m tests.ci.result_cache unit-tests          print every test file the `unit` stage runs
   python3 -m tests.ci.result_cache filter DIR FILE...  print the files DIR holds no passing key for
   python3 -m tests.ci.result_cache record DIR FILE...  save the keys of the files (they passed)
+  python3 -m tests.ci.result_cache record-passed DIR FAILED FILE...
+                                                       after a run in which some tests failed, save the keys of the
+                                                       files with no line in FAILED (the `FAILED`/`ERROR` test IDs
+                                                       tests/conftest.py writes); nothing when a line names no FILE
   python3 -m tests.ci.result_cache workers FILE...     print how many pytest workers the files need
                                                        (at most MAPGEN_MAX_PYTEST_WORKERS when set)
   python3 -m tests.ci.result_cache inputs ROOT FILE... print, as JSON, the files each test file's key
@@ -126,6 +130,16 @@ def record(directory: Path, entries: list[str]) -> None:
         (directory / key(file)).write_text(file + "\n")
 
 
+def passed_files(entries: list[str], failed_lines: list[str]) -> list[str] | None:
+    """The test files of `entries` that no failed line names. None when there is no failed line, or one names none
+    of the files (a conftest or collection error outside them): the run then says nothing about which files passed."""
+    files = _expand(entries)
+    failed = {line.split(" ", 1)[-1].split("::", 1)[0] for line in failed_lines if line.strip()}
+    if not failed or not failed <= set(files):
+        return None
+    return [f for f in files if f not in failed]
+
+
 def main(argv: list[str]) -> int:
     command = argv[0] if argv else ""
     if command == "unit-tests":
@@ -147,6 +161,15 @@ def main(argv: list[str]) -> int:
         print(json.dumps(found, sort_keys=True))
     elif command == "record" and len(argv) >= 2:
         record(Path(argv[1]), argv[2:])
+    elif command == "record-passed" and len(argv) >= 3:
+        failed_path = Path(argv[2])
+        lines = failed_path.read_text().splitlines() if failed_path.is_file() else []
+        passed = passed_files(argv[3:], lines)
+        if passed is None:
+            print("result cache: a failure names no selected test file; nothing saved", file=sys.stderr)
+        else:
+            record(Path(argv[1]), passed)
+            print(f"result cache: saved {len(passed)} test files that passed", file=sys.stderr)
     else:
         print(__doc__, file=sys.stderr)
         return 2
