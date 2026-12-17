@@ -1,4 +1,4 @@
-"""Level 1's ally kit columns read the `kit` report events after the share delay of the team channel."""
+"""Level 1's ally known flag and report age read the `kit` report events after the share delay of the team channel."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def _play(env: Level1Env, steps: int) -> None:
         env.step(no_action_batch(env))
 
 
-def test_a_teammates_kit_is_unknown_with_age_zero_until_the_share_delay_has_passed() -> None:
+def test_a_teammate_is_unknown_with_age_zero_until_the_share_delay_has_passed() -> None:
     assert STEPS_BEFORE_DELIVERY * DECISION_STEP < SHARE_DELAY < STEPS_AFTER_DELIVERY * DECISION_STEP
     env = _env_with_smokes(2)
     for steps in (0, STEPS_BEFORE_DELIVERY):
@@ -44,31 +44,18 @@ def test_a_teammates_kit_is_unknown_with_age_zero_until_the_share_delay_has_pass
         obs = env.observation()
         assert not np.asarray(obs.ally_known).any()
         assert not np.asarray(obs.ally_report_age).any()
-        assert not np.asarray(obs.ally_kit).any()
 
 
-def test_a_teammates_reported_kit_arrives_after_the_share_delay_with_its_age() -> None:
+def test_a_teammates_report_arrives_after_the_share_delay_with_its_age() -> None:
     env = _env_with_smokes(2)
     _play(env, STEPS_BEFORE_DELIVERY + STEPS_AFTER_DELIVERY)
     obs = env.observation()
     known = np.asarray(obs.ally_known)
     # Each learner knows the other one, not itself.
     np.testing.assert_array_equal(known, np.broadcast_to(~np.eye(2, dtype=bool), known.shape).astype(np.float32))
-    kit = np.asarray(obs.ally_kit)
-    assert (kit[:, 0, 1, SMOKE] == 2).all()
-    assert (kit[:, 1, 0, SMOKE] == 2).all()
-    assert not kit[:, 0, 0].any()
     np.testing.assert_allclose(np.asarray(obs.ally_report_age)[:, 0, 1], env.time - DECISION_STEP, atol=1e-4)
     # The raised count of the first step is a pickup, so the newest report is from that step.
     assert (np.asarray(obs.ally_report_age)[:, 0, 0] == 0).all()
-
-
-def test_the_ally_rows_show_the_last_report_not_the_true_kit() -> None:
-    env = _env_with_smokes(2)
-    _play(env, STEPS_BEFORE_DELIVERY + STEPS_AFTER_DELIVERY)
-    _set_smokes(env, 0)
-    _play(env, 2)
-    assert (np.asarray(env.observation().ally_kit)[:, 0, 1, SMOKE] == 2).all()
 
 
 def test_a_lost_report_leaves_the_row_unknown_and_the_level_2_draw_decides_which() -> None:
@@ -100,7 +87,7 @@ def test_without_the_switch_there_is_no_kit_state_and_the_columns_do_not_exist()
     env = _env(1)
     _play(env, STEPS_AFTER_DELIVERY)
     assert env._kit_reports == {}
-    assert env.observation().ally_kit is None
+    assert env.observation().ally_known is None
 
 
 def test_a_walking_run_gives_the_same_bytes_twice() -> None:
@@ -109,6 +96,6 @@ def test_a_walking_run_gives_the_same_bytes_twice() -> None:
         target = max(a.id for a in env.sim_map.areas)
         env.play(lambda obs: _goto(env, target), seconds=1.0)
         obs = env.observation()
-        return b"".join(np.asarray(x).tobytes() for x in (obs.ally_known, obs.ally_report_age, obs.ally_kit))
+        return b"".join(np.asarray(x).tobytes() for x in (obs.ally_known, obs.ally_report_age))
 
     assert run() == run()

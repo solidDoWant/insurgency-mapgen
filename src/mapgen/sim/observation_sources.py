@@ -207,8 +207,6 @@ LEVEL1: Final[dict[str, Source]] = {
     "ally_known": T,
     "ally_report_age": T,
     "ally_next_waypoint": T,
-    "ally_class": T,
-    "ally_kit": T,
     "resupply_in": OWN,
     "supply_budget": OWN,
     "kit_change_pending": OWN,

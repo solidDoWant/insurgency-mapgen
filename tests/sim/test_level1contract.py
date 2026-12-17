@@ -23,8 +23,6 @@ def test_the_reserved_fields_exist_with_their_final_width_and_are_zero() -> None
         "ally_known": (rounds, learners, learners),
         "ally_report_age": (rounds, learners, learners),
         "ally_next_waypoint": (rounds, learners, learners, 3),
-        "ally_class": (rounds, learners, learners, 5),
-        "ally_kit": (rounds, learners, learners, 4 + 6 + 3),
         "resupply_in": (rounds, learners),
         "supply_budget": (rounds, learners),
         "kit_change_pending": (rounds, learners),
@@ -59,10 +57,21 @@ def test_without_the_switch_none_of_the_reserved_fields_exist_and_the_input_keep
         for a, b in zip(jax.tree.leaves(getattr(off, f)), jax.tree.leaves(getattr(on, f)), strict=True):
             assert np.asarray(a).tobytes() == np.asarray(b).tobytes(), f
     learners = np.asarray(on.alive).shape[1]
-    # Ally rows (3 + 1 + 1 + 3 + 5 + 13), the bot's own three flags and the 5 allowed-item entries; the two area
+    # Ally rows (3 + 1 + 1 + 3), the bot's own three flags and the 5 allowed-item entries; the two area
     # columns are in `area_features`, which the flat input does not hold.
-    assert flat_input(on).shape[-1] - flat_input(off).shape[-1] == learners * (3 + 1 + 1 + 3 + 5 + 13) + 3 + 5
+    assert flat_input(on).shape[-1] - flat_input(off).shape[-1] == learners * (3 + 1 + 1 + 3) + 3 + 5
 
 
 def test_every_reserved_field_names_its_source() -> None:
     assert set(level1contract.FIELDS) <= set(LEVEL1)
+
+
+def test_level_1_holds_no_teammate_kit_or_class_but_keeps_the_rest() -> None:
+    obs = _env(1, contract=True).observation()
+    for name in ("ally_kit", "ally_class"):
+        assert name not in level1contract.FIELDS
+        assert name not in Observation._fields
+        assert name not in LEVEL1
+    for name in ("ally_velocity", "ally_next_waypoint", "ally_known", "ally_report_age"):
+        assert getattr(obs, name) is not None, name
+    assert obs.alive is not None
