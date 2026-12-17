@@ -4,17 +4,24 @@ in training and from level 1's route skill under the hook, so it can carry its s
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import level0env, level0io, trainer
+from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.jaxskills import FOLLOW_ROUTE, jax_skill_params, no_goals, skill_state, skills
 from mapgen.sim.level0hook import Level0Hook, _order_of
-from mapgen.sim.level0io import LOOKAHEAD_FEATURES, MOVE_SCALE, lookahead_input
+from mapgen.sim.level0io import LOOKAHEAD_FEATURES, MOVE_SCALE, Level0Input, lookahead_input
+from mapgen.sim.level0order import Order, to_intents
+from mapgen.sim.level1env import Level0Plug, Level1Env
 from mapgen.sim.policy import TeamObservations
 from mapgen.sim.skill_params import SkillParams
+from tests.sim.test_level0hook import _fixture_field
+from tests.sim.test_level1env import _config as _level1_config
+from tests.sim.test_level1env import _region_map, _tables, no_action_batch
 from tests.sim.test_movement_route_orders import _config, _straight_to_the_order
 
 AGENTS = 4
@@ -116,9 +123,7 @@ def test_the_environment_and_the_hook_give_the_same_lookahead_on_the_same_route(
         # The area level 1's route skill names after the move area: the area of the environment's lookahead point.
         points = position + own[:, :3] * MOVE_SCALE
         move_next = np.where(own[:, 3] == 1.0, _areas(centers, count, points), -1)
-        np.testing.assert_allclose(
-            _hook_lookaheads(centers[:count], position, move_next), own, rtol=1e-5, atol=1e-4
-        )
+        np.testing.assert_allclose(_hook_lookaheads(centers[:count], position, move_next), own, rtol=1e-5, atol=1e-4)
 
 
 def test_the_hook_has_no_lookahead_without_a_next_area() -> None:
@@ -164,3 +169,47 @@ def test_a_skill_that_follows_no_route_names_no_next_area() -> None:
     state = skill_state(1, AGENTS, 6)
     intents, _ = skills(_route_obs(1, 0.0), goals, state, jax_skill_params(SkillParams()), jax.random.key(5))
     assert int(intents.move_next[0]) == -1
+
+
+def _reads_its_lookahead(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
+    """Stands still, and remembers where it stood, the lookahead it read and the order's area and next area."""
+    del params, carry
+    read = (jnp.asarray(own.position), jnp.asarray(own.lookahead), jnp.asarray(order.move_to), order.move_next)
+    return to_intents(order), read
+
+
+def test_the_hook_gives_level0_the_route_skills_next_waypoint_in_level1env() -> None:
+    env = Level1Env(
+        _region_map(),
+        _level1_config(1, bullet_damage=True),
+        3,
+        explosive_tables=_tables(),
+        level0=Level0Plug(_reads_its_lookahead, None, (jnp.zeros(3), jnp.zeros(LOOKAHEAD_FEATURES), jnp.int32(-1), jnp.int32(-1))),
+        hull_field=_fixture_field(),
+    )
+    areas = sorted(env.sim_map.areas, key=lambda a: a.id)
+    route = [areas[-1].id, areas[-2].id, areas[-3].id, -1]
+    base = no_action_batch(env)
+    shape = base.kind.shape
+    action = base._replace(
+        kind=jnp.full(shape, FOLLOW_ROUTE, jnp.int32),
+        waypoints=jnp.broadcast_to(jnp.asarray(route, jnp.int32), (*shape, len(route))),
+    )
+    for _ in range(3):
+        env.step(action)
+    hook = env._level0_hook
+    assert hook is not None
+    tree = jax.tree_util.tree_unflatten(hook._tree, [env.batch.hook_state[0][n] for n in hook._names])
+    position, lookahead, move_to, move_next = (np.asarray(x) for x in tree["carry"].net)
+    # One row of the carry per round and learner.
+    alive = np.asarray(env.batch.alive)[:, : env.learners]
+    assert alive.any()
+    centers = {a.id: np.asarray(a.center, np.float32) for a in areas}
+    for bot in zip(*np.nonzero(alive), strict=True):
+        # The order walks to a waypoint of the route that has one after it, and names that one next.
+        walking = route.index(int(move_to[bot]))
+        assert walking < 2
+        assert int(move_next[bot]) == route[walking + 1]
+        expected = (centers[route[walking + 1]] - position[bot]) / MOVE_SCALE
+        np.testing.assert_allclose(lookahead[bot][:3], expected, rtol=1e-5, atol=1e-4)
+        assert lookahead[bot][3] == 1.0
