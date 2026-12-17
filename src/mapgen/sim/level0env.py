@@ -3912,7 +3912,7 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
     x and y, and less than a stair step above or below it) and heads (`going`) for a point (`heading`) in the
     area at the link's other end; the area is found mostly by x and y (`HEADING_HEIGHT_WEIGHT`). A bot whose route
     takes it (`ahead`, the point of its route it heads for) to that area also mounts when it moves toward the area
-    within `MOUNT_COSINE` of the ladder's face (`ladder_faces`), from the near side of the foot, and only standing
+    within `MOUNT_COSINE` of the ladder's face (`ladder_faces`), from the near side of the foot or within the hull's half width past it (its hull still touches the ladder), and only standing
     (`crouched` False): a crouched bot mounts only by heading for the far area. It then stands
     at the foot for the mount time, moves straight up or down at `LADDER_SPEED`, stands at the far end for the
     dismount time, and steps off there: the next step the motor moves it from the far end. The step it steps off
@@ -3945,7 +3945,7 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
         along = face @ heading_xy
         facing = along >= MOUNT_COSINE * jnp.linalg.norm(heading_xy)
         facing = facing & (jnp.linalg.norm(heading_xy) > 0.0) & (far >= 0) & ~crouch
-        approaching = jnp.sum(offset[:, :2] * face, axis=-1) <= 0.0
+        approaching = jnp.sum(offset[:, :2] * face, axis=-1) <= hullfield.HULL_HALF_WIDTH
         takes = far == _area_of(centers, count, route_point)
         mounts = near & ((far == there) | (facing & takes & approaching)) & ~jnp.isnan(foot[:, 0]) & wants & (link < 0)
         slot = jnp.argmax(mounts)

@@ -100,8 +100,8 @@ def test_a_route_that_passes_a_ladder_foot_without_taking_it_does_not_mount() ->
 
 def test_a_bot_behind_the_foot_or_moving_away_does_not_mount() -> None:
     ladder = _Ladder()
-    # Past the foot (on the far side of it) and moving on, or at the foot and moving away.
-    assert not ladder.mounted(ladder.foot + 10.0 * ladder.unit, ladder.foot + 30.0 * ladder.unit, ladder.far)
+    # Well past the foot (on the far side of it) and moving on, or at the foot and moving away.
+    assert not ladder.mounted(ladder.foot + 30.0 * ladder.unit, ladder.foot + 50.0 * ladder.unit, ladder.far)
     assert not ladder.mounted(ladder.foot, ladder.foot - 10.0 * ladder.unit, ladder.far)
     assert not ladder.mounted(ladder.foot, ladder.foot, ladder.far)  # no heading, no mount
 
@@ -159,3 +159,29 @@ def test_the_mount_direction_follows_the_ladder_face_not_the_far_area_centre() -
     ladder.state = ladder.state._replace(ladder_ends=ends)
     assert ladder.mounted(foot, foot + jnp.asarray([10.0, 0.0, 0.0]), ladder.far)
     assert not ladder.mounted(foot, foot + jnp.asarray([0.0, 10.0, 0.0]), ladder.far)
+
+
+def test_a_bot_walking_into_the_foot_mounts_slightly_past_it_whatever_its_move_point_area() -> None:
+    ladder = _Ladder()
+    slots = [ladder.far] + [-1] * (ladder.state.links.shape[2] - 1)
+    face2 = np.asarray(
+        level0env.ladder_faces(
+            ladder.state._replace(map_id=jnp.int32(0)),
+            jnp.int32(ladder.area),
+            jnp.asarray(slots),
+            jnp.asarray(ladder.centers),
+        )
+    )[0]
+    face = jnp.asarray([face2[0], face2[1], 0.0])
+
+    # The move point is nearest to the bot's own area, so only the facing rule can mount it.
+    def heads_on_from(distance: float) -> bool:
+        start = ladder.foot + distance * face
+        point = start + 10.0 * face
+        assert ladder.nearest_area(point) == ladder.area
+        return ladder.mounted(start, point, ladder.far)
+
+    assert heads_on_from(-10.0)
+    # Its hull still touches the ladder 4 units past the foot (hull half width 17), but not 30 past it.
+    assert heads_on_from(4.0)
+    assert not heads_on_from(30.0)
