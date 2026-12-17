@@ -215,3 +215,17 @@ def test_a_step_moves_the_learners_route_index_to_the_area_it_stands_in() -> Non
     result = level0env.step(state._replace(motors=motors), idle_intents(batch))
     assert np.asarray(state.route_at).tolist() == [0] * batch
     assert np.asarray(result.state.route_at).tolist() == expected.tolist()
+
+
+def test_the_route_place_does_not_skip_a_loop_the_bot_has_not_walked() -> None:
+    centers = jnp.asarray([[x * 100.0, 0.0, 0.0] for x in range(4)], jnp.float32)
+    count = jnp.int32(4)
+    # Areas 0, 1, 2, 3 (the goal side of a loop), 2, 1 then back to 0: the bot cuts from area 1 into the last visit
+    # of area 0 without walking the loop.
+    route = centers[jnp.asarray([0, 1, 2, 3, 2, 1, 0, 1])]
+    in_zero = jnp.asarray([5.0, 0.0, 0.0], jnp.float32)
+    in_two = jnp.asarray([205.0, 0.0, 0.0], jnp.float32)
+    assert int(level0env.route_index(centers, count, route, jnp.int32(1), in_zero)) == 1
+    assert int(level0env.route_index(centers, count, route, jnp.int32(1), in_two)) == 2
+    ahead = level0env.route_ahead(centers, count, route, jnp.int32(1), in_zero)
+    np.testing.assert_array_equal(np.asarray(ahead), np.asarray(route[1]))
