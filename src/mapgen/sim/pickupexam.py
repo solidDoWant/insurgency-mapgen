@@ -66,10 +66,11 @@ def following_policy(obs: Observation, key: jax.Array) -> Any:
 
 
 def stage_config(training: Level0Config, stage: str, batch: int) -> Level0Config:
-    """The configuration of one stage's pickup check: the training configuration with orders, on the hold-out maps."""
+    """The configuration of one stage's pickup check: the training configuration with orders, on the hold-out maps.
+    Every episode has one order, so the item lies at the goal the bot is sent to (no follow-up order)."""
     if stage not in STAGES:
         raise ExamError(f"stage must be one of {list(STAGES)}, not {stage!r}")
-    return replace(training, orders=True, order_stage=stage, holdout=True, batch=batch)
+    return replace(training, orders=True, order_stage=stage, holdout=True, batch=batch, follow_up_share=0.0)
 
 
 def _with_pickup(state: level0env.Level0State) -> level0env.Level0State:
