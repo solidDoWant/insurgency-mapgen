@@ -142,6 +142,7 @@ class GrenadeEnvironment:
             fire_mode=self.config.fire_mode,
             health=self.config.falling,
             armour_seen=self.config.armour_seen,
+            own_armour=self.config.own_armour,
         )
         padded = jnp.zeros((x.shape[0], width + rays.ray_features(self.config.rays)), jnp.float32)
         padded = padded.at[:, :THROW_FEATURES].set(x[:, :THROW_FEATURES])

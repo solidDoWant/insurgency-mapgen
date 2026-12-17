@@ -81,6 +81,7 @@ from mapgen.sim import (
     fingerprint,
     level0env,
     level0io,
+    level0loadout,
     level0orderinput,
     level0tables,
     movementexam,
@@ -173,6 +174,8 @@ LOADOUT_FEATURES: Final = level0io.OWN_WEAPON_FEATURES
 # The extra inputs of `TrainConfig.armour_seen`: the armour vector of the class the bot reads off the target (all zero
 # when the target is not in sight).
 ARMOUR_FEATURES: Final = len(weapon_stats.ARMOUR_LAYOUT)
+# The extra inputs of `TrainConfig.own_armour`: the one-hot of the armour class the bot wears itself.
+OWN_ARMOUR_FEATURES: Final = len(level0loadout.ARMOUR_CLASSES)
 # The extra input of `TrainConfig.urgency`: the episode's urgency in [0, 1].
 URGENCY_FEATURES: Final = 1
 # The inputs of `ladder_training`: the route's next link is a ladder, its horizontal direction and its way (up or down).
@@ -186,7 +189,7 @@ ORDER_FEATURES: Final = level0orderinput.ORDER_FEATURES
 # inputs, the bot's health), so they change only what the environment does (a fall still costs health).
 # `ladder_training` is not refused: level 1's order has a route, so level 0 reads its next link
 # (`level0io.next_link_input`).
-ORDER_REFUSED_SWITCHES: Final = ("armour_seen",)
+ORDER_REFUSED_SWITCHES: Final = ("armour_seen", "own_armour")
 # The inputs of `ladder_training` with `orders`: the order's next link (`level0io.NEXT_LINK_FEATURES`).
 NEXT_LINK_FEATURES: Final = level0io.NEXT_LINK_FEATURES
 # The inputs of `orders`: the route point after the order's move point (`level0io.LOOKAHEAD_FEATURES`).
@@ -215,6 +218,7 @@ def feature_count(
     fire_mode: bool = False,
     health: bool = False,
     armour_seen: bool = False,
+    own_armour: bool = False,
 ) -> int:
     """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`, the
     own weapon's stat vector when `episode_loadout`, the armour read off the target when `armour_seen`, the urgency
@@ -239,6 +243,7 @@ def feature_count(
         + (WEAPON_FEATURES if weapon_lowering else 0)
         + (LOADOUT_FEATURES if episode_loadout else 0)
         + (ARMOUR_FEATURES if armour_seen else 0)
+        + (OWN_ARMOUR_FEATURES if own_armour else 0)
         + (URGENCY_FEATURES if urgency else 0)
         + (LADDER_FEATURES if ladders else 0)
         + (ORDER_FEATURES if orders else 0)
@@ -497,6 +502,10 @@ class TrainConfig(BaseModel):
     # With `episode_loadout`: also show the bot its read of the target's armour class (`Level0Config.armour_seen`):
     # the input grows by `ARMOUR_FEATURES`. Refused with `orders` (`ORDER_REFUSED_SWITCHES`). Off by default.
     armour_seen: bool = False
+    # Give the bot an armour class of its own for each episode (`Level0Config.own_armour`): with `target_fires` the
+    # target's rounds take the class's hit-group damage factor; the input grows by `OWN_ARMOUR_FEATURES`, the
+    # class one-hot. Refused with `orders` (`ORDER_REFUSED_SWITCHES`). Off by default.
+    own_armour: bool = False
     # With `episode_loadout` and a gun: each episode plays a weapon drawn from the pool of `mapgen.sim.level0draw`,
     # perturbed (`Level0Config.weapon_draw`), and the bot reads that gun's stat vector. Off by default.
     weapon_draw: bool = False
@@ -777,6 +786,8 @@ def _loadout_features(obs: Observation) -> list[Any]:
     parts = [] if obs.own_weapon is None else [jnp.asarray(obs.own_weapon, jnp.float32)]
     if obs.armour_seen is not None:
         parts.append(jnp.asarray(obs.armour_seen, jnp.float32))
+    if obs.own_armour is not None:
+        parts.append(jnp.asarray(obs.own_armour, jnp.float32))
     return parts
 
 
@@ -1323,6 +1334,7 @@ def level0_net(c: TrainConfig) -> Level0Net:
             + (WEAPON_FEATURES if c.weapon_lowering else 0)
             + (LOADOUT_FEATURES if c.episode_loadout else 0)
             + (ARMOUR_FEATURES if c.armour_seen else 0)
+            + (OWN_ARMOUR_FEATURES if c.own_armour else 0)
             + (URGENCY_FEATURES if c.urgency else 0)
             + (LADDER_FEATURES if c.ladder_training else 0)
         )
@@ -1347,6 +1359,7 @@ def initial_params(net: Level0Net, c: TrainConfig) -> Any:
         fire_mode=c.fire_mode,
         health=c.falling and not c.orders,
         armour_seen=c.armour_seen,
+        own_armour=c.own_armour,
     )
     return net.init(jax.random.key(c.seed), jnp.zeros((1, width + rays.ray_features(c.rays))))
 
@@ -1472,6 +1485,7 @@ class Trainer:
             weapon_lowering=c.weapon_lowering,
             episode_loadout=c.episode_loadout,
             armour_seen=c.armour_seen,
+            own_armour=c.own_armour,
             target_health=c.episode_loadout,
             weapon_draw=c.weapon_draw,
             urgency=c.urgency,

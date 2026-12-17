@@ -395,6 +395,11 @@ class Level0Config:
     # armour class (`armour_seen`), which misreads more often with range. Off: no glance is drawn and the
     # observation holds no armour.
     armour_seen: bool = False
+    # Each episode's learner wears an armour class (none, light or heavy: `level0loadout.draw` from the episode's
+    # key). The observation holds the class as a one-hot (`own_armour`), and with `target_fires` the class scales the
+    # damage of every round the target lands on the learner by the theater's hit-group factor. Off: the learner
+    # wears none, takes the unscaled damage and the observation holds no armour of its own.
+    own_armour: bool = False
     # With `episode_loadout`, on a stage with a gun (`guns` aim or full) and no launcher (`draws_weapon`): each
     # episode plays a weapon drawn from the pool of `mapgen.sim.level0draw` (its shares; its held-out set is never
     # drawn) in place of `weapon`, with each continuous stat scaled by the episode's factor
@@ -697,6 +702,9 @@ class Observation(NamedTuple):
     # learner reads off the target now, all 0 when the target is not in sight. A wrong reading becomes likelier with
     # range; the target's ammo is never given.
     armour_seen: Any = None
+    # With `Level0Config.own_armour` (else None): the one-hot of the learner's own armour class
+    # (`level0loadout.ARMOUR_CLASSES`), constant over the episode.
+    own_armour: Any = None
     # With `Level0Config.urgency` (else None): the episode's urgency in [0, 1], the weight of time against risk.
     urgency: Any = None
     # With `Level0Config.orders` (else None): the episode's order, a `mapgen.sim.level0order.Order`.
@@ -806,6 +814,8 @@ class Level0State(NamedTuple):
     # target's armour class (an index into `level0loadout.ARMOUR_CLASSES`).
     loadout_ammo: Any = None
     loadout_armour: Any = None
+    # With `own_armour` (else None): the armour class the learner wears (an index into `ARMOUR_CLASSES`).
+    own_armour_class: Any = None
     # With `episode_loadout`: the stat vector the learner reads of its own weapon (`level0loadout.weapon_vectors`).
     loadout_weapon: Any = None
     # With `weapon_draw` (else None): the learner's drawn gun table and recoil table of one row each (per episode, not
@@ -1613,6 +1623,7 @@ class OwnState(NamedTuple):
     weapon_wait: Any = None
     weapon: Any = None  # the stat vector of its own weapon (None without `episode_loadout`)
     crouched: Any = None  # its stance is low (None without `orders`)
+    armour_class: Any = None  # its own armour class (an index; None without `own_armour`)
 
 
 class Perception(NamedTuple):
@@ -1723,6 +1734,9 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             else jnp.maximum(learner.weapon_ready_at - state.time, 0.0).astype(jnp.float32),
             weapon=state.loadout_weapon,
             crouched=None if state.order is None else is_crouched(learner),
+            armour_class=None
+            if state.own_armour_class is None
+            else jax.nn.one_hot(state.own_armour_class, len(level0loadout.ARMOUR_CLASSES), dtype=jnp.float32),
         ),
         perception=Perception(
             ray_dist=state.ray_dist,
@@ -1836,6 +1850,7 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         ray_low=seen.ray_low,
         own_weapon=own.weapon,
         armour_seen=seen.armour,
+        own_armour=own.armour_class,
         **own.gun,
         weapon_wait=own.weapon_wait,
         urgency=ground.urgency,
@@ -2091,7 +2106,7 @@ def _target_fire_fields(config: Level0Config, drawn: Any = None) -> dict[str, An
     weapon with `weapon_draw`, else the configured weapon; its rounds aim at the learner's chest."""
     if not config.target_fires:
         return {}
-    base = hit_model(config.weapon)
+    base = hit_model(config.weapon, armours=level0loadout.ARMOUR_ITEMS if config.own_armour else None)
     if drawn is None:
         tables, gun = level0guns.initial(level0guns.learner_gun(config.weapon, config.gun), config.batch)
         tables = jax.tree.map(lambda a: jnp.broadcast_to(a, (config.batch, *jnp.shape(a))), tables)
@@ -2103,12 +2118,13 @@ def _target_fire_fields(config: Level0Config, drawn: Any = None) -> dict[str, An
         base = base._replace(
             distances=jnp.asarray(cat.distances), damages=jnp.asarray(cat.damages), factors=jnp.asarray(cat.factors)
         )
-    return {
+    fields: dict[str, Any] = {
         "target_gun": gun,
         "target_gun_table": tables,
         "target_hit_model": base,
         "target_sees": jnp.zeros(config.batch, jnp.bool_),
     }
+    return fields
 
 
 def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any, launcher_kind: Any = None) -> dict[str, Any]:
@@ -2386,6 +2402,8 @@ def _target_hits(state: Level0State, learner_crouched: Any) -> Any:
             shooter=state.target_weapon,
             damage_factor=state.target_factors[level0draw.FACTOR_NAMES.index("damage")],
         )
+    if state.own_armour_class is not None and model.armours is not None:
+        model = model._replace(armour=model.armours[state.own_armour_class])
     stance = jnp.where(learner_crouched, bullet_hits.STANCES.index("crouch"), bullet_hits.STANCES.index("stand"))
     return model._replace(stance=stance.astype(jnp.int32))
 
@@ -3589,6 +3607,11 @@ def _draw(
         **guns,
         **_health_fields(config, jax.random.fold_in(key, 10), drawn, guns.get("launcher_kind")),
         **_target_fire_fields(config, drawn),
+        **(
+            {"own_armour_class": level0loadout.draw(jax.random.fold_in(key, 12), batch, 1)[1]}
+            if config.own_armour
+            else {}
+        ),
         **_climb_fields(config, t),
         urgency=_episode_urgency(config, key, batch, fixed_urgency),
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
