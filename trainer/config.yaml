@@ -54,7 +54,8 @@ target_kl: 0.02
 rehearsal_share: 0.25
 checkpoint_every: 250
 log_every: 10
-exam_episodes: 256
+# The movement hold-out has about 7% flat episodes and a rate rule needs 50 of its kind, so 1024 (not 256).
+exam_episodes: 1024
 # Level-0 reward weights, outcomes only (docs/dev/sim-trainer.md): no weight grades the route taken, a round
 # fired, a reload, time in sight or a throw. time and fall are per second. These are the defaults; a sweep trial
 # sets them.

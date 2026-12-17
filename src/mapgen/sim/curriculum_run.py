@@ -16,6 +16,7 @@ import signal
 import sys
 from dataclasses import replace
 from pathlib import Path
+from typing import Final
 
 from mapgen.sim import level2pin
 from mapgen.sim.aimstage import AimEnvironment
@@ -26,6 +27,7 @@ from mapgen.sim.curriculum import (
     LEVEL0_MOVE_AND_SHOOT,
     LEVEL0_MOVEMENT,
     LEVEL0_POSITIONAL,
+    MIN_RATE_EPISODES,
     StageDeclaration,
     movement_stage,
 )
@@ -60,6 +62,24 @@ def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
     )
 
 
+# The flat terrain kind is the smallest share of the movement hold-out (about 7% on the stock maps), and a rate rule
+# is judged only with `MIN_RATE_EPISODES` episodes of its kind. This many exam episodes leaves flat above that.
+MIN_EXAM_EPISODES_ON_STOCK_MAPS: Final = 750
+
+
+def check_exam_episodes(settings: TrainConfig) -> None:
+    """Refuse a level-0 run on stock-map regions whose exam is too small to judge every movement rule."""
+    on_maps = settings.corpus is not None or settings.region_files is not None
+    if settings.curriculum != "level0" or not on_maps or settings.force_pass:
+        return
+    if settings.exam_episodes < MIN_EXAM_EPISODES_ON_STOCK_MAPS:
+        raise TrainerError(
+            f"exam_episodes is {settings.exam_episodes}: the movement hold-out then has fewer than "
+            f"{MIN_RATE_EPISODES} flat episodes and its flat, stairs and drop rules are never judged; "
+            f"set at least {MIN_EXAM_EPISODES_ON_STOCK_MAPS} (or force_pass: true for a smoke run)"
+        )
+
+
 def shared_region_cache(run_dir: Path) -> Path:
     """The default folder of saved regions: `regions/` beside the run folders, so runs build each set once."""
     return run_dir.resolve().parent / "regions"
@@ -88,6 +108,7 @@ def train_curriculum(
     settings = read_config(run_dir / "config.yaml")
     if settings.curriculum is None:
         raise TrainerError("the config does not name a curriculum")
+    check_exam_episodes(settings)
     if settings.curriculum == "level2":
         # The lower levels are checked before anything plays; both records go to `run.json`.
         try:
