@@ -60,6 +60,9 @@ spec:
   taskRunSpecs:
     - pipelineTaskName: report
       serviceAccountName: ci-report
+    # Posts each stage's check run as the stage ends, instead of only at the end of the run.
+    - pipelineTaskName: report-live
+      serviceAccountName: ci-report
     # Every stage runs inside the dind sidecar's cgroup, so its memory is the
     # memory of all stages together. 8 GiB (was 12 GiB): at 12 GiB and 8 CPUs the
     # pod waited up to 4 hours for a node, because the cluster's nodes are 85 to 97%
