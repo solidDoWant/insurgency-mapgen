@@ -24,11 +24,11 @@ a live run on that issue must still confirm. The table holds no sway or free aim
 them. The document holds numbers, names and key paths, never theater text
 (principle 1), and the same theater gives the same bytes.
 
-``timing``: the operator's measured ``switch_time`` (seconds to bring the launcher out, the "in" time) and
-``reload_time`` (seconds from a shot to the next possible shot) of the rows in `MEASURED_TIMING`, each with its
-source (`TIMING_SOURCE`). The launcher's "out" time goes in the source note of ``switch_time``, because the
-simulator has one switch time. A single-use launcher has ``reload_time`` with ``single_use`` and no value. A
-measured value is no gap and no interim.
+``timing``: the operator's measured ``switch_time`` (seconds to bring the launcher out, the "in" time),
+``switch_out_time`` (seconds to put it away: the measured "out" time, or, for a launcher with none, the rifle's own
+draw, marked ``stand_in``) and ``reload_time`` (seconds from a shot to the next possible shot) of the rows in
+`MEASURED_TIMING`, each with its source (`TIMING_SOURCE`). A single-use launcher has ``reload_time`` with
+``single_use`` and no value. A measured value is no gap and no interim.
 
 ``interim``: stand-in ``switch_time``, ``reload_time`` and ``spread_angle`` (`INTERIM_TIMING`, each with its
 source and the operator issue) for what is not measured yet, which level 0 plays a launcher with until the live
@@ -98,6 +98,12 @@ TIMING_SOURCE: Final = (
 _M203: Final = (0.794, 0.889, 3.867)
 _GP25: Final = (0.636, 0.788, 2.806)
 _M79: Final = (1.000, None, 4.600)
+# What the bot waits to take the rifle out again when the launcher has no put-away time of its own: the measured
+# first-draw time of weapon_m4a1, the rifle level 0 plays.
+GUN_DRAW_TIME: Final = (
+    2.25,
+    "operator measurement of the first-draw view-model animation of weapon_m4a1, " + TIMING_SOURCE,
+)
 # Row name -> (switch in, switch out, reload) in seconds. `None` for out: the next weapon's own draw. `None` for
 # reload: the launcher is single use.
 MEASURED_TIMING: Final[dict[str, tuple[float, float | None, float | None]]] = {
@@ -129,13 +135,24 @@ def _measured_timing(name: str) -> dict[str, Any]:
     )
     if name.startswith("weapon_rifle_grenade"):
         out_note += " (2.361 s when the launcher is empty)"
+    if switch_out is None:
+        out_cell: dict[str, Any] = {
+            "value": GUN_DRAW_TIME[0],
+            "unit": "seconds",
+            "source": GUN_DRAW_TIME[1],
+            "stand_in": True,
+            "note": "the launcher has no put-away animation of its own: back to the rifle costs the rifle's draw",
+        }
+    else:
+        out_cell = {"value": switch_out, "unit": "seconds", "source": TIMING_SOURCE}
     timing: dict[str, Any] = {
+        "switch_out_time": out_cell,
         "switch_time": {
             "value": switch_in,
             "unit": "seconds",
             "source": TIMING_SOURCE,
             "note": f"in (rifle to the launcher); {out_note}",
-        }
+        },
     }
     if reload is None:
         timing["reload_time"] = {
@@ -320,7 +337,7 @@ def _row(
     gaps = {name: {"reason": reason, "ops_issue": OPS_ISSUE} for name, reason in GAPS.items()}
     arming = _arming(entity, projectile, gaps)
     timing = _measured_timing(row_name)
-    for measured in timing:
+    for measured in timing.keys() & gaps.keys():
         del gaps[measured]
     blast = _numbers(entity, BLAST_KEYS)
     impact = entity.child("impactdamage") if entity is not None else None

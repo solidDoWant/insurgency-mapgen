@@ -339,6 +339,19 @@ def test_the_measured_switch_and_reload_times_fill_the_committed_table() -> None
     assert table["weapon_at4"]["timing"]["switch_time"]["value"] == 0.967
 
 
+def test_every_row_holds_its_measured_or_stand_in_holster_time() -> None:
+    table = load_table()
+    out = {name: row["timing"]["switch_out_time"] for name, row in table.items()}
+    assert out["weapon_m203_he+underbarrel_m203_he"]["value"] == 0.889
+    assert out["weapon_m203_he+underbarrel_gp25_he"]["value"] == 0.788
+    assert out["weapon_rifle_grenade+underbarrel_rifle_grenade"]["value"] == 4.328
+    assert "stand_in" not in out["weapon_m203_he+underbarrel_m203_he"]
+    # No put-away time of its own: the rifle's draw, marked as a stand-in.
+    for name in ("weapon_rpg7", "weapon_at4", "weapon_m79"):
+        assert out[name]["value"] == 2.25
+        assert out[name]["stand_in"] is True
+
+
 def test_the_switch_out_time_is_in_the_note_and_the_enfield_has_its_empty_time() -> None:
     table = load_table()
     assert "0.889" in table["weapon_m203_he+underbarrel_m203_he"]["timing"]["switch_time"]["note"]
