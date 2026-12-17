@@ -1,6 +1,7 @@
 """The import graph of the tests: which files a test pulls in, directly or not."""
 
 import ast
+import functools
 import re
 from pathlib import Path
 
@@ -16,11 +17,20 @@ CONFIG_DIR = ".tekton"
 PACKAGE_ROOTS = {"mapgen": "src", "mapgen_trace": "packages/mapgen-trace/src"}
 
 
+@functools.cache
+def _shards() -> tuple[tuple[str, ...], ...]:
+    """The sim shards, worked out once: the selector asks for them once per test file and stage."""
+    return tuple(tuple(files) for files in sim_groups.shard(ROOT))
+
+
 def makefile_tests(variable: str) -> list[str]:
     """The test paths a Makefile variable such as SIM_TESTS lists; a sharded `SIM_<n>_TESTS` comes from `sim_groups`."""
     sharded = re.fullmatch(r"SIM_(\d+)_TESTS", variable)
     if sharded:
-        return sim_groups.group(int(sharded.group(1)), ROOT)
+        number = int(sharded.group(1))
+        if not 1 <= number <= sim_groups.GROUPS:
+            raise ValueError(f"sim group {number} is not between 1 and {sim_groups.GROUPS}")
+        return list(_shards()[number - 1])
     matches = re.findall(rf"^{variable} (?::=|\+=)[ \t]*(.*)$", (ROOT / "Makefile").read_text(), re.MULTILINE)
     assert matches, variable
     return [path for line in matches for path in line.split()]

@@ -6,6 +6,9 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from tests.ci import sim_groups as sg
 from tests.ci import stage_closure as sc
@@ -113,3 +116,24 @@ def test_every_group_plans_a_memory_peak_that_fits_the_pod_it_runs_in() -> None:
         stage = "sim" if number == 1 else f"sim-{number}"
         assert 0 < _plan(gate, "pull_request_mib", stage) <= budget, stage
         assert 0 < _plan(gate, "expected_mib", stage) <= pull_request_pod_mib, stage
+
+
+def test_the_selector_shards_the_sim_files_once_however_many_stages_it_asks_about(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+    real = sg.shard
+
+    def counting(*args: Any, **kwargs: Any) -> list[list[str]]:
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    sc._shards.cache_clear()
+    monkeypatch.setattr(sg, "shard", counting)
+    try:
+        for _ in range(3):
+            for n in range(1, sg.GROUPS + 1):
+                sc.makefile_tests(f"SIM_{n}_TESTS")
+    finally:
+        sc._shards.cache_clear()
+    assert len(calls) == 1
