@@ -80,6 +80,18 @@ def kit_primaries() -> list[str]:
     return sorted({str(c["primary"]) for c in classes.values()})
 
 
+def secondary_of(weapon: str, doc: Mapping[str, object] | None = None) -> str | None:
+    """The secondary that a class kit with `weapon` as its primary names in its buy order: the first such class by
+    template name that names one. ``None`` when no class with this primary has a secondary."""
+    doc = kit_values.load() if doc is None else doc
+    classes = doc["classes"]
+    assert isinstance(classes, Mapping)
+    for name in sorted(classes):
+        if classes[name]["primary"] == weapon and classes[name]["secondary"]:
+            return str(classes[name]["secondary"])
+    return None
+
+
 def attacker_weapons(count: int) -> list[str]:
     """The weapons of `count` attackers, slot by slot."""
     return [ATTACKER_KITS[i % len(ATTACKER_KITS)] for i in range(count)]

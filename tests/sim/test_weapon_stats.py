@@ -824,16 +824,50 @@ def test_a_kit_with_an_underbarrel_differs_from_the_same_host_without_one() -> N
     assert np.array_equal(bare[1 : 1 + width], ws.vector(table, "weapon_m4a1"))
     # No underbarrel: the none flag on and a zero block.
     assert bare[none_at] == 1.0
-    assert not bare[none_at + 1 :].any()
+    assert not bare[none_at + 1 : none_at + 1 + width].any()
     # With one: the flag off, the launcher's own stats and its carriage value set.
     assert under[none_at] == -1.0
-    block = under[none_at + 1 :]
+    block = under[none_at + 1 : none_at + 1 + width]
     launcher = ws.vector(table, "weapon_m203_he")
     carriage = ws.LAYOUT.index("carriage_underbarrel")
     assert block[carriage] == 1.0
     assert launcher[carriage] == 0.0
     assert np.array_equal(np.delete(block, carriage), np.delete(launcher, carriage))
     assert not np.array_equal(bare, under)
+
+
+def test_the_secondary_block_holds_the_secondary_vector_or_the_none_row() -> None:
+    table = ws.load()
+    width = len(ws.LAYOUT)
+    at = ws.KIT_LAYOUT.index("secondary_none")
+    assert at + 1 + width == ws.KIT_WIDTH
+    with_pistol = ws.kit_vector(table, "weapon_m4a1", secondary="weapon_m9")
+    assert with_pistol[at] == -1.0
+    assert np.array_equal(with_pistol[at + 1 :], ws.vector(table, "weapon_m9"))
+    assert with_pistol[at + 1 :].any()
+    without = ws.kit_vector(table, "weapon_m4a1")
+    assert without[at] == 1.0
+    assert not without[at + 1 :].any()
+
+
+def test_a_played_kit_carries_the_secondary_of_each_weapon() -> None:
+    table = ws.load()
+    weapons = ["weapon_m16a4", "weapon_mk18"]
+    guns = kits.kit_guns(weapons)
+    blocks = ws.played_kit_vectors(
+        table, weapons, guns, bullet_damage=False, weapon_spread=False, secondaries=["weapon_m9", None]
+    )
+    at = ws.KIT_LAYOUT.index("secondary_none")
+    assert np.array_equal(blocks[0, at + 1 :], ws.vector(table, "weapon_m9"))
+    assert blocks[1, at] == 1.0
+    assert not blocks[1, at + 1 :].any()
+
+
+def test_the_kit_fingerprint_depends_on_the_kit_layout_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = ws.load()
+    before = ws.kit_fingerprint(table)
+    monkeypatch.setattr(ws, "KIT_LAYOUT_VERSION", ws.KIT_LAYOUT_VERSION + 1)
+    assert ws.kit_fingerprint(table) != before
 
 
 def test_an_unseen_kit_is_all_zero_with_the_not_known_flag() -> None:
@@ -870,7 +904,9 @@ def test_a_played_kit_block_fills_only_the_columns_the_simulator_plays(damage: b
         host = dict(zip(ws.LAYOUT, block[1 : 1 + width].tolist(), strict=True))
         assert block[0] == 1.0
         assert block[1 + width] == 1.0  # no underbarrel
-        assert not block[2 + width :].any()
+        assert not block[2 + width : 2 + 2 * width].any()
+        assert block[2 + 2 * width] == 1.0  # no secondary
+        assert not block[3 + 2 * width :].any()
         assert all(value == 0.0 for name, value in host.items() if name not in played)
         scales = table["scales"]
         assert host["fire_cycle"] == pytest.approx(_played_scaled(scales["fire_cycle"], gun.cycle), abs=1e-6)

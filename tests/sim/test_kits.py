@@ -13,6 +13,7 @@ from mapgen.sim.kits import (
     defender_weapons,
     kit_guns,
     report_block,
+    secondary_of,
     spares_differences,
     stand_ins,
 )
@@ -193,3 +194,10 @@ def test_the_calibration_kits_block_lists_the_real_spares_differences() -> None:
     spares = report_block()["spares"]
     assert isinstance(spares, dict)
     assert spares["weapon_rpk"] == {"baseline": 1, "simulator": 3}
+
+
+def test_a_primary_takes_the_secondary_its_class_buy_order_names() -> None:
+    assert secondary_of("weapon_mk18") == "weapon_m9"
+    assert secondary_of("weapon_akm") == "weapon_makarov"
+    assert secondary_of("weapon_m249") is None
+    assert secondary_of("weapon_not_in_any_class") is None

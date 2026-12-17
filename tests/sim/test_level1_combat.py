@@ -15,7 +15,7 @@ from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.jaxsightmemory import JaxSightMemory
-from mapgen.sim.kits import attacker_weapons, kit_guns
+from mapgen.sim.kits import attacker_weapons, kit_guns, secondary_of
 from mapgen.sim.level1env import (
     HIT_BEHIND,
     HIT_FRONT,
@@ -678,7 +678,21 @@ def _played_kits(env: Level1Env, weapons: list[str]) -> np.ndarray:
         guns,
         bullet_damage=config.bullet_damage,
         weapon_spread=config.weapon_spread,
+        secondaries=[secondary_of(w) for w in weapons],
     )
+
+
+def test_each_learner_kit_ends_with_the_secondary_of_its_class_kit() -> None:
+    env = _env(MANY, kit_stats=True)
+    weapons = attacker_weapons(len(env.batch.team))
+    table = weapon_stats.load()
+    at = weapon_stats.KIT_LAYOUT.index("secondary_none")
+    own = np.asarray(env.observation().own_kit)
+    learners = np.flatnonzero(env.batch.team == LEARNER_TEAM)
+    for column, agent in enumerate(learners):
+        assert (own[:, column, at] == -1.0).all()
+        pistol = weapon_stats.vector(table, "weapon_m9")
+        assert (own[:, column, at + 1 :] == pistol).all(), weapons[agent]
 
 
 @pytest.mark.parametrize("switches", [{}, {"bullet_damage": True, "weapon_spread": True}])
