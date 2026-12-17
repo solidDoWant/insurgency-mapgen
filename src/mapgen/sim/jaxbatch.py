@@ -996,7 +996,8 @@ class JaxBatch:
             here = self.area_at(s["positions"])
             area = jnp.where(free, here, area)
             position = jnp.where(free[..., None], s["positions"], position)
-            climbing = climbing & ~free
+            # Its ladder state is the hook's (`mapgen.sim.level0hook.Level0Hook`), kept as it left it.
+            climbing = jnp.where(free, s["climbing"], climbing)
             eye_z = jnp.where(free, s["positions"][..., 2], eye_z)
         return {
             **s,
