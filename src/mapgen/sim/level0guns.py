@@ -67,6 +67,18 @@ def launcher_values(row: str) -> dict[str, float]:
     }
 
 
+def blast_damage(row: str) -> float:
+    """The health a launcher round of table row `row` takes from a target it lands on: the round's detonation damage
+    (the theater's ``detonatedamage``). Raises ValueError for a row the table gives no such value."""
+    rows = load_table()
+    if row not in rows:
+        raise ValueError(f"unknown launcher {row!r}; the table has {', '.join(sorted(rows))}")
+    cell = rows[row].get("blast", {}).get("detonatedamage")
+    if not cell or "value" not in cell:
+        raise ValueError(f"the launcher table has no detonation damage for {row!r}")
+    return float(cell["value"])
+
+
 def launcher_gun(row: str) -> Gun:
     """The launcher of table row `row` as a one-round gun: a shot is followed by the launcher's reload, and the
     rounds it carries are its clips (the first one in the gun)."""
