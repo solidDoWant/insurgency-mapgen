@@ -198,7 +198,7 @@ def _pinned_spread(config: Level0Config, factor: float) -> Level0Config:
 # The aim spread factor that puts the competent policy's hit share in `HIT_SHARE` in each stage that has one. The
 # aim stage is not in this table: with the target's health off its hit share does not follow the aim spread, so the
 # warm-start aim case below turns health on and pins the spread with `AIM_WARM_START_SPREAD_FACTOR`.
-SPREAD_FACTOR = {"move-and-shoot": 4.0, "positional": 1.0, "positional with guns": 2.0}
+SPREAD_FACTOR = {"move-and-shoot": 0.5, "positional": 1.0, "positional with guns": 0.5}
 
 
 @pytest.fixture(scope="module")
