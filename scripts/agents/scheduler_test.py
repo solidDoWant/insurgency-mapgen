@@ -1617,6 +1617,18 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.sched.cfg["current_phase"], 2)
         self.assertEqual(len(self.events("config_error")), 1)
 
+    def test_superseded_runs_are_cancelled_before_the_reap_runs_a_precheck(self):
+        calls = []
+        self.sched.cancel_superseded_runs = lambda: calls.append("cancel")
+        self.sched.reap = lambda: calls.append("reap")
+        self.sched.poll()
+        self.assertEqual(calls[:2], ["cancel", "reap"])
+        self.assertEqual(calls.count("cancel"), 1)
+        calls.clear()
+        (self.repo / ".pm" / "PAUSE").touch()
+        self.sched.poll()
+        self.assertNotIn("cancel", calls)
+
     def test_a_disabled_run_cancel_is_logged_once_and_again_when_switched_on(self):
         self.write_config(json.dumps({"run_cancel": {"enabled": False}}))
         for _ in range(3):

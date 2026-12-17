@@ -2993,6 +2993,10 @@ class Scheduler:
     def poll(self) -> None:
         self.reload_config()
         now = now_utc()
+        # Before the reap: a reap runs `make precheck` for each handed-back session, up to precheck_timeout_s each,
+        # and superseded master runs pile up in Pending meanwhile.
+        if not ((self.pm / "STOP").exists() or (self.pm / "PAUSE").exists()):
+            self.cancel_superseded_runs()
         self.reap()
         self.consume_queue()
         stop = (self.pm / "STOP").exists()
@@ -3037,7 +3041,6 @@ class Scheduler:
         if not (stop or pause):
             self.guard_master()
             self.watch_stages(snap)
-            self.cancel_superseded_runs()
 
         # CI re-runs need no slot.
         if not blocked_by:
