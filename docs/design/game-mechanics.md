@@ -2716,6 +2716,123 @@ The library gives the formula for the arm time and the explosion time. It does n
 
 The operator measures the empty reload again with no round in the chamber for acr, mp7 and scar. If that measurement shows that the earlier one was a tactical reload, the derived empty reload replaces those cells.
 
+### Audit of the weapon stat-vector columns
+
+Each column of `mapgen.sim.weapon_stats.LAYOUT` has one status below. A test (`tests/sim/test_weapon_stat_audit.py`) fails for a column that is missing from this audit and for a listed column that no longer exists.
+
+Statuses:
+
+- **theater as is:** the value is read from the theater as it is.
+- **derived:** the value comes from the model-data rules above. It is within one tick of the measured value.
+- **measured (interim):** the value comes from the measured table. This holds for the cells that the rules do not settle (`MEASURED_CELLS`) and for weapons that take a stand-in weapon (`INTERIM_STAND_INS`). The operator's new measurement replaces it.
+- **placeholder:** the column holds a place in the layout and is 0 until the simulator plays the mechanic. No theater value feeds it.
+
+Status: theater as is. The class columns read `weapon_class`. The damage columns read the ammo damage curve and the gear hit-group factors. `fire_cycle`, `magazine` and `spare_magazines` read `rounds_per_minute`, `clip_max_rounds`, `clip_default` and the gear `extra_ammo`. The recoil, spread and `aimed_zoom` columns read the recoil, spread and `fov_plr_ironsight` keys. The flags, burst columns, `projectile_pellets` and `carriage_underbarrel` read the fire modes, the burst keys, `bulletcount` and the upgrade that adds an underbarrel.
+
+```text
+class_rifle_automatic_fire
+class_rifle_controlled_fire
+class_smg
+class_lmg
+class_sniper_rifle
+class_shotgun
+class_pistol
+class_launcher
+damage_chest_none_10
+damage_chest_none_500
+damage_chest_none_1000
+damage_chest_none_2000
+damage_chest_none_4000
+damage_chest_none_8000
+damage_chest_light_10
+damage_chest_light_500
+damage_chest_light_1000
+damage_chest_light_2000
+damage_chest_light_4000
+damage_chest_light_8000
+damage_chest_heavy_10
+damage_chest_heavy_500
+damage_chest_heavy_1000
+damage_chest_heavy_2000
+damage_chest_heavy_4000
+damage_chest_heavy_8000
+damage_head_10
+damage_head_4000
+fire_cycle
+magazine
+spare_magazines
+spread
+recoil_vertical_lo
+recoil_vertical_hi
+recoil_lateral_lo
+recoil_lateral_hi
+recoil_aim_punch_lo
+recoil_aim_punch_hi
+recoil_additive_factor
+recoil_rest_rate
+recoil_rest_per_shot
+recoil_rest_delay
+recoil_reset_time
+recoil_crouch_at_200
+recoil_crouch_at_400
+recoil_crouch_at_640
+aimed_zoom
+cycling_burst_count
+cycling_burst_delay
+fire_semi
+fire_full
+chamber
+drop_partial
+projectile_pellets
+carriage_underbarrel
+cycling_burst
+```
+
+Status: derived. `reload_tactical` is derived for every weapon with a view model. `reload_empty` and `rack` are derived for the weapons whose model gives a value: 36 of 64 empty reloads and 50 of 78 racks.
+
+```text
+reload_tactical
+reload_empty
+rack
+```
+
+Status: measured (interim). `reload_empty` and `rack` take the measured value for the cells of `MEASURED_CELLS`. The list of those cells is on the open issue for the measured table. The same two columns, and the other columns a stand-in weapon fills, are also measured (interim) for each weapon that `INTERIM_STAND_INS` names.
+
+```text
+reload_empty
+rack
+```
+
+Status: placeholder.
+
+```text
+projectile_travels
+projectile_muzzle_speed
+projectile_gravity
+payload_blast
+payload_detonate_damage
+payload_detonate_radius
+payload_detonate_penetration_radius
+payload_arming_distance
+payload_dud
+payload_impact_damage
+payload_smoke
+payload_incendiary
+payload_flash
+carriage_switch_to
+carriage_switch_back
+carriage_ammo_shared
+carriage_one_shot
+carriage_reloadable
+carriage_rounds_carried
+cycling_automatic
+cycling_semi
+cycling_bolt
+cycling_pump
+cycling_round_by_round
+cycling_closed_bolt
+```
+
 ## Inventory
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
