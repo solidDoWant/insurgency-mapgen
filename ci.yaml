@@ -56,10 +56,11 @@ stages:
   lint:
     # ruff, mypy --strict, shellcheck, image references, tracking IDs.
     # mypy's cache sits beside uv's cache, so the golden cache of the last good
-    # master run carries it and mypy only rechecks what changed.
+    # master run carries it and mypy only rechecks what changed. The stage prints how big and how old
+    # that cache is (scripts/ci/mypy-cache-state.py): a cache a day of commits old rechecks most files.
     # A push run plans its memory in the memory gate (mypy peaks at about 1.1 GiB), so the stages beside it stay
     # within the push pod; a pull request runs it at once, beside `unit`.
-    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint MYPY_CACHE_DIR="$(uv cache dir)/mypy" ./scripts/ci/memory-gate.sh lint make lint
+    run: ./scripts/ci/mypy-cache-state.py "$(uv cache dir)/mypy"; UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint MYPY_CACHE_DIR="$(uv cache dir)/mypy" ./scripts/ci/memory-gate.sh lint make lint
     run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint MYPY_CACHE_DIR="$(uv cache dir)/mypy" make lint
   unit:
     # pytest without the corpus tests and without the JAX simulator tests (the `sim` stage) and the solver property tests (the `solve` stage). One test may run 900 s (make test-py,
