@@ -203,7 +203,7 @@ def _pickup_head_mask(obs: Observation, shape: tuple[int, ...]) -> Any:
 
 def switch_mask(has_secondary: Any) -> Any:
     """R x L x 2: the switch head's choices, keep then switch, with the switch removed for a bot with no second gun
-    (`has_secondary` false; None: no bot has one)."""
+    (`has_secondary` false)."""
     keep = jnp.ones(jnp.shape(has_secondary), jnp.bool_)
     return jnp.stack([keep, jnp.asarray(has_secondary, jnp.bool_)], axis=-1)
 

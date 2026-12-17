@@ -402,11 +402,16 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
     """The order of one bot from the intents level 1 gave it: no primitive hold, and no pickup unless `pickup` (the
     bot's `has_pickup`, `pickup_point` and `pickup_kind` leaves) gives one. With `pickup` given the order carries
     a `pickup_kind` leaf (-1 with no pickup); without, it has none. The order always carries a `move_next` leaf
-    (-1 when level 1 names no area after `move_to`)."""
+    (-1 when level 1 names no area after `move_to`) and a `weapon_switch` leaf (false when level 1 asks none)."""
     has, point, kind = pickup if pickup is not None else (jnp.bool_(False), jnp.zeros(3, jnp.float32), None)
     after = jnp.int32(-1) if intents.move_next is None else jnp.asarray(intents.move_next, jnp.int32)
+    switch = (
+        jnp.zeros(jnp.shape(intents.fire), jnp.bool_)
+        if intents.weapon_switch is None
+        else jnp.asarray(intents.weapon_switch, jnp.bool_)
+    )
     order = order_from_intents(
-        intents._replace(urgency=None, move_next=after),
+        intents._replace(urgency=None, move_next=after, weapon_switch=switch),
         primitive_hold=jnp.float32(0.0),
         has_pickup=jnp.asarray(has, jnp.bool_),
         pickup_point=jnp.asarray(point, jnp.float32),

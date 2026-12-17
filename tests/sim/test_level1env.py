@@ -203,17 +203,24 @@ def _gun_state(env: Level1Env) -> dict[str, np.ndarray[Any, Any]]:
 
 
 def test_a_bot_with_a_class_kit_secondary_can_switch_to_it_in_the_level_one_env() -> None:
-    env = _env(1, secondary_gun=True)
+    env = _env(1, secondary_gun=True, heads=True)
     target = max(a.id for a in env.sim_map.areas)
     before = _gun_state(env)
     # Every learner and opponent plays a rifle whose class kit names a pistol.
     assert (before["stash_kit"] >= 0).all()
-    env.batch.state["switch_weapon"] = np.zeros(env.batch.alive.shape, bool)
-    env.batch.state["switch_weapon"][:, 0] = True
-    env.play(lambda obs: _goto(env, target), seconds=0.25)
+    rounds = env.config.rounds
+    orders = jax.tree.map(lambda x: jnp.broadcast_to(x, (rounds, *x.shape)), no_action(env.learners, heads=True).orders)
+    asked = np.zeros((rounds, env.learners), bool)
+    asked[:, 0] = True
+    env.step(
+        _goto(env, target)._replace(
+            orders=orders._replace(active=jnp.ones_like(asked), weapon_switch=jnp.asarray(asked))
+        )
+    )
     after = _gun_state(env)
-    assert (after["kit"][:, 0] == before["stash_kit"][:, 0]).all()
-    assert (after["stash_kit"][:, 0] == before["kit"][:, 0]).all()
+    first = np.flatnonzero(env.batch.team == LEARNER_TEAM)[0]
+    assert (after["kit"][:, first] == before["stash_kit"][:, first]).all()
+    assert (after["stash_kit"][:, first] == before["kit"][:, first]).all()
 
 
 def test_the_second_gun_is_off_by_default_and_refused_with_bullet_damage() -> None:

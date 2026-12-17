@@ -712,8 +712,8 @@ class OwnState(NamedTuple):
     health_age: Any
     # With `Level1Config.heads` (else None): what the masks of the heads need. `explosives_held` is R x L x
     # len(`explosive_use.KINDS`), `magazine_capacity` R x L (the rounds a full gun holds), `area_offset` R x L x 3
-    # (the bot's position minus the centre of its own area, the origin of the `rel_*` area columns), `has_secondary`
-    # R x L (the bot carries a second gun it can switch to: always false without `Level1Config.secondary_gun`).
+    # (the bot's position minus the centre of its own area, the origin of the `rel_*` area columns). With `heads` and
+    # `Level1Config.secondary_gun` (else None): `has_secondary` R x L, the bot carries a second gun it can switch to.
     explosives_held: Any = None
     magazine_capacity: Any = None
     area_offset: Any = None
@@ -1408,6 +1408,9 @@ class Level1Env:
         def learner_init(players: int) -> LearnerState:
             action = no_action(players, self.config.urgency, self.config.heads)
             order = idle_skill_intents(players) if level0 is None else None
+            if order is not None and self.config.heads:
+                # The heads' orders carry a weapon switch (`_with_orders`), so the held intents do from the start.
+                order = order._replace(weapon_switch=jnp.zeros(players, jnp.bool_))
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH), order)
 
         def goal_init(players: int) -> LearnerState:
@@ -1510,8 +1513,9 @@ class Level1Env:
                 "explosives_held": jnp.asarray(self.held_explosives(team)),
                 "magazine_capacity": jnp.asarray(self.magazine_capacity(team)),
                 "area_offset": self._area_offset(rows, position),
-                "has_secondary": jnp.asarray(self.has_secondary(team)),
             }
+            if self.config.secondary_gun:
+                heads["has_secondary"] = jnp.asarray(self.has_secondary(team))
         mapped: dict[str, Any] = {}
         if self.config.heads and team == LEARNER_TEAM:
             # The fire mask reads the round in play, so it is there with the heads on.
