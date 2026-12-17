@@ -64,6 +64,9 @@ OWN_FEATURES: Final = 3 + 2 + 3 + 1
 # The inputs of a level 0 that reads the next link of the order's route: 1 for a ladder (0 for a walk), then the link's
 # foot and its top as offsets from the bot in units of `MOVE_SCALE`.
 NEXT_LINK_FEATURES: Final = 1 + 3 + 3
+# The inputs of every level 0 that takes orders about the route point after its move point: that point as an offset
+# from the bot in units of `MOVE_SCALE`, then 1 when the order has such a point (`has_next`; else every number is 0).
+LOOKAHEAD_FEATURES: Final = 3 + 1
 
 
 class Level0Input(NamedTuple):
@@ -93,6 +96,19 @@ class Level0Input(NamedTuple):
     # With pickups (else None): the `mapgen.sim.jaxdrops` kind of the item the bot's use took at the last step, -1
     # when it took none. The use search is the game's (`jaxdrops.use_pick`), so it may be an item of another kind.
     picked_kind: Any = None
+    # The route point after the order's move point, `LOOKAHEAD_FEATURES` numbers from `lookahead_input`.
+    lookahead: Any = None
+
+
+def lookahead_input(position: Any, point: Any, has_next: Any) -> jax.Array:
+    """The `Level0Input.lookahead` of a bot at `position` whose order goes on, after its move point, to `point`: the
+    offset to it in units of `MOVE_SCALE`, then `has_next`. With `has_next` clear (the order has no further point)
+    every number is 0. The one builder of this input: level 0's own environment (the route point one area past the
+    move point) and the level-1 hook (the centre of the order's `move_next` area) both call it."""
+    has = jnp.asarray(has_next)
+    offset = (jnp.asarray(point, jnp.float32) - jnp.asarray(position, jnp.float32)) / MOVE_SCALE
+    numbers = jnp.concatenate([offset, jnp.ones((*has.shape, 1), jnp.float32)], axis=-1)
+    return jnp.where(has[..., None], numbers, 0.0).astype(jnp.float32)
 
 
 def next_link_input(position: Any, here: Any, there: Any, ends: Any, has_next: Any) -> jax.Array:
@@ -119,6 +135,7 @@ def feature_width(rays: int, *, launcher: bool = False, fire_mode: bool = False,
         + (LAUNCHER_FEATURES if launcher else 0)
         + (FIRE_MODE_FEATURES if fire_mode else 0)
         + (NEXT_LINK_FEATURES if ladders else 0)
+        + LOOKAHEAD_FEATURES
         + ORDER_FEATURES
     )
 
@@ -126,8 +143,11 @@ def feature_width(rays: int, *, launcher: bool = False, fire_mode: bool = False,
 def level0_features(own: Level0Input, order: Order) -> jax.Array:
     """The input of a level-0 network that takes orders: the bot's own state scaled to about 1, the ray ring as three
     runs (every ray's distance, then every floor, then every crouch gain), the launcher's inputs and then the fire
-    mode's when `own` has them, then the next link when it has one, then the order in level 0's one order encoding
-    (`mapgen.sim.level0orderinput.order_features`). Nothing else: no route, no target, no knob."""
+    mode's when `own` has them, then the next link when it has one, then the lookahead (`lookahead_input`), then the
+    order in level 0's one order encoding (`mapgen.sim.level0orderinput.order_features`), last. Nothing else: no
+    route, no target, no knob."""
+    if own.lookahead is None:
+        raise ValueError("level 0's input needs the lookahead (level0io.lookahead_input)")
     rays = jnp.asarray(own.rays, jnp.float32)
     ring = jnp.swapaxes(rays, -1, -2).reshape(*rays.shape[:-2], -1)
     flags = jnp.stack(
@@ -153,6 +173,7 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
     if own.next_link is not None:
         parts.append(jnp.asarray(own.next_link, jnp.float32))
     parts += [
+        jnp.asarray(own.lookahead, jnp.float32),
         jnp.asarray(order_features(order, own.position), jnp.float32),
     ]
     return jnp.concatenate(parts, axis=-1)
@@ -219,6 +240,7 @@ __all__ = [
     "GAUSSIAN",
     "LAUNCHER_FEATURES",
     "LEAN_CHOICES",
+    "LOOKAHEAD_FEATURES",
     "MOVE",
     "NEXT_LINK_FEATURES",
     "OWN_FEATURES",
@@ -228,5 +250,6 @@ __all__ = [
     "action_intents",
     "feature_width",
     "level0_features",
+    "lookahead_input",
     "next_link_input",
 ]

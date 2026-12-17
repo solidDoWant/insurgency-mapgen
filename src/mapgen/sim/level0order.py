@@ -82,6 +82,9 @@ class Order(NamedTuple):
     # The kind of the ordered item (`mapgen.sim.jaxdrops` FIREARM or GRENADE); None (no leaves): an item of any kind
     # carries the pickup out. Level 0's order features do not read it: the point names the item.
     pickup_kind: Any = None
+    # The nav area the route goes to after `move_to` (-1: none); None (no leaves): none. Level 0 reads it as its
+    # lookahead (`mapgen.sim.level0io.lookahead_input`), not in the order features.
+    move_next: Any = None
 
 
 class OrderContext(NamedTuple):
@@ -182,6 +185,7 @@ def order_from_intents(
         lean=intents.lean,
         aim_group=intents.aim_group,
         switch=intents.switch,
+        move_next=intents.move_next,
     )
 
 
@@ -208,6 +212,7 @@ def to_intents(order: Order) -> IntentArrays:
         lean=order.lean,
         aim_group=order.aim_group,
         switch=order.switch,
+        move_next=order.move_next,
     )
 
 

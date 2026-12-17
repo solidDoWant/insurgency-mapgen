@@ -65,7 +65,15 @@ from mapgen.sim.level0env import (
     is_crouched,
     leaned_points,
 )
-from mapgen.sim.level0io import ACTION, LEAN_CHOICES, Level0Input, action_intents, level0_features, next_link_input
+from mapgen.sim.level0io import (
+    ACTION,
+    LEAN_CHOICES,
+    Level0Input,
+    action_intents,
+    level0_features,
+    lookahead_input,
+    next_link_input,
+)
 from mapgen.sim.level0order import (
     DRAW_SECONDS,
     KEPT,
@@ -363,7 +371,8 @@ def learner_input(
     """The `Level0Input` of a batch of learners from their motors (place, view, stance, sprint time and weapon
     raise), their velocity, their ray rings, the time `now` and their gun. The stance is `level0env.is_crouched`, the
     rule level 0's own environment reads. A draw time of 0 (not measured) reads `DRAW_SECONDS`. `picked_kind` is the
-    kind of the item each bot's use took at the last tick (None with no drops)."""
+    kind of the item each bot's use took at the last tick (None with no drops). The lookahead says the order has no
+    further point; the hook sets it from the order (`Level0Hook._lookaheads`)."""
     batch = motors.position.shape[:-1]
     now = jnp.broadcast_to(jnp.asarray(now, jnp.float32), batch)
     ready = jnp.ones(batch, jnp.bool_) if motors.weapon_ready_at is None else motors.weapon_ready_at <= now
@@ -383,16 +392,19 @@ def learner_input(
         throw_point=jnp.asarray(throw_point, jnp.float32),
         draw_seconds=jnp.where(draw > 0, draw, jnp.float32(DRAW_SECONDS)),
         picked_kind=picked_kind,
+        lookahead=lookahead_input(motors.position, motors.position, jnp.zeros(batch, jnp.bool_)),
     )
 
 
 def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None) -> Order:
     """The order of one bot from the intents level 1 gave it: no primitive hold, and no pickup unless `pickup` (the
     bot's `has_pickup`, `pickup_point` and `pickup_kind` leaves) gives one. With `pickup` given the order carries
-    a `pickup_kind` leaf (-1 with no pickup); without, it has none."""
+    a `pickup_kind` leaf (-1 with no pickup); without, it has none. The order always carries a `move_next` leaf
+    (-1 when level 1 names no area after `move_to`)."""
     has, point, kind = pickup if pickup is not None else (jnp.bool_(False), jnp.zeros(3, jnp.float32), None)
+    after = jnp.int32(-1) if intents.move_next is None else jnp.asarray(intents.move_next, jnp.int32)
     order = order_from_intents(
-        intents._replace(urgency=None),
+        intents._replace(urgency=None, move_next=after),
         primitive_hold=jnp.float32(0.0),
         has_pickup=jnp.asarray(has, jnp.bool_),
         pickup_point=jnp.asarray(point, jnp.float32),
@@ -596,6 +608,7 @@ class Level0Hook:
         )
         if self.switches.ladders:
             inputs = inputs._replace(next_link=self._next_links(batch, positions[p], orders.move_to))
+        inputs = inputs._replace(lookahead=self._lookaheads(batch, positions[p], orders.move_next))
         intents, carry = jax.vmap(self.level0)(mine["carry"], inputs, orders)
         intents = self._taught(intents)
         match = (ids[None, :] == intents.move_to[:, None]) & (intents.move_to[:, None] >= 0)
@@ -664,6 +677,14 @@ class Level0Hook:
         ends = jnp.where(joins.any(axis=-1)[:, None, None], batch._points[edge][:, 1:3], jnp.nan)
         has_next = there_hit.any(axis=-1) & (here != there)
         return jax.vmap(next_link_input)(positions, centers[here], centers[there], ends, has_next)
+
+    def _lookaheads(self, batch: JaxBatch, positions: Any, move_next: Any) -> Any:
+        """P x `LOOKAHEAD_FEATURES`: the area each learner's route goes to after its move area (`move_next`, an area
+        id; -1: none) as the offset to its centre, by `level0io.lookahead_input`. Level 0's own environment gives the
+        route point there, which is the same area centre."""
+        ids = self.policies._ids
+        hit = (ids[None, :] == move_next[:, None]) & (move_next[:, None] >= 0)
+        return jax.vmap(lookahead_input)(positions, batch._centers[jnp.argmax(hit, axis=-1)], hit.any(axis=-1))
 
     def _hull_move(self, batch: JaxBatch, start: Any, target: Any, crouched: Any) -> Any:
         """Where each learner ends up moving from `start` toward `target`."""

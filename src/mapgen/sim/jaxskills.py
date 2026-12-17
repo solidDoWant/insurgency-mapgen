@@ -103,7 +103,7 @@ def skill_state(players: int, agents: int, width: int) -> SkillState:
         next_peek=jnp.full(players, -jnp.inf, jnp.float32),
         first_seen=jnp.full(players, jnp.nan, jnp.float32),
         next_decision=jnp.full(players, -jnp.inf, jnp.float32),
-        last=idle_intents(players),
+        last=idle_intents(players)._replace(move_next=jnp.full(players, -1, jnp.int32)),
         known_first=jnp.zeros(agents, jnp.float32),
         known_last=jnp.zeros(agents, jnp.float32),
         known_position=jnp.zeros((agents, 3), jnp.float32),
@@ -177,7 +177,8 @@ def skills(  # noqa: PLR0915
     engage_first = jnp.where(has_target, jnp.where(jnp.isnan(st.first_seen), now, st.first_seen), jnp.nan)
     ready = has_target & sees_nearest & (now - engage_first >= jnp.maximum(params.reaction, MIN_REACTION) - SLACK)
     near_crouch = has_target & (near_distance <= params.angle_crouch_range)
-    base = idle_intents(players)
+    # Only the route skill names a next area: every other intent has none.
+    base = idle_intents(players)._replace(move_next=jnp.full(players, -1, jnp.int32))
     here = obs.nav_area
     speed = jnp.full(players, jnp.clip(params.speed, 0.0, RUN_SPEED), jnp.float32)
 
@@ -205,10 +206,21 @@ def skills(  # noqa: PLR0915
 
     route_pointer = jax.lax.fori_loop(0, width, advance, pointer)
     route_to = jnp.take_along_axis(goals.waypoints, jnp.minimum(route_pointer, width - 1)[:, None], axis=1)[:, 0]
+    # The waypoint after `route_to`, for a level 0 that reads where its route goes next; -1 on the last one.
+    after_pointer = route_pointer + 1
+    after_to = jnp.take_along_axis(goals.waypoints, jnp.minimum(after_pointer, width - 1)[:, None], axis=1)[:, 0]
+    route_next = jnp.where(after_pointer < goals.count, after_to, -1).astype(jnp.int32)
     route = _pick(
         waiting,
         _intent(base, move_to=here),
-        _intent(base, move_to=route_to, speed=speed, aim_at=engage.aim_at, fire=engage.fire & (engage.aim_at >= 0)),
+        _intent(
+            base,
+            move_to=route_to,
+            speed=speed,
+            aim_at=engage.aim_at,
+            fire=engage.fire & (engage.aim_at >= 0),
+            move_next=route_next,
+        ),
     )
     # Clear a room: engage, else stop at each area to pie the corner toward the next one.
     last_area = jnp.maximum(goals.count - 1, 0)

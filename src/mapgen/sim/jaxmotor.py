@@ -204,6 +204,10 @@ class IntentArrays(NamedTuple):
     # The bot asks for burst fire (`Level0Config.fire_mode`); a weapon with no burst mode ignores it. `None` (no
     # leaves): no ask, the same compiled code as before.
     burst: Any = None
+    # The nav area the bot's route goes to after `move_to` (-1: none), set by level 1's route skill. The motor never
+    # reads it; a learned level 0 reads it as its lookahead (`mapgen.sim.level0io.lookahead_input`). `None` (no
+    # leaves): no further area, the same compiled code as before.
+    move_next: Any = None
 
 
 def idle_intents(players: int) -> IntentArrays:

@@ -649,6 +649,9 @@ class Observation(NamedTuple):
     # ladder (else 0), then its horizontal direction (a unit vector) and +1 for a climb up or -1 down (0 off a ladder).
     # With `orders` it is instead the 7 numbers of `level0io.next_link_input`.
     next_link: Any = None
+    # With `Level0Config.orders` (else None): the route point after the order's move point, the numbers of
+    # `level0io.lookahead_input` (`route_lookahead`).
+    lookahead: Any = None
     # With `Level0Config.orders` (else None): the flag (`level0order.KEPT`, `CHANGED` or `DROPPED`) and the
     # `level0order.ROW_WIDTH` one-hot of the conflict rows that changed `order` this step.
     conflict_flag: Any = None
@@ -1568,6 +1571,7 @@ class MapKnowledge(NamedTuple):
     conflict_flag: Any = None  # the flag of the rows applied to `order` (None without `orders`)
     conflict_rows: Any = None  # the row one-hot of the rows applied to `order` (None without `orders`)
     next_link: Any = None  # 4: the route's next link is a ladder, its horizontal direction and up (+1) or down (-1)
+    lookahead: Any = None  # the route point after the order's move point (None without `orders`)
 
 
 class Knowledge(NamedTuple):
@@ -1665,8 +1669,31 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             conflict_flag=flag,
             conflict_rows=rows,
             next_link=None if state.climb_link is None else _next_link(state),
+            lookahead=None if state.order is None else _lookahead(state),
         ),
     )
+
+
+def route_lookahead(
+    centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, move_point: jax.Array
+) -> tuple[Any, Any]:
+    """The route point after a move point on `route` (one episode), and whether there is one: the point in the next
+    area after the move point's own (`route_ahead` from the move point, searched from the route place `index`). There
+    is none when the route has no area after the move point's."""
+    point = route_ahead(centers, count, route, index, move_point)
+    return point, _area_of(centers, count, point) != _area_of(centers, count, move_point)
+
+
+def _lookahead(state: Level0State) -> jax.Array:
+    """The `Observation.lookahead` of the learner: the route point after its order's move point when the episode
+    issues its order along the route (`route_order`, `route_lookahead`), else none."""
+    position = state.motors.position[LEARNER]
+    if state.route_order is None or state.route_at is None:
+        return level0io.lookahead_input(position, position, jnp.bool_(False))
+    point, has_next = route_lookahead(
+        episode_centers(state), state.area_count, state.route, state.route_at, state.order.move_point
+    )
+    return level0io.lookahead_input(position, point, has_next & state.route_order)
 
 
 def _next_link(state: Level0State) -> jax.Array:
@@ -1742,6 +1769,7 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         conflict_flag=ground.conflict_flag,
         conflict_rows=ground.conflict_rows,
         next_link=ground.next_link,
+        lookahead=ground.lookahead,
         velocity=None if ground.order is None else own.velocity,
         crouched=own.crouched,
     )
