@@ -84,7 +84,7 @@ SIM_TESTS += tests/sim
 SIM_SLOW_TESTS = $(SIM_SLOW_1_TESTS) $(SIM_SLOW_2_TESTS) $(SIM_SLOW_3_TESTS)
 # `sim-slow` runs the first group of slow files, `sim-slow-2` the second and `sim-slow-3` (below) the third.
 # `sim-slow-2` also runs the curriculum command tests, which play their own short runs, so `sim-pipeline`
-# (2 workers on push, 12 files) keeps only the shared runs of `test_curriculum_run.py`.
+# (2 workers on push, 12 files) keeps only the whole runs of `test_curriculum_full_runs.py`.
 SIM_SLOW_1_TESTS :=
 SIM_SLOW_1_TESTS += tests/sim/test_calibrate.py
 SIM_SLOW_1_TESTS += tests/sim/test_level0exam.py
@@ -113,13 +113,16 @@ SIM_PIPELINE_TESTS += tests/sim/test_calibrate_loss_terms.py
 SIM_PIPELINE_TESTS += tests/sim/test_calibrate_pipeline.py
 SIM_PIPELINE_TESTS += tests/sim/test_calibrate_progress.py
 SIM_PIPELINE_TESTS += tests/sim/test_confirm.py
-SIM_PIPELINE_TESTS += tests/sim/test_curriculum_run.py
+SIM_PIPELINE_TESTS += tests/sim/test_curriculum_full_runs.py
 SIM_PIPELINE_TESTS += tests/sim/test_evolve.py
 SIM_PIPELINE_TESTS += tests/sim/test_fit_noise.py
 SIM_PIPELINE_TESTS += tests/sim/test_jax_buckets.py
 SIM_PIPELINE_TESTS += tests/sim/test_level2stage.py
 SIM_PIPELINE_TESTS += tests/sim/test_suspect_runs.py
 SIM_PIPELINE_TESTS += tests/sim/test_xlaflags.py
+# Test files a pull request never runs, even when they changed: their whole runs need more memory and time than the
+# pull request pod has. `master` runs them in their stage. Keep the list short; each file here is covered by no pull request.
+MASTER_ONLY_TESTS := tests/sim/test_curriculum_full_runs.py
 # Light tests that sit in a split directory but run in `unit`, so a failure shows on the pull request (the fast lane never runs the `sim` stages).
 UNIT_TESTS_IN_SPLIT_DIRS := tests/sim/test_metric_help.py
 # The other simulator files are sharded over the stages `sim` (group 1) and `sim-2` to `sim-11` by tests/ci/sim_groups.py,
