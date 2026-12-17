@@ -266,7 +266,7 @@ class MemoryGate(unittest.TestCase):
         recorded = json.loads((root / "tests/ci/file_seconds.json").read_text())
         makefile = (root / "Makefile").read_text()
         stages = {"sim-slow": "SIM_SLOW_1_TESTS", "sim-slow-2": "SIM_SLOW_2_TESTS", "sim-slow-3": "SIM_SLOW_3_TESTS"}
-        stages.update({f"sim-{n}": f"SIM_{n}_TESTS" for n in range(2, 12)})
+        stages.update({f"sim-{n}": f"SIM_{n}_TESTS" for n in range(2, sim_groups.GROUPS + 1)})
         stages["sim-pipeline"] = "SIM_PIPELINE_TESTS"
         checked = 0
         for label, var in stages.items():

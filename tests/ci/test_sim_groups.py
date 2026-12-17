@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from tests.ci import select_tests as st
 from tests.ci import sim_groups as sg
 from tests.ci import stage_closure as sc
 
@@ -99,6 +100,17 @@ def test_every_group_plans_well_under_its_hang_guard_and_its_expected_time_cover
         assert planned <= sg.MAX_GROUP_SECONDS, (stage, planned)
         expected = _plan(gate, "expected_seconds", stage)
         assert planned <= expected <= sg.MAX_GROUP_SECONDS, (stage, planned, expected)
+
+
+def test_the_numbered_sim_stages_match_the_group_count() -> None:
+    # Each group needs its stage in ci.yaml, its Makefile target and its place in the selector; none may be left over.
+    stages = {"sim"} | {f"sim-{n}" for n in range(2, sg.GROUPS + 1)}
+    ci = (sc.ROOT / "ci.yaml").read_text()
+    makefile = (sc.ROOT / "Makefile").read_text()
+    assert set(re.findall(r"^  (sim(?:-\d+)?):$", ci, re.M)) == stages
+    assert set(re.findall(r"^SIM_(\d+)_TESTS :=", makefile, re.M)) == {str(n) for n in range(1, sg.GROUPS + 1)}
+    assert {f"sim-{n}" for n in re.findall(r"^test-sim-(\d+)-py:", makefile, re.M)} == stages - {"sim"}
+    assert {s for s in st.SPLIT_STAGES if re.fullmatch(r"sim(?:-\d+)?", s)} == stages
 
 
 def test_a_group_over_the_budget_is_found_by_the_planned_seconds(tmp_path: Path) -> None:
