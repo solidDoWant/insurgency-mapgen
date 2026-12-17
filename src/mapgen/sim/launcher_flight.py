@@ -16,13 +16,14 @@ floor of the area under it: it lands there. A round still flying after `MAX_FLIG
 sample. This is an area-level approximation of the engine's trace against world geometry: the core holds no
 wall geometry.
 
-A round that stops before its arming delay (counted from the launch) is a dud: it makes no blast, and a
-player within `DIRECT_HIT_RADIUS` of where it stops takes the round's impact damage at its impact speed. These
-inside-arming rules are the operator's interim reading of the server library until a live run confirms them.
-A direct hit reaches `DIRECT_HIT_HEIGHT` (72 units, a standing player) over the player's feet.
+A round that stops before its arming delay (counted from the launch) is a dud: it makes no blast and, as
+measured in the game, it does no damage to a player it hits.
 
-Not modelled: the rocket's wobble (``rocketwobble`` and ``rocketwobblefrequency`` in the theater), so a rocket
-flies straight; and the drag of a grenade round, a known gap until it is measured.
+The flight, arming, dud and sight values come from the launcher table (`mapgen.sim.launchers`), where each
+measured value carries its source: the engine's gravity, drag, arming time and the time a rocket takes to appear
+differ from the theater keys.
+
+Not modelled: the rocket's wobble (up to about 1.3 degrees at 2000 units), so a rocket flies straight.
 """
 
 from __future__ import annotations
@@ -40,16 +41,13 @@ from mapgen.sim.launchers import LauncherTableError, load_table
 # Samples of the flight in one tick: a 40 mm round moves 300 units a tick, more than a corridor area is long.
 SUBSTEPS: Final = 8
 MAX_FLIGHT_TICKS: Final = 64
-# A dud hits a player directly when it stops within a player's half width (`mapgen.sim.hullfield`) of the player.
-DIRECT_HIT_RADIUS: Final = 16.0
-# The height over the player's feet that a direct hit reaches: a standing player.
-DIRECT_HIT_HEIGHT: Final = 72.0
 # The stances of the `launcher_spread` setting. ``aimed`` is reserved: nothing uses it yet.
 STANCES: Final = ("stand", "move", "aimed")
 # The side of a cell of the area grid, units.
 GRID_CELL: Final = 256.0
-# The launcher spread of the stages until the game's spread is measured: none, so the only error is the
-# shooter's own aim. Interim, not a measured value.
+# The launcher spread of the stages: the launch angle was measured as 0 degrees for every launcher, standing and
+# strafing (operator measurement of the launchers, 30 shots each), and a round does not take the shooter's sideways
+# speed. The aimed (iron-sight) spread is not measured yet; it keeps 0.
 INTERIM_LAUNCHER_SPREAD: Final = {"stand": 0.0, "move": 0.0, "aimed": 0.0}
 
 
@@ -62,8 +60,10 @@ class RoundValues:
     top_speed: float
     gravity: float
     arm_delay: float
-    impact_speeds: tuple[float, ...]
-    impact_damage: tuple[float, ...]
+    drag: float
+    appear_delay: float
+    impact_seen_seconds: float
+    dud_seen_seconds: float
 
 
 def round_values(entity: str, rows: Mapping[str, Any] | None = None) -> RoundValues:
@@ -86,8 +86,11 @@ def round_values(entity: str, rows: Mapping[str, Any] | None = None) -> RoundVal
         start = value(projectile, "rocketstartspeed", None)
         if start <= 0:
             raise LauncherTableError(f"{entity}: no start speed in the launcher table")
-        # A round arms after a delay, or on touch (a rocket); a row with neither does not say when it arms.
-        if "delay" in arming:
+        # A round arms after a delay counted from the launch (the measured `arm_after_launch`, else the theater's
+        # delay), or on touch (a rocket); a row with neither does not say when it arms.
+        if "arm_after_launch" in arming:
+            arm_delay = value(arming, "arm_after_launch", None)
+        elif "delay" in arming:
             arm_delay = value(arming, "delay", None)
         elif arming.get("on_touch") is True or (
             isinstance(arming.get("on_touch"), dict) and arming["on_touch"].get("value") is True
@@ -95,18 +98,23 @@ def round_values(entity: str, rows: Mapping[str, Any] | None = None) -> RoundVal
             arm_delay = 0.0
         else:
             raise LauncherTableError(f"{entity}: the launcher table gives no arming delay and no on_touch")
-        curve = row["blast"].get("impact_damage_by_speed") or {}
-        speeds = sorted((float(k), float(v["value"])) for k, v in curve.items())
-        if arm_delay > 0 and not speeds:
-            raise LauncherTableError(f"{entity}: a round with an arming delay needs its impact damage curve")
+        sight = projectile.get("impact_seen")
+        if not isinstance(sight, dict) or "clear_seconds" not in sight:
+            raise LauncherTableError(f"{entity}: no impact_seen in the launcher table")
+        # The rocket's acceleration is per game tick in the theater; the table holds the per second value.
+        accel_key = (
+            "rocketacceleration_per_second" if "rocketacceleration_per_second" in projectile else "rocketacceleration"
+        )
         return RoundValues(
             start_speed=start,
-            acceleration=value(projectile, "rocketacceleration", 0.0),
+            acceleration=value(projectile, accel_key, 0.0),
             top_speed=max(value(projectile, "rockettopspeed", start), start),
             gravity=value(projectile, "gravity", None),
             arm_delay=arm_delay,
-            impact_speeds=tuple(s for s, _ in speeds) or (0.0,),
-            impact_damage=tuple(d for _, d in speeds) or (0.0,),
+            drag=value(projectile, "drag", 0.0),
+            appear_delay=value(projectile, "appear_delay", 0.0),
+            impact_seen_seconds=float(sight["clear_seconds"]),
+            dud_seen_seconds=value(arming, "dud_seen_seconds", 0.0),
         )
     raise LauncherTableError(f"no launcher in the table fires {entity}")
 
@@ -194,9 +202,10 @@ def fly(  # noqa: PLR0917
     grid: tuple[Any, Any, Any],
 ) -> tuple[Any, Any, Any, Any, Any]:
     """Where one round stops: (the tick of the flight it stops in, from 1; its point; its area index; whether it
-    was armed; its speed there). `values` is (start speed, acceleration, top speed, gravity, arm delay); `grid`
-    is `area_grid` of `rects`, as arrays of `xp`."""
-    start, accel, top, gravity, arm = (values[i] for i in range(5))
+    was armed; its speed there). `values` is (start speed, acceleration, top speed, gravity, arm delay, drag,
+    appear delay); `grid` is `area_grid` of `rects`, as arrays of `xp`. A round is at the eye until it appears."""
+    start, accel, top, gravity, arm, drag, appear = (values[i] for i in range(7))
+    times = xp.maximum(times - appear, 0.0)
     to_top = xp.where(accel > 0, (top - start) / xp.where(accel > 0, accel, 1.0), 0.0)
     climbing = times < to_top
     along = xp.where(
@@ -204,7 +213,8 @@ def fly(  # noqa: PLR0917
         start * times + 0.5 * accel * times**2,
         start * to_top + 0.5 * accel * to_top**2 + top * (times - to_top),
     )
-    speed = xp.where(climbing, start + accel * times, top)
+    along = along - 0.5 * drag * times**2
+    speed = xp.where(climbing, start + accel * times, top) - drag * times
     points = origin[None, :] + along[:, None] * direction[None, :]
     points = points - xp.stack([0.0 * times, 0.0 * times, 0.5 * gravity * times**2], axis=-1)
     area, covered, under = area_under(xp, points, rects, heights, grid)
@@ -229,14 +239,7 @@ def fly(  # noqa: PLR0917
     return tick, point, where, elapsed >= arm, impact
 
 
-def impact_damage(xp: Any, speed: Any, speeds: Any, damage: Any) -> Any:
-    """The direct-hit damage of a dud at `speed` from the round's impact curve (flat past its ends)."""
-    return xp.interp(speed, speeds, damage)
-
-
 __all__ = [
-    "DIRECT_HIT_HEIGHT",
-    "DIRECT_HIT_RADIUS",
     "GRID_CELL",
     "INTERIM_LAUNCHER_SPREAD",
     "MAX_FLIGHT_TICKS",
@@ -247,7 +250,6 @@ __all__ = [
     "area_under",
     "flight_times",
     "fly",
-    "impact_damage",
     "round_values",
     "spread_degrees",
     "turned",

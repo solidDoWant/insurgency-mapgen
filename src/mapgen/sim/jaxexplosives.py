@@ -49,7 +49,7 @@ from mapgen.sim.fire import (
 )
 from mapgen.sim.grenadeenv import FUSE_START, RELEASE
 from mapgen.sim.jaxmotor import aim_noise, allowed_throws, idle_intents
-from mapgen.sim.launcher_flight import DIRECT_HIT_HEIGHT, DIRECT_HIT_RADIUS, area_grid, flight_times
+from mapgen.sim.launcher_flight import area_grid, flight_times
 
 # The random stream of the launcher aim and spread draws (`jax.random.fold_in` of the tick's key).
 LAUNCH_STREAM = 23
@@ -204,8 +204,6 @@ class JaxExplosives(ExplosiveSettings):
                 (jnp.asarray(grid[0], f), jnp.asarray(grid[1]), jnp.asarray(grid[2])),
             )
             self._aim_spread = jnp.asarray(self.aim_spread, f)
-            assert self.round is not None
-            self._impact = (jnp.asarray(self.round.impact_speeds, f), jnp.asarray(self.round.impact_damage, f))
         # What each agent holds, for the observation: a resupply sets it back to the starting counts.
         self._start = jnp.asarray(table["count"][0], jnp.int32)
         batch.state["explosive_count"] = np.array(table["count"], dtype=np.int32)
@@ -345,20 +343,6 @@ class JaxExplosives(ExplosiveSettings):
         out["command_target"] = own["command_target"].at[slot].set(jnp.where(take, target, own["command_target"][slot]))
         out["command_state"] = own["command_state"].at[slot].set(jnp.where(take, WAITING, own["command_state"][slot]))
         return out
-
-    def _dud(self, dud: Any, point: Any, speed: Any, positions: Any, alive: Any) -> tuple[Any, Any]:
-        """A round that stopped before it was armed: no blast, and its impact damage to a player it hits. Returns
-        who it hits and the damage."""
-        speeds, curve = self._impact
-        gap = positions - point
-        hit = (
-            dud
-            & (jnp.linalg.norm(gap[:, :2], axis=-1) <= DIRECT_HIT_RADIUS)
-            & (gap[:, 2] <= 0)
-            & (gap[:, 2] >= -DIRECT_HIT_HEIGHT)
-            & alive
-        )
-        return hit, jnp.interp(speed, speeds, curve)
 
     def tick(  # noqa: PLR0912, PLR0915
         self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any
@@ -519,15 +503,8 @@ class JaxExplosives(ExplosiveSettings):
                 dud = off & rocket & ~launch_armed[i]
                 blasts = blasts & ~dud
                 off = off & ~dud
-                # A dud's direct hit counts like a blast's: its damage, its kill, its hit direction and tick.
-                dud_hit, impact = self._dud(dud, launch_point[i], launch_speed[i], positions, alive)
-                dud_taken = jnp.where(dud_hit, jnp.minimum(impact, health), 0.0)
-                health = jnp.where(dud_hit, jnp.maximum(health - impact, 0.0), health)
-                dud_killed = dud_hit & (health <= 0.0)
-                kills = kills + dud_killed.sum().astype(jnp.int32)
-                alive = alive & ~dud_killed
-                blast_from = jnp.where(dud_hit[:, None], launch_point[i], blast_from)
-                blast_hit_tick = jnp.where(dud_hit, tick, blast_hit_tick)
+                # A dud does no damage to a player it hits (measured).
+                dud_killed, dud_taken = jnp.zeros_like(alive), jnp.zeros_like(health)
             else:
                 dud_killed, dud_taken = jnp.zeros_like(alive), jnp.zeros_like(health)
             falloff = jnp.linalg.norm(positions - centre, axis=-1) / jnp.maximum(self._radius[kind], 1.0)

@@ -3,22 +3,20 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 from typing import Any
 
-import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.sim.core import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand
-from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.launcher_flight import area_grid, flight_times, fly, round_values
 from mapgen.sim.launchers import LauncherTableError, load_table
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import BACKENDS, checkpoint_rules, new_batch
 from tests.sim.test_explosive_use import ALL_ON, _batch, _cache_map, _hook, _own, _tables
-from tests.sim.test_health import _watch
 
 GRENADE = {"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "grenade_m203_he"}
 ROCKET = {"frag": "grenade_m67", "smoke": "grenade_m18", "launcher": "rocket_rpg7"}
@@ -74,10 +72,11 @@ def test_an_armed_round_blasts_the_player_beside_where_it_lands(backend: str) ->
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_a_dud_hurts_the_player_it_hits_directly(backend: str) -> None:
-    # A dud at about 3000 units per second takes about 140 health on the impact curve: the defender dies.
+def test_a_dud_does_no_damage_to_the_player_it_hits(backend: str) -> None:
+    # 105 dud tries in the game, 79 of them on a player, hurt nobody.
     batch, _ = _fired(backend, 3, places=(1, 3))
-    assert not bool(np.asarray(batch.alive)[0, 1])
+    assert bool(np.asarray(batch.alive)[0, 1])
+    assert float(np.asarray(batch.health)[0, 1]) == 100.0
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -185,42 +184,12 @@ def test_the_move_spread_scatters_a_shooter_that_moved_and_not_one_that_stood(ba
     assert np.ptp(moved[:, 1]) > 20.0
 
 
-def test_a_dud_kill_is_recorded_like_a_blast_kill() -> None:
-    # The dud of the direct-hit test, on the core that records blast victims, damage and hit direction (kept
-    # with policy throws, so a policy team publishes the throw requests).
-    teams = {DEFEND: JaxTeam(_watch, lambda players: jnp.zeros(players, jnp.float32), jnp.float32(0))}
-    batch, hook = _batch(
-        "jax",
-        corridor_map(),
-        (1, 3),
-        [{"launcher": 1}, {}],
-        [ExplosiveCommand(0, 2, 0, "launcher", 3)],
-        features=ALL_ON,
-        definitions=GRENADE,
-        policy_throws=True,
-        record_victims=True,
-        record_damage=True,
-        extra=(JaxPolicies(corridor_map(), teams, [6]),),
-    )
-    # The record holds the victims of the tick just played: stop at the tick the defender dies.
-    for _ in range(20):
-        batch.step()
-        if not bool(np.asarray(batch.alive)[0, 1]):
-            break
-    own = _own("jax", batch, hook)
-    assert not bool(own["launch_armed"][0])
-    assert bool(own["command_victims"][0][1])
-    assert float(own["command_damage"][0][1]) == 100.0
-    assert int(np.asarray(batch.state["blast_hit_tick"])[0, 1]) > 0
-    np.testing.assert_allclose(np.asarray(batch.state["blast_from"])[0, 1], own["launch_point"][0])
-
-
 @pytest.mark.parametrize(
     ("change", "message"),
     [
         (lambda row: row["projectile"].pop("gravity"), "gravity"),
-        (lambda row: row["arming"].pop("delay"), "arming delay"),
-        (lambda row: row["blast"].pop("impact_damage_by_speed"), "impact damage"),
+        (lambda row: (row["arming"].pop("delay"), row["arming"].pop("arm_after_launch")), "arming delay"),
+        (lambda row: row["projectile"].pop("impact_seen"), "impact_seen"),
     ],
 )
 def test_a_launcher_row_missing_a_flight_value_is_refused(change: Any, message: str) -> None:
@@ -237,7 +206,7 @@ def test_a_round_fired_straight_down_hits_at_its_speed_plus_its_fall() -> None:
     rects = np.array([[-100.0, -100.0, 100.0, 100.0]])
     heights = np.zeros((1, 4))
     times = np.asarray(flight_times())
-    values = np.array([3000.0, 0.0, 3000.0, 800.0, 0.0])
+    values = np.array([3000.0, 0.0, 3000.0, 800.0, 0.0, 0.0, 0.0])
     _, _, _, _, speed = fly(
         np, np.array([0.0, 0.0, 100.0]), np.array([0.0, 0.0, -1.0]), values, 0, rects, heights,
         np.ones((1, 1), bool), times, area_grid(rects),
@@ -274,3 +243,105 @@ def test_level1_gives_each_bot_its_own_sampled_aim_knob() -> None:
     assert hook is not None
     assert hook.aim_spread == pytest.approx(knobs[: len(hook.aim_spread)])
     assert len(set(hook.aim_spread)) > 1
+
+
+@pytest.mark.parametrize(
+    ("entity", "gravity", "drag"),
+    [
+        ("grenade_m203_he", 675.0, 92.0),
+        ("grenade_m79_smoke", 675.0, 92.0),
+        ("grenade_m79_napalm", 680.0, 0.0),
+        ("grenade_rifle_enfield", 800.0, 0.0),
+        ("rocket_rpg7", 0.0, 0.0),
+        ("rocket_at4", 0.0, 0.0),
+    ],
+)
+def test_the_launcher_table_holds_the_measured_gravity_and_drag_with_their_source(
+    entity: str, gravity: float, drag: float
+) -> None:
+    values = round_values(entity)
+    assert (values.gravity, values.drag) == (gravity, drag)
+    row = next(r for r in load_table().values() if r["entity"] == entity)
+    assert "operator measurement" in row["projectile"]["gravity"]["source"]
+    assert "operator measurement" in row["projectile"]["drag"]["source"]
+
+
+@pytest.mark.parametrize(
+    ("entity", "arms"),
+    [
+        ("grenade_m203_he", 0.165),
+        ("grenade_m203_incid", 0.165),
+        ("grenade_m79", 0.165),
+        ("grenade_m203_smoke", 0.10),
+        ("grenade_m79_napalm", 0.0),
+        ("grenade_rifle_enfield", 0.0),
+        ("rocket_rpg7", 0.0),
+        ("rocket_at4", 0.0),
+    ],
+)
+def test_a_round_arms_after_the_measured_time_from_the_launch(entity: str, arms: float) -> None:
+    assert round_values(entity).arm_delay == arms
+
+
+def test_a_rocket_speeds_up_per_game_tick_and_appears_after_the_trigger() -> None:
+    rpg, at4 = round_values("rocket_rpg7"), round_values("rocket_at4")
+    assert (rpg.start_speed, rpg.top_speed, rpg.acceleration) == (200.0, 2600.0, 25600.0)
+    assert (at4.top_speed, at4.appear_delay, rpg.appear_delay) == (3500.0, 0.34, 0.31)
+
+
+def _stop(values: list[float]) -> tuple[int, Any]:
+    rects = np.array([[-5000.0, -100.0, 5000.0, 100.0]])
+    tick, point, *_ = fly(
+        np, np.array([0.0, 0.0, 50.0]), np.array([1.0, 0.0, 0.0]), np.array(values), 0, rects, np.zeros((1, 4)),
+        np.ones((1, 1), bool), np.asarray(flight_times()), area_grid(rects),
+    )  # fmt: skip
+    return int(tick), point
+
+
+def test_a_round_that_appears_late_stops_later() -> None:
+    # 1000 units/s over a 10000-unit strip: the round leaves the strip at tick 10 with no delay, tick 15 with 0.5 s.
+    plain_tick, _ = _stop([1000.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.0])
+    late_tick, _ = _stop([1000.0, 0.0, 1000.0, 0.0, 0.0, 0.0, 0.5])
+    assert late_tick == plain_tick + 5
+
+
+def test_drag_slows_the_round_by_half_its_deceleration_times_the_time_squared() -> None:
+    times = np.asarray(flight_times())
+    _, slowed = _stop([1000.0, 0.0, 1000.0, 0.0, 0.0, 100.0, 0.0])
+    assert np.isclose(float(slowed[0]), 1000.0 * times - 50.0 * times**2, atol=1e-3).any()
+    assert not np.isclose(float(slowed[0]), 1000.0 * times, atol=1e-3).any()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_rocket_fired_at_a_near_wall_goes_off_after_it_has_appeared(backend: str) -> None:
+    # Area 3 is 200 units away: the rocket covers that in under a tick once it exists, but it exists only 0.31 s
+    # (3.1 ticks of 0.1 s) after the trigger at tick 2, so it cannot go off before tick 5.
+    batch, hook = _fired(backend, 3, places=(1, 4), rocket=True)
+    assert int(_own(backend, batch, hook)["blast_tick"][0]) >= 5
+
+
+def _stop_tick_with_drag(backend: str, drag: float, monkeypatch: pytest.MonkeyPatch) -> int:
+    monkeypatch.setattr(
+        "mapgen.sim.explosive_use.round_values", lambda e, *a: dataclasses.replace(round_values(e, *a), drag=drag)
+    )
+    batch, hook = _fired(backend, 9, sight=12, places=(1, 10))
+    return int(_own(backend, batch, hook)["blast_tick"][0])
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_draggy_round_stops_later_than_a_drag_free_one_on_each_core(
+    backend: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    free = _stop_tick_with_drag(backend, 0.0, monkeypatch)
+    draggy = _stop_tick_with_drag(backend, 20000.0, monkeypatch)
+    assert draggy > free
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_dud_makes_no_blast_in_the_environment(backend: str) -> None:
+    # A round that lands before it arms: the hook records no blast and no blast reaches the defender.
+    batch, hook = _fired(backend, 3, places=(1, 4))
+    own = _own(backend, batch, hook)
+    assert int(own["blast_kills"]) == 0
+    assert float(np.asarray(batch.health)[0, 1]) == 100.0
+    assert not bool(own["launch_armed"][0])

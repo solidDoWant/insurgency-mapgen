@@ -237,15 +237,25 @@ def test_the_settled_launcher_facts_cite_the_static_read_and_no_gap_is_closed_by
     for name in ("weapon_rpg7", "weapon_at4"):
         gravity, touch = table[name]["projectile"]["gravity"], table[name]["arming"]["on_touch"]
         assert (gravity["value"], touch["value"]) == (0, True)
+        assert "operator measurement in the game" in gravity["source"]
+        assert "static read of the server library" in touch["source"]
         for fact in (gravity, touch):
             assert "interim" not in fact
-            assert "static read of the server library" in fact["source"]
     grenade = table["weapon_m203_he+underbarrel_gp25_he"]
-    assert grenade["projectile"]["gravity"]["value"] == 800
+    assert grenade["projectile"]["gravity"]["value"] == 675
     assert "interim" not in grenade["projectile"]["gravity"]
-    assert "static read of the server library" in grenade["projectile"]["gravity"]["source"]
+    assert "operator measurement in the game" in grenade["projectile"]["gravity"]["source"]
     for gap in ("arming_from_launch", "grenade_drag", "inside_arming_distance"):
-        assert grenade["gaps"][gap]["ops_issue"] == 3114
+        assert gap not in grenade["gaps"]
+    arming = grenade["arming"]
+    assert arming["dud_damage"]["value"] == 0
+    assert arming["dud_seen_seconds"]["value"] == 2.0
+    assert arming["dud_explodes"]["value"] is False
+    sight = grenade["projectile"]["impact_seen"]
+    assert (sight["clear_seconds"], sight["filmed"]) == (8.0, False)
+    assert "not filmed" in sight["source"]
+    rocket = table["weapon_rpg7"]["projectile"]["impact_seen"]
+    assert (rocket["clear_seconds"], rocket["faint_seconds"], rocket["filmed"]) == (6.0, 16.0, True)
 
 
 def test_a_value_not_known_yet_is_a_named_gap_with_its_operator_issue() -> None:

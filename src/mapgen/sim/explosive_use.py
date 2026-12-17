@@ -25,7 +25,7 @@ Rules, for each command at its tick (ticks count from 1, as `Batch.tick` does):
   at the centre of the target area after its fuse (the theater's ``fusetime``, in whole ticks).
 * A launcher shot costs one round. It fires at a target whose centre is within `launcher_range` of the
   agent; beyond it, the round is spent and hits nothing. The round flies (`mapgen.sim.launcher_flight`): it
-  stops at a wall or where it lands, and an armed round blasts there; a dud only hurts a player it hits. An
+  stops at a wall or where it lands, and an armed round blasts there; a dud hurts no one. An
   attacker's round that stops on an area of the active cache destroys the cache: the checkpoint rules of each
   core read the area (``cache_hit``) in the tick the round stops, so the hook goes before them in the hook
   list. `launcher_spread` (degrees by stance) has no default and is needed with launchers on. One round flies
@@ -69,12 +69,9 @@ from mapgen.sim.fire import FireValues, area_damage_facts
 from mapgen.sim.fire import fire_values as fire_values_of
 from mapgen.sim.flash import flash_peaks
 from mapgen.sim.launcher_flight import (
-    DIRECT_HIT_HEIGHT,
-    DIRECT_HIT_RADIUS,
     area_grid,
     flight_times,
     fly,
-    impact_damage,
     round_values,
     spread_degrees,
     turned,
@@ -423,11 +420,11 @@ class ExplosiveSettings:
             table["last_position"] = np.full((rounds, agents, 3), np.nan, dtype=np.float64)
         return table
 
-    def flight_values(self) -> tuple[float, float, float, float, float]:
+    def flight_values(self) -> tuple[float, float, float, float, float, float, float]:
         """The launcher round's (start speed, acceleration, top speed, gravity, arm delay)."""
         assert self.round is not None
         r = self.round
-        return (r.start_speed, r.acceleration, r.top_speed, r.gravity, r.arm_delay)
+        return (r.start_speed, r.acceleration, r.top_speed, r.gravity, r.arm_delay, r.drag, r.appear_delay)
 
     def launch(  # noqa: PLR0917
         self,
@@ -596,22 +593,7 @@ class Explosives(ExplosiveSettings):
         return int(stop), int(where)
 
     def _dud(self, batch: Batch, r: int, i: int, point: Any) -> None:
-        """A round that stops before it is armed: no blast, and its impact damage to a player it hits."""
-        assert self.round is not None
-        gap = batch.positions[r] - point
-        hit = (
-            (np.linalg.norm(gap[:, :2], axis=-1) <= DIRECT_HIT_RADIUS)
-            & (gap[:, 2] <= 0)
-            & (gap[:, 2] >= -DIRECT_HIT_HEIGHT)
-            & batch.alive[r]
-        )
-        damage = float(
-            impact_damage(np, self.state["launch_speed"][r, i], self.round.impact_speeds, self.round.impact_damage)
-        )
-        batch.health[r] = np.where(hit, np.maximum(batch.health[r] - damage, 0.0), batch.health[r])
-        killed = hit & (batch.health[r] <= 0.0)
-        self.state["blast_kills"][r] += int(killed.sum())
-        batch.alive[r] &= ~killed
+        """A round that stops before it is armed: no blast, and no damage to a player it hits (measured)."""
 
     def _command(self, batch: Batch, r: int, i: int, tick: int) -> None:
         s = self.state
