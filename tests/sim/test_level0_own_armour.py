@@ -95,3 +95,9 @@ def test_a_trainer_environment_and_network_follow_the_switch(tmp_path: Any) -> N
         params = trainer.initial_params(trainer.level0_net(c), c)
         width[c.own_armour] = min(leaf.shape[0] for leaf in jax.tree.leaves(params) if leaf.ndim == 2)
     assert width[True] - width[False] == len(level0loadout.ARMOUR_CLASSES)
+
+
+def test_own_armour_without_target_fires_is_refused() -> None:
+    with pytest.raises(ValueError, match="own_armour needs target_fires"):
+        TrainConfig(own_armour=True)
+    assert TrainConfig(falling=True, target_fires=True, own_armour=True).own_armour
