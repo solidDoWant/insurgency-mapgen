@@ -34,7 +34,14 @@ from mapgen.analyze.output import dumps
 from mapgen.sim import fingerprint, level0loadout, level0weapons
 from mapgen.sim.level0env import DEFAULT_RAY_STEP
 from mapgen.sim.level0hook import Level0Switches
-from mapgen.sim.trainer import RUN_INFO_NAME, TrainConfig, TrainerError, initial_params, level0_net
+from mapgen.sim.trainer import (
+    RUN_INFO_NAME,
+    TrainConfig,
+    TrainerError,
+    initial_params,
+    level0_net,
+    with_term_values,
+)
 
 if TYPE_CHECKING:
     from mapgen.sim.hullfield import HullField
@@ -346,6 +353,8 @@ def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
         ) from error
     stored = pinned.params
     params = stored["level0"] if isinstance(stored, Mapping) and "level0" in stored else stored
+    # Level 1 reads only the actor; a network with one value output still plays.
+    params = with_term_values(params, config.reward_goal)
     expected = initial_params(level0_net(config), config) if config.orders else None
     if expected is None or _shapes(expected) != _shapes(params):
         raise Level0PinError(

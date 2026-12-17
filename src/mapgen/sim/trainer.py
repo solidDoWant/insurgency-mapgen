@@ -1042,7 +1042,10 @@ class RingEncoder(linen.Module):
 
 class Level0Net(linen.Module):
     """The level-0 actor-critic: features in; the mean of the move and view change, the choice logits, their
-    log-std and the value out. With `ring_encoder="conv"` and `rays` above zero, the `3 * rays` ring features
+    log-std and the values out. The values are one per reward term (`level0env.REWARD_TERMS`, in the value head's
+    units), each the return that term alone would pay; `Trainer._apply` weighs them by the episode's own reward
+    weights. So an episode is valued by the reward it is paid, whichever stage drew it. With
+    `ring_encoder="conv"` and `rays` above zero, the `3 * rays` ring features
     (ending `after_rays` before the end of the input) go through a `RingEncoder`, and the flattened result
     replaces them in the input of the dense layers."""
 
@@ -1082,7 +1085,9 @@ class Level0Net(linen.Module):
         mean = linen.Dense(GAUSSIAN)(actor)
         logits = linen.Dense(CHOICES + self.extra_choices)(actor)
         critic = self._head(x if context is None else jnp.concatenate([x, context], axis=-1))
-        value = linen.Dense(1)(critic)[..., 0]
+        # Zero at the start, so a term the network has never been paid for is valued at 0, not at a random value.
+        zeros = linen.initializers.zeros_init()
+        value = linen.Dense(len(level0env.REWARD_TERMS), kernel_init=zeros, bias_init=zeros)(critic)
         log_std = self.param("log_std", linen.initializers.constant(self.initial_log_std), (GAUSSIAN,))
         return mean, logits, log_std, value
 
@@ -1440,6 +1445,36 @@ def critic_context(state: level0env.Level0State, obs: Observation) -> Any:
     )
 
 
+def value_input(x: Any, c: TrainConfig, state: level0env.Level0State, obs: Observation) -> Any:
+    """The actor's features `x` with what the value reads after them: the critic's own inputs (with
+    `critic_context`) and the episode's reward weights, which weigh the network's value of each reward term."""
+    if c.critic_context:
+        x = jnp.concatenate([x, critic_context(state, obs)], axis=-1)
+    return jnp.concatenate([x, jnp.asarray(state.weights, jnp.float32)], axis=-1)
+
+
+def with_term_values(params: Any, goal_weight: float) -> Any:
+    """The level-0 `params` (`{"params": ...}`) of a network with one value output, as a network with one value
+    per reward term. That value was mostly the movement return, so it becomes the goal term's value over
+    `goal_weight`: an episode paid the movement reward is valued as before, and one paid only for other terms
+    (hits) at 0. Other parameters are returned as they are."""
+    inner = params.get("params") if isinstance(params, dict) else None
+    if not isinstance(inner, dict):
+        return params
+    for name, layer in inner.items():
+        kernel = layer.get("kernel") if isinstance(layer, dict) else None
+        if not str(name).startswith("Dense_") or np.ndim(kernel) != 2 or np.shape(kernel)[1] != 1:
+            continue
+        goal = level0env.REWARD_TERMS.index("goal")
+        terms = len(level0env.REWARD_TERMS)
+        wide = np.zeros((np.shape(kernel)[0], terms), np.float32)
+        wide[:, goal] = np.asarray(kernel, np.float32)[:, 0] / goal_weight
+        bias = np.zeros(terms, np.float32)
+        bias[goal] = float(np.asarray(layer["bias"]).reshape(-1)[0]) / goal_weight
+        return {**params, "params": {**inner, name: {**layer, "kernel": wide, "bias": bias}}}
+    return params
+
+
 def initial_params(net: Level0Net, c: TrainConfig) -> Any:
     """The freshly initialised parameters of `net`, with the input width the configuration gives."""
     return net.init(jax.random.key(c.seed), jnp.zeros((1, plain_width(c) + net.critic_inputs)))
@@ -1588,10 +1623,17 @@ class Trainer:
         )
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:
+        """The network's outputs for `x`, with the value of each sample's own reward. `x` ends with the episode's
+        reward weights (`value_input`) where the value is read; acting gives no weights and gets a value of 0."""
+        terms = len(level0env.REWARD_TERMS)
+        weights = None
+        if x.shape[-1] == plain_width(self.config) + self.net.critic_inputs + terms:
+            x, weights = x[..., :-terms], x[..., -terms:]
         if self.net.critic_inputs and x.shape[-1] == plain_width(self.config):
             # Acting has no goal or limit to give: the value is not read there.
             x = jnp.concatenate([x, jnp.zeros((*x.shape[:-1], self.net.critic_inputs), x.dtype)], axis=-1)
-        mean, logits, log_std, value = self.net.apply(params, x)  # type: ignore[misc]
+        mean, logits, log_std, values = self.net.apply(params, x)  # type: ignore[misc]
+        value = jnp.zeros(values.shape[:-1], values.dtype) if weights is None else jnp.sum(values * weights, axis=-1)
         move_floor, view_floor = self.config.min_log_std, self.config.min_log_std_view
         if move_floor is not None or view_floor is not None:
             # The move and view heads have floors of their own: a floor sized for the move noise would keep the aim
@@ -1654,9 +1696,7 @@ class Trainer:
     ) -> tuple[Any, ...]:
         def body(carry: Any, k: Any) -> tuple[Any, Any]:
             state, observation = carry
-            x = features(observation, self.config.senses)
-            if self.config.critic_context:
-                x = jnp.concatenate([x, critic_context(state, observation)], axis=-1)
+            x = value_input(features(observation, self.config.senses), self.config, state, observation)
             mean, logits, log_std, value = self._apply(params, x)
             k_move, k_bits = jax.random.split(k)
             move = mean + jnp.exp(log_std) * jax.random.normal(k_move, mean.shape)
@@ -2065,14 +2105,16 @@ class Trainer:
 
     def params_from_bytes(self, data: bytes) -> Any:
         """The network parameters of a stage checkpoint (`{"params": ...}`), the warm start of a later stage.
-        Raises `TrainerError` when the checkpoint is of another network layout."""
+        Raises `TrainerError` when the checkpoint is of another network layout. A network with one value output
+        is read as one with a value per reward term (`with_term_values`)."""
         template = {"params": self._initial().params}
         try:
             stored = serialization.msgpack_restore(data)
         except (ValueError, KeyError, TypeError) as error:
             raise TrainerError(f"not a usable checkpoint: {error}") from error
         if isinstance(stored, dict) and isinstance(stored.get("params"), dict):
-            stored["params"] = _fit_critic_context(template["params"], stored["params"])
+            widened = with_term_values(stored["params"], self.config.reward_goal)
+            stored["params"] = _fit_critic_context(template["params"], widened)
             data = bytes(serialization.msgpack_serialize(stored))
         loaded: Any = restore_checked(template, data)["params"]
         return loaded
@@ -2461,10 +2503,14 @@ class Trainer:
         `2 * peek + fire`; the three most likely are kept) and its entropy. A critic with `critic_context` reads the
         goal and the time left, so it needs the episode's `state`; `TrainerError` without it."""
         x = features(obs, self.config.senses)
-        if self.config.critic_context:
-            if state is None:
+        if state is None:
+            if self.config.critic_context:
                 raise TrainerError("this critic reads the goal and the time left: pass the episode's state")
-            x = jnp.concatenate([x, critic_context(state, obs)], axis=-1)
+            own = self.env.reward_weights
+            weights = jnp.asarray([[own.get(t, 0.0) for t in level0env.REWARD_TERMS]] * x.shape[0], jnp.float32)
+            x = jnp.concatenate([x, weights], axis=-1)
+        else:
+            x = value_input(x, self.config, state, obs)
         _, logits, log_std, value = self._apply(params, x)
         p_fire, p_peek = (float(q) for q in np.asarray(jax.nn.sigmoid(logits))[0][:2])
         choices = [
