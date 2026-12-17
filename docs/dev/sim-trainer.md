@@ -762,7 +762,6 @@ The scripted level-0 bot (`scripted_policy` in `level0env.py`) is the reference 
 - **Semi-only rifles and marksman rifles** (`rifle_controlled_fire`, for example the M1A1, the SKS, the SR-25, the M107): one round each pull. They stay with the controlled-fire rifles, because the same settle rule plays them. Their small spread makes the bot wait longer for the punch to settle, so the sniper-sized ones fire more slowly than a rifle that taps. The table has no semi-only weapon in the bolt class (`sniper_rifle` holds only bolt rifles and launchers).
 
 `tests/sim/test_scripted_shooter_classes.py` pins these rules for each class.
-||||||| parent of c41a6cbf (feat(sim): refuse generated maps in training configs and report per-terrain overfit gaps)
 
 ### Training maps are human-made only
 
