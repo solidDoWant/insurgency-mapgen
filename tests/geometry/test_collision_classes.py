@@ -255,7 +255,7 @@ def _lift_map(tmp_path: Path) -> Path:
     entity = next(e for e in bsp.bmodels if e["targetname", ""] == "brush_always_solid")
     entity["classname"] = "func_movelinear"
     out = tmp_path / "lift.bsp"
-    bsp.save(out)
+    bsp.save(str(out))
     return out
 
 
