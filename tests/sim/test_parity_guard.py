@@ -96,7 +96,12 @@ def _ladder_climb(level: str) -> float:
 
 
 def _shot(level: str, armour: str, yaw: float) -> float:
-    return world.shot_level0(armour, yaw) if level == "level0" else world.shot_level1(armour, yaw)
+    if level == "level0":
+        return world.shot_level0(armour, yaw)
+    if level == "level2" and not world.shot_level2_models_health():
+        # Level 2's engagement takes no health by hitbox, so there is no damage to compare.
+        return float("nan")
+    return world.shot_level1(armour, yaw)
 
 
 def _shot_bare(level: str) -> float:
@@ -127,6 +132,7 @@ WALK_BY_EDGES = "level 2 walks the nav edges at fixed timings: no hull, no motor
 FALL_AT_ONCE = "the fall lands in one tick instead of falling for the time the height takes"
 NO_LADDER_MOUNT = "a bot the motor drives has no ladder mount, so it walks into the wall under the ladder"
 WHOLE_HIT_ARMOUR = "the armour factor is one mean for the whole hit, not the factor of the hit group"
+NO_HITBOX_DAMAGE = "level 2 kills by a chance per round: no hitbox, no health taken by a shot"
 DISAGREE: dict[tuple[str, Level], str] = {
     ("flat_walk_distance", "level2"): WALK_BY_EDGES,
     ("stair_up_steps", "level2"): WALK_BY_EDGES,
@@ -140,8 +146,9 @@ DISAGREE: dict[tuple[str, Level], str] = {
         "ladder_climb_steps",
         "level2",
     ): "level 2 climbs on the edge's timing, not level 0's mount, climb and dismount times",
+    ("shot_damage_no_armour", "level2"): NO_HITBOX_DAMAGE,
     ("shot_damage_with_armour", "level1"): WHOLE_HIT_ARMOUR,
-    ("shot_damage_with_armour", "level2"): WHOLE_HIT_ARMOUR,
+    ("shot_damage_with_armour", "level2"): NO_HITBOX_DAMAGE,
 }
 
 
@@ -162,8 +169,11 @@ def test_a_level_gives_the_outcome_level_0_gives_for_the_same_situation(rule: st
     assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, {level} {other}"
 
 
-@pytest.mark.xfail(
-    strict=True, reason="the motor does not clamp the pitch of the view, so a long look up turns past vertical"
-)
-def test_a_view_change_across_the_pitch_limit_stops_at_the_limit() -> None:
-    assert abs(world.pitch_after_a_long_look_up()) <= 89.0
+PITCH_LIMIT = 89.0
+
+
+@pytest.mark.parametrize("level", ["level0", "level1"])
+def test_a_long_look_up_stops_at_the_pitch_limit(level: str) -> None:
+    """Level 2 has no view: its bots go from skills to `command` to the batch with no level 0 hook, so no case."""
+    pitch = world.pitch_level0() if level == "level0" else world.pitch_level1()
+    assert pitch == pytest.approx(PITCH_LIMIT, abs=0.01)
