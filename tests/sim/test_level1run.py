@@ -190,7 +190,7 @@ def test_an_unknown_level1_key_is_refused(tmp_path: Path) -> None:
 
 
 def test_level1_settings_need_the_level1_curriculum(tmp_path: Path) -> None:
-    path = _config(tmp_path, curriculum="level0")
+    path = _config(tmp_path, curriculum="level0", fixed_weapon=True)
     with pytest.raises(TrainerError, match="curriculum: level1"):
         read_config(path)
 

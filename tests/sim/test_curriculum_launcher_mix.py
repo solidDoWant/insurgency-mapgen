@@ -18,6 +18,7 @@ ROWS = ("weapon_m203_he+underbarrel_m203_he", "weapon_rpg7")
 def test_the_aim_stage_of_a_curriculum_run_trains_on_launcher_episodes(tmp_path: Path) -> None:
     config = TrainConfig(
         curriculum="level0",
+        fixed_weapon=True,
         hidden=16,
         rollout_episodes=16,
         episode_seconds=1.0,

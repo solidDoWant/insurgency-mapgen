@@ -14,6 +14,9 @@ hidden: 64
 # Each episode has an order, and the network reads level 0's own input and the order, so level 1 can pin the
 # checkpoint. This is the input level 0 has under level 1.
 orders: true
+# Aim and shooting stages train across weapons: each episode draws its weapon and the bot reads its stat vector.
+episode_loadout: true
+weapon_draw: true
 # The environment's gun senses (the aim punch settling gates the scripted shooter's fire).
 senses: true
 # Bots fall and lose health. With `orders` the network does not read its health: level 0 under level 1 has none.
