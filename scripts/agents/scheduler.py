@@ -2751,6 +2751,11 @@ class Scheduler:
     def cancel_superseded_runs(self) -> None:
         """Cancels superseded master push runs that have not started or whose stage hangs (run_cancel.py)."""
         cfg = self.cfg["run_cancel"]
+        # Log each switch on or off: a `run_cancel.enabled: false` left in .pm/scheduler.json is otherwise silent.
+        if cfg["enabled"] != self.state.get("run_cancel", {}).get("enabled", True):
+            self.state.setdefault("run_cancel", {})["enabled"] = cfg["enabled"]
+            self.event("run_cancel_" + ("on" if cfg["enabled"] else "off"))
+            self.say("run_cancel: " + ("on" if cfg["enabled"] else "off (run_cancel.enabled in .pm/scheduler.json)"))
         if not cfg["enabled"] or not (self.once or self.dry_run or self.due("run_cancel", cfg["every_s"])):
             return
 
