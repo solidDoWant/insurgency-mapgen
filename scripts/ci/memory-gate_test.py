@@ -13,6 +13,8 @@ import tempfile
 import time
 import unittest
 
+from tests import compile_budget
+
 SCRIPT = pathlib.Path(__file__).resolve().parent / "memory-gate.sh"
 
 # Each fake stage logs its start and end with a timestamp-free counter, so the order is exact.
@@ -426,9 +428,8 @@ class ColdPlan(unittest.TestCase):
         if saved is not None:
             (cache / "compile-misses" / f"{label}.commit").write_text(saved + "\n")
         if stats is not None:
-            (cache / "compile-misses" / f"{label}.stats.json").write_text(
-                f'{{"hits": {stats[0]}, "misses": {stats[1]}}}\n'
-            )
+            # The writer the test run uses, so the gate's parsing is checked against the real format.
+            compile_budget.save_stats(cache / "compile-misses" / f"{label}.stats.json", stats[0], stats[1])
         env = {
             **os.environ,
             "MEMORY_GATE_DIR": str(self.dir / "gate"),

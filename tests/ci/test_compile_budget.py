@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from tests import compile_budget
+from tests import compile_budget, conftest
 from tests.compile_budget import (
     baseline_is_current,
     load_baseline,
@@ -95,3 +95,79 @@ def test_a_run_saves_its_cache_hits_and_misses_for_the_memory_gate(tmp_path: Pat
     compile_budget.save_stats(path, 75, 25)
     assert path.read_text() == '{"hits": 75, "misses": 25}\n'
     assert path == tmp_path / "compile-misses" / "sim-3.stats.json"
+
+
+@pytest.fixture
+def fresh_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(compile_budget, "_hits", 0)
+    monkeypatch.setattr(compile_budget, "_counts", {})
+    monkeypatch.setattr(compile_budget, "_seconds", {})
+    monkeypatch.setattr(compile_budget, "_current_test", "")
+
+
+def test_a_cache_hit_counts_only_while_a_test_runs(fresh_state: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    compile_budget.record_hit()
+    assert compile_budget._hits == 0
+    monkeypatch.setattr(compile_budget, "_current_test", "t::a")
+    compile_budget.record_hit()
+    compile_budget.record_hit()
+    assert compile_budget._hits == 2
+
+
+def test_the_jax_cache_hit_and_miss_events_reach_the_counters(
+    fresh_state: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(compile_budget, "_current_test", "t::a")
+    conftest._on_jax_event("/jax/compilation_cache/cache_hits")
+    conftest._on_jax_event("/jax/compilation_cache/cache_hits")
+    conftest._on_jax_event("/jax/compilation_cache/cache_misses")
+    assert compile_budget._hits == 2
+    assert compile_budget._counts == {"t::a": 1}
+
+
+class _Node:
+    def __init__(self, output: dict[str, object]) -> None:
+        self.workeroutput = output
+
+
+class _Config:
+    def __init__(self, workeroutput: dict[str, object] | None = None) -> None:
+        if workeroutput is not None:
+            self.workeroutput = workeroutput
+
+
+class _Session:
+    def __init__(self, config: _Config) -> None:
+        self.config = config
+        self.exitstatus = 0
+
+
+def test_the_controller_adds_up_the_cache_hits_of_every_worker(fresh_state: None) -> None:
+    compile_budget.pytest_testnodedown(_Node({"test_cache_hits": 30}), None)
+    compile_budget.pytest_testnodedown(_Node({"test_cache_hits": 12}), None)
+    assert compile_budget._hits == 42
+
+
+def test_a_worker_hands_its_cache_hits_to_the_controller(fresh_state: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(compile_budget, "_current_test", "t::a")
+    compile_budget.record_hit()
+    output: dict[str, object] = {}
+    compile_budget.pytest_sessionfinish(_Session(_Config(output)), 0)  # type: ignore[arg-type]
+    assert output["test_cache_hits"] == 1
+
+
+def test_the_controller_saves_the_summed_hits_and_misses_in_the_gate_format(
+    fresh_state: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("JAX_COMPILATION_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("MAPGEN_STAGE_LABEL", "sim-9")
+    monkeypatch.delenv("MAPGEN_COMPILE_BUDGET_PROGRAMS", raising=False)
+    compile_budget.pytest_testnodedown(
+        _Node({"test_cache_hits": 7, "test_compile_counts": {"a": 2}, "test_compile_seconds": {"a": 1.0}}), None
+    )
+    compile_budget.pytest_testnodedown(
+        _Node({"test_cache_hits": 5, "test_compile_counts": {"b": 1}, "test_compile_seconds": {"b": 1.0}}), None
+    )
+    compile_budget.pytest_sessionfinish(_Session(_Config()), 0)  # type: ignore[arg-type]
+    saved = (tmp_path / "compile-misses" / "sim-9.stats.json").read_text()
+    assert saved == '{"hits": 12, "misses": 3}\n'
