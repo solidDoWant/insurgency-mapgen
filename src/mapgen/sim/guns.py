@@ -311,9 +311,7 @@ MEASURED: Final[dict[str, Gun]] = {
     "weapon_ksg": _rounds(0.1875, first_round=1.453, per_round=0.7343, chamber_time=0.0, interrupt=1.359, rack=0.7187),
     # Measured under the same theater (ops-logs 3700, check-1): the semi-auto `weapon_m1014` and the pump
     # `weapon_doi2ins_m1897`, whose theater `fire_cycle` of 0.06 s is a placeholder.
-    "weapon_m1014": _rounds(
-        0.2455, first_round=1.203, per_round=0.875, chamber_time=0.0, interrupt=1.109, rack=0.7187
-    ),
+    "weapon_m1014": _rounds(0.2455, first_round=1.203, per_round=0.875, chamber_time=0.0, interrupt=1.109, rack=0.7187),
     "weapon_doi2ins_m1897": _rounds(
         0.7794, first_round=1.125, per_round=0.7343, chamber_time=0.0, interrupt=0.953, rack=0.7187
     ),
