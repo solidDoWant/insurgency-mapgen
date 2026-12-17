@@ -53,7 +53,8 @@ from mapgen.sim.terrain import edge_terrain
 # 6: with orders, the exam adds how well the ordered speed and stance are held and the time over the path.
 # 7: with ladder episodes, the exam adds the number of distinct ladders behind them (`ladders_distinct`, and
 # `ladders_<map>` for each map) and `ladder_small_sample`.
-SCHEMA_VERSION: Final = 7
+# 8: an episode with a follow-up order is graded at its last goal, its time counted from the follow-up.
+SCHEMA_VERSION: Final = 8
 # A ladder rule judged on fewer distinct ladders than this (over all maps of the exam side) is a too small sample.
 LADDER_MIN_DISTINCT: Final = 2
 # A step holds the ordered speed when the bot's ground speed is within this share of it.
@@ -243,7 +244,8 @@ def play(
     goal_index = np.array(
         [min(int(np.searchsorted(arc[i], goal_distances[i])), route.shape[1] - 1) for i in range(batch)]
     )
-    goals = np.asarray(state.goal)
+    # An episode with a follow-up order is graded at its last goal, the follow-up's.
+    goals = np.asarray(state.goal if state.follow_up is None else state.follow_goal)
     start_distance = np.linalg.norm(goals - np.asarray(state.motors.position)[:, LEARNER], axis=-1)
     maps = config.maps()
     map_ids = np.asarray(state.map_id)
@@ -267,15 +269,19 @@ def play(
     # route waypoint the bot heads for, as the reward does (`level0env._fallen`).
     ladder, low = _ladder_floors(state, config, kinds, goal_index, before)
     for index, k in enumerate(jax.random.split(k_policy, config.steps)):
+        # Arrival counts against the goal the step started with, as the reward does: not on the step that gives a
+        # follow-up order.
+        last_leg = _on_last_leg(state)
         result = level0env.step(state, policy(obs, k))
         state, obs = result.state, result.observation
         position = np.asarray(state.motors.position)[:, LEARNER]
-        now = float(np.asarray(state.time)[0])
         playing = index < lengths  # an episode's steps past its own length are not scored
         distances.append(np.where(playing, np.linalg.norm(position - goals, axis=-1), np.nan))
-        near = np.asarray(within_reach(position, goals)) & playing
+        # A bot that passes the last goal before its follow-up order was given has not arrived.
+        near = np.asarray(within_reach(position, goals)) & playing & last_leg
         first = near & ~reached
-        time[first] = now
+        # The time counts from the order that set the goal (a follow-up's starts when it was given).
+        time[first] = (np.asarray(state.time, float) - _leg_starts(state, batch))[first]
         reached |= near
         if config.bot_collision:
             # A step counts while the bot has not arrived and a living target stands against it.
@@ -340,6 +346,21 @@ def play(
         }
         for i in range(batch)
     ]
+
+
+def _on_last_leg(state: level0env.Level0State) -> np.ndarray | bool:
+    """Whether each episode's current order is its last: no follow-up order is still to come."""
+    if state.follow_up is None:
+        return True
+    last: np.ndarray = np.asarray(state.follow_up) == level0env.FOLLOW_NONE
+    return last
+
+
+def _leg_starts(state: level0env.Level0State, batch: int) -> np.ndarray:
+    """When each episode's current order was given, seconds into the episode: 0 without follow-up orders."""
+    if state.leg_start is None:
+        return np.zeros(batch)
+    return np.asarray(state.leg_start, float)
 
 
 def _count_order_steps(

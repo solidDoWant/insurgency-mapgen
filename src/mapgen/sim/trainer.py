@@ -508,6 +508,9 @@ class TrainConfig(BaseModel):
     # Give each episode an order (`Level0Config.orders`) and show it to the bot: the input grows by `ORDER_FEATURES`,
     # so a run with it does not load a checkpoint without. Off by default.
     orders: bool = False
+    # With `orders`: the share of movement episodes that get a follow-up order on the same route
+    # (`Level0Config.follow_up_share`), half on arrival at a nearer first goal and half mid-route.
+    follow_up_share: float = Field(default=0.25, ge=0.0, le=1.0)
     # Play this row of the launcher table (`Level0Config.launcher`) and show the bot whether it is out and whether a
     # switch is under way: the input grows by `LAUNCHER_FEATURES` and the network gets `SWITCH_CHOICES` more choice,
     # so a run with it does not load a checkpoint without. None: no launcher.
@@ -1457,6 +1460,7 @@ class Trainer:
             urgency=c.urgency,
             orders=c.orders,
             order_stage="movement" if c.stage == "movement" else "aim",
+            follow_up_share=c.follow_up_share if c.stage == "movement" else 0.0,
             bot_collision=c.bot_collision,
             falling=c.falling,
             target_fires=c.target_fires and c.guns != "off",
