@@ -83,26 +83,18 @@ spec:
       # for a node and for the run ahead. Same as the pipeline limit above.
       timeout: 4h
       podTemplate:
-        # At most one CI pod per node: a second run waits in Pending instead of
-        # sharing the node and hitting the stage time limit. The labels are the
-        # ones Tekton and Pipelines-as-Code put on the pod; the selector reads
-        # only this namespace's pods, which are this repository's runs.
+        # At most one master push run in the cluster: the term matches other
+        # push runs on any node (every CI node has the same kubernetes.io/os),
+        # so a newer master run waits in Pending. When it starts, the
+        # superseded check skips it if master has moved on, so a burst of
+        # merges coalesces to the running run and the newest one.
+        # There is no per-node term: one that matched every CI pod of this
+        # repository (pull request pods carry the same task and repository
+        # labels) made a master run wait for a node with no CI pod at all, and
+        # master runs sat Pending for hours behind pull request runs.
         affinity:
           podAntiAffinity:
             requiredDuringSchedulingIgnoredDuringExecution:
-              - topologyKey: kubernetes.io/hostname
-                labelSelector:
-                  matchLabels:
-                    tekton.dev/pipelineTask: ci
-                    pipelinesascode.tekton.dev/repository: insurgency-mapgen
-              # At most one master push run in the cluster: the second term
-              # matches push runs on any node (every CI node has the same
-              # kubernetes.io/os), so a newer master run waits in Pending and
-              # pull request runs keep two nodes. When it starts, the
-              # superseded check skips it if master has moved on, so a burst of
-              # merges coalesces to the running run and the newest one. Each
-              # run also starts from the golden cache of the run before it.
-              # Pull request pods do not carry the push label.
               - topologyKey: kubernetes.io/os
                 labelSelector:
                   matchLabels:
