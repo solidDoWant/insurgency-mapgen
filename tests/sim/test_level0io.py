@@ -153,9 +153,12 @@ def test_with_orders_and_the_fire_mode_the_input_carries_the_mode_and_both_decod
 
 
 def test_orders_refuse_a_switch_whose_input_level1_cannot_give() -> None:
-    TrainConfig.model_validate({"episode_loadout": True, "armour_seen": True})
-    with pytest.raises(ValueError, match=r"orders is on and \['armour_seen'\]"):
-        TrainConfig.model_validate({"orders": True, "episode_loadout": True, "armour_seen": True})
+    TrainConfig.model_validate({"episode_loadout": True, "target_fires": True, "own_armour": True})
+    for switch in ("own_armour", "own_weight"):
+        with pytest.raises(ValueError, match=rf"orders is on and \['{switch}'\]"):
+            TrainConfig.model_validate({"orders": True, "episode_loadout": True, "target_fires": True, switch: True})
+    # Level 0 reads the target's armour class itself with orders, so this switch is allowed.
+    TrainConfig.model_validate({"orders": True, "episode_loadout": True, "armour_seen": True})
 
 
 def test_with_orders_the_drawn_weapon_loads_and_the_input_holds_its_own_stat_vector_and_no_armour() -> None:
