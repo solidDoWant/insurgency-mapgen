@@ -225,13 +225,19 @@ class MemoryGate(unittest.TestCase):
         finally:
             del os.environ["NAP"]
         self.wait_registered(gate, "killed")
-        heartbeat = [
-            pid
-            for pid in descendants(gate.pid)
-            if alive(pid)
-            and pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
-            == pathlib.Path(f"/proc/{gate.pid}/cmdline").read_bytes()
-        ]
+        # The run file is written just before the heartbeat subshell starts, so wait for the subshell.
+        deadline = time.monotonic() + 30
+        while True:
+            heartbeat = [
+                pid
+                for pid in descendants(gate.pid)
+                if alive(pid)
+                and pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
+                == pathlib.Path(f"/proc/{gate.pid}/cmdline").read_bytes()
+            ]
+            if heartbeat or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
         self.assertEqual(len(heartbeat), 1, "the gate has one heartbeat subshell")
         # The gate and its command are killed, as a hang guard kills them; the heartbeat has to notice.
         spared = {heartbeat[0], *descendants(heartbeat[0])}
@@ -266,8 +272,16 @@ class MemoryGate(unittest.TestCase):
         gate_dir.mkdir()
         (gate_dir / "run.big").write_text("700\n")
         waiting = self.launch("waiting", 400, settle="0")
-        with self.assertRaises(subprocess.TimeoutExpired):
-            waiting.wait(timeout=2)
+        # The gate touches its wait file after every look at the running stages that does not admit it, so a newer
+        # time than the first one means it has looked, is waiting, and holds no lock.
+        deadline = time.monotonic() + 30
+        wait_file = gate_dir / "wait.waiting"
+        while not wait_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        first = wait_file.stat().st_mtime_ns
+        while wait_file.exists() and wait_file.stat().st_mtime_ns == first and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIsNone(waiting.poll())
         shutil.rmtree(gate_dir)
         _, err = waiting.communicate(timeout=30)
         self.assertIn("::: memory gate: waiting starts ungated", err)
