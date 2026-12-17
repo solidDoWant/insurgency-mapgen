@@ -1165,6 +1165,7 @@ class Level1Env:
                 switches=level0.switches,
                 slides=features.slide,
                 pickups=config.contract,
+                own_weapons=attacker_weapons(self.learners),
             )
             hooks = [self._level0_hook]
         self._explosives: JaxExplosives | None = None

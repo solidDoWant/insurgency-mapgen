@@ -367,6 +367,7 @@ def learner_input(
     throw_point: Any,
     draw_seconds: Any,
     picked_kind: Any = None,
+    own_weapon: Any = None,
 ) -> Level0Input:
     """The `Level0Input` of a batch of learners from their motors (place, view, stance, sprint time and weapon
     raise), their velocity, their ray rings, the time `now` and their gun. The stance is `level0env.is_crouched`, the
@@ -392,6 +393,7 @@ def learner_input(
         throw_point=jnp.asarray(throw_point, jnp.float32),
         draw_seconds=jnp.where(draw > 0, draw, jnp.float32(DRAW_SECONDS)),
         picked_kind=picked_kind,
+        own_weapon=own_weapon,
         lookahead=lookahead_input(motors.position, motors.position, jnp.zeros(batch, jnp.bool_)),
     )
 
@@ -426,13 +428,30 @@ class Level0Switches(NamedTuple):
     which its motor keeps under level 1: `lean` (the Q and E keys; a leaning bot's rounds start from its leaned shot
     start), `crouch` (an eye that follows the stance) and `weapon_lowering` (a sprint, a slide or a wall within
     `weapon_reach` of the eye lowers the weapon, which then fires no round) and `ladders` (`ladder_training`: the
-    network reads the next link of the order's route, `level0io.next_link_input`)."""
+    network reads the next link of the order's route, `level0io.next_link_input`). `loadout_guns` is the gun mode
+    (`off`, `aim`, `full`) of a network trained with `episode_loadout`, which reads its own weapon's stat vector
+    (`level0loadout.weapon_vectors`, with the bursts columns when `loadout_bursts`); None when it reads none."""
 
     lean: bool = False
     crouch: bool = False
     weapon_lowering: bool = False
     weapon_reach: float = 0.0
     ladders: bool = False
+    loadout_guns: str | None = None
+    loadout_bursts: bool = False
+
+
+def own_weapon_vectors(weapons: Sequence[str], guns: str, bursts: bool) -> np.ndarray:
+    """The stat vector each learner reads of its own weapon, one row for each of `weapons`: the row level 0's training
+    draws for that weapon's ammo (`level0loadout.weapon_vectors`). A weapon outside the ammo level 0 draws
+    (`level0loadout.ammo_types`) has no row, so it is refused."""
+    from mapgen.sim import level0loadout  # noqa: PLC0415
+
+    ammo = level0loadout.ammo_types()
+    missing = sorted({w for w in weapons if w not in ammo})
+    if missing:
+        raise ValueError(f"level 0 reads the stat vector of its own weapon, which has no row for {missing}")
+    return np.stack([level0loadout.weapon_vectors(w, None, guns, bursts)[ammo.index(w)] for w in weapons])
 
 
 class Level0Hook:
@@ -464,8 +483,14 @@ class Level0Hook:
         ray_step: float = DEFAULT_RAY_STEP,
         ray_crouch: bool = False,
         pickups: bool = False,
+        own_weapons: Sequence[str] = (),
     ) -> None:
         self.pickups = pickups
+        self.own_weapon: Any = None
+        if switches is not None and switches.loadout_guns is not None:
+            self.own_weapon = jnp.asarray(
+                own_weapon_vectors(own_weapons, switches.loadout_guns, switches.loadout_bursts)
+            )
         self.policies, self.team, self.level0 = policies, team, level0
         self.carry, self.latency, self.knobs, self.rays = carry, latency, tuple(knobs), rays
         self.field, self.switches, self.slides = field, switches or Level0Switches(), slides
@@ -605,6 +630,7 @@ class Level0Hook:
             throw_point=throw_point,
             draw_seconds=measured,
             picked_kind=core["picked_kind"][p] if "picked_kind" in core else None,
+            own_weapon=self.own_weapon,
         )
         inputs = self._route_inputs(inputs, batch, positions[p], orders)
         intents, carry = jax.vmap(self.level0)(mine["carry"], inputs, orders)
