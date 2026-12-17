@@ -210,6 +210,9 @@ SHUFFLE_STREAM = 1
 SLICE_STREAM = 2
 
 
+CRITIC_CONTEXT_FEATURES: Final = 5
+
+
 def feature_count(
     senses: bool = False,
     weapon_lowering: bool = False,
@@ -451,6 +454,9 @@ class TrainConfig(BaseModel):
     gamma: float = Field(default=0.99, ge=0, le=1)
     gae_lambda: float = Field(default=0.95, ge=0, le=1)
     value_coef: float = Field(default=0.5, ge=0)
+    # The critic also reads the share of the episode left and the goal relative to the bot (`critic_context`); the
+    # actor does not. The movement stage turns it on.
+    critic_context: bool = False
     # The value head predicts returns times this, so that its loss does not swamp the policy's gradient.
     return_scale: float = Field(default=0.02, gt=0)
     entropy_coef: float = Field(default=0.0, ge=0)
@@ -1051,6 +1057,9 @@ class Level0Net(linen.Module):
     ring_encoder: str = "concat"
     # Choices after the `CHOICES` (`LEAN_CHOICES` with lean on).
     extra_choices: int = 0
+    # How many trailing inputs only the critic reads (`CRITIC_CONTEXT_FEATURES` with `critic_context` on): the
+    # actor never sees them, so the policy still acts on what the bot can sense.
+    critic_inputs: int = 0
 
     def _head(self, x: Any) -> Any:
         for _ in range(self.depth):
@@ -1062,6 +1071,9 @@ class Level0Net(linen.Module):
 
     @linen.compact
     def __call__(self, x: Any) -> tuple[Any, Any, Any, Any]:
+        context = None
+        if self.critic_inputs:
+            x, context = x[..., : -self.critic_inputs], x[..., -self.critic_inputs :]
         if self.ring_encoder == "conv" and self.rays > 0:
             flat, ring = split_ring(x, self.rays, self.after_rays)
             encoded = RingEncoder()(ring)
@@ -1069,7 +1081,7 @@ class Level0Net(linen.Module):
         actor = self._head(x)
         mean = linen.Dense(GAUSSIAN)(actor)
         logits = linen.Dense(CHOICES + self.extra_choices)(actor)
-        critic = self._head(x)
+        critic = self._head(x if context is None else jnp.concatenate([x, context], axis=-1))
         value = linen.Dense(1)(critic)[..., 0]
         log_std = self.param("log_std", linen.initializers.constant(self.initial_log_std), (GAUSSIAN,))
         return mean, logits, log_std, value
@@ -1363,12 +1375,13 @@ def level0_net(c: TrainConfig) -> Level0Net:
         + (HEALTH_FEATURES if c.falling and not c.orders else 0),
         ring_encoder=c.ring_encoder,
         extra_choices=extra_choices(c),
+        critic_inputs=CRITIC_CONTEXT_FEATURES if c.critic_context else 0,
     )
 
 
-def initial_params(net: Level0Net, c: TrainConfig) -> Any:
-    """The freshly initialised parameters of `net`, with the input width the configuration gives."""
-    width = feature_count(
+def plain_width(c: TrainConfig) -> int:
+    """The width of `features(obs)` for a configuration, with its ray features: what the actor reads."""
+    return feature_count(
         c.senses,
         c.weapon_lowering,
         c.episode_loadout,
@@ -1381,8 +1394,24 @@ def initial_params(net: Level0Net, c: TrainConfig) -> Any:
         armour_seen=c.armour_seen,
         own_armour=c.own_armour,
         own_weight=c.own_weight,
+    ) + rays.ray_features(c.rays)
+
+
+def critic_context(state: level0env.Level0State, obs: Observation, steps: int) -> Any:
+    """What only the critic reads (`TrainConfig.critic_context`): the share of the episode's own step limit still
+    to play, and the goal relative to the bot (its three offsets and its distance, in `SCALE` units). The return
+    of a step is the goal reward less the time to reach it, so it depends on both; the actor's input has neither
+    (it sees the next waypoint, not the goal), which leaves the value mostly unexplained."""
+    left = jnp.clip((state.steps - state.step) / steps, 0.0, 1.0)
+    offset = (state.goal - obs.position) / SCALE
+    return jnp.concatenate([left[..., None], offset, jnp.linalg.norm(offset, axis=-1, keepdims=True)], axis=-1).astype(
+        jnp.float32
     )
-    return net.init(jax.random.key(c.seed), jnp.zeros((1, width + rays.ray_features(c.rays))))
+
+
+def initial_params(net: Level0Net, c: TrainConfig) -> Any:
+    """The freshly initialised parameters of `net`, with the input width the configuration gives."""
+    return net.init(jax.random.key(c.seed), jnp.zeros((1, plain_width(c) + net.critic_inputs)))
 
 
 class Trainer:
@@ -1528,6 +1557,9 @@ class Trainer:
         )
 
     def _apply(self, params: Any, x: Any) -> tuple[Any, Any, Any, Any]:
+        if self.net.critic_inputs and x.shape[-1] == plain_width(self.config):
+            # Acting has no goal or limit to give: the value is not read there.
+            x = jnp.concatenate([x, jnp.zeros((*x.shape[:-1], self.net.critic_inputs), x.dtype)], axis=-1)
         mean, logits, log_std, value = self.net.apply(params, x)  # type: ignore[misc]
         move_floor, view_floor = self.config.min_log_std, self.config.min_log_std_view
         if move_floor is not None or view_floor is not None:
@@ -1592,6 +1624,8 @@ class Trainer:
         def body(carry: Any, k: Any) -> tuple[Any, Any]:
             state, observation = carry
             x = features(observation, self.config.senses)
+            if self.config.critic_context:
+                x = jnp.concatenate([x, critic_context(state, observation, self.env.steps)], axis=-1)
             mean, logits, log_std, value = self._apply(params, x)
             k_move, k_bits = jax.random.split(k)
             move = mean + jnp.exp(log_std) * jax.random.normal(k_move, mean.shape)
