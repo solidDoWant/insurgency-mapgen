@@ -5,8 +5,8 @@
 #   - docs/README.md lists every page under docs/;
 #   - the generated reference pages are current
 #     (scripts/docs/generate-reference.sh).
-# The plain-English style report (scripts/docs/style_report.sh) is advisory
-# and never part of this check.
+# The plain-English style report (scripts/docs/style_report.sh) is separate:
+# CI runs it after this check.
 # Runs in CI (the docs job) and as `make docs-check`.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"

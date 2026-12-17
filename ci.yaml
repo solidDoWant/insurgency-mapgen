@@ -479,8 +479,8 @@ stages:
       - "flake.lock"
   docs:
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check
-    # The style report is advisory.
-    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check && { ./scripts/docs/style_report.sh origin/master || true; }
+    # The style report fails when the change adds violations to a human-facing page.
+    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check && ./scripts/docs/style_report.sh origin/master
     paths:
       - "**/*.md"
       - "scripts/docs/**"

@@ -1,29 +1,55 @@
 #!/usr/bin/env bash
-# Prints a Markdown report of scripts/docs/ste_lint.py's counts for each
-# human-facing page (scripts/docs/human_pages.sh) that changed since BASE
-# (default origin/master). Advisory only: it always exits 0. The
-# simple-english skill and the reader are the standard, not this score.
-# CI appends the report to the job summary.
+# Prints a Markdown report of the plain-English style violations a change ADDS
+# to the human-facing pages (scripts/docs/human_pages.sh) it touches, measured
+# by scripts/docs/ste_lint.py on each page before (at the merge base with BASE)
+# and after. Exits 1 when any page gains violations. Existing violations are
+# never reported: whole-page totals are noise on big pages.
+#
+# Usage: style_report.sh [--full] [BASE]   (BASE defaults to origin/master)
+#   --full  also print each page's whole-file totals (for cleaning up a page;
+#           CI does not use it).
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 1
+full=()
+if [[ "${1:-}" == "--full" ]]; then
+	full=(--full)
+	shift
+fi
 base="${1:-origin/master}"
+mergebase="$(git merge-base "$base" HEAD)" || exit 1
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
 
 mapfile -t pages < <(scripts/docs/human_pages.sh)
-mapfile -t changed < <(git diff --name-only --diff-filter=d "$(git merge-base "$base" HEAD)" -- '*.md')
 
-echo "## Style report (advisory)"
+echo "## Style report"
 echo
-echo "Counts from \`scripts/docs/ste_lint.py\` for the human-facing pages this change touches. They never fail the build."
+echo "Violations this change adds to human-facing pages, from \`scripts/docs/ste_lint.py\`. A page may not gain violations."
 echo
 found=0
-for page in "${changed[@]}"; do
-	printf '%s\n' "${pages[@]}" | grep -qxF -- "$page" || continue
+status=0
+# Status lines: "M<TAB>path", or "R100<TAB>old<TAB>new" for a rename.
+while IFS=$'\t' read -r _ first second; do
+	new="${second:-$first}"
+	old="$first"
+	printf '%s\n' "${pages[@]}" | grep -qxF -- "$new" || continue
 	found=1
-	echo "### \`$page\`"
+	echo "### \`$new\`"
 	echo
-	python3 scripts/docs/ste_lint.py --type descriptive "$page" |
-		python3 scripts/docs/style_summary.py || echo "ste_lint.py failed on this page."
+	if git cat-file -e "$mergebase:$old" 2>/dev/null; then
+		git show "$mergebase:$old" >"$tmp/old"
+	else
+		: >"$tmp/old"
+	fi
+	python3 scripts/docs/style_delta.py "${full[@]}" "$tmp/old" "$new"
+	rc=$?
+	if [[ "$rc" == 1 ]]; then
+		status=1
+	elif [[ "$rc" != 0 ]]; then
+		echo "style_delta.py failed on this page."
+		status=1
+	fi
 	echo
-done
+done < <(git diff --name-status -M --diff-filter=dAMR "$mergebase" -- '*.md' | grep -v '^D' || true)
 [[ "$found" == 1 ]] || echo "No human-facing page changed."
-exit 0
+exit "$status"
