@@ -309,11 +309,16 @@ def rollout_with_views(
     """`rollout`, and the view of the bot in every step."""
     k_reset, k_policy = jax.random.split(key)
     state, obs = reset_kinds(k_reset, config, kinds)
-    keys = jax.random.split(k_policy, config.steps)
+    # Every held-out weapon's episode is scanned to the longest one's length, so that they share one program; the
+    # first `config.steps` steps are the same as in a scan of exactly that length (a split of keys keeps its
+    # prefix), and the rest are dropped.
+    keys = jax.random.split(k_policy, config.step_bound)
     if isinstance(policy, BoundPolicy):
         played, views = _scan_views(policy.act, policy.params, state, obs, keys)
     else:
         played, views = _scan_views(policy, None, state, obs, keys)
+    if config.step_bound != config.steps:
+        played, views = jax.tree.map(lambda leaf: leaf[: config.steps], (played, views))
     return played, views
 
 
