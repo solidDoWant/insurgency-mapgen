@@ -106,6 +106,7 @@ GAME_TICKS_PER_SECOND: Final = 64
 # Round entity -> (gravity u/s^2, horizontal drag u/s^2, seconds from the trigger until the round appears,
 # seconds from the launch until it is armed with the measured range as a note, how long its impact is clearly
 # seen and faintly seen, seconds, and whether that was filmed).
+# Only the clear time is used by the sim; the faint time is kept as data and no fade is modelled.
 _HE = (675, 92, 0.0, (0.165, "0.16-0.17 s, 490-535 units; the exact time between ticks is not measured"))
 _SMOKE = (675, 92, 0.0, (0.10, "0.09-0.11 s, 275-340 units"))
 _FORTY = (8.0, 16.0, False)

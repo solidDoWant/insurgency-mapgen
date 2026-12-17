@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 from typing import Any
 
 import numpy as np
@@ -317,3 +318,30 @@ def test_a_rocket_fired_at_a_near_wall_goes_off_after_it_has_appeared(backend: s
     # (3.1 ticks of 0.1 s) after the trigger at tick 2, so it cannot go off before tick 5.
     batch, hook = _fired(backend, 3, places=(1, 4), rocket=True)
     assert int(_own(backend, batch, hook)["blast_tick"][0]) >= 5
+
+
+def _stop_tick_with_drag(backend: str, drag: float, monkeypatch: pytest.MonkeyPatch) -> int:
+    monkeypatch.setattr(
+        "mapgen.sim.explosive_use.round_values", lambda e, *a: dataclasses.replace(round_values(e, *a), drag=drag)
+    )
+    batch, hook = _fired(backend, 9, sight=12, places=(1, 10))
+    return int(_own(backend, batch, hook)["blast_tick"][0])
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_draggy_round_stops_later_than_a_drag_free_one_on_each_core(
+    backend: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    free = _stop_tick_with_drag(backend, 0.0, monkeypatch)
+    draggy = _stop_tick_with_drag(backend, 20000.0, monkeypatch)
+    assert draggy > free
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_dud_makes_no_blast_in_the_environment(backend: str) -> None:
+    # A round that lands before it arms: the hook records no blast and no blast reaches the defender.
+    batch, hook = _fired(backend, 3, places=(1, 4))
+    own = _own(backend, batch, hook)
+    assert int(own["blast_kills"]) == 0
+    assert float(np.asarray(batch.health)[0, 1]) == 100.0
+    assert not bool(own["launch_armed"][0])
