@@ -467,28 +467,13 @@ def _hit_order(
 ) -> npt.NDArray[np.int64]:
     """The order of the hits by ray, highest first; at one height (to a thousandth of a unit), the faces that
     leave a solid before those that enter one, then by face. A ray crosses a face once, so the order is total
-    and the same on every device. Sorted on the device, padded to a power of two so it compiles for few sizes."""
-    count = len(rays)
-    if count == 0:
+    and the same on every device. Sorted on the host: the hits are already there, and a device sort costs a
+    transfer each way."""
+    if len(rays) == 0:
         return np.zeros(0, np.int64)
-    # Powers of two here even on an accelerator: a full fill batch is a little over 4^11 hits, and the next power of
-    # four would double the sort's keys on a worker's small share of the device.
-    size = max(_MIN_ROWS, 1 << max(count - 1, 0).bit_length())
-    pad = size - count
-    with jax.enable_x64(True):
-        order = _sort_hits(
-            jax.device_put(np.pad(rays, (0, pad), constant_values=np.iinfo(np.int64).max)),
-            jax.device_put(np.pad(-np.round(heights, 3), (0, pad))),
-            jax.device_put(np.pad(steps, (0, pad))),
-            jax.device_put(np.pad(faces, (0, pad))),
-        )
-        return np.asarray(order)[:count].astype(np.int64)
-
-
-@jax.jit
-def _sort_hits(rays: jax.Array, depth: jax.Array, steps: jax.Array, faces: jax.Array) -> jax.Array:
-    order: jax.Array = jnp.lexsort((faces, steps, depth, rays))
-    return order
+    # Added zero turns a rounded -0.0 into 0.0, so heights that round to the same thousandth always tie.
+    depth = -np.round(heights, 3) + 0.0
+    return np.lexsort((faces, steps, depth, rays)).astype(np.int64)
 
 
 def _fill_layers(

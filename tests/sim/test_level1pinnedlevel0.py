@@ -15,9 +15,9 @@ import pytest
 from flax import serialization
 
 from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
-from mapgen.sim import explosives, fingerprint, level1run
+from mapgen.sim import explosives, fingerprint, level0loadout, level1run, weapon_stats
 from mapgen.sim.league import LeagueConfig
-from mapgen.sim.level0hook import frozen_level0, scripted_level0
+from mapgen.sim.level0hook import frozen_level0, own_weapon_vectors, scripted_level0
 from mapgen.sim.level0io import GAUSSIAN
 from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1env import Level0Plug, Level1Env
@@ -124,6 +124,33 @@ def test_a_checkpoint_trained_with_ladders_reads_the_next_link_under_level1(tmp_
     # The network's input holds the next-link columns, so it plays only when the hook fills them.
     east = _play(plugged.plug)
     assert (_learner_x(east) > 0.0).any()
+
+
+def test_a_checkpoint_trained_with_the_own_weapon_input_plays_under_level1(tmp_path: Path) -> None:
+    config = CONFIG.model_copy(update={"episode_loadout": True, "weapon_draw": True, "guns": "full"})
+    plugged = pinned_plug(pin_level0(_checkpoint(tmp_path, 1.0, False, config)))
+    assert plugged is not None
+    assert plugged.plug.switches.loadout_guns == "full"
+    # The network's input holds the stat vector of the bot's own weapon, so it plays only when the hook fills it.
+    east = _play(plugged.plug)
+    assert (_learner_x(east) > 0.0).any()
+
+
+def test_the_own_weapon_input_is_the_row_level0_training_reads_for_the_weapon() -> None:
+    weapons = ["weapon_mp5", "weapon_m14"]
+    rows = own_weapon_vectors(weapons, "full", False)
+    ammo = level0loadout.ammo_types()
+    assert rows.shape == (2, len(weapon_stats.LAYOUT))
+    for row, weapon in zip(rows, weapons, strict=True):
+        np.testing.assert_array_equal(
+            row, level0loadout.weapon_vectors(weapon, None, "full", False)[ammo.index(weapon)]
+        )
+    assert not np.array_equal(rows[0], rows[1])
+
+
+def test_a_weapon_level0_never_draws_has_no_own_weapon_row() -> None:
+    with pytest.raises(ValueError, match="weapon_m590"):
+        own_weapon_vectors(["weapon_m590"], "full", False)
 
 
 @pytest.mark.parametrize(

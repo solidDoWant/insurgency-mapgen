@@ -623,11 +623,14 @@ class Level0Config:
     @property
     def bound_seconds(self) -> float:
         """The longest episode this configuration's compiled programs are sized for. An exam on a held-out weapon
-        sizes them for the slowest-racking one, so that every held-out weapon shares one program: the weapon and
-        its episode length are arguments (`knob_range_array`), not part of the program."""
-        if self.exam_weapon is None or not self.draws_weapon:
+        or on a weapon class sizes them for the slowest rack of all of them, so that every held-out weapon and
+        every class shares one program: the weapon or class and its episode length are arguments
+        (`knob_range_array`), not part of the program."""
+        if (self.exam_weapon is None and self.exam_class is None) or not self.draws_weapon:
             return self.played_seconds
-        return self.episode_seconds + max(level0weapons.rack_seconds(w) for w in level0weapons.held_out())
+        racks = [level0weapons.rack_seconds(w) for w in level0weapons.held_out()]
+        racks += [level0weapons.class_rack_seconds(g) for g in level0draw.GROUPS]
+        return self.episode_seconds + max(racks)
 
     @property
     def step_bound(self) -> int:
@@ -1042,10 +1045,13 @@ def knob_range_array(config: Level0Config) -> jax.Array:
     # The next two rows hold the held-out weapon's catalogue row (-1 for none) with the episode's steps, and its
     # goal distance: arguments of the compiled reset, so the weapons of an exam share one program.
     weapon = -1 if config.exam_weapon is None else level0weapons.catalogue_index(config.exam_weapon)
+    # The goal row's second column holds the weapon class's index in `level0draw.GROUPS` (-1 for none): the class
+    # an exam draws from is an argument too.
+    group = -1 if config.exam_class is None else level0draw.GROUPS.index(config.exam_class)
     rows = [config.knob_ranges[name] for name in KNOBS] + [
         (config.urgency_value or 0.0, 0.0),
         (float(weapon), float(config.steps)),
-        (_goal_distance(config), 0.0),
+        (_goal_distance(config), float(group)),
     ]
     return jnp.asarray(rows, jnp.float32)
 
@@ -1058,7 +1064,14 @@ def program_key(config: Level0Config) -> str:
     fixed = None if config.urgency_value is None else 0.0
     # The exam weapon is an argument too (`knob_range_array`): only whether there is one changes the program.
     held = None if config.exam_weapon is None else level0weapons.held_out()[0]
-    named = replace(config, knob_ranges=sizes, urgency_value=fixed, exam_weapon=held)
+    # So is the exam class.
+    named = replace(
+        config,
+        knob_ranges=sizes,
+        urgency_value=fixed,
+        exam_weapon=held,
+        exam_class=None if config.exam_class is None else level0draw.GROUPS[0],
+    )
     # `gun` is left out of the config's repr and comparison, so name it here: two configs that differ only in
     # the gun override must not share a compiled program.
     return repr(named) + f"|gun={config.gun!r}"
@@ -1927,7 +1940,11 @@ def _recoil_table_of(state: Level0State) -> Any:
 
 
 def _weapon_draws(
-    config: Level0Config, key: jax.Array, exam_row: jax.Array | None = None, draw_shares: jax.Array | None = None
+    config: Level0Config,
+    key: jax.Array,
+    exam_row: jax.Array | None = None,
+    draw_shares: jax.Array | None = None,
+    exam_group: jax.Array | None = None,
 ) -> tuple[tuple[Any, Any], tuple[Any, Any]] | None:
     """Each episode's learner and target (weapon index, factors) with `weapon_draw`, else None. `draw_shares`
     (`level0draw.GROUPS` order) replaces the pool's group shares for the learner's draw."""
@@ -1935,7 +1952,10 @@ def _weapon_draws(
         return None
     stream = jax.random.fold_in(key, WEAPON_STREAM)
     if config.exam_class is not None:
-        return level0weapons.class_draws(stream, config.batch, config.exam_class)
+        # The class is an argument of the compiled reset: its group takes the whole share, so the draw is the
+        # pool's draw with every other weapon at zero chance.
+        group = level0draw.GROUPS.index(config.exam_class) if exam_group is None else exam_group.astype(jnp.int32)
+        draw_shares = jax.nn.one_hot(group, len(level0draw.GROUPS), dtype=jnp.float32)
     own, target = level0weapons.draws(stream, config.batch, draw_shares)
     if config.exam_weapon is not None:
         # The compiled reset passes the weapon as an argument; a direct call names it in the config.
@@ -2145,13 +2165,12 @@ def _target_fire_fields(config: Level0Config, drawn: Any = None) -> dict[str, An
         base = base._replace(
             distances=jnp.asarray(cat.distances), damages=jnp.asarray(cat.damages), factors=jnp.asarray(cat.factors)
         )
-    fields: dict[str, Any] = {
+    return {
         "target_gun": gun,
         "target_gun_table": tables,
         "target_hit_model": base,
         "target_sees": jnp.zeros(config.batch, jnp.bool_),
     }
-    return fields
 
 
 def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any, launcher_kind: Any = None) -> dict[str, Any]:
@@ -3510,8 +3529,10 @@ def _draw(
     if ranges.shape[0] <= len(KNOBS) and config.urgency and config.urgency_value is not None:
         raise Level0EnvError("the knob ranges lack the urgency row: pass `knob_range_array(config)`")
     fixed_urgency = ranges[len(KNOBS), 0] if ranges.shape[0] > len(KNOBS) else None
-    exam_row, exam_goal = (
-        (ranges[len(KNOBS) + 1], ranges[len(KNOBS) + 2, 0]) if ranges.shape[0] > len(KNOBS) + 2 else (None, None)
+    exam_row, exam_goal, exam_group = (
+        (ranges[len(KNOBS) + 1], ranges[len(KNOBS) + 2, 0], ranges[len(KNOBS) + 2, 1])
+        if ranges.shape[0] > len(KNOBS) + 2
+        else (None, None, None)
     )
     ranges = ranges[: len(KNOBS)]
     route_points, history = _route_points(config), _history_length(config)
@@ -3561,7 +3582,9 @@ def _draw(
         parked = motors.position[:, LEARNER]
         motors = motors._replace(position=motors.position.at[:, TARGET].set(parked))
         target_route = jnp.broadcast_to(parked[:, None], target_route.shape)
-    guns = _gun_fields(config, jax.random.fold_in(key, 9), drawn := _weapon_draws(config, key, exam_row, draw_shares))
+    guns = _gun_fields(
+        config, jax.random.fold_in(key, 9), drawn := _weapon_draws(config, key, exam_row, draw_shares, exam_group)
+    )
     state = Level0State(
         key=k_next,
         step=jnp.zeros(batch, jnp.int32),
@@ -4021,10 +4044,18 @@ def rollout(key: jax.Array, config: Level0Config, policy: Policy) -> Rollout:
         if config.goal_ranges or config.orders  # with orders the goal lies 0.8 of the episode at the ordered pace
         else jnp.full(lengths.shape, _goal_distance(config) / (RUN_SPEED * config.dt), jnp.float32)
     )
-    keys = jax.random.split(k_policy, config.steps)
+    # Scan to the bound the programs are sized for, then keep the episode's own steps: the first `config.steps` of a
+    # longer scan are those of a scan of exactly that length (a split of keys keeps its first keys), so every
+    # held-out weapon and class shares one compiled scan.
+    keys = jax.random.split(k_policy, config.step_bound)
     if policy in _SCANNABLE_POLICIES:
         observations, actions, rewards, infos = _scan_steps(policy, state, obs, keys)
+        if config.step_bound != config.steps:
+            observations, actions, rewards, infos = jax.tree.map(
+                lambda leaf: leaf[: config.steps], (observations, actions, rewards, infos)
+            )
         return Rollout(observations, actions, rewards, infos, lengths, goal, goal_tick)
+    keys = keys[: config.steps]
     observations, actions, rewards, infos = [], [], [], []
     for k in keys:
         action = policy(obs, k)

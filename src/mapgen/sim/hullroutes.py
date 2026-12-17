@@ -54,8 +54,12 @@ _SUFFIX: Final = ".simhull.json"
 _DOOR_BOX_SLACK: Final = 0.5
 # Environment variable that caps the pool's process count.
 WORKERS_CAP_ENV: Final = "MAPGEN_HULL_LINK_WORKERS"
-# Memory (bytes) one process that builds a map's links is allowed, to size the pool by free memory: the
-# heaviest map measured on one CPU worker peaked at 2.24 GiB, and this leaves a margin over it.
+# Memory (bytes) one process that builds a map's links is planned for, by the map's collision-mesh face count: a
+# fixed part plus a part for each face (`build_bytes`). Measured peaks on the CPU: 7.3 GB for a map of 340k faces, and
+# about 10 GB for the three biggest maps, so the per-face figure is set above the 340k-face point (the fit is
+# 18 KiB a face over 1.25 GiB), and the plan is never below the 2.75 GiB the small stock maps were planned for.
+_WORKER_FIXED_BYTES: Final = 5 * 1024**3 // 4
+_WORKER_BYTES_PER_FACE: Final = 18 * 1024
 _WORKER_BYTES: Final = 11 * 1024**3 // 4
 # On an accelerator the pool's workers share the device: each may hold this much of its memory, and all of them
 # together no more than the total, so the build fits beside a training run. One process keeps a single host thread
@@ -875,6 +879,11 @@ def physical_cores(sysfs: Path | None = None) -> int:
     return max(1, len(cores))
 
 
+def build_bytes(faces: int) -> int:
+    """The memory (bytes) a process is planned for when it builds the links of a map whose mesh has `faces`."""
+    return max(_WORKER_BYTES, _WORKER_FIXED_BYTES + _WORKER_BYTES_PER_FACE * faces)
+
+
 def worker_count(
     builds: int,
     memory_per_worker: int = _WORKER_BYTES,
@@ -1032,7 +1041,9 @@ def with_hull_links_many(
     # tell its memory, one process builds every map.
     device = device_bytes() if missing else None
     on_device = jax.default_backend() != "cpu"
-    most = worker_count(len(missing))
+    # The pool is planned for its biggest map, since the biggest maps run first and together.
+    biggest = max((build_bytes(len(sources[n][1].faces)) for n in missing), default=_WORKER_BYTES)
+    most = worker_count(len(missing), biggest)
     if on_device:
         most = 1 if device is None else min(most, min(_DEVICE_BUILD_BYTES, device) // _DEVICE_PROCESS_BYTES)
     workers = min(len(missing), processes or most)
@@ -1137,6 +1148,7 @@ __all__ = [
     "SCHEMA_NAME",
     "SCHEMA_VERSION",
     "blocked_links",
+    "build_bytes",
     "cut_off_gaps",
     "cut_off_stages",
     "hull_links_path",

@@ -300,7 +300,9 @@ def test_own_return_scores_only_the_stage_own_episodes_of_a_mixed_batch(tmp_path
     config = TrainConfig(hidden=8, rollout_episodes=8, episode_seconds=2.0, ppo_epochs=1)
     trainer = Trainer(tmp_path, config)
     state = trainer._initial()
-    own = Source(trainer.env)
+    # The own episodes pay path error on every step, so their return is never 0. The trainer's own weights pay
+    # outcomes only, which an untrained policy rarely earns in a 2 s episode.
+    own = Source(replace(trainer.env, reward_weights={"path_error": 0.1, "hit": 1.0}))
     silent = Source(replace(trainer.env, reward_weights={"path_error": 0.0, "hit": 0.0}))
     env_state, obs, steps = mix_episodes(own, [silent], 0.25, jax.random.key(1))
     assert steps is None

@@ -20,7 +20,6 @@ simulator and the input see the same perturbed stats.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from functools import cache
 from typing import Any, Final, NamedTuple
 
@@ -321,18 +320,6 @@ def class_members(group: str) -> tuple[str, ...]:
     if not members:
         raise ValueError(f"no drawable weapon of group {group!r}; the groups are {list(level0draw.GROUPS)}")
     return members
-
-
-def class_draws(key: jax.Array, batch: int, group: str) -> tuple[tuple[Any, Any], tuple[Any, Any]]:
-    """`draws`, with the learner's weapon drawn from the weapons of `group` alone, each as likely as another. The
-    factors and the target's draw are those of `draws` for the same key."""
-    own, target = draws(key, batch)
-    members = set(class_members(group))
-    chances = tuple(1.0 if w in members else 0.0 for w in pool().weapons)
-    only = replace(pool(), chances=chances)
-    keys = jax.random.split(key, batch)
-    index = jax.vmap(lambda k: level0draw.draw(jax.random.split(k)[0], only)[0])(keys)
-    return (index, own[1]), target
 
 
 def class_rack_seconds(group: str) -> float:

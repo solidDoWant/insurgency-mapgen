@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -654,7 +655,7 @@ def test_a_one_process_build_keeps_no_compiled_field_programs_after_each_map(tmp
     assert court.mesh is not None
     sources = {"yard_coop": (yard.sim, yard.mesh), "court_coop": (court.sim, court.mesh)}
     hullroutes.with_hull_links_many(sources, tmp_path, processes=1)
-    for program in (hullfield._sort_hits, hullfield._scan_layers):
+    for program in (hullfield._scan_layers,):
         assert program._cache_size() == 0  # type: ignore[attr-defined]
 
 
@@ -1013,3 +1014,51 @@ def test_walks_of_different_lengths_in_one_power_of_two_share_one_walk_program()
         passed = hullroutes.passable_links(grid, centers, [(0, 1), (1, 0)])
         assert passed.tolist() == [True, True]
     assert hullroutes._walk_links._cache_size() == 1  # type: ignore[attr-defined]
+
+
+def test_the_planned_memory_of_a_build_grows_with_the_mesh_and_covers_the_measured_peaks() -> None:
+    gib = 1 << 30
+    assert hullroutes.build_bytes(0) == 11 * gib // 4
+    assert hullroutes.build_bytes(1000) == 11 * gib // 4
+    # A map of 340k faces peaked at 7.3 GB; the three biggest, at about 10 GB.
+    assert hullroutes.build_bytes(340_000) >= 7.3e9
+    assert hullroutes.build_bytes(480_000) >= 10e9
+    assert hullroutes.build_bytes(480_000) > hullroutes.build_bytes(340_000)
+
+
+@pytest.mark.usefixtures("thirty_two_cpus")
+def test_the_default_pool_plans_few_workers_for_a_map_with_many_faces(tmp_path: Path) -> None:
+    gib = 1 << 30
+    folder = _limits(tmp_path, "max", "800000 100000", available=24 * gib)
+    big = hullroutes.build_bytes(480_000)
+    assert hullroutes.worker_count(100, big, folder, folder / "meminfo") == 2
+    assert hullroutes.worker_count(100, cgroup=folder, meminfo=folder / "meminfo") >= 8
+
+
+def test_the_hits_are_sorted_without_the_device() -> None:
+    # A rounded -0.0 and 0.0 are one height: the faces then order the two hits.
+    rays = np.zeros(2, np.int64)
+    faces = np.array([1, 0], np.int64)
+    steps = np.zeros(2, np.int64)
+    heights = np.array([-0.0004, 0.0004])
+    assert hullfield._hit_order(rays, faces, steps, heights).tolist() == [1, 0]
+
+
+def test_a_yard_builds_its_links_within_a_generous_time() -> None:
+    yard = _yard("yard_coop")
+    assert yard.mesh is not None
+    hullroutes.with_hull_links(yard.sim, yard.mesh)  # compiles the programs
+    start = time.perf_counter()
+    hullroutes.with_hull_links(yard.sim, yard.mesh)
+    assert time.perf_counter() - start < 20.0
+
+
+@pytest.mark.parametrize("name", ["yard_coop", "court_coop"])
+def test_the_hull_files_of_the_fixture_yards_equal_the_files_built_before_the_host_sort(
+    name: str, tmp_path: Path
+) -> None:
+    yard = _yard(name)
+    assert yard.mesh is not None
+    hullroutes.with_hull_links(yard.sim, yard.mesh, tmp_path)
+    stored = Path(__file__).parents[1] / "fixtures" / "hull_links" / f"{name}.simhull.json"
+    assert hull_links_path(tmp_path, name).read_bytes() == stored.read_bytes()

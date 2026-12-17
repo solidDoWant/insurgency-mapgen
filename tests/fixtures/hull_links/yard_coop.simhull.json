@@ -1,0 +1,62 @@
+{
+  "blocked": [
+    [
+      0,
+      5
+    ],
+    [
+      5,
+      0
+    ],
+    [
+      6,
+      5
+    ],
+    [
+      7,
+      12
+    ],
+    [
+      10,
+      5
+    ],
+    [
+      11,
+      12
+    ],
+    [
+      11,
+      16
+    ],
+    [
+      12,
+      7
+    ],
+    [
+      13,
+      12
+    ],
+    [
+      15,
+      16
+    ],
+    [
+      17,
+      12
+    ],
+    [
+      17,
+      16
+    ],
+    [
+      21,
+      16
+    ]
+  ],
+  "edges_sha256": "ebd84ddcdfa9094bb6ab149af06d2238f8ac043fac9f8bb867a5816d9bd7afcc",
+  "map": "yard_coop",
+  "mesh_sha256": "1d63fd032f3badb31b6782a42d6e7cce24a47f7e29552010e8b65a90951e95d4",
+  "nav_sha256": null,
+  "schema": "mapgen.sim.hull-links",
+  "version": 9
+}
