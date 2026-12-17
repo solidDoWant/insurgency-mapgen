@@ -259,8 +259,9 @@ def test_the_serve_flag_serves_and_ctrl_c_stops_it(folder: Path, monkeypatch: py
 
 
 def test_a_folder_with_many_replays_answers_every_request_within_a_second(
-    folder: Path, base_url: str, monkeypatch: pytest.MonkeyPatch
+    folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # No second server may watch this folder: its poller would rebuild after the files are added and count as a build.
     for number in range(1200):
         step = 10 + number % 12
         (folder / "replays" / f"step-{step:08d}.episode-{number:04d}.light.json").write_text("{}", encoding="utf-8")
