@@ -13,14 +13,15 @@ from mapgen.sim.regions import MESH_SUFFIX, write_mesh
 
 NAME = "synthetic_map"
 PROP_FACES = [False, False, False, True]  # the second half of the wall is a prop
+PLATFORM_HEIGHT = 100.0
 SEES = {0: [0, 1], 1: [0, 1], 2: [2, 3], 3: [2, 3]}
 
 
 def _area(i: int) -> SimArea:
     x, h = i * 100.0, 45.0
-    return SimArea(
-        i + 10, (x, 0.0, 0.0), 0, ((x - h, -h, 0.0), (x + h, -h, 0.0), (x + h, h, 0.0), (x - h, h, 0.0)), None
-    )
+    # The third area is a platform above the floor mesh, so the ladder up to it has a climb.
+    z = PLATFORM_HEIGHT if i == 2 else 0.0
+    return SimArea(i + 10, (x, 0.0, z), 0, ((x - h, -h, z), (x + h, -h, z), (x + h, h, z), (x - h, h, z)), None)
 
 
 def synthetic_map() -> SimMap:

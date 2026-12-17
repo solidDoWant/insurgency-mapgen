@@ -130,6 +130,52 @@ def area_bounds(area: SimArea) -> npt.NDArray[np.float64]:
     return np.concatenate([corners[:, :2].min(axis=0), corners[:, :2].max(axis=0)])
 
 
+# A ladder with less climb than this between its foot and its far end is no ladder (a step is 18 units).
+MIN_LADDER_CLIMB: Final = 18.0
+# The most a ladder's foot may stand from the height of its area's own surface at the foot: a step.
+LADDER_FOOT_REACH: Final = 18.0
+LADDER_TOO_SHORT: Final = "too_short"
+LADDER_OFF_FLOOR: Final = "foot_off_floor"
+
+
+def surface_at(area: SimArea, xy: npt.NDArray[np.float64]) -> float:
+    """The height of the area's own surface at `xy` (bilinear between its corners, clipped to its rectangle)."""
+    x0, y0, x1, y1 = area_bounds(area)
+    corners = np.array(area.corners, np.float64)
+    heights = [
+        float(corners[np.argmin(np.hypot(corners[:, 0] - x, corners[:, 1] - y)), 2])
+        for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+    ]
+    u = float(np.clip((xy[0] - x0) / max(x1 - x0, 1e-6), 0.0, 1.0))
+    v = float(np.clip((xy[1] - y0) / max(y1 - y0, 1e-6), 0.0, 1.0))
+    return heights[0] * (1 - u) * (1 - v) + heights[1] * u * (1 - v) + heights[2] * u * v + heights[3] * (1 - u) * v
+
+
+def floor_at(
+    bounds: npt.NDArray[np.floating[Any]],
+    grid: npt.NDArray[np.floating[Any]] | None,
+    xy: npt.NDArray[np.float64],
+    centre_z: float,
+) -> float:
+    """The floor height at `xy` of an area with rectangle `bounds`: bilinear over its SIGHT_GRID floor grid, or
+    `centre_z` without a grid."""
+    if grid is None:
+        return float(centre_z)
+    x0, y0, x1, y1 = (float(v) for v in bounds)
+    last = SIGHT_GRID - 1
+    u = float(np.clip((xy[0] - x0) / max(x1 - x0, 1e-3), 0.0, 1.0)) * last
+    v = float(np.clip((xy[1] - y0) / max(y1 - y0, 1e-3), 0.0, 1.0)) * last
+    i0, j0 = min(int(u), last - 1), min(int(v), last - 1)
+    fu, fv = u - i0, v - j0
+    g = np.asarray(grid, np.float64)
+    return float(
+        g[i0, j0] * (1 - fu) * (1 - fv)
+        + g[i0 + 1, j0] * fu * (1 - fv)
+        + g[i0, j0 + 1] * (1 - fu) * fv
+        + g[i0 + 1, j0 + 1] * fu * fv
+    )
+
+
 def grid_points(area: SimArea) -> npt.NDArray[np.float64]:
     """SIGHT_GRID x SIGHT_GRID points over the area's rectangle (x outer, y inner, ends included), on its floor."""
     x0, y0, x1, y1 = area_bounds(area)
@@ -195,8 +241,46 @@ class RegionSource:
         self._grid_sight: dict[tuple[int, int], npt.NDArray[np.bool_]] = {}
         self._floor_grid: dict[int, npt.NDArray[np.float64]] = {}
         self._link_floor: dict[tuple[int, int], npt.NDArray[np.float64]] = {}
-        self._graph = sim.graph("human")
+        self.ladder_defects: dict[tuple[int, int], str] = {}
+        self._graph = self._without_ladder_defects(sim.graph("human"))
         self._digest: str | None = None
+
+    def _find_ladder_defects(self, graph: nx.DiGraph[int]) -> dict[tuple[int, int], str]:
+        """The ladder edges of `graph` that no player can use, by (source, target) area ids, with the reason. A
+        ladder is climbed from its foot, the middle of the two areas' overlap clipped into the area it leaves, to
+        the same x and y on the floor of the area it reaches (the ends `level0tables.ladder_ends` gives). It is
+        no ladder when that climb is under `MIN_LADDER_CLIMB`, or when the foot is more than a step from the
+        height of the area's own surface there (a bot standing on the area cannot get on it)."""
+        by_id = {a.id: a for a in self.sim.areas}
+        found: dict[tuple[int, int], str] = {}
+        for a, b, data in sorted(graph.edges(data=True), key=lambda e: (e[0], e[1])):
+            if data.get("kind") != "ladder" or a not in by_id or b not in by_id:
+                continue
+            src, dst = by_id[a], by_id[b]
+            src_box, dst_box = area_bounds(src), area_bounds(dst)
+            middle = (np.maximum(src_box[:2], dst_box[:2]) + np.minimum(src_box[2:], dst_box[2:])) / 2
+            exit_xy = np.clip(middle, src_box[:2], src_box[2:])
+            entry_xy = np.clip(middle, dst_box[:2], dst_box[2:])
+            grid_a = self.floor_grid(a) if self.mesh is not None else None
+            grid_b = self.floor_grid(b) if self.mesh is not None else None
+            foot = floor_at(src_box, grid_a, exit_xy, src.center[2])
+            top = floor_at(dst_box, grid_b, entry_xy, dst.center[2])
+            if abs(top - foot) < MIN_LADDER_CLIMB:
+                found[(a, b)] = LADDER_TOO_SHORT
+            elif abs(foot - surface_at(src, exit_xy)) > LADDER_FOOT_REACH:
+                found[(a, b)] = LADDER_OFF_FLOOR
+        return found
+
+    def _without_ladder_defects(self, graph: nx.DiGraph[int]) -> nx.DiGraph[int]:
+        """`graph` without the ladder edges in `ladder_defects`, in both directions; the count is logged."""
+        self.ladder_defects = self._find_ladder_defects(graph)
+        bad = {p for edge in self.ladder_defects for p in (edge, edge[::-1])} & set(graph.edges)
+        if not bad:
+            return graph
+        pruned = graph.copy()
+        pruned.remove_edges_from(bad)
+        _LOG.warning("%s: left out %d ladder edges that cannot be climbed", self.sim.map_name, len(bad))
+        return pruned
 
     @property
     def digest(self) -> str:

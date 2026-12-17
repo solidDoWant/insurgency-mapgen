@@ -48,7 +48,7 @@ def _sim(*heights: tuple[float, float]) -> SimMap:
 def test_areas_on_the_floor_pass() -> None:
     report = check_export(_sim((100, 0), (200, 0), (300, 10)), CollisionMesh(*_floor(0.0)), {})
     assert report["schema"] == "sim_export_check"
-    assert report["version"] == 2
+    assert report["version"] == 3
     assert report["areas"] == 3
     assert {name: c["count"] for name, c in report["checks"].items()} == dict.fromkeys(export_check.CHECKS, 0)
     assert failures(report) == []
