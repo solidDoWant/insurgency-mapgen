@@ -104,6 +104,10 @@ LEFT_OUT_BRUSH_ENTITIES = frozenset(
         "func_illusionary",
         "func_ladder",
         "func_movelinear",
+        # A moving platform, left out like the other moving brushes.
+        "func_elevator",
+        # A hint for the nav mesh generator; players walk through it.
+        "func_nav_avoid",
         "func_occluder",
         "func_physbox",
         "func_precipitation",
