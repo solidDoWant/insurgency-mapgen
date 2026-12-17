@@ -521,3 +521,14 @@ def test_arriving_at_the_goal_by_any_path_pays_the_goal_and_ends_the_episode(
     assert bool(np.asarray(result.info.reached).all())
     assert bool(np.asarray(result.info.goal_done).all())
     assert (np.asarray(result.reward) > weights["goal"] - 1.0).all()
+
+
+def test_a_vertical_aim_episode_never_puts_the_target_on_the_bot(configs: Callable[[str], Level0Config]) -> None:
+    """On a map without a height difference the above and below kinds play as static ones; a target at the bot's own
+    position would be hit by any round whatever the aim error."""
+    config = configs("aim")
+    kinds = jnp.arange(BATCH) % len(aimexam.KINDS)
+    state, _ = aimexam.reset_kinds(jax.random.key(7), config, kinds)
+    position = np.asarray(state.motors.position)
+    gap = np.linalg.norm(position[:, 1] - position[:, 0], axis=1)
+    assert gap.min() > 1.0, np.nonzero(gap <= 1.0)[0]
