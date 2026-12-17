@@ -1,11 +1,33 @@
 """The unit tests a pull request runs: those that import a changed file."""
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from tests.ci import select_tests as st
+from tests.ci import sim_groups as sg
 from tests.ci import stage_closure as sc
+
+
+@pytest.fixture
+def nothing_paused(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The selector with nothing in tests/paused_model_tests.txt, for rules shown on a file that is paused now."""
+    caches = (st._paused_in, st._stage_tests_in, sc._shards)
+    monkeypatch.setattr(sg, "paused", lambda root=sc.ROOT: frozenset())
+    for cache in caches:
+        cache.cache_clear()
+    yield
+    for cache in caches:
+        cache.cache_clear()
+
+
+def test_a_paused_file_is_never_selected_even_when_it_changed() -> None:
+    paused = "tests/report/test_site.py"
+    assert st.is_paused(paused)
+    assert paused not in st.affected([paused, "tests/fixtures/synthetic_run/curriculum.json"])
+    assert "tests/sim/test_trainer.py" not in st.pull_request_plan(["tests/sim/test_trainer.py"])[0]
+    assert st.master_selection("sim-slow-2", ["src/mapgen/sim/curriculum.py"]) == []
 
 
 def test_a_change_to_a_module_selects_the_tests_that_import_it() -> None:
@@ -43,6 +65,7 @@ def test_tests_with_their_own_stage_are_never_selected() -> None:
     ]
 
 
+@pytest.mark.usefixtures("nothing_paused")
 def test_the_metric_help_test_runs_in_unit_when_an_exam_module_changes() -> None:
     assert "tests/sim/test_metric_help.py" in (st.affected(["src/mapgen/sim/curriculum.py"]) or [])
 
@@ -86,6 +109,7 @@ def test_a_changed_data_file_selects_the_tests_that_name_it() -> None:
     assert all(f.startswith("tests/") for f in selected)
 
 
+@pytest.mark.usefixtures("nothing_paused")
 def test_a_changed_fixture_selects_the_tests_that_name_its_folder() -> None:
     selected = st.affected(["tests/fixtures/synthetic_run/curriculum.json"])
     assert "tests/ci" in selected
@@ -238,6 +262,7 @@ def test_a_pull_request_runs_a_changed_test_file_first_and_leaves_the_rest_to_ma
     assert sorted(run + skipped) == sorted(full)
 
 
+@pytest.mark.usefixtures("nothing_paused")
 def test_a_pull_request_that_changes_the_trainer_runs_no_more_than_the_measured_time_allows() -> None:
     changed = ["docs/dev/sim-trainer.md", "src/mapgen/sim/trainer.py", "tests/sim/test_trainer.py"]
     run, skipped = st.pull_request_plan(changed)
@@ -256,6 +281,7 @@ def test_a_pull_request_never_runs_the_whole_curriculum_runs_even_when_that_file
     assert whole in sc.makefile_tests("SIM_PIPELINE_TESTS")
 
 
+@pytest.mark.usefixtures("nothing_paused")
 def test_a_pull_request_that_changes_the_curriculum_run_helpers_runs_only_light_tests() -> None:
     run, _skipped = st.pull_request_plan(["tests/sim/test_curriculum_run.py"])
     assert run[0] == "tests/sim/test_curriculum_run.py"

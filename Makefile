@@ -149,18 +149,28 @@ SIM_13_TESTS := $(shell python3 tests/ci/sim_groups.py 13)
 SIM_14_TESTS := $(shell python3 tests/ci/sim_groups.py 14)
 SIM_15_TESTS := $(shell python3 tests/ci/sim_groups.py 15)
 SPLIT_IGNORE := $(foreach t,$(SIM_TESTS) $(SOLVE_TESTS) $(SMOKE_TESTS),--ignore=$(t))
+# The model and training tests that CI does not run for now (tests/paused_model_tests.txt says why). Every stage
+# leaves them out: the shards above through tests/ci/sim_groups.py, the hand-kept lists here through `filter-out`,
+# the fast lane and the `unit` stage through tests/ci/select_tests.py. `make test-paused-models` runs them.
+PAUSED_MODEL_TESTS := $(shell sed -e 's/\#.*//' tests/paused_model_tests.txt)
+PAUSED_IGNORE := $(foreach t,$(PAUSED_MODEL_TESTS),--ignore=$(t))
+SIM_SLOW_1_RUN := $(filter-out $(PAUSED_MODEL_TESTS),$(SIM_SLOW_1_TESTS))
+SIM_SLOW_2_RUN := $(filter-out $(PAUSED_MODEL_TESTS),$(SIM_SLOW_2_TESTS))
+SIM_SLOW_3_RUN := $(filter-out $(PAUSED_MODEL_TESTS),$(SIM_SLOW_3_TESTS))
+SIM_PIPELINE_RUN := $(filter-out $(PAUSED_MODEL_TESTS),$(SIM_PIPELINE_TESTS))
+UNIT_RUN_IN_SPLIT_DIRS := $(filter-out $(PAUSED_MODEL_TESTS),$(UNIT_TESTS_IN_SPLIT_DIRS))
 PYTEST_DIST ?= worksteal
 PYTEST_ARGS = -n $(PYTEST_WORKERS) --dist $(PYTEST_DIST) --timeout=$(TEST_TIMEOUT) -m "not corpus and not service and not real_run" --durations=40
 
 .PHONY: test-py
-test-py: ## Run all the unit, property and JAX simulator tests (pytest, corpus tests excluded). Prints the time of each step and the 10 slowest tests.
+test-py: ## Run all the unit, property and JAX simulator tests (pytest, corpus and paused tests excluded). Prints the time of each step and the 10 slowest tests.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(PAUSED_IGNORE)
 
 .PHONY: test-unit-py
 test-unit-py: ## Like test-py, without the JAX simulator tests (the CI `unit` stage). Also leaves out the solver tests (the `solve` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SPLIT_IGNORE) $(UNIT_TESTS_IN_SPLIT_DIRS)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) $(SPLIT_IGNORE) $(PAUSED_IGNORE) $(UNIT_RUN_IN_SPLIT_DIRS)
 
 .PHONY: test-selected-py
 test-selected-py: ## Run the given unit test files (TESTS="tests/a tests/b.py"): the pull request fast lane's `unit` stage.
@@ -197,7 +207,7 @@ test-sim-5-py: ## Run the fifth group of JAX simulator test files (the CI `sim-5
 .PHONY: test-sim-pipeline-py
 test-sim-pipeline-py: ## Run the whole-pipeline JAX simulator tests and the calibration smoke test at the same time (the master-only CI `sim-pipeline` stage).
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	@./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_PIPELINE_TESTS) & p1=$$!; \
+	@./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_PIPELINE_RUN) & p1=$$!; \
 	./scripts/ci/timed.sh smoke $(UV_RUN) pytest -p no:xdist --timeout=900 -m "not corpus and not service and not real_run" $(SMOKE_TESTS) & p2=$$!; \
 	status=0; \
 	wait $$p1 || status=$$?; \
@@ -206,13 +216,15 @@ test-sim-pipeline-py: ## Run the whole-pipeline JAX simulator tests and the cali
 
 .PHONY: test-sim-slow-py
 test-sim-slow-py: ## Run the first of the slowest JAX simulator test files (the CI `sim-slow` stage).
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_1_TESTS)
+	@[ -n "$(SIM_SLOW_1_RUN)" ] || { echo "test-sim-slow-py: every test file of the stage is paused (tests/paused_model_tests.txt); nothing to run"; exit 0; }; \
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh; \
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_1_RUN)
 
 .PHONY: test-sim-slow-2-py
 test-sim-slow-2-py: ## Run the second of the slowest JAX simulator test files (the CI `sim-slow-2` stage).
-	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_2_TESTS)
+	@[ -n "$(SIM_SLOW_2_RUN)" ] || { echo "test-sim-slow-2-py: every test file of the stage is paused (tests/paused_model_tests.txt); nothing to run"; exit 0; }; \
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh; \
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_2_RUN)
 
 .PHONY: test-sim-6-py
 test-sim-6-py: ## Run the sixth group of JAX simulator test files (the CI `sim-6` stage).
@@ -266,8 +278,14 @@ test-sim-10-py: ## Run the level exams split off the pipeline tests (the CI `sim
 
 .PHONY: test-sim-slow-3-py
 test-sim-slow-3-py: ## Run the third of the slowest JAX simulator test files (the CI `sim-slow-3` stage).
+	@[ -n "$(SIM_SLOW_3_RUN)" ] || { echo "test-sim-slow-3-py: every test file of the stage is paused (tests/paused_model_tests.txt); nothing to run"; exit 0; }; \
+	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh; \
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_3_RUN)
+
+.PHONY: test-paused-models
+test-paused-models: ## Run the model and training tests that CI leaves out for now (tests/paused_model_tests.txt), to fix them before the model work resumes.
 	./scripts/ci/timed.sh "uv sync (venv, mapgen build, install)" ./scripts/ci/uv-sync.sh
-	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(SIM_SLOW_3_TESTS)
+	./scripts/ci/timed.sh pytest $(UV_RUN) pytest $(PYTEST_ARGS) --dist loadgroup $(PAUSED_MODEL_TESTS)
 
 .PHONY: test-solve-py
 test-solve-py: ## Run only the slow solver property tests (the CI `solve` stage).

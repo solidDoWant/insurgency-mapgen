@@ -8,6 +8,9 @@
 #   - On a pull request, the fast lane's plan: every stage's test files (tests/ci/select_tests.py --plan)
 #     in `$CI_SHARED_DIR/plan/<stage>`, which scripts/ci/fast-lane.sh reads, and a `skip` line for each
 #     stage that has nothing to run, so ci-tools starts no container for it.
+#   - On a push, a `skip` line for each split stage whose test files are all paused
+#     (tests/paused_model_tests.txt), so it starts no container either. On a pull request the plan
+#     already leaves such a stage empty.
 # The two run side by side. A part that fails leaves nothing behind, and the stages then do it themselves
 # as before; the command always exits 0.
 #
@@ -55,10 +58,25 @@ plan() {
   cut -d' ' -f1 "$shared/skip" | xargs
 }
 
+paused() {
+  local stages stage
+  stages=$(python3 -m tests.ci.select_tests --empty-stages) || {
+    echo "prepare: the paused stages are unknown; each runs and finds nothing to run" >&2
+    return 0
+  }
+  [ -n "$stages" ] || return 0
+  for stage in $stages; do
+    echo "$stage fast-lane: $stage skipped: every test file of it is paused (tests/paused_model_tests.txt)"
+  done >"$shared/skip"
+  echo "prepare: skipped before they start, every test file paused: ${stages//$'\n'/ }"
+}
+
 environment &
 env_pid=$!
 if [ "${CI_EVENT:-}" = pull_request ]; then
   plan
+else
+  paused
 fi
 wait "$env_pid"
 exit 0

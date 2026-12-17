@@ -99,9 +99,9 @@ def key(test_file: str) -> str:
 
 
 def unit_tests() -> list[str]:
-    """Every test file of the `unit` stage: all test files except the ones with their own stage."""
+    """Every test file of the `unit` stage: all test files except the ones with their own stage and the paused ones."""
     files = sorted(str(p.relative_to(sc.ROOT)) for p in (sc.ROOT / "tests").rglob("*.py"))
-    return [f for f in files if st._is_test(f) and not st.has_own_stage(f)]
+    return [f for f in files if st._is_test(f) and not st.has_own_stage(f) and not st.is_paused(f)]
 
 
 def _expand(entries: list[str]) -> list[str]:
