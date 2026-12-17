@@ -5,6 +5,8 @@ import json
 import os
 import pathlib
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,43 @@ SCRIPT = pathlib.Path(__file__).resolve().parent / "memory-gate.sh"
 
 # Each fake stage logs its start and end with a timestamp-free counter, so the order is exact.
 BODY = 'echo "start $0" >>"$LOG"; sleep "${NAP:-1}"; echo "end $0" >>"$LOG"'
+
+
+def descendants(pid: int) -> list[int]:
+    """The processes below `pid` (children, their children, ...), read from /proc."""
+    parents: dict[int, list[int]] = {}
+    for stat in pathlib.Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = stat.read_text().rsplit(")", 1)[1].split()
+        except OSError:
+            continue
+        parents.setdefault(int(fields[1]), []).append(int(stat.parent.name))
+    found, todo = [], [pid]
+    while todo:
+        for child in parents.get(todo.pop(), []):
+            found.append(child)
+            todo.append(child)
+    return found
+
+
+def alive(pid: int) -> bool:
+    """True while `pid` runs (a zombie, ended but not yet reaped, counts as ended)."""
+    try:
+        return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def stop(process: subprocess.Popen[str]) -> None:
+    """Kill a gate and every process below it (its heartbeat and its command), then reap it. A test that
+    fails or times out would otherwise leave them running, holding the output of the stage that runs the tests."""
+    running = [process.pid, *descendants(process.pid)] if process.poll() is None else []
+    for pid in running:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    process.communicate(timeout=30)
 
 
 class MemoryGate(unittest.TestCase):
@@ -39,9 +78,11 @@ class MemoryGate(unittest.TestCase):
             "MEMORY_GATE_FIRST": "unit",
             "LOG": str(self.log),
         }
-        return subprocess.Popen(
+        process = subprocess.Popen(
             [str(SCRIPT), label, "sh", "-c", BODY, label], env=env, stderr=subprocess.PIPE, text=True
         )
+        self.addCleanup(stop, process)
+        return process
 
     def events(self) -> list[str]:
         return self.log.read_text().split("\n")[:-1]
@@ -147,6 +188,69 @@ class MemoryGate(unittest.TestCase):
         (gate / "run.zzz").unlink()
         new.communicate(timeout=60)
         self.assertEqual(self.events(), ["start new", "end new"])
+
+    def wait_registered(self, process: subprocess.Popen[str], label: str) -> None:
+        registered = self.dir / "gate" / f"run.{label}"
+        deadline = time.monotonic() + 30
+        while not registered.exists():
+            self.assertIsNone(process.poll())
+            self.assertLess(time.monotonic(), deadline, f"{label} never registered")
+            time.sleep(0.05)
+
+    def test_a_killed_gate_leaves_no_heartbeat(self) -> None:
+        # A hang guard's KILL skips the gate's EXIT trap; the heartbeat must still end on its own.
+        os.environ["NAP"] = "60"
+        try:
+            gate = self.launch("killed", 100, settle="0")
+        finally:
+            del os.environ["NAP"]
+        self.wait_registered(gate, "killed")
+        heartbeat = [
+            pid
+            for pid in descendants(gate.pid)
+            if alive(pid)
+            and pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()
+            == pathlib.Path(f"/proc/{gate.pid}/cmdline").read_bytes()
+        ]
+        self.assertEqual(len(heartbeat), 1, "the gate has one heartbeat subshell")
+        # The gate and its command are killed, as a hang guard kills them; the heartbeat has to notice.
+        spared = {heartbeat[0], *descendants(heartbeat[0])}
+        for pid in [gate.pid, *descendants(gate.pid)]:
+            if pid not in spared:
+                os.kill(pid, signal.SIGKILL)
+        gate.wait(timeout=30)
+        deadline = time.monotonic() + 15
+        try:
+            while alive(heartbeat[0]):
+                self.assertLess(time.monotonic(), deadline, "the heartbeat outlived its killed gate")
+                time.sleep(0.1)
+        finally:
+            for pid in [heartbeat[0], *descendants(heartbeat[0])]:
+                if alive(pid):
+                    os.kill(pid, signal.SIGKILL)
+
+    def test_the_gate_output_ends_when_its_command_ends(self) -> None:
+        # Nothing the gate leaves behind may hold its output open: a caller reading it to the end would wait.
+        os.environ["NAP"] = "0"
+        try:
+            start = time.monotonic()
+            gate = self.launch("quick", 100, settle="0")
+        finally:
+            del os.environ["NAP"]
+        gate.communicate(timeout=60)
+        # The heartbeat sleeps 5 s at a time; its sleep used to hold the output that long.
+        self.assertLess(time.monotonic() - start, 4.5)
+
+    def test_a_waiting_gate_stops_waiting_when_its_directory_goes(self) -> None:
+        gate_dir = self.dir / "gate"
+        gate_dir.mkdir()
+        (gate_dir / "run.big").write_text("700\n")
+        waiting = self.launch("waiting", 400, settle="0")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            waiting.wait(timeout=2)
+        shutil.rmtree(gate_dir)
+        _, err = waiting.communicate(timeout=30)
+        self.assertIn("::: memory gate: waiting starts ungated", err)
 
     def test_keeps_the_exit_status_of_the_command(self) -> None:
         env = {

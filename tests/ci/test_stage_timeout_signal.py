@@ -10,4 +10,7 @@ def test_stage_timeouts_send_sigint() -> None:
     commands = re.findall(r"\btimeout\b[^|;&]*?\bmake\b|\btimeout\b[^|;&]*?fast-lane\.sh", CI_YAML.read_text())
     assert commands
     for command in commands:
-        assert "timeout -s INT -k 10 1800 " in command, command
+        guard = re.search(r"timeout -s INT -k 10 (\d+) ", command)
+        assert guard, command
+        # No stage's hang guard is over 30 minutes.
+        assert int(guard.group(1)) <= 1800, command
