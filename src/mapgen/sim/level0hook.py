@@ -91,6 +91,7 @@ from mapgen.sim.level0order import (
     same_primitive,
     to_intents,
 )
+from mapgen.sim.level0orderinput import with_area_move_point
 from mapgen.sim.policy import TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
@@ -620,7 +621,7 @@ class Level0Hook:
         p = self._players
         positions = core["positions"]
         mine = self._renew(mine, core["respawns"][p], positions[p])
-        orders = self._orders(state, own)
+        orders = self._with_move_points(batch, self._orders(state, own))
         orders, queue = jax.vmap(delayed_order)(mine["queue"], orders)
         motors: MotorState = mine["motor"]._replace(position=positions[p])
         ammo = core["ammo_estimate"][p] if "ammo_estimate" in core else jnp.zeros(p.shape[0], jnp.float32)
@@ -761,6 +762,12 @@ class Level0Hook:
         ends = jnp.where(joins.any(axis=-1)[:, None, None], batch._points[edge][:, 1:3], jnp.nan)
         has_next = there_hit.any(axis=-1) & (here != there)
         return jax.vmap(next_link_input)(positions, centers[here], centers[there], ends, has_next)
+
+    def _with_move_points(self, batch: JaxBatch, orders: Order) -> Order:
+        """`orders` as level 0 reads them: level 0 trained on orders with a move point, so an area order gets the
+        point of that area's centre."""
+        at = (self.policies._ids[None, :] == orders.move_to[:, None]) & (orders.move_to[:, None] >= 0)
+        return with_area_move_point(orders, batch._centers[jnp.argmax(at, axis=-1)], at.any(axis=-1))
 
     def _route_inputs(self, inputs: Level0Input, batch: JaxBatch, positions: Any, orders: Any) -> Level0Input:
         """`inputs` with what the learners' routes give: the next link of each order's move area (with ladders on)

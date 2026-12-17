@@ -41,6 +41,7 @@ from mapgen.sim.level0hook import (
 )
 from mapgen.sim.level0io import GAUSSIAN, lookahead_input
 from mapgen.sim.level0order import CHANGED, DRAW_SECONDS, PICKUP_NONE, ROW_WIDTH, Order, order_from_intents, to_intents
+from mapgen.sim.level0orderinput import with_area_move_point
 from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1EnvError, level1_envs
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
@@ -732,3 +733,57 @@ def test_the_hook_ray_ring_equals_the_ring_level0_casts_on_the_same_field(step: 
     # Level 0 reads the field as packed heights (a quarter unit apart); the hook reads it whole.
     np.testing.assert_allclose(ring, cast, atol=0.01)
     assert (cast[..., 0] < 1.0).any()
+
+
+def _east_when_it_has_a_move_point(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
+    """A level 0 that walks east only when its order carries a move point, as one trained on move points does."""
+    del params
+    out = to_intents(order)._replace(
+        move_to=jnp.int32(-1),
+        has_move_point=jnp.bool_(True),
+        move_point=jnp.where(order.has_move_point, own.position + jnp.asarray([2000.0, 0.0, 0.0]), own.position),
+        speed=jnp.float32(RUN_SPEED),
+    )
+    return out, carry
+
+
+def test_an_area_order_reaches_a_learned_level0_with_a_move_point() -> None:
+    plug = Level0Plug(_east_when_it_has_a_move_point)
+    env = Level1Env(
+        _region_map(),
+        _config(1, opponents="shooting", bullet_damage=True),
+        3,
+        explosive_tables=_tables(),
+        level0=plug,
+        hull_field=_fixture_field(),
+    )
+    start = _learner_xy(env)
+    for _ in range(8):
+        env.step(no_action_batch(env))
+    assert (np.abs(_learner_xy(env) - start) > 1.0).any()
+
+
+def _area_order(move_to: int, has_point: bool, point: float = 0.0) -> Order:
+    return _order()._replace(
+        move_to=jnp.int32(move_to),
+        has_move_point=jnp.bool_(has_point),
+        move_point=jnp.asarray([point, 0.0, 0.0], jnp.float32),
+    )
+
+
+@pytest.mark.parametrize(
+    ("move_to", "has_point", "found", "expect_has", "expect_x"),
+    [
+        (4, False, True, True, 70.0),  # an area order gets the area's centre
+        (4, True, True, True, 5.0),  # an order with its own point keeps it
+        (-1, False, False, False, 0.0),  # no move at all stays without a point
+        (4, False, False, False, 0.0),  # an unknown area gives no point
+    ],
+)
+def test_the_move_point_of_an_area_order_is_the_area_centre(
+    move_to: int, has_point: bool, found: bool, expect_has: bool, expect_x: float
+) -> None:
+    center = jnp.asarray([70.0, 0.0, 0.0], jnp.float32)
+    out = with_area_move_point(_area_order(move_to, has_point, 5.0 if has_point else 0.0), center, jnp.asarray(found))
+    assert bool(out.has_move_point) is expect_has
+    assert float(out.move_point[0]) == expect_x
