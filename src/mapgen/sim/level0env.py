@@ -3889,10 +3889,14 @@ MOUNT_COSINE: Final = 0.5
 
 
 def ladder_faces(state: Level0State, here: jax.Array, far: jax.Array, centers: jax.Array) -> jax.Array:
+    """`ladder_face_directions` on one episode's map."""
+    return ladder_face_directions(state.bounds[state.map_id], here, far, centers)
+
+
+def ladder_face_directions(bounds: jax.Array, here: jax.Array, far: jax.Array, centers: jax.Array) -> jax.Array:
     """The horizontal unit direction into the face of each ladder of area `here` (its neighbour slots `far`): the
     axis along which the two areas' rectangles are apart (the nav ladder's face is on that border), pointing to the
     far area. An area without a rectangle, or a zero gap on both axes, falls back to the centre-to-centre direction."""
-    bounds = state.bounds[state.map_id]
     src, dst = bounds[here][None, :], bounds[jnp.maximum(far, 0)]
     gap_x = jnp.maximum(src[:, 0] - dst[:, 2], dst[:, 0] - src[:, 2])
     gap_y = jnp.maximum(src[:, 1] - dst[:, 3], dst[:, 1] - src[:, 3])
@@ -3913,6 +3917,19 @@ def ladder_faces(state: Level0State, here: jax.Array, far: jax.Array, centers: j
     return out
 
 
+class EpisodeLadders(NamedTuple):
+    """The ladders of one map as `climb_on_ladders` reads them: `ends` A x D x 2 x 3 (each area's ladder slots:
+    foot and top, NaN for an unused slot), `links` A x D (the area at each slot's other end), `bounds` A x 4,
+    `centers` A x 3, `area_count` (the areas in use) and `dt` (the step in seconds)."""
+
+    ends: jax.Array
+    links: jax.Array
+    bounds: jax.Array
+    centers: jax.Array
+    area_count: jax.Array
+    dt: Any
+
+
 def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
     state: Level0State,
     positions: jax.Array,
@@ -3921,8 +3938,30 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
     ahead: jax.Array,
     crouched: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """One episode's bots (2 x 3 `positions`, where the mover put them this step) with the ladders applied, and
-    their new `climb_link` and `climb_time`.
+    """`climb_on_ladders` on one episode's ladders and its two bots' `climb_link` and `climb_time`."""
+    ladders = EpisodeLadders(
+        state.ladder_ends[state.map_id],
+        state.links[state.map_id],
+        state.bounds[state.map_id],
+        episode_centers(state),
+        state.area_count,
+        state.dt,
+    )
+    return climb_on_ladders(ladders, positions, heading, going, ahead, crouched, state.climb_link, state.climb_time)
+
+
+def climb_on_ladders(  # noqa: PLR0917 - mapped over the bots by position
+    state: EpisodeLadders,
+    positions: jax.Array,
+    heading: jax.Array,
+    going: jax.Array,
+    ahead: jax.Array,
+    crouched: jax.Array,
+    climb_link: jax.Array,
+    climb_time: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """The bots (N x 3 `positions`, where the mover put them this step) with the ladders of one map (`state`)
+    applied, and their new `climb_link` and `climb_time`.
 
     A bot not on a ladder mounts a ladder link of its area when it is within `LADDER_REACH` of the link's foot (in
     x and y, and less than a stair step above or below it) and heads (`going`) for a point (`heading`) in the
@@ -3933,10 +3972,10 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
     bot mounts only by heading for the far area. It then stands at the foot for the mount time, moves straight up
     or down at `LADDER_SPEED`, stands at the far end for the dismount time, and steps off there: the next step the
     motor moves it from the far end. The step it steps off counts the time it has been on the ladder."""
-    ends = state.ladder_ends[state.map_id]  # A x D x 2 x 3
-    links = state.links[state.map_id]
+    ends = state.ends  # A x D x 2 x 3
+    links = state.links
     degree = links.shape[1]
-    centers, count = episode_centers(state), state.area_count
+    centers, count = state.centers, state.area_count
     flat_ends = ends.reshape(-1, 2, 3)
 
     def one(  # noqa: PLR0917 - mapped over the bots by position
@@ -3956,7 +3995,7 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
         # The ladder's far area: the bot heads for it (its move point is nearest to it), or its route takes it
         # there and it moves into the ladder, on the near side of the foot, as the game mounts it.
         far = links[here]
-        face = ladder_faces(state, here, far, centers)
+        face = ladder_face_directions(state.bounds, here, far, centers)
         heading_xy = (point - position)[:2]
         along = face @ heading_xy
         facing = along >= MOUNT_COSINE * jnp.linalg.norm(heading_xy)
@@ -3979,7 +4018,7 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
         return new_position, jnp.where(off, -1, link).astype(jnp.int32), steps
 
     result: tuple[jax.Array, jax.Array, jax.Array] = jax.vmap(one)(
-        positions, heading, going, state.climb_link, state.climb_time, ahead, crouched
+        positions, heading, going, climb_link, climb_time, ahead, crouched
     )
     return result
 

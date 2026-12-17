@@ -130,7 +130,6 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
 WALK_BY_EDGES = "level 2 walks the nav edges at fixed timings: no hull, no motor, no stairs"
 FALL_AT_ONCE = "the fall lands in one tick instead of falling for the time the height takes"
-NO_LADDER_MOUNT = "a bot the motor drives has no ladder mount, so it walks into the wall under the ladder"
 WHOLE_HIT_ARMOUR = "the armour factor is one mean for the whole hit, not the factor of the hit group"
 NO_HITBOX_DAMAGE = "level 2 kills by a chance per round: no hitbox, no health taken by a shot"
 DISAGREE: dict[tuple[str, Level], str] = {
@@ -140,8 +139,6 @@ DISAGREE: dict[tuple[str, Level], str] = {
     ("drop_damage", "level2"): "level 2 charges no fall damage on a drop edge",
     ("drop_landing_steps", "level1"): FALL_AT_ONCE,
     ("drop_landing_steps", "level2"): FALL_AT_ONCE,
-    ("ladder_height", "level1"): NO_LADDER_MOUNT,
-    ("ladder_climb_steps", "level1"): NO_LADDER_MOUNT,
     (
         "ladder_climb_steps",
         "level2",
