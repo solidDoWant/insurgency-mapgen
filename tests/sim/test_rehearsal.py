@@ -289,6 +289,34 @@ def test_stages_with_different_gun_modes_stack_with_the_mixing_stage_gun_tables(
     assert np.asarray(state.gun_unlimited).tolist() == [True] * 8
 
 
+def test_a_gunless_stage_rehearsed_with_a_drawn_weapon_is_sized_as_it_is_drawn() -> None:
+    # The movement part is drawn with the aim stage's gun, which with the weapon draw adds the rack time: its
+    # route points and steps are those of the drawn configuration, not of the movement stage's own.
+    loadout = {"target_health": True, "episode_loadout": True, "weapon_draw": True}
+    own = Source(_config(AIM_WEIGHTS, guns="aim", **loadout))
+    movement = Source(_config(MOVEMENT_WEIGHTS, seconds=3.0, **loadout))
+    drawn = replace(movement.config, guns="aim")
+    points = level0env.route_points(drawn)
+    assert points > level0env.route_points(movement.config)
+    assert drawn.steps > max(movement.config.steps, own.config.steps)
+    state, obs, steps = mix_episodes(own, [movement], 0.25, jax.random.key(3))
+    assert steps == drawn.steps
+    assert np.asarray(state.steps).tolist() == [own.config.steps] * 6 + [drawn.steps] * 2
+    assert rollout_parts(own, [movement], 0.25) == ((6, own.config.steps), (2, drawn.steps))
+    # Every episode carries its drawn loadout and gun.
+    for leaf in (state.loadout_ammo, state.loadout_armour, state.loadout_weapon, state.drawn_gun_table, obs.own_weapon):
+        assert leaf is not None
+        assert jax.tree.leaves(leaf)[0].shape[0] == 8
+    # Every per-episode array (the route, the buffers, the loadout) and the observation have the shapes of an
+    # ordinary batch of the stage with the drawn movement's route points.
+    plain, plain_obs = own.draw_episodes(jax.random.key(4), replace(own.config, min_route_points=points))
+    for name in Level0State._fields:
+        if name not in level0env.SHARED_FIELDS:
+            mixed_shapes = [leaf.shape for leaf in jax.tree.leaves(getattr(state, name))]
+            assert mixed_shapes == [leaf.shape for leaf in jax.tree.leaves(getattr(plain, name))], name
+    assert [leaf.shape for leaf in jax.tree.leaves(obs)] == [leaf.shape for leaf in jax.tree.leaves(plain_obs)]
+
+
 def test_stages_that_play_different_gun_tables_do_not_mix() -> None:
     own = Source(_config(AIM_WEIGHTS, guns="aim", weapon="weapon_m4a1"))
     other = Source(_config(MOVEMENT_WEIGHTS, guns="aim", weapon="weapon_m249"))
