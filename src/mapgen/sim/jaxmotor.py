@@ -547,6 +547,15 @@ def _wrap(angle: jax.Array) -> jax.Array:
     return (angle + 180.0) % 360.0 - 180.0
 
 
+# The game clamps the view pitch to this many degrees up or down.
+MAX_VIEW_PITCH: Final = 89.0
+
+
+def clamp_view(yaw: Any, pitch: Any) -> tuple[jax.Array, jax.Array]:
+    """The view as the game keeps it: yaw wrapped to [-180, 180) and pitch clamped to +-`MAX_VIEW_PITCH`."""
+    return _wrap(jnp.asarray(yaw)), jnp.clip(jnp.asarray(pitch), -MAX_VIEW_PITCH, MAX_VIEW_PITCH)
+
+
 def lagged_point(times: Any, points: Any, when: Any) -> jax.Array:
     """The position at time `when` from samples newest first (`times` NaN where empty), as
     `mapgen.sim.kinematics.lagged_point`: interpolated between the samples around `when`, the newest if
@@ -793,6 +802,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
         moved = jnp.any(new != pos)
         face_path = (intent.primitive == PIE_CORNER) & (kind == AIM_NONE)
         yaw = jnp.where(face_path, jnp.where(moved, path_yaw, state.yaw), yaw)
+        yaw, pitch = clamp_view(yaw, pitch)
     else:
         # The bot turns its own view, within the turn limit of its state; it holds still while it reacts to a
         # new target. The target's error goes on the bullets, not on the view.
@@ -800,8 +810,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
         change = jnp.clip(jnp.asarray(intent.view_change, jnp.float32), -limit, limit)
         reacting = (kind != AIM_NONE) & ~turning
         change = jnp.where(reacting, 0.0, change)
-        yaw = state.yaw + change[0]
-        pitch = state.pitch + change[1]
+        yaw, pitch = clamp_view(state.yaw + change[0], state.pitch + change[1])
         on_target = turning & _any_pellet_on_target(
             lambda b: (
                 hit_box_offset(_wrap(yaw_t - (yaw + error[0] + b[0])), pitch_t - (pitch + error[1] + b[1]), distance)
