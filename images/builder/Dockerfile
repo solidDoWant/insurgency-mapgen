@@ -34,6 +34,9 @@ retry apt-get update
 # High CVEs, and nothing else updates the base image's own packages.
 retry apt-get upgrade -y --no-install-recommends --download-only
 apt-get upgrade -y --no-install-recommends
+# The shadow packages (login, passwd) carry a High CVE that the fixed version closes. A cached
+# layer from before the fix would keep the old ones, so name them: editing this line rebuilds the layer.
+apt-get install -y --no-install-recommends --only-upgrade login passwd
 retry apt-get install -y --no-install-recommends --download-only "${pkgs[@]}"
 apt-get install -y --no-install-recommends "${pkgs[@]}"
 apt-get clean
