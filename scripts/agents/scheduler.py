@@ -183,7 +183,7 @@ DEFAULT_CONFIG = {
     # Reports slow master stages in one ci-health issue (stage_watch.py, docs/dev/ci-guard.md). It only reports.
     "stage_watch": {"enabled": True, "every_s": 600, "commits": 100, "fetch_per_step": 30},
     # Cancels superseded master push runs that wait or hang (run_cancel.py, docs/dev/ci-guard.md).
-    "run_cancel": {"enabled": True, "every_s": 300, "commits": 10},
+    "run_cancel": {"enabled": True, "every_s": 120, "commits": 15},
     # A worker that handed back `wait-pr` on its own PR after a failed check is not started again for the same
     # failure (same head, same failed check runs) until this many seconds pass.
     "wait_own_pr_s": 1800,
