@@ -209,7 +209,7 @@ GROUPS = ("rifle", "bolt", "shotgun", "smg", "lmg")
 
 def _class_group(index: int) -> str:
     doc = weapon_stats.load()
-    return level0draw.group_of(doc["weapons"][level0weapons.pool().weapons[index]]["class"])
+    return level0draw.group_of(doc["weapons"][level0weapons.pool().weapon_at(index)]["class"])
 
 
 def _run_classes(env: Any) -> dict[str, Any]:
@@ -274,7 +274,7 @@ def test_every_episode_of_a_class_exam_plays_a_weapon_of_that_class() -> None:
         assert drawn is not None
         seen = np.asarray(drawn[0][0]).tolist()
         assert {_class_group(i) for i in seen} == {group}
-        assert set(seen) <= {level0weapons.pool().weapons.index(w) for w in level0weapons.class_members(group)}
+        assert {level0weapons.pool().weapon_at(i) for i in seen} <= set(level0weapons.class_members(group))
 
 
 def test_a_class_exam_keeps_the_factors_and_the_targets_draw_of_the_training_draw() -> None:
