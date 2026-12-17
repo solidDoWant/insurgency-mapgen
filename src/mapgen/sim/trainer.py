@@ -1345,6 +1345,7 @@ def level0_net(c: TrainConfig) -> Level0Net:
             + LOOKAHEAD_FEATURES
             + (NEXT_LINK_FEATURES if c.ladder_training else 0)
             + (LOADOUT_FEATURES if c.episode_loadout else 0)
+            + (ARMOUR_FEATURES if c.armour_seen else 0)
             if c.orders
             else (SENSE_FEATURES if c.senses else 0)
             + (WEAPON_FEATURES if c.weapon_lowering else 0)

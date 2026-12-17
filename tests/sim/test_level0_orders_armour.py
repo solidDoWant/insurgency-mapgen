@@ -57,3 +57,20 @@ def test_the_orders_input_reads_unknown_for_a_target_behind_a_wall_even_after_a_
     own = _orders_input(hidden)
     assert (np.asarray(own.armour_seen) == 0.0).all()
     assert (np.asarray(_remembered(hidden)) == level0loadout.NOT_SEEN).all()
+
+
+def test_the_conv_ring_net_of_an_orders_run_with_the_armour_input_cuts_the_ring_where_the_input_has_it() -> None:
+    rays = 8
+    config = TrainConfig(
+        orders=True, episode_loadout=True, armour_seen=True, ring_encoder="conv", rays=rays, hidden=8, depth=1
+    )
+    net = trainer.level0_net(config)
+    params = trainer.initial_params(net, config)
+    assert params is not None
+    width = 3 * rays + trainer.feature_count(orders=True, episode_loadout=True, armour_seen=True)
+    x = jnp.arange(width, dtype=jnp.float32)
+    rest, ring = trainer.split_ring(x, rays, net.after_rays)
+    first = level0io.OWN_FEATURES
+    runs = np.asarray(x[first : first + 3 * rays]).reshape(3, rays).T
+    assert np.asarray(ring).tolist() == runs.tolist()
+    assert rest.shape[-1] == width - 3 * rays
