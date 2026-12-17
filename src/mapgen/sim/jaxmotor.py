@@ -41,7 +41,7 @@ from typing import Any, Final, NamedTuple
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim import jaxcache, settings, turning
+from mapgen.sim import jaxcache, settings, turning, weightmotion
 from mapgen.sim.flash import GOLDEN_FILE
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.kinematics import (
@@ -313,6 +313,11 @@ class MotorState(NamedTuple):
     # 2: the hit group (an index into `bullet_damage.HIT_GROUPS`, `bullet_hits.MISS` for none) and the health points
     # that the round of the step takes, 0 when no round left; None for a bot without a hit model.
     landing: Any = None
+    # With the weight-motion switch (None without it, so the walk is as before): the bot's ground speed in units a
+    # second, and its (acceleration, deceleration, friction) at the weight it carries (`mapgen.sim.weightmotion`). The
+    # walk then covers the distance that the speed gives over the step, and a bot with no goal coasts to a stop.
+    ground_speed: Any = None
+    motion: Any = None
 
 
 class HitModel(NamedTuple):
@@ -699,7 +704,20 @@ def motor_step(  # noqa: PLR0915, PLR0917
     )
     goal = jnp.where(intent.has_move_point, intent.move_point, walk_to)
     has_goal = intent.has_move_point | ((intent.move_to >= 0) & has_walk_to)
-    walked = jnp.where(has_goal, _toward(pos, goal, cap), pos)
+    ground_speed = state.ground_speed
+    if state.motion is not None:
+        # The weight's acceleration and stop: the distance of the step follows the ground speed, and a bot with no goal
+        # coasts along its heading.
+        on_primitive = intent.primitive != NO_PRIMITIVE
+        ground_speed, distance_moved = weightmotion.step(
+            state.ground_speed, jnp.where(has_goal | on_primitive, speed, 0.0), state.motion, dt
+        )
+        cap = distance_moved
+        coasted = pos + jnp.concatenate([state.heading, jnp.zeros(1)]) * distance_moved
+        ground_speed = jnp.where(on_primitive, primitive_speed, ground_speed)
+    else:
+        coasted = pos
+    walked = jnp.where(has_goal, _toward(pos, goal, cap), coasted)
     new = jnp.where(intent.primitive != NO_PRIMITIVE, _toward(pos, on_path, primitive_speed * dt), walked)
     # The barrier keeps the walk compiled as it is without a slide, so the positions stay byte-identical.
     new = jax.lax.optimization_barrier(new)  # type: ignore[no-untyped-call]
@@ -850,6 +868,8 @@ def motor_step(  # noqa: PLR0915, PLR0917
         wall_blocked=wall_blocked,
         wall_check_at=wall_check_at,
         landing=landing,
+        ground_speed=None if ground_speed is None else jnp.asarray(ground_speed, jnp.float32),
+        motion=state.motion,
     )
 
 

@@ -176,6 +176,8 @@ LOADOUT_FEATURES: Final = level0io.OWN_WEAPON_FEATURES
 ARMOUR_FEATURES: Final = len(weapon_stats.ARMOUR_LAYOUT)
 # The extra inputs of `TrainConfig.own_armour`: the one-hot of the armour class the bot wears itself.
 OWN_ARMOUR_FEATURES: Final = len(level0loadout.ARMOUR_CLASSES)
+# The extra input of `TrainConfig.own_weight`: the carried weight over the heaviest kit.
+OWN_WEIGHT_FEATURES: Final = 1
 # The extra input of `TrainConfig.urgency`: the episode's urgency in [0, 1].
 URGENCY_FEATURES: Final = 1
 # The inputs of `ladder_training`: the route's next link is a ladder, its horizontal direction and its way (up or down).
@@ -189,7 +191,7 @@ ORDER_FEATURES: Final = level0orderinput.ORDER_FEATURES
 # inputs, the bot's health), so they change only what the environment does (a fall still costs health).
 # `ladder_training` is not refused: level 1's order has a route, so level 0 reads its next link
 # (`level0io.next_link_input`).
-ORDER_REFUSED_SWITCHES: Final = ("armour_seen", "own_armour")
+ORDER_REFUSED_SWITCHES: Final = ("armour_seen", "own_armour", "own_weight")
 # The inputs of `ladder_training` with `orders`: the order's next link (`level0io.NEXT_LINK_FEATURES`).
 NEXT_LINK_FEATURES: Final = level0io.NEXT_LINK_FEATURES
 # The inputs of `orders`: the route point after the order's move point (`level0io.LOOKAHEAD_FEATURES`).
@@ -219,6 +221,7 @@ def feature_count(
     health: bool = False,
     armour_seen: bool = False,
     own_armour: bool = False,
+    own_weight: bool = False,
 ) -> int:
     """The width of `features(obs, senses)` of an observation with the weapon inputs when `weapon_lowering`, the
     own weapon's stat vector when `episode_loadout`, the armour read off the target when `armour_seen`, the urgency
@@ -244,6 +247,7 @@ def feature_count(
         + (LOADOUT_FEATURES if episode_loadout else 0)
         + (ARMOUR_FEATURES if armour_seen else 0)
         + (OWN_ARMOUR_FEATURES if own_armour else 0)
+        + (OWN_WEIGHT_FEATURES if own_weight else 0)
         + (URGENCY_FEATURES if urgency else 0)
         + (LADDER_FEATURES if ladders else 0)
         + (ORDER_FEATURES if orders else 0)
@@ -506,6 +510,10 @@ class TrainConfig(BaseModel):
     # target's rounds take the class's hit-group damage factor; the input grows by `OWN_ARMOUR_FEATURES`, the
     # class one-hot. Refused with `orders` (`ORDER_REFUSED_SWITCHES`). Off by default.
     own_armour: bool = False
+    # The bot's carried weight (the kit weight of its weapon) sets its acceleration, deceleration and friction
+    # (`Level0Config.weight_motion`); the input grows by `OWN_WEIGHT_FEATURES`, the weight over the heaviest kit.
+    # Refused with `orders` (`ORDER_REFUSED_SWITCHES`). Off by default.
+    own_weight: bool = False
     # With `episode_loadout` and a gun: each episode plays a weapon drawn from the pool of `mapgen.sim.level0draw`,
     # perturbed (`Level0Config.weapon_draw`), and the bot reads that gun's stat vector. Off by default.
     weapon_draw: bool = False
@@ -788,6 +796,8 @@ def _loadout_features(obs: Observation) -> list[Any]:
         parts.append(jnp.asarray(obs.armour_seen, jnp.float32))
     if obs.own_armour is not None:
         parts.append(jnp.asarray(obs.own_armour, jnp.float32))
+    if obs.own_weight is not None:
+        parts.append(jnp.asarray(obs.own_weight, jnp.float32))
     return parts
 
 
@@ -1335,6 +1345,7 @@ def level0_net(c: TrainConfig) -> Level0Net:
             + (LOADOUT_FEATURES if c.episode_loadout else 0)
             + (ARMOUR_FEATURES if c.armour_seen else 0)
             + (OWN_ARMOUR_FEATURES if c.own_armour else 0)
+            + (OWN_WEIGHT_FEATURES if c.own_weight else 0)
             + (URGENCY_FEATURES if c.urgency else 0)
             + (LADDER_FEATURES if c.ladder_training else 0)
         )
@@ -1360,6 +1371,7 @@ def initial_params(net: Level0Net, c: TrainConfig) -> Any:
         health=c.falling and not c.orders,
         armour_seen=c.armour_seen,
         own_armour=c.own_armour,
+        own_weight=c.own_weight,
     )
     return net.init(jax.random.key(c.seed), jnp.zeros((1, width + rays.ray_features(c.rays))))
 
@@ -1486,6 +1498,7 @@ class Trainer:
             episode_loadout=c.episode_loadout,
             armour_seen=c.armour_seen,
             own_armour=c.own_armour,
+            weight_motion=c.own_weight,
             target_health=c.episode_loadout,
             weapon_draw=c.weapon_draw,
             urgency=c.urgency,
