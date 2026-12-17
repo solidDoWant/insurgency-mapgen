@@ -2253,8 +2253,7 @@ class JaxEngagement:
             own["rounds_hit"] = np.zeros((rounds, count), dtype=np.int32)
         if self.guns is not None and self._guns is not None:
             own.update({_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds, racking=self.racking).items()})
-            if self.secondaries is not None:
-                own.update(self._stash_state(rounds))
+            own.update(self._stash_state(rounds))
         if self._bullets is not None:
             # The hit group each shooter aims at (`mapgen.sim.bullet_damage.HIT_GROUPS`); a policy may write it.
             own["aim_group"] = self._bullets.initial_aim(rounds, count)
@@ -2295,6 +2294,8 @@ class JaxEngagement:
 
     def _stash_state(self, rounds: int) -> State:
         """The stash of each agent's gun out of hand: the secondary, full, with its fire counted as not yet started."""
+        if self.secondaries is None:
+            return {}
         assert self._guns is not None
         row = np.asarray(self._secondary_rows, np.int32)
         stash = agent_tables(self._guns, np.maximum(row, 0))
@@ -2306,9 +2307,17 @@ class JaxEngagement:
             _GUN + "stash_racked": np.full((rounds, len(row)), not self.racking, bool),
         }
 
+    def _active_flags(self, g: dict[str, Any]) -> State:
+        """``secondary_active``: who holds the secondary (published only with secondary guns)."""
+        if self.secondaries is None:
+            return {}
+        return {"secondary_active": g["kit"] == jnp.asarray(self._secondary_rows, jnp.int32)}
+
     def _switch_guns(self, g: dict[str, Any], core: State) -> dict[str, Any]:
         """Applies this tick's weapon switches to the gun state `g` (`mapgen.sim.jaxguns.switch_guns`): a fresh agent
         (respawned or resupplied) first gets its primary in hand and a full secondary."""
+        if self.secondaries is None:
+            return g
         assert self._guns is not None
         alive = core["alive"]
         fresh = (alive & ~g["alive"]) | (alive & core.get("resupplied", False))
@@ -2409,11 +2418,9 @@ class JaxEngagement:
             exposure = jnp.full(len(self.weapons), TICK, jnp.float32)
         else:
             held = {k[len(_GUN) :]: v for k, v in own.items() if k.startswith(_GUN)}
-            if self.secondaries is not None:
-                held = self._switch_guns(held, core)
             guns = gun_tick(
                 self._guns,
-                held,
+                self._switch_guns(held, core),
                 alive=core["alive"],
                 resupplied=core.get("resupplied", False),
                 aiming=has & ~core["round_over"],
@@ -2439,8 +2446,7 @@ class JaxEngagement:
                 "round_by_round": jnp.asarray(tables.by_round, jnp.bool_),
                 "draw_seconds": tables.draw,
             }
-            if self.secondaries is not None:
-                core = {**core, "secondary_active": guns["kit"] == jnp.asarray(self._secondary_rows, jnp.int32)}
+            core = {**core, **self._active_flags(guns)}
             after.update({_GUN + k: v for k, v in guns.items()})
             has = has & (guns["shots"] > 0)
             exposure = guns["shots"].astype(jnp.float32) * tables.cycle

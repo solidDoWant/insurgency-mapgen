@@ -320,8 +320,7 @@ class Level1Config:
             raise Level1EnvError("learners, opponents_count and rounds must each be at least 1")
         if self.bullet_damage and not self.combat:
             raise Level1EnvError("bullet damage needs combat")
-        if self.secondary_gun and (not self.combat or self.bullet_damage):
-            raise Level1EnvError("the second gun needs combat and no bullet damage: the hit tables are the primary's")
+        self._check_second_gun()
         if self.kit_stats and not self.combat:
             raise Level1EnvError("the kit blocks need combat: without it no bot plays a gun")
         if self.armour_classes and not self.combat:
@@ -342,6 +341,10 @@ class Level1Config:
             raise Level1EnvError(f"report_drop {self.report_drop} is outside [0, 1]")
         if self.opponents not in ("passive", "shooting", "goals"):
             raise Level1EnvError(f"opponents must be 'passive', 'shooting' or 'goals', not {self.opponents!r}")
+
+    def _check_second_gun(self) -> None:
+        if self.secondary_gun and (not self.combat or self.bullet_damage):
+            raise Level1EnvError("the second gun needs combat and no bullet damage: the hit tables are the primary's")
 
     def team_sizes(self) -> tuple[int, int]:
         """Learners and opponents as the stage plays them: one each without teammates."""
