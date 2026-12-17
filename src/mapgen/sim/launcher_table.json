@@ -127,14 +127,21 @@
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater"
         },
         "switch_out_time": {
-          "note": "the launcher has no put-away animation of its own: back to the rifle costs the rifle's draw",
-          "source": "operator measurement of the first-draw view-model animation of weapon_m4a1, operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
-          "stand_in": true,
+          "excludes_draw": true,
+          "note": "the holster alone: the played weapon's own draw is added on top",
+          "source": "operator puppet measurement, builder sha-ee6e06bbf03c, TUG 3.9 checkpoint theater (holster only: the played weapon's draw comes on top)",
           "unit": "seconds",
-          "value": 2.25
+          "value": 1.0
+        },
+        "switch_out_time_after_fire": {
+          "excludes_draw": true,
+          "note": "the holster right after the launcher fired",
+          "source": "operator puppet measurement, builder sha-ee6e06bbf03c, TUG 3.9 checkpoint theater (holster only: the played weapon's draw comes on top)",
+          "unit": "seconds",
+          "value": 1.29
         },
         "switch_time": {
-          "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): the holster, 1.0 s, and then the played weapon's draw",
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 0.967
@@ -1499,14 +1506,14 @@
           "value": 4.6
         },
         "switch_out_time": {
-          "note": "the launcher has no put-away animation of its own: back to the rifle costs the rifle's draw",
-          "source": "operator measurement of the first-draw view-model animation of weapon_m4a1, operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
-          "stand_in": true,
+          "excludes_draw": true,
+          "note": "the holster alone: the played weapon's own draw is added on top",
+          "source": "operator puppet measurement, builder sha-ee6e06bbf03c, TUG 3.9 checkpoint theater (holster only: the played weapon's draw comes on top)",
           "unit": "seconds",
-          "value": 2.25
+          "value": 1.0
         },
         "switch_time": {
-          "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): the holster, 1.0 s, and then the played weapon's draw",
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 1.0
@@ -1707,14 +1714,14 @@
           "value": 4.6
         },
         "switch_out_time": {
-          "note": "the launcher has no put-away animation of its own: back to the rifle costs the rifle's draw",
-          "source": "operator measurement of the first-draw view-model animation of weapon_m4a1, operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
-          "stand_in": true,
+          "excludes_draw": true,
+          "note": "the holster alone: the played weapon's own draw is added on top",
+          "source": "operator puppet measurement, builder sha-ee6e06bbf03c, TUG 3.9 checkpoint theater (holster only: the played weapon's draw comes on top)",
           "unit": "seconds",
-          "value": 2.25
+          "value": 1.0
         },
         "switch_time": {
-          "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): the holster, 1.0 s, and then the played weapon's draw",
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 1.0
@@ -1870,14 +1877,14 @@
           "value": 4.6
         },
         "switch_out_time": {
-          "note": "the launcher has no put-away animation of its own: back to the rifle costs the rifle's draw",
-          "source": "operator measurement of the first-draw view-model animation of weapon_m4a1, operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
-          "stand_in": true,
+          "excludes_draw": true,
+          "note": "the holster alone: the played weapon's own draw is added on top",
+          "source": "operator puppet measurement, builder sha-ee6e06bbf03c, TUG 3.9 checkpoint theater (holster only: the played weapon's draw comes on top)",
           "unit": "seconds",
-          "value": 2.25
+          "value": 1.0
         },
         "switch_time": {
-          "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): the holster, 1.0 s, and then the played weapon's draw",
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 1.0
@@ -2183,14 +2190,14 @@
           "value": 4.8
         },
         "switch_out_time": {
-          "note": "the launcher has no put-away animation of its own: back to the rifle costs the rifle's draw",
-          "source": "operator measurement of the first-draw view-model animation of weapon_m4a1, operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
-          "stand_in": true,
+          "excludes_draw": true,
+          "note": "the holster alone: the played weapon's own draw is added on top",
+          "source": "operator puppet measurement, builder sha-ee6e06bbf03c, TUG 3.9 checkpoint theater (holster only: the played weapon's draw comes on top)",
           "unit": "seconds",
-          "value": 2.25
+          "value": 0.909
         },
         "switch_time": {
-          "note": "in (rifle to the launcher); out (launcher back to the rifle): the next weapon's own draw",
+          "note": "in (rifle to the launcher); out (launcher back to the rifle): the holster, 0.909 s, and then the played weapon's draw",
           "source": "operator measurement of the view-model animation lengths (checked against the engine to within 0.04 s where the engine can time the weapon), build sha-b876e473e6e1, TUG 3.9 checkpoint theater",
           "unit": "seconds",
           "value": 1.143

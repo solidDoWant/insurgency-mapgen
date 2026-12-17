@@ -28,10 +28,13 @@ from mapgen.sim.core import TICK
 from mapgen.sim.guns import GUNS, Gun
 from mapgen.sim.jaxguns import GunTables, gun_state, gun_tables, gun_tick, magazines_carried
 from mapgen.sim.launchers import load_table
+from mapgen.sim.level0order import DRAW_SECONDS
 from mapgen.sim.settings import DEFAULT_AMMO_NOISE
 
 GUN_MODES: Final = ("off", "aim", "full")
 DEFAULT_WEAPON: Final = "weapon_m4a1"
+# The m4a1's measured draw: what a weapon with no measured draw time takes.
+DEFAULT_DRAW: Final = DRAW_SECONDS
 # Nobody shoots the learner in this environment, so the estimate's under-fire error never applies.
 _NOISE: Final = replace(DEFAULT_AMMO_NOISE, under_fire=0.0)
 
@@ -58,6 +61,8 @@ def launcher_values(row: str) -> dict[str, float]:
     values.setdefault("switch_out_time", values["switch_time"])
     if entry["timing"].get("reload_time", {}).get("single_use"):
         values["reload_time"] = 0.0
+    # A holster-only row (the played weapon's own draw comes on top) is marked in the table.
+    values["adds_draw"] = float(bool(entry["timing"].get("switch_out_time", {}).get("excludes_draw")))
     arming = entry["arming"].get("distance", {}).get("value", 0.0)
     return {
         **values,
@@ -77,6 +82,15 @@ def blast_damage(row: str) -> float:
     if not cell or "value" not in cell:
         raise ValueError(f"the launcher table has no detonation damage for {row!r}")
     return float(cell["value"])
+
+
+def put_away_seconds(row: str, rifle: Gun) -> float:
+    """Seconds to put the launcher of table `row` away while the episode plays `rifle`: the row's switch-out time,
+    and for a holster-only row (the AT4, RPG-7, M79) also the rifle's own draw time, the m4a1's when its theater
+    has none."""
+    values = launcher_values(row)
+    draw = DEFAULT_DRAW if rifle.draw is None else rifle.draw
+    return values["switch_out_time"] + values["adds_draw"] * draw
 
 
 def launcher_gun(row: str) -> Gun:
@@ -131,9 +145,10 @@ def initial(gun: Gun, batch: int) -> tuple[GunTables, dict[str, Any]]:
         return tables, {name: jnp.asarray(value) for name, value in state.items()}
 
 
-def with_launcher(g: dict[str, Any], row: str) -> dict[str, Any]:
+def with_launcher(g: dict[str, Any], row: str, rifle: Gun) -> dict[str, Any]:
     """`g` with a launcher in hand: the launcher is drawn at the start, so it waits its switch time before the
-    first shot. The state holds the switch time, so `tick` charges it for each later switch too."""
+    first shot. The state holds the switch time, so `tick` charges it for each later switch too. Putting the launcher
+    away costs `put_away_seconds` with the `rifle` the episode plays."""
     values = launcher_values(row)
     switch = values["switch_time"]
     batch = g["wait"].shape[0]
@@ -142,7 +157,7 @@ def with_launcher(g: dict[str, Any], row: str) -> dict[str, Any]:
         "wait": jnp.full_like(g["wait"], switch),
         "out": jnp.ones((batch, 1), jnp.bool_),
         "switch_seconds": jnp.full((batch, 1), switch, jnp.float32),
-        "switch_out_seconds": jnp.full((batch, 1), values["switch_out_time"], jnp.float32),
+        "switch_out_seconds": jnp.full((batch, 1), put_away_seconds(row, rifle), jnp.float32),
         # Seconds of the switch still to run: the bot sees that a switch is under way, as it sees its own gun.
         "switch_left": jnp.full((batch, 1), switch, jnp.float32),
     }
@@ -160,7 +175,7 @@ def mixed(
         catalogue = gun_tables(guns)
         start = {k: jnp.asarray(v) for k, v in gun_state(guns, catalogue, 1, bursting=True).items()}
         switch = jnp.asarray([0.0, *(launcher_values(row)["switch_time"] for row in rows)], jnp.float32)
-        switch_out = jnp.asarray([0.0, *(launcher_values(row)["switch_out_time"] for row in rows)], jnp.float32)
+        switch_out = jnp.asarray([0.0, *(put_away_seconds(row, rifle) for row in rows)], jnp.float32)
     k_use, k_row = jax.random.split(key)
     use = jax.random.uniform(k_use, (batch,)) < share
     pick = jnp.where(use, 1 + jax.random.randint(k_row, (batch,), 0, len(rows)), 0)

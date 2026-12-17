@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from typing import Any
 
@@ -11,6 +12,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0env, level0guns
+from mapgen.sim.guns import GUNS
 from mapgen.sim.launchers import load_table
 from mapgen.sim.level0env import Level0Config, Level0EnvError, reset, scripted_policy, step
 
@@ -148,6 +150,26 @@ def test_putting_the_launcher_away_takes_its_holster_time_not_its_draw_time(monk
     putting_away, bringing_out = _switching_steps(_config(UNDERBARREL), 20, 60)
     assert abs(putting_away - 20) <= 1
     assert abs(bringing_out - 5) <= 1
+
+
+def _put_away_steps(rifle_draw: float | None, launcher: str = "weapon_at4") -> int:
+    gun = dataclasses.replace(GUNS["weapon_m4a1"], draw=rifle_draw)
+    putting_away, _ = _switching_steps(_config(launcher, gun=gun), 20, 80)
+    return putting_away
+
+
+@pytest.mark.parametrize("draw", [0.3, 1.5])
+def test_putting_the_at4_away_takes_its_holster_plus_the_played_weapons_draw(draw: float) -> None:
+    assert abs(_put_away_steps(draw) - (1.0 + draw) * 10) <= 1
+
+
+def test_a_played_weapon_with_no_draw_time_adds_the_m4a1_draw() -> None:
+    assert abs(_put_away_steps(None) - (1.0 + 0.7187) * 10) <= 1
+
+
+def test_a_measured_put_away_row_does_not_add_the_played_weapons_draw() -> None:
+    steps = _put_away_steps(1.5, UNDERBARREL)
+    assert abs(steps - 0.889 * 10) <= 1
 
 
 def test_a_row_with_no_holster_time_uses_its_draw_time(monkeypatch: pytest.MonkeyPatch) -> None:
