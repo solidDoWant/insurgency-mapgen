@@ -1573,3 +1573,50 @@ def test_a_failing_stage_whose_best_checkpoint_is_not_beaten_for_a_window_ends_b
     assert entry["best_checkpoint"] == 4
     assert entry["checkpoints"] == [2, 4, 6, 8, 10]
     assert entry["capped"] is False
+
+
+def _scored_exams(scores: list[float]) -> list[dict[str, Any]]:
+    exams = []
+    for k, score in enumerate(scores):
+        exam = Synthetic([score], spread=0.0).exam({"steps": EVERY})
+        exam["step"] = EVERY * (k + 1)
+        exams.append(exam)
+    return exams
+
+
+def test_a_forgotten_checkpoint_does_not_make_the_stage_stalled() -> None:
+    stage = replace(_stage("one", window=3), min_exams=3)
+    exams = _scored_exams([0.5, 0.7, 0.6, 0.55, 0.5])
+    window = exams[-3:]
+    # The peak is older than the window, so with every checkpoint eligible the stage stalled.
+    assert curriculum_trainer._stalled(stage, exams, window)
+    # The peak forgot an earlier stage: the ranking skips it, so the best one is inside the window.
+    forgotten = {int(exams[1]["step"])}
+    assert best_exam(stage, exams, forgotten) is exams[2]
+    assert not curriculum_trainer._stalled(stage, exams, window, forgotten)
+    assert curriculum_trainer._plateau(stage, exams) is not None
+    assert curriculum_trainer._plateau(stage, exams, forgotten) is None
+
+
+def test_a_plateau_window_that_covers_every_exam_is_not_stalled() -> None:
+    stage = replace(_stage("one", window=5), min_exams=5)
+    exams = _scored_exams([0.5, 0.6, 0.5, 0.4, 0.3])
+    assert curriculum_trainer._stalled(stage, exams, exams) is False
+    assert curriculum_trainer._plateau_state(stage, exams) == (None, False)
+
+
+def test_the_trainer_judges_a_stalled_stage_once_per_exam(monkeypatch: pytest.MonkeyPatch) -> None:
+    stage = replace(_stage("one", window=3), min_exams=3)
+    exams = _scored_exams([0.5, 0.7, 0.6, 0.55, 0.5])
+    calls: list[int] = []
+    real = curriculum_trainer._stalled
+
+    def counting(*args: Any, **kwargs: Any) -> bool:
+        calls.append(1)
+        return bool(real(*args, **kwargs))
+
+    monkeypatch.setattr(curriculum_trainer, "_stalled", counting)
+    window, stalled = curriculum_trainer._plateau_state(stage, exams)
+    assert window is not None
+    assert stalled is True
+    assert len(calls) == 1

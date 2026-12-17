@@ -207,6 +207,8 @@ def _progress(
     best: dict[str, Any] | None,
     result: StageResult,
     window: tuple[int, int] | None,
+    *,
+    forgotten: frozenset[int] | set[int] = frozenset(),
 ) -> dict[str, Any]:
     """The status entry's fields after an exam: the pass, the plateau, the best checkpoint and what was not measured."""
     margin = None if best is None else decl.rank(best, exams[0])
@@ -215,7 +217,7 @@ def _progress(
         "plateaued": result.plateaued,
         "plateau_from": None if window is None else window[0],
         "plateau_to": None if window is None else window[1],
-        "plateau_flat": _plateau_flat(decl, exams),
+        "plateau_flat": _plateau_flat(decl, exams, forgotten),
         "plateau_window": decl.plateau_window,
         "rule_results": [] if best is None else decl.rule_results(best, exams[0]),
         **(
@@ -275,10 +277,16 @@ def _flat(decl: StageDeclaration, window: list[dict[str, Any]]) -> bool:
     return True
 
 
-def _improved(decl: StageDeclaration, exams: list[dict[str, Any]], window: list[dict[str, Any]]) -> bool:
-    """Whether an exam of `window` ranks above every exam before it, by the ranking that picks the best checkpoint."""
+def _improved(
+    decl: StageDeclaration,
+    exams: list[dict[str, Any]],
+    window: list[dict[str, Any]],
+    forgotten: frozenset[int] | set[int] = frozenset(),
+) -> bool:
+    """Whether an exam of `window` ranks above every exam before it, by the ranking that picks the best checkpoint
+    (checkpoints that forgot an earlier stage are not eligible there either)."""
     earlier = exams[: len(exams) - len(window)]
-    best = best_exam(decl, exams)
+    best = best_exam(decl, exams, forgotten)
     if best is None:
         return False
     if not earlier:
@@ -286,36 +294,54 @@ def _improved(decl: StageDeclaration, exams: list[dict[str, Any]], window: list[
     return any(int(e["step"]) == int(best["step"]) for e in window)
 
 
-def _stalled(decl: StageDeclaration, exams: list[dict[str, Any]], window: list[dict[str, Any]]) -> bool:
+def _stalled(
+    decl: StageDeclaration,
+    exams: list[dict[str, Any]],
+    window: list[dict[str, Any]],
+    forgotten: frozenset[int] | set[int] = frozenset(),
+) -> bool:
     """Whether a stage that has not passed made no progress in `window`: its best checkpoint, by the ranking that
-    picks it, is older than the window. A metric that already passes cannot keep such a stage running."""
-    best = best_exam(decl, exams)
+    picks it (without the `forgotten` steps), is older than the window. A metric that already passes cannot keep
+    such a stage running."""
+    best = best_exam(decl, exams, forgotten)
     if best is None or decl.passes(best, exams[0]):
         return False
-    return not _improved(decl, exams, window)
+    return not _improved(decl, exams, window, forgotten)
 
 
-def _plateau(decl: StageDeclaration, exams: list[dict[str, Any]]) -> tuple[int, int] | None:
-    """The first and last step of the plateau window, when the last exams are inside the spread or, for a stage that
-    has not passed, the best checkpoint did not improve within them."""
+def _plateau_state(
+    decl: StageDeclaration, exams: list[dict[str, Any]], forgotten: frozenset[int] | set[int] = frozenset()
+) -> tuple[tuple[int, int] | None, bool]:
+    """The plateau window (see `_plateau`) and whether it is there because the stage stalled."""
     window = exams[-decl.plateau_window :]
     if len(window) < decl.plateau_window or len(exams) < decl.min_exams or not decl.metrics:
-        return None
-    if not _stalled(decl, exams, window) and not _flat(decl, window):
-        return None
-    return int(window[0]["step"]), int(window[-1]["step"])
+        return None, False
+    stalled = _stalled(decl, exams, window, forgotten)
+    if not stalled and not _flat(decl, window):
+        return None, False
+    return (int(window[0]["step"]), int(window[-1]["step"])), stalled
 
 
-def _plateau_flat(decl: StageDeclaration, exams: list[dict[str, Any]]) -> int:
+def _plateau(
+    decl: StageDeclaration, exams: list[dict[str, Any]], forgotten: frozenset[int] | set[int] = frozenset()
+) -> tuple[int, int] | None:
+    """The first and last step of the plateau window, when the last exams are inside the spread or, for a stage that
+    has not passed, the best checkpoint did not improve within them."""
+    return _plateau_state(decl, exams, forgotten)[0]
+
+
+def _plateau_flat(
+    decl: StageDeclaration, exams: list[dict[str, Any]], forgotten: frozenset[int] | set[int] = frozenset()
+) -> int:
     """How many of the latest exams, at most `plateau_window`, are flat together or stalled:
     `plateau_window` when `_plateau` finds a window, fewer otherwise (also when the stage has too few exams)."""
-    if _plateau(decl, exams) is not None:
+    if _plateau(decl, exams, forgotten) is not None:
         return decl.plateau_window
     top = min(decl.plateau_window, len(exams))
     if len(exams) < decl.min_exams or not decl.metrics:
         top = min(top, decl.plateau_window - 1)
     for count in range(top, 0, -1):
-        if _flat(decl, exams[-count:]) or _stalled(decl, exams, exams[-count:]):
+        if _flat(decl, exams[-count:]) or _stalled(decl, exams, exams[-count:], forgotten):
             return count
     return 0
 
@@ -881,7 +907,7 @@ class CurriculumTrainer:
                 result, done, best = self._decide(
                     decl, exams, capped, local, collapse=bool(self._alert_collapse(decl, exams, step))
                 )
-            entry.update(_progress(decl, exams, best, result, result.window))
+            entry.update(_progress(decl, exams, best, result, result.window, forgotten=self._forgotten(decl)))
             if done:
                 with _timed(parts, "retention_seconds"):
                     result = self._finish(decl, exams, result, entry)
@@ -999,7 +1025,7 @@ class CurriculumTrainer:
     ) -> tuple[StageResult, bool]:
         """The stage's result with `best` as its best exam, and whether the stage is done."""
         passed = best is not None and (self.force_pass or decl.passes(best, exams[0]))
-        window = _plateau(decl, exams)
+        window, stalled = _plateau_state(decl, exams, self._forgotten(decl))
         collapsed = _collapsed(decl, exams, best, local)
         result = StageResult(
             decl.name,
@@ -1010,7 +1036,6 @@ class CurriculumTrainer:
             window,
             collapsed,
         )
-        stalled = window is not None and _stalled(decl, exams, exams[-decl.plateau_window :])
         return result, capped or (not self.run_to_cap and (result.advances or collapsed or stalled))
 
     def _forgotten(self, decl: StageDeclaration) -> set[int]:
