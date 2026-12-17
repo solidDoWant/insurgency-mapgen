@@ -56,7 +56,9 @@ class Catalogue(NamedTuple):
 @cache
 def pool() -> level0draw.Pool:
     """The weapons an episode may draw, with the chance of each."""
-    return level0draw.pool(weapon_stats.load())
+    # The first call may come while a reset is traced; the upgrade scan reads plain numbers.
+    with jax.ensure_compile_time_eval():
+        return level0draw.pool(weapon_stats.load())
 
 
 def held_out() -> tuple[str, ...]:
