@@ -805,6 +805,9 @@ class MasterRedTest(unittest.TestCase):
         issues.append(issue(9, labels=("master-red",), milestone=None))
         plan = plan_for(snap(issues), {"sessions": self.continuing((1, 2))})
         self.assertEqual(keys(plan), ["worker:9", "worker:1", "worker:2"])
+        # Even a critical current-phase continuation sorts after it.
+        self.assertLess(plan.jobs[0].sort, plan.jobs[1].sort)
+        self.assertEqual(plan.jobs[0].sort[0], -1)
         self.assertEqual(plan.jobs[0].tier, 4)
 
     def test_master_red_is_not_held_back_by_the_new_work_cap(self):
@@ -1813,6 +1816,12 @@ class SchedulerTest(unittest.TestCase):
         sess = self.finish_pr_ready_run([])
         self.assertEqual(sess["incomplete_streak"], 2)
         self.assertTrue(any("in a row" in r for r in self.sched.state["planner"].get("pending", [])))
+        self.sched.precheck_failures = lambda run: []
+        self.sched.precheck_failures = lambda run: ["FAIL: x"]
+        self.sched.state["planner"]["pending"] = []
+        sess = self.finish_pr_ready_run([])
+        self.assertEqual(sess["incomplete_streak"], 3)
+        self.assertTrue(any("in a row" in r for r in self.sched.state["planner"]["pending"]))
         self.sched.precheck_failures = lambda run: []
         sess = self.finish_pr_ready_run([])
         self.assertEqual(sess["incomplete_streak"], 0)

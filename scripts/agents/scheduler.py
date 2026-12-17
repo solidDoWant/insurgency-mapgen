@@ -2015,7 +2015,7 @@ class Scheduler:
                         self.mark_in_review(run["issue"])
             sess["incomplete_streak"] = (sess.get("incomplete_streak", 0) + 1
                                          if handoff and handoff["state"] == "incomplete" else 0)
-            if sess["incomplete_streak"] == self.cfg["max_incomplete_in_row"]:
+            if sess["incomplete_streak"] >= self.cfg["max_incomplete_in_row"]:
                 self.planner_reason(f"{key} handed back incomplete {sess['incomplete_streak']} times in a row: "
                                     "split the issue or move it to status:todo to let it run again")
             if handoff and handoff["state"] == "wait-pr" and run.get("ci_fp"):
