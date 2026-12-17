@@ -3,6 +3,7 @@ Split stages: those that changed or import a changed file themselves, up to a ti
 
 Usage: python3 -m tests.ci.select_tests [BASE]
        python3 -m tests.ci.select_tests --stage STAGE [BASE]   (the files of a split stage that a pull request runs)
+       python3 -m tests.ci.select_tests --plan DIR [BASE]      (every stage's files at once, one file per stage in DIR)
 
 Prints one test file per line. A change under `.tekton/images/` selects the tests in `tests/build`.
 A change to the CI config (`ci.yaml`, `Makefile`, the rest of `.tekton/`, the
@@ -347,6 +348,22 @@ def pull_request_selection(stage: str, changed: list[str]) -> list[str]:
     return sorted(f for f in pull_request_plan(changed)[0] if _in_stage(f, stage))
 
 
+def write_plan(directory: Path, changed: list[str]) -> list[str]:
+    """Write the whole pull request plan at once: `DIR/unit` and `DIR/<split stage>`, one test file per line.
+
+    A split stage with nothing to run gets an empty file. Returns the files left to master. The stages then
+    read their file (scripts/ci/fast-lane.sh) instead of each working out the same import graph again.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    run, left = pull_request_plan(changed)
+    plan = {"unit": affected(changed)}
+    for stage in SPLIT_STAGES:
+        plan[stage] = sorted(f for f in run if _in_stage(f, stage))
+    for stage, files in plan.items():
+        (directory / stage).write_text("".join(f"{f}\n" for f in files))
+    return sorted(left)
+
+
 def count_tests(files: list[str]) -> int:
     """How many test functions the files define (a directory counts its test files); parametrized cases count once."""
     total = 0
@@ -407,6 +424,12 @@ if __name__ == "__main__":
     if args[:1] == ["--record"]:
         # --record LOG: merge the "test file times" of a CI log into tests/ci/file_seconds.json.
         record_file_times(Path(args[1]).read_text())
+        raise SystemExit(0)
+    if args[:1] == ["--plan"]:
+        # --plan DIR [BASE]: write every stage's selection into DIR, and print the files left to master once.
+        changes = changed_files(args[2] if len(args) > 2 else "origin/master")
+        for f in write_plan(Path(args[1]), changes):
+            print(f"left to master (over the {PR_SECONDS} s of a pull request): {f}", file=sys.stderr)
         raise SystemExit(0)
     if args[:1] == ["--stage"]:
         # --stage STAGE [BASE]: the test files of a split stage that a pull request reaches, one per line.

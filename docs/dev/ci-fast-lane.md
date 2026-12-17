@@ -21,6 +21,15 @@ A pull request gets a short CI run, the fast lane. A push to `master` runs every
 
 The pull request pod has 4 GiB of memory and 4 CPUs (`.tekton/pull-request.yaml`). The aim is a peak under 2.5 GiB and under 3 minutes of wall time for a change to one module and its tests. Time is a target, not a gate: a stage stops only at its 1,800 s hang guard, and a single test at 900 s.
 
+## Planned once per run
+
+The run's prepare command, `scripts/ci/prepare.sh` (`prepare` in `ci.yaml`), runs once before any stage starts. It does two things that each stage used to do for itself:
+
+- It builds the Python environment once, in the run's shared folder (`CI_SHARED_DIR`). Every stage sees that folder read-only. The `Makefile` uses the environment when `venv.ready` is there, and then `scripts/ci/uv-sync.sh` installs nothing. The bytecode is compiled once too, because the stages cannot write it.
+- On a pull request, it writes every stage's test files at once (`python3 -m tests.ci.select_tests --plan DIR`) to `plan/<stage>` and prints the `left to master` lines once. `scripts/ci/fast-lane.sh` reads the stage's file. Each stage with nothing to run, and `scripts`, goes into `skip`, so no container starts for it and the stage is reported as skipped.
+
+If either part fails, it leaves nothing behind, and the stages select their tests and sync their environments themselves, as before.
+
 ## The result cache
 
 `tests/ci/result_cache.py` gives each test file a key: a hash of the files in its import closure, the data files that closure names, and `uv.lock`. A test file whose key already passed cannot give a new result, so it is skipped. `scripts/ci/cached-tests.sh` does this for `unit`:
