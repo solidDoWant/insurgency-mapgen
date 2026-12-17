@@ -73,7 +73,7 @@ PIPELINE = '''\
         params:
           - name: script
             value: |
-@@SUPERSEDED@@              # The Makefile decides the image name and tag; the CLI image has no make.
+@@SUPERSEDED@@@@DISK_ROOM@@              # The Makefile decides the image name and tag; the CLI image has no make.
               apk add --no-cache make >/dev/null
               cd "images/$(params.image)"
               make "$(params.target)" CONTAINER_REGISTRY="$(params.registry)"@@TAG@@
@@ -215,8 +215,32 @@ RECHECK = '''\
 '''
 
 
+# The build's Docker disk is a clone of the project's golden cache: the main CI run's images,
+# volumes and build cache, which leave about 3 GiB of the 30 GiB free. An image build uses none of
+# them (its layer cache is in Harbor), and a builder build with no cached layer writes about
+# 8 GiB (two copies of the 1.4 GiB Python environment, the 1.7 GiB apt layer, the image's
+# compressed blobs), so it ran out of space. With less than 12 GiB free, empty the disk first. The
+# disk is thrown away after the build; only the main CI run's disk becomes the next golden cache.
+# df runs in a container because only dockerd's side has the disk mounted.
+DISK_ROOM = '''\
+              # Room on the Docker disk for a build with no cached layer (DISK_ROOM in generate.py).
+              free_kib() {
+                docker run --rm -v /var/lib/docker:/d --entrypoint df @@UBUNTU@@ -Pk /d | awk 'NR == 2 { print $4 }'
+              }
+              free=$(free_kib || echo 0)
+              if [ "${free:-0}" -lt $((12 * 1024 * 1024)) ]; then
+                echo "docker disk: $((${free:-0} >> 20)) GiB free; emptying the cloned cache"
+                docker builder prune -af >/dev/null
+                docker image prune -af >/dev/null
+                docker volume prune -af >/dev/null
+                after=$(free_kib || echo 0)
+                echo "docker disk: $((${after:-0} >> 20)) GiB free"
+              fi
+'''
+
+
 def pipeline_for(tag: str, with_chart: bool, inputs: list[str] | None = None) -> str:
-    text = PIPELINE.replace("@@TAG@@", tag)
+    text = PIPELINE.replace("@@TAG@@", tag).replace("@@DISK_ROOM@@", DISK_ROOM.replace("@@UBUNTU@@", UBUNTU))
     text = text.replace("@@SUPERSEDED@@", SUPERSEDED.replace("@@INPUTS@@", " ".join(inputs)) if inputs else "")
     if with_chart:
         text = text.replace("@@CA_WS@@", "\n      - name: registrygate-ca")

@@ -79,6 +79,19 @@ spec:
                 touch .git/superseded
                 exit 0
               fi
+              # Room on the Docker disk for a build with no cached layer (DISK_ROOM in generate.py).
+              free_kib() {
+                docker run --rm -v /var/lib/docker:/d --entrypoint df public.ecr.aws/docker/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b -Pk /d | awk 'NR == 2 { print $4 }'
+              }
+              free=$(free_kib || echo 0)
+              if [ "${free:-0}" -lt $((12 * 1024 * 1024)) ]; then
+                echo "docker disk: $((${free:-0} >> 20)) GiB free; emptying the cloned cache"
+                docker builder prune -af >/dev/null
+                docker image prune -af >/dev/null
+                docker volume prune -af >/dev/null
+                after=$(free_kib || echo 0)
+                echo "docker disk: $((${after:-0} >> 20)) GiB free"
+              fi
               # The Makefile decides the image name and tag; the CLI image has no make.
               apk add --no-cache make >/dev/null
               cd "images/$(params.image)"
