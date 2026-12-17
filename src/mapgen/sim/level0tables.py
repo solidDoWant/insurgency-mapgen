@@ -15,7 +15,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import hullfield, hullroutes, lowcover
 from mapgen.sim.curriculum import TERRAIN_KINDS
 from mapgen.sim.micromaps import MicroMap
-from mapgen.sim.regions import LINK_SAMPLES, SIGHT_GRID, Region, RegionSource
+from mapgen.sim.regions import LINK_SAMPLES, SIGHT_GRID, Region, RegionSource, floor_at
 from mapgen.sim.terrain import edge_terrain
 
 if TYPE_CHECKING:
@@ -309,19 +309,7 @@ def _floor_at(m: MicroMap | Region, area: int, xy: np.ndarray, bounds: Any, floo
     """The floor height of `area` at `xy`: bilinear over its floor grid, or its centre height without one."""
     if bounds is None or floors is None:
         return float(m.centers[area][2])
-    x0, y0, x1, y1 = (float(v) for v in bounds[area])
-    last = SIGHT_GRID - 1
-    u = float(np.clip((xy[0] - x0) / max(x1 - x0, 1e-3), 0.0, 1.0)) * last
-    v = float(np.clip((xy[1] - y0) / max(y1 - y0, 1e-3), 0.0, 1.0)) * last
-    i0, j0 = min(int(u), last - 1), min(int(v), last - 1)
-    fu, fv = u - i0, v - j0
-    g = np.asarray(floors[area], np.float64)
-    return float(
-        g[i0, j0] * (1 - fu) * (1 - fv)
-        + g[i0 + 1, j0] * fu * (1 - fv)
-        + g[i0, j0 + 1] * (1 - fu) * fv
-        + g[i0 + 1, j0 + 1] * fu * fv
-    )
+    return floor_at(np.asarray(bounds[area]), floors[area], xy, float(m.centers[area][2]))
 
 
 def _passable(m: MicroMap | Region, grid: tuple[np.ndarray, ...]) -> np.ndarray:

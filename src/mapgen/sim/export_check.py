@@ -12,6 +12,10 @@ For each nav area centre the check reads the mesh:
 to (`CollisionMesh.face_sources`). Points it cannot name, all of them when the mesh has no such names, count as
 `unattributed`, so the split always adds up to the `in_solid` count.
 
+- `ladder_defects`: the ladder edges that cannot be climbed (`RegionSource.ladder_defects`: no climb, or a foot
+  off the floor of its area), by reason. The region data leaves them out; the check fails a map where more than
+  `LADDER_DEFECT_LIMIT` of its ladder edges are such, which says the ladder data of the map is wrong as a whole.
+
 The report also holds the map's `unknown_classes`, the brush entity classes the exporter neither keeps as solid
 nor knows to leave out (`mapgen.geometry.collision.unknown_brush_classes`).
 
@@ -28,10 +32,10 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.map import SimMap
-from mapgen.sim.regions import FLOOR_REACH_DOWN, FLOOR_REACH_UP
+from mapgen.sim.regions import FLOOR_REACH_DOWN, FLOOR_REACH_UP, LADDER_OFF_FLOOR, LADDER_TOO_SHORT, RegionSource
 
 SCHEMA: Final = "sim_export_check"
-VERSION: Final = 2
+VERSION: Final = 3
 # A standing player's hull is 72 units tall, a crouching one's 36; a player steps up 18 units without a jump.
 HULL_HEIGHT: Final = 72.0
 CROUCH_MIDDLE: Final = 18.0
@@ -42,6 +46,9 @@ STEP_HEIGHT: Final = 18.0
 # for one inside geometry where the mesh is not closed (sky sides are left out). It now leaves displacements out, so
 # the real shares are lower. The table is in `docs/dev/sim-trainer.md`, Region export check.
 LIMITS: Final = {"in_solid": 0.18, "no_floor": 0.01, "off_by_reach": 0.01}
+# The most share of a map's ladder edges that cannot be climbed before the export fails: twice the worst of the
+# community maps with ladders (24 %), rounded up.
+LADDER_DEFECT_LIMIT: Final = 0.5
 CHECKS: Final = ("no_floor", "in_solid", "off_by_step", "off_by_reach")
 
 
@@ -71,6 +78,9 @@ def check_export(sim: SimMap, mesh: CollisionMesh, unknown_classes: Mapping[str,
         "off_by_reach": int((found & (gap > FLOOR_REACH_DOWN)).sum()),
     }
     areas = len(centres)
+    source = RegionSource(sim, mesh)
+    defects = source.ladder_defects
+    ladder_edges = sum(d.get("kind") == "ladder" for *_, d in sim.graph("human").edges(data=True))
     return {
         "schema": SCHEMA,
         "version": VERSION,
@@ -78,6 +88,12 @@ def check_export(sim: SimMap, mesh: CollisionMesh, unknown_classes: Mapping[str,
         "areas": areas,
         "checks": {
             name: {"count": counts[name], "share": round(counts[name] / areas, 6) if areas else 0.0} for name in CHECKS
+        },
+        "ladder_defects": {
+            "edges": len(defects),
+            "ladder_edges": ladder_edges,
+            LADDER_OFF_FLOOR: sum(r == LADDER_OFF_FLOOR for r in defects.values()),
+            LADDER_TOO_SHORT: sum(r == LADDER_TOO_SHORT for r in defects.values()),
         },
         "in_solid_sources": dict(sorted(sources.items())),
         "limits": dict(sorted(LIMITS.items())),
@@ -99,6 +115,13 @@ def failures(report: Mapping[str, Any]) -> list[str]:
         for check, limit in sorted(LIMITS.items())
         if report["checks"][check]["share"] > limit
     ]
+    ladders = report.get("ladder_defects", {"edges": 0, "ladder_edges": 0})
+    if ladders["edges"] > LADDER_DEFECT_LIMIT * ladders["ladder_edges"]:
+        reasons.append(
+            f"{name}: {ladders['edges']} of {ladders['ladder_edges']} ladder edges cannot be climbed "
+            f"({LADDER_TOO_SHORT} {ladders[LADDER_TOO_SHORT]}, {LADDER_OFF_FLOOR} {ladders[LADDER_OFF_FLOOR]}), "
+            f"more than the limit of {LADDER_DEFECT_LIMIT:.0%}"
+        )
     reasons += [
         f"{name}: {count} brush entities of class {cls!r}, which the exporter does not know: add it to the solid or "
         "the left-out classes in mapgen.geometry.collision"
