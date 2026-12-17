@@ -135,3 +135,10 @@ def test_the_aim_stage_of_a_curriculum_run_trains_on_launcher_and_drawn_gun_epis
     assert (kind == 0).any()
     assert set(kind[kind > 0].tolist()) == {1, 2}
     assert np.asarray(drawn.loadout_ammo)[kind > 0].min() >= len(level0weapons.catalogue_weapons())
+
+
+def test_blast_damage_reads_the_table_and_refuses_an_unknown_row() -> None:
+    assert level0guns.blast_damage("weapon_rpg7") == 230.0
+    assert level0guns.blast_damage("weapon_m203_he+underbarrel_m203_he") == 170.0
+    with pytest.raises(ValueError, match="unknown launcher"):
+        level0guns.blast_damage("weapon_nothing")
