@@ -180,9 +180,9 @@ def _shared_maps(states: Sequence[Level0State]) -> tuple[dict[str, Any], list[in
             raise ValueError(f"the stages' map tables do not stack (the shapes of {name} differ beyond the maps)")
     inputs = tuple(getattr(s, n) for s in sets for n in fields)
     traced = any(isinstance(leaf, jax.core.Tracer) for leaf in inputs)
-    if not traced and _JOINED and len(_JOINED[0][0]) == len(inputs):
-        if all(a is b for a, b in zip(_JOINED[0][0], inputs, strict=True)):
-            return _JOINED[0][1], offsets
+    kept = _JOINED[0][0] if _JOINED else ()
+    if not traced and len(kept) == len(inputs) and all(a is b for a, b in zip(kept, inputs, strict=True)):
+        return _JOINED[0][1], offsets
     joined = {**first, **{n: jnp.concatenate([getattr(s, n) for s in sets]) for n in fields}}
     if not traced:
         _JOINED[:] = [(inputs, joined)]
