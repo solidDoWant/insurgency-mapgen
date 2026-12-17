@@ -11,8 +11,10 @@
   HANG_MARGIN_S. A long run whose stages are all within that time is left alone.
 - The run of the newest commit that has a push run is never cancelled.
 
-It cancels with a `/cancel <run> branch:master` comment on the run's commit (Pipelines-as-Code, the same
-way `/retest` works), and logs `cancelled <run>: superseded by <sha>, <reason>`.
+It cancels with a `/cancel insurgency-mapgen-push- branch:master` comment on the run's commit (Pipelines-as-Code,
+the same way `/retest` works), and logs `cancelled <run>: superseded by <sha>, <reason>`. Pipelines-as-Code matches
+the name in a `/cancel` comment against the run's `original-prname` annotation, the `generateName` in
+`.tekton/push.yaml`, not against the generated name. It cancels only the runs on the commented commit.
 """
 
 from __future__ import annotations
@@ -22,8 +24,16 @@ from typing import Any, Callable, Protocol
 
 PUSH_CHECK = "Tekton CI / insurgency-mapgen-push-"
 STAGE_PREFIX = "stage: "
+# The push run's name in .tekton/push.yaml (its generateName), which a `/cancel` comment has to name.
+PUSH_RUN_NAME = PUSH_CHECK.removeprefix("Tekton CI / ")
+
 STAGE_LIMIT_S = 1800
 HANG_MARGIN_S = 600
+
+
+def cancel_comment() -> str:
+    """The comment that cancels the master push run of the commit it is posted on."""
+    return f"/cancel {PUSH_RUN_NAME} branch:master"
 
 
 class CancelGitHub(Protocol):

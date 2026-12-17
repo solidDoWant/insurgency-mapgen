@@ -3996,6 +3996,22 @@ class RetestCommentTest(unittest.TestCase):
         )
 
 
+    def test_a_cancel_names_the_run_as_push_yaml_names_it_not_the_generated_name(self):
+        # Pipelines-as-Code matches `/cancel <name>` against the run's original-prname annotation (the generateName),
+        # scoped to the commented commit; `/cancel insurgency-mapgen-push-lnqjs` matched nothing on 2026-12-17.
+        push_yaml = (Path(__file__).resolve().parents[2] / ".tekton" / "push.yaml").read_text()
+        self.assertIn(f"generateName: {s.run_cancel.PUSH_RUN_NAME}\n", push_yaml)
+        calls = []
+        gh = s.GitHub({"repo": "o/r"})
+        gh._gh = lambda *args, **kw: calls.append(args) or ""
+        gh.cancel_run("c" * 40, "insurgency-mapgen-push-lnqjs")
+        self.assertEqual(
+            calls,
+            [("api", "-X", "POST", f"repos/o/r/commits/{'c' * 40}/comments", "-f",
+              "body=/cancel insurgency-mapgen-push- branch:master")],
+        )
+        self.assertEqual(gh.writes, ["/cancel insurgency-mapgen-push-lnqjs on cccccccccc"])
+
 # Stage watch ----------------------------------------------------------------
 
 WATCH_NOW = dt.datetime(2026, 12, 6, 12, 0, tzinfo=dt.timezone.utc)
