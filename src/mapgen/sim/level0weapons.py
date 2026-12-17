@@ -20,6 +20,7 @@ simulator and the input see the same perturbed stats.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import cache
 from typing import Any, Final, NamedTuple
 
@@ -274,6 +275,35 @@ def _scaled_damage(lost: Any) -> Any:
 def draws(key: jax.Array, batch: int) -> tuple[tuple[Any, Any], tuple[Any, Any]]:
     """Each episode's (weapon index, factors) for the learner and for the target, from `batch` keys of `key`."""
     return jax.vmap(lambda k: level0draw.draw_pair(k, pool()))(jax.random.split(key, batch))
+
+
+def class_members(group: str) -> tuple[str, ...]:
+    """The pool's weapons of share group `group` (`level0draw.GROUPS`), sorted by name; raises ValueError for a
+    group the pool has no weapon of."""
+    doc = weapon_stats.load()
+    members = tuple(w for w in pool().weapons if level0draw.group_of(doc["weapons"][w]["class"]) == group)
+    if not members:
+        raise ValueError(f"no drawable weapon of group {group!r}; the groups are {list(level0draw.GROUPS)}")
+    return members
+
+
+def class_draws(key: jax.Array, batch: int, group: str) -> tuple[tuple[Any, Any], tuple[Any, Any]]:
+    """`draws`, with the learner's weapon drawn from the weapons of `group` alone, each as likely as another. The
+    factors and the target's draw are those of `draws` for the same key."""
+    own, target = draws(key, batch)
+    members = set(class_members(group))
+    chances = tuple(1.0 if w in members else 0.0 for w in pool().weapons)
+    only = replace(pool(), chances=chances)
+    keys = jax.random.split(key, batch)
+    index = jax.vmap(lambda k: level0draw.draw(jax.random.split(k)[0], only)[0])(keys)
+    return (index, own[1]), target
+
+
+def class_rack_seconds(group: str) -> float:
+    """The mean unperturbed rack time of the weapons of `group`."""
+    names = pool().weapons
+    rack = np.asarray(catalogue().guns.rack, np.float64)
+    return float(np.mean([rack[names.index(w)] for w in class_members(group)]))
 
 
 def mean_rack_seconds() -> float:

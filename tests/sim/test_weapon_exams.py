@@ -17,7 +17,7 @@ from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.level0env import Level0Config, Level0EnvError, _weapon_draws, reset, rollout, scripted_policy
-from mapgen.sim.weaponexam import exam_on_weapons
+from mapgen.sim.weaponexam import exam_on_classes, exam_on_weapons
 
 HELD_OUT = ("weapon_l85a2", "weapon_sr25", "weapon_mk46", "weapon_p90", "weapon_kar98", "weapon_m590")
 NO_ERROR = {
@@ -202,3 +202,118 @@ def test_the_stage_page_has_a_row_for_each_weapon_with_both_scores_and_the_verdi
     assert table.count("<tr><td>weapon_") == len(HELD_OUT)
     assert '<tr><td>weapon_sr25</td><td class="num">12</td><td class="num">10</td><td>does not pass</td></tr>' in table
     assert '<tr><td>weapon_p90</td><td class="num">5</td><td class="num">10</td><td>passes</td></tr>' in table
+
+
+GROUPS = ("rifle", "bolt", "shotgun", "smg", "lmg")
+
+
+def _class_group(index: int) -> str:
+    doc = weapon_stats.load()
+    return level0draw.group_of(doc["weapons"][level0weapons.pool().weapon_at(index)]["class"])
+
+
+def _run_classes(env: Any) -> dict[str, Any]:
+    def exam(_state: Any) -> dict[str, Any]:
+        group = env.trainer.env.exam_class
+        assert env.train_config.exam_class == group
+        value = float(GROUPS.index(group))
+        return {"training": _split(value), "holdout": _split(value)}
+
+    return exam_on_classes(env, exam, None)
+
+
+def test_the_exam_plays_each_weapon_class_and_the_scripted_benchmark_the_same_one() -> None:
+    env = _env()
+    result = _run_classes(env)
+    assert list(result["classes"]) == list(GROUPS)
+    for i, group in enumerate(GROUPS):
+        assert result["classes"][group]["holdout"]["policy"]["error"] == float(i)
+        assert result["classes"][group]["holdout"]["scripted"]["error"] == 10.0
+    assert env.trainer.env.exam_class is None
+    assert env.train_config.exam_class is None
+    assert len({id(pair[0]) for pair in env._class_caches.values()}) == len(GROUPS)
+
+
+def test_without_the_draw_the_exam_has_no_classes() -> None:
+    assert _run_classes(_env(on=False)) == {}
+
+
+def test_two_class_exam_runs_give_the_same_bytes() -> None:
+    assert json.dumps(_run_classes(_env()), sort_keys=True) == json.dumps(_run_classes(_env()), sort_keys=True)
+
+
+def test_one_failing_rare_class_fails_the_stage_and_the_report_has_a_row_for_each_class() -> None:
+    decl = _decl()
+    warm = _exam(9.0)
+    good = dict.fromkeys(GROUPS, 5.0)
+
+    def with_classes(values: dict[str, float]) -> dict[str, Any]:
+        exam = _exam(5.0)
+        exam["classes"] = {k: {"training": _split(v), "holdout": _split(v)} for k, v in values.items()}
+        return exam
+
+    everywhere = with_classes(good)
+    one_bad = with_classes({**good, "shotgun": 12.0})
+    assert decl.passes(everywhere, warm)
+    assert not decl.passes(one_bad, warm)
+    rows = decl.class_rows(one_bad, warm)
+    assert [r["class"] for r in rows] == sorted(GROUPS)
+    assert {r["class"]: r["passed"] for r in rows} == {g: g != "shotgun" for g in GROUPS}
+    shotgun = next(r for r in rows if r["class"] == "shotgun")
+    assert (shotgun["learner"], shotgun["benchmark"]) == (12.0, 10.0)
+    rank_good, rank_bad = decl.rank(everywhere, warm), decl.rank(one_bad, warm)
+    assert rank_good is not None
+    assert rank_bad is not None
+    assert rank_good > 0 > rank_bad
+    assert decl.class_rows(_exam(5.0), warm) == []
+
+
+def test_every_episode_of_a_class_exam_plays_a_weapon_of_that_class() -> None:
+    for group in GROUPS:
+        drawn = _weapon_draws(replace(SMALL, batch=32, exam_class=group), jax.random.key(3))
+        assert drawn is not None
+        seen = np.asarray(drawn[0][0]).tolist()
+        assert {_class_group(i) for i in seen} == {group}
+        assert {level0weapons.pool().weapon_at(i) for i in seen} <= set(level0weapons.class_members(group))
+
+
+def test_a_class_exam_keeps_the_factors_and_the_targets_draw_of_the_training_draw() -> None:
+    key = jax.random.key(3)
+    drawn = _weapon_draws(SMALL, key)
+    assert drawn is not None
+    (_, factors), target = drawn
+    for group in GROUPS:
+        held = _weapon_draws(replace(SMALL, exam_class=group), key)
+        assert held is not None
+        (_, held_factors), held_target = held
+        assert np.asarray(held_factors).tobytes() == np.asarray(factors).tobytes()
+        assert np.asarray(held_target[0]).tobytes() == np.asarray(target[0]).tobytes()
+
+
+def test_an_exam_class_must_be_a_group_and_cannot_join_an_exam_weapon() -> None:
+    with pytest.raises(Level0EnvError):
+        replace(SMALL, exam_class="pistol")
+    with pytest.raises(Level0EnvError):
+        replace(SMALL, exam_class="lmg", exam_weapon="weapon_p90")
+
+
+def test_a_class_exam_waits_the_mean_rack_time_of_its_class() -> None:
+    config = replace(SMALL, exam_class="bolt")
+    members = level0weapons.class_members("bolt")
+    mean = float(
+        np.mean([float(level0weapons.catalogue().guns.rack[level0weapons.catalogue_index(w)]) for w in members])
+    )
+    assert config.played_seconds == pytest.approx(SMALL.episode_seconds + mean)
+
+
+def test_the_stage_page_has_a_class_table_with_both_scores_and_the_verdict() -> None:
+    from mapgen.report.site import _weapon_table  # noqa: PLC0415
+
+    rows = [
+        {"class": "bolt", "metric": "error", "learner": 12.0, "benchmark": 10.0, "passed": False},
+        {"class": "lmg", "metric": "error", "learner": 5.0, "benchmark": 10.0, "passed": True},
+    ]
+    table = _weapon_table(rows, "class")
+    assert "<th>Class</th>" in table
+    assert '<tr><td>bolt</td><td class="num">12</td><td class="num">10</td><td>does not pass</td></tr>' in table
+    assert '<tr><td>lmg</td><td class="num">5</td><td class="num">10</td><td>passes</td></tr>' in table

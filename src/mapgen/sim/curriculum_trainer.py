@@ -103,8 +103,8 @@ from mapgen.sim.trainer import (
 )
 from mapgen.sim.urgencyexam import EXAMS_KEY as URGENCIES_KEY
 from mapgen.sim.urgencyexam import exam_at_urgencies
+from mapgen.sim.weaponexam import CLASSES_KEY, exam_on_classes, exam_on_weapons
 from mapgen.sim.weaponexam import EXAMS_KEY as WEAPONS_KEY
-from mapgen.sim.weaponexam import exam_on_weapons
 
 CURRICULUM_NAME: Final = "curriculum.json"
 STAGES_NAME: Final = "stages.json"
@@ -220,6 +220,7 @@ def _progress(
             else {"urgency_margins": decl.urgency_margins(best, exams[0])}
         ),
         **({} if best is None or WEAPONS_KEY not in best else {"weapon_rows": decl.weapon_rows(best, exams[0])}),
+        **({} if best is None or CLASSES_KEY not in best else {"class_rows": decl.class_rows(best, exams[0])}),
         "not_passed_reason": None if best is None else decl.not_passed_reason(best, exams[0]),
         "benchmark_flaws": [] if best is None else decl.benchmark_flaws(best),
         "capped": result.capped,
@@ -521,7 +522,7 @@ class CurriculumTrainer:
         if unbuilt is not None:
             stages["stopped_unbuilt"] = unbuilt
         write_bytes_atomic(self.run_dir / STAGES_NAME, dumps(stages))
-        judged = any(URGENCIES_KEY in e or WEAPONS_KEY in e for e in self.exams)
+        judged = any(URGENCIES_KEY in e or WEAPONS_KEY in e or CLASSES_KEY in e for e in self.exams)
         exams = {
             "schema": EXAMS_SCHEMA,
             "version": (EXAMS_URGENCY_VERSION if judged else EXAMS_VERSION) + HUMAN_LIMITS_VERSION_OFFSET,
@@ -994,6 +995,7 @@ class CurriculumTrainer:
             exam = {
                 **exam_at_urgencies(env, env.exam, state),
                 **exam_on_weapons(env, env.exam, state),
+                **exam_on_classes(env, env.exam, state),
                 "stage": decl.name,
                 "step": step,
             }

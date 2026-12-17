@@ -828,18 +828,25 @@ def _weapon_sections(st: dict[str, Any]) -> list[str]:
     return [_section("03b", "Does it pass on every held-out weapon?", _weapon_table(rows))] if rows else []
 
 
-def _weapon_table(rows: list[dict[str, Any]]) -> str:
-    """One row for each held-out weapon: the learner's score, the benchmark's score and the verdict."""
+def _class_sections(st: dict[str, Any]) -> list[str]:
+    rows = st.get("class_rows")
+    return [_section("03c", "Does it pass on every weapon class?", _weapon_table(rows, "class"))] if rows else []
+
+
+def _weapon_table(rows: list[dict[str, Any]], key: str = "weapon") -> str:
+    """One row for each held-out weapon (or weapon class, with `key="class"`): the learner's score, the benchmark's
+    score and the verdict."""
     body = []
     for row in rows:
         learner = "" if row["learner"] is None else number(row["learner"])
         benchmark = "" if row["benchmark"] is None else number(row["benchmark"])
         body.append(
-            f'<tr><td>{escape(row["weapon"])}</td><td class="num">{learner}</td><td class="num">{benchmark}</td>'
+            f'<tr><td>{escape(row[key])}</td><td class="num">{learner}</td><td class="num">{benchmark}</td>'
             f"<td>{'passes' if row['passed'] else 'does not pass'}</td></tr>"
         )
     return (
-        "<table><thead><tr><th>Weapon</th><th>Learner</th><th>Benchmark</th><th>Verdict</th></tr></thead>"
+        f"<table><thead><tr><th>{'Class' if key == 'class' else 'Weapon'}</th><th>Learner</th><th>Benchmark</th>"
+        "<th>Verdict</th></tr></thead>"
         f"<tbody>{''.join(body)}</tbody></table>"
     )
 
@@ -1333,7 +1340,9 @@ def _stage_page(run: Run, decl: dict[str, Any]) -> str:
                 + _empty_group(empty_exam),
             )
         )
-        body.extend([*_urgency_sections(st), *_weapon_sections(st), *_extra_sections(exams, decl)])
+        body.extend(
+            [*_urgency_sections(st), *_weapon_sections(st), *_class_sections(st), *_extra_sections(exams, decl)]
+        )
     body.extend(
         [
             _section("05", "Replays", _replay_links(run, exams, name)),

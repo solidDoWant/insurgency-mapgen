@@ -409,6 +409,10 @@ class Level0Config:
     # place of its draw. The factors, the target's draw and every other key stay as the draw makes them, so the exam
     # of a held-out weapon differs from the training draw's in the weapon alone. None: the drawn weapon.
     exam_weapon: str | None = None
+    # With `draws_weapon`: the share group (`level0draw.GROUPS`) every episode's learner draws its weapon from, in
+    # place of the whole pool. The exam of a drawn class differs from the training draw's in that restriction alone.
+    # Not with `exam_weapon`. None: the whole pool.
+    exam_class: str | None = None
     # The hit group the learner's view line is taken to aim at (a scripted bot aims at the chest centre).
     aim_group: str = "chest"
     # Give each episode an urgency, the level-0 command's weight of time against risk: a number in [0, 1] (0: take
@@ -491,6 +495,14 @@ class Level0Config:
             held = list(level0weapons.held_out())
             raise Level0EnvError(f"exam_weapon must be one of {held}, not {self.exam_weapon!r}")
 
+    def _check_exam_class(self) -> None:
+        if self.exam_class is None:
+            return
+        if self.exam_class not in level0draw.GROUPS:
+            raise Level0EnvError(f"exam_class must be one of {list(level0draw.GROUPS)}, not {self.exam_class!r}")
+        if self.exam_weapon is not None:
+            raise Level0EnvError("exam_class and exam_weapon cannot both be set")
+
     def _check_loadout(self) -> None:
         if self.episode_loadout and not self.target_health:
             raise Level0EnvError("episode_loadout needs target_health")
@@ -502,6 +514,7 @@ class Level0Config:
     def __post_init__(self) -> None:
         self._check_loadout()
         self._check_exam_weapon()
+        self._check_exam_class()
         if sorted(self.knob_ranges) != sorted(KNOBS):
             raise Level0EnvError(f"knob_ranges must name exactly {list(KNOBS)}")
         for name, (low, high) in self.knob_ranges.items():
@@ -584,6 +597,8 @@ class Level0Config:
             return self.episode_seconds
         if self.exam_weapon is not None:
             return self.episode_seconds + level0weapons.rack_seconds(self.exam_weapon)
+        if self.exam_class is not None:
+            return self.episode_seconds + level0weapons.class_rack_seconds(self.exam_class)
         return self.episode_seconds + level0weapons.mean_rack_seconds()
 
     @property
@@ -1882,7 +1897,10 @@ def _weapon_draws(
     """Each episode's learner and target (weapon index, factors) with `weapon_draw`, else None."""
     if not config.draws_weapon:
         return None
-    own, target = level0weapons.draws(jax.random.fold_in(key, WEAPON_STREAM), config.batch)
+    stream = jax.random.fold_in(key, WEAPON_STREAM)
+    if config.exam_class is not None:
+        return level0weapons.class_draws(stream, config.batch, config.exam_class)
+    own, target = level0weapons.draws(stream, config.batch)
     if config.exam_weapon is not None:
         # The compiled reset passes the weapon as an argument; a direct call names it in the config.
         row = level0weapons.catalogue_index(config.exam_weapon) if exam_row is None else exam_row[0].astype(jnp.int32)
