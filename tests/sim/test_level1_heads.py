@@ -13,10 +13,20 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from mapgen.sim.areafeatures import FEATURES
+from mapgen.sim.core import TICK
 from mapgen.sim.explosive_use import KINDS
+from mapgen.sim.jaxbatch import JaxEngagement
+from mapgen.sim.jaxguns import agent_tables, switch_seconds
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, IntentArrays, idle_intents
 from mapgen.sim.level1areanet import AreaNet
-from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation, no_action, scripted_commands
+from mapgen.sim.level1env import (
+    LEARNER_TEAM,
+    Level1Env,
+    Level1EnvError,
+    Observation,
+    no_action,
+    scripted_commands,
+)
 from mapgen.sim.level1heads import (
     AIM_GOAL,
     AIM_MOVE,
@@ -46,12 +56,13 @@ from mapgen.sim.level1heads import (
     primitive_mask,
     row_points,
     scripted_choices,
+    switch_mask,
 )
 from mapgen.sim.level1learned import LearnedLevel1Policy, flat_input
 from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 from mapgen.sim.policy import TeamOrders
-from tests.sim.test_level1env import _config, _goto, _region_map, _tables
+from tests.sim.test_level1env import _config, _goto, _gun_state, _region_map, _tables
 
 ROWS = 6
 
@@ -93,6 +104,7 @@ def test_head_sizes_match_the_design_table() -> None:
         "throw": 1 + 4 * 12,
         "urgency": 3,
         "pickup": 5,
+        "switch": 2,
     }
 
 
@@ -290,7 +302,7 @@ def test_a_sampled_sprint_never_fires(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_net_has_a_head_for_each_choice_and_none_with_the_switch_off() -> None:
     obs = _obs()
     flat = flat_input(obs)
-    net = AreaNet(action_heads=True, urgency=True, pickup=True)
+    net = AreaNet(action_heads=True, urgency=True, pickup=True, switch=True)
     params = net.init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, flat)
     out: Any = net.apply(params, obs.area_features, obs.area_mask, flat)
     logits = out[2]
@@ -304,6 +316,7 @@ def test_the_net_has_a_head_for_each_choice_and_none_with_the_switch_off() -> No
     )
     assert "urgency" not in plain_out[2]
     assert "pickup" not in plain_out[2]
+    assert "switch" not in plain_out[2]
 
 
 def test_the_learned_policy_sends_orders_that_the_environment_takes() -> None:
@@ -511,3 +524,61 @@ def test_the_heads_are_chosen_in_the_order_the_masks_need() -> None:
     c = choose(obs, logits)
     assert (np.asarray(c.primitive) == 0).all()
     assert (np.asarray(c.primitive_hold) == 0).all()
+
+
+def _second_gun_env() -> Level1Env:
+    config = _config(1, heads=True, area_rows=ROWS, secondary_gun=True)
+    return Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+
+
+def _engagement(env: Level1Env) -> JaxEngagement:
+    return next(h for h in env.batch.hooks if isinstance(h, JaxEngagement))
+
+
+def test_a_switch_order_puts_the_secondary_in_hand_and_holds_fire_for_the_switch_time() -> None:
+    env = _second_gun_env()
+    obs = _obs(env)
+    shape = np.asarray(obs.alive).shape
+    learners = np.flatnonzero(env.batch.team == LEARNER_TEAM)
+    asked = np.zeros(shape, np.int32)
+    asked[:, 0] = 1
+    choices = _choices(shape)._replace(switch=jnp.asarray(asked))
+    orders = orders_from_choices(obs, choices, jnp.zeros(shape, jnp.int32))
+    hook = _engagement(env)
+    tables = hook._guns
+    assert tables is not None
+    before = _gun_state(env)
+    # The switch time comes from the engagement's own rule, so it holds whatever the holster and draw times are.
+    expected = np.asarray(
+        switch_seconds(
+            agent_tables(tables, jnp.asarray(before["kit"])),
+            agent_tables(tables, jnp.asarray(np.maximum(before["stash_kit"], 0))),
+            racked=jnp.asarray(before["stash_racked"]),
+            racking=hook.racking,
+        )
+    )[:, learners[0]]
+    assert (expected > TICK).all()
+    for _ in range(3):
+        env.step(_goto(env, 0)._replace(orders=orders))
+        after = _gun_state(env)
+        if (after["kit"][:, learners[0]] != before["kit"][:, learners[0]]).all():
+            break
+    else:
+        pytest.fail("the switch order never reached the gun")
+    assert (after["kit"][:, learners[0]] == before["stash_kit"][:, learners[0]]).all()
+    assert (after["stash_kit"][:, learners[0]] == before["kit"][:, learners[0]]).all()
+    # The learner not asked keeps its primary.
+    assert (after["kit"][:, learners[1]] == before["kit"][:, learners[1]]).all()
+    # One tick of the switch has passed: the secondary fires no sooner than the rest of the switch time.
+    np.testing.assert_allclose(after["wait"][:, learners[0]], expected - TICK, atol=1e-5)
+    assert (after["shots"][:, learners[0]] == 0).all()
+
+
+def test_the_switch_mask_removes_the_switch_of_a_bot_with_no_second_gun() -> None:
+    without = head_masks(_first_observation())["switch"]
+    assert without[..., 0].all()
+    assert not without[..., 1].any()
+    carried = head_masks(_obs(_second_gun_env()))["switch"]
+    assert carried.all()
+    mixed = switch_mask(jnp.asarray([[True, False]]))
+    assert mixed.tolist() == [[[True, True], [True, False]]]

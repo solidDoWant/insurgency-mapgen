@@ -1,14 +1,14 @@
 """The level-1 action heads other than the move: their choices, masks and the intents they map to.
 
-Each head is a categorical choice (`HEAD_SIZES`). A mask removes only the choices that are impossible, never the
-poor ones: an empty enemy slot, an aim that has no point for a primitive, a reload of a full gun or with no magazine
-to load, and a throw the bot cannot make. `head_masks` builds the masks of the heads that depend only on the
-observation. Some masks depend on a head chosen before: the primitive on the aim (`primitive_mask`), the hold on the
-primitive (`hold_mask`) and fire on the speed (`fire_mask`). A sampler therefore draws the heads in `CHOICE_ORDER`
-(`choose`, and `heads_terms` for the loss). A mask names a lasting cause only: a round not in play and a weapon-lower
-zone for fire, a sprint for fire. A lowered weapon that clears within 0.2 s (a wall, a slide, a sprint ending) is not
-masked: level 0 drops the round (`mapgen.sim.level0order`). `orders_from_choices` turns choices into
-`mapgen.sim.level1env.HeadOrders`.
+Each head is a categorical choice (`HEAD_SIZES`). A mask removes only the choices that are impossible, never the poor
+ones: an empty enemy slot, an aim that has no point for a primitive, a reload of a full gun or with no magazine to load,
+a throw the bot cannot make, and a weapon switch of a bot with no second gun. `head_masks` builds the masks of the heads
+that depend only on the observation. Some masks depend on a head chosen before: the primitive on the aim
+(`primitive_mask`), the hold on the primitive (`hold_mask`) and fire on the speed (`fire_mask`). A sampler therefore
+draws the heads in `CHOICE_ORDER` (`choose`, and `heads_terms` for the loss). A mask names a lasting cause only: a round
+not in play and a weapon-lower zone for fire, a sprint for fire. A lowered weapon that clears within 0.2 s (a wall, a
+slide, a sprint ending) is not masked: level 0 drops the round (`mapgen.sim.level0order`). `orders_from_choices` turns
+choices into `mapgen.sim.level1env.HeadOrders`.
 
 `scripted_choices` is what the scripted skills' last intents (`Observation.skill_intent`) are, written in these
 heads: it is the target of behaviour cloning, and it adds no tactic of its own. The scripted policy itself sends
@@ -52,6 +52,7 @@ CHOICE_ORDER: Final = (
     "throw",
     "urgency",
     "pickup",
+    "switch",
 )
 AIM_NONE, AIM_GOAL, AIM_MOVE = 0, 1 + SLOTS, 2 + SLOTS  # the slots are choices 1 to SLOTS
 HEAD_SIZES: Final = {
@@ -66,6 +67,8 @@ HEAD_SIZES: Final = {
     "urgency": len(URGENCIES),
     # none, then one of the known-item slots (`mapgen.sim.level1items`); only with `Level1Config.contract`
     "pickup": 1 + ITEM_SLOTS,
+    # keep the gun in hand, or swap the primary and the secondary; only with `Level1Config.secondary_gun`
+    "switch": 2,
 }
 PICKUP_NONE: Final = 0  # the index of "none" in the pickup head; slot k is choice 1 + k
 RUN: Final = 1  # the index of "run" in the speed head
@@ -89,6 +92,7 @@ class Choices(NamedTuple):
     throw: Any
     urgency: Any
     pickup: Any = None  # with the pickup head (`Level1Config.contract`), else None
+    switch: Any = None  # with the switch head (`Level1Config.secondary_gun`), else None
 
 
 def _slots(x: Any) -> Any:
@@ -197,6 +201,13 @@ def _pickup_head_mask(obs: Observation, shape: tuple[int, ...]) -> Any:
     return pickup_mask(obs.item_known, obs.item_not_found)
 
 
+def switch_mask(has_secondary: Any) -> Any:
+    """R x L x 2: the switch head's choices, keep then switch, with the switch removed for a bot with no second gun
+    (`has_secondary` false)."""
+    keep = jnp.ones(jnp.shape(has_secondary), jnp.bool_)
+    return jnp.stack([keep, jnp.asarray(has_secondary, jnp.bool_)], axis=-1)
+
+
 def head_masks(obs: Observation) -> dict[str, Any]:
     """The masks (R x L x choices, true for a possible choice) of every head but the primitive's.
 
@@ -231,6 +242,7 @@ def head_masks(obs: Observation) -> dict[str, Any]:
         "throw": jnp.concatenate([yes, throw], axis=-1),
         "urgency": full(HEAD_SIZES["urgency"]),
         "pickup": _pickup_head_mask(obs, shape),
+        "switch": switch_mask(jnp.zeros(shape, jnp.bool_) if obs.has_secondary is None else obs.has_secondary),
     }
 
 
@@ -290,6 +302,7 @@ def scripted_choices(obs: Observation) -> Choices:
         throw=jnp.where(thrown, 1 + kind_index * THROW_TARGETS + target, 0).astype(jnp.int32),
         urgency=zero + URGENCIES.index(SCRIPTED_URGENCY),
         pickup=zero + PICKUP_NONE,
+        switch=zero,
     )
 
 
@@ -346,6 +359,7 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
         throw_area=jnp.where(thrown, area, -1).astype(jnp.int32),
         active=jnp.ones(aim.shape, jnp.bool_),
         throw_only=jnp.zeros(aim.shape, jnp.bool_),
+        weapon_switch=jnp.zeros(aim.shape, jnp.bool_) if choices.switch is None else jnp.asarray(choices.switch) == 1,
     )
     if obs.item_known is None:
         return orders
@@ -416,6 +430,7 @@ def choose(obs: Observation, logits: dict[str, Any], key: Any = None) -> Choices
     picked.setdefault("urgency", jnp.full(shape, URGENCIES.index(SCRIPTED_URGENCY), jnp.int32))
     picked.setdefault("primitive_hold", jnp.zeros(shape, jnp.int32))
     picked.setdefault("pickup", jnp.full(shape, PICKUP_NONE, jnp.int32))
+    picked.setdefault("switch", jnp.zeros(shape, jnp.int32))
     return Choices(**picked)
 
 
@@ -526,5 +541,6 @@ __all__ = [
     "scripted_choices",
     "slot_points",
     "slot_rows",
+    "switch_mask",
     "urgency_values",
 ]

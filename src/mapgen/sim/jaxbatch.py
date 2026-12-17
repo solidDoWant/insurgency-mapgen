@@ -2961,6 +2961,7 @@ class JaxPolicies:
         batch.state["auto_reload"] = np.ones((rounds, agents), dtype=bool)
         batch.state["throw_request_kind"] = np.full((rounds, agents), -1, dtype=np.int32)
         batch.state["throw_request_area"] = np.full((rounds, agents), -1, dtype=np.int32)
+        batch.state["switch_weapon"] = np.zeros((rounds, agents), dtype=bool)
         if any(isinstance(h, JaxEngagement) and h._bullets is not None for h in batch.hooks):
             # The hit group each learned agent aims at, -1 for a scripted one (the engagement keeps its own).
             batch.state["aim_request"] = np.full((rounds, agents), -1, dtype=np.int32)
@@ -3249,6 +3250,7 @@ class JaxPolicies:
         throw_kinds = jnp.full(agents, -1, jnp.int32)
         throw_areas = jnp.full(agents, -1, jnp.int32)
         aims = jnp.full(agents, -1, jnp.int32)
+        switches = jnp.zeros(agents, jnp.bool_)
         squared = agent_squared_distances(core["positions"])
         team_keys = jax.random.split(key, len(self.teams))
         for t, team in enumerate(self.teams):
@@ -3278,9 +3280,12 @@ class JaxPolicies:
                 new_own[n] = leaf
             for field in TeamOrders._fields:
                 value = getattr(orders, field)
-                if value is not None:
+                # A weapon switch is a request of one tick: it lives in the core state only.
+                if value is not None and field != "weapon_switch":
                     new_own[f"{field}.{team}"] = value.astype(own[f"{field}.{team}"].dtype)
             players = jnp.asarray(self._players[team])
+            if orders.weapon_switch is not None:
+                switches = switches.at[players].set(orders.weapon_switch & observed.alive)
             if orders.reload is not None:
                 reloads = reloads.at[players].set(orders.reload & observed.alive)
                 auto = auto.at[players].set(False)
@@ -3305,6 +3310,7 @@ class JaxPolicies:
             "auto_reload": auto,
             "throw_request_kind": jnp.where(decide, throw_kinds, -1),
             "throw_request_area": jnp.where(decide, throw_areas, -1),
+            "switch_weapon": decide & switches,
         }
         if "aim_request" in core:
             # An aim stays until the next decision.
