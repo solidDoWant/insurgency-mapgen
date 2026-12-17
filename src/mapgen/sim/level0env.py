@@ -66,6 +66,7 @@ from mapgen.sim import (
     level0weapons,
     rays,
     target_styles,
+    weightmotion,
 )
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TACTIC_TERMS, TERRAIN_KINDS
@@ -400,6 +401,11 @@ class Level0Config:
     # damage of every round the target lands on the learner by the theater's hit-group factor. Off: the learner
     # wears none, takes the unscaled damage and the observation holds no armour of its own.
     own_armour: bool = False
+    # The learner's carried weight (the kit weight of `weapon`) sets how it speeds up, slows down and stops
+    # (`mapgen.sim.weightmotion`: the theater's acceleration, deceleration and friction curves of the weight), and
+    # the observation holds the weight (`own_weight`, the weight over the heaviest kit). Off: the learner moves at the
+    # speed it orders at once, stops at once and the observation holds no weight.
+    weight_motion: bool = False
     # With `episode_loadout`, on a stage with a gun (`guns` aim or full) and no launcher (`draws_weapon`): each
     # episode plays a weapon drawn from the pool of `mapgen.sim.level0draw` (its shares; its held-out set is never
     # drawn) in place of `weapon`, with each continuous stat scaled by the episode's factor
@@ -705,6 +711,9 @@ class Observation(NamedTuple):
     # With `Level0Config.own_armour` (else None): the one-hot of the learner's own armour class
     # (`level0loadout.ARMOUR_CLASSES`), constant over the episode.
     own_armour: Any = None
+    # With `Level0Config.weight_motion` (else None): the learner's carried weight over the heaviest kit, constant over
+    # the episode.
+    own_weight: Any = None
     # With `Level0Config.urgency` (else None): the episode's urgency in [0, 1], the weight of time against risk.
     urgency: Any = None
     # With `Level0Config.orders` (else None): the episode's order, a `mapgen.sim.level0order.Order`.
@@ -816,6 +825,10 @@ class Level0State(NamedTuple):
     loadout_armour: Any = None
     # With `own_armour` (else None): the armour class the learner wears (an index into `ARMOUR_CLASSES`).
     own_armour_class: Any = None
+    # With `weight_motion` (else None): the learner's (acceleration, deceleration, friction) at its kit weight, and the
+    # weight over the heaviest kit.
+    weight_motion: Any = None
+    weight_input: Any = None
     # With `episode_loadout`: the stat vector the learner reads of its own weapon (`level0loadout.weapon_vectors`).
     loadout_weapon: Any = None
     # With `weapon_draw` (else None): the learner's drawn gun table and recoil table of one row each (per episode, not
@@ -1624,6 +1637,7 @@ class OwnState(NamedTuple):
     weapon: Any = None  # the stat vector of its own weapon (None without `episode_loadout`)
     crouched: Any = None  # its stance is low (None without `orders`)
     armour_class: Any = None  # its own armour class (an index; None without `own_armour`)
+    weight: Any = None  # its carried weight over the heaviest kit (None without `weight_motion`)
 
 
 class Perception(NamedTuple):
@@ -1737,6 +1751,7 @@ def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
             armour_class=None
             if state.own_armour_class is None
             else jax.nn.one_hot(state.own_armour_class, len(level0loadout.ARMOUR_CLASSES), dtype=jnp.float32),
+            weight=state.weight_input,
         ),
         perception=Perception(
             ray_dist=state.ray_dist,
@@ -1851,6 +1866,7 @@ def observe(known: Knowledge, host: HostView) -> Observation:
         own_weapon=own.weapon,
         armour_seen=seen.armour,
         own_armour=own.armour_class,
+        own_weight=None if own.weight is None else jnp.asarray(own.weight, jnp.float32)[None],
         **own.gun,
         weapon_wait=own.weapon_wait,
         urgency=ground.urgency,
@@ -2054,6 +2070,17 @@ def _drawn_mixed_gun_fields(config: Level0Config, key: jax.Array, drawn: Any) ->
         "weapon_factors": jnp.where(mask[:, None], 1.0, rifle["weapon_factors"]),
         "launcher_kind": launchers["launcher_kind"],
         "launcher_arming": launchers["launcher_arming"],
+    }
+
+
+def _weight_fields(config: Level0Config, batch: int) -> dict[str, Any]:
+    """The learner's motion curves and weight input at its kit's weight (`Level0Config.weight_motion`)."""
+    if not config.weight_motion:
+        return {}
+    weight = kit_values.weapon_kit_weight(kit_values.load(), config.weapon)
+    return {
+        "weight_motion": jnp.broadcast_to(jnp.asarray(weightmotion.curves_at(weight), jnp.float32), (batch, 3)),
+        "weight_input": jnp.broadcast_to(weightmotion.weight_input(weight), (batch,)),
     }
 
 
@@ -2434,6 +2461,8 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     nowhere = jnp.zeros(3, jnp.float32)
     no_walk = jnp.bool_(False)
     held = _held_back(learner, applied, lag, state.dt)
+    if state.weight_motion is not None:
+        held = held._replace(ground_speed=jnp.linalg.norm(state.velocity[:2]), motion=state.weight_motion)
     if state.recoil is not None:
         # This step's bullets leave off the view by the aim punch of the earlier rounds and the weapon's spread.
         held = held._replace(
@@ -2471,7 +2500,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         # An ordered peek holds for the order's hold; without orders it holds for the motor's default.
         peek_hold=None if state.order is None else resolved_order(state)[0].primitive_hold,
         **lowering,
-    )._replace(tracking_lag=before.tracking_lag)
+    )._replace(tracking_lag=before.tracking_lag, ground_speed=None, motion=None)
     target_hits = None
     if state.target_gun is not None:
         # The target aims at the learner while it had a clear line to it, and holds the trigger: a new sighting is a
@@ -3612,6 +3641,7 @@ def _draw(
             if config.own_armour
             else {}
         ),
+        **_weight_fields(config, batch),
         **_climb_fields(config, t),
         urgency=_episode_urgency(config, key, batch, fixed_urgency),
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,

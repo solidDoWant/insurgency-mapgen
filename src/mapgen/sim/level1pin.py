@@ -137,6 +137,7 @@ def current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.F
         episode_loadout=observation.get("episode_loadout", False),
         armour_seen=observation.get("armour_seen", False),
         own_armour=observation.get("own_armour", False),
+        own_weight=observation.get("own_weight", False),
         weapon_draw=observation.get("weapon_draw") == level0weapons.WEAPON_DRAW,
         urgency=observation.get("urgency", False),
         ladder_training=observation.get("ladder_training", False),

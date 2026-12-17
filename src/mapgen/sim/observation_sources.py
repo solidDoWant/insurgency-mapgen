@@ -87,6 +87,8 @@ LEVEL0: Final[dict[str, Source]] = {
     "armour_seen": P,
     # The armour class the bot wears itself (`level0loadout.ARMOUR_CLASSES`), one-hot: it knows what it put on.
     "own_armour": OWN,
+    # The weight the bot carries over the heaviest kit: it knows its own load.
+    "own_weight": OWN,
     # The level-0 command's weight of time against risk: level 1 sets it, as it sets the route.
     "urgency": K,
     # The level-0 order: level 1 gives it, as it gives the route.
