@@ -94,6 +94,7 @@ def test_the_trainer_exam_environment_of_each_stage_names_its_stage() -> None:
         trainer = object.__new__(Trainer)
         trainer.config = TrainConfig(stage=stage)  # type: ignore[arg-type]
         trainer.sources = None
+        trainer.community_names = ()
         return trainer._env(4).stage.name
 
     assert env_stage("movement") == LEVEL0_MOVEMENT.name
