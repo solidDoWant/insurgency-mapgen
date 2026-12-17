@@ -10,6 +10,7 @@ import pytest
 
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.curriculum_trainer import CurriculumTrainer
+from mapgen.sim.level0env import REACH_RADIUS
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.regions import STOCK_MAPS, held_out_maps
 from mapgen.sim.trainer import TrainConfig
@@ -56,7 +57,7 @@ def test_the_smoke_run_on_flat_micro_maps_gives_the_same_bytes_for_a_seed(smoke_
     assert "step-00000006.msgpack" in "".join(first)
     assert "reach_rate_flat" in first["exams.json"].decode()
     holdout = json.loads(first["exams.json"])["exams"][-1]["holdout"]["policy"]
-    assert holdout["reach_radius"] == 48.0
+    assert holdout["reach_radius"] == REACH_RADIUS
     assert holdout["closest_distance_flat"] <= holdout["final_distance_flat"]
     assert holdout["final_distance_flat"] <= holdout["final_distance_p90_flat"]
 
