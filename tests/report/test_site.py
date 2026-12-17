@@ -796,3 +796,29 @@ def test_timeline_play_mark_links_to_the_player_only_for_steps_with_a_replay(tmp
     html = _text(out / "checkpoints.html")
     plays = re.findall(r'<a class="tl-play"[^>]*href="([^"]+)" title="Watch this checkpoint\'s replay"', html)
     assert plays == [player.link(4000)]
+
+
+def test_stage_page_lists_each_weapon_class_with_its_scores_and_verdict(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    shutil.copytree(FIXTURE, run)
+    status = json.loads(_text(run / "stages.json"))
+    rows = [
+        {"class": "lmg", "metric": "hit_rate", "learner": 0.25, "benchmark": 0.5, "passed": False},
+        {"class": "rifle", "metric": "hit_rate", "learner": 0.75, "benchmark": 0.5, "passed": True},
+    ]
+    status["stages"]["level0-moving-targets"]["class_rows"] = rows
+    (run / "stages.json").write_text(json.dumps(status), encoding="utf-8")
+    out = tmp_path / "site"
+    site.write_site(run, out)
+    page = _plain(_text(out / "stage-level0-moving-targets.html"))
+    assert "Does it pass on every weapon class?" in page
+    assert "Class Learner Benchmark Verdict" in page
+    assert "lmg 0.25 0.5 does not pass" in page
+    assert "rifle 0.75 0.5 passes" in page
+    assert "Does it pass on every weapon class?" not in _plain(_text(built_page(tmp_path)))
+
+
+def built_page(tmp_path: Path) -> Path:
+    out = tmp_path / "plain"
+    site.write_site(FIXTURE, out)
+    return out / "stage-level0-moving-targets.html"
