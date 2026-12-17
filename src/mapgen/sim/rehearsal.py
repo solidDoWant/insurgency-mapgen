@@ -202,7 +202,9 @@ def mix_episodes(
         state, obs = own.draw_episodes(key, config)
         return state, obs, None
     sources = [own, *earlier]
-    configs = [config, *(s.episode_config() for s in earlier)]
+    # Every part is drawn with the mixing stage's gun mode, so the parts have the same gun fields and stack. The gun
+    # mode changes the played time (the rack time), so the padding is measured on the configs as they are drawn.
+    configs = [replace(c, guns=config.guns) for c in (config, *(s.episode_config() for s in earlier))]
     sizes = [config.batch - sum(counts), *counts]
     points = max(level0env.route_points(c) for c in configs)
     steps = max(c.steps for c in configs)
@@ -211,7 +213,6 @@ def mix_episodes(
     cells = [level0tables.hull_cells(c) for c in configs]
     cells_x, cells_y = max(x for x, _ in cells), max(y for _, y in cells)
     keys = jax.random.split(key, len(sources))
-    # Every part is drawn with the mixing stage's gun mode, so the parts have the same gun fields and stack.
     parts = [
         source.draw_episodes(
             k,
@@ -222,7 +223,6 @@ def mix_episodes(
                 min_areas=areas,
                 min_degree=degree,
                 min_hull_cells=(cells_x, cells_y),
-                guns=config.guns,
             ),
         )
         for source, c, n, k in zip(sources, configs, sizes, keys, strict=True)
