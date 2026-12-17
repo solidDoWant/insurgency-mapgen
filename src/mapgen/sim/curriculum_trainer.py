@@ -12,6 +12,8 @@ A stage is done when its exam has passed and plateaued, or when it reaches its s
 - plateaued: over the last `plateau_window` checkpoints of the stage, every declared metric on the hold-out
   maps stays within the exam's own run-to-run spread (the largest `holdout.spread[metric]` of those exams) or
   within `PLATEAU_RELATIVE` of its own value, whichever is larger. A metric with no value in the window is skipped.
+  A stage that has not passed also plateaus when its best checkpoint (by rank) is older than the window, whatever
+  the metrics that already pass do. Such a stage ends there, failed; it does not run on to its step cap.
 - best: the checkpoint with the largest rank (`StageDeclaration.rank`: the smallest margin over the rules that
   have a value; the earliest on a tie). The next stage starts from it.
 - collapsed: the last `collapse_window` exams are all more than `collapse_drop` below the best one, after the
@@ -273,26 +275,47 @@ def _flat(decl: StageDeclaration, window: list[dict[str, Any]]) -> bool:
     return True
 
 
+def _improved(decl: StageDeclaration, exams: list[dict[str, Any]], window: list[dict[str, Any]]) -> bool:
+    """Whether an exam of `window` ranks above every exam before it, by the ranking that picks the best checkpoint."""
+    earlier = exams[: len(exams) - len(window)]
+    best = best_exam(decl, exams)
+    if best is None:
+        return False
+    if not earlier:
+        return True
+    return any(int(e["step"]) == int(best["step"]) for e in window)
+
+
+def _stalled(decl: StageDeclaration, exams: list[dict[str, Any]], window: list[dict[str, Any]]) -> bool:
+    """Whether a stage that has not passed made no progress in `window`: its best checkpoint, by the ranking that
+    picks it, is older than the window. A metric that already passes cannot keep such a stage running."""
+    best = best_exam(decl, exams)
+    if best is None or decl.passes(best, exams[0]):
+        return False
+    return not _improved(decl, exams, window)
+
+
 def _plateau(decl: StageDeclaration, exams: list[dict[str, Any]]) -> tuple[int, int] | None:
-    """The first and last step of the plateau window, when the last exams are inside the spread."""
+    """The first and last step of the plateau window, when the last exams are inside the spread or, for a stage that
+    has not passed, the best checkpoint did not improve within them."""
     window = exams[-decl.plateau_window :]
     if len(window) < decl.plateau_window or len(exams) < decl.min_exams or not decl.metrics:
         return None
-    if not _flat(decl, window):
+    if not _stalled(decl, exams, window) and not _flat(decl, window):
         return None
     return int(window[0]["step"]), int(window[-1]["step"])
 
 
 def _plateau_flat(decl: StageDeclaration, exams: list[dict[str, Any]]) -> int:
-    """How many of the latest exams, at most `plateau_window`, are flat together: `plateau_window` when `_plateau`
-    finds a window, fewer otherwise (also when the stage has too few exams to plateau yet)."""
+    """How many of the latest exams, at most `plateau_window`, are flat together or stalled:
+    `plateau_window` when `_plateau` finds a window, fewer otherwise (also when the stage has too few exams)."""
     if _plateau(decl, exams) is not None:
         return decl.plateau_window
     top = min(decl.plateau_window, len(exams))
     if len(exams) < decl.min_exams or not decl.metrics:
         top = min(top, decl.plateau_window - 1)
     for count in range(top, 0, -1):
-        if _flat(decl, exams[-count:]):
+        if _flat(decl, exams[-count:]) or _stalled(decl, exams, exams[-count:]):
             return count
     return 0
 
@@ -987,7 +1010,8 @@ class CurriculumTrainer:
             window,
             collapsed,
         )
-        return result, capped or (not self.run_to_cap and (result.advances or collapsed))
+        stalled = window is not None and _stalled(decl, exams, exams[-decl.plateau_window :])
+        return result, capped or (not self.run_to_cap and (result.advances or collapsed or stalled))
 
     def _forgotten(self, decl: StageDeclaration) -> set[int]:
         """The steps of this stage's checkpoints that a retention exam found to have forgotten an earlier stage."""
