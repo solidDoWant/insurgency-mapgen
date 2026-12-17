@@ -188,10 +188,12 @@ def test_the_numpy_core_with_the_switch_on_takes_read_health_and_kills_at_zero()
 
 
 _TUG_ONLY_BOLT_AND_PUMP = (
+    "weapon_doi2ins_m1897",
     "weapon_enfield",
     "weapon_gol",
     "weapon_kar98",
     "weapon_ksg",
+    "weapon_m1014",
     "weapon_m500",
     "weapon_nova",
     "weapon_remingtonmsr",

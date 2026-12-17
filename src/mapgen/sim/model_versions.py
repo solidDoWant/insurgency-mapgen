@@ -14,11 +14,11 @@ GUN_VERSION: Final = 17
 # Recoil, aim punch and weapon spread.
 RECOIL_VERSION: Final = 3
 # Where a bullet lands and what it hits.
-HIT_MODEL_VERSION: Final = 13
+HIT_MODEL_VERSION: Final = 14
 # Climbing and leaving ladders.
 LADDERS_VERSION: Final = 1
 # The turn and aim limits of a human player (`turning.py`, `limits.py`, `theater_values.json`).
-TURN_AIM_LIMITS_VERSION: Final = 6
+TURN_AIM_LIMITS_VERSION: Final = 7
 # The weapon lowered near a wall, and the time until it is ready.
 WEAPON_LOWERING_VERSION: Final = 8
 # Which dropped item a use press picks up (`jaxdrops.py`): the reach, the aim rule, the item's box and the sight test

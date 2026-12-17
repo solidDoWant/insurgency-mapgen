@@ -347,6 +347,24 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_colt9mm` | `penetrationpower/10` | no definition | 200 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_colt9mm` | `penetrationpower/8000` | no definition | 135 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_colt9mm` | `suppressionincrement` | no definition | 20 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `carry` | no definition | 72 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damage/2000` | no definition | 40 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damage/7000` | no definition | 40 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damage/800` | no definition | 40 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damagehitgroups/hitgroup_chest` | no definition | 0.75 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damagehitgroups/hitgroup_head` | no definition | 0.7 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damagehitgroups/hitgroup_leftarm` | no definition | 0.85 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damagehitgroups/hitgroup_leftleg` | no definition | 0.8 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damagehitgroups/hitgroup_rightarm` | no definition | 0.85 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damagehitgroups/hitgroup_rightleg` | no definition | 0.8 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damagehitgroups/hitgroup_stomach` | no definition | 0.8 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `magsize` | no definition | 30 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `penetrationdamage/0` | no definition | 1 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `penetrationdamage/100` | no definition | 0.5 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `penetrationdamage/200` | no definition | 0.1 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `penetrationpower/1000` | no definition | 100 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `penetrationpower/8000` | no definition | 50 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `suppressionincrement` | no definition | 80 (`00buckshot`) |  |
 | weapon_ammo | `weapon_dragunovsvu` | `carry` | no definition | 12 (`762x54svu`) |  |
 | weapon_ammo | `weapon_dragunovsvu` | `damage/10` | no definition | 100 (`762x54svu`) |  |
 | weapon_ammo | `weapon_dragunovsvu` | `damage/12000` | no definition | 80 (`762x54svu`) |  |
@@ -627,6 +645,24 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_l85a2` | `penetrationpower/10` | no definition | 600 (`556_stanag`) |  |
 | weapon_ammo | `weapon_l85a2` | `penetrationpower/12000` | no definition | 175 (`556_stanag`) |  |
 | weapon_ammo | `weapon_l85a2` | `suppressionincrement` | no definition | 50 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m1014` | `carry` | no definition | 72 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damage/2000` | no definition | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damage/7000` | no definition | 20 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damage/800` | no definition | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damagehitgroups/hitgroup_chest` | no definition | 0.65 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damagehitgroups/hitgroup_head` | no definition | 0.6 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damagehitgroups/hitgroup_leftarm` | no definition | 0.8 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damagehitgroups/hitgroup_leftleg` | no definition | 0.75 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damagehitgroups/hitgroup_rightarm` | no definition | 0.8 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damagehitgroups/hitgroup_rightleg` | no definition | 0.75 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damagehitgroups/hitgroup_stomach` | no definition | 0.7 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `magsize` | no definition | 30 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `penetrationdamage/0` | no definition | 1 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `penetrationdamage/100` | no definition | 0.5 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `penetrationdamage/200` | no definition | 0.1 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `penetrationpower/1000` | no definition | 85 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `penetrationpower/8000` | no definition | 30 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `suppressionincrement` | no definition | 80 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m107` | `carry` | no definition | 12 (`50_bmg_mag`) |  |
 | weapon_ammo | `weapon_m107` | `damage/10` | no definition | 405 (`50_bmg_mag`) |  |
 | weapon_ammo | `weapon_m107` | `damage/40000` | no definition | 320 (`50_bmg_mag`) |  |
@@ -1596,6 +1632,15 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_colt9mm` | `rounds_per_minute` | no definition | 900 |  |
 | weapons | `weapon_colt9mm` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
 | weapons | `weapon_colt9mm` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_doi2ins_m1897` | `ammo_clip/clip_default` | no definition | 25 |  |
+| weapons | `weapon_doi2ins_m1897` | `ammo_clip/clip_max_rounds` | no definition | 5 |  |
+| weapons | `weapon_doi2ins_m1897` | `ballistics/bulletcount` | no definition | unset | not read (`Ammo_t::InitFromKV(KeyValues*, char const*, bool)` at `0x1b6674`) |
+| weapons | `weapon_doi2ins_m1897` | `ballistics/maxrange` | no definition | 3000 |  |
+| weapons | `weapon_doi2ins_m1897` | `ballistics/spread` | no definition | 2.5 2.5 2.5 |  |
+| weapons | `weapon_doi2ins_m1897` | `ballistics/spread_frac_lean` | not read | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_doi2ins_m1897` | `rounds_per_minute` | no definition | unset | 0 (`weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)` at `0x2d2b87`) |
+| weapons | `weapon_doi2ins_m1897` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_doi2ins_m1897` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_dragunovsvu` | `ammo_clip/clip_default` | no definition | 4 |  |
 | weapons | `weapon_dragunovsvu` | `ammo_clip/clip_max_rounds` | no definition | 20 |  |
 | weapons | `weapon_dragunovsvu` | `ballistics/bulletcount` | no definition | 1 |  |
@@ -1740,6 +1785,15 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_l85a2` | `rounds_per_minute` | no definition | 675 |  |
 | weapons | `weapon_l85a2` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
 | weapons | `weapon_l85a2` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_m1014` | `ammo_clip/clip_default` | no definition | 18 |  |
+| weapons | `weapon_m1014` | `ammo_clip/clip_max_rounds` | no definition | 4 |  |
+| weapons | `weapon_m1014` | `ballistics/bulletcount` | no definition | unset | not read (`Ammo_t::InitFromKV(KeyValues*, char const*, bool)` at `0x1b6674`) |
+| weapons | `weapon_m1014` | `ballistics/maxrange` | no definition | 5000 |  |
+| weapons | `weapon_m1014` | `ballistics/spread` | no definition | 1.84 1.84 0 |  |
+| weapons | `weapon_m1014` | `ballistics/spread_frac_lean` | not read | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_m1014` | `rounds_per_minute` | no definition | 280 |  |
+| weapons | `weapon_m1014` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_m1014` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_m107` | `ammo_clip/clip_default` | no definition | 0 |  |
 | weapons | `weapon_m107` | `ammo_clip/clip_max_rounds` | no definition | 11 |  |
 | weapons | `weapon_m107` | `ballistics/bulletcount` | no definition | 1 |  |

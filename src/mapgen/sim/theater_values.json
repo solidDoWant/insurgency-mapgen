@@ -4657,6 +4657,258 @@
       }
     },
     {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "carry",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/carry",
+        "state": "set",
+        "value": 72
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "damage/2000",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/damage/2000",
+        "state": "set",
+        "value": 40
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "damage/7000",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/damage/7000",
+        "state": "set",
+        "value": 40
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "damage/800",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/damage/800",
+        "state": "set",
+        "value": 40
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "damagehitgroups/hitgroup_chest",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/damagehitgroups/hitgroup_chest",
+        "state": "set",
+        "value": 0.75
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "damagehitgroups/hitgroup_head",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/damagehitgroups/hitgroup_head",
+        "state": "set",
+        "value": 0.7
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "damagehitgroups/hitgroup_leftarm",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/damagehitgroups/hitgroup_leftarm",
+        "state": "set",
+        "value": 0.85
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "damagehitgroups/hitgroup_leftleg",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/damagehitgroups/hitgroup_leftleg",
+        "state": "set",
+        "value": 0.8
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "damagehitgroups/hitgroup_rightarm",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/damagehitgroups/hitgroup_rightarm",
+        "state": "set",
+        "value": 0.85
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "damagehitgroups/hitgroup_rightleg",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/damagehitgroups/hitgroup_rightleg",
+        "state": "set",
+        "value": 0.8
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "damagehitgroups/hitgroup_stomach",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/damagehitgroups/hitgroup_stomach",
+        "state": "set",
+        "value": 0.8
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "magsize",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/magsize",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "penetrationpower/1000",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/penetrationpower/1000",
+        "state": "set",
+        "value": 100
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "penetrationpower/8000",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/penetrationpower/8000",
+        "state": "set",
+        "value": 50
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "suppressionincrement",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/00buckshot/suppressionincrement",
+        "state": "set",
+        "value": 80
+      }
+    },
+    {
       "definition": "weapon_dragunovsvu",
       "key": "carry",
       "section": "weapon_ammo",
@@ -8730,6 +8982,258 @@
         "key": "ammo/556_stanag/suppressionincrement",
         "state": "set",
         "value": 50
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "carry",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/carry",
+        "state": "set",
+        "value": 72
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "damage/2000",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/damage/2000",
+        "state": "set",
+        "value": 35
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "damage/7000",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/damage/7000",
+        "state": "set",
+        "value": 20
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "damage/800",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/damage/800",
+        "state": "set",
+        "value": 35
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "damagehitgroups/hitgroup_chest",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/damagehitgroups/hitgroup_chest",
+        "state": "set",
+        "value": 0.65
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "damagehitgroups/hitgroup_head",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/damagehitgroups/hitgroup_head",
+        "state": "set",
+        "value": 0.6
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "damagehitgroups/hitgroup_leftarm",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/damagehitgroups/hitgroup_leftarm",
+        "state": "set",
+        "value": 0.8
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "damagehitgroups/hitgroup_leftleg",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/damagehitgroups/hitgroup_leftleg",
+        "state": "set",
+        "value": 0.75
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "damagehitgroups/hitgroup_rightarm",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/damagehitgroups/hitgroup_rightarm",
+        "state": "set",
+        "value": 0.8
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "damagehitgroups/hitgroup_rightleg",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/damagehitgroups/hitgroup_rightleg",
+        "state": "set",
+        "value": 0.75
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "damagehitgroups/hitgroup_stomach",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/damagehitgroups/hitgroup_stomach",
+        "state": "set",
+        "value": 0.7
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "magsize",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/magsize",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "penetrationdamage/0",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationdamage/0",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "penetrationdamage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationdamage/100",
+        "state": "set",
+        "value": 0.5
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "penetrationdamage/200",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationdamage/200",
+        "state": "set",
+        "value": 0.1
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "penetrationpower/1000",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationpower/1000",
+        "state": "set",
+        "value": 85
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "penetrationpower/8000",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/penetrationpower/8000",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "suppressionincrement",
+      "section": "weapon_ammo",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_common_ammo.theater",
+        "key": "ammo/4buckshot/suppressionincrement",
+        "state": "set",
+        "value": 80
       }
     },
     {
@@ -23364,6 +23868,154 @@
       }
     },
     {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "ammo_clip/clip_default",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_custom_weapon.theater",
+        "key": "weapons/weapon_doi2ins_m1897/ammo_clip/clip_default",
+        "state": "set",
+        "value": 25
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "ammo_clip/clip_max_rounds",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_custom_weapon.theater",
+        "key": "weapons/weapon_doi2ins_m1897/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 5
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "engine_default": {
+        "known": true,
+        "note": "The server reads bulletcount only from the ammo definition (default 1, set in Ammo_t::init()).",
+        "offset": "0x1b6674",
+        "read": false,
+        "symbol": "Ammo_t::InitFromKV(KeyValues*, char const*, bool)",
+        "value": null
+      },
+      "key": "ballistics/bulletcount",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "key": "weapons/weapon_doi2ins_m1897/ballistics/bulletcount",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "ballistics/maxrange",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_custom_weapon.theater",
+        "key": "weapons/weapon_doi2ins_m1897/ballistics/maxrange",
+        "state": "set",
+        "value": 3000
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "ballistics/spread",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_custom_weapon.theater",
+        "key": "weapons/weapon_doi2ins_m1897/ballistics/spread",
+        "state": "set",
+        "value": [
+          2.5,
+          2.5,
+          2.5
+        ]
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_doi2ins_m1897/ballistics/spread_frac_lean",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "engine_default": {
+        "known": true,
+        "note": "At 0 the fire cycle is the weapon's fire_cycle key in seconds, not 60 / rounds_per_minute.",
+        "offset": "0x2d2b87",
+        "read": true,
+        "symbol": "weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)",
+        "value": 0
+      },
+      "key": "rounds_per_minute",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "key": "weapons/weapon_doi2ins_m1897/rounds_per_minute",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "sway/sway_radius_crouch_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
+        "key": "weapons/weapon_doi2ins_m1897/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
+      }
+    },
+    {
+      "definition": "weapon_doi2ins_m1897",
+      "key": "sway/sway_radius_stand_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
+        "key": "weapons/weapon_doi2ins_m1897/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
       "definition": "weapon_dragunovsvu",
       "key": "ammo_clip/clip_default",
       "section": "weapons",
@@ -25652,6 +26304,148 @@
       "tug": {
         "file": "theater_tug_39_base_weapon.theater",
         "key": "weapons/weapon_l85a2/sway/sway_radius_stand_frac",
+        "state": "set",
+        "value": 1
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "ammo_clip/clip_default",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_custom_weapon.theater",
+        "key": "weapons/weapon_m1014/ammo_clip/clip_default",
+        "state": "set",
+        "value": 18
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "ammo_clip/clip_max_rounds",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_custom_weapon.theater",
+        "key": "weapons/weapon_m1014/ammo_clip/clip_max_rounds",
+        "state": "set",
+        "value": 4
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "engine_default": {
+        "known": true,
+        "note": "The server reads bulletcount only from the ammo definition (default 1, set in Ammo_t::init()).",
+        "offset": "0x1b6674",
+        "read": false,
+        "symbol": "Ammo_t::InitFromKV(KeyValues*, char const*, bool)",
+        "value": null
+      },
+      "key": "ballistics/bulletcount",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "key": "weapons/weapon_m1014/ballistics/bulletcount",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "ballistics/maxrange",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_custom_weapon.theater",
+        "key": "weapons/weapon_m1014/ballistics/maxrange",
+        "state": "set",
+        "value": 5000
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "ballistics/spread",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_custom_weapon.theater",
+        "key": "weapons/weapon_m1014/ballistics/spread",
+        "state": "set",
+        "value": [
+          1.84,
+          1.84,
+          0
+        ]
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets the factor to 1; InitFromKV reads spread_frac_lean in the ballistics block with the current value as its default.",
+        "offset": "0x2d0238",
+        "read": true,
+        "symbol": "weaponDefinition_t::Clear()",
+        "value": 1
+      },
+      "key": "ballistics/spread_frac_lean",
+      "section": "weapons",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "weapons/weapon_m1014/ballistics/spread_frac_lean",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "rounds_per_minute",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_custom_weapon.theater",
+        "key": "weapons/weapon_m1014/rounds_per_minute",
+        "state": "set",
+        "value": 280
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "sway/sway_radius_crouch_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
+        "key": "weapons/weapon_m1014/sway/sway_radius_crouch_frac",
+        "state": "set",
+        "value": 0.4
+      }
+    },
+    {
+      "definition": "weapon_m1014",
+      "key": "sway/sway_radius_stand_frac",
+      "section": "weapons",
+      "stock": {
+        "state": "absent"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_weapon.theater",
+        "key": "weapons/weapon_m1014/sway/sway_radius_stand_frac",
         "state": "set",
         "value": 1
       }
