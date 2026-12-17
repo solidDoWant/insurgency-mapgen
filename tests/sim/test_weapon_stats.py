@@ -937,8 +937,11 @@ def test_every_gun_row_is_the_stat_table_row_before_the_stand_ins_fill_it() -> N
         assert row.magazine == int(values["ammo_clip/clip_max_rounds"]), weapon
         assert row.spares == int(values["ammo_clip/clip_default"]), weapon
         assert row.round_by_round == bool(values.get("ballistics/singlereload", 0.0)), weapon
-        if "rounds_per_minute" in values:
+        if "rounds_per_minute" in values and not row.round_by_round:
             assert row.cycle == pytest.approx(60.0 / values["rounds_per_minute"]), weapon
+        if row.round_by_round:
+            # A tube-fed gun fires at the cycle the engine measured, which the theater's rate does not give.
+            assert row.cycle == MEASURED[weapon].cycle, weapon
         # The engine-measured fields are the ones of the measured table, untouched by the theater.
         for field in ("rack", "tactical", "empty", "first_round", "per_round", "interrupt"):
             assert getattr(row, field) == getattr(MEASURED[weapon], field), (weapon, field)
