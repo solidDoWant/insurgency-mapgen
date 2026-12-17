@@ -50,7 +50,10 @@ shift
 # (1,770 and 2,170 MiB; the master runs before it peaked at 4,166 and 3,787 MiB) plus 256 MiB for the xdist
 # controller and page cache; the next master runs replace them. `lint` (mypy) and `perf` plan the 1.1 and 1.6 GiB
 # their stages showed in the run tables of the same runs. `sim-12` to `sim-15` have no master run yet; their files came
-# from all the shards, so they plan the highest shard peak (`sim-4`). tests/ci/test_sim_groups.py checks that every
+# from all the shards, so they plan the highest shard peak (`sim-4`). A master run measured `sim-5`, `sim-12`,
+# `sim-13`, `sim-slow` and `sim-slow-3` at 2,111, 2,459, 1,829, 1,947 and 1,808 MiB; those five plan that peak rounded up to 64 MiB
+# (the old plans of 2,432 to 3,968 MiB kept stages waiting for up to an hour), and `sim-14` and `sim-15`, still unmeasured, plan the `sim-12` peak.
+# tests/ci/test_sim_groups.py checks that every
 # `sim` shard's plan fits the pull request pod. docs/dev/ci-fast-lane.md says how to refresh this table.
 expected_mib() {
 	case $1 in
@@ -58,21 +61,21 @@ expected_mib() {
 	sim-2) echo 2688 ;;
 	sim-3) echo 2944 ;;
 	sim-4) echo 3968 ;;
-	sim-5) echo 2432 ;;
+	sim-5) echo 2176 ;;
 	sim-6) echo 2624 ;;
 	sim-7) echo 2048 ;;
 	sim-8) echo 2624 ;;
 	sim-9) echo 2816 ;;
 	sim-10) echo 3008 ;;
 	sim-11) echo 3648 ;;
-	sim-12) echo 3968 ;;
-	sim-13) echo 3968 ;;
-	sim-14) echo 3968 ;;
-	sim-15) echo 3968 ;;
+	sim-12) echo 2496 ;;
+	sim-13) echo 1856 ;;
+	sim-14) echo 2496 ;;
+	sim-15) echo 2496 ;;
 	sim-pipeline) echo 4544 ;;
-	sim-slow) echo 2112 ;;
+	sim-slow) echo 2048 ;;
 	sim-slow-2) echo 2944 ;;
-	sim-slow-3) echo 2496 ;;
+	sim-slow-3) echo 1856 ;;
 	unit) echo 2496 ;;
 	solve) echo 576 ;;
 	lint) echo 1152 ;;
