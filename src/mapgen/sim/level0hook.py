@@ -42,7 +42,7 @@ import numpy as np
 
 from mapgen.sim import rays as ray_ring
 from mapgen.sim.core import TICK
-from mapgen.sim.hullfield import STANCE_HEIGHTS, HullField, drop_damage, hull_move_substeps, hull_sight
+from mapgen.sim.hullfield import STANCE_HEIGHTS, HullField, fall_damage, fall_step, hull_move_substeps, hull_sight
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import (
@@ -564,6 +564,8 @@ class Level0Hook:
             # The ladder each bot is on (an index into the ladder tables' slots, -1 for none) and its steps on it.
             "climb_link": np.full((rounds, len(players)), -1, np.int32),
             "climb_time": np.zeros((rounds, len(players)), np.int32),
+            # The downward speed of each bot in the air (units a second, 0 on the ground): level 0's fall.
+            "fall_speed": np.zeros((rounds, len(players)), np.float32),
             "respawns": np.asarray(batch.state["respawns"])[:, players].copy(),
         }
         leaves, self._tree = jax.tree_util.tree_flatten(tree)
@@ -609,7 +611,7 @@ class Level0Hook:
             self.pickups,
         )
 
-    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
+    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:  # noqa: PLR0915 - one tick of the learners: each step of their motor and world
         names = self._names
         mine = jax.tree_util.tree_unflatten(self._tree, [own[n] for n in names])
         rest = {k: v for k, v in own.items() if k not in names and k not in PICKUP_LEAVES}
@@ -674,6 +676,10 @@ class Level0Hook:
             mine["climb_link"],
             mine["climb_time"],
         )
+        # A bot that walked off a ledge falls over time and pays for the landing, as in level 0's own environment.
+        climbed, fall_speed, landed = self._fall(
+            positions[p, 2], new_position[:, 2], climbed, mine, climb_link=climb_link, live=live
+        )
         moved = moved._replace(position=climbed)
         # A lowered weapon fires no round, as in level 0's own environment.
         lowered = jnp.zeros(p.shape[0], jnp.bool_)
@@ -684,7 +690,7 @@ class Level0Hook:
         head_from = positions.at[p].set(head)
         view = core["view"].at[p].set(jnp.stack([moved.yaw, moved.pitch], axis=-1))
         core = {
-            **self._land(core, positions[p, 2] - new_position[:, 2], live),
+            **self._land(core, landed, live),
             "positions": positions.at[p].set(climbed),
             "climbing": core["climbing"].at[p].set(climb_link >= 0),
             "shot_from": positions.at[p].set(shot),
@@ -702,6 +708,7 @@ class Level0Hook:
             "velocity": velocity,
             "climb_link": climb_link,
             "climb_time": climb_time,
+            "fall_speed": fall_speed,
             "respawns": core["respawns"][p],
         }
         leaves = jax.tree_util.tree_leaves(tree)
@@ -741,10 +748,28 @@ class Level0Hook:
             return jax.vmap(_order_of)(state.order)
         return jax.vmap(_order_of)(state.order, (own[PICKUP_HAS], own[PICKUP_POINT], own[PICKUP_KIND]))
 
-    def _land(self, core: State, drop: Any, live: Any) -> State:
-        """`core` with each live learner's fall of `drop` units this tick paid for: the health it costs like any
-        other damage, and a death when none is left."""
-        health = jnp.maximum(core["health"].at[self._players].add(-jnp.where(live, drop_damage(drop), 0.0)), 0.0)
+    def _fall(
+        self, before: Any, floor: Any, placed: Any, mine: dict[str, Any], *, climb_link: Any, live: Any
+    ) -> tuple[Any, Any, Any]:
+        """The learners' places `placed` (the hull move and the ladders) with the height of level 0's fall
+        (`hullfield.fall_step`) for a bot that started at height `before` over the ground `floor`, and the new fall
+        speed and the landing speed of each bot (0 when it did not land). A bot with no hull field, a dead bot and a
+        bot on a ladder is not in the air."""
+        height, speed, landed = fall_step(before, mine["fall_speed"], floor, jnp.float32(TICK))
+        grounded = (mine["climb_link"] >= 0) | (climb_link >= 0) | ~live
+        if self.field is None:
+            grounded = jnp.ones_like(grounded)
+        held = jnp.where(grounded, placed[:, 2], height)
+        return (
+            placed.at[:, 2].set(held),
+            jnp.where(grounded, 0.0, speed),
+            jnp.where(grounded, 0.0, landed),
+        )
+
+    def _land(self, core: State, landed: Any, live: Any) -> State:
+        """`core` with each live learner's landing (at speed `landed`, 0: none) paid for: the health it costs like
+        any other damage (`hullfield.fall_damage`), and a death when none is left."""
+        health = jnp.maximum(core["health"].at[self._players].add(-jnp.where(live, fall_damage(landed), 0.0)), 0.0)
         return {**core, "health": health, "alive": core["alive"] & (health > 0.0)}
 
     def _next_links(self, batch: JaxBatch, positions: Any, move_to: Any) -> Any:
@@ -860,6 +885,7 @@ class Level0Hook:
             **mine,
             "climb_link": jnp.where(back, -1, mine["climb_link"]),
             "climb_time": jnp.where(back, 0, mine["climb_time"]),
+            "fall_speed": jnp.where(back, 0.0, mine["fall_speed"]),
             "motor": jax.tree.map(renew, motor0, mine["motor"]),
             "carry": jax.tree.map(renew, carry0, mine["carry"]),
             "queue": jax.tree.map(renew, queue0, mine["queue"]),

@@ -136,7 +136,6 @@ DISAGREE: dict[tuple[str, Level], str] = {
     ("stair_up_steps", "level2"): WALK_BY_EDGES,
     ("stair_down_steps", "level2"): WALK_BY_EDGES,
     ("drop_damage", "level2"): "level 2 charges no fall damage on a drop edge",
-    ("drop_landing_steps", "level1"): FALL_AT_ONCE,
     ("drop_landing_steps", "level2"): FALL_AT_ONCE,
     (
         "ladder_climb_steps",
