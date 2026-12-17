@@ -67,7 +67,7 @@ def test_weapons_of_a_class_are_equally_likely(drawn: d.Pool) -> None:
 
 def test_held_out_and_excluded_weapons_are_never_drawn(drawn: d.Pool, many: tuple[np.ndarray, np.ndarray]) -> None:
     seen = {drawn.weapons[i] for i in many[0]}
-    for weapon in ("weapon_l85a2", "weapon_sr25", "weapon_mk46", "weapon_p90", "weapon_kar98"):
+    for weapon in ("weapon_l85a2", "weapon_sr25", "weapon_mk46", "weapon_p90", "weapon_kar98", "weapon_m590"):
         assert weapon not in drawn.weapons
         assert weapon not in seen
     for out in ("weapon_glock17", "weapon_doi2ins_m1897", "weapon_m1014", "weapon_rpg7"):
@@ -154,3 +154,11 @@ def test_damage_factor_scales_before_the_full_health_cap() -> None:
     assert float(d.scale_damage(40.0, 1.1)) == pytest.approx(44.0)
     assert float(d.scale_damage(95.0, 1.1)) == 100.0
     assert float(d.scale_damage(95.0, 0.9)) == pytest.approx(85.5)
+
+
+def test_held_out_set_has_a_weapon_of_every_drawn_class() -> None:
+    held = d.DrawConfig().held_out
+    classes = {DOC["weapons"][w]["class"] for w in held}
+    assert set(d.DRAWN_CLASSES) <= classes
+    assert any(DOC["weapons"][w]["fire_modes"] == ["semi"] and DOC["weapons"][w]["class"] != "shotgun" for w in held)
+    assert any(DOC["weapons"][w]["class"] == "shotgun" for w in held)

@@ -73,7 +73,14 @@ class DrawConfig:
     smg: float = 0.30
     lmg: float = 0.15
     perturbation: tuple[float, float] = (0.9, 1.1)
-    held_out: tuple[str, ...] = ("weapon_l85a2", "weapon_sr25", "weapon_mk46", "weapon_p90", "weapon_kar98")
+    held_out: tuple[str, ...] = (
+        "weapon_l85a2",
+        "weapon_sr25",
+        "weapon_mk46",
+        "weapon_p90",
+        "weapon_kar98",
+        "weapon_m590",
+    )
 
     def shares(self) -> dict[str, float]:
         return {"rifle": self.rifle, "bolt": self.bolt, "shotgun": self.shotgun, "smg": self.smg, "lmg": self.lmg}
