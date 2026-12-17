@@ -7105,6 +7105,7 @@
           2.6
         ],
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "reload_speed": 1.6,
         "rounds_per_minute": 600.0
       }
     },
@@ -8846,6 +8847,7 @@
           2.5
         ],
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "reload_speed": 1.5,
         "rounds_per_minute": 600.0
       }
     },
@@ -9236,6 +9238,7 @@
           2.5
         ],
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "reload_speed": 1.5,
         "rounds_per_minute": 600.0
       }
     },
@@ -10025,6 +10028,7 @@
           1.95
         ],
         "recoil/recoilcrouchfracbyweight/0": 0.75,
+        "reload_speed": 1.8,
         "rounds_per_minute": 800.0
       }
     },

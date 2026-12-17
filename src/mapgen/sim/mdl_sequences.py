@@ -132,20 +132,26 @@ def parse(data: bytes, path: str = "") -> Model:
     return Model(path, tuple(sequences), tuple(includes))
 
 
+def game_path(name: str) -> str:
+    """A model path as the game's file system resolves it: case-insensitive, with ``/`` or ``\\`` between
+    parts (models name their includes with backslashes). Returned in lower case with ``/``."""
+    return str(PurePosixPath(name.replace("\\", "/").lower()))
+
+
 def load(read: Callable[[str], bytes | None], path: str, depth: int = 0) -> list[Model]:
     """The model at game path `path` and, after it, every model it includes (depth first, in file order).
 
-    `read` returns a file's bytes, or `None` when the game ships no such file; a missing include is skipped
-    (the engine skips it too). The top model must exist. Includes nest at most `MAX_INCLUDE_DEPTH` deep and
-    a path is loaded once."""
+    `read` takes a `game_path` and returns the file's bytes, or `None` when the game ships no such file; a
+    missing include is skipped (the engine skips it too). The top model must exist. Includes nest at most
+    `MAX_INCLUDE_DEPTH` deep and a path is loaded once."""
     seen: set[str] = set()
 
     def walk(name: str, level: int) -> list[Model]:
-        key = str(PurePosixPath(name.lower()))
+        key = game_path(name)
         if key in seen:
             return []
         seen.add(key)
-        data = read(name)
+        data = read(key)
         if data is None:
             if level == 0:
                 raise MdlError(f"{name}: no such model")

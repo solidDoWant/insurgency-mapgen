@@ -2701,6 +2701,19 @@ The library gives the formula for the arm time and the explosion time. It does n
 | Launcher | The animation events of the fire sequence of each launcher (the event that creates the grenade, and when), and the `ArmDelay` of the explosives. | How much of the 0.04 to 0.05 s gap is the spawn delay of the grenade. |
 | Rates | For each weapon above: `draw_speed`, `holster_speed`, `reload_speed` and `bolt_speed` in the theater, and the upgrades that set the matching upgrade fields. | The rates. `mapgen theater-records` does not read them yet. |
 
+#### What the model data shows
+
+`mapgen.sim.weapon_timings` reads the view model of each weapon and the models that it includes. It writes `src/mapgen/sim/weapon_timings.json`. The table holds only weapon names and numbers. Each time is rounded up to the next tick (1/64 s). The stat table now keeps the theater keys `draw_speed`, `holster_speed`, `reload_speed` and `bolt_speed` of each weapon. In the TUG 3.9 theater, only four weapons set one of these keys, and the key is `reload_speed` each time.
+
+| Column | Rule | Agreement with the measured values |
+|---|---|---|
+| Tactical reload | The time of animation event 46 in the `ACT_VM_RELOAD` sequence, divided by `reload_speed`. The weapon can fire from this event on, before the sequence ends. | All 64 measured weapons, within one tick. |
+| Draw | The length of the `ACT_VM_DRAW` sequence, divided by `draw_speed`. | 71 of 78 weapons. For c96carbine, enfield, m1918bar, m1garand and sten, the models give a draw about 1.5 times longer than the measured draw. No theater rate explains the difference. The model data has no view model for m1014 and doi2ins_m1897. |
+| Empty reload | The same event in `ACT_VM_RELOADEMPTY`. | 36 of 64 weapons. For the other 28 weapons, the measured empty reload equals the measured tactical reload, but the event comes later. The library does not say which event ends an empty reload. |
+| Rack | The length of the `ACT_VM_READY` sequence, divided by `draw_speed`. | 50 of 78 weapons. Under TUG, the SMGs and the pump shotguns do not rack, and their measured rack is the redraw. The library does not say which sequence gives that time. |
+
+The owner decides the open columns. Until then, `mapgen.sim.guns` keeps the measured values.
+
 ## Inventory
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
