@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Tests scripts/ci/prepare.sh: the run's shared environment and the pull request plan, built once."""
+
+import os
+import pathlib
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = pathlib.Path(__file__).resolve().parent / "prepare.sh"
+PYTHON = shutil.which("python3") or "/usr/bin/python3"
+
+# `uv sync` makes a venv whose python does nothing (FAKE_UV_FAIL=1: it fails); `python3 -m tests.ci.select_tests --plan`
+# writes FAKE_PLAN ("stage=file stage= ...") into the plan folder (FAKE_PLAN_FAIL=1: it fails); any other python3 call is the real one.
+FAKE_UV = """\
+case "$1" in
+  cache) echo "$FAKE_CACHE" ;;
+  sync)
+    [ -z "$FAKE_UV_FAIL" ] || exit 1
+    mkdir -p "$UV_PROJECT_ENVIRONMENT/bin" "$UV_PROJECT_ENVIRONMENT/lib"
+    printf '#!/bin/sh\\nexit 0\\n' >"$UV_PROJECT_ENVIRONMENT/bin/python"
+    chmod +x "$UV_PROJECT_ENVIRONMENT/bin/python" ;;
+esac
+"""
+FAKE_PYTHON = f"""\
+case "$*" in
+  *"select_tests --plan"*)
+    [ -z "$FAKE_PLAN_FAIL" ] || exit 1
+    mkdir -p "$4"
+    for entry in $FAKE_PLAN; do
+      stage=${{entry%%=*}} file=${{entry#*=}}
+      : >"$4/$stage"
+      [ -z "$file" ] || echo "$file" >"$4/$stage"
+    done ;;
+  *) exec {PYTHON} "$@" ;;
+esac
+"""
+
+
+def run(
+    event: str, **fakes: str
+) -> tuple[subprocess.CompletedProcess[str], pathlib.Path, tempfile.TemporaryDirectory[str]]:
+    tmp = tempfile.TemporaryDirectory()
+    root = pathlib.Path(tmp.name)
+    bin_dir = root / "bin"
+    bin_dir.mkdir()
+    for name, body in (("uv", FAKE_UV), ("python3", FAKE_PYTHON)):
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}")
+        (bin_dir / name).chmod(0o755)
+    shared = root / "shared"
+    shared.mkdir()
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "CI_SHARED_DIR": str(shared),
+        "CI_EVENT": event,
+        "FAKE_CACHE": str(root / "cache"),
+        "FAKE_PLAN": "unit=tests/ci sim=tests/sim/test_a.py sim-2= solve=",
+        "FAKE_UV_FAIL": "",
+        "FAKE_PLAN_FAIL": "",
+        **fakes,
+    }
+    result = subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
+    return result, shared, tmp
+
+
+class Prepare(unittest.TestCase):
+    def test_a_pull_request_gets_the_environment_and_skips_the_stages_with_nothing_to_run(self) -> None:
+        result, shared, tmp = run("pull_request")
+        with tmp:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((shared / "venv.ready").is_file())
+            self.assertEqual((shared / "plan" / "sim").read_text(), "tests/sim/test_a.py\n")
+            skipped = [line.split(" ", 1) for line in (shared / "skip").read_text().splitlines()]
+            self.assertEqual(sorted(stage for stage, _ in skipped), ["scripts", "sim-2", "solve"])
+            self.assertIn("sim-2 skipped: no test of it reaches the changed files", dict(skipped)["sim-2"])
+
+    def test_a_push_builds_the_environment_and_plans_nothing(self) -> None:
+        result, shared, tmp = run("push")
+        with tmp:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((shared / "venv.ready").is_file())
+            self.assertFalse((shared / "plan").exists())
+            self.assertFalse((shared / "skip").exists())
+
+    def test_a_failed_plan_leaves_no_plan_and_skips_nothing(self) -> None:
+        result, shared, tmp = run("pull_request", FAKE_PLAN_FAIL="1")
+        with tmp:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((shared / "plan").exists())
+            self.assertFalse((shared / "skip").exists())
+            self.assertTrue((shared / "venv.ready").is_file())
+
+    def test_a_failed_sync_leaves_no_environment(self) -> None:
+        result, shared, tmp = run("pull_request", FAKE_UV_FAIL="1")
+        with tmp:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((shared / "venv").exists())
+            self.assertFalse((shared / "venv.ready").exists())
+            self.assertTrue((shared / "skip").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

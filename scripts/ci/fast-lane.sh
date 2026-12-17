@@ -9,8 +9,24 @@
 # A split stage's COMMAND is the memory gate around `make test-selected-py`; it starts, and waits for
 # memory, only when the stage has files to run.
 #
+# The run's prepare command (scripts/ci/prepare.sh) works out every stage's selection once, before any stage
+# starts, into $CI_SHARED_DIR/plan/<stage>; a stage reads its file there and only falls back to the selector
+# when there is none.
+#
 # Usage: scripts/ci/fast-lane.sh STAGE COMMAND [ARGS...]
 set -u
+
+# The test files of STAGE: the run's plan when it has one, else the selector's answer.
+plan=${CI_SHARED_DIR:+$CI_SHARED_DIR/plan}
+select_tests() {
+  if [ -n "$plan" ] && [ -f "$plan/$1" ]; then
+    cat "$plan/$1"
+  elif [ "$1" = unit ]; then
+    python3 -m tests.ci.select_tests origin/master
+  else
+    python3 -m tests.ci.select_tests --stage "$1" origin/master
+  fi
+}
 
 stage=$1
 shift
@@ -23,7 +39,7 @@ fi
 if [ "$stage" != unit ]; then
   # A split stage runs only its test files that reach a changed file, and skips when none does. Its workers
   # stay within what the stage's pull request command sets (PYTEST_WORKERS), which is its memory plan.
-  selected=$(python3 -m tests.ci.select_tests --stage "$stage" origin/master) || exit 1
+  selected=$(select_tests "$stage") || exit 1
   if [ -z "$selected" ]; then
     echo "fast-lane: $stage skipped: no test of it reaches the changed files"
     exit 0
@@ -39,7 +55,7 @@ if [ "$stage" != unit ]; then
   exec "$@"
 fi
 
-selected=$(python3 -m tests.ci.select_tests origin/master) || exit 1
+selected=$(select_tests unit) || exit 1
 echo "fast-lane: unit runs only the tests that reach the changed files:"
 echo "$selected"
 # shellcheck disable=SC2086
