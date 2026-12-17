@@ -245,3 +245,24 @@ def test_no_launcher_leaves_the_state_and_the_intent_as_before() -> None:
 def test_a_launcher_refuses_the_target_health_models() -> None:
     with pytest.raises(Level0EnvError, match="target_health"):
         Level0Config(guns="full", launcher=RPG, target_health=True)
+
+
+@pytest.mark.parametrize("draw", [0.3, 1.5])
+def test_a_mixed_batch_charges_each_launcher_episode_the_played_rifles_draw(draw: float) -> None:
+    rifle = dataclasses.replace(GUNS["weapon_m4a1"], draw=draw)
+    _, gun, pick, _ = level0guns.mixed(rifle, ("weapon_at4", "weapon_rpg7"), 1.0, jax.random.key(0), 16)
+    holsters = {1: 1.000, 2: 0.909}
+    assert set(np.asarray(pick).tolist()) == {1, 2}
+    for index, seconds in zip(np.asarray(pick), np.asarray(gun["switch_out_seconds"])[:, 0], strict=True):
+        assert seconds == pytest.approx(holsters[int(index)] + draw, abs=1e-5)
+
+
+def test_a_launcher_with_an_unknown_rifle_weapon_is_refused() -> None:
+    with pytest.raises(Level0EnvError, match="unknown weapon"):
+        _config("weapon_at4", weapon="weapon_nonexistent")
+
+
+def test_a_launcher_with_a_rifle_gun_that_is_not_measured_is_refused() -> None:
+    unmeasured = dataclasses.replace(GUNS["weapon_m4a1"], cycle=None)
+    with pytest.raises(Level0EnvError, match="no value for"):
+        _config("weapon_at4", gun=unmeasured)
