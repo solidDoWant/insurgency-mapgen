@@ -99,8 +99,18 @@ def test_the_lookahead_has_no_next_point_when_the_move_point_is_the_routes_last(
 
 
 def test_a_movement_episode_without_a_route_order_has_no_lookahead() -> None:
-    _, obs = level0env.reset(jax.random.key(3), _config("aim"))
-    assert (np.asarray(obs.lookahead) == 0.0).all()
+    # The movement batch with half its episodes not issuing their order along the route, as the other order stages
+    # do: the same shapes, so it runs on the reset and step already compiled for the movement tests.
+    state, obs = level0env.reset(jax.random.key(3), _config())
+    off = np.arange(state.route_order.shape[0]) % 2 == 1
+    state = state._replace(route_order=state.route_order & jnp.asarray(~off))
+    for index in range(3):
+        result = level0env.step(state, _straight_to_the_order(obs, jax.random.key(index)))
+        state, obs = result.state, result.observation
+        ahead = np.asarray(obs.lookahead)
+        assert (ahead[off] == 0.0).all()
+        # The episodes that still follow the route keep theirs, so the test tells the two apart.
+        assert (ahead[~off, 3] == 1.0).any()
 
 
 def _hook_lookaheads(centers: np.ndarray, positions: np.ndarray, move_next: np.ndarray) -> np.ndarray:
