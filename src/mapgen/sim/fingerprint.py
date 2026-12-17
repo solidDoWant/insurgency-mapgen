@@ -175,6 +175,9 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             layout["observation"]["weapon_pool"] = list(drawn.weapons)
             layout["observation"]["weapon_held_out"] = sorted(level0draw.DrawConfig().held_out)
             layout["observation"]["weapon_perturbation"] = list(drawn.perturbation)
+            # The upgraded forms the draw may play: another set is another training distribution.
+            layout["observation"]["weapon_upgrades"] = [[w, u] for w, u in drawn.variants]
+            layout["observation"]["weapon_upgrade_share"] = drawn.upgrade_share
 
         # The columns the run fills: a checkpoint that read 0 in a column cannot read it filled. Without the draw and
         # the fire-mode choice, those of the run's gun mode. With either, those of each gun mode, because a curriculum

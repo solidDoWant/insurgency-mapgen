@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import jax
 import numpy as np
 import pytest
 
 from mapgen.sim import level0draw as d
+from mapgen.sim import level0weapons
 from mapgen.sim import weapon_stats as ws
 
 DOC = ws.load()
@@ -27,7 +30,7 @@ def many(drawn: d.Pool) -> tuple[np.ndarray, np.ndarray]:
 
 def test_class_shares_match_over_many_draws(drawn: d.Pool, many: tuple[np.ndarray, np.ndarray]) -> None:
     index, _ = many
-    classes = np.array([DOC["weapons"][drawn.weapons[i]]["class"] for i in index])
+    classes = np.array([DOC["weapons"][drawn.weapon_at(int(i))]["class"] for i in index])
     rifle = np.isin(classes, d.RIFLE_CLASSES).mean()
     # 3 standard deviations of a share at 20000 draws is below 0.011.
     assert rifle == pytest.approx(0.35, abs=0.015)
@@ -66,7 +69,7 @@ def test_weapons_of_a_class_are_equally_likely(drawn: d.Pool) -> None:
 
 
 def test_held_out_and_excluded_weapons_are_never_drawn(drawn: d.Pool, many: tuple[np.ndarray, np.ndarray]) -> None:
-    seen = {drawn.weapons[i] for i in many[0]}
+    seen = {drawn.weapon_at(int(i)) for i in many[0]}
     for weapon in ("weapon_l85a2", "weapon_sr25", "weapon_mk46", "weapon_p90", "weapon_kar98", "weapon_m590"):
         assert weapon not in drawn.weapons
         assert weapon not in seen
@@ -162,3 +165,61 @@ def test_held_out_set_has_a_weapon_of_every_drawn_class() -> None:
     assert set(d.DRAWN_CLASSES) <= classes
     assert any(DOC["weapons"][w]["fire_modes"] == ["semi"] and DOC["weapons"][w]["class"] != "shotgun" for w in held)
     assert any(DOC["weapons"][w]["class"] == "shotgun" for w in held)
+
+
+def test_upgraded_draws_play_the_values_of_the_upgrade(drawn: d.Pool) -> None:
+
+    assert drawn.variants
+    rows = level0weapons.catalogue()
+    names = level0weapons.catalogue_weapons()
+    ups = level0weapons.catalogue_upgrades()
+    kinds = set()
+    for j, (weapon, upgrade) in enumerate(drawn.variants):
+        row = drawn.offset + j
+        assert (names[row], ups[row]) == (weapon, (upgrade,))
+        expected = ws.raw_values(DOC, ws.configure(DOC, weapon, [upgrade]))
+        bare = ws.raw_values(DOC, ws.configure(DOC, weapon))
+        got = dict(zip((n for n, _ in ws.CONTINUOUS), np.asarray(rows.raw[row]), strict=True))
+        for name, value in expected.items():
+            assert got[name] == pytest.approx(value, rel=1e-6)
+        changed = {n for n in expected if expected[n] != bare[n]}
+        assert changed
+        kinds |= changed
+    assert {"magazine", "aimed_zoom"} <= kinds
+    assert any(n.startswith("reload") for n in kinds)
+
+
+def test_upgraded_draws_appear_at_the_upgrade_share_and_keep_class_shares(
+    drawn: d.Pool, many: tuple[np.ndarray, np.ndarray]
+) -> None:
+    index, _ = many
+    upgraded = index >= drawn.offset
+    assert upgraded.mean() == pytest.approx(0.5, abs=0.02)
+    classes = np.array([DOC["weapons"][drawn.weapon_at(int(i))]["class"] for i in index])
+    assert (classes == "smg").mean() == pytest.approx(0.30, abs=0.015)
+
+
+def test_every_variant_row_is_never_a_held_out_row(drawn: d.Pool, many: tuple[np.ndarray, np.ndarray]) -> None:
+    index, _ = many
+    assert not np.any((index >= len(drawn.weapons)) & (index < drawn.offset))
+
+
+def test_the_upgrade_draw_is_deterministic_for_a_seed(drawn: d.Pool) -> None:
+    keys = jax.random.split(jax.random.key(11), 500)
+    run = jax.jit(jax.vmap(lambda k: d.draw(k, drawn)))
+    a, b = run(keys), run(keys)
+    assert np.asarray(a[0]).tobytes() == np.asarray(b[0]).tobytes()
+    assert np.asarray(a[1]).tobytes() == np.asarray(b[1]).tobytes()
+
+
+def test_no_upgrade_is_drawn_without_an_upgrade_share() -> None:
+
+    plain = d.pool(DOC, replace(d.DrawConfig(), upgrade_share=0.0))
+    index, _ = jax.vmap(lambda k: d.draw(k, plain))(jax.random.split(jax.random.key(3), 2000))
+    assert int(np.asarray(index).max()) < len(plain.weapons)
+
+
+def test_ammo_swaps_and_underbarrel_upgrades_are_not_drawn(drawn: d.Pool) -> None:
+    for _, upgrade in drawn.variants:
+        assert not DOC["upgrades"][upgrade]["ammo_type_override"]
+        assert not DOC["upgrades"][upgrade]["attach_weapon"]
