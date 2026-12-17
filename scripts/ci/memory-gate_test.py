@@ -342,14 +342,6 @@ class MemoryGate(unittest.TestCase):
         self.assertLess(events.index("start lint"), events.index("end unit"))
         self.assertLess(events.index("end lint"), events.index("start small"))
 
-    def wait_registered(self, process: subprocess.Popen[str], label: str) -> None:
-        registered = self.dir / "gate" / f"run.{label}"
-        deadline = time.monotonic() + 30
-        while not registered.exists():
-            self.assertIsNone(process.poll())
-            self.assertLess(time.monotonic(), deadline, f"{label} never registered")
-            time.sleep(0.05)
-
     def test_a_push_run_plans_lint_and_perf(self) -> None:
         self.assertIn("expected 1152 MiB", self.plan_of("lint", ""))
         self.assertIn("expected 1664 MiB", self.plan_of("perf", ""))

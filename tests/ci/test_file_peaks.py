@@ -55,5 +55,6 @@ def test_the_table_holds_a_positive_peak_per_test_file() -> None:
     table = fp.load()
     assert table
     for path, mib in table.items():
-        assert path.startswith("tests/") and path.endswith(".py"), path
+        assert path.startswith("tests/"), path
+        assert path.endswith(".py"), path
         assert mib > 0, path

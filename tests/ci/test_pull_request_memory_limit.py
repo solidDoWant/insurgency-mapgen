@@ -89,4 +89,5 @@ def test_the_stages_every_pull_request_runs_start_at_once() -> None:
 def test_perf_gates_on_master_only() -> None:
     perf = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]["perf"]
     assert "make perf" not in perf["run-pull-request"]
-    assert "--history" in perf["run"] and "memory-gate.sh perf" in perf["run"]
+    assert "--history" in perf["run"]
+    assert "memory-gate.sh perf" in perf["run"]
