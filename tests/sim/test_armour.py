@@ -96,3 +96,28 @@ def test_played_rounds_with_the_switch_off_have_no_armour_and_the_same_bytes() -
 def _engagement(played: Played) -> JaxEngagement:
     (engage,) = [h for h in played.batch.hooks if isinstance(h, JaxEngagement)]
     return engage
+
+
+def _group_armour_duel(factors: dict[str, float]) -> list[bool]:
+    """A duel with no bullet model, where the defender's armour has `factors` for the named hit groups (1 for the
+    rest); the shooter aims at the chest."""
+    from mapgen.sim.armour import HIT_GROUPS  # noqa: PLC0415
+
+    row = [factors.get(group, 1.0) for group in HIT_GROUPS]
+    engagement = JaxEngagement(
+        ["rifle", "rifle"],
+        reactions=[0.1] * 2,
+        rate_scales=[50.0, 0.0],
+        guns=[GUN, GUN],
+        armour_rounds=np.asarray([[[1.0] * len(HIT_GROUPS), row]], np.float32),
+    )
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
+    batch = JaxBatch(
+        corridor_map(), agents, seed=3, rounds=1, time_limit=40.0, hooks=(engagement,), ends_on_arrival=False
+    )
+    return _alive_after(batch, 300)
+
+
+def test_the_kill_rate_takes_the_armour_factor_of_the_aimed_hit_group() -> None:
+    assert _group_armour_duel({"chest": 0.0}) == [True, True]
+    assert _group_armour_duel({"head": 0.0}) == [True, False]

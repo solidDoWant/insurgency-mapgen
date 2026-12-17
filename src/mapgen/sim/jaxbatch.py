@@ -2298,7 +2298,9 @@ class JaxEngagement:
     the core state). Every gun then needs a measured rack time.
 
     `armour`, one damage factor per agent (`mapgen.sim.armour.armour_factor`), scales the kill rate of the shots
-    at that agent; left out, the model ignores armour.
+    at that agent; left out, the model ignores armour. `armour_rounds` (rounds x agents x hit groups,
+    `mapgen.sim.armour.group_factor`) scales it by the factor of the group the shooter aims at, and each hit of a
+    bullet model by the factor of the group it lands in.
 
     `aimed_zoom`, one factor per agent (`mapgen.sim.aimed_zoom.zoom_factor`), multiplies that agent's half distance:
     the sights-up view zooms in, so a target keeps its kill rate farther away. Left out, the half distance is the
