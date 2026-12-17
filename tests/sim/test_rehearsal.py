@@ -395,3 +395,15 @@ def test_stages_that_play_the_same_maps_keep_one_copy_of_the_tables() -> None:
     state, _, _ = mix_episodes(own, [movement], 0.25, jax.random.key(3))
     assert state.visible.shape[0] == len(maps)
     assert _plays_its_maps(state, maps)
+
+
+def test_a_gunless_stage_mixes_into_a_gun_stage_whose_weapon_draw_lengthens_the_episodes() -> None:
+    own = Source(_config(AIM_WEIGHTS, guns="aim", weapon_draw=True, episode_loadout=True, target_health=True))
+    movement = Source(
+        _config(MOVEMENT_WEIGHTS, seconds=6.0, weapon_draw=True, episode_loadout=True, target_health=True)
+    )
+    drawn = replace(movement.config, guns="aim")
+    assert level0env.route_points(drawn) > level0env.route_points(movement.config)
+    state, obs, steps = mix_episodes(own, [movement], 0.25, jax.random.key(3))
+    assert state.step.shape[0] == obs.time.shape[0] == 8
+    assert steps == drawn.steps
