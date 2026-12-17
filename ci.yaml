@@ -46,17 +46,21 @@ stages:
   # flake.nix sets copy mode for the agents' VM, where it must stay.
   #
   # Memory: on a push run every test stage starts at once in one pod, under the dind sidecar's
-  # 12 GiB limit, and each pytest-xdist worker is its own JAX process with its own compiled code.
+  # 8 GiB limit (was 12 GiB), and the memory gate (scripts/ci/memory-gate.sh) queues the stages whose
+  # planned peaks do not fit 80% of it; `lint` and `perf` are planned there too. Each pytest-xdist worker is its own JAX process with its own compiled code.
   # With 2 to 4 workers per stage a master run peaked at 12.1 GiB and the sidecar was OOM-killed.
   # So the push `run` lines give each stage few workers: 2 for the longest stages (`sim-4`, and `sim-3` until its heaviest file took 5.3 GiB alone; it has 1 now,
   # which set the run's length; its files now free their compiled loops after each test, so its peak is about 2.7 GiB) and for `sim` and `unit`, 1 for the others, 2 for `solve`
-  # (no JAX), 2 for `sim-pipeline` (each of its workers and the smoke test is a JAX process of about 0.9 GiB; with 2 workers the stage peaked at 4.9 GiB, with 4 workers at 10.1 GiB). `sim` and `sim-5` split the old `sim` files and run 1 worker each, so each part has about half its old peak. The aim is a peak under 9 GiB. A pull request
+  # (no JAX), 2 for `sim-pipeline` (each of its workers and the smoke test is a JAX process of about 0.9 GiB; with 2 workers the stage peaked at 4.9 GiB, with 4 workers at 10.1 GiB). `sim` and `sim-5` split the old `sim` files and run 1 worker each, so each part has about half its old peak. The aim is a peak under 6.5 GiB. A pull request
   # runs few tests per stage (the fast lane); its `run-pull-request` lines use 1 worker per split stage and a stage budget of 3584 MiB (MEMORY_STAGE_BUDGET_MIB), so one file that does not fit the 4 GiB pod fails with its name.
   lint:
     # ruff, mypy --strict, shellcheck, image references, tracking IDs.
     # mypy's cache sits beside uv's cache, so the golden cache of the last good
     # master run carries it and mypy only rechecks what changed.
-    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint MYPY_CACHE_DIR="$(uv cache dir)/mypy" make lint
+    # A push run plans its memory in the memory gate (mypy peaks at about 1.1 GiB), so the stages beside it stay
+    # within the push pod; a pull request runs it at once, beside `unit`.
+    run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint MYPY_CACHE_DIR="$(uv cache dir)/mypy" ./scripts/ci/memory-gate.sh lint make lint
+    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint MYPY_CACHE_DIR="$(uv cache dir)/mypy" make lint
   unit:
     # pytest without the corpus tests and without the JAX simulator tests (the `sim` stage) and the solver property tests (the `solve` stage). One test may run 900 s (make test-py,
     # which names the test when it fails) and the stage 1800 s: hang guards, not gates; a normal run
@@ -444,7 +448,9 @@ stages:
     # with the budgets in perf-budgets.json and with the median of the last 5 master runs, saved in the golden cache
     # (`perf/history.json`, beside the compile counts). The rates are wall-clock, so the stage runs on its own: it
     # must not queue behind or beside heavy stages more than the others do. A master run saves its rates when the gate passes.
-    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-perf JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/perf" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PERF_ARGS="--history $(uv cache dir)/perf/history.json --save-history --out perf-report.json" timeout -s INT -k 10 1800 make perf
+    # A push run plans its memory (about 1.6 GiB) in the memory gate, without the thread budget of stage-memory.sh, which
+    # would change the rates it measures.
+    run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-perf JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/perf" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PERF_ARGS="--history $(uv cache dir)/perf/history.json --save-history --out perf-report.json" ./scripts/ci/memory-gate.sh perf timeout -s INT -k 10 1800 make perf
     run-pull-request: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-perf JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/perf" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PERF_ARGS="--history $(uv cache dir)/perf/history.json --out perf-report.json" timeout -s INT -k 10 1800 make perf
     paths:
       - ".tekton/chart-push.yaml"
