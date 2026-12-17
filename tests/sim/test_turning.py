@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+
 import pytest
 
 from mapgen.sim import turning
@@ -55,3 +59,39 @@ def test_the_prone_range_is_exposed_raw() -> None:
 def test_an_unknown_state_is_refused() -> None:
     with pytest.raises(ValueError, match="unknown state"):
         turning.turn_limit("swim", {"rows": []})
+
+
+def test_an_explicit_base_replaces_the_cap_and_the_fractions_scale_it() -> None:
+    values = doc(frac_turn_sprint=0.5, frac_turn_lean=0.25, frac_turn_crawl=0.1)
+    assert turning.turn_limit("stand", values, base=580.0) == turning.TurnLimit(580.0, 580.0)
+    assert turning.turn_limit("sprint", values, base=580.0) == turning.TurnLimit(290.0, 290.0)
+    assert turning.turn_limit("crawl", values, base=580.0).yaw == pytest.approx(58.0)
+
+
+def _active_base(mode: str | None) -> str:
+    env = {k: v for k, v in os.environ.items() if k != "MAPGEN_HUMAN_LIMITS"}
+    if mode is not None:
+        env["MAPGEN_HUMAN_LIMITS"] = mode
+    code = (
+        "from mapgen.sim import turning; from mapgen.sim.jaxmotor import view_limit;"
+        "print(turning.ACTIVE_BASE_TURN_RATE, float(view_limit(0, False, False, 580.0, 0.1)[0]),"
+        "float(view_limit(0, False, True, 580.0, 0.1)[0]))"
+    )
+    run = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+    return run.stdout.strip()
+
+
+@pytest.mark.parametrize("mode", ["turn", "all"])
+def test_the_turn_setting_lets_the_view_turn_up_to_the_measured_rate_per_tick(mode: str) -> None:
+    base, stand, sprint = (float(x) for x in _active_base(mode).split())
+    assert base == 580.0
+    assert stand == pytest.approx(58.0, rel=1e-5)  # above 18 degrees per tick
+    assert sprint == pytest.approx(580.0 * 0.85 * 0.1, rel=1e-5)
+
+
+@pytest.mark.parametrize("mode", [None, "aim"])
+def test_without_the_turn_setting_the_limit_stays_at_the_placeholder_cap(mode: str | None) -> None:
+    base, stand, sprint = (float(x) for x in _active_base(mode).split())
+    assert base == 180.0
+    assert stand == pytest.approx(18.0, rel=1e-5)
+    assert sprint == pytest.approx(180.0 * 0.85 * 0.1, rel=1e-5)
