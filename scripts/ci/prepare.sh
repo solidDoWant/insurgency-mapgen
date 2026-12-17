@@ -27,6 +27,7 @@ environment() {
   # uv compiles only the files it copies, and a symlinked venv has none; Python would otherwise compile
   # every module again in each process, since it cannot write the read-only venv. Some packages ship
   # files that are not valid Python 3 (test data), so compileall's status is not the build's.
+  # shellcheck disable=SC2016 # the inner shell expands $1 and $2
   ./scripts/ci/timed.sh "compile bytecode (shared venv)" sh -c '"$1" -m compileall -q -j 0 "$2" >/dev/null 2>&1 || true' sh "$venv/bin/python" "$venv/lib"
   rm -rf "$venv.uv-tmp"
   touch "$shared/venv.ready"
