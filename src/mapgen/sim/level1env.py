@@ -50,7 +50,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import firesight, kit_values, weapon_stats
 from mapgen.sim import grenadeperception as grenades
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
-from mapgen.sim.armour import armour_factor
+from mapgen.sim.armour import HIT_GROUPS, group_factor
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.core import TICK, AgentSpec
@@ -203,8 +203,8 @@ SETTING_NAMES: Final = (
     "wave_dpr_defenders",
 )
 SCRIPTED_URGENCY: Final = 0.5
-# The damage factor of each armour class (`mapgen.sim.armour.armour_factor`).
-ARMOUR_FACTORS: Final = tuple(armour_factor(item) for item in ARMOUR_ITEMS)
+# The damage factor of each armour class for each hit group (`mapgen.sim.armour.group_factor`), as level 0 reads it.
+ARMOUR_FACTORS: Final = tuple(tuple(group_factor(item, g) for g in HIT_GROUPS) for item in ARMOUR_ITEMS)
 Opponents = Literal["passive", "shooting", "goals"]
 
 

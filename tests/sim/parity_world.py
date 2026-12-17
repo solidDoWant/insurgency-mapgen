@@ -267,7 +267,7 @@ def shot_level1(armour: str, yaw_degrees: float = SHOT_YAW_DEGREES, distance: fl
     from types import SimpleNamespace  # noqa: PLC0415
 
     from mapgen.sim import bullet_damage  # noqa: PLC0415
-    from mapgen.sim.armour import armour_factor  # noqa: PLC0415
+    from mapgen.sim.armour import group_factor  # noqa: PLC0415
 
     env = level1_env(yard(), FLOOR_START)
     engagement = level1_engagement(env)
@@ -283,7 +283,10 @@ def shot_level1(armour: str, yaw_degrees: float = SHOT_YAW_DEGREES, distance: fl
     core["round_over"] = jnp.zeros((), jnp.bool_)
     own = {
         "aim_group": jnp.full(2, bullet_damage.HIT_GROUPS.index("chest"), jnp.int32),
-        "armour_factor": jnp.asarray([1.0, armour_factor(armour)], jnp.float32),
+        "armour_groups": jnp.asarray(
+            [[1.0] * len(bullet_damage.HIT_GROUPS), [group_factor(armour, g) for g in bullet_damage.HIT_GROUPS]],
+            jnp.float32,
+        ),
     }
     after, *_ = engagement._bullet_hits(
         core,

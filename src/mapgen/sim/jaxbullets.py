@@ -88,9 +88,12 @@ class BulletHits:
         blind: Any = None,
         blocked: Any = None,
         view_error: Any = None,
+        armour: Any = None,
     ) -> tuple[Any, Any, Any]:
         """The health each agent loses this tick (A), how many of each shooter's rounds hit (A), and the
-        suppression each agent gains (A; None with the switch off). `blocked` (A, bool) marks the shooters
+        suppression each agent gains (A; None with the switch off). `armour` (A x G, or None for none) is the damage
+        factor each agent's armour has for each hit group: a round takes the factor of the group it hits, as level 0's
+        `mapgen.sim.jaxmotor.landing_damage` does. `blocked` (A, bool) marks the shooters
         whose rounds a wall stops: they add no suppression.
 
         `shots` (A) is the rounds each shooter fired at `target` (A, agent index) `distance` (A) away;
@@ -147,6 +150,8 @@ class BulletHits:
             fired = k < shots
             if blind is not None:
                 fired = fired & ~misses[k]
+            if armour is not None:
+                health = health * armour[target, jnp.maximum(group, 0)]
             lost = lost.at[target].add(jnp.where(fired, health, 0.0))
             landed = landed + (fired & (group != bullet_hits.MISS)).astype(jnp.int32)
             if self.suppression is not None and gained is not None:

@@ -75,7 +75,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import fireperception, jaxcache, jaxsuppression, ladders, turning
+from mapgen.sim import bullet_damage, fireperception, jaxcache, jaxsuppression, ladders, turning
 from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules, counterattack_clock, round_limit
 from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
 from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
@@ -2299,7 +2299,9 @@ class JaxEngagement:
     the core state). Every gun then needs a measured rack time.
 
     `armour`, one damage factor per agent (`mapgen.sim.armour.armour_factor`), scales the kill rate of the shots
-    at that agent; left out, the model ignores armour.
+    at that agent; left out, the model ignores armour. `armour_rounds` (rounds x agents x hit groups,
+    `mapgen.sim.armour.group_factor`) scales it by the factor of the group the shooter aims at, and each hit of a
+    bullet model by the factor of the group it lands in.
 
     `aimed_zoom`, one factor per agent (`mapgen.sim.aimed_zoom.zoom_factor`), multiplies that agent's half distance:
     the sights-up view zooms in, so a target keeps its kill rate farther away. Left out, the half distance is the
@@ -2384,8 +2386,9 @@ class JaxEngagement:
         self.secondaries = None if secondaries is None else tuple(secondaries)
         self._secondary_rows = self._check_secondaries(guns, bullet_weapons, racking)
         self.armour = None if armour is None else tuple(float(v) for v in armour)
-        # R x A damage factors, one row per round: the armour each agent wears in that episode. It lives in the
-        # engagement's state (``armour_factor``), so rounds differ; it is applied with `armour`.
+        # R x A x G damage factors, one row per round: the armour each agent wears in that episode, as its factor
+        # for each hit group (`mapgen.sim.armour.group_factor`). It lives in the engagement's state
+        # (``armour_groups``), so rounds differ.
         self.armour_rounds = armour_rounds
         self.aimed_zoom = None if aimed_zoom is None else tuple(float(v) for v in aimed_zoom)
         self._guns = (
@@ -2443,9 +2446,9 @@ class JaxEngagement:
             "killer": np.full((rounds, count), -1, dtype=np.int32),
         }
         if self.armour_rounds is not None:
-            if self.armour_rounds.shape != (rounds, count):
-                raise ValueError("the engagement model needs one armour factor for each round and each agent")
-            own["armour_factor"] = np.asarray(self.armour_rounds, dtype=np.float32)
+            if self.armour_rounds.shape != (rounds, count, len(bullet_damage.HIT_GROUPS)):
+                raise ValueError("the engagement model needs one armour factor for each round, agent and hit group")
+            own["armour_groups"] = np.asarray(self.armour_rounds, dtype=np.float32)
         if self.team_kill_credit:
             own["team_kills"] = np.zeros((rounds, count), dtype=np.int32)
         if self.count_rounds:
@@ -2600,8 +2603,10 @@ class JaxEngagement:
         rate = self._rate * self._shooter * target[nearest] / (1 + (d / self._half) ** 2)
         if self._armour is not None:
             rate = rate * self._armour[nearest]
-        if "armour_factor" in own:
-            rate = rate * own["armour_factor"][nearest]
+        if "armour_groups" in own:
+            # The factor of the group the shooter aims at.
+            aimed = self._aim_group(core, own)
+            rate = rate * own["armour_groups"][nearest, aimed]
         # A blinded shooter aims worse by its flash strength.
         blind = (
             blind_strength(jnp, core["blind_peak"], core["blind_from"], core["blind_ticks"], tick)
@@ -2611,8 +2616,8 @@ class JaxEngagement:
         if blind is not None:
             rate = rate * (1.0 - blind)
         after: State = {"visible_for": visible_for}
-        if "armour_factor" in own:
-            after["armour_factor"] = own["armour_factor"]
+        if "armour_groups" in own:
+            after["armour_groups"] = own["armour_groups"]
         count = len(self.weapons)
         if self._guns is None:
             exposure = jnp.full(len(self.weapons), TICK, jnp.float32)
@@ -2762,9 +2767,7 @@ class JaxEngagement:
         if "crouched" in core:
             # The stance a level 0 carries out (`mapgen.sim.level0hook.Level0Hook`).
             stance = jnp.where(core["crouched"] & (stance == 0), 1, stance)
-        # A learned agent's own aim output wins over the default chest.
-        asked = core.get("aim_request")
-        aim_group = own["aim_group"] if asked is None else jnp.where(asked >= 0, asked, own["aim_group"])
+        aim_group = self._aim_group(core, own)
         lost, landed, gained = self._bullets.tick(
             key=key,
             shots=jnp.where(fired, guns["shots"], 0),
@@ -2775,15 +2778,23 @@ class JaxEngagement:
             spread_tan=tables.spread_tan,
             blind=blind,
             view_error=self._view_error(core, target),
+            armour=own.get("armour_groups"),
         )
-        if "armour_factor" in own:
-            lost = lost * own["armour_factor"][target]
         health = jnp.maximum(core["health"] - lost, 0.0)
         if self.suppression:
             core = {**core, "wounded": health < core["health"]}
         died = core["alive"] & (health <= 0.0)
         direct = (fired & (landed > 0))[:, None] & (jnp.arange(count)[None, :] == target[:, None])
         return {**core, "health": health}, died, direct, gained, landed
+
+    @staticmethod
+    def _aim_group(core: State, own: State) -> Any:
+        """The hit group each agent aims at (A): a learned agent's own aim output wins over the default chest. Without
+        a bullet model (no ``aim_group`` in `own`), the chest."""
+        if "aim_group" not in own:
+            return jnp.full(core["health"].shape, bullet_damage.HIT_GROUPS.index("chest"), jnp.int32)
+        asked = core.get("aim_request")
+        return own["aim_group"] if asked is None else jnp.where(asked >= 0, asked, own["aim_group"])
 
     @staticmethod
     def _view_error(core: State, target: Any) -> Any:
