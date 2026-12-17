@@ -330,6 +330,12 @@ class Level0Config:
     # .switch` puts it away or takes it out again, each time costing the switch time; nothing fires while it is
     # away. None: no launcher.
     launcher: str | None = None
+    # A mix of rifle and launcher episodes (`level0guns.mixed`): with `guns` aim or full, a `launcher_share` of the
+    # episodes play a launcher drawn evenly from these rows of the launcher table and the rest play `weapon`'s gun.
+    # The bot always reads the launcher inputs and makes the switch choice when `launcher_mix` has rows, with zeros
+    # for the inputs on a rifle episode and on a stage with no gun (a share of 0 there). Exclusive with `launcher`.
+    launcher_mix: tuple[str, ...] = ()
+    launcher_share: float = 0.0
     # With `guns` full: the share of episodes (0 to 1) whose gun starts with a clip drawn uniformly from 1 to the
     # magazine size (the bot's estimate starts right), so a bot meets an empty gun early in an episode.
     start_rounds: float = 0.0
@@ -438,8 +444,18 @@ class Level0Config:
         """The episode's weapon can fire bursts: a drawn weapon (the pool holds a burst-only one) or the fire-mode
         choice."""
         return level0loadout.plays_bursts(
-            self.guns, weapon_draw=self.weapon_draw, launcher=self.launcher is not None, fire_mode=self.fire_mode
+            self.guns, weapon_draw=self.weapon_draw, launcher=self.has_launcher_inputs, fire_mode=self.fire_mode
         )
+
+    @property
+    def has_launcher_inputs(self) -> bool:
+        """The bot reads the launcher inputs and makes the switch choice: a launcher run, or a mix."""
+        return self.launcher is not None or bool(self.launcher_mix)
+
+    @property
+    def mixes_launcher(self) -> bool:
+        """The stage has a gun and a launcher mix: a `launcher_share` of its episodes (maybe none) play a launcher."""
+        return bool(self.launcher_mix) and self.guns != "off"
 
     @property
     def draws_weapon(self) -> bool:
@@ -499,6 +515,20 @@ class Level0Config:
         held = split(micro_maps({"ladder": LADDER_SIZES}, self.map_seeds))[1]
         return tuple(held)
 
+    def _check_launcher_mix(self) -> None:
+        if not 0.0 <= self.launcher_share <= 1.0:
+            raise Level0EnvError(f"launcher_share must be a share from 0 to 1, not {self.launcher_share}")
+        if self.launcher_mix and self.launcher is not None:
+            raise Level0EnvError("launcher_mix and launcher are exclusive: a mix draws its launcher per episode")
+        if self.launcher_share > 0.0 and not self.launcher_mix:
+            raise Level0EnvError("a launcher_share needs launcher_mix rows to draw from")
+        if self.mixes_launcher and (
+            self.target_health or self.weapon_draw or self.recoil_by_weight or self.target_fires
+        ):
+            raise Level0EnvError(
+                "a launcher mix does not play with target_health, weapon_draw, recoil_by_weight or target_fires yet"
+            )
+
     def _check_gun(self) -> None:
         if self.aim_group not in bullet_damage.HIT_GROUPS:
             raise Level0EnvError(f"aim_group must be one of {list(bullet_damage.HIT_GROUPS)}, not {self.aim_group!r}")
@@ -510,6 +540,7 @@ class Level0Config:
             raise Level0EnvError("target_fires needs falling (the health it takes) and a gun (guns aim or full)")
         if self.launcher is not None and self.guns == "off":
             raise Level0EnvError("a launcher needs a gun: set guns to aim or full")
+        self._check_launcher_mix()
         if self.launcher is not None and self.target_health:
             # The damage and the weapon columns of the hit model are the weapon's, not the launcher's.
             raise Level0EnvError("a launcher does not play with target_health or episode_loadout yet")
@@ -517,6 +548,8 @@ class Level0Config:
             if abs(self.dt - TICK) > 1e-9:
                 raise Level0EnvError(f"a gun plays in steps of {TICK} s, not dt {self.dt}")
             try:
+                for row in self.launcher_mix:
+                    level0guns.launcher_values(row)
                 level0guns.learner_gun(self.weapon, self.gun, self.launcher)
             except ValueError as error:
                 raise Level0EnvError(str(error)) from error
@@ -722,6 +755,12 @@ class Level0State(NamedTuple):
     # then the learner's drawn weapon.
     drawn_gun_table: Any = None
     drawn_recoil_table: Any = None
+    # With a launcher mix (else None): the episode's weapon (0: the rifle, k: row k - 1 of `Level0Config.launcher_mix`)
+    # and each weapon's arming distance (units). On a stage with no gun and a mix: zeros the observation shows as
+    # the launcher inputs.
+    launcher_kind: Any = None
+    launcher_arming: Any = None
+    launcher_zero: Any = None
     weapon_factors: Any = None
     target_weapon: Any = None
     target_factors: Any = None
@@ -797,6 +836,7 @@ SHARED_FIELDS: Final = (
     "ray_heights",
     "hit_model",
     "ladder_ends",
+    "launcher_arming",
 )
 # The `in_axes` / `out_axes` of a `jax.vmap` over the episodes of a `Level0State`.
 EPISODE_AXES: Final[Any] = Level0State._make(None if name in SHARED_FIELDS else 0 for name in Level0State._fields)
@@ -859,6 +899,10 @@ class StepInfo(NamedTuple):
     # With `target_fires` (else None): the health the target's rounds took from the learner this step (at most what
     # it had left; 0 once the episode is over).
     taken: Any = None
+    # With a launcher mix (else None): the episode's weapon (0: the rifle, k: row k - 1 of the mix) and the distance
+    # from the learner's shot start to the target now, which the launcher exam diagnostics bucket by range.
+    launcher_kind: Any = None
+    launcher_range: Any = None
 
 
 class StepResult(NamedTuple):
@@ -1714,7 +1758,9 @@ def _observe(state: Level0State, exposed: bool = True) -> Observation:
 
 def _gun_observation(state: Level0State) -> dict[str, Any]:
     if state.gun is None:
-        return {}
+        if state.launcher_zero is None:
+            return {}
+        return {"launcher_out": state.launcher_zero, "launcher_switching": state.launcher_zero}
     estimate, reloading, magazines = level0guns.observe(_gun_table(state), state.gun)
     launcher = {}
     if "out" in state.gun:
@@ -1762,9 +1808,12 @@ def _gun_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> dict
     """The gun's fields of a new batch: none with `guns` off. With `drawn` (the learner's and the target's
     weapon draws), each episode gets its own drawn, perturbed gun and recoil tables."""
     if config.guns == "off":
-        return {}
+        # A bot with the launcher inputs reads zeros where the stage has no gun.
+        return {"launcher_zero": jnp.zeros(config.batch, jnp.bool_)} if config.launcher_mix else {}
     if drawn is not None:
         return _drawn_gun_fields(config, key, drawn)
+    if config.mixes_launcher:
+        return _mixed_gun_fields(config, key)
     played = level0guns.learner_gun(config.weapon, config.gun, config.launcher)
     tables, gun = level0guns.initial(played, config.batch)
     if config.guns == "full" and config.start_rounds > 0.0:
@@ -1777,6 +1826,34 @@ def _gun_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> dict
         "gun_unlimited": jnp.full(config.batch, config.guns == "aim", jnp.bool_),
         "recoil": level0recoil.initial(config.batch),
         "recoil_table": _recoil_table(config, played),
+    }
+
+
+def _mixed_gun_fields(config: Level0Config, key: jax.Array) -> dict[str, Any]:
+    """The gun fields of a batch with a launcher mix: each episode's own gun and recoil tables (the rifle's, or one
+    of the launcher rows'), its gun state and its weapon index, with the shared fields holding the rifle's."""
+    rifle = level0guns.learner_gun(config.weapon, config.gun)
+    k_pick, k_start = jax.random.split(key)
+    tables, gun, pick, arming = level0guns.mixed(
+        rifle, config.launcher_mix, config.launcher_share, k_pick, config.batch
+    )
+    if config.guns == "full" and config.start_rounds > 0.0:
+        gun = level0guns.partial_start(tables, gun, config.start_rounds, k_start, full=tables.magazine)
+    base = _recoil_table(config, rifle)
+    rows = [base, *(level0guns.launcher_recoil(base, row) for row in config.launcher_mix)]
+    stacked = jax.tree.map(lambda *leaves: jnp.stack([jnp.asarray(x, jnp.float32) for x in leaves]), *rows)
+    recoil = jax.tree.map(lambda a: a[pick], stacked)
+    first = jax.tree.map(lambda a: a[0], stacked)
+    return {
+        "gun": gun,
+        "gun_table": jax.tree.map(lambda a: a[0], tables),
+        "gun_unlimited": jnp.full(config.batch, config.guns == "aim", jnp.bool_),
+        "recoil": level0recoil.initial(config.batch),
+        "recoil_table": first,
+        "drawn_gun_table": tables,
+        "drawn_recoil_table": recoil,
+        "launcher_kind": pick,
+        "launcher_arming": arming,
     }
 
 
@@ -1977,7 +2054,7 @@ def leaned_points(motor: MotorState) -> tuple[jax.Array, jax.Array]:
 
 def _with_switch_history(past: IntentArrays, config: Level0Config) -> IntentArrays:
     """The intent history with a switch column (launcher out) when the stage plays a launcher, else without."""
-    return past if config.launcher is None else past._replace(switch=jnp.ones(past.fire.shape, jnp.bool_))
+    return past if not config.has_launcher_inputs else past._replace(switch=jnp.ones(past.fire.shape, jnp.bool_))
 
 
 def _with_burst_history(past: IntentArrays, config: Level0Config) -> IntentArrays:
@@ -2626,6 +2703,8 @@ def _play_step(  # noqa: PLR0915
             reload_asked=None if gun is None or state.order is None else resolved_order(state)[0].reload,
             reload_running=None if gun is None else gun["kind"][0] != 0,
             taken=taken,
+            launcher_kind=state.launcher_kind,
+            launcher_range=None if state.launcher_kind is None else jnp.linalg.norm(shot - target.position),
         ),
     )
 
@@ -3740,6 +3819,50 @@ def reward_breakdown(played: Rollout, weights: Mapping[str, float], dt: float) -
     }
 
 
+def launcher_counts(played: Rollout, config: Level0Config) -> dict[str, float]:
+    """The launcher diagnostics of a rollout of a stage with a launcher mix (none without one), as counts: for each
+    range bucket (`mapgen.sim.ranges`, by the distance at the shot) the launcher rounds fired and the hits among them
+    (`launcher_rounds_<bucket>`, `launcher_hits_<bucket>`), and the launcher rounds fired inside their arming
+    distance (`launcher_rounds_inside_arming`)."""
+    info = played.info
+    if info.launcher_kind is None or not config.mixes_launcher:
+        return {}
+    kind = np.asarray(info.launcher_kind)
+    distance = np.asarray(info.launcher_range)
+    rounds = (np.asarray(info.fired) > 0) & (kind > 0)
+    hits = rounds & np.asarray(info.hit)
+    arming = np.asarray([0.0, *(level0guns.launcher_values(row)["arming_distance"] for row in config.launcher_mix)])
+    out = {"launcher_rounds_inside_arming": float((rounds & (distance < arming[kind])).sum())}
+    for name, low, high in RANGE_BUCKETS:
+        chosen = rounds & (distance >= low) & (distance < high)
+        out[f"launcher_rounds_{name}"] = float(chosen.sum())
+        out[f"launcher_hits_{name}"] = float((hits & chosen).sum())
+    return dict(sorted(out.items()))
+
+
+def launcher_rates(counts: Mapping[str, float]) -> dict[str, float | None]:
+    """`launcher_hit_rate_<bucket>` from the counts of `launcher_counts`: the hits over the rounds fired in the
+    bucket, None when no round was fired there (not measured, never 0)."""
+    if not counts:
+        return {}
+    return {
+        f"launcher_hit_rate_{name}": (
+            round(counts[f"launcher_hits_{name}"] / counts[f"launcher_rounds_{name}"], 4)
+            if counts[f"launcher_rounds_{name}"]
+            else None
+        )
+        for name, _, _ in RANGE_BUCKETS
+    }
+
+
+def launcher_scores(played: Rollout, config: Level0Config) -> dict[str, float | None]:
+    """The counts and the hit rates of the launcher diagnostics of a rollout (`launcher_counts`, `launcher_rates`).
+    They are diagnostics, not rules: the stage still scores a shot by the gun's hit-box test, which a real round's
+    flight and arming do not follow."""
+    counts = launcher_counts(played, config)
+    return dict(sorted({**counts, **launcher_rates(counts)}.items()))
+
+
 def scores(played: Rollout, dt: float = 0.1) -> dict[str, float]:
     """The mean path-following error (units), the hit rate over the counted steps of a rollout and the hit
     measures of the steps in sight (`sight_scores`)."""
@@ -3773,6 +3896,9 @@ __all__ = [
     "StepInfo",
     "StepResult",
     "kill_scores",
+    "launcher_counts",
+    "launcher_rates",
+    "launcher_scores",
     "map_tables",
     "order_fire_scores",
     "peek_line_point",

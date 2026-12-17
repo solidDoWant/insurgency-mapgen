@@ -494,6 +494,12 @@ class TrainConfig(BaseModel):
     # switch is under way: the input grows by `LAUNCHER_FEATURES` and the network gets `SWITCH_CHOICES` more choice,
     # so a run with it does not load a checkpoint without. None: no launcher.
     launcher: str | None = None
+    # A mix of rifle and launcher episodes (`Level0Config.launcher_mix`): the aim and move-and-shoot stages play a
+    # `launcher_share` of their episodes with a launcher drawn from these rows. Every stage reads the launcher inputs
+    # (zeros where it plays none) and the network gets the switch choice, so a run with it does not load a checkpoint
+    # without. Exclusive with `launcher`. Empty: no mix.
+    launcher_mix: tuple[str, ...] = ()
+    launcher_share: float = 0.0
     # Let the learner and the target block each other as enemy players do (`Level0Config.bot_collision`). Off by
     # default.
     bot_collision: bool = False
@@ -995,7 +1001,7 @@ def extra_choices(config: TrainConfig) -> int:
     `to_intent` reads the crouch column only with `crouch` on."""
     if config.fire_mode:
         return LEAN_CHOICES + CROUCH_CHOICES + SWITCH_CHOICES + FIRE_MODE_CHOICES
-    if config.launcher is not None:
+    if config.launcher is not None or config.launcher_mix:
         return LEAN_CHOICES + CROUCH_CHOICES + SWITCH_CHOICES
     if config.crouch:
         return LEAN_CHOICES + CROUCH_CHOICES
@@ -1263,7 +1269,7 @@ def level0_net(c: TrainConfig) -> Level0Net:
             + (URGENCY_FEATURES if c.urgency else 0)
             + (LADDER_FEATURES if c.ladder_training else 0)
         )
-        + (LAUNCHER_FEATURES if c.launcher is not None else 0)
+        + (LAUNCHER_FEATURES if c.launcher is not None or c.launcher_mix else 0)
         + (FIRE_MODE_FEATURES if c.fire_mode else 0)
         + (HEALTH_FEATURES if c.falling and not c.orders else 0),
         ring_encoder=c.ring_encoder,
@@ -1280,7 +1286,7 @@ def initial_params(net: Level0Net, c: TrainConfig) -> Any:
         c.urgency,
         c.ladder_training,
         orders=c.orders,
-        launcher=c.launcher is not None,
+        launcher=c.launcher is not None or bool(c.launcher_mix),
         fire_mode=c.fire_mode,
         health=c.falling and not c.orders,
     )
@@ -1406,6 +1412,8 @@ class Trainer:
             fire_mode=c.fire_mode,
             low_cover=c.low_cover,
             launcher=c.launcher,
+            launcher_mix=c.launcher_mix,
+            launcher_share=c.launcher_share,
             start_rounds=c.start_rounds,
         )
 

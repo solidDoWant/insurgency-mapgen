@@ -110,7 +110,9 @@ class GrenadeEnvironment:
         self._scripted = ScriptedReference()
         self.config = config
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
+            (Path(folder) / "config.yaml").write_text(
+                config.model_copy(update={"launcher_share": 0.0}).model_dump_json(), encoding="utf-8"
+            )
             self.trainer = Trainer(
                 Path(folder),
                 lr_decay=config.grenade_lr_decay_iterations,
@@ -136,6 +138,8 @@ class GrenadeEnvironment:
             self.config.urgency,
             self.config.ladder_training,
             orders=self.config.orders,
+            launcher=self.config.launcher is not None or bool(self.config.launcher_mix),
+            fire_mode=self.config.fire_mode,
             health=self.config.falling,
         )
         padded = jnp.zeros((x.shape[0], width + rays.ray_features(self.config.rays)), jnp.float32)

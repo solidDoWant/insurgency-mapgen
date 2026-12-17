@@ -117,7 +117,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
                 config.urgency,
                 config.ladder_training,
                 orders=config.orders,
-                launcher=config.launcher is not None,
+                launcher=config.launcher is not None or bool(config.launcher_mix),
                 fire_mode=config.fire_mode,
                 health=config.falling and not config.orders,
             ),
@@ -129,7 +129,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             # Only a run with orders records the key, so a checkpoint of an older run compares as it did.
             **({"orders": True} if config.orders else {}),
             # Likewise the launcher inputs (out, switch under way).
-            **({"launcher": True} if config.launcher is not None else {}),
+            **({"launcher": True} if config.launcher is not None or config.launcher_mix else {}),
             # And the fire-mode inputs (mode asked, share of the burst left).
             **({"fire_mode": True} if config.fire_mode else {}),
             # And the health input (an order run reads none, so falling leaves its layout as it was).
@@ -158,7 +158,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             **({"fire_mode": trainer.FIRE_MODE_CHOICES} if config.fire_mode else {}),
         },
     }
-    if config.launcher is not None:
+    if config.launcher is not None or config.launcher_mix:
         layout["action_heads"]["switch"] = trainer.SWITCH_CHOICES
     if config.episode_loadout:
         # The loadout inputs are the weapon and armour stat vectors: their layout and their scales are the input's.
@@ -184,7 +184,10 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
         # run's stages play the drawn gun and the choice in their own modes while the run's config keeps `guns` off.
         def columns(mode: Literal["off", "aim", "full"], drawn: bool) -> list[str]:
             bursts = level0loadout.plays_bursts(
-                mode, weapon_draw=config.weapon_draw, launcher=config.launcher is not None, fire_mode=config.fire_mode
+                mode,
+                weapon_draw=config.weapon_draw,
+                launcher=config.launcher is not None or bool(config.launcher_mix),
+                fire_mode=config.fire_mode,
             )
             return list(level0loadout.played_columns(mode, drawn=drawn, bursts=bursts))
 

@@ -425,6 +425,7 @@ def aim_scores(played: Rollout, config: Level0Config) -> dict[str, float]:
         **sight_scores(played.info, config.dt),
         "time_to_first_hit": float(first.mean()),
         **level0env.kill_scores(played, config.dt),
+        **level0env.launcher_counts(played, config),
         "return": float(np.mean(np.asarray(played.rewards).sum(axis=0))),
     }
 
@@ -507,6 +508,7 @@ def kind_scores(
     mean = {key: float(np.mean([e[key] for e in each])) for key in each[0]}
     return {
         **mean,
+        **level0env.launcher_rates({k: v for k, v in mean.items() if k.startswith("launcher_")}),
         **{key: count / len(names) for key, count in sorted(by_map.items())},
         **ranges.summarise(pooled, config.steps * config.dt, reach=True),
     }
