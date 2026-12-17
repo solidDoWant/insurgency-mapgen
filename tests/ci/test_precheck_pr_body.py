@@ -96,3 +96,39 @@ def test_docs_style_check_is_skipped_without_a_human_facing_page(tmp_path: Path)
     ok, detail = precheck.docs_style_check(["src/mapgen/x.py", "docs/agents/a.md"], root)
     assert ok
     assert detail.startswith("skipped:")
+
+
+def test_timings_fails_without_pr_and_body_file_and_names_the_option() -> None:
+    ok, detail = precheck.timings_result(None, "no open PR yet")
+    assert not ok
+    assert "BODY=" in detail
+
+
+def test_timings_fails_for_a_body_file_without_a_timings_section() -> None:
+    assert not precheck.timings_result("## Summary\n\nx\n", "")[0]
+
+
+def test_timings_passes_for_a_body_file_with_a_measured_section() -> None:
+    assert precheck.timings_result("## Timings\n\nreset: 3.98 s on 1024 envs\n", "")[0]
+
+
+def test_timings_is_skipped_when_the_pr_cannot_be_read() -> None:
+    ok, detail = precheck.timings_result(None, "could not read the PR (gh pr view failed): x")
+    assert ok
+    assert detail.startswith("skipped")
+
+
+def test_pr_body_reads_the_body_file_when_no_pr_is_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    f = tmp_path / "body.md"
+    f.write_text("## Timings\n\nrun: 2 s\n")
+
+    class Done:
+        returncode = 1
+        stdout = ""
+        stderr = 'no pull requests found for branch "x"'
+
+    monkeypatch.setattr(precheck.subprocess, "run", lambda *a, **k: Done())
+    body, reason = precheck.pr_body(str(f))
+    assert body == f.read_text()
+    assert reason == ""
+    assert precheck.pr_body(None) == (None, "no open PR yet")

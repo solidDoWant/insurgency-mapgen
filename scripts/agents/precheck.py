@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The checks a worker runs before it hands a PR back, one pass or fail line each.
 
-    make precheck
+    make precheck [BODY=<file>]
 
 1. `tests/sim/test_model_versions.py` (model versions and source hashes);
 2. `ruff check` and `ruff format --check` on the changed Python files;
@@ -9,8 +9,9 @@
 4. the `tests/ci` consistency tests, except `test_select_tests.py` (it takes minutes), when the branch changes
    `ci.yaml`, `Makefile`, `.tekton/` or `scripts/ci/`, or adds a file under `tests/`;
 5. when the branch changes a file under `src/mapgen/sim/`, the open PR's body has a `## Timings` section with a
-   measured, labelled time (skipped when there is no PR yet or the PR cannot be read);
-6. the body of the branch's open PR, when there is one: a body that says `Refs #N` with no closing keyword, lists
+   measured, labelled time. With no PR yet the body comes from `BODY=<file>` (the body the worker will pass to
+   `gh pr create`); with neither, the check fails. It is skipped only when the PR cannot be read;
+6. the body of the branch's open PR (or the `BODY=` file), when there is one: a body that says `Refs #N` with no closing keyword, lists
    nothing under `## Not done` and has no operator step would leave its issue open with no reason.
 
 7. when the branch changes a human-facing Markdown page (`scripts/docs/human_pages.sh`), the docs style report
@@ -22,6 +23,7 @@ A new `tests/sim/test_*.py` file needs no group: `tests/ci/sim_groups.py` shards
 non-zero when any check fails.
 """
 
+import argparse
 import re
 import subprocess
 import sys
@@ -58,15 +60,38 @@ def read_pr_body(returncode: int, stdout: str, stderr: str) -> tuple[str | None,
     return None, f"could not read the PR (gh pr view failed): {message[-300:]}"
 
 
-def pr_body() -> tuple[str | None, str]:
-    """The open PR's body for the current branch, or None with the reason the check is skipped."""
+def pr_body(body_file: str | None = None) -> tuple[str | None, str]:
+    """The open PR's body for the current branch (else the `BODY=` file), or None with the reason it is missing."""
     try:
         done = subprocess.run(
             ["gh", "pr", "view", "--json", "body", "--jq", ".body"], cwd=ROOT, capture_output=True, text=True
         )
     except OSError as error:
         return None, f"could not read the PR (cannot run gh): {error}"
-    return read_pr_body(done.returncode, done.stdout, done.stderr)
+    body, reason = read_pr_body(done.returncode, done.stdout, done.stderr)
+    if body is None and body_file and reason == "no open PR yet":
+        try:
+            return Path(body_file).read_text().replace("\r\n", "\n"), ""
+        except OSError as error:
+            return None, f"cannot read BODY file {body_file}: {error}"
+    return body, reason
+
+
+def timings_result(body: str | None, reason: str) -> tuple[bool, str]:
+    """(ok, detail) of the Timings rule for a branch that changes the simulator."""
+    if body is None:
+        if reason == "no open PR yet":
+            return False, (
+                "no PR yet and no body file: write the PR body to a file with a measured `## Timings` section "
+                "and run `make precheck BODY=<file>`"
+            )
+        return True, f"skipped: {reason}"
+    if has_measured_timings(body):
+        return True, ""
+    return False, (
+        "the branch changes src/mapgen/sim but the PR body has no `## Timings` section with a measured number "
+        "and unit (for example `3.98 s`)"
+    )
 
 
 NOT_DONE_RE = re.compile(r"^#{1,6}[ \t]+not done[ \t]*:?[ \t]*$", re.I | re.M)
@@ -161,7 +186,10 @@ def is_test(path: str) -> bool:
     return path.startswith("tests/") and Path(path).name.startswith("test_") and path.endswith(".py")
 
 
-def main() -> int:
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--body", help="PR body file to check when the branch has no open PR yet")
+    body_file = parser.parse_args(argv).body or None
     changed, added = changed_files()
     py = [f for f in changed if f.endswith(".py")]
     tests = [f for f in changed if is_test(f)]
@@ -194,24 +222,15 @@ def main() -> int:
         results.append(("tests/ci consistency tests", True, "no CI config change and no new test file"))
 
     if any(f.startswith(SIM_SOURCE) for f in changed):
-        body, reason = pr_body()
-        if body is None:
-            results.append(("PR body has a measured `## Timings` section", True, f"skipped: {reason}"))
-        else:
-            ok = has_measured_timings(body)
-            detail = (
-                ""
-                if ok
-                else "the branch changes src/mapgen/sim but the PR body has no `## Timings` section with a measured number and unit (for example `3.98 s`)"
-            )
-            results.append(("PR body has a measured `## Timings` section", ok, detail))
+        ok, detail = timings_result(*pr_body(body_file))
+        results.append(("PR body has a measured `## Timings` section", ok, detail))
     else:
         results.append(("PR body has a measured `## Timings` section", True, "skipped: no src/mapgen/sim file changed"))
 
     ok, detail = docs_style_check(changed)
     results.append(("docs style report (`./scripts/docs/style_report.sh origin/master`)", ok, detail))
 
-    refs_body, refs_reason = pr_body()
+    refs_body, refs_reason = pr_body(body_file)
     orphans = orphaning_refs(refs_body) if refs_body else []
     results.append(
         (
@@ -232,4 +251,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
