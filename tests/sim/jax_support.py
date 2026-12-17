@@ -2,6 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
+import jax
+import numpy as np
+import pytest
+
+from mapgen.sim import jaxbatch
+from mapgen.sim.jaxbatch import DeviceState
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.settings import ROUND_SERVER
 from mapgen.sim.workload import Scenario, objective_scenario
@@ -77,3 +86,31 @@ def wide_corridor_map() -> SimMap:
     sees = {i: [j for j in ids if j != i] for i in ids}
     stages = tuple(stage(i, zone) for i, zone in enumerate((4, 7, 9)))
     return with_rays_like_nav(SimMap("wide_code_map", ATTACK, areas, edges, visibility_matrix(ids, sees), stages))
+
+
+def count_host_copies(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """From now on, the size in bytes of each array the batch core copies to the host (`jaxbatch.to_host`) and of
+    each leaf of a `jax.device_get`, in the order of the copies."""
+    copied: list[int] = []
+    one, tree = jaxbatch.to_host, jax.device_get
+
+    def counted_one(value: Any) -> Any:
+        copied.append(int(value.nbytes))
+        return one(value)
+
+    def counted_tree(value: Any) -> Any:
+        copied.extend(int(getattr(leaf, "nbytes", 0)) for leaf in jax.tree_util.tree_leaves(value))
+        return tree(value)
+
+    monkeypatch.setattr(jaxbatch, "to_host", counted_one)
+    monkeypatch.setattr(jax, "device_get", counted_tree)
+    return copied
+
+
+def state_bytes(*states: Mapping[str, Any]) -> int:
+    """The size in bytes of every entry of `states`, wherever it is held, copying nothing."""
+    return sum(int(np.prod(v.shape)) * np.dtype(v.dtype).itemsize for s in states for v in _held(s))
+
+
+def _held(state: Mapping[str, Any]) -> list[Any]:
+    return list(state.spec().values()) if isinstance(state, DeviceState) else list(dict(state).values())

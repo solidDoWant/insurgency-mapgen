@@ -303,8 +303,17 @@ def _is_device_tree(value: Any) -> bool:
 
 
 def _device_inputs(owner: object) -> dict[str, Any]:
-    """The attributes of `owner` that are device arrays or pytrees of them, by name in sorted order."""
-    return {name: value for name, value in sorted(vars(owner).items()) if _is_device_tree(value)}
+    """The attributes of `owner` that are device arrays or pytrees of them, by name in sorted order. States held
+    on the device (`DeviceState`, alone or in a list) are arguments of the steps, not inputs."""
+    return {
+        name: value for name, value in sorted(vars(owner).items()) if not _holds_state(value) and _is_device_tree(value)
+    }
+
+
+def _holds_state(value: Any) -> bool:
+    return isinstance(value, DeviceState) or (
+        isinstance(value, list | tuple) and any(isinstance(v, DeviceState) for v in value)
+    )
 
 
 @contextlib.contextmanager
@@ -346,6 +355,148 @@ def _ticks(seconds: float) -> int:
 
 def _time(tick: int) -> float | None:
     return None if tick < 0 else round(tick * TICK, TIME_DIGITS)
+
+
+def to_host(value: Any) -> np.ndarray[Any, Any]:
+    """One device array copied to the host: the one way a state entry or the sight leaves the device between
+    ticks."""
+    return np.asarray(value)
+
+
+class _Stacked:
+    """Device arrays with a game axis first, as `step_together` leaves them, and the entries already copied to the
+    host: one transfer of an entry serves every game that reads it."""
+
+    def __init__(self, device: Mapping[str, Any]) -> None:
+        self.device = dict(device)
+        self._host: dict[str, np.ndarray[Any, Any]] = {}
+
+    def host(self, name: str) -> np.ndarray[Any, Any]:
+        if name not in self._host:
+            self._host[name] = to_host(self.device[name])
+        return self._host[name]
+
+
+@dataclass(frozen=True)
+class _Row:
+    """Entry `name` of game `game` of a `_Stacked`, not copied or sliced yet. Its shape and dtype are those of the
+    slice, so input shapes can be compared without it."""
+
+    stacked: _Stacked
+    name: str
+    game: int
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        return tuple(self.stacked.device[self.name].shape[1:])
+
+    @property
+    def dtype(self) -> Any:
+        return self.stacked.device[self.name].dtype
+
+    def device(self) -> Any:
+        return self.stacked.device[self.name][self.game]
+
+    def held_on_device(self) -> bool:
+        return isinstance(self.stacked.device[self.name], jax.Array)
+
+    def host(self) -> np.ndarray[Any, Any]:
+        return np.array(self.stacked.host(self.name)[self.game])
+
+
+class _Held:
+    """One value held outside the pytrees, so an array in it is no device input of the jitted steps."""
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+
+class DeviceState(dict[str, Any]):
+    """A state (core or hook) whose entries stay on the device between ticks.
+
+    Reading an entry copies that entry alone to a writable host array, which replaces the device one, so a host
+    reader may change it in place and the next tick uploads it. Entries nobody reads never leave the device.
+    `device_tree` gives the entries as the jitted steps take them. As a pytree its leaves are the held entries,
+    copying nothing; `_device_inputs` leaves it out, since a batch's state is an argument of the jitted steps,
+    not an input bound to the batch."""
+
+    def __getitem__(self, name: str) -> Any:
+        value = super().__getitem__(name)
+        if isinstance(value, _Row):
+            value = value.host()
+        elif isinstance(value, jax.Array) and not isinstance(value, jax.core.Tracer):
+            value = to_host(value).copy()
+        else:
+            return value
+        super().__setitem__(name, value)
+        return value
+
+    def __iter__(self) -> Iterator[str]:
+        # Not dict's own iterator, so `dict(state)` and `{**state}` read the entries through `__getitem__`.
+        return iter(self._names())
+
+    def _names(self) -> list[str]:
+        return list(dict.__iter__(self))
+
+    def get(self, name: str, default: Any = None) -> Any:
+        if name not in self:
+            return default
+        return self[name]
+
+    def values(self) -> Any:
+        return [self[name] for name in self]
+
+    def items(self) -> Any:
+        return [(name, self[name]) for name in self]
+
+    def copy(self) -> dict[str, Any]:
+        return {name: self[name] for name in self}
+
+    def raw(self, name: str) -> Any:
+        """Entry `name` as it is held: a host array, a device array or a `_Row`, copying nothing."""
+        return super().__getitem__(name)
+
+    def on_device(self) -> list[str]:
+        """The names of the entries not copied to the host, sorted."""
+        return sorted(name for name in self._names() if _held_on_device(self.raw(name)))
+
+    def device_tree(self) -> State:
+        """The entries as a plain dict for a jitted step: device arrays where held, host arrays as they are."""
+        return {name: _device_value(self.raw(name)) for name in self._names()}
+
+    def spec(self) -> State:
+        """The entries as held, for comparing shapes and dtypes without copying or slicing anything."""
+        return {name: self.raw(name) for name in self._names()}
+
+
+def _flatten_state(state: DeviceState) -> tuple[list[Any], tuple[str, ...]]:
+    names = tuple(sorted(dict.keys(state)))
+    return [_device_value(state.raw(name)) for name in names], names
+
+
+def _unflatten_state(names: tuple[str, ...], children: Any) -> State:
+    return dict(zip(names, children, strict=True))
+
+
+# A state passed to a jitted function goes in with its device entries as they are, and comes out a plain dict.
+jax.tree_util.register_pytree_node(DeviceState, _flatten_state, cast(Any, _unflatten_state))
+
+
+def _held_on_device(value: Any) -> bool:
+    return value.held_on_device() if isinstance(value, _Row) else isinstance(value, jax.Array)
+
+
+def _device_value(value: Any) -> Any:
+    return value.device() if isinstance(value, _Row) else value
+
+
+def device_tree(state: Mapping[str, Any]) -> State:
+    """`state` as a plain dict a jitted step takes, without copying device entries to the host."""
+    return state.device_tree() if isinstance(state, DeviceState) else dict(state)
+
+
+def _spec(state: Mapping[str, Any]) -> State:
+    return state.spec() if isinstance(state, DeviceState) else dict(state)
 
 
 def next_power_of_two(n: int) -> int:
@@ -405,8 +556,28 @@ class JaxBatch:
     # With fire on (`mapgen.sim.jaxexplosives`), the tables by fire kind its setup sets: lifetime in ticks, spread
     # seconds, start radius and radius. The sight then follows `mapgen.sim.firesight`.
     fire_sight: tuple[Any, Any, Any, Any] | None = None
-    # R x A x A: who saw whom (viewer, then the seen agent) at the last `step`; None before the first.
-    sight: Any = None
+    # Where `sight` comes from: a `_Row` or a `_Held` array (not an array attribute, so it is no device input of
+    # the jitted steps); None before the first `step`.
+    _sight_source: _Row | _Held | None = None
+
+    @property
+    def sight(self) -> np.ndarray[Any, np.dtype[np.bool_]] | None:
+        """R x A x A: who saw whom (viewer, then the seen agent) at the last `step`; None before the first. Copied
+        to the host when first read."""
+        source = self._sight_source
+        if source is None:
+            return None
+        if isinstance(source, _Row):
+            source = _Held(source.host())
+        elif not isinstance(source.value, np.ndarray):
+            source = _Held(to_host(source.value))
+        self._sight_source = source
+        result: np.ndarray[Any, np.dtype[np.bool_]] = source.value
+        return result
+
+    @sight.setter
+    def sight(self, value: Any) -> None:
+        self._sight_source = None if value is None else value if isinstance(value, _Row) else _Held(value)
 
     def __init__(
         self,
@@ -556,7 +727,7 @@ class JaxBatch:
             if isinstance(h, JaxHook)
         }
         self._jit_finish = self._tick_fn("finish", lambda: self._finish, (0, None))
-        self.state = self._host(self._jit_place(self.state))
+        self.state = DeviceState(self._jit_place(self.state))
 
     def _spawn_zone_tables(self, sim_map: SimMap, exempting: bool) -> tuple[Any, Any]:
         """Stage x side (attackers, defenders) x area: where each side's spawn zone is, and each agent's side."""
@@ -715,11 +886,6 @@ class JaxBatch:
     @staticmethod
     def _host(state: State) -> State:
         return {name: np.array(value) for name, value in jax.device_get(state).items()}
-
-    @staticmethod
-    def _hosts(*trees: Any) -> Any:
-        """Copy several state trees to writable host arrays with one device transfer."""
-        return jax.tree_util.tree_map(np.array, jax.device_get(trees))
 
     @property
     def time(self) -> float:
@@ -1104,26 +1270,18 @@ class JaxBatch:
             return
         self.tick += 1
         keys = jnp.asarray(self.keys)
-        state, sight, _ = self._jit_sense(self.state, self.tick)
+        # The state and the hook states stay on the device: a host reader copies only the entries it reads.
+        state, sight, _ = self._jit_sense(device_tree(self.state), self.tick)
         self.sight = sight
-        pending: dict[int, State] = {}  # hook states still on the device, by hook index
-
-        def flush(device_state: State) -> State:
-            """One transfer for the state and every hook state computed since the last one."""
-            host_state, host_own = self._hosts(device_state, pending)
-            for i, own in host_own.items():
-                self.hook_state[i] = own
-            pending.clear()
-            return cast(State, host_state)
-
         for i, hook in enumerate(self.hooks):
             if isinstance(hook, JaxHook):
-                state, pending[i] = self._jit_hooks[i](state, self.hook_state[i], sight, keys, self.tick)
+                state, own = self._jit_hooks[i](state, device_tree(self.hook_state[i]), sight, keys, self.tick)
+                self.hook_state[i] = DeviceState(own)
             else:
-                self.state = flush(state)
+                self.state = DeviceState(state)
                 hook(self, np.asarray(sight))
-                state = self.state
-        self.state = flush(self._jit_finish(state, self.tick))
+                state = device_tree(self.state)
+        self.state = DeviceState(self._jit_finish(state, self.tick))
 
     def run(
         self,
@@ -1227,7 +1385,8 @@ class JaxBatch:
 
     def _loop_args(self) -> tuple[list[dict[str, Any]], Any, tuple[Any, State, list[State]]]:
         inputs = [_device_inputs(owner) for owner in self._owners()]
-        return inputs, jnp.asarray(self.keys), (jnp.asarray(self.tick, jnp.int32), self.state, self.hook_state)
+        carry = (jnp.asarray(self.tick, jnp.int32), device_tree(self.state), [device_tree(o) for o in self.hook_state])
+        return inputs, jnp.asarray(self.keys), carry
 
     def loop_text(self) -> tuple[str, str]:
         """The whole-batch loop of `run` (no recording) as lowered StableHLO text and as compiled HLO text,
@@ -1341,7 +1500,7 @@ class JaxBatch:
             [index[int(a)] if m else 0 for a, m in zip(area_ids.ravel(), mask.ravel(), strict=True)], dtype=np.int32
         ).reshape(mask.shape)
         place = jax.vmap(self.place_round)
-        self.state = self._host(place(self.state, jnp.asarray(mask), jnp.asarray(goal)))
+        self.state = DeviceState(place(device_tree(self.state), jnp.asarray(mask), jnp.asarray(goal)))
 
     def widen_routes(self, width: int) -> None:
         """Make room for routes of up to `width` edges."""
@@ -1487,37 +1646,85 @@ def step_together(batches: Sequence[JaxBatch]) -> None:
     """Advance each batch by one tick, as `step` does for each alone, with the batches stacked on a game axis.
 
     Each program of `step` (sense, each hook's tick, finish) runs once for all batches, `vmap`ped over the game
-    axis, and each result is copied to the host once. These are the same per-hook programs as `step`, not the fused
-    tick of `run`, so the bytes stay those of `step`. A finished batch is masked: it still rides in the stacked
-    call, so the game axis keeps its size and the programs their shapes, but its tick, state and hook states are
-    left unchanged. The batches must have JAX hooks that name their trace, with equal trace keys and inputs of the
-    same shapes (built with the same `bucket`, maps of other sizes can qualify)."""
+    axis. These are the same per-hook programs as `step`, not the fused tick of `run`, so the bytes stay those of
+    `step`. The stacked state, hook states and sight stay on the device: each batch's `state`, `hook_state` and
+    `sight` hold its row of them, and an entry is copied to the host (once for all batches) only when one is read.
+    The next call takes the stacked arrays as they are, restacking only the entries a host reader copied. A
+    finished batch is masked: it still rides in the stacked call, so the game axis keeps its size and the programs
+    their shapes, but its tick, state, hook states and sight are left unchanged. The batches must have JAX hooks
+    that name their trace, with equal trace keys and inputs of the same shapes (built with the same `bucket`, maps
+    of other sizes can qualify)."""
     if not batches or all(b.finished for b in batches):
         return
     together = _StepTogether(batches)
-    live = [not b.finished for b in batches]
+    live = np.array([not b.finished for b in batches])
     ticks = np.array([b.tick + 1 for b in batches], dtype=np.int32)
     keys = np.stack([b.keys for b in batches])
-    state = _stack_states([b.state for b in batches])
-    state, sight, _ = together.call("sense", lambda: together.first._sense, (0, None), (state, ticks))
-    sight_host = np.asarray(jax.device_get(sight))
+    old = _stacked_tree([b.state for b in batches])
+    state, sight, _ = together.call("sense", lambda: together.first._sense, (0, None), (old, ticks))
     hooks = batches[0].hooks
-    owns: list[list[State] | None] = [None] * len(hooks)
+    olds: list[State] = []
+    owns: list[State] = []
     for i in range(len(hooks)):
-        own = _stack_states([b.hook_state[i] for b in batches])
+        olds.append(_stacked_tree([b.hook_state[i] for b in batches]))
         build = functools.partial(together.first._hook_fn, i)
-        state, own = together.call(("hook", i), build, (0, 0, 0, 0, None), (state, own, sight, keys, ticks))
-        owns[i] = _split_state(jax.device_get(own), len(batches))
-    final = _split_state(
-        jax.device_get(together.call("finish", lambda: together.first._finish, (0, None), (state, ticks))), len(batches)
-    )
+        state, own = together.call(("hook", i), build, (0, 0, 0, 0, None), (state, olds[i], sight, keys, ticks))
+        owns.append(own)
+    final = together.call("finish", lambda: together.first._finish, (0, None), (state, ticks))
+    if not live.all():
+        old_sight = _stacked_sight(batches, sight)
+        final, owns, sight = _keep_finished(jnp.asarray(live), (final, owns, sight), (old, olds, old_sight))
+    stacked, stacked_owns, sights = _Stacked(final), [_Stacked(own) for own in owns], _Stacked({"sight": sight})
     for k, b in enumerate(batches):
-        if not live[k]:
-            continue
-        b.tick = int(ticks[k])
-        b.sight = sight_host[k].copy()
-        b.hook_state = [cast(list[State], o)[k] for o in owns]
-        b.state = final[k]
+        b.tick = int(ticks[k]) if live[k] else b.tick
+        b.state = _rows(stacked, k)
+        b.hook_state = [_rows(o, k) for o in stacked_owns]
+        b.sight = _Row(sights, "sight", k)
+
+
+@jax.jit
+def _keep_finished(live: Any, new: Any, old: Any) -> Any:
+    """`new` for the live games and `old` for the finished ones, entry by entry (game axis first)."""
+
+    def pick(n: Any, o: Any) -> Any:
+        return jnp.where(live.reshape((-1,) + (1,) * (n.ndim - 1)), n, o)
+
+    return jax.tree_util.tree_map(pick, new, old)
+
+
+def _stacked_sight(batches: Sequence[JaxBatch], fresh: Any) -> Any:
+    """The batches' sight as last stepped together, stacked on the game axis; `fresh` where there is none yet."""
+    rows = [b._sight_source for b in batches]
+    first = rows[0]
+    if isinstance(first, _Row) and all(
+        isinstance(r, _Row) and r.stacked is first.stacked and r.game == k for k, r in enumerate(rows)
+    ):
+        return first.stacked.device["sight"]
+    held = [b.sight for b in batches]
+    return jnp.stack([jnp.asarray(fresh[k] if h is None else h) for k, h in enumerate(held)])
+
+
+def _rows(stacked: _Stacked, game: int) -> DeviceState:
+    return DeviceState({name: _Row(stacked, name, game) for name in stacked.device})
+
+
+def _stacked_tree(states: Sequence[Mapping[str, Any]]) -> State:
+    """The states stacked on a game axis, as device arrays. An entry every state holds as its row of the same
+    stacked array is that array, untouched; any other entry is stacked from the states' own values."""
+    result: State = {}
+    first = states[0]
+    for name in first:
+        raws = [s.raw(name) if isinstance(s, DeviceState) else s[name] for s in states]
+        head = raws[0]
+        if isinstance(head, _Row) and all(
+            isinstance(r, _Row) and r.stacked is head.stacked and r.game == k for k, r in enumerate(raws)
+        ):
+            result[name] = head.stacked.device[name]
+        elif all(isinstance(r, np.ndarray | _Row) for r in raws):
+            result[name] = np.stack([r.host() if isinstance(r, _Row) else r for r in raws])
+        else:
+            result[name] = jnp.stack([_device_value(r) for r in raws])
+    return result
 
 
 def teammate_sight_together(batches: Sequence[JaxBatch]) -> list[np.ndarray[Any, Any]]:
@@ -1527,18 +1734,10 @@ def teammate_sight_together(batches: Sequence[JaxBatch]) -> list[np.ndarray[Any,
         return []
     together = _StepTogether(batches)
     ticks = np.array([b.tick for b in batches], dtype=np.int32)
-    state = _stack_states([b.state for b in batches])
+    state = _stacked_tree([b.state for b in batches])
     sight = together.call("teammate sight", lambda: together.first.teammate_sight, (0, None), (state, ticks))
     host = np.asarray(jax.device_get(sight))
     return [host[k].copy() for k in range(len(batches))]
-
-
-def _stack_states(states: Sequence[State]) -> State:
-    return {name: np.stack([np.asarray(s[name]) for s in states]) for name in states[0]}
-
-
-def _split_state(state: State, games: int) -> list[State]:
-    return [{name: np.array(value[k]) for name, value in state.items()} for k in range(games)]
 
 
 # Device inputs of batches stepped together, stacked on the game axis: kept for the next tick of the same batches,
@@ -1563,12 +1762,12 @@ class _StepTogether:
         inputs = [[_device_inputs(o) for o in b._owners()] for b in batches]
         trees = [jax.tree_util.tree_flatten(i) for i in inputs]
         tree = trees[0][1]
-        shapes = _shapes((inputs[0], batches[0].state, batches[0].hook_state))
+        shapes = _shapes((inputs[0], _spec(batches[0].state), [_spec(o) for o in batches[0].hook_state]))
         for b, i, (_, other) in zip(batches[1:], inputs[1:], trees[1:], strict=True):
             if (
                 cast(Any, other) != tree
                 or b._loop_key(None, False, ()) != self.statics
-                or _shapes((i, b.state, b.hook_state)) != shapes
+                or _shapes((i, _spec(b.state), [_spec(o) for o in b.hook_state])) != shapes
             ):
                 raise ValueError("batches stepped together must have the same hooks, trace keys and input shapes")
         columns = list(zip(*(leaves for leaves, _ in trees), strict=True))
