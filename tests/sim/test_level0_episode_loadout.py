@@ -25,7 +25,7 @@ GUN = Gun(cycle=0.1, magazine=30, spares=2, chamber=False, tactical=1.0, empty=1
 BATCH = 64
 
 
-def _config(loadout: bool = True, health: bool = True) -> Level0Config:
+def _config(loadout: bool = True, health: bool = True, armour: bool = True) -> Level0Config:
     return Level0Config(
         batch=BATCH,
         episode_seconds=2.0,
@@ -35,6 +35,7 @@ def _config(loadout: bool = True, health: bool = True) -> Level0Config:
         map_seeds=1,
         target_health=health,
         episode_loadout=loadout,
+        armour_seen=loadout and armour,
     )
 
 
@@ -156,7 +157,7 @@ def test_two_guns_with_different_stats_give_different_inputs() -> None:
     rifle_at, smg_at = drawn.index(weapons.index("weapon_akm")), drawn.index(weapons.index("weapon_mp5"))
     block = np.asarray(trainer.features(map_episodes(observe_one, state)))[:, trainer.FEATURES :]
     rifle, smg = block[rifle_at], block[smg_at]
-    assert rifle.shape == (trainer.LOADOUT_FEATURES,)
+    assert rifle.shape == (trainer.LOADOUT_FEATURES + trainer.ARMOUR_FEATURES,)
     weapon_width = len(weapon_stats.LAYOUT)  # the armour vector of the class read follows the weapon block
     differ = {int(k) for k in np.flatnonzero(rifle[:weapon_width] != smg[:weapon_width])}
     # The smg's round takes less health than the rifle's at range, and only the damage follows the draw.
@@ -188,7 +189,7 @@ def test_the_rest_of_the_input_does_not_change_with_the_loadout() -> None:
     off, _ = reset(jax.random.key(2), replace(_config(loadout=False), batch=4))
     with_loadout = np.asarray(trainer.features(map_episodes(observe_one, on)))
     without = np.asarray(trainer.features(map_episodes(observe_one, off)))
-    assert with_loadout.shape[-1] == without.shape[-1] + trainer.LOADOUT_FEATURES
+    assert with_loadout.shape[-1] == without.shape[-1] + trainer.LOADOUT_FEATURES + trainer.ARMOUR_FEATURES
     assert with_loadout[:, : trainer.FEATURES].tobytes() == without.tobytes()
 
 
@@ -273,7 +274,7 @@ def test_the_network_input_grows_by_the_loadout_features_only_with_the_switch_on
 
     state, _ = reset(jax.random.key(2), replace(_config(), batch=2))
     obs = map_episodes(observe_one, state)
-    assert trainer.features(obs).shape[-1] == trainer.feature_count(False, False, True)
+    assert trainer.features(obs).shape[-1] == trainer.feature_count(False, False, True, armour_seen=True)
     assert trainer.feature_count(False, False, True) == trainer.FEATURES + trainer.LOADOUT_FEATURES
     assert trainer.feature_count(True, True, True) == trainer.feature_count(True, True) + trainer.LOADOUT_FEATURES
     plain, _ = reset(jax.random.key(2), replace(_config(loadout=False), batch=2))
@@ -281,6 +282,26 @@ def test_the_network_input_grows_by_the_loadout_features_only_with_the_switch_on
     assert trainer.features(off).shape[-1] == trainer.feature_count()
     own = trainer.features(obs)[:, trainer.FEATURES :]
     assert np.asarray(own).tolist() == np.concatenate([obs.own_weapon, obs.armour_seen], axis=-1).tolist()
+
+
+def test_without_the_armour_switch_the_loadout_input_is_the_own_weapon_vector_alone() -> None:
+    from mapgen.sim import trainer, weapon_stats  # noqa: PLC0415
+    from mapgen.sim.level0env import _observe as observe_one  # noqa: PLC0415
+    from mapgen.sim.level0env import map_episodes  # noqa: PLC0415
+
+    state, obs = reset(jax.random.key(2), replace(_config(armour=False), batch=2))
+    assert obs.armour_seen is None
+    assert state.armour_read is None
+    batch = map_episodes(observe_one, state)
+    assert len(weapon_stats.LAYOUT) == trainer.LOADOUT_FEATURES
+    assert trainer.features(batch).shape[-1] == trainer.FEATURES + len(weapon_stats.LAYOUT)
+    own = trainer.features(batch)[:, trainer.FEATURES :]
+    assert np.asarray(own).tolist() == np.asarray(batch.own_weapon).tolist()
+
+
+def test_the_armour_switch_needs_the_loadout() -> None:
+    with pytest.raises(Level0EnvError, match="armour_seen"):
+        replace(_config(loadout=False), armour_seen=True)
 
 
 def _open_corridor_config() -> Level0Config:

@@ -141,6 +141,7 @@ class GrenadeEnvironment:
             launcher=self.config.launcher is not None or bool(self.config.launcher_mix),
             fire_mode=self.config.fire_mode,
             health=self.config.falling,
+            armour_seen=self.config.armour_seen,
         )
         padded = jnp.zeros((x.shape[0], width + rays.ray_features(self.config.rays)), jnp.float32)
         padded = padded.at[:, :THROW_FEATURES].set(x[:, :THROW_FEATURES])

@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import fingerprint, level0env, rays
+from mapgen.sim import fingerprint, level0env, rays, weapon_stats
 from mapgen.sim.level0env import Level0Config, Observation, reset, scripted_policy, step
 from mapgen.sim.level0hook import Level0Input, learned_intents, learner_input, level0_features
 from mapgen.sim.level0io import (
@@ -22,8 +22,10 @@ from mapgen.sim.level0io import (
     FIRE_MODE_FEATURES,
     GAUSSIAN,
     LEAN_CHOICES,
+    LOOKAHEAD_FEATURES,
     SWITCH_CHOICES,
 )
+from mapgen.sim.level0orderinput import ORDER_FEATURES
 from mapgen.sim.trainer import (
     TrainConfig,
     feature_count,
@@ -151,9 +153,33 @@ def test_with_orders_and_the_fire_mode_the_input_carries_the_mode_and_both_decod
 
 
 def test_orders_refuse_a_switch_whose_input_level1_cannot_give() -> None:
-    TrainConfig.model_validate({"episode_loadout": True})
-    with pytest.raises(ValueError, match="episode_loadout"):
-        TrainConfig.model_validate({"orders": True, "episode_loadout": True})
+    TrainConfig.model_validate({"episode_loadout": True, "armour_seen": True})
+    with pytest.raises(ValueError, match=r"orders is on and \['armour_seen'\]"):
+        TrainConfig.model_validate({"orders": True, "episode_loadout": True, "armour_seen": True})
+
+
+def test_with_orders_the_drawn_weapon_loads_and_the_input_holds_its_own_stat_vector_and_no_armour() -> None:
+    config = TrainConfig(orders=True, episode_loadout=True, weapon_draw=True, rays=8, hidden=8)
+    with pytest.raises(ValueError, match="armour_seen needs episode_loadout"):
+        TrainConfig(armour_seen=True)
+    env = dataclasses.replace(ORDERED, target_health=True, episode_loadout=True, weapon_draw=True, batch=8)
+    assert env.draws_weapon
+    state, obs = reset(jax.random.key(3), env)
+    assert obs.armour_seen is None
+    assert state.armour_read is None
+    x = np.asarray(features(obs, False))
+    own = np.asarray(obs.own_weapon)
+    assert x.shape[-1] == feature_count(episode_loadout=True, orders=True) + rays.ray_features(8)
+    assert x.shape[-1] == feature_count(orders=True) + rays.ray_features(8) + len(weapon_stats.LAYOUT)
+    # The own weapon's vector sits just before the lookahead and the order, and the episodes' drawn weapons differ.
+    tail = LOOKAHEAD_FEATURES + ORDER_FEATURES
+    assert x[:, -tail - own.shape[-1] : -tail].tolist() == own.tolist()
+    assert len({row.tobytes() for row in own}) > 1
+    # The hook builds the same input from the same state and the bot's own weapon.
+    hooked = level0_features(_hook_input(state, obs)._replace(own_weapon=obs.own_weapon), obs.order)
+    np.testing.assert_allclose(np.asarray(hooked), x, rtol=1e-6, atol=1e-6)
+    params = initial_params(level0_net(config), config)
+    assert np.isfinite(np.asarray(level0_net(config).apply(params, jnp.asarray(x))[0])).all()
 
 
 def test_orders_accept_senses_and_falling_and_give_them_no_input() -> None:

@@ -701,11 +701,11 @@ def test_a_run_with_the_episode_loadout_trains_on_the_weapon_and_armour_stat_vec
     folder = tmp_path / "run"
     folder.mkdir()
     config = CONFIG.replace("ppo_iterations: 20", "ppo_iterations: 1")
-    (folder / "config.yaml").write_text(config + "episode_loadout: true\n", encoding="utf-8")
+    (folder / "config.yaml").write_text(config + "episode_loadout: true\narmour_seen: true\n", encoding="utf-8")
     run = trainer.Trainer(folder)
     state = run._initial()
     state, _, _ = run.train_steps(state, jax.random.key(0), 3)
-    width = trainer.feature_count(episode_loadout=True)
+    width = trainer.feature_count(episode_loadout=True, armour_seen=True)
     assert width == trainer.feature_count() + len(weapon_stats.LAYOUT) + len(weapon_stats.ARMOUR_LAYOUT)
     assert fingerprint.level0_input_width(state.params) == width
     document = fingerprint.level0_fingerprint(run.config, state.params)
