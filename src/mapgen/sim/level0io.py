@@ -69,6 +69,8 @@ NEXT_LINK_FEATURES: Final = 1 + 3 + 3
 LOOKAHEAD_FEATURES: Final = 3 + 1
 # The inputs of a level 0 that reads its own weapon's stat vector (`weapon_stats.LAYOUT`).
 OWN_WEAPON_FEATURES: Final = len(weapon_stats.LAYOUT)
+# The inputs of a level 0 that reads the target's armour itself (`weapon_stats.ARMOUR_LAYOUT`).
+ARMOUR_SEEN_FEATURES: Final = len(weapon_stats.ARMOUR_LAYOUT)
 
 
 class Level0Input(NamedTuple):
@@ -94,8 +96,11 @@ class Level0Input(NamedTuple):
     fire_burst: Any = None
     burst_left: Any = None
     # With the episode loadout (else None): the stat vector of the bot's own weapon (`weapon_stats.LAYOUT`). The bot
-    # knows its own weapon, so level 1 can give it; the target's armour is not the bot's own and is never here.
+    # knows its own weapon, so level 1 can give it.
     own_weapon: Any = None
+    # With the armour glance (else None): the armour vector (`weapon_stats.ARMOUR_LAYOUT`) of the class the bot reads
+    # off the target's model, all 0 while the target is not in sight. Level 0 reads it itself, level 1 does not give it.
+    armour_seen: Any = None
     # With ladders (else None): the order's next nav link, `NEXT_LINK_FEATURES` numbers from `next_link_input`.
     next_link: Any = None
     # With pickups (else None): the `mapgen.sim.jaxdrops` kind of the item the bot's use took at the last step, -1
@@ -132,16 +137,24 @@ def next_link_input(position: Any, here: Any, there: Any, ends: Any, has_next: A
 
 
 def feature_width(
-    rays: int, *, launcher: bool = False, fire_mode: bool = False, ladders: bool = False, own_weapon: bool = False
+    rays: int,
+    *,
+    launcher: bool = False,
+    fire_mode: bool = False,
+    ladders: bool = False,
+    own_weapon: bool = False,
+    armour_seen: bool = False,
 ) -> int:
     """The width of `level0_features` with a ring of `rays` rays, the launcher's inputs when `launcher`, the fire
-    mode's when `fire_mode`, the own weapon's stat vector when `own_weapon` and the next link's when `ladders`."""
+    mode's when `fire_mode`, the own weapon's stat vector when `own_weapon`, the armour read when `armour_seen` and
+    the next link's when `ladders`."""
     return (
         OWN_FEATURES
         + 3 * rays
         + (LAUNCHER_FEATURES if launcher else 0)
         + (FIRE_MODE_FEATURES if fire_mode else 0)
         + (OWN_WEAPON_FEATURES if own_weapon else 0)
+        + (ARMOUR_SEEN_FEATURES if armour_seen else 0)
         + (NEXT_LINK_FEATURES if ladders else 0)
         + LOOKAHEAD_FEATURES
         + ORDER_FEATURES
@@ -151,9 +164,10 @@ def feature_width(
 def level0_features(own: Level0Input, order: Order) -> jax.Array:
     """The input of a level-0 network that takes orders: the bot's own state scaled to about 1, the ray ring as three
     runs (every ray's distance, then every floor, then every crouch gain), the launcher's inputs and then the fire
-    mode's when `own` has them, then the own weapon's stat vector when it has one, then the next link when it has
-    one, then the lookahead (`lookahead_input`), then the order in level 0's one order encoding
-    (`mapgen.sim.level0orderinput.order_features`), last. Nothing else: no route, no target, no knob."""
+    mode's when `own` has them, then the own weapon's stat vector when it has one, then the armour read off the
+    target when it has one, then the next link when it has one, then the lookahead
+    (`lookahead_input`), then the order in level 0's one order encoding (`mapgen.sim.level0orderinput.order_features`),
+    last. Nothing else: no route, no target, no knob."""
     if own.lookahead is None:
         raise ValueError("level 0's input needs the lookahead (level0io.lookahead_input)")
     rays = jnp.asarray(own.rays, jnp.float32)
@@ -180,6 +194,8 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
         ]
     if own.own_weapon is not None:
         parts.append(jnp.asarray(own.own_weapon, jnp.float32))
+    if own.armour_seen is not None:
+        parts.append(jnp.asarray(own.armour_seen, jnp.float32))
     if own.next_link is not None:
         parts.append(jnp.asarray(own.next_link, jnp.float32))
     parts += [
@@ -243,6 +259,7 @@ def action_intents(
 __all__ = [
     "ACTION",
     "AMMO_SCALE",
+    "ARMOUR_SEEN_FEATURES",
     "CHOICES",
     "CROUCH_CHOICES",
     "FIRE_MODE_CHOICES",
