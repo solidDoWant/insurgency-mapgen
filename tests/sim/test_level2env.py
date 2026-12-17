@@ -614,7 +614,9 @@ def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_e
         for block in kit[:, bot]:
             assert block[0] == 1.0
             assert block[1 + width] == 1.0
-            assert not block[2 + width :].any()
+            assert not block[2 + width : 2 + 2 * width].any()
+            assert block[2 + 2 * width] == 1.0  # level 2 gives no secondary: the none row
+            assert not block[3 + 2 * width :].any()
             host = dict(zip(weapon_stats.LAYOUT, block[1 : 1 + width].tolist(), strict=True))
             for name, value in host.items():
                 assert value == pytest.approx(want.get(name, 0.0), abs=1e-6), name

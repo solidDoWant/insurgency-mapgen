@@ -3523,6 +3523,10 @@ A kit is one block of numbers (layout `KIT_LAYOUT`, width `KIT_WIDTH`):
 2. The stat vector of the host weapon, with the upgrades of the kit.
 3. `underbarrel_none`: 1 when the kit has no underbarrel, else -1.
 4. The stat vector of the underbarrel weapon (the `attach_weapon` of an upgrade), with `carriage_underbarrel` at 1. Without an underbarrel, this part is all 0.
+5. `secondary_none`: 1 when the kit has no secondary, else -1.
+6. The stat vector of the secondary weapon (`weapon_stats.vector`, the same layout as the host). Without a secondary, this part is all 0 (the none row). The simulator plays no secondary, so this part is not cut to the played columns.
+
+The layout has its own version (`KIT_LAYOUT_VERSION`), which `weapon_stats.kit_fingerprint` records. Level 1 gives each bot the secondary that the buy order of a class kit with its primary names (`kits.secondary_of`). Level 2 gives the none row.
 
 A kit that the bot did not see is all 0, with `kit_known` at -1 (`weapon_stats.unknown_kit`). `weapon_stats.kit_vector` builds the block of a weapon from the stat table.
 

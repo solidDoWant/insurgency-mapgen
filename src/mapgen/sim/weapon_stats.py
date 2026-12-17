@@ -737,35 +737,46 @@ def armour_vector(doc: Mapping[str, Any], item: str | None) -> np.ndarray:
     return np.asarray([min(max(f, 0.0), 1.0) * 2 - 1 for f in factors], dtype=np.float32)
 
 
+# The version of `KIT_LAYOUT`: a change of the blocks or their order raises it.
+KIT_LAYOUT_VERSION: Final = 2
 # The kit block that level 1 and level 2 read for a kit in their view: a known flag, the host weapon's vector, a
-# flag for no underbarrel and the underbarrel weapon's vector. A kit nobody saw is all 0 with the known flag at -1.
+# flag for no underbarrel and the underbarrel weapon's vector, then a flag for no secondary and the secondary
+# weapon's vector. A kit nobody saw is all 0 with the known flag at -1.
 KIT_LAYOUT: Final[tuple[str, ...]] = (
     "kit_known",
     *(f"host_{name}" for name in LAYOUT),
     "underbarrel_none",
     *(f"underbarrel_{name}" for name in LAYOUT),
+    "secondary_none",
+    *(f"secondary_{name}" for name in LAYOUT),
 )
 KIT_WIDTH: Final = len(KIT_LAYOUT)
 
 
-def _kit_block(host: np.ndarray, under: np.ndarray | None) -> np.ndarray:
-    """A kit block from the host's vector and the underbarrel's (``None``: no underbarrel)."""
+def _kit_block(host: np.ndarray, under: np.ndarray | None, secondary: np.ndarray | None = None) -> np.ndarray:
+    """A kit block from the host's vector, the underbarrel's (``None``: no underbarrel) and the secondary's
+    (``None``: no secondary, the none row: the flag at 1 and the vector 0)."""
+    side = np.zeros(len(LAYOUT), np.float32) if secondary is None else secondary.astype(np.float32)
+    tail = np.concatenate([np.asarray([_flag(secondary is None)], np.float32), side])
     flags = np.asarray([1.0, _flag(under is None)], np.float32)
     if under is None:
         under = np.zeros(len(LAYOUT), np.float32)
     else:
         under = under.copy()
         under[LAYOUT.index("carriage_underbarrel")] = 1.0
-    return np.concatenate([flags[:1], host, flags[1:], under]).astype(np.float32)
+    return np.concatenate([flags[:1], host, flags[1:], under, tail]).astype(np.float32)
 
 
-def kit_vector(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) -> np.ndarray:
+def kit_vector(
+    doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = (), secondary: str | None = None
+) -> np.ndarray:
     """The kit block of `weapon` with `upgrades`, in `KIT_LAYOUT` order, as float32. An upgrade that attaches an
     underbarrel (``attach_weapon``) fills the underbarrel part with that weapon's vector, its
-    ``carriage_underbarrel`` value set to 1; without one, the underbarrel part is 0 and ``underbarrel_none`` is 1."""
+    ``carriage_underbarrel`` value set to 1; without one, the underbarrel part is 0 and ``underbarrel_none`` is 1.
+    The secondary part is `vector` of `secondary`, or the none row (``secondary_none`` 1, the vector 0) for ``None``."""
     configured = configure(doc, weapon, upgrades)
     under = None if configured.underbarrel is None else vector(doc, configured.underbarrel)
-    return _kit_block(vector(doc, weapon, upgrades), under)
+    return _kit_block(vector(doc, weapon, upgrades), under, None if secondary is None else vector(doc, secondary))
 
 
 def unknown_kit() -> np.ndarray:
@@ -874,24 +885,33 @@ def played_kit_vectors(
     bullet_damage: bool,
     weapon_spread: bool,
     theater: str = "stock",
+    secondaries: Sequence[str | None] | None = None,
 ) -> np.ndarray:
     """len(weapons) x `KIT_WIDTH`: the kit block of each weapon with the gun the simulator plays for it (`guns`,
-    one per weapon) and no underbarrel, the host part from `played_vector`."""
+    one per weapon) and no underbarrel, the host part from `played_vector`. The secondary part is the table's
+    `vector` of each weapon's secondary (`secondaries`, one per weapon; ``None`` or no list: the none row). The
+    simulator plays no secondary, so it is not cut to the played columns."""
     if len(weapons) != len(guns):
         raise WeaponStatsError("need one played gun per weapon")
+    if secondaries is not None and len(secondaries) != len(weapons):
+        raise WeaponStatsError("need one secondary per weapon")
+    sides = [None] * len(weapons) if secondaries is None else list(secondaries)
     blocks = [
         _kit_block(
             played_vector(doc, weapon, gun, bullet_damage=bullet_damage, weapon_spread=weapon_spread, theater=theater),
             None,
+            None if side is None else vector(doc, side),
         )
-        for weapon, gun in zip(weapons, guns, strict=True)
+        for weapon, gun, side in zip(weapons, guns, sides, strict=True)
     ]
     return np.stack(blocks) if blocks else np.zeros((0, KIT_WIDTH), np.float32)
 
 
 def kit_fingerprint(doc: Mapping[str, Any]) -> str:
     """The sha256 of `KIT_LAYOUT` and the table's `fingerprint`: what a network reading kit blocks depends on."""
-    return hashlib.sha256(dumps({"kit_layout": list(KIT_LAYOUT), "table": fingerprint(doc)})).hexdigest()
+    return hashlib.sha256(
+        dumps({"kit_layout": list(KIT_LAYOUT), "kit_layout_version": KIT_LAYOUT_VERSION, "table": fingerprint(doc)})
+    ).hexdigest()
 
 
 # The kit-value keys that the stat table holds for a weapon: its rows replace them in the kit document. Other keys
@@ -981,6 +1001,7 @@ __all__ = [
     "INTERIM_STAND_INS",
     "KIT_GEAR",
     "KIT_LAYOUT",
+    "KIT_LAYOUT_VERSION",
     "KIT_WIDTH",
     "LAYOUT",
     "LAYOUT_VERSION",

@@ -97,7 +97,7 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.kitreport import ALLIES, KitReports, kit_stats
-from mapgen.sim.kits import attacker_weapons, kit_guns
+from mapgen.sim.kits import attacker_weapons, kit_guns, secondary_of
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_grid, area_under
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level0hook import (
@@ -1211,6 +1211,7 @@ class Level1Env:
                 guns,
                 bullet_damage=config.bullet_damage,
                 weapon_spread=config.weapon_spread,
+                secondaries=[secondary_of(w) for w in weapons],
             )
             if config.kit_stats and guns is not None
             else None
