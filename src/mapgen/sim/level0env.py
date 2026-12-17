@@ -381,9 +381,12 @@ class Level0Config:
     # (`mapgen.sim.level0loadout`), in place of the fixed `weapon` ammo and `target_armour`. Needs `target_health`.
     # Off: no episode has a loadout and the state, the steps and the observation are as before. On: the
     # observation also holds the stat vector of the learner's own weapon (`own_weapon`: the played `weapon`, with the
-    # damage columns of the drawn ammo) and the armour vector of its glance at the target's armour class
-    # (`armour_seen`), which misreads more often with range.
+    # damage columns of the drawn ammo).
     episode_loadout: bool = False
+    # With `episode_loadout`: the observation also holds the armour vector of the learner's glance at the target's
+    # armour class (`armour_seen`), which misreads more often with range. Off: no glance is drawn and the
+    # observation holds no armour.
+    armour_seen: bool = False
     # With `episode_loadout`, on a stage with a gun (`guns` aim or full) and no launcher (`draws_weapon`): each
     # episode plays a weapon drawn from the pool of `mapgen.sim.level0draw` (its shares; its held-out set is never
     # drawn) in place of `weapon`, with each continuous stat scaled by the episode's factor
@@ -476,11 +479,16 @@ class Level0Config:
             held = list(level0weapons.held_out())
             raise Level0EnvError(f"exam_weapon must be one of {held}, not {self.exam_weapon!r}")
 
-    def __post_init__(self) -> None:
+    def _check_loadout(self) -> None:
         if self.episode_loadout and not self.target_health:
             raise Level0EnvError("episode_loadout needs target_health")
         if self.weapon_draw and not self.episode_loadout:
             raise Level0EnvError("weapon_draw needs episode_loadout")
+        if self.armour_seen and not self.episode_loadout:
+            raise Level0EnvError("armour_seen needs episode_loadout")
+
+    def __post_init__(self) -> None:
+        self._check_loadout()
         self._check_exam_weapon()
         if sorted(self.knob_ranges) != sorted(KNOBS):
             raise Level0EnvError(f"knob_ranges must name exactly {list(KNOBS)}")
@@ -652,8 +660,9 @@ class Observation(NamedTuple):
     # The stat vector of the learner's own weapon (`weapon_stats.LAYOUT`; `level0loadout.weapon_vectors`): the played
     # gun, with the damage of the drawn ammo; the columns `guns` does not play read 0. Never a weapon name or index.
     own_weapon: Any = None
-    # The armour vector (`weapon_stats.ARMOUR_LAYOUT`) of the class the learner reads off the target now, all 0 when
-    # the target is not in sight. A wrong reading becomes likelier with range; the target's ammo is never given.
+    # With `Level0Config.armour_seen` (else None): the armour vector (`weapon_stats.ARMOUR_LAYOUT`) of the class the
+    # learner reads off the target now, all 0 when the target is not in sight. A wrong reading becomes likelier with
+    # range; the target's ammo is never given.
     armour_seen: Any = None
     # With `Level0Config.urgency` (else None): the episode's urgency in [0, 1], the weight of time against risk.
     urgency: Any = None
@@ -781,7 +790,7 @@ class Level0State(NamedTuple):
     weapon_factors: Any = None
     target_weapon: Any = None
     target_factors: Any = None
-    # With `episode_loadout`: the armour class the learner reads off the target now (-1: not in sight), kept over one
+    # With `armour_seen`: the armour class the learner reads off the target now (-1: not in sight), kept over one
     # sighting.
     armour_read: Any = None
     # With the weapon-lowering switch (else None): how far from the eye a wall lowers the learner's weapon, units.
@@ -1972,7 +1981,7 @@ def _health_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> d
         "loadout_weapon": jnp.asarray(
             level0loadout.weapon_vectors(config.weapon, config.gun, config.guns, config.plays_bursts)
         )[ammo],
-        "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32),
+        "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32) if config.armour_seen else None,
     }
 
 
@@ -2020,7 +2029,7 @@ def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any) -> di
         "loadout_ammo": index.astype(jnp.int32),
         "loadout_armour": armour,
         "loadout_weapon": vectors,
-        "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32),
+        "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32) if config.armour_seen else None,
         "target_weapon": target.astype(jnp.int32),
         "target_factors": target_factors,
     }

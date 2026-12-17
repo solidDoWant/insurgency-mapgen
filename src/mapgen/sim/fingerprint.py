@@ -121,6 +121,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
                 launcher=config.launcher is not None or bool(config.launcher_mix),
                 fire_mode=config.fire_mode,
                 health=config.falling and not config.orders,
+                armour_seen=config.armour_seen,
             ),
             "senses": config.senses,
             "weapon_lowering": config.weapon_lowering,
@@ -133,6 +134,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             **({"launcher": True} if config.launcher is not None or config.launcher_mix else {}),
             # And the fire-mode inputs (mode asked, share of the burst left).
             **({"fire_mode": True} if config.fire_mode else {}),
+            # And the armour read off the target.
+            **({"armour_seen": True} if config.armour_seen else {}),
             # And the health input (an order run reads none, so falling leaves its layout as it was).
             **({"falling": True} if config.falling and not config.orders else {}),
         },
@@ -162,7 +165,8 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
     if config.launcher is not None or config.launcher_mix:
         layout["action_heads"]["switch"] = trainer.SWITCH_CHOICES
     if config.episode_loadout:
-        # The loadout inputs are the weapon and armour stat vectors: their layout and their scales are the input's.
+        # The loadout inputs are the weapon stat vector and, with `armour_seen`, the armour vector: their layout and
+        # their scales are the input's.
         layout["observation"]["weapon_stats"] = weapon_stats.fingerprint(weapon_stats.load())
         # Which values of the vector follow the episode's draw: a checkpoint that learnt that only the damage
         # changes cannot read a vector whose gun values change too.
