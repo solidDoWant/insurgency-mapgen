@@ -8,6 +8,7 @@ import json
 from dataclasses import replace
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import level0env, movementexam
@@ -125,3 +126,35 @@ def test_the_exam_grades_the_last_goal_with_its_time_counted_from_the_follow_up(
     # The same seed gives the same records, byte for byte.
     again = movementexam.play(_straight_to_the_order, config, 0)
     assert json.dumps(episodes, sort_keys=True) == json.dumps(again, sort_keys=True)
+
+
+def _first_goal_out_of_reach(state: level0env.Level0State) -> level0env.Level0State:
+    """Every episode waits for an on-arrival follow-up at a first goal lifted high above its place on the route: no
+    bot comes within reach of it, as a bot that cuts a bend or drops past its first goal does not."""
+    batch = state.step.shape[0]
+    lifted = state.goal + jnp.array([0.0, 0.0, 4.0 * level0env.VERTICAL_GAP], jnp.float32)
+    return state._replace(goal=lifted, follow_up=jnp.full(batch, FOLLOW_ON_ARRIVAL, jnp.int32))
+
+
+def test_a_bot_that_goes_past_its_first_goal_out_of_reach_gets_the_follow_up_and_can_arrive() -> None:
+    config = _followed()
+    k_reset, k_policy = jax.random.split(jax.random.key(0))
+    state, obs = level0env.reset(k_reset, config)
+    state = _first_goal_out_of_reach(state)
+    given = np.full(config.batch, np.nan)
+    arrived = np.full(config.batch, np.nan)
+    for k in jax.random.split(k_policy, config.steps):
+        result = level0env.step(state, _straight_to_the_order(obs, k))
+        state, obs = result.state, result.observation
+        now = float(np.asarray(state.time)[0])
+        given[(np.asarray(state.follow_up) == FOLLOW_NONE) & np.isnan(given)] = now
+        arrived[np.asarray(result.info.reached) & np.isnan(arrived)] = now
+    reached = ~np.isnan(arrived)
+    # Going past the first goal along the route gives the follow-up, so the last goal can still be reached.
+    assert reached.sum() >= 24
+    assert (arrived[reached] > given[reached]).all()
+    # The exam agrees, with the time counted from the follow-up.
+    episodes = movementexam.play(_straight_to_the_order, config, 0, arrange=_first_goal_out_of_reach)
+    np.testing.assert_array_equal(np.array([e["reached"] for e in episodes]), reached)
+    times = np.array([e["time"] for e in episodes])
+    np.testing.assert_allclose(times[reached], (arrived - given)[reached], atol=1e-4)

@@ -54,7 +54,8 @@ from mapgen.sim.terrain import edge_terrain
 # 7: with ladder episodes, the exam adds the number of distinct ladders behind them (`ladders_distinct`, and
 # `ladders_<map>` for each map) and `ladder_small_sample`.
 # 8: an episode with a follow-up order is graded at its last goal, its time counted from the follow-up.
-SCHEMA_VERSION: Final = 8
+# 9: an on-arrival follow-up is also given when the bot goes past its first goal along the route.
+SCHEMA_VERSION: Final = 9
 # A ladder rule judged on fewer distinct ladders than this (over all maps of the exam side) is a too small sample.
 LADDER_MIN_DISTINCT: Final = 2
 # A step holds the ordered speed when the bot's ground speed is within this share of it.

@@ -2632,18 +2632,23 @@ class _FollowUp(NamedTuple):
     leg_distance: Any
 
 
-def _follow_up(state: Level0State, near: Any, time: Any, position: Any) -> _FollowUp:
+def _follow_up(state: Level0State, near: Any, time: Any, position: Any, route_at: Any) -> _FollowUp:
     """The follow-up order of one episode this step. An on-arrival follow-up is given when the bot reaches its first
-    goal, a mid-route one at its drawn time or on that arrival, whichever comes first. Giving it moves the goal to
+    goal or goes past it (`route_at`, the route place of the bot's area, lies at or beyond the first goal along the
+    route), a mid-route one at its drawn time or on that arrival, whichever comes first. Giving it moves the goal to
     the follow-up goal and starts a new leg: its time counts from now, over the route left from the bot to the goal
     (from the first goal on arrival, else from the route point nearest the bot)."""
     if state.follow_up is None:
         return _FollowUp(jnp.bool_(False), state.goal, None, None, None)
     pending = state.follow_up != FOLLOW_NONE
-    give = pending & (near | ((state.follow_up == FOLLOW_MID_ROUTE) & (time >= state.follow_time)))
+    # A bot that cuts a bend or drops past its first goal never comes within reach of it; without this the
+    # follow-up never comes and the last goal can never be reached. Until it is given, `leg_distance` is the
+    # first goal's distance along the route.
+    arrived = near if route_at is None else near | (state.route_arc[route_at] >= state.leg_distance)
+    give = pending & (arrived | ((state.follow_up == FOLLOW_MID_ROUTE) & (time >= state.follow_time)))
     total = jnp.minimum(goal_distance(state), state.route_arc[-1])
     nearest = state.route_arc[jnp.argmin(jnp.linalg.norm(state.route - position, axis=-1))]
-    covered = jnp.where(near, state.leg_distance, jnp.minimum(nearest, state.leg_distance))
+    covered = jnp.where(arrived, state.leg_distance, jnp.minimum(nearest, state.leg_distance))
     return _FollowUp(
         pending,
         jnp.where(give, state.follow_goal, state.goal),
@@ -2811,12 +2816,6 @@ def _play_step(  # noqa: PLR0915
     hit = learner.fired & in_sight
     target_health, has_target, removed = _after_hits(state, hit, learner.landing)
     counted = now >= learner.reaction_time
-    # Arrival is outcome only: the bot is within reach of the goal, by whatever path it took.
-    near = within_reach(learner.position, state.goal)
-    follow = _follow_up(state, near, time, learner.position)
-    # Reaching a goal with a follow-up still to come issues the follow-up and nothing else.
-    near = near & ~follow.pending
-    reached_now = near & ~state.reached
     route_now = _route_point(state.route, state.route_arc, ordered_pace(state) * time)
     # The learner's waypoint moves on only within `REACHED` of an area centre, which its move points do not aim at.
     # The fall rule's waypoint is the later of it and the route point of the area the learner stands in, so a
@@ -2826,6 +2825,12 @@ def _play_step(  # noqa: PLR0915
     if state.route_at is not None:
         route_at = route_index(episode_centers(state), state.area_count, state.route, state.route_at, learner.position)
         heads_for = jnp.maximum(progress, route_at)
+    # Arrival is outcome only: the bot is within reach of the goal, by whatever path it took.
+    near = within_reach(learner.position, state.goal)
+    follow = _follow_up(state, near, time, learner.position, route_at)
+    # Reaching a goal with a follow-up still to come issues the follow-up and nothing else.
+    near = near & ~follow.pending
+    reached_now = near & ~state.reached
     fell = _fallen(state, before.position, learner.position, route_now, state.route[heads_for])
     exposed = state.has_target & seen_from(state, area_of(state, target.position), head)
     # The area table is coarser than the walls: the target's eye must also have a clear line to the learner's eye
