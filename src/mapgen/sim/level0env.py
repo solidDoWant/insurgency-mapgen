@@ -3881,12 +3881,6 @@ def ladder_steps(foot: Any, top: Any, dt: Any) -> Any:
     return jnp.ceil((mount + climb + dismount) / dt).astype(jnp.int32)
 
 
-# How much the height of a move point counts when it picks the area a bot heads for at a ladder. A policy
-# sets the height of its move point freely (the walk never reads it), so x and y decide; the height only
-# separates areas stacked over one another.
-HEADING_HEIGHT_WEIGHT: Final = 0.1
-
-
 # The least dot product between a bot's horizontal direction and the ladder's direction for a mount by facing: the
 # server's `ladder_mountdot` (default 0.5, read from `server_srv.so`: the `ConVar` built at offset 0x11ffc9 of
 # its global initialiser has the default string "0.5"). `CINSGameMovement::OnLadder` (0x2232a0) lets a player on the
@@ -3932,14 +3926,13 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
     their new `climb_link` and `climb_time`.
 
     A bot not on a ladder mounts a ladder link of its area when it is within `LADDER_REACH` of the link's foot (in
-    x and y, and less than a stair step above or below it) and heads (`going`) for a point (`heading`) in the
-    area at the link's other end; the area is found mostly by x and y (`HEADING_HEIGHT_WEIGHT`). A bot whose route
-    takes it (`ahead`, the point of its route it heads for) to that area also mounts when it moves toward the area
-    within `MOUNT_COSINE` of the ladder's face (`ladder_faces`), from the near side of the foot or within the
-    hull's half width past it (its hull still touches the ladder), and only standing (`crouched` False): a crouched
-    bot mounts only by heading for the far area. It then stands at the foot for the mount time, moves straight up
-    or down at `LADDER_SPEED`, stands at the far end for the dismount time, and steps off there: the next step the
-    motor moves it from the far end. The step it steps off counts the time it has been on the ladder."""
+    x and y, and less than a stair step above or below it), its route takes it (`ahead`, the point of its route
+    it heads for) to the area at the link's other end, and it moves (`going`, toward `heading`) within
+    `MOUNT_COSINE` of the ladder's face (`ladder_faces`), from the near side of the foot or within the hull's
+    half width past it (its hull still touches the ladder), and only standing (`crouched` False). It then
+    stands at the foot for the mount time, moves straight up or down at `LADDER_SPEED`, stands at the far end
+    for the dismount time, and steps off there: the next step the motor moves it from the far end. The step it
+    steps off counts the time it has been on the ladder."""
     ends = state.ladder_ends[state.map_id]  # A x D x 2 x 3
     links = state.links[state.map_id]
     degree = links.shape[1]
@@ -3956,12 +3949,11 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
         crouch: jax.Array,
     ) -> Any:
         here = _area_of(centers, count, position)
-        there = _area_of(centers, count, point, HEADING_HEIGHT_WEIGHT)
         foot = ends[here, :, 0]
         offset = position - foot
         near = (jnp.linalg.norm(offset[:, :2], axis=-1) <= LADDER_REACH) & (jnp.abs(offset[:, 2]) <= STEP_HEIGHT)
-        # The ladder's far area: the bot heads for it (its move point is nearest to it), or its route takes it
-        # there and it moves into the ladder, on the near side of the foot, as the game mounts it.
+        # The ladder's far area: its route takes it there and it moves into the ladder, on the near side of the
+        # foot, as the game mounts it. Where the move point's nearest area lies does not matter.
         far = links[here]
         face = ladder_faces(state, here, far, centers)
         heading_xy = (point - position)[:2]
@@ -3970,7 +3962,7 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
         facing = facing & (jnp.linalg.norm(heading_xy) > 0.0) & (far >= 0) & ~crouch
         approaching = jnp.sum(offset[:, :2] * face, axis=-1) <= hullfield.HULL_HALF_WIDTH
         takes = far == _area_of(centers, count, route_point)
-        mounts = near & ((far == there) | (facing & takes & approaching)) & ~jnp.isnan(foot[:, 0]) & wants & (link < 0)
+        mounts = near & facing & takes & approaching & ~jnp.isnan(foot[:, 0]) & wants & (link < 0)
         slot = jnp.argmax(mounts)
         link = jnp.where(jnp.any(mounts), here * degree + slot, link)
         on = link >= 0
