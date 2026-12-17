@@ -10,12 +10,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import level0env, level0io, trainer
+from mapgen.sim import level0env, trainer
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.jaxskills import FOLLOW_ROUTE, jax_skill_params, no_goals, skill_state, skills
 from mapgen.sim.level0hook import Level0Hook, _order_of
 from mapgen.sim.level0io import LOOKAHEAD_FEATURES, MOVE_SCALE, Level0Input, lookahead_input
 from mapgen.sim.level0order import Order, to_intents
+from mapgen.sim.level0orderinput import ORDER_FEATURES
 from mapgen.sim.level1env import Level0Plug, Level1Env
 from mapgen.sim.policy import TeamObservations
 from mapgen.sim.skill_params import SkillParams
@@ -41,14 +42,14 @@ def test_the_orders_input_holds_the_lookahead_before_the_order() -> None:
     assert np.asarray(obs.lookahead).shape == (32, LOOKAHEAD_FEATURES)
     features = np.asarray(trainer.features(obs))
     assert features.shape[-1] == trainer.feature_count(orders=True) + 3 * obs.ray_dist.shape[-1]
-    order_width = level0io.ORDER_FEATURES
+    order_width = ORDER_FEATURES
     lookahead = features[:, -order_width - LOOKAHEAD_FEATURES : -order_width]
     np.testing.assert_array_equal(lookahead, np.asarray(obs.lookahead))
 
 
 def _areas(centers: np.ndarray, count: int, points: np.ndarray) -> np.ndarray:
     distance = np.linalg.norm(centers[None, :count] - points[:, None], axis=-1)
-    return distance.argmin(axis=1)
+    return np.asarray(distance.argmin(axis=1))
 
 
 def _expected(centers: np.ndarray, count: int, route: np.ndarray, index: int, move_point: np.ndarray) -> np.ndarray:
@@ -184,7 +185,9 @@ def test_the_hook_gives_level0_the_route_skills_next_waypoint_in_level1env() -> 
         _level1_config(1, bullet_damage=True),
         3,
         explosive_tables=_tables(),
-        level0=Level0Plug(_reads_its_lookahead, None, (jnp.zeros(3), jnp.zeros(LOOKAHEAD_FEATURES), jnp.int32(-1), jnp.int32(-1))),
+        level0=Level0Plug(
+            _reads_its_lookahead, None, (jnp.zeros(3), jnp.zeros(LOOKAHEAD_FEATURES), jnp.int32(-1), jnp.int32(-1))
+        ),
         hull_field=_fixture_field(),
     )
     areas = sorted(env.sim_map.areas, key=lambda a: a.id)

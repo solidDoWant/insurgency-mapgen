@@ -606,9 +606,7 @@ class Level0Hook:
             draw_seconds=measured,
             picked_kind=core["picked_kind"][p] if "picked_kind" in core else None,
         )
-        if self.switches.ladders:
-            inputs = inputs._replace(next_link=self._next_links(batch, positions[p], orders.move_to))
-        inputs = inputs._replace(lookahead=self._lookaheads(batch, positions[p], orders.move_next))
+        inputs = self._route_inputs(inputs, batch, positions[p], orders)
         intents, carry = jax.vmap(self.level0)(mine["carry"], inputs, orders)
         intents = self._taught(intents)
         match = (ids[None, :] == intents.move_to[:, None]) & (intents.move_to[:, None] >= 0)
@@ -677,6 +675,13 @@ class Level0Hook:
         ends = jnp.where(joins.any(axis=-1)[:, None, None], batch._points[edge][:, 1:3], jnp.nan)
         has_next = there_hit.any(axis=-1) & (here != there)
         return jax.vmap(next_link_input)(positions, centers[here], centers[there], ends, has_next)
+
+    def _route_inputs(self, inputs: Level0Input, batch: JaxBatch, positions: Any, orders: Any) -> Level0Input:
+        """`inputs` with what the learners' routes give: the next link of each order's move area (with ladders on)
+        and the lookahead."""
+        if self.switches.ladders:
+            inputs = inputs._replace(next_link=self._next_links(batch, positions, orders.move_to))
+        return inputs._replace(lookahead=self._lookaheads(batch, positions, orders.move_next))
 
     def _lookaheads(self, batch: JaxBatch, positions: Any, move_next: Any) -> Any:
         """P x `LOOKAHEAD_FEATURES`: the area each learner's route goes to after its move area (`move_next`, an area
