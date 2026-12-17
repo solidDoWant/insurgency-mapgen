@@ -5,6 +5,8 @@ from pathlib import Path
 
 import yaml  # type: ignore[import-untyped]
 
+from tests.ci import select_tests as st
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -43,7 +45,7 @@ def test_split_stages_of_a_pull_request_run_one_worker_and_budget_a_file_under_t
         budget = re.search(r"MEMORY_STAGE_BUDGET_MIB=(\d+)", command)
         assert budget, name
         assert int(budget.group(1)) < limit, name
-    assert checked == 16
+    assert checked == len(st.SPLIT_STAGES)
 
 
 def test_a_split_stage_decides_to_skip_before_it_waits_in_the_memory_gate() -> None:

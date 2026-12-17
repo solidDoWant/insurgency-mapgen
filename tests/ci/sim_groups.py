@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-GROUPS = 11
+GROUPS = 15
 # Files outside tests/sim that play the simulator, so they run in the sim stages and not in `unit`.
 EXTRA_FILES = (
     "tests/build/test_puppet_brain.py",
