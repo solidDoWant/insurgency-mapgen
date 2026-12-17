@@ -16,10 +16,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-from mapgen.sim import theater_values
+from mapgen.sim import settings, theater_values
 
-# Degrees per second, yaw and pitch. An assumption, not a measurement.
+# Degrees per second, yaw and pitch. A placeholder, not a measurement: the game has no fixed base turn cap for a
+# player's mouse. It is the base only while `MAPGEN_HUMAN_LIMITS` leaves the turn part off.
 BASE_TURN_RATE: Final = 180.0
+# The base with `MAPGEN_HUMAN_LIMITS=turn` (or `all`): the 99th percentile of the faster view axis of people
+# (`settings.MEASURED_TURN_RATE`, from human traces). The theater fractions below are game values and scale it.
+ACTIVE_BASE_TURN_RATE: Final = settings.MEASURED_TURN_RATE if settings.HUMAN_TURN else BASE_TURN_RATE
 
 # The state of a player and the theater key whose fraction scales the cap. ``None``: the theater has no
 # fraction for the state.
@@ -60,12 +64,14 @@ def _value(values: dict[str, object], key: str) -> float | None:
     return float(got)
 
 
-def turn_limit(state: str, values: dict[str, object] | None = None) -> TurnLimit:
+def turn_limit(state: str, values: dict[str, object] | None = None, base: float | None = None) -> TurnLimit:
     """The turn limit of ``state`` (a key of `STATE_FRACTION_KEYS`): the cap times the theater fraction.
 
     ``values`` is a theater values document; it defaults to the committed one. When the theater does not set
-    the fraction of a state, the fraction is 1 (the cap).
+    the fraction of a state, the fraction is 1 (the cap). ``base`` is the cap in degrees per second; it defaults
+    to `ACTIVE_BASE_TURN_RATE`.
     """
+    cap = ACTIVE_BASE_TURN_RATE if base is None else base
     if state not in STATE_FRACTION_KEYS:
         raise ValueError(f"unknown state {state!r}; expected one of {sorted(STATE_FRACTION_KEYS)}")
     doc = theater_values.load() if values is None else values
@@ -73,7 +79,7 @@ def turn_limit(state: str, values: dict[str, object] | None = None) -> TurnLimit
     fraction = 1.0 if key is None else _value(doc, key)
     if fraction is None:
         fraction = 1.0
-    return TurnLimit(BASE_TURN_RATE * fraction, BASE_TURN_RATE * fraction)
+    return TurnLimit(cap * fraction, cap * fraction)
 
 
 def prone_limit(values: dict[str, object] | None = None) -> ProneLimit:
@@ -86,4 +92,12 @@ def prone_limit(values: dict[str, object] | None = None) -> ProneLimit:
     )
 
 
-__all__ = ["BASE_TURN_RATE", "STATE_FRACTION_KEYS", "ProneLimit", "TurnLimit", "prone_limit", "turn_limit"]
+__all__ = [
+    "ACTIVE_BASE_TURN_RATE",
+    "BASE_TURN_RATE",
+    "STATE_FRACTION_KEYS",
+    "ProneLimit",
+    "TurnLimit",
+    "prone_limit",
+    "turn_limit",
+]

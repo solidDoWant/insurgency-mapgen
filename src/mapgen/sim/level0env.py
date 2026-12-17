@@ -81,6 +81,7 @@ from mapgen.sim.jaxmotor import (
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
+    clamp_view,
     hit_model,
     idle_intents,
     lagged_point,
@@ -2889,9 +2890,8 @@ def _play_step(  # noqa: PLR0915
             speed=jnp.linalg.norm(velocity, axis=-1),
             lean=0.0 if learner.lean is None else learner.lean,
         )
-        learner = learner._replace(
-            yaw=learner.yaw + kick[0], pitch=learner.pitch + kick[1], fired=learner.fired & (shots > 0)
-        )
+        kicked_yaw, kicked_pitch = clamp_view(learner.yaw + kick[0], learner.pitch + kick[1])
+        learner = learner._replace(yaw=kicked_yaw, pitch=kicked_pitch, fired=learner.fired & (shots > 0))
         wasted = _bad_gun_seconds(state, gun, applied.reload, before_clip, before_kind)
         # The reward charges a needless reload's seconds `NEEDLESS_RELOAD_WEIGHT` times over; they are in `wasted` once.
         charged = wasted + (NEEDLESS_RELOAD_WEIGHT - 1.0) * jnp.where(

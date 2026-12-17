@@ -70,7 +70,7 @@ Human traces (752 rounds) measured the aim spread and the turn rate (`mapgen tra
 
 | Knob | Default | Measured | Source of the measured value |
 | --- | --- | --- | --- |
-| `turn_rate` | 360 | 580 (provisional) | The knob is a cap on each axis, so it is compared with an upper percentile. The 99th percentile of the faster view axis of people is 579 degrees per second (24.3 million samples; the 90th is 106, the median 3.2). The theater's turn limit of the puppet's state (see [Turn limit](#turn-limit)) still applies and is lower than this. |
+| `turn_rate` | 360 | 580 (provisional) | The knob is a cap on each axis, so it is compared with an upper percentile. The 99th percentile of the faster view axis of people is 579 degrees per second (24.3 million samples; the 90th is 106, the median 3.2). The theater's turn limit of the puppet's state (see [Turn limit](#turn-limit)) still applies. With this setting its base is the measured rate, not 180, so the limit of a state is 580 times the theater fraction. |
 | `aim_spread` | 1.5 | 2.63 (with `MAPGEN_HUMAN_LIMITS=aim` or `all`) | The sideways miss of all shots of people, within 10 degrees of the bullet line (see [Measured aim](#measured-aim)). |
 | `reaction_time`, `tracking_lag` | 0.3, 0.1 | none | Not measured. |
 
@@ -91,7 +91,7 @@ The same knobs apply to a command with an intent and to one without. The puppet 
 
 ## Turn limit
 
-The view turns at most the smaller of `turn_rate` and the theater's turn limit for the state of the puppet. The simulator's motor uses the same rule (`mapgen.sim.jaxmotor.view_limit`). The build worker writes the theater limits from `mapgen.sim.turning` into these plugin settings:
+The view turns at most the smaller of `turn_rate` and the theater's turn limit for the state of the puppet. The theater limit is a base rate times the theater fraction of the state: the base is 180 degrees per second, a placeholder, or with `MAPGEN_HUMAN_LIMITS=turn` (or `all`) the measured 580 (`mapgen.sim.turning.ACTIVE_BASE_TURN_RATE`). The simulator's motor uses the same rule (`mapgen.sim.jaxmotor.view_limit`). The build worker writes the theater limits from `mapgen.sim.turning` into these plugin settings:
 
 | State | Plugin setting | Stock value (degrees per s) | When the puppet is in it |
 | --- | --- | --- | --- |

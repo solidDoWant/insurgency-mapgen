@@ -26,6 +26,7 @@ from mapgen.sim.jaxmotor import (
     PEEK,
     PIE_CORNER,
     IntentArrays,
+    clamp_view,
     idle_intents,
 )
 from mapgen.sim.level0order import DRAW_SECONDS, Order
@@ -161,6 +162,13 @@ def feature_width(
     )
 
 
+def _bounded_view(view: Any) -> jax.Array:
+    """The view (yaw, pitch) as the game keeps it, so the network never sees an angle outside its range."""
+    view = jnp.asarray(view, jnp.float32)
+    yaw, pitch = clamp_view(view[..., 0], view[..., 1])
+    return jnp.stack([yaw, pitch], axis=-1)
+
+
 def level0_features(own: Level0Input, order: Order) -> jax.Array:
     """The input of a level-0 network that takes orders: the bot's own state scaled to about 1, the ray ring as three
     runs (every ray's distance, then every floor, then every crouch gain), the launcher's inputs and then the fire
@@ -177,7 +185,7 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
     ).astype(jnp.float32)
     parts = [
         jnp.asarray(own.velocity, jnp.float32) / MAX_SPEED,
-        jnp.asarray(own.view, jnp.float32) / 180.0,
+        _bounded_view(own.view) / 180.0,
         flags,
         jnp.asarray(own.ammo_estimate, jnp.float32)[..., None] / AMMO_SCALE,
         ring,
