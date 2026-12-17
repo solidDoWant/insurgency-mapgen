@@ -1413,7 +1413,8 @@ class Level1Env:
         own = self.batch.hook_state[0]
         tree = self._policy_hook._tree[team]
         state = jax.tree_util.tree_unflatten(tree, [own[f"state.{team}.{k}"] for k in range(tree.num_leaves)])
-        last = jax.tree_util.tree_map(jnp.asarray, state.skills.last)
+        # The next area is level 0's lookahead, not a choice of level 1's heads: the label leaves it out.
+        last = jax.tree_util.tree_map(jnp.asarray, state.skills.last._replace(move_next=None))
         opponents = self.batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)
         agents = np.flatnonzero(opponents)[np.asarray(order)]  # R x L x E
         aim = np.asarray(last.aim_at)
