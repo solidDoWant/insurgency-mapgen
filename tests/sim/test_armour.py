@@ -10,7 +10,7 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import loadout
-from mapgen.sim.armour import armour_factor
+from mapgen.sim.armour import HIT_GROUPS, armour_factor, group_factor
 from mapgen.sim.core import AgentSpec
 from mapgen.sim.features import Features
 from mapgen.sim.guns import Gun
@@ -33,9 +33,14 @@ def test_armour_factor_is_the_mean_of_the_hit_group_factors() -> None:
 
 
 def _duel(armour: list[float] | None, scale: float = 50.0) -> JaxBatch:
+    """A duel where each agent's armour has the same factor `armour` for every hit group."""
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
     engagement = JaxEngagement(
-        ["rifle", "rifle"], reactions=[0.1] * 2, rate_scales=[scale, 0.0], guns=[GUN, GUN], armour=armour
+        ["rifle", "rifle"],
+        reactions=[0.1] * 2,
+        rate_scales=[scale, 0.0],
+        guns=[GUN, GUN],
+        armour_rounds=None if armour is None else np.asarray([[[f] * len(HIT_GROUPS) for f in armour]], np.float32),
     )
     return JaxBatch(
         corridor_map(), agents, seed=3, rounds=1, time_limit=40.0, hooks=(engagement,), ends_on_arrival=False
@@ -87,9 +92,14 @@ def test_played_rounds_with_the_switch_off_have_no_armour_and_the_same_bytes() -
         return played
 
     default, off, on = run(), run(armour=False), run(armour=True)
-    assert _engagement(default).armour is None
+    assert _engagement(default).armour_rounds is None
     assert dumps(default.rules.document(default.batch)) == dumps(off.rules.document(off.batch))
-    assert _engagement(on).armour == tuple(armour_factor(k.armour) for k in kits)
+    expected = [[group_factor(k.armour, g) for g in HIT_GROUPS] for k in kits]
+    armour_rounds = _engagement(on).armour_rounds
+    assert armour_rounds is not None
+    np.testing.assert_allclose(armour_rounds, np.asarray([expected]), rtol=1e-6)
+    # The light armour has a different factor on the chest than on the head, so the model is not the mean factor.
+    assert len(set(expected[0])) > 1
     assert kits[0].armour != "none"
 
 
@@ -101,8 +111,6 @@ def _engagement(played: Played) -> JaxEngagement:
 def _group_armour_duel(factors: dict[str, float]) -> list[bool]:
     """A duel with no bullet model, where the defender's armour has `factors` for the named hit groups (1 for the
     rest); the shooter aims at the chest."""
-    from mapgen.sim.armour import HIT_GROUPS  # noqa: PLC0415
-
     row = [factors.get(group, 1.0) for group in HIT_GROUPS]
     engagement = JaxEngagement(
         ["rifle", "rifle"],
