@@ -997,7 +997,7 @@ LEVEL0_GRENADES: Final = _level0(
     (*_THROW_METRICS, _RETURN),
     (*_THROW_RULES, _RETURN_RULE),
     ("position", "aim"),
-    main_metric="error_open_frag",
+    main_metric="error_frag_open",
 )
 
 LEVEL0: Final[tuple[StageDeclaration, ...]] = (
