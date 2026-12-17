@@ -195,3 +195,28 @@ def test_bots_start_apart_from_each_other(seed: int) -> None:
     for episode in start:
         apart = np.linalg.norm(episode[:, None] - episode[None], axis=-1) + np.eye(len(episode)) * 1e9
         assert apart.min() >= MIN_START_SEPARATION
+
+
+def _gun_state(env: Level1Env) -> dict[str, np.ndarray[Any, Any]]:
+    own = next(s for s in env.batch.hook_state if "gun_kit" in s)
+    return {k.removeprefix("gun_"): np.asarray(v) for k, v in own.items() if k.startswith("gun_")}
+
+
+def test_a_bot_with_a_class_kit_secondary_can_switch_to_it_in_the_level_one_env() -> None:
+    env = _env(1, secondary_gun=True)
+    target = max(a.id for a in env.sim_map.areas)
+    before = _gun_state(env)
+    # Every learner and opponent plays a rifle whose class kit names a pistol.
+    assert (before["stash_kit"] >= 0).all()
+    env.batch.state["switch_weapon"] = np.zeros(env.batch.alive.shape, bool)
+    env.batch.state["switch_weapon"][:, 0] = True
+    env.play(lambda obs: _goto(env, target), seconds=0.25)
+    after = _gun_state(env)
+    assert (after["kit"][:, 0] == before["stash_kit"][:, 0]).all()
+    assert (after["stash_kit"][:, 0] == before["kit"][:, 0]).all()
+
+
+def test_the_second_gun_is_off_by_default_and_refused_with_bullet_damage() -> None:
+    assert all("gun_stash_kit" not in s for s in _env(1).batch.hook_state)
+    with pytest.raises(Level1EnvError, match="second gun"):
+        _config(1, secondary_gun=True, bullet_damage=True)

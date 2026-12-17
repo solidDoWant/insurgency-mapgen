@@ -218,6 +218,60 @@ def gun_state(
     }
 
 
+def switch_seconds(out: GunTables, new: GunTables, *, racked: Any, racking: bool) -> Any:
+    """Seconds from a weapon switch until the new gun can fire: the holster time of the gun put away plus the draw
+    time of the gun taken. The holster of a firearm is not measured yet, so the gun's own draw time stands in for
+    it. A gun not yet racked (`racking` on) takes its rack time as the draw."""
+    draw = jnp.where(racking & ~racked, new.rack, new.draw)
+    return out.draw + draw
+
+
+def restock_secondary(
+    catalogue: GunTables, g: dict[str, Any], fresh: Any, secondary: Any, *, racking: bool
+) -> dict[str, Any]:
+    """Gives the agents in `fresh` (a spawn, a respawn or a resupply) their primary in hand and a full secondary.
+    `secondary`: each agent's catalogue row of it, -1 for none."""
+    in_hand = (g["kit"] == secondary) & (secondary >= 0)
+    stash = agent_tables(catalogue, jnp.maximum(secondary, 0))
+    refill = fresh & (secondary >= 0)
+    return {
+        **g,
+        "kit": jnp.where(refill & in_hand, g["stash_kit"], g["kit"]),
+        "stash_kit": jnp.where(refill, secondary, g["stash_kit"]),
+        "stash_clip": jnp.where(refill, stash.magazine, g["stash_clip"]),
+        "stash_mags": jnp.where(refill[:, None], stash.start_mags, g["stash_mags"]),
+        "stash_estimate": jnp.where(refill, stash.magazine.astype(jnp.float32), g["stash_estimate"]),
+        "stash_racked": jnp.where(refill, not racking, g["stash_racked"]),
+    }
+
+
+def switch_guns(catalogue: GunTables, g: dict[str, Any], request: Any, *, racking: bool) -> dict[str, Any]:
+    """Swaps the gun in hand with the stashed one for each agent in `request`. The ammunition of each gun stays with
+    it, a reload under way stops (the magazines are untouched until a reload ends), and the new gun waits
+    `switch_seconds` before it fires."""
+    out = agent_tables(catalogue, g["kit"])
+    new = agent_tables(catalogue, jnp.maximum(g["stash_kit"], 0))
+    seconds = switch_seconds(out, new, racked=g["stash_racked"], racking=racking)
+    pick = request[:, None]
+    return {
+        **g,
+        "kit": jnp.where(request, g["stash_kit"], g["kit"]),
+        "stash_kit": jnp.where(request, g["kit"], g["stash_kit"]),
+        "clip": jnp.where(request, g["stash_clip"], g["clip"]),
+        "stash_clip": jnp.where(request, g["clip"], g["stash_clip"]),
+        "mags": jnp.where(pick, g["stash_mags"], g["mags"]),
+        "stash_mags": jnp.where(pick, g["mags"], g["stash_mags"]),
+        "estimate": jnp.where(request, g["stash_estimate"], g["estimate"]),
+        "stash_estimate": jnp.where(request, g["estimate"], g["stash_estimate"]),
+        "racked": jnp.where(request, g["stash_racked"], g["racked"]),
+        "stash_racked": jnp.where(request, g["racked"], g["stash_racked"]),
+        "burst": jnp.where(request, 0, g["burst"]),
+        "kind": jnp.where(request, NONE, g["kind"]),
+        "reload": jnp.where(request, 0.0, g["reload"]),
+        "wait": jnp.where(request, seconds, g["wait"]),
+    }
+
+
 def _take_magazine(t: GunTables, g: dict[str, Any], done: Any) -> dict[str, Any]:
     """Finish the magazine reloads in `done`: the chosen magazine goes in, the old one to the end of the list."""
     mags, clip = g["mags"], g["clip"]
@@ -469,5 +523,8 @@ __all__ = [
     "gun_tick",
     "magazines_carried",
     "racking_now",
+    "restock_secondary",
     "stray_chances",
+    "switch_guns",
+    "switch_seconds",
 ]

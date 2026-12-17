@@ -1,0 +1,125 @@
+"""The second gun of an agent in the JAX engagement: its own ammunition and the delay of a weapon switch."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pytest
+
+from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.guns import Gun
+from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+
+RIFLE_DRAW, PISTOL_DRAW, PISTOL_RACK = 0.8, 0.5, 1.0
+RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0, draw=RIFLE_DRAW, rack=1.5)
+PISTOL = Gun(
+    cycle=0.2, magazine=10, spares=2, chamber=True, tactical=1.5, empty=2.0, draw=PISTOL_DRAW, rack=PISTOL_RACK
+)
+SWITCH_TICK = 20
+
+
+def _duel(secondaries: list[Gun | None] | None, *, racking: bool = False) -> JaxBatch:
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
+    engagement = JaxEngagement(
+        ["rifle", "rifle"],
+        reactions=[0.1, 0.1],
+        rate_scales=[0.0, 0.0],
+        guns=[RIFLE, RIFLE],
+        secondaries=secondaries,
+        racking=racking,
+    )
+    batch = JaxBatch(
+        corridor_map(), agents, seed=3, rounds=1, time_limit=30.0, hooks=(engagement,), ends_on_arrival=False
+    )
+    batch.state["switch_weapon"] = np.zeros((1, 2), bool)
+    return batch
+
+
+def _run(batch: JaxBatch, ticks: int, switch_at: int = SWITCH_TICK) -> list[dict[str, Any]]:
+    seen = []
+    for tick in range(ticks):
+        batch.state["switch_weapon"][:] = False
+        if tick == switch_at:
+            batch.state["switch_weapon"][0, 0] = True
+        batch.step()
+        own = batch.hook_state[0]
+        seen.append({k.removeprefix("gun_"): np.asarray(v)[0] for k, v in own.items() if k.startswith("gun_")})
+    return seen
+
+
+def test_no_shot_fires_until_the_holster_and_draw_times_have_passed() -> None:
+    states = _run(_duel([PISTOL, None]), 120)
+    assert states[SWITCH_TICK - 1]["shots"][0] > 0  # the rifle was firing
+    after = [i for i in range(SWITCH_TICK, len(states)) if states[i]["shots"][0] > 0]
+    assert after
+    first = after[0]
+    # The switch starts at the beginning of the tick it is asked in; the holster of the rifle and the pistol's draw
+    # must both have passed before a round leaves.
+    assert states[first]["shot_at"][0] >= SWITCH_TICK * TICK + RIFLE_DRAW + PISTOL_DRAW - 1e-4
+    assert states[first]["shot_at"][0] < SWITCH_TICK * TICK + RIFLE_DRAW + PISTOL_DRAW + 2 * TICK
+    assert all(states[i]["shots"][0] == 0 for i in range(SWITCH_TICK, first))
+
+
+def test_after_the_switch_the_pistol_fires_at_its_own_cycle_from_its_own_magazine() -> None:
+    states = _run(_duel([PISTOL, None]), 160)
+    assert states[-1]["kit"][0] == 2  # the catalogue row after the two guns
+    fired = [i for i in range(SWITCH_TICK, len(states)) if states[i]["shots"][0] > 0]
+    times = [float(states[i]["shot_at"][0]) for i in fired]
+    assert np.min(np.diff(times)) >= 0.2 - 1e-4
+    assert states[fired[0]]["clip"][0] == 10 - 1  # a full pistol magazine, not the rifle's count
+
+
+def test_each_gun_keeps_its_ammunition_across_switches() -> None:
+    batch = _duel([PISTOL, None])
+    states = _run(batch, SWITCH_TICK)
+    rifle_clip = int(states[-1]["clip"][0])
+    assert rifle_clip < 30
+    assert states[-1]["stash_clip"][0] == 10
+    after = _run(batch, 1, switch_at=0)[0]
+    assert after["stash_clip"][0] == rifle_clip
+    assert after["clip"][0] == 10
+    assert after["stash_mags"][0].tolist()[:3] == [30, 30, 30]
+
+
+def test_a_reload_under_way_stops_at_the_switch_and_the_gun_keeps_its_rounds() -> None:
+    batch = _duel([PISTOL, None])
+    batch.hook_state[0]["gun_clip"][0, 0] = 0
+    batch.hook_state[0]["gun_estimate"][0, 0] = 0
+    states = _run(batch, SWITCH_TICK + 2)
+    assert states[SWITCH_TICK - 1]["kind"][0] == 2  # an empty reload under way
+    assert states[SWITCH_TICK + 1]["kind"][0] == 0
+    assert states[SWITCH_TICK + 1]["stash_clip"][0] == 0
+
+
+def test_an_agent_without_a_secondary_cannot_switch() -> None:
+    states = _run(_duel([None, None]), 60)
+    assert all(s["kit"][0] == 0 for s in states)
+    states = _run(_duel([None, PISTOL]), 60)
+    assert all(s["kit"][0] == 0 for s in states)
+
+
+def test_a_respawn_gives_the_primary_in_hand_and_a_full_secondary() -> None:
+    batch = _duel([PISTOL, None])
+    _run(batch, SWITCH_TICK + 1)
+    assert batch.hook_state[0]["gun_kit"][0, 0] == 2
+    # The agent was dead at the last tick and is alive now: a respawn.
+    batch.hook_state[0]["gun_alive"][0, 0] = False
+    state = _run(batch, 1, switch_at=-1)[0]
+    assert state["kit"][0] == 0
+    assert state["stash_kit"][0] == 2
+    assert state["stash_clip"][0] == 10
+
+
+def test_a_gun_not_yet_racked_takes_its_rack_time_when_drawn() -> None:
+    states = _run(_duel([PISTOL, None], racking=True), 160, switch_at=60)
+    fired = [i for i in range(60, len(states)) if states[i]["shots"][0] > 0]
+    assert states[fired[0]]["shot_at"][0] >= 60 * TICK + RIFLE_DRAW + PISTOL_RACK - 1e-4
+
+
+def test_the_switch_is_refused_with_bullet_damage_and_without_guns() -> None:
+    with pytest.raises(ValueError, match="secondary guns need guns"):
+        JaxEngagement(["rifle"], secondaries=[PISTOL])
+    with pytest.raises(ValueError, match="secondary guns need guns"):
+        JaxEngagement(["rifle"], guns=[RIFLE], secondaries=[PISTOL], bullet_weapons=["weapon_m4a1"])

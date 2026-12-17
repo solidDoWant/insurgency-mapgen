@@ -120,7 +120,9 @@ from mapgen.sim.jaxguns import (
     gun_tick,
     magazines_carried,
     racking_now,
+    restock_secondary,
     stray_chances,
+    switch_guns,
 )
 from mapgen.sim.jaxguns import (
     NONE as NO_RELOAD,
@@ -2084,6 +2086,14 @@ class JaxEngagement:
     by `kits`. Writing a catalogue index to an agent's ``gun_pending`` state holds the change until the agent
     respawns or resupplies (`mapgen.sim.jaxresupply`); the weapon class of the kill rate stays the agent's.
 
+    `secondaries`, one `mapgen.sim.guns.Gun` or ``None`` per agent, gives each agent a second gun with its own
+    magazines and ammunition. The agent starts with its primary in hand. Setting ``switch_weapon`` (A, in the core
+    state, which a policy writes) makes an agent with a secondary swap guns: the gun in hand goes to the stash with its
+    rounds, a reload under way stops, and the agent fires no sooner than the holster time of the gun it puts away
+    plus the draw time of the one it takes (`mapgen.sim.jaxguns.switch_seconds`). A spawn, a respawn and a resupply
+    give the primary in hand and a full secondary. ``secondary_active`` (A, in the core state) says which gun is in
+    hand. Needs `guns`; bullet damage plays the primary's table only, so the two do not combine.
+
     `racking` (the curriculum's racking switch) makes each gun wait its rack time after a spawn, a respawn
     and a resupply before its first shot (`mapgen.sim.jaxguns`), and publishes who is waiting (``racking`` in
     the core state). Every gun then needs a measured rack time.
@@ -2117,6 +2127,7 @@ class JaxEngagement:
         rate_scales: Sequence[float] | None = None,
         guns: Sequence[Gun] | None = None,
         kits: Sequence[Gun] = (),
+        secondaries: Sequence[Gun | None] | None = None,
         ammo_noise: AmmoNoise = DEFAULT_AMMO_NOISE,
         health_noise: HealthNoise | None = None,
         optics: Sequence[str] | None = None,
@@ -2139,6 +2150,7 @@ class JaxEngagement:
             ("reactions", reactions),
             ("rate_scales", rate_scales),
             ("guns", guns),
+            ("secondaries", secondaries),
             ("optics", optics),
             ("armour", armour),
             ("aimed_zoom", aimed_zoom),
@@ -2169,12 +2181,18 @@ class JaxEngagement:
         if racking and (guns is None or any(g.rack is None for g in (*guns, *kits))):
             raise ValueError("racking needs guns with a measured rack time")
         self.racking = racking
+        self.secondaries = None if secondaries is None else tuple(secondaries)
+        self._secondary_rows = self._check_secondaries(guns, bullet_weapons, racking)
         self.armour = None if armour is None else tuple(float(v) for v in armour)
         # R x A damage factors, one row per round: the armour each agent wears in that episode. It lives in the
         # engagement's state (``armour_factor``), so rounds differ; it is applied with `armour`.
         self.armour_rounds = armour_rounds
         self.aimed_zoom = None if aimed_zoom is None else tuple(float(v) for v in aimed_zoom)
-        self._guns = None if self.guns is None else gun_tables(self.guns + self.kits)
+        self._guns = (
+            None
+            if self.guns is None
+            else gun_tables(self.guns + self.kits + tuple(g for g in self.secondaries or () if g is not None))
+        )
         self.ammo_noise = ammo_noise
         # The health-reading switch: with it, the observation holds an estimate (`_health_reading`).
         self.health_noise = health_noise
@@ -2235,6 +2253,8 @@ class JaxEngagement:
             own["rounds_hit"] = np.zeros((rounds, count), dtype=np.int32)
         if self.guns is not None and self._guns is not None:
             own.update({_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds, racking=self.racking).items()})
+            if self.secondaries is not None:
+                own.update(self._stash_state(rounds))
         if self._bullets is not None:
             # The hit group each shooter aims at (`mapgen.sim.bullet_damage.HIT_GROUPS`); a policy may write it.
             own["aim_group"] = self._bullets.initial_aim(rounds, count)
@@ -2258,6 +2278,44 @@ class JaxEngagement:
             own["health_prev"] = np.full((rounds, count), FULL_HEALTH, dtype=np.float32)
             own["health_age"] = np.full((rounds, count), NO_HIT_AGO, dtype=np.float32)
         return own
+
+    def _check_secondaries(
+        self, guns: Sequence[Gun] | None, bullet_weapons: Sequence[str] | None, racking: bool
+    ) -> tuple[int, ...]:
+        """Checks the secondary guns and returns each agent's catalogue row of its own (-1: it has none), after the
+        guns and the kits."""
+        if self.secondaries is None:
+            return ()
+        if guns is None or bullet_weapons is not None or self.kits:
+            raise ValueError("secondary guns need guns, and no bullet damage and no kits to change to")
+        if racking and any(g.rack is None for g in self.secondaries if g is not None):
+            raise ValueError("racking needs guns with a measured rack time")
+        rows = iter(range(len(guns), len(guns) + sum(g is not None for g in self.secondaries)))
+        return tuple(-1 if g is None else next(rows) for g in self.secondaries)
+
+    def _stash_state(self, rounds: int) -> State:
+        """The stash of each agent's gun out of hand: the secondary, full, with its fire counted as not yet started."""
+        assert self._guns is not None
+        row = np.asarray(self._secondary_rows, np.int32)
+        stash = agent_tables(self._guns, np.maximum(row, 0))
+        return {
+            _GUN + "stash_kit": np.tile(row, (rounds, 1)),
+            _GUN + "stash_clip": np.tile(np.asarray(stash.magazine), (rounds, 1)),
+            _GUN + "stash_mags": np.tile(np.asarray(stash.start_mags), (rounds, 1, 1)),
+            _GUN + "stash_estimate": np.tile(np.asarray(stash.magazine, np.float32), (rounds, 1)),
+            _GUN + "stash_racked": np.full((rounds, len(row)), not self.racking, bool),
+        }
+
+    def _switch_guns(self, g: dict[str, Any], core: State) -> dict[str, Any]:
+        """Applies this tick's weapon switches to the gun state `g` (`mapgen.sim.jaxguns.switch_guns`): a fresh agent
+        (respawned or resupplied) first gets its primary in hand and a full secondary."""
+        assert self._guns is not None
+        alive = core["alive"]
+        fresh = (alive & ~g["alive"]) | (alive & core.get("resupplied", False))
+        row = jnp.asarray(self._secondary_rows, jnp.int32)
+        g = restock_secondary(self._guns, g, fresh, row, racking=self.racking)
+        request = jnp.asarray(core.get("switch_weapon", False)) & alive & ~core["round_over"] & ~fresh
+        return switch_guns(self._guns, g, request & (row >= 0), racking=self.racking)
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         core, after = self._fight(batch, core, own, sight=sight, key=key, tick=tick)
@@ -2350,9 +2408,12 @@ class JaxEngagement:
         if self._guns is None:
             exposure = jnp.full(len(self.weapons), TICK, jnp.float32)
         else:
+            held = {k[len(_GUN) :]: v for k, v in own.items() if k.startswith(_GUN)}
+            if self.secondaries is not None:
+                held = self._switch_guns(held, core)
             guns = gun_tick(
                 self._guns,
-                {k[len(_GUN) :]: v for k, v in own.items() if k.startswith(_GUN)},
+                held,
                 alive=core["alive"],
                 resupplied=core.get("resupplied", False),
                 aiming=has & ~core["round_over"],
@@ -2378,6 +2439,8 @@ class JaxEngagement:
                 "round_by_round": jnp.asarray(tables.by_round, jnp.bool_),
                 "draw_seconds": tables.draw,
             }
+            if self.secondaries is not None:
+                core = {**core, "secondary_active": guns["kit"] == jnp.asarray(self._secondary_rows, jnp.int32)}
             after.update({_GUN + k: v for k, v in guns.items()})
             has = has & (guns["shots"] > 0)
             exposure = guns["shots"].astype(jnp.float32) * tables.cycle
@@ -2616,6 +2679,7 @@ class JaxEngagement:
             *(() if self.health_noise is None else (self.health_noise,)),
             *(("drops",) if self.drops else ()),
             *(("armour_rounds",) if self.armour_rounds is not None else ()),
+            *(() if self.secondaries is None else (self._secondary_rows,)),
         )
 
 

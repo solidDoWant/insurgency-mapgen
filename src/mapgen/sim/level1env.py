@@ -98,7 +98,7 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.kitreport import ALLIES, KitReports, kit_stats
-from mapgen.sim.kits import attacker_weapons, kit_guns, secondary_of
+from mapgen.sim.kits import attacker_weapons, kit_guns, secondary_guns, secondary_of
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_grid, area_under
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level0hook import (
@@ -294,6 +294,11 @@ class Level1Config:
     # as a player can tell the class from the model. A teammate's callout does not tell it. Off: both are None, the
     # kit reports say no armour and nothing changes.
     armour_classes: bool = False
+    # The second-gun switch (needs `combat`, excludes `bullet_damage`): each bot carries the secondary of its class kit
+    # beside its primary, with its own magazines (`mapgen.sim.jaxbatch.JaxEngagement`), and a bot whose kit has one can
+    # switch to it, which costs the holster and draw times. Nothing in level 1 asks for a switch yet. Off: one gun per
+    # bot and nothing changes.
+    secondary_gun: bool = False
     # The seconds an order of level 1 takes to reach level 0 (the measured live delay). It takes effect at the
     # first level-0 step at or after the delay (`mapgen.sim.level0hook.latency_steps`): one step at the default.
     order_latency: float = 0.0625
@@ -315,6 +320,8 @@ class Level1Config:
             raise Level1EnvError("learners, opponents_count and rounds must each be at least 1")
         if self.bullet_damage and not self.combat:
             raise Level1EnvError("bullet damage needs combat")
+        if self.secondary_gun and (not self.combat or self.bullet_damage):
+            raise Level1EnvError("the second gun needs combat and no bullet damage: the hit tables are the primary's")
         if self.kit_stats and not self.combat:
             raise Level1EnvError("the kit blocks need combat: without it no bot plays a gun")
         if self.armour_classes and not self.combat:
@@ -1251,6 +1258,7 @@ class Level1Env:
             ["rifle"] * len(agents),
             reactions=reactions,
             guns=guns,
+            secondaries=secondary_guns(weapons) if config.secondary_gun else None,
             health_noise=config.health_noise,
             bullet_weapons=weapons if config.bullet_damage else None,
             team_kill_credit=config.combat,

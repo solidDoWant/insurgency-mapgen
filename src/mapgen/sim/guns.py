@@ -474,6 +474,14 @@ def table_row(
 
 _TABLE: Final = json.loads(TABLE_FILE.read_text(encoding="utf-8"))
 GUNS: Final[dict[str, Gun]] = {weapon: table_row(_TABLE, weapon) for weapon in MEASURED}
+
+
+def stat_row(weapon: str) -> Gun:
+    """The row of any weapon of the stat table that `GUNS` does not hold (for example a pistol): the theater's values,
+    with the timing columns the derived table and the measurement lack still `None`."""
+    return table_row(_TABLE, weapon)
+
+
 TABLE_SHA256: Final = hashlib.sha256(TABLE_FILE.read_bytes()).hexdigest()
 
 
@@ -517,6 +525,7 @@ __all__ = [
     "Choice",
     "Gun",
     "measured_spreads",
+    "stat_row",
     "table_row",
     "theater_cycle",
     "theater_spread",
