@@ -96,6 +96,7 @@ def _level1_config(stored: Mapping[str, Any]) -> Level1Config:
         position_noise=PositionNoise() if observation.get("enemy_uncertainty") else None,
         team_counts=observation.get("team_counts", False),
         kit_stats=bool(played),
+        armour_classes=observation.get("armour_classes", False),
         bullet_damage=damage,
         weapon_spread=spread,
         heads=bool(named - {"urgency"}),

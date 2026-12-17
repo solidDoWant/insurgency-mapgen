@@ -808,6 +808,7 @@ class _Trainer:
             "log_lines": len(self.log),
             "fire_rows": self.level1.fire_rows,
             "kit_stats": self.level1.kit_stats,
+            "armour_classes": self.level1.armour_classes,
             "level0_state": self.level1.level0_state,
             "conflict_rows": level0order.ROW_WIDTH,
             "team_counts": self.level1.team_counts,
@@ -837,6 +838,7 @@ class _Trainer:
         for switch in (
             "fire_rows",
             "kit_stats",
+            "armour_classes",
             "level0_state",
             "team_counts",
             "respawn_lives",

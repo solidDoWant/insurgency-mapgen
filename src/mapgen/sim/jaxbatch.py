@@ -2129,6 +2129,7 @@ class JaxEngagement:
         team_kill_credit: bool = False,
         count_rounds: bool = False,
         drops: bool = False,
+        armour_rounds: np.ndarray[Any, Any] | None = None,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
@@ -2169,6 +2170,9 @@ class JaxEngagement:
             raise ValueError("racking needs guns with a measured rack time")
         self.racking = racking
         self.armour = None if armour is None else tuple(float(v) for v in armour)
+        # R x A damage factors, one row per round: the armour each agent wears in that episode. It lives in the
+        # engagement's state (``armour_factor``), so rounds differ; it is applied with `armour`.
+        self.armour_rounds = armour_rounds
         self.aimed_zoom = None if aimed_zoom is None else tuple(float(v) for v in aimed_zoom)
         self._guns = None if self.guns is None else gun_tables(self.guns + self.kits)
         self.ammo_noise = ammo_noise
@@ -2220,6 +2224,10 @@ class JaxEngagement:
             # Who killed each agent in its last death (-1: nobody, or not an enemy's rounds), for the team exam.
             "killer": np.full((rounds, count), -1, dtype=np.int32),
         }
+        if self.armour_rounds is not None:
+            if self.armour_rounds.shape != (rounds, count):
+                raise ValueError("the engagement model needs one armour factor for each round and each agent")
+            own["armour_factor"] = np.asarray(self.armour_rounds, dtype=np.float32)
         if self.team_kill_credit:
             own["team_kills"] = np.zeros((rounds, count), dtype=np.int32)
         if self.count_rounds:
@@ -2325,6 +2333,8 @@ class JaxEngagement:
         rate = self._rate * self._shooter * target[nearest] / (1 + (d / self._half) ** 2)
         if self._armour is not None:
             rate = rate * self._armour[nearest]
+        if "armour_factor" in own:
+            rate = rate * own["armour_factor"][nearest]
         # A blinded shooter aims worse by its flash strength.
         blind = (
             blind_strength(jnp, core["blind_peak"], core["blind_from"], core["blind_ticks"], tick)
@@ -2334,6 +2344,8 @@ class JaxEngagement:
         if blind is not None:
             rate = rate * (1.0 - blind)
         after: State = {"visible_for": visible_for}
+        if "armour_factor" in own:
+            after["armour_factor"] = own["armour_factor"]
         count = len(self.weapons)
         if self._guns is None:
             exposure = jnp.full(len(self.weapons), TICK, jnp.float32)
@@ -2495,6 +2507,8 @@ class JaxEngagement:
             blind=blind,
             view_error=self._view_error(core, target),
         )
+        if "armour_factor" in own:
+            lost = lost * own["armour_factor"][target]
         health = jnp.maximum(core["health"] - lost, 0.0)
         if self.suppression:
             core = {**core, "wounded": health < core["health"]}
@@ -2601,6 +2615,7 @@ class JaxEngagement:
             self.team_kill_credit,
             *(() if self.health_noise is None else (self.health_noise,)),
             *(("drops",) if self.drops else ()),
+            *(("armour_rounds",) if self.armour_rounds is not None else ()),
         )
 
 

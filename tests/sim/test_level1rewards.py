@@ -379,11 +379,11 @@ def test_the_three_share_modes_give_the_update_different_targets_when_one_teamma
 
 def test_the_default_share_mode_is_local() -> None:
     assert Rewards().share_mode == "local"
-    _, train = settings_of({})
+    _, train = settings_of({"kit_stats": True})
     assert train.rewards.share_mode == "local"
 
 
 def test_the_run_config_passes_the_share_mode_to_the_rewards() -> None:
     for mode in ("none", "local", "team"):
-        _, train = settings_of({"rewards": {"share_mode": mode}})
+        _, train = settings_of({"kit_stats": True, "rewards": {"share_mode": mode}})
         assert train.rewards.share_mode == mode

@@ -102,9 +102,9 @@ def test_the_level0_key_is_scripted_or_a_path_and_a_hash() -> None:
     assert parse_level0({"path": "a.msgpack", "sha256": "AB"}) == Level0Spec(Path("a.msgpack"), "ab")
     with pytest.raises(Level0PinError):
         parse_level0({"path": "a.msgpack"})
-    settings_of({"level0": "scripted"})
+    settings_of({"kit_stats": True, "level0": "scripted"})
     with pytest.raises(Level0PinError):
-        settings_of({"level0": 3})
+        settings_of({"kit_stats": True, "level0": 3})
 
 
 def test_a_grenade_stage_checkpoint_with_a_throw_head_matches_the_code(tmp_path: Path) -> None:

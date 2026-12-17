@@ -140,6 +140,7 @@ ENVIRONMENT_KEYS: Final = frozenset(
         "live_grenades",
         "fire_rows",
         "kit_stats",
+        "armour_classes",
         "scripted_fire",
         "team_counts",
         "team_critic",
@@ -187,7 +188,13 @@ def settings_of(level1: Mapping[str, Any]) -> tuple[Level1Config, Level1TrainCon
             if not isinstance(rest[name], Mapping):
                 raise TrainerError(f"level1: {name} must be a mapping")
             rest[name] = _build(cls, rest[name])
-    return _build(Level1Config, environment), _build(Level1TrainConfig, rest)
+    config = _build(Level1Config, environment)
+    if config.combat and not config.kit_stats:
+        raise TrainerError(
+            "level1: a combat run trains across weapons, so the network must read its kit: turn on kit_stats "
+            "(Level1Config.kit_stats), or turn combat off"
+        )
+    return config, _build(Level1TrainConfig, rest)
 
 
 def _shipped(level1: Level1Config, regions: list[tuple[SimMap, RegionSource]]) -> Shipped:

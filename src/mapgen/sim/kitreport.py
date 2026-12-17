@@ -33,16 +33,18 @@ COMMANDER: Final = "commander"
 ALLIES: Final = "allies"
 
 
-def kit_stats(counts: Any, engagement: Sequence[int], armour: Sequence[int]) -> np.ndarray[Any, Any]:
+def kit_stats(counts: Any, engagement: Sequence[int], armour: Any) -> np.ndarray[Any, Any]:
     """R x P x `KIT_REPORT_WIDTH` float32: the kit stats of each bot. `counts` is R x P x len(KINDS) explosives held;
-    `engagement` and `armour` are one index per bot into `ENGAGEMENT_CLASSES` and `ARMOUR_CLASSES`."""
+    `engagement` is one index per bot into `ENGAGEMENT_CLASSES`; `armour` is one index per bot, or R x P for a class
+    that changes each round, into `ARMOUR_CLASSES`."""
     held = np.asarray(counts)
     rounds, players = held.shape[:2]
     stats = np.zeros((rounds, players, KIT_REPORT_WIDTH), np.float32)
     stats[..., :_COUNTS] = held
     bots = np.arange(players)
     stats[:, bots, _CLASS_AT + np.asarray(engagement, np.int64)] = 1.0
-    stats[:, bots, _ARMOUR_AT + np.asarray(armour, np.int64)] = 1.0
+    worn = np.broadcast_to(np.asarray(armour, np.int64), (rounds, players))
+    stats[np.arange(rounds)[:, None], bots[None, :], _ARMOUR_AT + worn] = 1.0
     return stats
 
 
