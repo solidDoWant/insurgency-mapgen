@@ -2553,6 +2553,89 @@ The weapon has an idle state, an integer at weapon offset `0x4154`. State 0 is r
 
 The theater-values table above does not list `allow_sprint_shoot`, `allow_jump_shoot`, `barrel_length`, `weapon_half_width` or the upgrade `length`. `mapgen theater-records` does not read these keys, and the stock theater report needs the game files, which only the operator has. The motor work adds them through `mapgen theater-values` when the motor reads them.
 
+### Weapon timing gaps in the server library
+
+These facts come from static analysis of `server_srv.so` (sha256 `5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483`, from `MANIFEST.sha256`; the same library as the sections above). An offset is an address in that file. "Definition" means the `weaponDefinition_t` that `weaponDefinition_t::InitFromKV` (`0x2d28b0`) fills from the theater. "Weapon" means the weapon entity. A sequence duration is `CBaseAnimating::SequenceDuration(CStudioHdr*, int)` (`0x391d30`), which gives the length in seconds of the view model sequence that now plays at playback rate 1. So every time below that divides a sequence duration comes from the **model**, and every rate comes from the **theater**. The model data is not read here. The sequence lengths that each formula needs are listed in the last table.
+
+All times are server time, `gpGlobals->curtime` (the float at offset `0xc` of `gpGlobals`). The next attack time of the weapon is the float at weapon offset `0x4b4`. A weapon can fire only when `curtime` is at or past it. The formulas set it with plain additions: the library does not round to ticks. The server then acts on the first tick at or after the time, so a measured gap is the formula value rounded up to the next tick.
+
+#### The theater keys behind the rates
+
+`weaponDefinition_t::InitFromKV` reads these keys. The offset is the field in the definition. A rate is a playback rate: 2.0 plays the animation twice as fast.
+
+| Key | Definition offset | Rule |
+|---|---|---|
+| `rounds_per_minute` | `0x188` | If the value is above 1.19e-7, the field is 60 divided by the value. Else the field is the value of `fire_cycle` (read at `0x2d4675`). |
+| `rounds_per_minute_slow` | `0x18c` | The same rule with the key `fire_cycle_slow` (read at `0x2d4645`). |
+| `trigger_delay` | `0x190` | Read as is (default 0). Used after a burst. |
+| `burst_delay` | `0x194` | Read as is (default -1). |
+| `draw_speed` | `0xb28` | Read as is (call at `0x2d2a5b`). |
+| `holster_speed` | `0xb2c` | Read as is (call at `0x2d2a7d`). |
+| `reload_speed` | `0xb30` | Read as is (call at `0x2d2a9f`). |
+| `bolt_speed` | `0xb34` | Read as is (call at `0x2d2ac1`). Default 1.0 (`0x2d0be2`). |
+
+The weapon keeps a copy of the three speeds: weapon offset `0x10cc` (draw), `0x10d0` (holster) and `0x10d4` (reload), copied at `0x30908b`..`0x3090a9`. The copy is at a different offset from the definition, so it is a weapon field, not a pointer into the definition. The keys `draw_speed_next_weapon` and `holster_speed_prev_weapon` exist as strings too. They are upgrade (attachment) values, see the rate rows below. The names `rounds_per_minute` and `fire_cycle` are two ways to write the same field. A theater that sets `rounds_per_minute` wins over `fire_cycle` only if its value is above the limit. `mapgen theater-records` reads `fire_cycle` only.
+
+#### 1. The fire interval
+
+| Fact | Value | Source |
+|---|---|---|
+| Fire cycle used | `CINSWeaponBallistic::GetFireCycle` returns definition `0x188`, or `0x18c` when the weapon is in the "slow" fire mode (the virtual `HasFireMode` is called with mode 4). | `0x2f0740`: call at `0x2f0767`, loads at `0x2f077c` and `0x2f0798`. The fire mode names, in order of the table `s_WeaponFireMode` (`0xb104c0`), are 0 `semi`, 1 `burst`, 2 `full`, 3 `rapid`, 4 `slow`, 5 `bolt`, 6 `pump`. |
+| A shot | `CINSWeaponBallistic::FireBullet` sets the next attack time to `curtime + GetFireCycle()`. | `0x2f09d0`: `GetFireCycle` call at `0x2f0a7b`, add at `0x2f0a90`, store at `0x2f0ac9`. |
+| The bolt and pump weapons | `IsBoltAction` is true when the weapon has fire mode 5 (`bolt`) or 6 (`pump`). Then a shot is followed by a cocking step. `DecrementAmmo` sets the bolt state (weapon offset `0x424c`) to 1 (needs cocking). In `ItemPostFrame`, when the state is 1 and `curtime` has reached the next attack time, `BeginCocking` runs. It plays the cock activity at the playback rate `GetBoltSpeedModifier()`. It then sets the next attack time to `curtime + SequenceDuration(that sequence) / GetBoltSpeedModifier()`. Bolt state 2 (cocking) ends in `FinishCocking` when `curtime` reaches that time. | `DecrementAmmo` (`0x2eeb90`, state write at `0x2eec01`). `ItemPostFrame` (`0x2f0550`): state tests at `0x2f05cc` and `0x2f05d5`, `FinishCocking` jump at `0x2f05ff`. `BeginCocking` (`0x2effd0`): rate call at `0x2effea`, `SequenceDuration` at `0x2f0066`, divide at `0x2f0079`, add of `curtime` at `0x2f007e`, store of the next attack time at `0x2f00b3`. `FinishCocking` (`0x2efce0`). `IsBoltAction` (`0x2ee990`). |
+| The bolt rate | `GetBoltSpeedModifier` is the definition `bolt_speed` times the `0x378` field of every fitted upgrade (10 upgrade slots). | `0x2eff50`: definition read at `0x2eff7b`, loop to `0x2effb0`, multiply at `0x2effa2`. |
+| So the interval | **A bolt or pump weapon fires again after `fire_cycle + cock_duration / bolt_speed`, plus the rounding to the next tick.** It is not `max(fire_cycle, sequence length)`. The cock step starts when the fire cycle has ended, then it replaces the next attack time. For `weapon_doi2ins_m1897`, the measured 0.7794 s means a cock sequence of about 0.72 s at `bolt_speed` 1 (0.7794 minus the 0.06 s fire cycle), if the theater has no `bolt_speed`. This is a reading of the code and a check of the arithmetic, not a measured length. | The rows above. |
+| A weapon with no bolt or pump mode | The interval is `fire_cycle` (or `fire_cycle_slow`). No sequence length enters. | The `FireBullet` row. |
+
+Not decided by the library: the activity that `BeginCocking` plays (a virtual call at `0x2efff7`; `GetBoltActionActivity` at `0x2edca0` picks between activities with `HaveSequenceForActivity` and the ironsight and bipod state), so which model sequence holds the cock time. The model data must show the sequence length of the bolt or pump activity for each weapon, and that the sequence the weapon plays for it in the hip, ironsight and bipod states is the same length.
+
+#### 2. Reload, rack and weapon-switch times
+
+The theater holds no reload or rack time. Reload time is a model sequence length divided by a rate.
+
+| Fact | Value | Source |
+|---|---|---|
+| The reload rate | `CINSWeapon::GetReloadSpeedModifier` is weapon `0x10d4` (the theater `reload_speed`) times the `0x374` field of each fitted upgrade, times `CINSPlayer::GetReloadSpeedBoost()` when that value is not 1.0. | `0x2ff870`: weapon field at `0x2ff89e`, upgrade multiply at `0x2ff8c5`, boost call at `0x2ff8eb`, multiply at `0x2ff920`. |
+| A full or tactical reload | `CINSWeapon::Reload` picks the activity, plays it with `SendWeaponAnimResetAttacks(activity, ..., rate)`, and that function sets the next attack time to `curtime + SequenceDuration(sequence) / rate`. | `Reload` body `0x301640` (`CINSWeapon::Reload` at `0x301c90` only calls it through a virtual): rate call at `0x3017ed`, activity names built with `ActivityList_NameForIndex` at `0x3018bf` and looked up at `0x301903`, `SendWeaponAnimResetAttacks` call at `0x30197f`. `SendWeaponAnimResetAttacks` (`0x2f55f0`): `SequenceDuration` at `0x2f56ac`, divide at `0x2f56c3`. |
+| Which sequence | The activity name is built from the base reload activity plus a suffix. The suffix comes from the theater key `reload_act_suffix` (read at `0x2d3fe4`, 80 characters) and from the fitted magazine (`_CLIP`, `_SPEED`, `_MAG1` to `_MAG5`, `_FOREGRIP` and `_GL` forms exist as strings). `GetReloadActivity`, `GetReloadStartActivity`, `GetReloadCycleActivity`, `GetReloadFinishActivity`, `GetReloadNearEmptyActivity` and `GetReloadEmptyActivity` (`0x2f5380` to `0x2f5f40`) choose between them. | The symbols. |
+| Empty and tactical times differ by sequence | An empty reload and a tactical reload are two activities (`GetReloadEmptyActivity` and `GetReloadNearEmptyActivity`), so each has its own sequence length. That can make them equal for one weapon, as measured for the m4a1 and the ump45, but the library does not say that. | The symbols. |
+| One round at a time (rack and shell loading) | `CINSWeapon::ReloadCycle` plays the cycle activity at the reload rate and sets the next attack time to `curtime + SequenceDuration / rate` for each round. `IsSingleReload` (`0x300560`) says which weapons reload this way. The start and the finish are two more activities, with the same formula. | `ReloadCycle` (`0x2ff940`): rate call at `0x2ff997`, `SequenceDuration` at `0x2ffa2e`, divide at `0x2ffa3e`. |
+| A small extra wait | `Reload` also moves the next attack time to `curtime + c`, with `c` the float 0.5 (read from the data of the library), in one branch. Which branch it is was not resolved. | `0x301ac8` to `0x301b0f`. |
+| Weapon switch | A switch is a holster of the old weapon, then a deploy of the new one. The times are in section 3 below. The old weapon's holster rate is also scaled by the new weapon's upgrades, see the next section. | See section 3. |
+
+#### 3. Draw and holster times
+
+| Fact | Value | Source |
+|---|---|---|
+| The draw rate | `CINSWeapon::GetDrawSpeedModifier(previous weapon)` is weapon `0x10cc` (the theater `draw_speed`) times the `0x36c` field of each upgrade of this weapon, times the `0x384` field of each upgrade of the previous weapon. | `0x2fe900`: weapon field at `0x2fe931`, multiply at `0x2fe958` and `0x2fe995`. The upgrade fields `0x36c`/`0x384` hold the values of the upgrade keys `draw_speed` and `draw_speed_next_weapon`. The mapping of field to key name is read from the key order and the use here, not from a table. |
+| The holster rate | `GetHolsterSpeedModifier(next weapon)` is weapon `0x10d0` (`holster_speed`) times the `0x370` field of each upgrade of this weapon, times the `0x388` field (`holster_speed_prev_weapon`) of each upgrade of the next weapon. | `0x2fe2c0`: `0x2fe2f1`, `0x2fe318`, `0x2fe355`. |
+| The deploy time | `DefaultDeploy` plays the draw activity with the playback rate `GetDrawSpeedModifier(previous) * k`. `k` is 3.0 when `CINSRules::IsCoopBot(owner)` is true (the float at `-0x2ee1fc(%ebx)`) and 1.0 for a human player. It then starts the deploy countdown timer (weapon offset `0x4190`, duration at `0x4194`, end time at `0x4198`) with duration `SequenceDuration(draw sequence) / (that rate)`. A weapon cannot fire while the timer runs (`IsDeploying`, see the forced-lowering section). | `CINSWeapon::DefaultDeploy` (`0x2fed70`): `IsCoopBot` at `0x2ff023`, rate call at `0x2ff044`, multiply at `0x2ff057`, `SendWeaponAnimWithPlaybackRate` at `0x2ff094`, `SequenceDuration` at `0x2ff0df`, divide at `0x2ff0f9`, timer set at `0x2ff112` to `0x2ff18d`. |
+| The holster time | `CINSWeapon::Holster` plays the holster activity at `GetHolsterSpeedModifier(next weapon)` and sets a think to run `OnHolsterComplete` at `curtime + SequenceDuration(holster sequence) / rate`. The holster countdown timer (weapon offset `0x419c`, duration at `0x41a0`, end time at `0x41a4`; `IsHolstering` at `0x2f5160` reads the end time) is set with the same duration (`0x2fe650` to `0x2fe69c`). | `CINSWeapon::Holster` (`0x2fe380`): rate call at `0x2fe4b6`, `SendWeaponAnimWithPlaybackRate` at `0x2fe4f1`, `SequenceDuration` at `0x2fe8b0`, divide at `0x2fe8bd`, think set at `0x2fe593`. `UseHolsterSequence` (`0x2f0f70`) says whether the weapon has a holster sequence. |
+| So the time to switch | The new weapon can fire when the old weapon has holstered, then the new weapon has deployed (draw sequence length over the draw rate), then the raise time of the forced-lowering section applies if the weapon was lowered. The library does not say whether the deploy starts at the end of the holster or at the same time as it. | The rows above. |
+
+Not decided by the library: how much of the holster and the draw sequence the game counts (the code uses the whole `SequenceDuration`, but the last frames may be an idle part), and whether a measured switch has extra waiting in the owner's weapon manager (`CINSPlayerWeaponManager`). The model data must show the length of the draw and holster sequences of each weapon. The measured switch time then shows whether the two lengths add up.
+
+#### 4. Launcher arming
+
+| Fact | Value | Source |
+|---|---|---|
+| The keys | `explosiveDefinition_t::InitFromKV` reads `FuseTime` into definition offset `0x50c`, `ImpactDelay` into `0x514` and `ArmDelay` into `0x518` (floats, as is). | `0x2c2250`: the `ArmDelay` key at `0x2c2ad9`, store at `0x2c2aef`. |
+| The arming time | `CBaseGrenade::Spawn` sets the grenade's arm time (entity offset `0x4e0`) to `curtime at spawn + ArmDelay` when `ArmDelay` is above 0, and to -1 otherwise. The clock starts when the grenade entity is created, not when the player pulls the trigger. | `0x21c0e0`: `ArmDelay` read at `0x21c1de`, compare to 0 at `0x21c1e6`, add of `curtime` at `0x21c1fb`, store at `0x21c200`. |
+| What arming does | `CBaseGrenade::HandleGrenadeImpact` runs when the grenade hits something. If the arm time is above 0 and `curtime` is below it, the grenade becomes a dud (`MakeDud`, `0x21da50`). Else it schedules its explosion at `curtime + ImpactDelay` and sets the impacted flag (entity offset `0x4cc`). So a hit before the arm time never explodes. A hit after it explodes `ImpactDelay` later (0 if the definition is missing). | `0x21daf0`: compare at `0x21db2b` and `0x21db32`, `MakeDud` jump at `0x21dbdf`, `ImpactDelay` read at `0x21db98`, think time set at `0x21dbb6`. |
+| The rockets | `CBaseRocketMissile` does not read `ArmDelay`. `OnSafetyHit` (`0x65b910`) sets a think at `curtime + 0.1` (the float at `-0x2ee65c(%ebx)`). | `0x65b964` to `0x65b984`. No other reader of definition offset `0x518` exists in the server library besides the spawn. |
+
+The library gives the formula for the arm time and the explosion time. It does not explain a gap of 0.04 to 0.05 s later than `ArmDelay`. The code has no tick rounding that large. The causes the code allows are: the time between the shot and the creation of the grenade entity (the launcher queues the attack with `QueueAttack`, `0x2f5800`, and a model animation event can create the grenade later than the trigger), and the first hit after the arm time (the grenade is armed only at a touch, so the explosion starts at the first touch after the arm time, not at the arm time). The model data and a measurement must tell which one holds (see the table below).
+
+#### What the model data must show
+
+| Value | What to read | What it decides |
+|---|---|---|
+| Pump and bolt cycle | The sequence that the bolt or pump activity plays for each bolt-action and pump weapon, and its length. | Whether the interval is `fire_cycle + length / bolt_speed`. The m1897 length should be near 0.72 s. |
+| Reload, rack, shell load | The sequence lengths of the empty, tactical, start, cycle and finish reload activities, and the activity suffix (`reload_act_suffix`). | The reload times and which sequence a weapon with a magazine upgrade plays. |
+| Draw and holster | The length of the draw and holster sequences, and whether the sequences have events or an idle tail. | Whether the whole duration counts, and the time of a switch. |
+| Launcher | The animation events of the fire sequence of each launcher (the event that creates the grenade, and when), and the `ArmDelay` of the explosives. | How much of the 0.04 to 0.05 s gap is the spawn delay of the grenade. |
+| Rates | For each of the weapons above, `draw_speed`, `holster_speed`, `reload_speed` and `bolt_speed` in the theater and the upgrades that set the matching upgrade fields. | The rates. `mapgen theater-records` does not read them yet. |
+
 ## Inventory
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
