@@ -30,7 +30,7 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.aimed_zoom import DEFAULT_FOV, zoom_factor
-from mapgen.sim.armour import armour_factor
+from mapgen.sim.armour import HIT_GROUPS, group_factor
 from mapgen.sim.core import TICK, AgentSpec
 from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_DEFAULTS
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, run_together
@@ -233,7 +233,7 @@ def prepare(
     (`mapgen.sim.guns.measured_spreads`).
 
     `armour` (off by default) scales the kill rate of the shots at each agent by the damage factor of the armour
-    in its kit (`mapgen.sim.armour`).
+    in its kit for the hit group the shooter aims at (`mapgen.sim.armour.group_factor`).
 
     `aimed_zoom` (off by default) lengthens each agent's half distance by the zoom of its weapon's sights
     (`mapgen.sim.aimed_zoom`), for a player whose FOV setting is `view_fov` degrees. A magnified optic sets the aimed
@@ -263,7 +263,12 @@ def prepare(
         guns=kit_guns(weapons, weapon_spread=weapon_spread),
         optics=[view.optic for view in views],
         racking=racking,
-        armour=[armour_factor(view.armour) for view in views] if armour else None,
+        armour_rounds=np.broadcast_to(
+            np.asarray([[group_factor(view.armour, g) for g in HIT_GROUPS] for view in views], np.float32),
+            (rounds, len(views), len(HIT_GROUPS)),
+        )
+        if armour
+        else None,
         aimed_zoom=[zoom_factor(w, view_fov, optic=v.optic) for w, v in zip(weapons, views, strict=True)]
         if aimed_zoom
         else None,

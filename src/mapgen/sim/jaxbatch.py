@@ -2298,10 +2298,9 @@ class JaxEngagement:
     and a resupply before its first shot (`mapgen.sim.jaxguns`), and publishes who is waiting (``racking`` in
     the core state). Every gun then needs a measured rack time.
 
-    `armour`, one damage factor per agent (`mapgen.sim.armour.armour_factor`), scales the kill rate of the shots
-    at that agent; left out, the model ignores armour. `armour_rounds` (rounds x agents x hit groups,
-    `mapgen.sim.armour.group_factor`) scales it by the factor of the group the shooter aims at, and each hit of a
-    bullet model by the factor of the group it lands in.
+    `armour_rounds` (rounds x agents x hit groups, `mapgen.sim.armour.group_factor`) scales the kill rate of the
+    shots at an agent by the armour factor of the group the shooter aims at, and each hit of a bullet model by the
+    factor of the group it lands in; left out, the model ignores armour.
 
     `aimed_zoom`, one factor per agent (`mapgen.sim.aimed_zoom.zoom_factor`), multiplies that agent's half distance:
     the sights-up view zooms in, so a target keeps its kill rate farther away. Left out, the half distance is the
@@ -2334,7 +2333,6 @@ class JaxEngagement:
         health_noise: HealthNoise | None = None,
         optics: Sequence[str] | None = None,
         racking: bool = False,
-        armour: Sequence[float] | None = None,
         aimed_zoom: Sequence[float] | None = None,
         bullet_weapons: Sequence[str] | None = None,
         theater: str = "stock",
@@ -2354,7 +2352,6 @@ class JaxEngagement:
             ("guns", guns),
             ("secondaries", secondaries),
             ("optics", optics),
-            ("armour", armour),
             ("aimed_zoom", aimed_zoom),
             ("bullet_weapons", bullet_weapons),
         ):
@@ -2385,8 +2382,7 @@ class JaxEngagement:
         self.racking = racking
         self.secondaries = None if secondaries is None else tuple(secondaries)
         self._secondary_rows = self._check_secondaries(guns, bullet_weapons, racking)
-        self.armour = None if armour is None else tuple(float(v) for v in armour)
-        # R x A x G damage factors, one row per round: the armour each agent wears in that episode, as its factor
+        # R x A x G damage factors, one row per round: the armour each agent wears in that round, as its factor
         # for each hit group (`mapgen.sim.armour.group_factor`). It lives in the engagement's state
         # (``armour_groups``), so rounds differ.
         self.armour_rounds = armour_rounds
@@ -2430,7 +2426,6 @@ class JaxEngagement:
             self._half = self._half * jnp.asarray(self.aimed_zoom, f)
         self._shooter = jnp.asarray([p.lookup("shooter_stance", s) for s in stances], f)
         self._target = jnp.asarray([p.lookup("target_stance", s) for s in stances], f)
-        self._armour = None if self.armour is None else jnp.asarray(self.armour, f)
         # A player in a crouch-only area is crouched there, so it is a crouched target whatever its gait.
         self._crouch_only = jnp.asarray(batch.padded(crouch_only(batch.sim_map), False, (0,)))
         self._crouch_target = jnp.asarray(p.lookup("target_stance", "crouch"), f)
@@ -2601,8 +2596,6 @@ class JaxEngagement:
         d = jnp.sqrt(jnp.take_along_axis(squared, nearest[:, None], axis=1)[:, 0])
         target = jnp.where(self._crouch_only[core["area_index"]], self._crouch_target, self._target)
         rate = self._rate * self._shooter * target[nearest] / (1 + (d / self._half) ** 2)
-        if self._armour is not None:
-            rate = rate * self._armour[nearest]
         if "armour_groups" in own:
             # The factor of the group the shooter aims at.
             aimed = self._aim_group(core, own)
@@ -2889,7 +2882,6 @@ class JaxEngagement:
             self._guns is not None,
             self.ammo_noise,
             self.racking,
-            self.armour,
             self.aimed_zoom,
             self.suppression,
             self.team_kill_credit,
