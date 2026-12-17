@@ -1051,3 +1051,14 @@ def test_a_yard_builds_its_links_within_a_generous_time() -> None:
     start = time.perf_counter()
     hullroutes.with_hull_links(yard.sim, yard.mesh)
     assert time.perf_counter() - start < 20.0
+
+
+@pytest.mark.parametrize("name", ["yard_coop", "court_coop"])
+def test_the_hull_files_of_the_fixture_yards_equal_the_files_built_before_the_host_sort(
+    name: str, tmp_path: Path
+) -> None:
+    yard = _yard(name)
+    assert yard.mesh is not None
+    hullroutes.with_hull_links(yard.sim, yard.mesh, tmp_path)
+    stored = Path(__file__).parents[1] / "fixtures" / "hull_links" / f"{name}.simhull.json"
+    assert hull_links_path(tmp_path, name).read_bytes() == stored.read_bytes()
