@@ -134,6 +134,14 @@ def upgrades_of(doc: Mapping[str, Any], weapon: str, cache: dict[str, dict[str, 
     return found
 
 
+def group_of(weapon_class: str) -> str:
+    """The share group of a stat table weapon class: rifle, bolt, shotgun, smg or lmg."""
+    return "rifle" if weapon_class in RIFLE_CLASSES else "bolt" if weapon_class == BOLT_CLASS else weapon_class
+
+
+GROUPS: Final = ("rifle", "bolt", "shotgun", "smg", "lmg")
+
+
 def drawable(doc: Mapping[str, Any], weapon: str) -> bool:
     entry = doc["weapons"][weapon]
     modes = entry["fire_modes"]
@@ -164,9 +172,7 @@ def pool(doc: Mapping[str, Any], config: DrawConfig | None = None) -> Pool:
         if weapon in config.held_out or not drawable(doc, weapon):
             continue
         weapon_class = doc["weapons"][weapon]["class"]
-        groups[
-            "rifle" if weapon_class in RIFLE_CLASSES else "bolt" if weapon_class == BOLT_CLASS else weapon_class
-        ].append(weapon)
+        groups[group_of(weapon_class)].append(weapon)
     weapons: list[str] = []
     chances: list[float] = []
     for group, members in groups.items():

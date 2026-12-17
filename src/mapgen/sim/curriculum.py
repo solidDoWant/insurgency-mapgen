@@ -378,6 +378,7 @@ class StageDeclaration:
         # An exam judged at fixed urgencies ranks by its worst urgency too.
         found += [m for m in self.urgency_margins(exam, warm).values() if m is not None]
         found += [m for m in self.weapon_margins(exam, warm).values() if m is not None]
+        found += [m for m in self.class_margins(exam, warm).values() if m is not None]
         if not found:
             return None
         lowest = min(found)
@@ -499,22 +500,31 @@ class StageDeclaration:
         started: Mapping[str, Mapping[str, Any]] = (warm or {}).get("weapons") or {}
         return {name: self.margin(sub, started.get(name, warm)) for name, sub in sorted(judged.items())}
 
+    def class_margins(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> dict[str, float | None]:
+        """The `margin` of the exam on each weapon class it was judged on (`mapgen.sim.weaponexam`), by class."""
+        judged: Mapping[str, Mapping[str, Any]] = exam.get("classes") or {}
+        started: Mapping[str, Mapping[str, Any]] = (warm or {}).get("classes") or {}
+        return {name: self.margin(sub, started.get(name, warm)) for name, sub in sorted(judged.items())}
+
     def met_everywhere(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
         """Whether the pass rules hold at every urgency and on every held-out weapon the exam was judged at."""
-        margins = [*self.urgency_margins(exam, warm).values(), *self.weapon_margins(exam, warm).values()]
+        margins = [
+            *self.urgency_margins(exam, warm).values(),
+            *self.weapon_margins(exam, warm).values(),
+            *self.class_margins(exam, warm).values(),
+        ]
         return all(m is not None and m >= -PASS_TOLERANCE for m in margins)
 
-    def weapon_rows(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> list[dict[str, Any]]:
-        """The report of the held-out weapon exams: one row per weapon, sorted by name, with the learner's and the
-        benchmark's score on the stage's main metric (its first rule's when it has none) and the verdict of the
-        stage's pass rules on that weapon."""
+    def _rows(
+        self, key: str, field: str, margins: dict[str, float | None], exam: Mapping[str, Any]
+    ) -> list[dict[str, Any]]:
         metric = self.main_metric or (self.rules[0].metric if self.rules else None)
         rows = []
-        for name, margin in self.weapon_margins(exam, warm).items():
-            sub = exam["weapons"][name]
+        for name, margin in margins.items():
+            sub = exam[key][name]
             rows.append(
                 {
-                    "weapon": name,
+                    field: name,
                     "metric": metric,
                     "learner": None if metric is None else exam_score(sub, "holdout", "policy", metric),
                     "benchmark": None if metric is None else exam_score(sub, "holdout", "scripted", metric),
@@ -522,6 +532,17 @@ class StageDeclaration:
                 }
             )
         return rows
+
+    def weapon_rows(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+        """The report of the held-out weapon exams: one row per weapon, sorted by name, with the learner's and the
+        benchmark's score on the stage's main metric (its first rule's when it has none) and the verdict of the
+        stage's pass rules on that weapon."""
+        return self._rows("weapons", "weapon", self.weapon_margins(exam, warm), exam)
+
+    def class_rows(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+        """The report of the per-class exams: one row per weapon class, sorted by name, in the form of
+        `weapon_rows` with a `class` key in place of `weapon`."""
+        return self._rows("classes", "class", self.class_margins(exam, warm), exam)
 
     def passes(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
         """Whether the exam meets every pass rule and learned something (a stage with no rule never passes).
