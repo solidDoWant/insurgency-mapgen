@@ -26,7 +26,8 @@ them. The document holds numbers, names and key paths, never theater text
 
 ``timing``: the operator's measured ``switch_time`` (seconds to bring the launcher out, the "in" time),
 ``switch_out_time`` (seconds to put it away: the measured "out" time; the AT4, RPG-7 and M79 have the holster alone,
-marked ``excludes_draw``, and the AT4's holster after a shot is ``switch_out_time_after_fire``) and ``reload_time`` (seconds from a shot to the next possible shot) of the rows in
+marked ``excludes_draw``, and the AT4's holster after a shot is ``switch_out_time_after_fire``) and
+``reload_time`` (seconds from a shot to the next possible shot) of the rows in
 `MEASURED_TIMING`, each with its source (`TIMING_SOURCE`). A single-use launcher has ``reload_time`` with
 ``single_use`` and no value. A measured value is no gap and no interim.
 
