@@ -47,7 +47,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import firesight, weapon_stats
+from mapgen.sim import firesight, kit_values, weapon_stats
 from mapgen.sim import grenadeperception as grenades
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
 from mapgen.sim.armour import armour_factor
@@ -1225,6 +1225,8 @@ class Level1Env:
         drops = features.drops and config.contract
         if drops and guns is None:
             raise Level1EnvError("a stage with drops on needs combat: a dropped item is a gun of the catalogue")
+        # The kit values are read once for the whole env, not once per weapon.
+        kit_doc = kit_values.load() if config.kit_stats and guns is not None else None
         self._kits = (
             weapon_stats.played_kit_vectors(
                 weapon_stats.load(),
@@ -1232,7 +1234,7 @@ class Level1Env:
                 guns,
                 bullet_damage=config.bullet_damage,
                 weapon_spread=config.weapon_spread,
-                secondaries=[secondary_of(w) for w in weapons],
+                secondaries=[secondary_of(w, kit_doc) for w in weapons],
             )
             if config.kit_stats and guns is not None
             else None

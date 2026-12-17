@@ -691,8 +691,20 @@ def test_each_learner_kit_ends_with_the_secondary_of_its_class_kit() -> None:
     learners = np.flatnonzero(env.batch.team == LEARNER_TEAM)
     for column, agent in enumerate(learners):
         assert (own[:, column, at] == -1.0).all()
-        pistol = weapon_stats.vector(table, "weapon_m9")
+        secondary = secondary_of(weapons[agent])
+        assert secondary is not None
+        pistol = weapon_stats.vector(table, secondary)
         assert (own[:, column, at + 1 :] == pistol).all(), weapons[agent]
+
+
+def test_a_learner_whose_primary_has_no_secondary_gets_the_none_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mapgen.sim.level1env.attacker_weapons", lambda count: ["weapon_m249"] * count)
+    assert secondary_of("weapon_m249") is None
+    env = _env(MANY, kit_stats=True)
+    at = weapon_stats.KIT_LAYOUT.index("secondary_none")
+    own = np.asarray(env.observation().own_kit)
+    assert (own[:, :, at] == 1.0).all()
+    assert (own[:, :, at + 1 :] == 0.0).all()
 
 
 @pytest.mark.parametrize("switches", [{}, {"bullet_damage": True, "weapon_spread": True}])
