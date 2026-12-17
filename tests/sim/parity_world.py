@@ -120,7 +120,16 @@ def run_level0(source: RegionSource, start: Point, goal: Point, steps: int, *, l
     )
     state, obs = level0env.reset(jax.random.key(3), config)
     position = state.motors.position.at[:, 0].set(jnp.asarray(start, jnp.float32))
-    state = state._replace(motors=state.motors._replace(position=position))
+    # A bot mounts a ladder only when its route takes it to the area across it, so the learner's route runs from the
+    # area of the start to the area of the goal, as the order of level 1's learner does.
+    route = np.tile(np.asarray(center_of(source, goal), np.float32), (state.route.shape[1], 1))
+    route[0] = center_of(source, start)
+    arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(route, axis=0), axis=1))]).astype(np.float32)
+    state = state._replace(
+        motors=state.motors._replace(position=position),
+        route=jnp.tile(jnp.asarray(route), (2, 1, 1)),
+        route_arc=jnp.tile(jnp.asarray(arc), (2, 1)),
+    )
     stepper = jax.jit(level0env.step)
     positions, lost = [], []
     for k in range(steps):
