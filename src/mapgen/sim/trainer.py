@@ -73,6 +73,7 @@ from ruamel.yaml.error import YAMLError
 
 from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
+from mapgen.corpus.roles import refuse_generated_maps
 from mapgen.report.episode_schema import LIGHT_SCHEMA
 from mapgen.sim import (
     bullet_damage,
@@ -120,6 +121,7 @@ from mapgen.sim.limits import (
 )
 from mapgen.sim.micromaps import SPACING
 from mapgen.sim.nvml import read_gpu
+from mapgen.sim.overfit import overfit_gaps
 from mapgen.sim.regions import (
     LONG_MAX_AREAS,
     LONG_RADIUS,
@@ -627,6 +629,8 @@ class TrainConfig(BaseModel):
             raise ValueError("extra regions need ladder_training and a corpus or region_files")
         if set(self.extra_region_maps) & set(STOCK_MAPS):
             raise ValueError("extra_region_maps must name maps outside the stock maps")
+        refuse_generated_maps(self.region_maps, "region_maps")
+        refuse_generated_maps(self.extra_region_maps, "extra_region_maps")
         if self.orders:
             self._check_orders()
         if max(self.level2_attackers, self.level2_defenders) > self.max_team_bots:
@@ -1990,6 +1994,9 @@ class Trainer:
                 entry[split]["policy"].update(
                     movementexam.sit(policy, env, self.config.exam_seed, holdout=split == "holdout")
                 )
+        if self.config.stage == "movement":
+            # Information only: no pass rule reads it.
+            entry["overfit"] = overfit_gaps(entry["training"]["policy"], entry["holdout"]["policy"])
         warm = next((e for e in exams if e["step"] == 0), None)
         # Information only: no pass rule reads it (the stage's return rule compares with the scripted controller).
         entry["improved_over_warm_start"] = (

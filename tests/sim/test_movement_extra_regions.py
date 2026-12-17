@@ -290,3 +290,16 @@ def test_a_held_out_region_keeps_the_end_of_a_ladder_longer_than_the_region_radi
             and ladder_edge_held_out(EXTRA, min(r.area_ids[i], r.area_ids[j]), max(r.area_ids[i], r.area_ids[j]))
             for (i, j), kind in r.edge_kinds.items()
         )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"extra_region_maps": ("mg_first_coop",)},
+        {"extra_region_maps": (EXTRA, "mg_gen_coop")},
+        {"region_files": None, "corpus": "corpus", "region_maps": ("market_coop", "mg_first_coop")},
+    ],
+)
+def test_generated_maps_are_refused_in_training_configs(changes: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match=r"generated maps"):
+        _config(**changes)
