@@ -10,7 +10,9 @@ import pytest
 from srctools.bsp import BSP
 
 from mapgen.geometry.collision import (
+    FLOOR_BRUSH_ENTITIES,
     collision_brushes,
+    labelled_collision_brushes,
     load_collision_mesh,
     mesh_from_brushes,
     toggle_brushes,
@@ -229,3 +231,17 @@ def test_a_door_that_opens_up_or_down_moves_along_z(movedir: str, sign: int) -> 
 
 def test_a_door_without_the_starts_open_flag_does_not_move_whatever_its_movedir() -> None:
     assert _bounds("func_door", spawnflags="0", movedir="0 0 1") == _bounds("func_wall")
+
+
+@pytest.mark.parametrize("classname", sorted(FLOOR_BRUSH_ENTITIES))
+def test_moving_and_pressable_brushes_are_floor_where_they_rest_but_not_solid(classname: str) -> None:
+    bsp = _as_entity(classname.upper())
+    floor = list(labelled_collision_brushes(bsp, floor_only=True))
+    assert [label for label, _ in floor] == [classname] * len(floor)
+    assert len(floor) > 0
+    assert len(list(collision_brushes(bsp))) == 0
+
+
+@pytest.mark.parametrize("classname", ["func_brush", "func_door", "func_illusionary", "func_clip_vphysics"])
+def test_other_brush_entities_are_not_floor(classname: str) -> None:
+    assert list(labelled_collision_brushes(_as_entity(classname), floor_only=True)) == []

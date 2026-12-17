@@ -298,6 +298,8 @@ The report also holds `in_solid_sources`: the `in_solid` count split by the sour
 
 The report also lists `unknown_classes`. These are the brush entity classes that the exporter does not keep as solid and does not know to leave out (`SOLID_BRUSH_ENTITIES` and `LEFT_OUT_BRUSH_ENTITIES` in `mapgen.geometry.collision`).
 
+The floor checks also count brush entities that move or press (`FLOOR_BRUSH_ENTITIES`: buttons, lifts, moving and turning platforms, physics boxes) as floor where they rest at the start of the round. A player stands on them, but they block no sight. Before this, an area on a bridge span or a lift had no floor under it.
+
 The export fails if a check counts a larger share of the map's nav areas than its limit, or if the map has an unknown class. The command writes every map first. Then it exits with status 1 and prints one line for each reason. Do not train on a folder from an export that failed.
 
 Each limit is twice the worst share among the thirteen stock maps, and at least 1 %. The table shows the shares of the stock maps after the exporter keeps `func_lod`, class names in any case and bounding-box props:
