@@ -239,6 +239,14 @@ def test_a_level0_run_with_the_weapon_draw_plays_the_drawn_gun_on_the_gun_stages
         assert "rack" in played["full"], step
         assert "magazine" in played["full"], step
         assert "magazine" not in played["aim"], step
+    # Every exam of a gun stage is also sat once for each weapon class, and the stage status reports each.
+    exams = json.loads((folder / "exams.json").read_text())["exams"]
+    with_classes = [e for e in exams if "classes" in e]
+    assert with_classes
+    for exam in with_classes:
+        assert sorted(exam["classes"]) == ["bolt", "lmg", "rifle", "shotgun", "smg"]
+    stages = json.loads((folder / "stages.json").read_text())["stages"]
+    assert any(len(st.get("class_rows", [])) == 5 for st in stages.values())
 
 
 @pytest.mark.xdist_group("curriculum_run")
