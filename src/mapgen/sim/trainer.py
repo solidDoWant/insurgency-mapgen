@@ -2049,9 +2049,31 @@ class Trainer:
 
     def params_from_bytes(self, data: bytes) -> Any:
         """The network parameters of a stage checkpoint (`{"params": ...}`), the warm start of a later stage.
-        Raises `TrainerError` when the checkpoint is of another network layout."""
-        loaded: Any = restore_checked({"params": self._initial().params}, data)["params"]
+        Raises `TrainerError` when the checkpoint is of another network layout.
+
+        The critic is the stage's own value estimate, not the policy: when the checkpoint's critic reads a
+        different number of critic-only inputs (the movement stage's critic does, this stage's may not), the
+        critic's first layer is cut or zero-padded on those trailing inputs. Nothing else is adapted."""
+        template = self._initial().params
+        loaded: Any = restore_checked({"params": template}, self._with_critic_inputs_of(template, data))["params"]
         return loaded
+
+    def _with_critic_inputs_of(self, template: Any, data: bytes) -> bytes:
+        """`data` with the first layer of the critic resized to the rows this trainer's critic has."""
+        try:
+            raw = serialization.msgpack_restore(data)
+            layer = raw["params"]["params"][f"Dense_{self.net.depth + 2}"]
+            kernel = np.asarray(layer["kernel"])
+            want = np.shape(template["params"][f"Dense_{self.net.depth + 2}"]["kernel"])
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+            return data
+        if kernel.ndim != 2 or kernel.shape[0] == want[0] or kernel.shape[1:] != want[1:]:
+            return data
+        rows = kernel[: want[0]]
+        if rows.shape[0] < want[0]:
+            rows = np.concatenate([rows, np.zeros((want[0] - rows.shape[0], want[1]), kernel.dtype)])
+        layer["kernel"] = rows
+        return serialization.msgpack_serialize(raw)
 
     def _save(self, state: _State) -> None:
         path = self._checkpoint_path(state.step)

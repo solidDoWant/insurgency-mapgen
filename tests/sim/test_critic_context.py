@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0env, movementstage
+from mapgen.sim.aimstage import AimEnvironment
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.trainer import (
     CRITIC_CONTEXT_FEATURES,
@@ -93,3 +94,17 @@ def test_the_policy_value_reads_the_goal_and_time_left_of_the_episode(tmp_path: 
     assert float(expected[0]) != float(padded[0])
     value = trainer.policy_outputs(params, obs, state)["value"]
     assert abs(value - float(expected[0]) / trainer.config.return_scale) < 1e-4
+
+
+def test_the_aim_stage_starts_from_the_movement_checkpoint_when_the_run_has_no_critic_context(tmp_path: Path) -> None:
+    movement = MovementEnvironment(CONFIG, tmp_path)
+    saved = movement.save(movement.step(movement.start(None), 0))
+    assert CONFIG.critic_context is False
+    aim = AimEnvironment(CONFIG)
+    state = aim.start(saved)
+    stepped = aim.step(state, 0)
+    assert stepped.step == 1
+    kept = movement.trainer.params_from_bytes(saved)["params"]
+    assert np.array_equal(
+        np.asarray(state.params["params"]["Dense_0"]["kernel"]), np.asarray(kept["Dense_0"]["kernel"])
+    )
