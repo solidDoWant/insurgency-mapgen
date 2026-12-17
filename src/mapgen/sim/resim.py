@@ -142,7 +142,7 @@ def _run(  # noqa: PLR0917
         # The light record holds no primitive: peek, pie corner and side stay off.
         action = jnp.asarray([[*offset, *view, float(fire), 0.0, 0.0, 0.0]], jnp.float32)
         result = level0env.step(state, to_intent(obs, action))
-        policy = trainer.policy_outputs(params, obs)
+        policy = trainer.policy_outputs(params, obs, state)
         learner = jax.tree.map(lambda a: a[0, LEARNER], state.motors)
         target = jax.tree.map(lambda a: a[0, TARGET], state.motors)
         positions.append([_point(learner.position), _point(target.position)])
