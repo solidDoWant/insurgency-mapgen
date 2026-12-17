@@ -164,23 +164,36 @@ def _grid(box: npt.NDArray[np.float64], cell: float) -> tuple[npt.NDArray[np.flo
 
 def tile_hits(mesh: CollisionMesh | MeshTriangles, box: npt.NDArray[np.float64], cell: float = CELL) -> TileHits:
     """The hits over `box` at every height, for `field_over`."""
+    return tile_hits_many(mesh, [box], cell)[0]
+
+
+def tile_hits_many(
+    mesh: CollisionMesh | MeshTriangles, boxes: Sequence[npt.NDArray[np.float64]], cell: float = CELL
+) -> list[TileHits]:
+    """`tile_hits` of each of `boxes`, the hits of all of them found in the same device calls."""
     triangles = mesh if isinstance(mesh, MeshTriangles) else mesh_triangles(mesh)
     lo, hi = triangles.lo, triangles.hi
-    keep = (hi[:, 0] >= box[0]) & (lo[:, 0] <= box[2]) & (hi[:, 1] >= box[1]) & (lo[:, 1] <= box[3])
-    ids = np.flatnonzero(keep)
-    tri = triangles.tri[ids]
-    corner, nx, ny = _grid(box, cell)
-    grid_box = np.array([corner[0], corner[1], box[2], box[3]], np.float64)
-    normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-    nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
-    upright = _is_wall(tri, nz)
-    ids, tri, nz = ids[~upright], tri[~upright], nz[~upright]
-    if len(tri):
-        rays, faces, heights = _vertical_hits(tri, grid_box, cell, nx, ny, flat=np.abs(nz) > _FLAT_NZ)
-    else:
-        rays, faces, heights = np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64)
-    key = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
-    return TileHits(key, cell, corner.astype(np.float32), nx, ny, ids, nz, rays, faces, heights)
+    prepared = []
+    items = []
+    for box in boxes:
+        keep = (hi[:, 0] >= box[0]) & (lo[:, 0] <= box[2]) & (hi[:, 1] >= box[1]) & (lo[:, 1] <= box[3])
+        ids = np.flatnonzero(keep)
+        tri = triangles.tri[ids]
+        corner, nx, ny = _grid(box, cell)
+        grid_box = np.array([corner[0], corner[1], box[2], box[3]], np.float64)
+        normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+        upright = _is_wall(tri, nz)
+        ids, tri, nz = ids[~upright], tri[~upright], nz[~upright]
+        prepared.append((box, corner, nx, ny, ids, nz))
+        items.append((tri, grid_box, nx, ny, np.abs(nz) > _FLAT_NZ))
+    out = []
+    for (box, corner, nx, ny, ids, nz), (rays, faces, heights) in zip(
+        prepared, _vertical_hits_many(items, cell), strict=True
+    ):
+        key = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+        out.append(TileHits(key, cell, corner.astype(np.float32), nx, ny, ids, nz, rays, faces, heights))
+    return out
 
 
 @dataclass(frozen=True)
@@ -245,36 +258,57 @@ def field_hits(
     mesh: CollisionMesh | MeshTriangles, box: npt.NDArray[np.float64], z_span: tuple[float, float], cell: float = CELL
 ) -> FieldHits:
     """The hits of `build_field(mesh, box, z_span, cell)`."""
+    return field_hits_many(mesh, [(box, z_span)], cell)[0]
+
+
+def field_hits_many(
+    mesh: CollisionMesh | MeshTriangles,
+    requests: Sequence[tuple[npt.NDArray[np.float64], tuple[float, float]]],
+    cell: float = CELL,
+) -> list[FieldHits]:
+    """`field_hits` of each request (box, z_span), the hits of all of them found in the same device calls."""
     triangles = mesh if isinstance(mesh, MeshTriangles) else mesh_triangles(mesh)
-    tri, lo, hi = triangles.tri, triangles.lo, triangles.hi
-    keep = (
-        (hi[:, 0] >= box[0])
-        & (lo[:, 0] <= box[2])
-        & (hi[:, 1] >= box[1])
-        & (lo[:, 1] <= box[3])
-        & (hi[:, 2] >= z_span[0])
-        & (lo[:, 2] <= z_span[1])
-    )
-    tri = tri[keep]
-    sheet = triangles.sheet[keep]
-    # Grid points at half units: brush edges lie on whole units, and a vertical line down the edge two brushes
-    # share would cross both their faces at one height, which the inside count reads as one crossing.
-    corner, nx, ny = _grid(box, cell)
-    origin = corner.astype(np.float32)
-    box = np.array([corner[0], corner[1], box[2], box[3]], np.float64)
-    if len(tri) == 0:
-        return _no_hits(origin, nx, ny)
-    normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-    nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
-    # A wall a fraction of a degree off vertical is still crossed by a line through its edge or its thin
-    # shadow, and that lone crossing would count as entering a solid and hide every floor below it.
-    upright = _is_wall(tri, nz)
-    tri, sheet, nz = tri[~upright], sheet[~upright], nz[~upright]
-    if len(tri) == 0:
-        return _no_hits(origin, nx, ny)
-    crossing, walkable = _faces(sheet, nz)
-    rays, faces, heights = _vertical_hits(tri, box, cell, nx, ny, flat=np.abs(nz) > _FLAT_NZ)
-    return FieldHits(origin, nx, ny, rays, faces, heights, crossing, walkable)
+    out: list[FieldHits | None] = [None] * len(requests)
+    pending: list[tuple[int, npt.NDArray[np.float32], int, int, npt.NDArray[np.int64], npt.NDArray[np.bool_]]] = []
+    items = []
+    for k, (box, z_span) in enumerate(requests):
+        tri, lo, hi = triangles.tri, triangles.lo, triangles.hi
+        keep = (
+            (hi[:, 0] >= box[0])
+            & (lo[:, 0] <= box[2])
+            & (hi[:, 1] >= box[1])
+            & (lo[:, 1] <= box[3])
+            & (hi[:, 2] >= z_span[0])
+            & (lo[:, 2] <= z_span[1])
+        )
+        tri = tri[keep]
+        sheet = triangles.sheet[keep]
+        # Grid points at half units: brush edges lie on whole units, and a vertical line down the edge two
+        # brushes share would cross both their faces at one height, which the inside count reads as one
+        # crossing.
+        corner, nx, ny = _grid(box, cell)
+        origin = corner.astype(np.float32)
+        grid_box = np.array([corner[0], corner[1], box[2], box[3]], np.float64)
+        if len(tri) == 0:
+            out[k] = _no_hits(origin, nx, ny)
+            continue
+        normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        nz = normals[:, 2] / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+        # A wall a fraction of a degree off vertical is still crossed by a line through its edge or its thin
+        # shadow, and that lone crossing would count as entering a solid and hide every floor below it.
+        upright = _is_wall(tri, nz)
+        tri, sheet, nz = tri[~upright], sheet[~upright], nz[~upright]
+        if len(tri) == 0:
+            out[k] = _no_hits(origin, nx, ny)
+            continue
+        crossing, walkable = _faces(sheet, nz)
+        items.append((tri, grid_box, nx, ny, np.abs(nz) > _FLAT_NZ))
+        pending.append((k, origin, nx, ny, crossing, walkable))
+    for (k, origin, nx, ny, crossing, walkable), (rays, faces, heights) in zip(
+        pending, _vertical_hits_many(items, cell), strict=True
+    ):
+        out[k] = FieldHits(origin, nx, ny, rays, faces, heights, crossing, walkable)
+    return [hits for hits in out if hits is not None]
 
 
 def fields_from_hits(parts: Sequence[FieldHits]) -> list[HullField]:
@@ -314,6 +348,9 @@ def fields_from_hits(parts: Sequence[FieldHits]) -> list[HullField]:
     ]
 
 
+_Hits = tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.float64]]
+
+
 def _vertical_hits(
     tri: npt.NDArray[np.float64],
     box: npt.NDArray[np.float64],
@@ -322,10 +359,61 @@ def _vertical_hits(
     ny: int,
     *,
     flat: npt.NDArray[np.bool_],
-) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.float64]]:
+) -> _Hits:
     """Every crossing of the vertical line through each grid point with a triangle: the point's flat index,
     the triangle and the height. Unlike a ray cast that steps past each hit, it keeps two faces at one height
     (a brush's top under another brush's bottom), which the inside count needs."""
+    return _vertical_hits_many([(tri, box, nx, ny, flat)], cell)[0]
+
+
+def _split_hits(
+    cells: npt.NDArray[np.int64],
+    owners: npt.NDArray[np.int64],
+    heights: npt.NDArray[np.float64],
+    tris: Sequence[npt.NDArray[np.float64]],
+) -> list[_Hits]:
+    """The hits of each item, whose triangles are `tris` in the order the hits number them, with the
+    triangles numbered within their item."""
+    ends = np.cumsum([len(t) for t in tris])
+    which = np.searchsorted(ends, owners, side="right")
+    out: list[_Hits] = []
+    for k in range(len(tris)):
+        take = np.flatnonzero(which == k)
+        out.append((cells[take], owners[take] - (ends[k] - len(tris[k])), heights[take]))
+    return out
+
+
+def _row_grids(
+    items: Sequence[tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], int, int, npt.NDArray[np.bool_]]],
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.int64]]:
+    """For each triangle of `items`, its item's grid corner, its row count and its last grid index."""
+    count = [len(item[0]) for item in items]
+    box = np.concatenate(
+        [np.repeat(np.asarray(item[1][:2], np.float64)[None], n, axis=0) for item, n in zip(items, count, strict=True)]
+    )
+    rows = np.concatenate([np.full(n, item[3], np.float64) for item, n in zip(items, count, strict=True)])
+    last = np.concatenate(
+        [
+            np.repeat(np.array([[item[2] - 1, item[3] - 1]], np.int64), n, axis=0)
+            for item, n in zip(items, count, strict=True)
+        ]
+    )
+    return box, rows, last
+
+
+def _vertical_hits_many(
+    items: Sequence[tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], int, int, npt.NDArray[np.bool_]]],
+    cell: float,
+) -> list[_Hits]:
+    """`_vertical_hits` of each item (triangles, box, nx, ny, flat), the triangles of all of them in the same
+    device blocks, so the transfers follow the blocks and not the items. A hit's triangle is numbered within
+    its own item."""
+    if not items:
+        return []
+    tris = [item[0] for item in items]
+    flat = np.concatenate([item[4] for item in items])
+    tri = np.concatenate(tris)
+    box, rows, grid_max = _row_grids(items)
     # A flat face thinner than a cell (the top of a fence) can fall between the grid points: it counts as a
     # cell wide, about its middle. The faces of one thin solid then still agree on their heights.
     low, high = tri[:, :, :2].min(axis=1), tri[:, :, :2].max(axis=1)
@@ -333,9 +421,9 @@ def _vertical_hits(
     thin_margin = np.maximum(cell - spans, 0.0) / 2
     margin = np.where(flat[:, None], thin_margin, 0.0)
     thin_face = flat & (spans.min(axis=1) < cell)
-    lo = np.floor((low - margin - box[:2]) / cell).astype(np.int64) + 1
-    hi = np.floor((high + margin - box[:2]) / cell).astype(np.int64)
-    lo, hi = np.maximum(lo - 1, 0), np.minimum(hi, [nx - 1, ny - 1])
+    lo = np.floor((low - margin - box) / cell).astype(np.int64) + 1
+    hi = np.floor((high + margin - box) / cell).astype(np.int64)
+    lo, hi = np.maximum(lo - 1, 0), np.minimum(hi, grid_max)
     counts = np.maximum(hi[:, 0] - lo[:, 0] + 1, 0) * np.maximum(hi[:, 1] - lo[:, 1] + 1, 0)
     width = np.maximum(hi[:, 1] - lo[:, 1] + 1, 1)
     cells: list[npt.NDArray[np.int64]] = []
@@ -360,26 +448,35 @@ def _vertical_hits(
 
     with jax.enable_x64(True):
         geometry = np.concatenate(
-            [tri.reshape(-1, 9), low, high, thin_margin, lo.astype(np.float64), width[:, None].astype(np.float64)],
+            [
+                tri.reshape(-1, 9),
+                low,
+                high,
+                thin_margin,
+                lo.astype(np.float64),
+                width[:, None].astype(np.float64),
+                box,
+                rows[:, None],
+            ],
             axis=1,
         )
         for level in np.unique(bucket[bucket >= 0]):
             points = 4 ** int(level)
             members = np.flatnonzero(bucket == level)
-            rows = max(1, _HITS_BLOCK // points)
-            for first in range(0, len(members), rows):
-                part = members[first : first + rows]
-                size = min(rows, _padded_rows(len(part)))
+            block_rows = max(1, _HITS_BLOCK // points)
+            for first in range(0, len(members), block_rows):
+                part = members[first : first + block_rows]
+                size = min(block_rows, _padded_rows(len(part)))
                 pad = size - len(part)
-                hit, cell_index, z = _hits_block(
-                    jax.device_put(np.pad(geometry[part], ((0, pad), (0, 0)))),
-                    jax.device_put(np.pad(counts[part], (0, pad))),
-                    jax.device_put(np.pad(thin_face[part], (0, pad))),
-                    jax.device_put(np.asarray(box[:2], np.float64)),
-                    jax.device_put(np.int64(ny)),
-                    cell=float(cell),
-                    points=points,
+                # One transfer for the three inputs of a block.
+                put = jax.device_put(
+                    (
+                        np.pad(geometry[part], ((0, pad), (0, 0))),
+                        np.pad(counts[part], (0, pad)),
+                        np.pad(thin_face[part], (0, pad)),
+                    )
                 )
+                hit, cell_index, z = _hits_block(*put, cell=float(cell), points=points)
                 # The device runs on while the next block is sent; the results come to the host together, so
                 # a block does not wait for its own transfer.
                 waiting.append((part, hit, cell_index, z))
@@ -389,8 +486,8 @@ def _vertical_hits(
                     waiting, waiting_bytes = [], 0
         collect(waiting)
     if not cells:
-        return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64)
-    return np.concatenate(cells), np.concatenate(owners), np.concatenate(heights)
+        return [(np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float64)) for _ in items]
+    return _split_hits(np.concatenate(cells), np.concatenate(owners), np.concatenate(heights), tris)
 
 
 # Triangle x grid point pairs per device call, and the fewest triangle rows a call is padded to.
@@ -421,24 +518,23 @@ def _hits_block(
     geometry: jax.Array,
     counts: jax.Array,
     thin_face: jax.Array,
-    corner: jax.Array,
-    ny: jax.Array,
     *,
     cell: float,
     points: int,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """For each triangle (a row of `geometry`: corners, xy bounds, thin margin, first grid point, row width)
-    and each of its first `points` grid points: whether the vertical line there crosses it, the point's flat
-    index and the height. Rows past a triangle's `counts` are no hit. Runs with 64-bit floats."""
+    """For each triangle (a row of `geometry`: corners, xy bounds, thin margin, first grid point, row width,
+    grid corner and rows) and each of its first `points` grid points: whether the vertical line there crosses
+    it, the point's flat index and the height. Rows past a triangle's `counts` are no hit. Runs with 64-bit floats."""
     a, b, c = geometry[:, 0:3], geometry[:, 3:6], geometry[:, 6:9]
     low, high, around = geometry[:, 9:11], geometry[:, 11:13], geometry[:, 13:15]
     lo = geometry[:, 15:17].astype(jnp.int64)
     width = geometry[:, 17].astype(jnp.int64)
+    corner, ny = geometry[:, 18:20], geometry[:, 20].astype(jnp.int64)
     offset = jnp.arange(points, dtype=jnp.int64)[None, :]
     valid = offset < counts[:, None]
     i = lo[:, 0:1] + offset // width[:, None]
     j = lo[:, 1:2] + offset % width[:, None]
-    px, py = corner[0] + i * cell, corner[1] + j * cell
+    px, py = corner[:, 0:1] + i * cell, corner[:, 1:2] + j * cell
 
     def col(m: jax.Array, k: int) -> jax.Array:
         return m[:, k : k + 1]
@@ -456,7 +552,7 @@ def _hits_block(
     inside &= (py >= col(low, 1) - col(around, 1)) & (py <= col(high, 1) + col(around, 1))
     hit |= ok & thin_face[:, None] & inside
     z = col(a, 2) + u * (col(c, 2) - col(a, 2)) + v * (col(b, 2) - col(a, 2))
-    return hit & valid, i * ny + j, z
+    return hit & valid, i * ny[:, None] + j, z
 
 
 def _hit_order(
@@ -545,13 +641,7 @@ def _fill_layers(
                 block_valid.ravel()[cell] = True
                 # The scan runs on the device while the host builds the next block: a result is read back only
                 # once `_SCANS_IN_FLIGHT` newer scans are queued behind it, which also bounds the device memory.
-                out = _scan_layers(
-                    jax.device_put(block_step),
-                    jax.device_put(block_z),
-                    jax.device_put(block_rounded),
-                    jax.device_put(block_walk),
-                    jax.device_put(block_valid),
-                )
+                out = _scan_layers(*jax.device_put((block_step, block_z, block_rounded, block_walk, block_valid)))
                 queued.append((part, out))
                 if len(queued) > _SCANS_IN_FLIGHT:
                     collect(*queued.popleft())
