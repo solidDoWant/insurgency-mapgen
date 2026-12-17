@@ -73,7 +73,8 @@ class Gun:
     from a throw) until it can fire; `None` is not measured, and a weapon with no stand-in plays with
     `mapgen.sim.level0order.DRAW_SECONDS`. `reload_fire_gap` is the seconds from the end of a magazine reload to the
     first shot, when fire was held through the reload (the reload is not interrupted); `None` is not measured, and the
-    gun fires as the reload ends.
+    gun fires as the reload ends. `holster` is the seconds a switch spends putting this gun away; `None` is not
+    measured, and a switch then holsters for the gun's `draw` (`mapgen.sim.jaxguns.switch_seconds`).
 
     Each round fires `pellets` pellets in a cone of half-angle `spread` (radians). A round reaches no
     target beyond `cutoff` units (`None`: no cutoff). `friendly` scales the chance that a round hits a
@@ -107,6 +108,7 @@ class Gun:
     friendly: float = 0.0
     rack: float | None = None
     draw: float | None = None
+    holster: float | None = None
     reload_fire_gap: float | None = None
     drop_partial: bool = False
     burst_rounds: int = 0
@@ -406,6 +408,20 @@ _DRAWS: Final[Mapping[str, float]] = {
     "weapon_thompson": 0.7187,
     "weapon_uzi": 0.75,
 }
+# The measured holster time of each weapon: the seconds a switch spends putting the gun away (the operator's
+# engine check of the weapon switch, ``/workspace/ops-logs/3810/``). A weapon not here has none measured.
+_HOLSTERS: Final[Mapping[str, float]] = {
+    **dict.fromkeys(("weapon_m4a1", "weapon_akm", "weapon_mp5", "weapon_m14", "weapon_m590"), 0.5588),
+    "weapon_rpk": 0.6875,
+    **dict.fromkeys(("weapon_m9", "weapon_makarov"), 0.4571),
+}
+# The pistols of the class kits, measured with the engine check (``/workspace/ops-logs/3810/measure-pistols.json``):
+# the magazine reloads, the rack on give and the redraw. Neither pistol has an extra chambered-round action. The
+# derived timing table holds no row for them, so these values play.
+PISTOLS: Final[Mapping[str, Gun]] = {
+    "weapon_m9": _measured(tactical=1.968, empty=1.968, rack=0.4843, draw=0.4999, chamber=False),
+    "weapon_makarov": _measured(tactical=2.140, empty=2.140, rack=0.4531, draw=0.4687, chamber=False),
+}
 # The measured gap from the end of a magazine reload to the first shot, with fire pressed during the reload (the
 # operator's engine check; the press time does not change it). A weapon not here has none measured and fires as its
 # reload ends (interim).
@@ -440,7 +456,7 @@ def table_row(
     timing_table = _TIMINGS if timing_table is None else timing_table
     values = doc["weapons"][weapon]["values"]
     rpm = float(values.get("rounds_per_minute", 0.0))
-    own = MEASURED.get(weapon, Gun(cycle=None, magazine=None, spares=None))
+    own = MEASURED.get(weapon) or PISTOLS.get(weapon) or Gun(cycle=None, magazine=None, spares=None)
     feed = bool(values.get("ballistics/singlereload", 0.0))
     if own.round_by_round != feed and weapon in MEASURED:
         raise ValueError(f"{weapon}: the theater and the measured row load it in different ways")
@@ -460,6 +476,7 @@ def table_row(
         empty=timings["empty"],
         rack=timings["rack"],
         draw=timings["draw"],
+        holster=_HOLSTERS.get(weapon),
         # A round-by-round row's cycle is the engine's own: a semi-auto tube gun fires slower than its theater rate.
         cycle=own.cycle if own.round_by_round and own.cycle is not None else (60.0 / rpm if rpm > 0 else own.cycle),
         magazine=count("ammo_clip/clip_max_rounds"),
@@ -519,6 +536,7 @@ __all__ = [
     "MEASURED",
     "MEASURED_PELLETS",
     "MEASURED_SPREAD_WEAPONS",
+    "PISTOLS",
     "TABLE_FILE",
     "TABLE_SHA256",
     "TUG_TIMES",

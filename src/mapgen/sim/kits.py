@@ -14,7 +14,8 @@ measured yet takes them from a measured weapon of the same class (`STAND_INS`); 
 weapons that did, and `report_block` marks them ``stand-in`` in the calibration report. It also lists the
 stock class kit primaries too (`loadout.kit_primaries`). A weapon with no measured rack time takes the rack time of
 the same stand-in (`rack_stand_ins`), also marked ``stand-in`` in the report. A weapon with no measured draw time
-takes the stand-in's in `kit_guns`.
+takes the stand-in's in `kit_guns`; so does a weapon with no measured holster (`holster_stand_ins`, marked
+``stand-in`` in ``kits.holsters``), and one with neither holsters for its own draw time.
 """
 
 from __future__ import annotations
@@ -63,11 +64,6 @@ STAND_INS: Final[Mapping[str, str]] = {
     "weapon_sks": "weapon_m4a1",
     "weapon_m1a1": "weapon_ump45",
     "weapon_mp40": "weapon_ump45",
-    # The pistols of the class kits: no reload, rack or draw time of their own is measured yet, so they play with
-    # the measured pistol's. The holster of every firearm is a gap too: a switch holsters for the draw time of the
-    # gun put away (`mapgen.sim.jaxguns.switch_seconds`).
-    "weapon_m9": "weapon_colt9mm",
-    "weapon_makarov": "weapon_colt9mm",
 }
 _RELOAD_FIELDS: Final = ("chamber", "tactical", "empty")
 _ROUND_FIELDS: Final = ("first_round", "per_round", "chamber_time", "interrupt")
@@ -142,6 +138,19 @@ def rack_stand_ins(
     }
 
 
+def holster_stand_ins(
+    weapons: Sequence[str], table: Mapping[str, Gun] | None = None, sources: Mapping[str, str] = STAND_INS
+) -> dict[str, str]:
+    """The weapons among `weapons` with no measured holster whose stand-in (`sources`) has one, with that stand-in. A
+    weapon with neither keeps its draw time as the holster (`mapgen.sim.jaxguns.switch_seconds`)."""
+    table = guns.GUNS if table is None else table
+    return {
+        weapon: sources[weapon]
+        for weapon in sorted(set(weapons))
+        if table[weapon].holster is None and weapon in sources and table[sources[weapon]].holster is not None
+    }
+
+
 def kit_guns(
     weapons: Sequence[str],
     table: Mapping[str, Gun] | None = None,
@@ -156,6 +165,7 @@ def kit_guns(
         table = measured_spreads(table)
     swaps = stand_ins(weapons, table, sources)
     racks = rack_stand_ins(weapons, table, sources)
+    holsters = holster_stand_ins(weapons, table, sources)
     rows = []
     for weapon in weapons:
         gun = table[weapon]
@@ -169,6 +179,8 @@ def kit_guns(
             gun = replace(gun, rack=table[racks[weapon]].rack)
         if gun.draw is None and weapon in sources and table[sources[weapon]].draw is not None:
             gun = replace(gun, draw=table[sources[weapon]].draw)
+        if weapon in holsters:
+            gun = replace(gun, holster=table[holsters[weapon]].holster)
         rows.append(gun)
     return rows
 
@@ -227,6 +239,10 @@ def report_block(table: Mapping[str, Gun] | None = None) -> dict[str, object]:
         "racks": {
             weapon: {"from": source, "status": "stand-in"} for weapon, source in rack_stand_ins(weapons, table).items()
         },
+        "holsters": {
+            weapon: {"from": source, "status": "stand-in"}
+            for weapon, source in holster_stand_ins(weapons, table).items()
+        },
         "spares": spares_differences(weapons, table),
     }
 
@@ -238,6 +254,7 @@ __all__ = [
     "STAND_INS",
     "attacker_weapons",
     "defender_weapons",
+    "holster_stand_ins",
     "kit_guns",
     "kit_primaries",
     "missing_racks",

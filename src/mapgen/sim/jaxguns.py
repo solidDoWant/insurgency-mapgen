@@ -100,6 +100,7 @@ class GunTables(NamedTuple):
     friendly: Any
     rack: Any
     draw: Any  # 0 where not measured
+    holster: Any  # the draw time where not measured
     reload_fire_gap: Any  # 0 where not measured
     drop_partial: Any
     burst_rounds: Any  # rounds of a burst; 0 without a burst mode
@@ -145,6 +146,7 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         friendly=floats("friendly"),
         rack=floats("rack"),
         draw=floats("draw"),
+        holster=jnp.asarray([float((g.draw if g.holster is None else g.holster) or 0.0) for g in guns], jnp.float32),
         reload_fire_gap=floats("reload_fire_gap"),
         drop_partial=jnp.asarray([g.drop_partial for g in guns]),
         burst_rounds=jnp.asarray([g.burst_rounds for g in guns], jnp.int32),
@@ -220,10 +222,10 @@ def gun_state(
 
 def switch_seconds(out: GunTables, new: GunTables, *, racked: Any, racking: bool) -> Any:
     """Seconds from a weapon switch until the new gun can fire: the holster time of the gun put away plus the draw
-    time of the gun taken. The holster of a firearm is not measured yet, so the gun's own draw time stands in for
-    it. A gun not yet racked (`racking` on) takes its rack time as the draw."""
+    time of the gun taken. A gun with no measured holster holsters for its own draw time.
+    A gun not yet racked (`racking` on) takes its rack time as the draw."""
     draw = jnp.where(racking & ~racked, new.rack, new.draw)
-    return out.draw + draw
+    return out.holster + draw
 
 
 def restock_secondary(
