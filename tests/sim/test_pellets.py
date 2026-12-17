@@ -118,18 +118,20 @@ def test_the_measured_pump_shotguns_and_the_magazine_fed_one_share_the_shotgun_c
     drawn = level0draw.pool(doc)
     shotguns = [w for w in drawn.weapons if doc["weapons"][w]["class"] == "shotgun"]
     assert shotguns == [
+        "weapon_doi2ins_m1897",
         "weapon_ksg",
+        "weapon_m1014",
         "weapon_m500",
-        "weapon_m590",
         "weapon_nova",
         "weapon_saiga12auto",
         "weapon_spas12",
         "weapon_toz",
     ]
     chance = dict(zip(drawn.weapons, drawn.chances, strict=True))
-    assert [chance[w] for w in shotguns] == pytest.approx([0.05 / 7] * 7)
+    assert [chance[w] for w in shotguns] == pytest.approx([0.05 / 8] * 8)
     for weapon in shotguns:
-        assert level0weapons.catalogue().pellets[drawn.weapons.index(weapon)] == 25
+        pellets = level0weapons.catalogue().pellets[drawn.weapons.index(weapon)]
+        assert pellets == (10 if weapon == "weapon_doi2ins_m1897" else 25)
 
 
 def test_an_episode_fires_the_pellets_of_its_drawn_weapon() -> None:
@@ -171,7 +173,7 @@ def test_a_drawn_shotgun_takes_far_more_health_per_round_than_a_rifle_through_th
         episode_loadout=True,
         weapon_draw=True,
     )
-    state, obs = reset(jax.random.key(9), config)
+    state, obs = reset(jax.random.key(10), config)
     weapons = level0weapons.pool().weapons
 
     def lost(name: str, spread: float = 1.0) -> np.ndarray:

@@ -21,6 +21,8 @@ MEASURED = {
     "weapon_spas12": (0.8732, 1.125, 0.7343, 0.0, 0.953, 0.7187),
     "weapon_m500": (1.0156, 1.125, 0.7343, 0.0, 0.953, 0.7187),
     "weapon_ksg": (0.1875, 1.453, 0.7343, 0.0, 1.359, 0.7187),
+    "weapon_m1014": (0.2455, 1.203, 0.8750, 0.0, 1.109, 0.7187),
+    "weapon_doi2ins_m1897": (0.7794, 1.125, 0.7343, 0.0, 0.953, 0.7187),
 }
 
 
@@ -83,3 +85,12 @@ def test_the_loose_rounds_of_a_bolt_rifle_stay_in_the_first_slot() -> None:
 def test_the_enfield_flag_reaches_the_episode_table() -> None:
     assert bool(level0weapons.episode_guns(_index("weapon_enfield"), _factors()).no_interrupt[0])
     assert not bool(level0weapons.episode_guns(_index("weapon_mosin"), _factors()).no_interrupt[0])
+
+
+def test_the_two_new_shotguns_have_their_measured_redraw_and_tube() -> None:
+    assert GUNS["weapon_m1014"].draw == 0.7655
+    assert GUNS["weapon_doi2ins_m1897"].draw == 0.7499
+    row = level0weapons.episode_guns(_index("weapon_m1014"), _factors())
+    assert int(row.magazine[0]) == 4
+    row = level0weapons.episode_guns(_index("weapon_doi2ins_m1897"), _factors())
+    assert int(row.magazine[0]) == 5

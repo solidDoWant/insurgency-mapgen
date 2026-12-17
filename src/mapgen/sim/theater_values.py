@@ -33,7 +33,8 @@ kept. The recorded theater hashes and every other row are unchanged. Their stock
 does not read ``spread_frac_lean``, so `document` writes ``not_read`` there). Regenerate the file from fresh reports
 to replace the splice. The rows of the eight bolt and pump weapons that only the TUG theater defines were spliced in
 the same way, from the same two reports (`weapon_enfield`, `weapon_gol`, `weapon_kar98`, `weapon_ksg`, `weapon_m500`,
-`weapon_nova`, `weapon_remingtonmsr`, `weapon_spas12`).
+`weapon_nova`, `weapon_remingtonmsr`, `weapon_spas12`). The rows of `weapon_doi2ins_m1897` and `weapon_m1014`, which
+the stock theater also lacks, were spliced in the same way from the stock report and a fresh TUG report.
 
 ``python -m mapgen.sim.theater_values <page>`` rewrites the table in ``<page>`` from the committed
 `VALUES_FILE`; ``make docs-check`` runs it and fails when the page changes.
@@ -92,6 +93,7 @@ GUN_WEAPONS: Final = (
     "weapon_cm901",
     "weapon_colt9mm",
     "weapon_dragunovsvu",
+    "weapon_doi2ins_m1897",
     "weapon_enfield",
     "weapon_f2000",
     "weapon_fal",
@@ -111,6 +113,7 @@ GUN_WEAPONS: Final = (
     "weapon_m14",
     "weapon_m16a1",
     "weapon_m16a4",
+    "weapon_m1014",
     "weapon_m1918bar",
     "weapon_m1a1",
     "weapon_m1asocom16",

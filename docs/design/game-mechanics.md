@@ -347,6 +347,24 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_colt9mm` | `penetrationpower/10` | no definition | 200 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_colt9mm` | `penetrationpower/8000` | no definition | 135 (`9x19mm_smg`) |  |
 | weapon_ammo | `weapon_colt9mm` | `suppressionincrement` | no definition | 20 (`9x19mm_smg`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `carry` | no definition | 72 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damage/2000` | no definition | 40 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damage/7000` | no definition | 40 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damage/800` | no definition | 40 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damagehitgroups/hitgroup_chest` | no definition | 0.75 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damagehitgroups/hitgroup_head` | no definition | 0.7 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damagehitgroups/hitgroup_leftarm` | no definition | 0.85 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damagehitgroups/hitgroup_leftleg` | no definition | 0.8 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damagehitgroups/hitgroup_rightarm` | no definition | 0.85 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damagehitgroups/hitgroup_rightleg` | no definition | 0.8 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `damagehitgroups/hitgroup_stomach` | no definition | 0.8 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `magsize` | no definition | 30 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `penetrationdamage/0` | no definition | 1 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `penetrationdamage/100` | no definition | 0.5 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `penetrationdamage/200` | no definition | 0.1 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `penetrationpower/1000` | no definition | 100 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `penetrationpower/8000` | no definition | 50 (`00buckshot`) |  |
+| weapon_ammo | `weapon_doi2ins_m1897` | `suppressionincrement` | no definition | 80 (`00buckshot`) |  |
 | weapon_ammo | `weapon_dragunovsvu` | `carry` | no definition | 12 (`762x54svu`) |  |
 | weapon_ammo | `weapon_dragunovsvu` | `damage/10` | no definition | 100 (`762x54svu`) |  |
 | weapon_ammo | `weapon_dragunovsvu` | `damage/12000` | no definition | 80 (`762x54svu`) |  |
@@ -627,6 +645,24 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapon_ammo | `weapon_l85a2` | `penetrationpower/10` | no definition | 600 (`556_stanag`) |  |
 | weapon_ammo | `weapon_l85a2` | `penetrationpower/12000` | no definition | 175 (`556_stanag`) |  |
 | weapon_ammo | `weapon_l85a2` | `suppressionincrement` | no definition | 50 (`556_stanag`) |  |
+| weapon_ammo | `weapon_m1014` | `carry` | no definition | 72 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damage/2000` | no definition | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damage/7000` | no definition | 20 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damage/800` | no definition | 35 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damagehitgroups/hitgroup_chest` | no definition | 0.65 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damagehitgroups/hitgroup_head` | no definition | 0.6 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damagehitgroups/hitgroup_leftarm` | no definition | 0.8 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damagehitgroups/hitgroup_leftleg` | no definition | 0.75 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damagehitgroups/hitgroup_rightarm` | no definition | 0.8 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damagehitgroups/hitgroup_rightleg` | no definition | 0.75 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `damagehitgroups/hitgroup_stomach` | no definition | 0.7 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `magsize` | no definition | 30 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `penetrationdamage/0` | no definition | 1 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `penetrationdamage/100` | no definition | 0.5 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `penetrationdamage/200` | no definition | 0.1 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `penetrationpower/1000` | no definition | 85 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `penetrationpower/8000` | no definition | 30 (`4buckshot`) |  |
+| weapon_ammo | `weapon_m1014` | `suppressionincrement` | no definition | 80 (`4buckshot`) |  |
 | weapon_ammo | `weapon_m107` | `carry` | no definition | 12 (`50_bmg_mag`) |  |
 | weapon_ammo | `weapon_m107` | `damage/10` | no definition | 405 (`50_bmg_mag`) |  |
 | weapon_ammo | `weapon_m107` | `damage/40000` | no definition | 320 (`50_bmg_mag`) |  |
@@ -1596,6 +1632,15 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_colt9mm` | `rounds_per_minute` | no definition | 900 |  |
 | weapons | `weapon_colt9mm` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
 | weapons | `weapon_colt9mm` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_doi2ins_m1897` | `ammo_clip/clip_default` | no definition | 25 |  |
+| weapons | `weapon_doi2ins_m1897` | `ammo_clip/clip_max_rounds` | no definition | 5 |  |
+| weapons | `weapon_doi2ins_m1897` | `ballistics/bulletcount` | no definition | unset | not read (`Ammo_t::InitFromKV(KeyValues*, char const*, bool)` at `0x1b6674`) |
+| weapons | `weapon_doi2ins_m1897` | `ballistics/maxrange` | no definition | 3000 |  |
+| weapons | `weapon_doi2ins_m1897` | `ballistics/spread` | no definition | 2.5 2.5 2.5 |  |
+| weapons | `weapon_doi2ins_m1897` | `ballistics/spread_frac_lean` | not read | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_doi2ins_m1897` | `rounds_per_minute` | no definition | unset | 0 (`weaponDefinition_t::InitFromKV(KeyValues*, char const*, bool)` at `0x2d2b87`) |
+| weapons | `weapon_doi2ins_m1897` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_doi2ins_m1897` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_dragunovsvu` | `ammo_clip/clip_default` | no definition | 4 |  |
 | weapons | `weapon_dragunovsvu` | `ammo_clip/clip_max_rounds` | no definition | 20 |  |
 | weapons | `weapon_dragunovsvu` | `ballistics/bulletcount` | no definition | 1 |  |
@@ -1740,6 +1785,15 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | weapons | `weapon_l85a2` | `rounds_per_minute` | no definition | 675 |  |
 | weapons | `weapon_l85a2` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
 | weapons | `weapon_l85a2` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
+| weapons | `weapon_m1014` | `ammo_clip/clip_default` | no definition | 18 |  |
+| weapons | `weapon_m1014` | `ammo_clip/clip_max_rounds` | no definition | 4 |  |
+| weapons | `weapon_m1014` | `ballistics/bulletcount` | no definition | unset | not read (`Ammo_t::InitFromKV(KeyValues*, char const*, bool)` at `0x1b6674`) |
+| weapons | `weapon_m1014` | `ballistics/maxrange` | no definition | 5000 |  |
+| weapons | `weapon_m1014` | `ballistics/spread` | no definition | 1.84 1.84 0 |  |
+| weapons | `weapon_m1014` | `ballistics/spread_frac_lean` | not read | unset | 1 (`weaponDefinition_t::Clear()` at `0x2d0238`) |
+| weapons | `weapon_m1014` | `rounds_per_minute` | no definition | 280 |  |
+| weapons | `weapon_m1014` | `sway/sway_radius_crouch_frac` | no definition | 0.4 |  |
+| weapons | `weapon_m1014` | `sway/sway_radius_stand_frac` | no definition | 1 |  |
 | weapons | `weapon_m107` | `ammo_clip/clip_default` | no definition | 0 |  |
 | weapons | `weapon_m107` | `ammo_clip/clip_max_rounds` | no definition | 11 |  |
 | weapons | `weapon_m107` | `ballistics/bulletcount` | no definition | 1 |  |
@@ -3107,10 +3161,12 @@ The operator measured these weapons on the TUG theater (`theater_tug_39_default_
 | `weapon_spas12` | 0.8732 | 1.125 | 0.7343 | 0.0 | 0.953 | 0.7187 | 0.7187 |
 | `weapon_m500` | 1.0156 | 1.125 | 0.7343 | 0.0 | 0.953 | 0.7187 | 0.7187 |
 | `weapon_ksg` | 0.1875 | 1.453 | 0.7343 | 0.0 | 1.359 | 0.7187 | 0.7187 |
+| `weapon_m1014` | 0.2455 | 1.203 | 0.8750 | 0.0 | 1.109 | 0.7187 | 0.7655 |
+| `weapon_doi2ins_m1897` | 0.7794 | 1.125 | 0.7343 | 0.0 | 0.953 | 0.7187 | 0.7499 |
 
-The controls (`weapon_m40a1`, `weapon_m590`) gave the values above. The pump weapons have no rack (the rack is the redraw). The `weapon_enfield` and the `weapon_ksg` fire at about the semi-auto rate: their cycle is near the theater's 0.2 s, so the simulator plays them with no bolt or pump lock, as the measured cycle. A fire press never stopped the `weapon_enfield` load (0 of 3 tries), so its row has `no_interrupt`: the load always runs to the end. `weapon_doi2ins_m1897` was not measured and has no row.
+The controls (`weapon_m40a1`, `weapon_m590`) gave the values above. The pump weapons have no rack (the rack is the redraw). The `weapon_enfield` and the `weapon_ksg` fire at about the semi-auto rate: their cycle is near the theater's 0.2 s, so the simulator plays them with no bolt or pump lock, as the measured cycle. A fire press never stopped the `weapon_enfield` load (0 of 3 tries), so its row has `no_interrupt`: the load always runs to the end. One more check on the same theater measured the `weapon_m1014` (semi-auto, 4-round tube) and the `weapon_doi2ins_m1897` (pump, 5-round tube). It used builder `sha-ee6e06bbf03c` and 3 tries each. The files are `/workspace/ops-logs/3700/check-1/` on the VM, not in git. The theater's `fire_cycle` of the `weapon_doi2ins_m1897` (0.06 s) is a placeholder. The cycle of the `weapon_m1014` is the engine's 0.2455 s, not the 0.2143 s of its `rounds_per_minute`. The simulator plays the measured cycle of a round-by-round row. The controls gave the known values.
 
-**What the draw plays.** A bolt rifle is a `sniper_rifle` with the `bolt` fire mode. The five bolt rifles that are not held out (`weapon_enfield`, `weapon_gol`, `weapon_m40a1`, `weapon_mosin`, `weapon_remingtonmsr`) share the bolt share of 15 % of the draw equally; the rifles keep 35 % and the shotguns 5 %. `weapon_kar98` is held out. A round-by-round gun loads at the pace that its perturbed reload values give: the loading times (first round, each next round, interrupt) scale by one factor, so that loading the perturbed magazine takes the perturbed tactical reload of the stat vector, and an empty load adds the chamber time that the perturbed empty reload leaves. The loose rounds are not perturbed, and the `spare_magazines` value stays 0. The measured pump shotguns (`weapon_ksg`, `weapon_m500`, `weapon_m590`, `weapon_nova`, `weapon_spas12`, `weapon_toz`) are drawn as shotguns: they play the same cycle and loading rules, and share the shotgun class share with `weapon_saiga12auto`. `weapon_doi2ins_m1897` and `weapon_m1014` have no measurement and stay out.
+**What the draw plays.** A bolt rifle is a `sniper_rifle` with the `bolt` fire mode. The five bolt rifles that are not held out (`weapon_enfield`, `weapon_gol`, `weapon_m40a1`, `weapon_mosin`, `weapon_remingtonmsr`) share the bolt share of 15 % of the draw equally; the rifles keep 35 % and the shotguns 5 %. `weapon_kar98` is held out. A round-by-round gun loads at the pace that its perturbed reload values give: the loading times (first round, each next round, interrupt) scale by one factor, so that loading the perturbed magazine takes the perturbed tactical reload of the stat vector, and an empty load adds the chamber time that the perturbed empty reload leaves. The loose rounds are not perturbed, and the `spare_magazines` value stays 0. The measured shotgun `weapon_m590` is held out. The other measured shotguns (`weapon_doi2ins_m1897`, `weapon_ksg`, `weapon_m1014`, `weapon_m500`, `weapon_nova`, `weapon_spas12`, `weapon_toz`) are drawn as shotguns. They play the same cycle and loading rules. They share the shotgun class share with `weapon_saiga12auto`.
 
 ### Racking
 
