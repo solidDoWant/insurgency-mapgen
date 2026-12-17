@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from tests.ci import result_cache as rc
 from tests.ci import select_tests as st
 from tests.ci import sim_groups as sg
 from tests.ci import stage_closure as sc
@@ -36,14 +37,44 @@ def _tree(tmp_path: Path, files: dict[str, int], seconds: Mapping[str, float], m
     return tmp_path
 
 
-def test_every_sim_test_file_is_in_exactly_one_stage() -> None:
+def test_every_sim_test_file_is_in_exactly_one_stage_unless_it_is_paused() -> None:
+    paused = sg.paused()
     stages = [sc.makefile_tests(f"SIM_{n}_TESTS") for n in range(1, sg.GROUPS + 1)]
     for variable in (*PINNED_VARIABLES, "UNIT_TESTS_IN_SPLIT_DIRS"):
-        stages.append([f for f in sc.makefile_tests(variable) if f.endswith(".py")])
+        stages.append([f for f in sc.makefile_tests(variable) if f.endswith(".py") and f not in paused])
     placed = [f for stage in stages for f in stage]
     expected = {p.relative_to(sc.ROOT).as_posix() for p in (sc.ROOT / "tests" / "sim").glob("test_*.py")}
     expected.update(sg.EXTRA_FILES)
-    assert sorted(placed) == sorted(expected)
+    assert sorted(placed) == sorted(expected - paused)
+
+
+def test_every_paused_file_exists_and_no_stage_runs_it() -> None:
+    paused = sg.paused()
+    assert paused
+    for path in sorted(paused):
+        assert (sc.ROOT / path).is_file(), path
+        assert st._is_test(path), path
+        assert st.file_stage(path) is None, path
+    assert not paused & set(st.affected(sorted(paused)))
+    assert not paused & set(st.pull_request_plan(sorted(paused))[0])
+    assert not paused & set(rc.unit_tests())
+
+
+def test_a_paused_file_lands_in_no_group(tmp_path: Path) -> None:
+    root = _tree(tmp_path, {"tests/sim/test_a.py": 1, "tests/sim/test_paused.py": 1}, {})
+    (root / sg.PAUSED_FILE).write_text("# why\n\ntests/sim/test_paused.py  # a model test\n")
+    assert sg.paused(root) == {"tests/sim/test_paused.py"}
+    assert sg.shard(root, 2) == [["tests/sim/test_a.py"], []]
+
+
+def test_the_makefile_runs_the_paused_files_only_in_their_own_target() -> None:
+    makefile = (sc.ROOT / "Makefile").read_text()
+    # A hand-kept list is run only through its `_RUN` form, which leaves the paused files out.
+    for variable in (*PINNED_VARIABLES, "UNIT_TESTS_IN_SPLIT_DIRS"):
+        assert not re.search(rf"^\t.*\$\({variable}\)", makefile, re.M), variable
+    target = re.search(r"^test-paused-models:.*\n((?:\t.*\n)+)", makefile, re.M)
+    assert target is not None
+    assert "$(PAUSED_MODEL_TESTS)" in target.group(1)
 
 
 def test_a_new_file_lands_in_a_group_and_the_pinned_files_do_not(tmp_path: Path) -> None:

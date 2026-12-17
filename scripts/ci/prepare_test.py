@@ -12,7 +12,8 @@ SCRIPT = pathlib.Path(__file__).resolve().parent / "prepare.sh"
 PYTHON = shutil.which("python3") or "/usr/bin/python3"
 
 # `uv sync` makes a venv whose python does nothing (FAKE_UV_FAIL=1: it fails); `python3 -m tests.ci.select_tests --plan`
-# writes FAKE_PLAN ("stage=file stage= ...") into the plan folder (FAKE_PLAN_FAIL=1: it fails); any other python3 call is the real one.
+# writes FAKE_PLAN ("stage=file stage= ...") into the plan folder (FAKE_PLAN_FAIL=1: it fails); `--empty-stages` prints
+# FAKE_EMPTY (the stages whose files are all paused); any other python3 call is the real one.
 FAKE_UV = """\
 case "$1" in
   cache) echo "$FAKE_CACHE" ;;
@@ -33,6 +34,7 @@ case "$*" in
       : >"$4/$stage"
       [ -z "$file" ] || echo "$file" >"$4/$stage"
     done ;;
+  *"select_tests --empty-stages"*) printf '%s\n' $FAKE_EMPTY ;;
   *) exec {PYTHON} "$@" ;;
 esac
 """
@@ -59,6 +61,7 @@ def run(
         "FAKE_PLAN": "unit=tests/ci sim=tests/sim/test_a.py sim-2= solve=",
         "FAKE_UV_FAIL": "",
         "FAKE_PLAN_FAIL": "",
+        "FAKE_EMPTY": "",
         **fakes,
     }
     result = subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
@@ -83,6 +86,15 @@ class Prepare(unittest.TestCase):
             self.assertTrue((shared / "venv.ready").is_file())
             self.assertFalse((shared / "plan").exists())
             self.assertFalse((shared / "skip").exists())
+
+    def test_a_push_skips_the_stages_whose_test_files_are_all_paused(self) -> None:
+        result, shared, tmp = run("push", FAKE_EMPTY="sim-slow-2 sim-slow-3")
+        with tmp:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((shared / "plan").exists())
+            skipped = [line.split(" ", 1) for line in (shared / "skip").read_text().splitlines()]
+            self.assertEqual([stage for stage, _ in skipped], ["sim-slow-2", "sim-slow-3"])
+            self.assertIn("every test file of it is paused", dict(skipped)["sim-slow-2"])
 
     def test_a_failed_plan_leaves_no_plan_and_skips_nothing(self) -> None:
         result, shared, tmp = run("pull_request", FAKE_PLAN_FAIL="1")

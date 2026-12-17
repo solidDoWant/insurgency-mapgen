@@ -4,13 +4,15 @@ Split stages: those that changed or import a changed file themselves, up to a ti
 Usage: python3 -m tests.ci.select_tests [BASE]
        python3 -m tests.ci.select_tests --stage STAGE [BASE]   (the files of a split stage that a pull request runs)
        python3 -m tests.ci.select_tests --plan DIR [BASE]      (every stage's files at once, one file per stage in DIR)
+       python3 -m tests.ci.select_tests --empty-stages         (the split stages with no file to run: all paused)
 
 Prints one test file per line. A change under `.tekton/images/` selects the tests in `tests/build`.
 A change to the CI config (`ci.yaml`, `Makefile`, the rest of `.tekton/`, the
 dependency files) selects no test by itself: `tests/ci` checks its consistency and `master` runs the
 rest. A data file selects the tests whose source names it, and the tests that import the Python files
 that sit beside it. The tests of the split stages (`sim`, `solve`, ...) are never listed here: each split stage
-runs the ones that reach a change (`--stage`). The tests in tests/ci always run.
+runs the ones that reach a change (`--stage`). The tests in tests/ci always run. No stage runs a file that
+tests/paused_model_tests.txt pauses, on a pull request or on master.
 """
 
 import fnmatch
@@ -23,6 +25,7 @@ import sys
 from collections import defaultdict, deque
 from pathlib import Path
 
+from tests.ci import sim_groups
 from tests.ci import stage_closure as sc
 
 ALWAYS = ("tests/ci",)
@@ -77,6 +80,16 @@ def _not_code(file: str) -> bool:
     if file.endswith(".md") and file in named_pages():
         return False
     return any(fnmatch.fnmatch(file, pattern) for pattern in NOT_CODE)
+
+
+def is_paused(file: str) -> bool:
+    """Whether tests/paused_model_tests.txt pauses a test file, so that no stage runs it."""
+    return file in _paused_in(sc.ROOT)
+
+
+@functools.cache
+def _paused_in(checkout: Path) -> frozenset[str]:
+    return sim_groups.paused(checkout)
 
 
 def _split_tests() -> list[str]:
@@ -187,12 +200,21 @@ def reached_tests(changed: list[str]) -> set[str]:
 
 def affected(changed: list[str]) -> list[str]:
     """The unit test files to run for the changed files."""
-    tests = {f for f in reached_tests(changed) if not has_own_stage(f)}
+    tests = {f for f in reached_tests(changed) if not has_own_stage(f) and not is_paused(f)}
     return sorted({*tests, *ALWAYS})
 
 
 # Files that change how every test runs without being imported by one, so a master run that sees them runs in full.
-FULL_RUN_FILES = {"ci.yaml", "Makefile", "uv.lock", "pyproject.toml", "flake.nix", "flake.lock", "tests/conftest.py"}
+FULL_RUN_FILES = {
+    "ci.yaml",
+    "Makefile",
+    "uv.lock",
+    "pyproject.toml",
+    "flake.nix",
+    "flake.lock",
+    "tests/conftest.py",
+    sim_groups.PAUSED_FILE,
+}
 FULL_RUN_PREFIXES = (".tekton/", "scripts/ci/", "tests/ci/")
 # The image runs and their generator affect only the image builds, which tests/build checks.
 BUILD_RUN_DIR = ".tekton/images/"
@@ -237,7 +259,7 @@ def _stage_tests_in(checkout: Path, stage: str) -> frozenset[str]:
         "sim-pipeline": ["SIM_PIPELINE_TESTS", "SMOKE_TESTS"],
         "solve": ["SOLVE_TESTS"],
     }
-    return frozenset(t for variable in groups[stage] for t in sc.makefile_tests(variable))
+    return frozenset(t for variable in groups[stage] for t in sc.makefile_tests(variable) if not is_paused(t))
 
 
 def _in_stage(file: str, stage: str) -> bool:
@@ -430,6 +452,11 @@ def workers(test_count: int, limit: int = MAX_WORKERS, seconds: float = 0.0) -> 
     return max(1, min(MAX_WORKERS, limit, wanted))
 
 
+def empty_stages() -> list[str]:
+    """The split stages with no test file left to run: every file of theirs is paused."""
+    return [s for s in SPLIT_STAGES if not stage_tests(s)]
+
+
 def changed_files(base: str) -> list[str]:
     merge_base = subprocess.run(
         ["git", "merge-base", base, "HEAD"], cwd=sc.ROOT, check=True, capture_output=True, text=True
@@ -458,6 +485,9 @@ if __name__ == "__main__":
     if args[:1] == ["--record"]:
         # --record LOG: merge the "test file times" of a CI log into tests/ci/file_seconds.json.
         record_file_times(Path(args[1]).read_text())
+        raise SystemExit(0)
+    if args[:1] == ["--empty-stages"]:
+        print("\n".join(empty_stages()))
         raise SystemExit(0)
     if args[:1] == ["--plan"]:
         # --plan DIR [BASE]: write every stage's selection into DIR, and print the files left to master once.

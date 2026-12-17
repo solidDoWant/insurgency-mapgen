@@ -6,11 +6,12 @@
 Every file under tests/sim (and the few outside it that play the simulator) lands in exactly one group, so a new
 file can never be left out of every stage. Files a stage must keep (the slow and pipeline groups, which have their
 own worker counts and memory plans, and the light files that run in `unit`) stay in their hand-kept Makefile lists
-and are left out here. The rest are placed longest first on the group with the least time so far, by the seconds in
-tests/ci/file_seconds.json (each file's time from the `test file times` of the master stage logs: the slower of
-the time already recorded and its median over the master runs of 2026-12-09 to 2026-12-16), else the number of test
-functions times a per-test estimate. No group may plan more than MAX_GROUP_SECONDS, 70% of the 1,800 s hang
-guard of its stage in ci.yaml.
+and are left out here, and so are the paused files of tests/paused_model_tests.txt, which no stage runs. The rest
+are placed longest first on the group with the least time so far, by the seconds in tests/ci/file_seconds.json
+(each file's time from the `test file times` of the master stage logs: the slower of the time already recorded
+and its median over the master runs of 2026-12-09 to 2026-12-16), else the number of test functions times a
+per-test estimate. No group may plan more than MAX_GROUP_SECONDS, 70% of the 1,800 s hang guard of its stage in
+ci.yaml.
 
 This module reads only the standard library, so the Makefile can run it before the venv exists.
 """
@@ -34,6 +35,16 @@ STAGE_FIXED_SECONDS = 45  # a stage's container start, venv sync, JAX import and
 # 70% of the hang guard: a group's planned file seconds plus STAGE_FIXED_SECONDS stay under it.
 MAX_GROUP_SECONDS = 1260
 SECONDS_PER_TEST = 6.5  # the estimate for a file with no measured time (same value as tests/ci/select_tests.py)
+# The model and training tests that no CI stage runs for now (`make test-paused-models` runs them).
+PAUSED_FILE = "tests/paused_model_tests.txt"
+
+
+def paused(root: Path = ROOT) -> frozenset[str]:
+    """The test files tests/paused_model_tests.txt lists (empty when it is missing)."""
+    path = root / PAUSED_FILE
+    if not path.is_file():
+        return frozenset()
+    return frozenset(line.split("#", 1)[0].strip() for line in path.read_text().splitlines()) - {""}
 
 
 def pinned_files(makefile_text: str) -> set[str]:
@@ -43,7 +54,7 @@ def pinned_files(makefile_text: str) -> set[str]:
 def candidates(root: Path, pinned: set[str]) -> list[str]:
     found = {p.relative_to(root).as_posix() for p in (root / "tests" / "sim").glob("test_*.py")}
     found.update(f for f in EXTRA_FILES if (root / f).is_file())
-    return sorted(found - pinned)
+    return sorted(found - pinned - paused(root))
 
 
 def cost(root: Path, path: str, table: dict[str, float]) -> float:
