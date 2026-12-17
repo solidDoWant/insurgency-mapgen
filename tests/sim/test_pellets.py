@@ -118,16 +118,17 @@ def test_the_measured_pump_shotguns_and_the_magazine_fed_one_share_the_shotgun_c
     drawn = level0draw.pool(doc)
     shotguns = [w for w in drawn.weapons if doc["weapons"][w]["class"] == "shotgun"]
     assert shotguns == [
+        "weapon_doi2ins_m1897",
         "weapon_ksg",
+        "weapon_m1014",
         "weapon_m500",
-        "weapon_m590",
         "weapon_nova",
         "weapon_saiga12auto",
         "weapon_spas12",
         "weapon_toz",
     ]
     chance = dict(zip(drawn.weapons, drawn.chances, strict=True))
-    assert [chance[w] for w in shotguns] == pytest.approx([0.05 / 7] * 7)
+    assert [chance[w] for w in shotguns] == pytest.approx([0.05 / 8] * 8)
     for weapon in shotguns:
         assert level0weapons.catalogue().pellets[drawn.weapons.index(weapon)] == 25
 

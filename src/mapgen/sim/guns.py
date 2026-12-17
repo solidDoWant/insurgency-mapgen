@@ -309,6 +309,14 @@ MEASURED: Final[dict[str, Gun]] = {
     ),
     "weapon_m500": _rounds(1.0156, first_round=1.125, per_round=0.7343, chamber_time=0.0, interrupt=0.953, rack=0.7187),
     "weapon_ksg": _rounds(0.1875, first_round=1.453, per_round=0.7343, chamber_time=0.0, interrupt=1.359, rack=0.7187),
+    # Measured under the same theater (ops-logs 3700, check-1): the semi-auto `weapon_m1014` and the pump
+    # `weapon_doi2ins_m1897`, whose theater `fire_cycle` of 0.06 s is a placeholder.
+    "weapon_m1014": _rounds(
+        0.2455, first_round=1.203, per_round=0.875, chamber_time=0.0, interrupt=1.109, rack=0.7187
+    ),
+    "weapon_doi2ins_m1897": _rounds(
+        0.7794, first_round=1.125, per_round=0.7343, chamber_time=0.0, interrupt=0.953, rack=0.7187
+    ),
     # The weapons of the TUG theater run: reloads and racks of each, from `TUG_TIMES`.
     **{
         weapon: _measured(empty=empty, tactical=tactical, rack=rack, chamber=False)
@@ -344,6 +352,8 @@ _DRAWS: Final[Mapping[str, float]] = {
     # The bolt rifles and pump shotguns of the TUG theater run (ops-logs 3141).
     **dict.fromkeys(("weapon_toz", "weapon_gol", "weapon_nova", "weapon_spas12", "weapon_m500", "weapon_ksg"), 0.7187),
     **dict.fromkeys(("weapon_mosin", "weapon_kar98"), 0.7343),
+    "weapon_m1014": 0.7655,
+    "weapon_doi2ins_m1897": 0.7499,
     "weapon_enfield": 0.8281,
     "weapon_m249": 0.9062,
     "weapon_rpk": 0.9375,
@@ -436,7 +446,8 @@ def table_row(doc: Mapping[str, Any], weapon: str) -> Gun:
     bursts = "burst" in modes
     return replace(
         own,
-        cycle=60.0 / rpm if rpm > 0 else own.cycle,
+        # A round-by-round row's cycle is the engine's own: a semi-auto tube gun fires slower than its theater rate.
+        cycle=own.cycle if own.round_by_round and own.cycle is not None else (60.0 / rpm if rpm > 0 else own.cycle),
         magazine=count("ammo_clip/clip_max_rounds"),
         spares=count("ammo_clip/clip_default"),
         round_by_round=feed,
