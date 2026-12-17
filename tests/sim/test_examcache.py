@@ -196,3 +196,17 @@ def test_a_real_stage_gives_the_same_scripted_bytes_from_the_memo_and_from_two_p
     assert plays == [False, True, False, True]
     assert from_memo == played
     assert played_again == played
+
+
+def test_only_the_movement_stage_exam_reports_overfit_gaps(tmp_path: Path) -> None:
+    from mapgen.sim.aimstage import AimEnvironment  # noqa: PLC0415
+
+    movement = movementstage.MovementEnvironment(_STAGE, tmp_path)
+    entry, _ = movement.trainer._exam(movement.start(None), [])
+    assert set(entry["overfit"]) >= {"all", "flat"}
+    assert entry["overfit"]["all"]["reach_rate_training"] == entry["training"]["policy"]["reach_rate"]
+    assert entry["overfit"]["all"]["reach_rate_holdout"] == entry["holdout"]["policy"]["reach_rate"]
+
+    aim = AimEnvironment(_STAGE.model_copy(update={"stage": "aim"}))
+    aim_entry, _ = aim.trainer._exam(aim.start(None), [])
+    assert "overfit" not in aim_entry
