@@ -1386,6 +1386,10 @@ class FakeGitHub:
             return None, False
         return pr, pr in self.draft_prs
 
+    def mark_draft(self, pr):
+        self.writes.append(("draft", pr))
+        self.draft_prs = (*self.draft_prs, pr)
+
     def mark_ready(self, pr):
         if self.ready_fails:
             raise RuntimeError("gh pr ready: rc=1")
@@ -1839,6 +1843,31 @@ class SchedulerTest(unittest.TestCase):
         )
         (wt / "Makefile").write_text("precheck:\n\t@echo 'PASS: a'\n")
         self.assertEqual(s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)}), [])
+
+    def test_failed_precheck_converts_a_pr_opened_in_the_run_to_a_draft(self):
+        self.sched.precheck_failures = lambda run: ["FAIL: x"]
+        self.finish_pr_ready_run([])
+        self.assertIn(("draft", 10), self.gh.writes)
+        self.assertNotIn(("ready", 10), self.gh.writes)
+        self.assertEqual(self.events("pr_kept_draft")[0]["pr"], 10)
+
+    def test_failed_precheck_leaves_a_draft_opened_in_the_run_alone(self):
+        self.sched.precheck_failures = lambda run: ["FAIL: x"]
+        self.gh.draft_prs = (10,)
+        self.finish_pr_ready_run([])
+        self.assertNotIn(("draft", 10), self.gh.writes)
+
+    def test_failed_precheck_does_not_draft_a_pr_that_was_ready_at_launch(self):
+        self.sched.precheck_failures = lambda run: ["FAIL: x"]
+        self.finish_pr_ready_run([], pr_draft_at_start=False)
+        self.assertNotIn(("draft", 10), self.gh.writes)
+
+    def test_passing_precheck_marks_a_pr_opened_as_draft_ready(self):
+        self.sched.precheck_failures = lambda run: []
+        self.gh.draft_prs = (10,)
+        self.finish_pr_ready_run([])
+        self.assertIn(("ready", 10), self.gh.writes)
+        self.assertNotIn(("draft", 10), self.gh.writes)
 
     def test_pr_ready_hand_back_on_a_draft_pr_marks_it_ready(self):
         self.gh.draft_prs = (10,)

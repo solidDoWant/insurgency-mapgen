@@ -776,6 +776,9 @@ class GitHub:
     def mark_ready(self, pr: int) -> None:
         self._write(f"ready #{pr}", "pr", "ready", str(pr), "--repo", self.cfg["repo"])
 
+    def mark_draft(self, pr: int) -> None:
+        self._write(f"draft #{pr}", "pr", "ready", str(pr), "--repo", self.cfg["repo"], "--undo")
+
     def stage_report(self, check_id: int) -> str:
         """The failure report of a stage: the output text of its check run."""
         out = self._gh("api", f"repos/{self.cfg['repo']}/check-runs/{check_id}", timeout=60)
@@ -1988,6 +1991,7 @@ class Scheduler:
                 handoff["state"] = "incomplete"
                 sess["precheck_failed"] = failed_lines
                 self.event("precheck_failed", key=key, pr=run.get("pr"), issue=run.get("issue"), lines=failed_lines)
+                self.keep_draft_after_failed_precheck(run)
             elif handoff and handoff["state"] == "pr-ready" and run["role"] == "issue-worker" \
                     and self.review_landed_mid_session(run):
                 # The hand-back never saw the review: resume the worker, with it in the prompt.
@@ -2282,6 +2286,22 @@ class Scheduler:
             return []
         lines = [ln[:600] for ln in done.stdout.splitlines() if ln.startswith("FAIL")]
         return lines or [f"make precheck exited {done.returncode}: " + (done.stdout + done.stderr)[-600:]]
+
+    def keep_draft_after_failed_precheck(self, run: dict) -> None:
+        """A PR the worker opened in this run must stay a draft while its precheck fails, so the operator's
+        review never sees that head. A PR that existed at launch is left as it was."""
+        if run.get("pr_draft_at_start") is not None:
+            return
+        branch = None
+        try:
+            if not run.get("pr") and run.get("worktree"):
+                branch = self.git("rev-parse", "--abbrev-ref", "HEAD", cwd=run["worktree"]).stdout.strip()
+            number, draft = self.github.find_pr(run.get("pr"), branch)
+            if number is not None and not draft:
+                self.github.mark_draft(number)
+                self.event("pr_kept_draft", pr=number, issue=run.get("issue"), reason="precheck failed")
+        except Exception as err:  # noqa: BLE001
+            self.event("github_error", op="mark_draft", error=str(err))
 
     def ready_draft_after_handoff(self, run: dict) -> tuple[str, str | None, int | None]:
         """A worker that hands back `pr-ready` on a draft PR leaves a PR nothing would pick up again (drafts are
