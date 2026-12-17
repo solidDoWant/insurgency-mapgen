@@ -353,12 +353,20 @@ def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
             "shapes than the checkpoint's",
             pinned.record,
         )
+    # A curriculum run's stages play the drawn gun in each gun mode, and level 1 plays the whole gun.
+    drawn = config.weapon_draw or config.fire_mode or config.curriculum == "level0"
+    loadout_guns = ("full" if drawn else config.guns) if config.episode_loadout else None
     switches = Level0Switches(
         lean=config.lean,
         crouch=config.crouch,
         weapon_lowering=config.weapon_lowering,
         weapon_reach=Level0Config().weapon_reach,
         ladders=config.ladder_training,
+        loadout_guns=loadout_guns,
+        loadout_bursts=loadout_guns is not None
+        and level0loadout.plays_bursts(
+            loadout_guns, weapon_draw=config.weapon_draw, launcher=False, fire_mode=config.fire_mode
+        ),
     )
     # The run's config.yaml gives the lean and crouch switches (a different choice builds a network of other shapes,
     # refused above); the checkpoint's own layout records the other two, and the config must agree with it.
