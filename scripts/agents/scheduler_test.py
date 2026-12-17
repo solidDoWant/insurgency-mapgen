@@ -1668,28 +1668,6 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.sched.cfg["current_phase"], 2)
         self.assertEqual(len(self.events("config_error")), 1)
 
-    def test_superseded_runs_are_cancelled_before_the_reap_runs_a_precheck(self):
-        calls = []
-        self.sched.cancel_superseded_runs = lambda: calls.append("cancel")
-        self.sched.reap = lambda: calls.append("reap")
-        self.sched.poll()
-        self.assertEqual(calls[:2], ["cancel", "reap"])
-        self.assertEqual(calls.count("cancel"), 1)
-        calls.clear()
-        (self.repo / ".pm" / "PAUSE").touch()
-        self.sched.poll()
-        self.assertNotIn("cancel", calls)
-
-    def test_a_disabled_run_cancel_is_logged_once_and_again_when_switched_on(self):
-        self.write_config(json.dumps({"run_cancel": {"enabled": False}}))
-        for _ in range(3):
-            self.sched.reload_config()
-            self.sched.cancel_superseded_runs()
-        self.write_config("{}")
-        self.sched.reload_config()
-        self.sched.cancel_superseded_runs()
-        self.assertEqual((len(self.events("run_cancel_off")), len(self.events("run_cancel_on"))), (1, 1))
-
     def events(self, kind):
         log = self.sched.event_log
         return [e for e in map(json.loads, log.read_text().splitlines()) if e["event"] == kind] if log.exists() else []
@@ -4067,23 +4045,6 @@ class RetestCommentTest(unittest.TestCase):
             calls, [("api", "-X", "POST", f"repos/o/r/commits/{'c' * 40}/comments", "-f", "body=/retest branch:master")]
         )
 
-
-    def test_a_cancel_names_the_run_as_push_yaml_names_it_not_the_generated_name(self):
-        # Pipelines-as-Code matches `/cancel <name>` against the run's original-prname annotation (the generateName),
-        # scoped to the commented commit; `/cancel insurgency-mapgen-push-lnqjs` matched nothing on 2026-12-17.
-        push_yaml = (Path(__file__).resolve().parents[2] / ".tekton" / "push.yaml").read_text()
-        self.assertIn(f"generateName: {s.run_cancel.PUSH_RUN_NAME}\n", push_yaml)
-        calls = []
-        gh = s.GitHub({"repo": "o/r"})
-        gh._gh = lambda *args, **kw: calls.append(args) or ""
-        gh.cancel_run("c" * 40, "insurgency-mapgen-push-lnqjs")
-        self.assertEqual(
-            calls,
-            [("api", "-X", "POST", f"repos/o/r/commits/{'c' * 40}/comments", "-f",
-              "body=/cancel insurgency-mapgen-push- branch:master")],
-        )
-        self.assertEqual(gh.writes, ["/cancel insurgency-mapgen-push-lnqjs on cccccccccc"])
-
 # Stage watch ----------------------------------------------------------------
 
 WATCH_NOW = dt.datetime(2026, 12, 6, 12, 0, tzinfo=dt.timezone.utc)
@@ -4430,134 +4391,6 @@ class SchedulerMasterGuardTest(unittest.TestCase):
         issues = [w for w in self.gh.writes if w[0] == "issue"]
         self.assertEqual(len(issues), 1)
         self.assertEqual(issues[0][3], ("bug", "ci-health"))
-
-
-class RunCancelTest(unittest.TestCase):
-    """Superseded master push runs: cancelled when they wait or a stage hangs, never when merely long."""
-
-    NOW = dt.datetime(2026, 12, 11, 12, 0, tzinfo=dt.timezone.utc)
-
-    def at(self, seconds_ago):
-        return (self.NOW - dt.timedelta(seconds=seconds_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    def push(self, run, status):
-        return dict(push_run(1, None, run, status=status), started_at=self.at(5000))
-
-    def stage(self, name, seconds):
-        return {
-            "id": 2,
-            "name": f"stage: {name}",
-            "status": "in_progress",
-            "started_at": self.at(seconds),
-            "details_url": DASH + "x",
-            "output": {},
-        }
-
-    def decide(self, *runs):
-        shas = [f"{i:040x}" for i in range(len(runs))]
-        return s.run_cancel.to_cancel(list(zip(shas, runs)), self.NOW), shas
-
-    def test_a_superseded_run_that_has_not_started_is_cancelled(self):
-        found, shas = self.decide([self.push("new", "in_progress")], [self.push("old", "queued")])
-        self.assertEqual([(c["run"], c["by"], c["reason"]) for c in found], [("old", shas[0], "not started")])
-
-    def test_a_superseded_run_with_a_stage_past_the_limit_and_margin_is_cancelled(self):
-        hung = [self.push("old", "in_progress"), self.stage("sim", 2401)]
-        found, _ = self.decide([self.push("new", "queued")], hung)
-        self.assertEqual([(c["run"], c["reason"]) for c in found], [("old", "stage hung: sim ran 2401 s")])
-
-    def test_a_stage_at_exactly_the_limit_and_margin_is_not_hung(self):
-        found, _ = self.decide([self.push("new", "queued")], [self.push("old", "in_progress"), self.stage("sim", 2400)])
-        self.assertEqual(found, [])
-
-    def test_a_long_run_with_stages_within_the_limit_is_not_cancelled(self):
-        found, _ = self.decide(
-            [self.push("new", "queued")], [self.push("old", "in_progress"), self.stage("unit", 1700)]
-        )
-        self.assertEqual(found, [])
-
-    def test_the_oldest_superseded_run_with_no_stage_check_is_kept_as_the_one_that_may_run(self):
-        found, _ = self.decide([self.push("new", "in_progress")], [self.push("old", "in_progress")])
-        self.assertEqual(found, [])
-
-    def test_superseded_runs_waiting_in_progress_behind_the_oldest_are_cancelled(self):
-        # Pipelines-as-Code shows a Pending run as `in_progress`; the newest and the oldest are kept.
-        runs = [[self.push(name, "in_progress")] for name in ("newest", "c", "b", "oldest")]
-        found, shas = self.decide(*runs)
-        self.assertEqual(
-            [(c["run"], c["by"], c["reason"]) for c in found],
-            [
-                ("c", shas[0], "not started"),
-                ("b", shas[0], "not started"),
-            ],
-        )
-
-    def test_while_a_superseded_run_shows_a_stage_every_waiting_one_is_cancelled(self):
-        running = [self.push("running", "in_progress"), self.stage("unit", 60)]
-        found, _ = self.decide(
-            [self.push("newest", "in_progress")],
-            [self.push("b", "in_progress")],
-            running,
-            [self.push("a", "in_progress")],
-        )
-        self.assertEqual([c["run"] for c in found], ["b", "a"])
-
-    def test_the_newest_run_waiting_alone_is_never_cancelled(self):
-        found, _ = self.decide([self.push("newest", "in_progress")], [self.push("done", "completed")])
-        self.assertEqual(found, [])
-
-    def test_a_run_with_a_finished_stage_check_has_started(self):
-        done = dict(self.stage("unit", 10), status="completed")
-        found, _ = self.decide([self.push("new", "queued")], [self.push("old", "in_progress"), done])
-        self.assertEqual(found, [])
-
-    def test_a_queued_run_with_a_running_stage_has_started(self):
-        found, _ = self.decide([self.push("new", "queued")], [self.push("old", "queued"), self.stage("unit", 10)])
-        self.assertEqual(found, [])
-
-    def test_the_run_of_the_newest_commit_is_never_cancelled(self):
-        hung = [self.push("only", "queued"), self.stage("sim", 9000)]
-        found, _ = self.decide(hung)
-        self.assertEqual(found, [])
-
-    def test_a_newer_commit_without_a_push_run_does_not_supersede(self):
-        found, _ = self.decide([], [self.push("old", "queued")])
-        self.assertEqual(found, [])
-
-    def test_finished_runs_are_left_alone(self):
-        found, _ = self.decide([self.push("new", "in_progress")], [self.push("old", "completed")])
-        self.assertEqual(found, [])
-
-    def test_pending_runs_behind_a_running_run_with_no_stage_check_runs_are_cancelled(self):
-        # Master on 2026-12-17: the running run's stages posted no check runs, newer runs waited in Pending,
-        # and the operator had cancelled some of them.
-        found, shas = self.decide(
-            [self.push("hss6r", "in_progress")],
-            [self.push("4l6cz", "in_progress")],
-            [self.push("t4sbs", "completed")],
-            [self.push("vsmvt", "in_progress")],
-            [self.push("cqvhk", "in_progress")],
-            [self.push("n9fkr", "completed")],
-        )
-        self.assertEqual([(c["run"], c["by"]) for c in found], [("4l6cz", shas[0]), ("vsmvt", shas[0])])
-
-    def test_step_cancels_once_and_logs(self):
-        shas = ["a" * 40, "b" * 40]
-        gh = FakeGuardGitHub(shas, {shas[0]: [self.push("new", "in_progress")], shas[1]: [self.push("old", "queued")]})
-        cancelled, lines = [], []
-        gh.cancel_run = lambda sha, run: cancelled.append((sha, run))
-        state = {}
-        watch = s.run_cancel.RunCancel(gh, {}, state, lambda kind, **f: lines.append(f["line"]), lambda: self.NOW)
-        watch.step()
-        watch.step()
-        self.assertEqual(cancelled, [(shas[1], "old")])
-        self.assertEqual(lines, ["cancelled old: superseded by aaaaaaaaaa, not started"])
-
-    def test_dry_run_cancels_nothing(self):
-        shas = ["a" * 40, "b" * 40]
-        gh = FakeGuardGitHub(shas, {shas[0]: [self.push("new", "in_progress")], shas[1]: [self.push("old", "queued")]})
-        gh.cancel_run = lambda sha, run: self.fail("cancelled in a dry run")
-        s.run_cancel.RunCancel(gh, {}, {}, lambda kind, **f: None, lambda: self.NOW, dry_run=True).step()
 
 
 if __name__ == "__main__":

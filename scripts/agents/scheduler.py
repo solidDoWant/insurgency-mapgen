@@ -69,7 +69,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import master_guard  # noqa: E402
-import run_cancel  # noqa: E402
 import stage_watch  # noqa: E402
 
 try:
@@ -191,8 +190,6 @@ DEFAULT_CONFIG = {
     "master_guard": {"enabled": True, "dry_run": False, "every_s": 120, "commits": 10},
     # Reports slow master stages in one ci-health issue (stage_watch.py, docs/dev/ci-guard.md). It only reports.
     "stage_watch": {"enabled": True, "every_s": 600, "commits": 100, "fetch_per_step": 30},
-    # Cancels superseded master push runs that wait or hang (run_cancel.py, docs/dev/ci-guard.md).
-    "run_cancel": {"enabled": True, "every_s": 120, "commits": 15},
     # A worker that handed back `wait-pr` on its own PR after a failed check is not started again for the same
     # failure (same head, same failed check runs) until this many seconds pass.
     "wait_own_pr_s": 1800,
@@ -847,12 +844,6 @@ class GitHub:
         matches only pull-request runs and starts nothing; `branch:master` alone starts the push run."""
         self._write(f"/retest branch:master on {sha[:10]}", "api", "-X", "POST",
                     f"repos/{self.cfg['repo']}/commits/{sha}/comments", "-f", "body=/retest branch:master")
-
-    def cancel_run(self, sha: str, run: str) -> None:
-        """Cancels the master push run of one commit (`run` is only for the log): PaC matches the name in the
-        comment against the run's `original-prname`, and cancels only the runs on the commented commit."""
-        self._write(f"/cancel {run} on {sha[:10]}", "api", "-X", "POST",
-                    f"repos/{self.cfg['repo']}/commits/{sha}/comments", "-f", f"body={run_cancel.cancel_comment()}")
 
     def file_or_update_issue(self, title: str, body: str, labels: list[str], milestone: str | None = None) -> int | None:
         """Comments on the open issue with this exact title, or files it."""
@@ -2781,27 +2772,6 @@ class Scheduler:
         except Exception as err:  # noqa: BLE001 - GitHub hiccup: the next poll tries again
             self.event("github_error", op="stage_watch", error=str(err)[:500])
 
-    def cancel_superseded_runs(self) -> None:
-        """Cancels superseded master push runs that have not started or whose stage hangs (run_cancel.py)."""
-        cfg = self.cfg["run_cancel"]
-        # Log each switch on or off: a `run_cancel.enabled: false` left in .pm/scheduler.json is otherwise silent.
-        if cfg["enabled"] != self.state.get("run_cancel", {}).get("enabled", True):
-            self.state.setdefault("run_cancel", {})["enabled"] = cfg["enabled"]
-            self.event("run_cancel_" + ("on" if cfg["enabled"] else "off"))
-            self.say("run_cancel: " + ("on" if cfg["enabled"] else "off (run_cancel.enabled in .pm/scheduler.json)"))
-        if not cfg["enabled"] or not (self.once or self.dry_run or self.due("run_cancel", cfg["every_s"])):
-            return
-
-        def log(kind: str, **fields) -> None:
-            self.event(kind, **fields)
-            self.say(f"{kind}: {fields.get('line')}")
-
-        try:
-            run_cancel.RunCancel(self.github, cfg, self.state.setdefault("run_cancel", {}), log, now_utc,
-                                 dry_run=self.dry_run).step()
-        except Exception as err:  # noqa: BLE001 - GitHub hiccup: the next poll tries again
-            self.event("github_error", op="run_cancel", error=str(err)[:500])
-
     def resume_guard(self) -> None:
         """Restarts a stopped master guard when the operator creates `.pm/GUARD_RESUME`. The state is edited in
         memory, because a hand edit of the state file is overwritten by the next save."""
@@ -3026,10 +2996,6 @@ class Scheduler:
     def poll(self) -> None:
         self.reload_config()
         now = now_utc()
-        # Before the reap: a reap runs `make precheck` for each handed-back session, up to precheck_timeout_s each,
-        # and superseded master runs pile up in Pending meanwhile.
-        if not ((self.pm / "STOP").exists() or (self.pm / "PAUSE").exists()):
-            self.cancel_superseded_runs()
         self.reap()
         self.consume_queue()
         stop = (self.pm / "STOP").exists()
