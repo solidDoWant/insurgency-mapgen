@@ -31,23 +31,41 @@ def makefile_tests(variable: str) -> list[str]:
         if not 1 <= number <= sim_groups.GROUPS:
             raise ValueError(f"sim group {number} is not between 1 and {sim_groups.GROUPS}")
         return list(_shards()[number - 1])
-    matches = re.findall(rf"^{variable} (?::=|\+=)[ \t]*(.*)$", (ROOT / "Makefile").read_text(), re.MULTILINE)
+    return list(_makefile_list(ROOT, variable))
+
+
+@functools.cache
+def _makefile_list(root: Path, variable: str) -> tuple[str, ...]:
+    matches = re.findall(rf"^{variable} (?::=|\+=)[ \t]*(.*)$", (root / "Makefile").read_text(), re.MULTILINE)
     assert matches, variable
-    return [path for line in matches for path in line.split()]
+    return tuple(path for line in matches for path in line.split())
 
 
 def _module_file(module: str) -> Path | None:
+    return _module_file_in(ROOT, module)
+
+
+# The selector asks for the same modules and files thousands of times per run, so their answers are kept
+# per checkout (ROOT) and, for a file's imports, per version of the file (its mtime and size).
+@functools.cache
+def _module_file_in(checkout: Path, module: str) -> Path | None:
     parts = module.split(".")
     root = PACKAGE_ROOTS.get(parts[0])
-    base = ROOT.joinpath(root, *parts) if root else ROOT.joinpath(*parts)
+    base = checkout.joinpath(root, *parts) if root else checkout.joinpath(*parts)
     for candidate in (base.with_suffix(".py"), base / "__init__.py"):
         if candidate.is_file():
             return candidate
     return None
 
 
-def _imports(path: Path) -> set[str]:
-    relative = path.relative_to(ROOT)
+def _imports(path: Path) -> frozenset[str]:
+    stat = path.stat()
+    return _parsed_imports(ROOT, path, stat.st_mtime_ns, stat.st_size)
+
+
+@functools.cache
+def _parsed_imports(checkout: Path, path: Path, mtime_ns: int, size: int) -> frozenset[str]:
+    relative = path.relative_to(checkout)
     roots = [Path(root).parts for root in PACKAGE_ROOTS.values()]
     skip = next((len(root) for root in roots if relative.parts[: len(root)] == root), 0)
     package = relative.parts[skip:-1]
@@ -63,7 +81,7 @@ def _imports(path: Path) -> set[str]:
                 name = node.module or ""
             found.add(name)
             found.update(f"{name}.{alias.name}" for alias in node.names)
-    return found
+    return frozenset(found)
 
 
 def closure(test_paths: list[str]) -> set[str]:
