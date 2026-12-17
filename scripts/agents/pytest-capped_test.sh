@@ -17,9 +17,13 @@ if [[ $* == "-n true" ]]; then
 	[[ -z ${FAKE_NO_SUDO:-} ]]
 	exit
 fi
+if [[ ${2:-} == systemctl ]]; then
+	printf "%s\n" "${@:3}" >>"$FAKE_SUDO_LOG.systemctl"
+	exit 0
+fi
 printf '%s\n' "$@" >"$FAKE_SUDO_LOG"
 pairs=("PATH=$PATH")
-while [[ $1 != -- ]]; do
+while [[ $# -gt 0 && $1 != -- ]]; do
 	if [[ $1 == -E ]]; then
 		pairs+=("$2")
 		[[ $2 == RUN_CAPPED_ENVFILE=* ]] && stat -c %a "${2#*=}" >"$FAKE_SUDO_LOG.mode"
@@ -71,7 +75,7 @@ env() {
 export -f env
 chmod +x "$work/bin/sudo" "$work/bin/uv"
 printf 'low 0\noom_kill 0\n' >"$work/events-clean"
-printf 'low 0\noom_kill 2\n' >"$work/events-killed"
+printf 'low 0\nmax 3\noom 1\noom_kill 2\n' >"$work/events-killed"
 
 fail() {
 	echo "FAIL: $1" >&2
@@ -132,7 +136,7 @@ run 0 events-killed tests/a_test.py
 [[ $got -ne 0 ]] || fail "oom with status 0 exits 0"
 run 137 events-killed tests/a_test.py
 [[ $got -eq 137 ]] || fail "oom: exit $got, want 137"
-grep -qF 'killed for memory (cap 4G)' "$work/out" || fail "OOM message missing"
+grep -qF 'killed for memory: it passed its own cap of 4G' "$work/out" || fail "OOM message missing"
 [[ $(oom_lines) -eq 1 ]] || fail "OOM message not one line"
 
 # Without sudo: a warning, no cap, plain pytest.
