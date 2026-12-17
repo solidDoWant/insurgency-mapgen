@@ -1274,6 +1274,13 @@ def route_ahead(centers: jax.Array, count: jax.Array, route: jax.Array, index: j
     point after the bot's own area, searched from `index` on (`route_index`), whose area is another; the last point
     of the window (`ROUTE_WINDOW`) when the window ends in the bot's area. A bot in none of the reachable areas
     (`_reachable`) gets the first point after the area of `index`."""
+    return _route_ahead_at(centers, count, route, index, position)[1]
+
+
+def _route_ahead_at(
+    centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, position: jax.Array
+) -> tuple[Any, Any]:
+    """`route_ahead` with the point's index into `route`."""
     here = _area_of(centers, count, position)
     order, points, areas = _route_window(centers, count, route, index)
     inside = _reachable(order, areas, index) & (areas == here)
@@ -1283,7 +1290,8 @@ def route_ahead(centers: jax.Array, count: jax.Array, route: jax.Array, index: j
     start = jnp.argmax(order >= index)
     anchor = jnp.where(jnp.any(inside), jnp.argmax(inside), start)
     onward = (order > order[anchor]) & (areas != areas[anchor])
-    return jnp.where(jnp.any(onward), points[jnp.argmax(onward)], points[-1])
+    at = jnp.where(jnp.any(onward), jnp.argmax(onward), order.shape[0] - 1)
+    return order[at], points[at]
 
 
 def _walk(
@@ -1823,9 +1831,14 @@ def _lookahead(state: Level0State) -> jax.Array:
     position = state.motors.position[LEARNER]
     if state.route_order is None or state.route_at is None:
         return level0io.lookahead_input(position, position, jnp.bool_(False))
-    point, has_next = route_lookahead(
-        episode_centers(state), state.area_count, state.route, state.route_at, state.order.move_point
-    )
+    centers, count, move_point = episode_centers(state), state.area_count, state.order.move_point
+    at, point = _route_ahead_at(centers, count, state.route, state.route_at, move_point)
+    has_next = _area_of(centers, count, point) != _area_of(centers, count, move_point)
+    # The order ends at the end of the goal's route segment (`_short_of_goal`), or at the goal itself in the goal's
+    # area (`_route_ordered`): no point lies past either.
+    point, last = _short_of_goal(state, at, point)
+    ended = jnp.all(move_point == state.route[_goal_end(state)]) | jnp.all(move_point == state.goal)
+    has_next = (has_next | last) & ~ended
     return level0io.lookahead_input(position, point, has_next & state.route_order)
 
 
@@ -2959,7 +2972,12 @@ def _play_step(  # noqa: PLR0915
             lambda a, b: jnp.stack([a, b]), learner._replace(landing=None), target._replace(landing=None)
         ),
         progress=progress,
-        order=_route_ordered(state, progress, route_at, learner.position),
+        order=_route_ordered(
+            state._replace(goal=follow.goal, follow_up=follow.follow_up, leg_distance=follow.leg_distance),
+            progress,
+            route_at,
+            learner.position,
+        ),
         route_at=route_at,
         target_next=target_next,
         history=history,
@@ -3772,19 +3790,43 @@ def _with_placed_defaults(state: Level0State, config: Level0Config) -> Level0Sta
     )
 
 
+def _goal_end(state: Level0State) -> Any:
+    """The index into the route (one episode) of the point that ends the route segment the current order's goal
+    lies on, as `_route_point` placed the goal: the goal distance along the route, or the first leg's distance while a
+    follow-up is still to come."""
+    distance = jnp.minimum(goal_distance(state), state.route_arc[-1])
+    if state.follow_up is not None:
+        distance = jnp.where(state.follow_up != FOLLOW_NONE, state.leg_distance, distance)
+    arc = state.route_arc
+    d = jnp.clip(distance, 0.0, arc[-1])
+    return jnp.clip(jnp.searchsorted(arc, d, side="right", method="compare_all"), 1, state.route.shape[0] - 1)
+
+
+def _short_of_goal(state: Level0State, index: Any, point: Any) -> tuple[Any, Any]:
+    """`point`, the route point `index`, or the route point that ends the goal's segment (`_goal_end`) when `index`
+    lies past it, and whether the point is that end. The order is a destination order: the bot does not see the goal,
+    so a move point further on would lead a bot that cuts toward it past a goal at a bend. The order stops at the end
+    of the goal's segment, not at the goal itself: a goal on a drop or a ladder lies in the air between two floors,
+    and the bot passes it on its way down to, or up to, the end of the segment."""
+    end = _goal_end(state)
+    return jnp.where(index >= end, state.route[end], point), index >= end
+
+
 def _route_ordered(state: Level0State, progress: Any, route_at: Any, position: Any) -> Any:
     """One episode's order, when the episode issues its order along the route (`route_order`), with its move point
     in the route's next area after the one the bot at `position` stands in (`route_ahead`, searched from the route
-    place `route_at`), else as it is. The point moves on as soon as the bot enters that area, not when it comes
-    within `REACHED` of a centre: a bot steered to each centre in turn would brake at every one, and one heading for
-    the foot area's centre would not face the ladder it is to mount. The search does not start at the waypoint
-    `progress`: on a route into a dead end and back, the waypoint at the start's centre is already in the dead end, and
-    a search from it would find the start area's later visit and skip the dead end, where the goal can lie."""
+    place `route_at`, and no further than the end of the goal's segment, `_short_of_goal`), else as it is. The
+    point moves on as soon as the bot enters that area, not when it comes within `REACHED` of a centre: a bot steered
+    to each centre in turn would brake at every one, and one heading for the foot area's centre would not face the
+    ladder it is to mount. The search does not start at the waypoint `progress`: on a route into a dead end and back,
+    the waypoint at the start's centre is already in the dead end, and a search from it would find the start area's
+    later visit and skip the dead end, where the goal can lie."""
     if state.route_order is None:
         return state.order
     index = progress if route_at is None else route_at
-    ahead = route_ahead(episode_centers(state), state.area_count, state.route, index, position)
     centers = episode_centers(state)
+    at, ahead = _route_ahead_at(centers, state.area_count, state.route, index, position)
+    ahead, _ = _short_of_goal(state, at, ahead)
     # In the area that holds the goal the point is the goal: a route that turns back there (a ladder's top and the
     # way down again) would otherwise point away from the goal as soon as the bot enters the area.
     # A goal out of vertical reach of the bot's floor is not one the bot can walk to from here.
@@ -3890,10 +3932,14 @@ MOUNT_COSINE: Final = 0.5
 
 
 def ladder_faces(state: Level0State, here: jax.Array, far: jax.Array, centers: jax.Array) -> jax.Array:
+    """`ladder_face_directions` on one episode's map."""
+    return ladder_face_directions(state.bounds[state.map_id], here, far, centers)
+
+
+def ladder_face_directions(bounds: jax.Array, here: jax.Array, far: jax.Array, centers: jax.Array) -> jax.Array:
     """The horizontal unit direction into the face of each ladder of area `here` (its neighbour slots `far`): the
     axis along which the two areas' rectangles are apart (the nav ladder's face is on that border), pointing to the
     far area. An area without a rectangle, or a zero gap on both axes, falls back to the centre-to-centre direction."""
-    bounds = state.bounds[state.map_id]
     src, dst = bounds[here][None, :], bounds[jnp.maximum(far, 0)]
     gap_x = jnp.maximum(src[:, 0] - dst[:, 2], dst[:, 0] - src[:, 2])
     gap_y = jnp.maximum(src[:, 1] - dst[:, 3], dst[:, 1] - src[:, 3])
@@ -3914,6 +3960,19 @@ def ladder_faces(state: Level0State, here: jax.Array, far: jax.Array, centers: j
     return out
 
 
+class EpisodeLadders(NamedTuple):
+    """The ladders of one map as `climb_on_ladders` reads them: `ends` A x D x 2 x 3 (each area's ladder slots:
+    foot and top, NaN for an unused slot), `links` A x D (the area at each slot's other end), `bounds` A x 4,
+    `centers` A x 3, `area_count` (the areas in use) and `dt` (the step in seconds)."""
+
+    ends: jax.Array
+    links: jax.Array
+    bounds: jax.Array
+    centers: jax.Array
+    area_count: jax.Array
+    dt: Any
+
+
 def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
     state: Level0State,
     positions: jax.Array,
@@ -3922,8 +3981,30 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
     ahead: jax.Array,
     crouched: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """One episode's bots (2 x 3 `positions`, where the mover put them this step) with the ladders applied, and
-    their new `climb_link` and `climb_time`.
+    """`climb_on_ladders` on one episode's ladders and its two bots' `climb_link` and `climb_time`."""
+    ladders = EpisodeLadders(
+        state.ladder_ends[state.map_id],
+        state.links[state.map_id],
+        state.bounds[state.map_id],
+        episode_centers(state),
+        state.area_count,
+        state.dt,
+    )
+    return climb_on_ladders(ladders, positions, heading, going, ahead, crouched, state.climb_link, state.climb_time)
+
+
+def climb_on_ladders(  # noqa: PLR0917 - mapped over the bots by position
+    state: EpisodeLadders,
+    positions: jax.Array,
+    heading: jax.Array,
+    going: jax.Array,
+    ahead: jax.Array,
+    crouched: jax.Array,
+    climb_link: jax.Array,
+    climb_time: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """The bots (N x 3 `positions`, where the mover put them this step) with the ladders of one map (`state`)
+    applied, and their new `climb_link` and `climb_time`.
 
     A bot not on a ladder mounts a ladder link of its area when it is within `LADDER_REACH` of the link's foot (in
     x and y, and less than a stair step above or below it), its route takes it (`ahead`, the point of its route
@@ -3933,10 +4014,10 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
     stands at the foot for the mount time, moves straight up or down at `LADDER_SPEED`, stands at the far end
     for the dismount time, and steps off there: the next step the motor moves it from the far end. The step it
     steps off counts the time it has been on the ladder."""
-    ends = state.ladder_ends[state.map_id]  # A x D x 2 x 3
-    links = state.links[state.map_id]
+    ends = state.ends  # A x D x 2 x 3
+    links = state.links
     degree = links.shape[1]
-    centers, count = episode_centers(state), state.area_count
+    centers, count = state.centers, state.area_count
     flat_ends = ends.reshape(-1, 2, 3)
 
     def one(  # noqa: PLR0917 - mapped over the bots by position
@@ -3955,7 +4036,7 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
         # The ladder's far area: its route takes it there and it moves into the ladder, on the near side of the
         # foot, as the game mounts it. Where the move point's nearest area lies does not matter.
         far = links[here]
-        face = ladder_faces(state, here, far, centers)
+        face = ladder_face_directions(state.bounds, here, far, centers)
         heading_xy = (point - position)[:2]
         along = face @ heading_xy
         facing = along >= MOUNT_COSINE * jnp.linalg.norm(heading_xy)
@@ -3978,7 +4059,7 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
         return new_position, jnp.where(off, -1, link).astype(jnp.int32), steps
 
     result: tuple[jax.Array, jax.Array, jax.Array] = jax.vmap(one)(
-        positions, heading, going, state.climb_link, state.climb_time, ahead, crouched
+        positions, heading, going, climb_link, climb_time, ahead, crouched
     )
     return result
 

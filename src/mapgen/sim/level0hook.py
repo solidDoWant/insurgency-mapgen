@@ -58,9 +58,11 @@ from mapgen.sim.jaxmotor import (
 from mapgen.sim.level0env import (
     DEFAULT_RAY_STEP,
     WEAPON_HALF_WIDTH,
+    EpisodeLadders,
     _with_crouch,
     _with_lean,
     _with_weapon_lowering,
+    climb_on_ladders,
     eye_height,
     is_crouched,
     leaned_points,
@@ -547,6 +549,7 @@ class Level0Hook:
             (jnp.bool_(False), jnp.zeros(3, jnp.float32), jnp.int32(-1)) if self.pickups else None,
         )
         one_queue = order_queue(idle, self.latency)
+        self._ladders = _ladder_tables(batch)
         # What a respawned bot starts from again: a fresh motor (at its new place), carry and order queue.
         # On the device, so they are inputs of the tick and not constants of its trace.
         self._fresh = jax.tree.map(
@@ -557,6 +560,9 @@ class Level0Hook:
             "carry": _stack(self.carry, rounds, len(players)),
             "queue": _stack(one_queue, rounds, len(players)),
             "velocity": np.zeros((rounds, len(players), 3), np.float32),
+            # The ladder each bot is on (an index into the ladder tables' slots, -1 for none) and its steps on it.
+            "climb_link": np.full((rounds, len(players)), -1, np.int32),
+            "climb_time": np.zeros((rounds, len(players)), np.int32),
             "respawns": np.asarray(batch.state["respawns"])[:, players].copy(),
         }
         leaves, self._tree = jax.tree_util.tree_flatten(tree)
@@ -654,7 +660,20 @@ class Level0Hook:
         target = jnp.where(live[:, None], moved.position, positions[p])
         crouched = _crouched(moved, intents)
         new_position = self._hull_move(batch, positions[p], target, crouched)
-        moved = moved._replace(position=new_position)
+        # Level 0's own ladder rules (`climb_on_ladders`): the bot mounts, climbs and leaves a ladder as there.
+        climbed, climb_link, climb_time = self._climb(
+            batch,
+            new_position,
+            intents,
+            walk_to,
+            has_walk,
+            orders,
+            crouched,
+            live,
+            mine["climb_link"],
+            mine["climb_time"],
+        )
+        moved = moved._replace(position=climbed)
         # A lowered weapon fires no round, as in level 0's own environment.
         lowered = jnp.zeros(p.shape[0], jnp.bool_)
         if moved.weapon_ready_at is not None:
@@ -665,7 +684,8 @@ class Level0Hook:
         view = core["view"].at[p].set(jnp.stack([moved.yaw, moved.pitch], axis=-1))
         core = {
             **self._land(core, positions[p, 2] - new_position[:, 2], live),
-            "positions": positions.at[p].set(new_position),
+            "positions": positions.at[p].set(climbed),
+            "climbing": core["climbing"].at[p].set(climb_link >= 0),
             "shot_from": positions.at[p].set(shot),
             "fire_hold": hold,
             "view": view,
@@ -673,11 +693,46 @@ class Level0Hook:
             "sight_hidden": self._hidden(batch, core, head_from, moved),
         }
         core, rest = self._requests(core, rest, intents, live, tick)
-        velocity = jnp.where(live[:, None], (new_position - positions[p]) / TICK, 0.0)
-        tree = {"motor": moved, "carry": carry, "queue": queue, "velocity": velocity, "respawns": core["respawns"][p]}
+        velocity = jnp.where(live[:, None], (climbed - positions[p]) / TICK, 0.0)
+        tree = {
+            "motor": moved,
+            "carry": carry,
+            "queue": queue,
+            "velocity": velocity,
+            "climb_link": climb_link,
+            "climb_time": climb_time,
+            "respawns": core["respawns"][p],
+        }
         leaves = jax.tree_util.tree_leaves(tree)
         out = {**rest, **dict(zip(names, leaves, strict=True))}
         return core, {**out, **{k: own[k] for k in PICKUP_LEAVES if k in own}}
+
+    def _climb(  # noqa: PLR0917 - the pieces of one bot's step
+        self,
+        batch: JaxBatch,
+        positions: Any,
+        intents: IntentArrays,
+        walk_to: Any,
+        has_walk: Any,
+        orders: Order,
+        crouched: Any,
+        live: Any,
+        link: Any,
+        time: Any,
+    ) -> tuple[Any, Any, Any]:
+        """The learners' positions with the ladders applied, and their `climb_link` and `climb_time`: level 0's
+        `climb_on_ladders`, fed the point each bot heads for and the point its order's route takes it to."""
+        if self._ladders is None:
+            return positions, link, time
+        heading = jnp.where(intents.has_move_point[:, None], intents.move_point, walk_to)
+        going = intents.has_move_point | has_walk
+        ids = self.policies._ids
+        hit = (ids[None, :] == orders.move_to[:, None]) & (orders.move_to[:, None] >= 0)
+        ahead = jnp.where(hit.any(axis=-1)[:, None], batch._centers[jnp.argmax(hit, axis=-1)], positions)
+        new, new_link, new_time = climb_on_ladders(
+            self._ladders, positions, heading, going, ahead, crouched, jnp.where(live, link, -1), time
+        )
+        return jnp.where(live[:, None], new, positions), new_link, new_time
 
     def _orders(self, state: Any, own: State) -> Order:
         """The learners' orders this tick: level 1's intents, and with `pickups` its pickup orders."""
@@ -796,6 +851,8 @@ class Level0Hook:
 
         return {
             **mine,
+            "climb_link": jnp.where(back, -1, mine["climb_link"]),
+            "climb_time": jnp.where(back, 0, mine["climb_time"]),
             "motor": jax.tree.map(renew, motor0, mine["motor"]),
             "carry": jax.tree.map(renew, carry0, mine["carry"]),
             "queue": jax.tree.map(renew, queue0, mine["queue"]),
@@ -845,6 +902,31 @@ class _Same:
 
     def __hash__(self) -> int:
         return id(self.held)
+
+
+def _ladder_tables(batch: JaxBatch) -> EpisodeLadders | None:
+    """The batch's ladder edges as level 0 reads them (`EpisodeLadders`): per area, a slot for each ladder edge
+    that starts there, with the edge's foot and top and the area at its other end. `None` on a map with no ladder."""
+    ladder = np.asarray(batch._ladder)
+    if not ladder.any():
+        return None
+    source, target = np.asarray(batch._source)[ladder], np.asarray(batch._target)[ladder]
+    points = np.asarray(batch._points)[ladder][:, 1:3]
+    areas = np.asarray(batch._centers).shape[0]
+    order = np.argsort(source, kind="stable")
+    source, target, points = source[order], target[order], points[order]
+    slot = np.arange(len(source)) - np.searchsorted(source, source)
+    ends = np.full((areas, int(slot.max()) + 1, 2, 3), np.nan, np.float32)
+    links = np.full(ends.shape[:2], -1, np.int32)
+    ends[source, slot], links[source, slot] = points, target
+    return EpisodeLadders(
+        jnp.asarray(ends),
+        jnp.asarray(links),
+        jnp.asarray(batch._rects),
+        jnp.asarray(batch._centers),
+        jnp.int32(areas),
+        jnp.float32(TICK),
+    )
 
 
 def _crouched(moved: MotorState, intents: IntentArrays) -> Any:

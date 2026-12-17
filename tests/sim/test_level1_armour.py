@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import fingerprint
-from mapgen.sim.armour import armour_factor
+from mapgen.sim.armour import group_factor
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.kitreport import KIT_REPORT_WIDTH, kit_stats
@@ -20,7 +20,7 @@ from mapgen.sim.trainer import TrainerError
 from tests.sim.test_level1_combat import _forget, _look
 from tests.sim.test_level1env import _region_map, _tables
 
-FACTORS = [armour_factor(item) for item in ARMOUR_ITEMS]
+FACTORS = [group_factor(item, "chest") for item in ARMOUR_ITEMS]
 
 pytestmark = pytest.mark.xdist_group("heavy-sim-files")
 
@@ -99,7 +99,8 @@ def test_a_heavier_class_takes_less_damage() -> None:
         env = _env(opponents="shooting", bullet_damage=True)
         _worn(env)[:] = armour
         engagement = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
-        engagement["armour_factor"] = np.full(np.shape(engagement["armour_factor"]), FACTORS[armour], np.float32)
+        shape = np.shape(engagement["armour_groups"])
+        engagement["armour_groups"] = np.full(shape, FACTORS[armour], np.float32)
         env.play(None, seconds=6.0)
         health = np.asarray(env.batch.state["health"])[:, env.batch.team == LEARNER_TEAM]
         return float((100.0 - health).sum())
