@@ -13,6 +13,8 @@ import tempfile
 import time
 import unittest
 
+from tests import compile_budget
+
 SCRIPT = pathlib.Path(__file__).resolve().parent / "memory-gate.sh"
 
 # Each fake stage logs its start and end with a timestamp-free counter, so the order is exact.
@@ -446,13 +448,22 @@ class ColdPlan(unittest.TestCase):
         ).stdout.strip()
 
     def launch(
-        self, label: str, saved: str | None, command: list[str] | None = None, nap: str = "1", expected: int = 100
+        self,
+        label: str,
+        saved: str | None,
+        command: list[str] | None = None,
+        nap: str = "1",
+        expected: int = 100,
+        stats: tuple[int, int] | None = None,
     ) -> subprocess.Popen[str]:
         """A stage of `expected` MiB (the budget is 800 MiB) whose JAX cache saved commit `saved` (None: no commit)."""
         cache = self.dir / f"jax-{label}"
         (cache / "compile-misses").mkdir(parents=True, exist_ok=True)
         if saved is not None:
             (cache / "compile-misses" / f"{label}.commit").write_text(saved + "\n")
+        if stats is not None:
+            # The writer the test run uses, so the gate's parsing is checked against the real format.
+            compile_budget.save_stats(cache / "compile-misses" / f"{label}.stats.json", stats[0], stats[1])
         env = {
             **os.environ,
             "MEMORY_GATE_DIR": str(self.dir / "gate"),
@@ -499,10 +510,36 @@ class ColdPlan(unittest.TestCase):
         self.assertEqual(self.most_at_once(), 3)
         self.assertFalse(any("cold JAX cache" in e for e in errs), errs)
 
-    def test_a_simulator_change_since_the_saved_commit_makes_the_cache_cold(self) -> None:
+    def test_a_simulator_change_with_no_saved_counts_makes_the_cache_cold(self) -> None:
         errs = self.run_all([self.launch(label, self.before_sim_change) for label in ("sim", "sim-2", "sim-3")])
         self.assertEqual(self.most_at_once(), 2)
-        self.assertIn("src/mapgen/sim or uv.lock changed since its cache's commit", errs[0])
+        self.assertIn("no cache counts are saved", errs[0])
+
+    def test_a_simulator_change_after_a_mostly_warm_run_keeps_the_cache_warm(self) -> None:
+        # 25 of 100 programs missed is the limit: not over it.
+        errs = self.run_all(
+            [self.launch(label, self.before_sim_change, stats=(75, 25)) for label in ("sim", "sim-2", "sim-3")]
+        )
+        self.assertEqual(self.most_at_once(), 3)
+        self.assertFalse(any("cold JAX cache" in e for e in errs), errs)
+
+    def test_a_simulator_change_after_a_run_that_missed_most_programs_makes_the_cache_cold(self) -> None:
+        # 26 of 100 is one over the limit.
+        errs = self.run_all(
+            [self.launch(label, self.before_sim_change, stats=(74, 26)) for label in ("sim", "sim-2", "sim-3")]
+        )
+        self.assertEqual(self.most_at_once(), 2)
+        self.assertIn("its last run missed 26 of 100 programs", errs[0])
+
+    def test_a_lock_file_change_makes_the_cache_cold_whatever_the_last_run_did(self) -> None:
+        git = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        before = self.head()
+        (self.repo / "uv.lock").write_text("jax 2\n")
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-qm", "lock"], check=True)
+        errs = self.run_all([self.launch(label, before, stats=(100, 0)) for label in ("sim", "sim-2", "sim-3")])
+        self.assertEqual(self.most_at_once(), 2)
+        self.assertIn("uv.lock changed since its cache's commit", errs[0])
 
     def test_a_change_outside_the_simulator_keeps_the_cache_warm(self) -> None:
         self.run_all([self.launch(label, self.before_docs_change) for label in ("sim", "sim-2", "sim-3")])

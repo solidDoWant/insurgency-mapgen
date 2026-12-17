@@ -64,6 +64,11 @@ def commit_path(cache_dir: str, stage: str) -> Path:
     return Path(cache_dir) / "compile-misses" / f"{stage}.commit"
 
 
+def stats_path(cache_dir: str, stage: str) -> Path:
+    """The run's persistent-cache hits and misses; scripts/ci/memory-gate.sh reads it to judge the cache."""
+    return Path(cache_dir) / "compile-misses" / f"{stage}.stats.json"
+
+
 # A change to one of these can change which programs a test compiles.
 _COMPILE_RELEVANT_PREFIXES = ("src/", "tests/", "packages/")
 _COMPILE_RELEVANT_FILES = ("pyproject.toml", "uv.lock")
@@ -131,6 +136,7 @@ def save_baseline(path: Path, seconds: dict[str, float]) -> None:
 # State of this process: compile seconds per test (an xdist worker's own, then every worker's on the controller).
 _seconds: dict[str, float] = {}
 _counts: dict[str, int] = {}
+_hits = 0
 _current_test = ""
 _failures: list[str] = []
 _notes: list[str] = []
@@ -148,6 +154,20 @@ def record_miss() -> None:
         _counts[_current_test] = _counts.get(_current_test, 0) + 1
 
 
+def record_hit() -> None:
+    """Count a program loaded from the persistent cache, in the same scope as `record_miss`."""
+    global _hits  # noqa: PLW0603
+    if _current_test:
+        _hits += 1
+
+
+def save_stats(path: Path, hits: int, misses: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps({"hits": hits, "misses": misses}, sort_keys=True) + "\n")
+    temporary.replace(path)
+
+
 def pytest_runtest_setup(item: pytest.Item) -> None:
     global _current_test  # noqa: PLW0603
     _current_test = item.nodeid
@@ -158,6 +178,8 @@ def pytest_testnodedown(node: object, error: object) -> None:
     output = getattr(node, "workeroutput", {})
     merge_seconds(_seconds, output.get("test_compile_seconds", {}))
     merge_counts(_counts, output.get("test_compile_counts", {}))
+    global _hits  # noqa: PLW0603
+    _hits += int(output.get("test_cache_hits", 0))
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
@@ -166,6 +188,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if hasattr(session.config, "workeroutput"):
         session.config.workeroutput["test_compile_seconds"] = dict(_seconds)
         session.config.workeroutput["test_compile_counts"] = dict(_counts)
+        session.config.workeroutput["test_cache_hits"] = _hits
         return
     cache_dir = os.environ.get("JAX_COMPILATION_CACHE_DIR")
     stage = os.environ.get("MAPGEN_STAGE_LABEL")
@@ -182,6 +205,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
             else:
                 _notes.append(f"JAX compile budget skipped: {reason}")
     save_baseline(path, {test: float(count) for test, count in _counts.items()})
+    save_stats(stats_path(cache_dir, stage), _hits, sum(_counts.values()))
     commit_path(cache_dir, stage).write_text(head_commit() + "\n")
     if _failures and exitstatus == 0:
         session.exitstatus = 1
