@@ -352,3 +352,44 @@ def test_a_field_one_stage_leaves_off_is_named_when_the_stages_cannot_mix() -> N
     own = Source(_config(AIM_WEIGHTS, orders=True))
     with pytest.raises(ValueError, match="placed_side"):
         mix_episodes(own, [Bare(_config(MOVEMENT_WEIGHTS, orders=True))], 0.25, jax.random.key(3))
+
+
+def _plays_its_maps(state: Level0State, maps: tuple[Any, ...]) -> bool:
+    """Whether the batch's map tables hold `maps` in order and each episode's route starts on an area centre of
+    the map its `map_id` names."""
+    centers = np.asarray(state.centers)
+    held = all(np.allclose(centers[i][: len(m.centers)], np.asarray(m.centers, np.float32)) for i, m in enumerate(maps))
+    starts = np.asarray(state.route)[:, 0]
+    ids = np.asarray(state.map_id)
+    return held and all(
+        np.isclose(np.asarray(maps[m].centers, np.float32), start, atol=1e-3).all(axis=1).any()
+        for m, start in zip(ids, starts, strict=True)
+    )
+
+
+@pytest.mark.parametrize("split", [2, 3])
+def test_stages_that_play_different_maps_each_play_their_own_in_a_mixed_batch(split: int) -> None:
+    # Movement plays its own region set (with ladder training, more regions than the later stages): the mixed
+    # batch holds both stages' maps, and every episode reads the maps it was drawn on.
+    maps = tuple(Level0Config().maps())
+    assert len(maps) >= 2 + split
+    own = Source(_config(AIM_WEIGHTS, fixed_maps=maps[:2]))
+    movement = Source(_config(MOVEMENT_WEIGHTS, fixed_maps=maps[2 : 2 + split]))
+    state, _, _ = mix_episodes(own, [movement], 0.5, jax.random.key(3))
+    assert state.visible.shape[0] == state.centers.shape[0] == 2 + split
+    map_ids = np.asarray(state.map_id).tolist()
+    assert all(0 <= m < 2 for m in map_ids[:4])
+    assert all(2 <= m < 2 + split for m in map_ids[4:])
+    assert _plays_its_maps(state, maps[: 2 + split])
+    # The joined tables are reused while the stages' tables stay the same.
+    again, _, _ = mix_episodes(own, [movement], 0.5, jax.random.key(4))
+    assert again.visible is state.visible
+
+
+def test_stages_that_play_the_same_maps_keep_one_copy_of_the_tables() -> None:
+    own = Source(_config(AIM_WEIGHTS))
+    movement = Source(_config(MOVEMENT_WEIGHTS, seconds=3.0))
+    maps = tuple(own.config.maps())
+    state, _, _ = mix_episodes(own, [movement], 0.25, jax.random.key(3))
+    assert state.visible.shape[0] == len(maps)
+    assert _plays_its_maps(state, maps)

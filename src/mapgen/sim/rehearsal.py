@@ -12,6 +12,12 @@ steps of each episode). When every part has the same length, the batch is the sa
 With the trainer's `rehearsal_own_lengths` switch, each run of parts of one length is rolled out on its own, for
 its own steps (`rollout_parts`), so a short stage's episodes do not play the long stage's extra steps. The update
 still sees one batch of the longest part's steps, with the steps after each episode's end counting for nothing.
+
+The stages need not play the same maps: the movement stage plays smaller regions than the later stages, and with
+ladder training more of them. When the parts' map tables differ, the batch holds each distinct set of tables once,
+one after the other along the map axis, and each episode's `map_id` is moved to its own maps there
+(`_shared_maps`). Each part has drawn its maps from its own tables before the mix, and a rollout draws no new maps,
+so an episode only ever reads its own stage's maps.
 """
 
 from __future__ import annotations
@@ -138,6 +144,51 @@ def _layout(table: Any) -> tuple[Any, tuple[tuple[int, ...], ...]]:
     return structure, tuple(tuple(jnp.shape(leaf)) for leaf in leaves)
 
 
+# The last joined tables (`_shared_maps`): the inputs, kept so that their ids stay theirs, and the joined tables. A
+# stage draws its mix from the same cached tables (`level0tables.map_tables`) every iteration, so they are joined
+# once per stage, and only one joined copy is ever held.
+_JOINED: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+
+def _per_map(states: Sequence[Level0State], name: str) -> bool:
+    """Whether the table `name` has one entry per map: the ladder ends are a one-value placeholder without ladder
+    training, the same in every part."""
+    return name != "ladder_ends" or any(jnp.ndim(s.ladder_ends) > 1 for s in states)
+
+
+def _shared_maps(states: Sequence[Level0State]) -> tuple[dict[str, Any], list[int]]:
+    """The map tables of the mixed batch and, for each part, where its maps start in them.
+
+    Parts that hold the same tables (the same cached arrays) share them; distinct sets are joined along the map axis
+    in the order they first appear. When every part holds the same tables, they are the batch's unchanged."""
+    fields = [n for n in level0env.TABLE_FIELDS if _per_map(states, n)]
+    sets: list[Level0State] = []
+    offsets: list[int] = []
+    for state in states:
+        index = next(
+            (i for i, kept in enumerate(sets) if all(getattr(state, n) is getattr(kept, n) for n in fields)), None
+        )
+        if index is None:
+            index = len(sets)
+            sets.append(state)
+        offsets.append(sum(int(jnp.shape(s.centers)[0]) for s in sets[:index]))
+    first = {n: getattr(states[0], n) for n in level0env.TABLE_FIELDS}
+    if len(sets) == 1:
+        return first, offsets
+    for name in fields:
+        if len({tuple(jnp.shape(getattr(s, name)))[1:] for s in sets}) != 1:
+            raise ValueError(f"the stages' map tables do not stack (the shapes of {name} differ beyond the maps)")
+    inputs = tuple(getattr(s, n) for s in sets for n in fields)
+    traced = any(isinstance(leaf, jax.core.Tracer) for leaf in inputs)
+    kept = _JOINED[0][0] if _JOINED else ()
+    if not traced and len(kept) == len(inputs) and all(a is b for a, b in zip(kept, inputs, strict=True)):
+        return _JOINED[0][1], offsets
+    joined = {**first, **{n: jnp.concatenate([getattr(s, n) for s in sets]) for n in fields}}
+    if not traced:
+        _JOINED[:] = [(inputs, joined)]
+    return joined, offsets
+
+
 def mix_episodes(
     own: EpisodeSource, earlier: Sequence[EpisodeSource], share: float, key: jax.Array
 ) -> tuple[Level0State, Observation, int | None]:
@@ -177,15 +228,19 @@ def mix_episodes(
         for source, c, n, k in zip(sources, configs, sizes, keys, strict=True)
     ]
     states = [p[0] for p in parts]
-    for name in level0env.SHARED_FIELDS:  # the stages must play the same maps: their tables are shared
+    for name in level0env.SHARED_FIELDS:  # the tables that are not per map are the same for every stage
+        if name in level0env.TABLE_FIELDS:
+            continue
         # A table a setting leaves off is None in every stage that leaves it off.
         # A table can be a pytree (the gun tables), so compare its structure and the shape of every leaf.
         shapes = {_layout(getattr(s, name)) for s in states}
         if len(shapes) != 1:
-            raise ValueError(f"the stages do not play the same maps (the shapes of {name} differ)")
+            raise ValueError(f"the stages do not share their tables (the shapes of {name} differ)")
     for name in Level0State._fields:  # a per-episode field that is None in one stage and an array in another
         if name not in level0env.SHARED_FIELDS and len({_layout(getattr(s, name))[0] for s in states}) != 1:
             raise ValueError(f"the stages do not draw the same fields (the structure of {name} differs)")
-    state = level0env.episode_leaves(lambda *leaves: jnp.concatenate(leaves), *states)
+    maps, offsets = _shared_maps(states)
+    states = [s._replace(map_id=s.map_id + offset) if offset else s for s, offset in zip(states, offsets, strict=True)]
+    state = level0env.episode_leaves(lambda *leaves: jnp.concatenate(leaves), *states)._replace(**maps)
     obs = _stack([p[1] for p in parts])
     return state, obs, None if all(c.steps == steps for c in configs) else steps
