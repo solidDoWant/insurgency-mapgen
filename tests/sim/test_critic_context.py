@@ -108,3 +108,33 @@ def test_the_aim_stage_starts_from_the_movement_checkpoint_when_the_run_has_no_c
     assert np.array_equal(
         np.asarray(state.params["params"]["Dense_0"]["kernel"]), np.asarray(kept["Dense_0"]["kernel"])
     )
+
+
+def _critic_kernel(params: object, depth: int) -> np.ndarray:
+    return np.asarray(params["params"][f"Dense_{depth + 2}"]["kernel"])  # type: ignore[index]
+
+
+@pytest.mark.parametrize("critic_context_in_checkpoint", [True, False])
+def test_the_critic_kernel_is_cut_or_zero_padded_to_the_receiving_network(
+    tmp_path: Path, critic_context_in_checkpoint: bool
+) -> None:
+    config = TrainConfig(hidden=8, rollout_episodes=2, exam_episodes=2, episode_seconds=1.0, seed=1)
+    source = Trainer(tmp_path / "source", config.model_copy(update={"critic_context": critic_context_in_checkpoint}))
+    target = Trainer(
+        tmp_path / "target", config.model_copy(update={"critic_context": not critic_context_in_checkpoint})
+    )
+    saved = source.state_bytes(source._initial())
+    before = _critic_kernel(source._initial().params, source.net.depth)
+    after = _critic_kernel(target.params_from_bytes(saved), target.net.depth)
+    rows = min(before.shape[0], after.shape[0])
+    assert before.shape[0] != after.shape[0]
+    assert after.shape[0] == before.shape[0] + (-1 if critic_context_in_checkpoint else 1) * CRITIC_CONTEXT_FEATURES
+    assert np.array_equal(after[:rows], before[:rows])
+    assert not after[rows:].any()
+
+
+def test_a_corrupt_checkpoint_raises_its_own_error(tmp_path: Path) -> None:
+    trainer = Trainer(tmp_path, TrainConfig(hidden=8, rollout_episodes=2, exam_episodes=2, episode_seconds=1.0))
+    with pytest.raises(Exception) as caught:  # noqa: PT011 - any error type but a layout refusal
+        trainer.params_from_bytes(b"\xc1not msgpack")
+    assert not isinstance(caught.value, TrainerError)

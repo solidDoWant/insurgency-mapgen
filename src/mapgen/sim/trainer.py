@@ -2060,12 +2060,12 @@ class Trainer:
 
     def _with_critic_inputs_of(self, template: Any, data: bytes) -> bytes:
         """`data` with the first layer of the critic resized to the rows this trainer's critic has."""
+        raw = serialization.msgpack_restore(data)  # a corrupt file raises its own error here
         try:
-            raw = serialization.msgpack_restore(data)
             layer = raw["params"]["params"][f"Dense_{self.net.depth + 2}"]
             kernel = np.asarray(layer["kernel"])
             want = np.shape(template["params"][f"Dense_{self.net.depth + 2}"]["kernel"])
-        except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+        except (KeyError, TypeError, AttributeError, IndexError):
             return data
         if kernel.ndim != 2 or kernel.shape[0] == want[0] or kernel.shape[1:] != want[1:]:
             return data
