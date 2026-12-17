@@ -58,15 +58,17 @@ stages:
   # which set the run's length; its files now free their compiled loops after each test, so its peak is about 2.7 GiB) and for `sim` and `unit`, 1 for the others, 2 for `solve`
   # (no JAX), 2 for `sim-pipeline` (each of its workers and the smoke test is a JAX process of about 0.9 GiB; with 2 workers the stage peaked at 4.9 GiB, with 4 workers at 10.1 GiB). `sim` and `sim-5` split the old `sim` files and run 1 worker each, so each part has about half its old peak. The aim is a peak under 6.5 GiB. A pull request
   # runs few tests per stage (the fast lane); its `run-pull-request` lines use 1 worker per split stage and a stage budget of 3584 MiB (MEMORY_STAGE_BUDGET_MIB), so one file that does not fit the 4 GiB pod fails with its name.
+  # There each split stage plans the measured peaks of the files it runs (tests/ci/file_peaks.py), and `unit`, `lint` and `docs` start at once with their plans counted (MEMORY_GATE_NOWAIT).
   lint:
     # ruff, mypy --strict, shellcheck, image references, tracking IDs.
     # mypy's cache sits beside uv's cache, so the golden cache of the last good
     # master run carries it and mypy only rechecks what changed. The stage prints how big and how old
     # that cache is (scripts/ci/mypy-cache-state.py): a cache a day of commits old rechecks most files.
     # A push run plans its memory in the memory gate (mypy peaks at about 1.1 GiB), so the stages beside it stay
-    # within the push pod; a pull request runs it at once, beside `unit`.
+    # within the push pod. A pull request starts it at once beside `unit` (MEMORY_GATE_NOWAIT), and the gate counts
+    # its plan, so the split stages wait for the memory it holds.
     run: ./scripts/ci/mypy-cache-state.py "$(uv cache dir)/mypy"; UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint MYPY_CACHE_DIR="$(uv cache dir)/mypy" ./scripts/ci/memory-gate.sh lint make lint
-    run-pull-request: ./scripts/ci/mypy-cache-state.py "$(uv cache dir)/mypy"; UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint MYPY_CACHE_DIR="$(uv cache dir)/mypy" make lint
+    run-pull-request: ./scripts/ci/mypy-cache-state.py "$(uv cache dir)/mypy"; MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_GATE_NOWAIT=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-lint MYPY_CACHE_DIR="$(uv cache dir)/mypy" ./scripts/ci/memory-gate.sh lint make lint
   unit:
     # pytest without the corpus tests and without the JAX simulator tests (the `sim` stage) and the solver property tests (the `solve` stage). One test may run 900 s (make test-py,
     # which names the test when it fails) and the stage 1800 s: hang guards, not gates; a normal run
@@ -89,7 +91,8 @@ stages:
     # 4.3 GB after, 4 workers).
     run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/unit" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 MAPGEN_SAVE_TEST_RESULTS=1 MAPGEN_MAX_PYTEST_WORKERS=2 ./scripts/ci/stage-memory.sh unit timeout -s INT -k 10 1800 ./scripts/ci/master-lane.sh unit ./scripts/ci/cached-tests.sh || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
     # A pull request runs the fast lane (scripts/ci/fast-lane.sh): only the tests that reach a changed file. Master runs every unit test file, minus the ones whose saved result still matches (scripts/ci/cached-tests.sh).
-    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit MAPGEN_COMPILE_BUDGET_PROGRAMS=10 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/unit" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 ./scripts/ci/stage-memory.sh unit timeout -s INT -k 10 1800 ./scripts/ci/fast-lane.sh unit make test-unit-py || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
+    # On a pull request it starts at once (MEMORY_GATE_NOWAIT), like `lint` and `docs`, and the split stages wait for what is left.
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_GATE_NOWAIT=1 MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-unit MAPGEN_COMPILE_BUDGET_PROGRAMS=10 JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/unit" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 ./scripts/ci/stage-memory.sh unit timeout -s INT -k 10 1800 ./scripts/ci/fast-lane.sh unit make test-unit-py || { rc=$?; [ "$rc" -ne 124 ] || echo "unit stage stopped after its hang guard of 1800 s" >&2; exit "$rc"; }
   sim:
     # The JAX simulator tests (tests/sim, the puppet brain tests and the generate tests that play the simulator), except the files of `sim-slow`, apart from
     # `unit` so that a change to a compiled JAX function, which misses the saved
@@ -456,8 +459,12 @@ stages:
     # must not queue behind or beside heavy stages more than the others do. A master run saves its rates when the gate passes.
     # A push run plans its memory (about 1.6 GiB) in the memory gate, without the thread budget of stage-memory.sh, which
     # would change the rates it measures.
+    # A pull request does not run it. In the 4-CPU pull request pod beside the other stages its rates were a fraction
+    # of the budgets (`level2_game` 1.6 to 3.1 against 11.2), so it failed most pull request runs, and its 1.4 to 1.9 GiB
+    # beside `unit` took the pod near its limit. Planned in the memory gate it could start only after `unit` and
+    # would add its 3 to 6 minutes to every run. Master still gates the budgets; `mapgen sim perf` measures a change locally.
     run: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-perf JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/perf" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PERF_ARGS="--history $(uv cache dir)/perf/history.json --save-history --out perf-report.json" ./scripts/ci/memory-gate.sh perf timeout -s INT -k 10 1800 make perf
-    run-pull-request: MAPGEN_HULL_LINK_WORKERS=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-perf JAX_COMPILATION_CACHE_DIR="$(uv cache dir)/jax/perf" JAX_COMPILATION_CACHE_MAX_SIZE=536870912 JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=0 JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES=0 MALLOC_ARENA_MAX=2 MALLOC_TRIM_THRESHOLD_=131072 PERF_ARGS="--history $(uv cache dir)/perf/history.json --out perf-report.json" timeout -s INT -k 10 1800 make perf
+    run-pull-request: echo "perf runs on master only; a pull request does not gate its rates"
     paths:
       - ".tekton/chart-push.yaml"
       - ".tekton/engine-check.yaml"
@@ -492,7 +499,8 @@ stages:
   docs:
     run: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check
     # The style report fails when the change adds violations to a human-facing page.
-    run-pull-request: UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-docs make docs-check && ./scripts/docs/style_report.sh origin/master
+    # A pull request starts it at once (MEMORY_GATE_NOWAIT) and the memory gate counts its plan, like `lint`.
+    run-pull-request: MEMORY_POD_LIMIT_MIB=4096 MEMORY_GATE_FIRST=unit MEMORY_GATE_PLAN=pull-request MEMORY_GATE_NOWAIT=1 UV_LINK_MODE=symlink UV_PROJECT_ENVIRONMENT=/tmp/venv-docs ./scripts/ci/memory-gate.sh docs sh -c 'make docs-check && ./scripts/docs/style_report.sh origin/master'
     paths:
       - "**/*.md"
       - "scripts/docs/**"

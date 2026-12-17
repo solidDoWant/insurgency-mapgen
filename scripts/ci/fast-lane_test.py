@@ -9,19 +9,21 @@ import unittest
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "fast-lane.sh"
 
-# Fakes for the tools the scripts call: `python3` answers the test selection, the cache filter and the
-# worker count; `uv` names the cache folder; `make` and `curl` report that they ran.
+# Fakes for the tools the scripts call: `python3` answers the test selection, the cache filter, the
+# worker count and the memory plan of the files; `uv` names the cache folder; `make` and `curl` report that they ran.
 FAKE_PYTHON = """\
 case "$*" in
   *select_tests*) printf '%s\\n' "$SELECTION" ;;
   *"result_cache filter"*) shift 4; if [ -z "$CACHED" ]; then printf "%s\\n" "$@"; fi ;;
   *"result_cache workers"*) echo 3 ;;
+  *"file_peaks plan"*) printf '%s' "$PEAK_PLAN" ;;
   *) echo "python3 $*" ;;
 esac
 """
 
 
 SHOW_ENV = ("sh", "-c", 'echo ENV $PYTEST_WORKERS $PYTEST_DIST "$TESTS"')
+SHOW_PLAN = ("sh", "-c", 'echo "PLAN ${MEMORY_EXPECTED_MIB:-none}"')
 
 
 def run(
@@ -32,9 +34,12 @@ def run(
     workers: str = "3",
     command: tuple[str, ...] = ("echo", "FULL-RAN"),
     plan: dict[str, str] | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ, SELECTION=selection, CACHED="1" if cached else "", PYTEST_WORKERS=workers)
-    env.pop("CI_SHARED_DIR", None)
+    for name in ("CI_SHARED_DIR", "MEMORY_GATE_PLAN", "MEMORY_EXPECTED_MIB", "PEAK_PLAN"):
+        env.pop(name, None)
+    env.update(extra_env or {})
     with tempfile.TemporaryDirectory() as tmp:
         if plan is not None:
             # The run's plan, as scripts/ci/prepare.sh leaves it in the shared folder.
@@ -118,6 +123,22 @@ class FastLane(unittest.TestCase):
     def test_a_stage_with_no_plan_file_selects_its_own_tests(self) -> None:
         result = run("sim-4", selection="tests/sim/test_b.py", plan={}, command=SHOW_ENV)
         self.assertIn("ENV 1 loadgroup tests/sim/test_b.py", result.stdout)
+
+    def test_a_pull_request_split_stage_plans_the_measured_peaks_of_its_files(self) -> None:
+        pr = {"MEMORY_GATE_PLAN": "pull-request", "PEAK_PLAN": "1152"}
+        result = run("sim-4", selection="tests/sim/test_a.py", extra_env=pr, command=SHOW_PLAN)
+        self.assertIn("PLAN 1152", result.stdout)
+        self.assertIn("sim-4 plans 1152 MiB", result.stdout)
+
+    def test_a_file_with_no_measured_peak_leaves_the_stage_plan(self) -> None:
+        pr = {"MEMORY_GATE_PLAN": "pull-request", "PEAK_PLAN": ""}
+        self.assertIn(
+            "PLAN none", run("sim-4", selection="tests/sim/test_a.py", extra_env=pr, command=SHOW_PLAN).stdout
+        )
+
+    def test_a_push_run_does_not_plan_from_the_files(self) -> None:
+        result = run("sim-4", selection="tests/sim/test_a.py", extra_env={"PEAK_PLAN": "1152"}, command=SHOW_PLAN)
+        self.assertIn("PLAN none", result.stdout)
 
 
 if __name__ == "__main__":
