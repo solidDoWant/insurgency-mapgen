@@ -63,7 +63,7 @@ class _Ladder:
 
     def nearest_area(self, point: jax.Array) -> int:
         count = self.state.area_count[0]
-        return int(level0env._area_of(jnp.asarray(self.centers), count, point, level0env.HEADING_HEIGHT_WEIGHT))
+        return int(level0env._area_of(jnp.asarray(self.centers), count, point, 0.1))
 
     def mounted(self, position: jax.Array, point: jax.Array, route_area: int, crouched: bool = False) -> bool:
         """Whether a bot at `position` with move point `point`, whose route goes next to `route_area`, mounts."""
@@ -185,3 +185,24 @@ def test_a_bot_walking_into_the_foot_mounts_slightly_past_it_whatever_its_move_p
     # Its hull still touches the ladder 4 units past the foot (hull half width 17), but not 30 past it.
     assert heads_on_from(4.0)
     assert not heads_on_from(30.0)
+
+
+def test_a_move_point_nearest_the_far_area_does_not_mount_a_ladder_the_bot_moves_away_from() -> None:
+    ladder = _Ladder()
+    # The far centre is 300 units on, so a point 100 on is nearest to the far area, but the bot moves away.
+    away = ladder.foot - 10.0 * ladder.unit
+    assert not ladder.mounted(ladder.foot, away, ladder.far)
+    along = jnp.asarray(ladder.centers[ladder.far])
+    assert ladder.nearest_area(along) == ladder.far
+    # Mounting needs the route to take the ladder, even when heading for the far centre.
+    assert not ladder.mounted(ladder.foot - 20.0 * ladder.unit, along, ladder.area)
+
+
+def test_a_move_point_straight_above_the_foot_mounts_from_the_near_side() -> None:
+    ladder = _Ladder()
+    above = ladder.foot + jnp.asarray([0.0, 0.0, 192.0])
+    start = ladder.foot - 25.0 * ladder.unit
+    assert ladder.nearest_area(above) == ladder.area
+    assert ladder.mounted(start, above, ladder.far)
+    # The same point seen from the far side of the foot is moving away from the ladder.
+    assert not ladder.mounted(ladder.foot + 10.0 * ladder.unit, above, ladder.far)
