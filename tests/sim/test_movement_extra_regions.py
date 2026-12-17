@@ -111,9 +111,12 @@ def test_extra_map_regions_are_split_by_ladder_between_training_and_the_exam(
     _fake_sources(monkeypatch)
     run = Trainer(tmp_path / "run", _config(region_count=24))
     training, total = _ladder_share(run, holdout=False)
-    held, _ = _ladder_share(run, holdout=True)
+    held, held_total = _ladder_share(run, holdout=True)
     assert training > 0
-    assert total == 24
+    # The movement stage covers every training ladder: the 24 drawn regions plus one for each ladder they miss.
+    # The exam side draws the 24 and adds none.
+    assert total > 24
+    assert held_total == 24
     assert held > 0
     train, held_regions = _extra_regions(run, False), _extra_regions(run, True)
     assert train
