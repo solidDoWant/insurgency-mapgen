@@ -1271,14 +1271,18 @@ def route_index(centers: jax.Array, count: jax.Array, route: jax.Array, index: j
 def route_ahead(centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, position: jax.Array) -> Any:
     """The point of `route` (one episode) in the next area after the one the bot at `position` is in: the first
     point after the bot's own area, searched from `index` on (`route_index`), whose area is another; the last point
-    of the window (`ROUTE_WINDOW`) when the window ends in the bot's area. A bot in no area of the window gets the
-    point `index`."""
+    of the window (`ROUTE_WINDOW`) when the window ends in the bot's area. A bot in none of the reachable areas
+    (`_reachable`) gets the first point after the area of `index`."""
     here = _area_of(centers, count, position)
     order, points, areas = _route_window(centers, count, route, index)
     inside = _reachable(order, areas, index) & (areas == here)
-    onward = (order > order[jnp.argmax(inside)]) & (areas != here)
-    after = jnp.where(jnp.any(onward), points[jnp.argmax(onward)], points[-1])
-    return jnp.where(jnp.any(inside), after, route[index])
+    # A bot in none of the reachable areas (it cut through a later area of the route, or stands off it) is led to the
+    # next area after the area of `index`, as one in that area is: pulled back to the point `index` it would turn
+    # round at the border of the two areas and never leave.
+    start = jnp.argmax(order >= index)
+    anchor = jnp.where(jnp.any(inside), jnp.argmax(inside), start)
+    onward = (order > order[anchor]) & (areas != areas[anchor])
+    return jnp.where(jnp.any(onward), points[jnp.argmax(onward)], points[-1])
 
 
 def _walk(

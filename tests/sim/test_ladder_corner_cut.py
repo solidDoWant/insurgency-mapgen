@@ -228,4 +228,4 @@ def test_the_route_place_does_not_skip_a_loop_the_bot_has_not_walked() -> None:
     assert int(level0env.route_index(centers, count, route, jnp.int32(1), in_zero)) == 1
     assert int(level0env.route_index(centers, count, route, jnp.int32(1), in_two)) == 2
     ahead = level0env.route_ahead(centers, count, route, jnp.int32(1), in_zero)
-    np.testing.assert_array_equal(np.asarray(ahead), np.asarray(route[1]))
+    np.testing.assert_array_equal(np.asarray(ahead), np.asarray(route[2]))
