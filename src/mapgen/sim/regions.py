@@ -78,6 +78,11 @@ from mapgen.workerpool import worker_pool
 # without buhriz_coop).
 REGION_HELD_OUT_MAPS: Final = frozenset({"contact_coop", "ministry_coop", "siege_coop", "sinjar_coop"})
 CALIBRATION_HELD_OUT_MAPS: Final = frozenset({"heights_coop", "revolt_coop", "siege_coop", "verticality_coop"})
+# The community (workshop) maps the bot training regions hold out, besides `REGION_HELD_OUT_MAPS`, pinned by name for
+# the same reason. All three have ladders (18, 13 and 12), drops, stairs and open ground, so with the held-out stock
+# maps every terrain kind has held-out maps. A `_night` variant counts as its day map.
+COMMUNITY_HELD_OUT_MAPS: Final = frozenset({"operation_intrude_v2", "prophet_coop2021", "cementplant"})
+NIGHT_SUFFIX: Final = "_night"
 # Walking distance, in units, from the anchor area to the farthest area of a region.
 RADIUS: Final = 600.0
 # The most areas of a region, nearest to the anchor first, and the fewest a region may have.
@@ -324,6 +329,22 @@ class RegionSource:
         bits = np.unpackbits(matrix, axis=1)
         index = {a.id: i for i, a in enumerate(sim.areas)}
         return [bool(bits[index[a], index[b]] or bits[index[b], index[a]]) for a, b in pairs]
+
+
+def community_map_names(folder: Path) -> tuple[str, ...]:
+    """The maps a folder of exported community regions holds, sorted: one for each `<map>.simmap.json`."""
+    return tuple(
+        sorted(
+            p.name.removesuffix(MAP_SUFFIX)
+            for p in folder.glob(f"*{MAP_SUFFIX}")
+            if _MAP_NAME.fullmatch(p.name.removesuffix(MAP_SUFFIX))
+        )
+    )
+
+
+def community_held_out(names: Collection[str]) -> frozenset[str]:
+    """The maps among `names` the community split holds out: the pinned maps and their `_night` variants."""
+    return frozenset(n for n in names if n.removesuffix(NIGHT_SUFFIX) in COMMUNITY_HELD_OUT_MAPS)
 
 
 def held_out_maps(names: Collection[str] | None = None) -> frozenset[str]:
@@ -1144,6 +1165,7 @@ def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> 
 __all__ = [
     "CALIBRATION_HELD_OUT_MAPS",
     "CHECK_SUFFIX",
+    "COMMUNITY_HELD_OUT_MAPS",
     "LONG_MAX_AREAS",
     "LONG_RADIUS",
     "MAX_AREAS",
@@ -1156,6 +1178,8 @@ __all__ = [
     "RegionError",
     "RegionSource",
     "clear_memory",
+    "community_held_out",
+    "community_map_names",
     "export_sources",
     "held_out_maps",
     "ladder_edge_held_out",
