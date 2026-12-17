@@ -5,8 +5,8 @@ import re
 import subprocess
 import sys
 from collections.abc import Mapping
-from typing import Any
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -118,7 +118,9 @@ def test_every_group_plans_a_memory_peak_that_fits_the_pod_it_runs_in() -> None:
         assert 0 < _plan(gate, "expected_mib", stage) <= pull_request_pod_mib, stage
 
 
-def test_the_selector_shards_the_sim_files_once_however_many_stages_it_asks_about(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_selector_shards_the_sim_files_once_however_many_stages_it_asks_about(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     calls: list[int] = []
     real = sg.shard
 
