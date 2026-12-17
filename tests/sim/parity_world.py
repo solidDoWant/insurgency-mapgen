@@ -1,0 +1,288 @@
+"""One fixed situation, played in each simulator world: level 0's environment, level 1's world (`JaxBatch` with
+`Level0Hook`) and level 2's world (`Level2Env`). Each `run_*` function returns the same `Trace`, so a test can compare
+what the three worlds do with the same map, start and goal.
+
+The map is built in code: a yard of nav areas on a collision mesh with a plateau, steps and, on request, a ladder."""
+
+from __future__ import annotations
+
+import itertools
+from dataclasses import dataclass, replace
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import explosives, level0env
+from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.hullfield import PAD, HullField, build_field
+from mapgen.sim.level0hook import scripted_level0
+from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, no_action
+from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
+from mapgen.sim.regionmap import region_sim_map
+from mapgen.sim.regions import Region, RegionSource
+from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh
+
+TICK = 0.1  # a decision step: level 0's step and level 1's
+PLATEAU = 250.0
+STAIR_TOP = 64.0
+STEP_RISE = 16.0
+STEP_RUN = 24.0
+# The plateau (the first two columns of the yard) ends here; the ladder case ends it earlier, so the ladder hangs.
+EDGE = 1.5 * SPACING
+LADDER_EDGE = 120.0
+Point = tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class Trace:
+    """What one world did over a situation: the learner's position after each step (steps x 3) and the health it
+    had lost by then (steps)."""
+
+    positions: np.ndarray[Any, Any]
+    lost: np.ndarray[Any, Any]
+
+    def walked(self, start: Point) -> float:
+        """The flat distance from `start` to the last position."""
+        return float(np.linalg.norm(self.positions[-1, :2] - np.asarray(start[:2])))
+
+    def height(self) -> float:
+        return float(self.positions[-1, 2])
+
+
+def yard(top: float = PLATEAU, *, ladder: bool = False, stairs: bool = False) -> RegionSource:
+    """A `SIDE` x `SIDE` yard whose first two columns stand on a plateau `top` high. The plateau meets the ground
+    with a drop; with `stairs` a flight of steps joins them instead; with `ladder` a ladder link joins them and the
+    plateau ends short of it."""
+    half = SPACING / 2
+    areas, edges = [], []
+    for i, (x, y) in enumerate(itertools.product(range(SIDE), range(SIDE))):
+        cx, cy, z = x * SPACING, y * SPACING, top if x < 2 else 0.0
+        corners = (
+            (cx - half, cy - half, z),
+            (cx + half, cy - half, z),
+            (cx + half, cy + half, z),
+            (cx - half, cy + half, z),
+        )
+        areas.append(SimArea(i, (cx, cy, z), 0, corners, None))
+    for x, y in itertools.product(range(SIDE), range(SIDE)):
+        for dx, dy in ((1, 0), (0, 1)):
+            if x + dx < SIDE and y + dy < SIDE:
+                a, b = x * SIDE + y, (x + dx) * SIDE + y + dy
+                kind = "ladder" if ladder and (x, y) == (1, 0) and dx == 1 else "walk"
+                edges += [SimEdge(a, b, SPACING, 1.0, kind), SimEdge(b, a, SPACING, 1.0, kind)]
+    # No area sees another: the opponent never sees, and so never shoots, the learner.
+    everyone = {a.id: [a.id] for a in areas}
+    nav = SimMap(
+        "parity_coop", None, tuple(areas), tuple(edges), visibility_matrix([a.id for a in areas], everyone), ()
+    )
+    far = SIDE * SPACING + 100.0
+    boxes: list[tuple[float, ...]] = [(-200.0, -200.0, -20.0, far, far, 0.0)]
+    plateau_end = LADDER_EDGE if ladder else EDGE
+    if stairs:
+        count = round(top / STEP_RISE)
+        plateau_end = EDGE - (count - 1) * STEP_RUN
+        # Step m is m * STEP_RISE high and reaches STEP_RUN further out than step m + 1.
+        boxes += [(-200.0, -200.0, 0.0, EDGE - (m - 1) * STEP_RUN, far, m * STEP_RISE) for m in range(1, count)]
+    boxes.append((-200.0, -200.0, 0.0, plateau_end, far, top))
+    return RegionSource(replace(nav, ray_visibility=nav.visibility), _box_mesh(boxes))
+
+
+def nearest_area(source: RegionSource, point: Point) -> int:
+    """The id of the area whose centre is nearest `point` (in x, y and z)."""
+    centers = np.asarray([a.center for a in source.sim.areas], np.float64)
+    return int(source.sim.areas[int(np.argmin(np.linalg.norm(centers - np.asarray(point), axis=1)))].id)
+
+
+def center_of(source: RegionSource, point: Point) -> Point:
+    """The centre of the area nearest `point`: the place both worlds are asked to walk to."""
+    area = source.sim.areas[nearest_area(source, point)]
+    return (float(area.center[0]), float(area.center[1]), float(area.center[2]))
+
+
+def field_of(source: RegionSource) -> HullField:
+    corners = np.asarray([c for a in source.sim.areas for c in a.corners], np.float64)
+    box = np.concatenate([corners[:, :2].min(axis=0) - PAD, corners[:, :2].max(axis=0) + PAD])
+    span = (float(corners[:, 2].min()) - 4 * PAD, float(corners[:, 2].max()) + 4 * PAD)
+    assert source.mesh is not None
+    return build_field(source.mesh, box, span)
+
+
+def run_level0(source: RegionSource, start: Point, goal: Point, steps: int, *, ladder: bool = False) -> Trace:
+    """The learner of level 0's environment walking from `start` to `goal`, with a target parked out of the way."""
+    config = replace(
+        level0env.Level0Config(batch=2, episode_seconds=steps * TICK + 2.0, falling=True, ladder_training=ladder),
+        region_sources={"parity_coop": source},
+        region_count=1,
+        held_out=(),
+    )
+    state, obs = level0env.reset(jax.random.key(3), config)
+    position = state.motors.position.at[:, 0].set(jnp.asarray(start, jnp.float32))
+    state = state._replace(motors=state.motors._replace(position=position))
+    stepper = jax.jit(level0env.step)
+    positions, lost = [], []
+    for k in range(steps):
+        action = level0env.scripted_policy(obs, jax.random.key(k))
+        action = action._replace(move_point=jnp.tile(jnp.asarray(goal, jnp.float32), (2, 1)))
+        result = stepper(state, action)
+        state, obs = result.state, result.observation
+        positions.append(np.asarray(state.motors.position)[0, 0])
+        lost.append(float(np.asarray(state.fall_lost)[0, 0]))
+    return Trace(np.asarray(positions), np.asarray(lost))
+
+
+def level1_env(source: RegionSource, start: Point) -> Level1Env:
+    """A level-1 world of one learner and one standing opponent on `source`, the learner moved to `start`."""
+    nav = source.sim
+    ids = tuple(a.id for a in nav.areas)
+    region = Region(
+        "parity", ids[0], ids, np.zeros((len(ids), 3), np.float32), ((),) * len(ids), np.eye(len(ids), dtype=np.bool_)
+    )
+    sim_map = region_sim_map(nav, region)
+    tables = explosives.build_tables(sim_map, CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
+    config = Level1Config(
+        stage=LEVEL1[0].stage, learners=1, opponents_count=1, rounds=1, episode_seconds=60.0, bullet_damage=True
+    )
+    env = Level1Env(
+        sim_map, config, 3, explosive_tables=tables, level0=Level0Plug(scripted_level0), hull_field=field_of(source)
+    )
+    far = np.asarray(env.batch.state["positions"]).copy()
+    far[:, 0] = np.asarray(start, np.float32)
+    far[:, 1] = np.asarray((SIDE * SPACING, SIDE * SPACING, 0.0), np.float32)
+    env.batch.state["positions"] = far
+    env.batch.state["shot_from"] = far.copy()
+    return env
+
+
+def run_level1(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
+    """The learner of level 1's world walking from `start` to the area of `goal` under a `MOVE_TO` goal."""
+    from mapgen.sim.jaxskills import MOVE_TO  # noqa: PLC0415
+
+    env = level1_env(source, start)
+    base = no_action(env.learners)
+    goto = Action(
+        jnp.full((1, env.learners), MOVE_TO, jnp.int32),
+        jnp.full((1, env.learners), nearest_area(source, goal), jnp.int32),
+        jnp.broadcast_to(base.point, (1, *base.point.shape)),
+        jnp.broadcast_to(base.waypoints, (1, *base.waypoints.shape)),
+    )
+    positions, lost = [], []
+    for _ in range(steps):
+        env.step(goto)
+        positions.append(np.asarray(env.batch.positions)[0, 0].copy())
+        lost.append(100.0 - float(np.asarray(env.batch.state["health"])[0, 0]))
+    return Trace(np.asarray(positions), np.asarray(lost))
+
+
+def run_level2(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
+    """The attacker of level 2's world, spawned in the area of `start`, walking under an aggressive order to the area
+    of `goal`. Its defender stands in the far corner."""
+    from mapgen.sim.level2env import (  # noqa: PLC0415
+        POSTURE_AGGRESSIVE,
+        UTILITY_NONE,
+        Level2Config,
+        Level2Env,
+        Orders,
+    )
+    from mapgen.sim.map import SimObjective, SimStage, SimZone  # noqa: PLC0415
+    from tests.sim.test_level2env import ONE  # noqa: PLC0415
+
+    nav = source.sim
+    origin, target, other = nearest_area(source, start), nearest_area(source, goal), SIDE * SIDE - 1
+
+    def centre(area: int) -> Point:
+        return tuple(float(x) for x in nav.areas[area].center)  # type: ignore[return-value]
+
+    stage = SimStage(
+        0,
+        SimObjective("capture_zone", centre(target), (target,)),
+        SimZone("attack", 2, (centre(origin),), (origin,)),
+        SimZone("defend", 3, (centre(other),), (other,)),
+    )
+    env = Level2Env(
+        replace(nav, attacking_team=2, stages=(stage,)), Level2Config(stage=ONE, attackers=1, defenders=1, rounds=1), 3
+    )
+
+    def one(value: float, dtype: Any) -> Any:
+        return jnp.full((1, 1), value, dtype)
+
+    env.set_orders(
+        Orders(
+            one(0, jnp.int32),
+            one(target, jnp.int32),
+            one(-1, jnp.int32),
+            one(POSTURE_AGGRESSIVE, jnp.int32),
+            one(0.0, jnp.float32),
+            one(-1, jnp.int32),
+            one(UTILITY_NONE, jnp.int32),
+            one(-1, jnp.int32),
+        )
+    )
+    positions, lost = [], []
+    for _ in range(steps):
+        env.tick()
+        positions.append(np.asarray(env.batch.positions)[0, 0].copy())
+        lost.append(100.0 - float(np.asarray(env.batch.state["health"])[0, 0]))
+    return Trace(np.asarray(positions), np.asarray(lost))
+
+
+WEAPON = "weapon_m4a1"
+SHOT_DISTANCE = 400.0
+SHOT_YAW_DEGREES = 0.6
+
+
+def shot_level0(armour: str, yaw_degrees: float = SHOT_YAW_DEGREES, distance: float = SHOT_DISTANCE) -> float:
+    """The health a learner's round takes from a standing target in `armour` in level 0: the round lands
+    `yaw_degrees` to the side of the chest, at `distance` units."""
+    from mapgen.sim.jaxmotor import hit_model, landing_damage  # noqa: PLC0415
+
+    model = hit_model(WEAPON, armour=armour)
+    return float(landing_damage(model, yaw_degrees, 0.0, distance)[1])
+
+
+def shot_level1(armour: str, yaw_degrees: float = SHOT_YAW_DEGREES, distance: float = SHOT_DISTANCE) -> float:
+    """The same round in level 1's world: `JaxBullets` with the view `yaw_degrees` off the line to the target (the way a
+    motor-driven shooter's view carries its aim), then the engagement's armour factor on the health lost
+    (`JaxBatch._bullet_hits`). Level 2's batch runs the same two steps."""
+    from mapgen.sim import bullet_damage  # noqa: PLC0415
+    from mapgen.sim.armour import armour_factor  # noqa: PLC0415
+    from mapgen.sim.jaxbullets import BulletHits  # noqa: PLC0415
+
+    hits = BulletHits([WEAPON, WEAPON], [0.1, 0.1], aim_spread=[0.0, 0.0])
+    lost, _, _ = hits.tick(
+        key=jax.random.key(0),
+        shots=jnp.asarray([1, 0], jnp.int32),
+        target=jnp.asarray([1, 0], jnp.int32),
+        distance=jnp.full(2, distance, jnp.float32),
+        stance=jnp.zeros(2, jnp.int32),
+        aim_group=jnp.full(2, bullet_damage.HIT_GROUPS.index("chest"), jnp.int32),
+        spread_tan=jnp.zeros(2, jnp.float32),
+        view_error=jnp.asarray([[np.radians(yaw_degrees), 0.0], [np.nan, np.nan]], jnp.float32),
+    )
+    return float(lost[1]) * armour_factor(armour)
+
+
+def pitch_after_a_long_look_up(ticks: int = 40, ask_degrees: float = 30.0) -> float:
+    """The pitch, in degrees, of a standing bot that asks the motor to turn its view up by `ask_degrees` every tick for
+    `ticks` ticks. Level 0 and the level-1 learners turn their view through this one function."""
+    from mapgen.sim.jaxmotor import idle_intents, motor_state, motor_step  # noqa: PLC0415
+
+    state = motor_state(jnp.zeros(3, jnp.float32))
+    intents = jax.tree.map(lambda leaf: leaf[0], idle_intents(1))._replace(view_change=jnp.asarray([0.0, ask_degrees]))
+    positions = jnp.zeros((2, 3), jnp.float32)
+    for k in range(ticks):
+        state = motor_step(
+            state,
+            intents,
+            jnp.float32(k * 0.1),
+            0.1,
+            positions,
+            jnp.ones(2, jnp.bool_),
+            jnp.zeros(3, jnp.float32),
+            jnp.asarray(False),
+            jax.random.key(k),
+            jnp.asarray(False),
+        )
+    return float(state.pitch)
