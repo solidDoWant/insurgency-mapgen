@@ -63,6 +63,11 @@ STAND_INS: Final[Mapping[str, str]] = {
     "weapon_sks": "weapon_m4a1",
     "weapon_m1a1": "weapon_ump45",
     "weapon_mp40": "weapon_ump45",
+    # The pistols of the class kits: no reload, rack or draw time of their own is measured yet, so they play with
+    # the measured pistol's. The holster of every firearm is a gap too: a switch holsters for the draw time of the
+    # gun put away (`mapgen.sim.jaxguns.switch_seconds`).
+    "weapon_m9": "weapon_colt9mm",
+    "weapon_makarov": "weapon_colt9mm",
 }
 _RELOAD_FIELDS: Final = ("chamber", "tactical", "empty")
 _ROUND_FIELDS: Final = ("first_round", "per_round", "chamber_time", "interrupt")
@@ -168,6 +173,15 @@ def kit_guns(
     return rows
 
 
+def secondary_guns(weapons: Sequence[str]) -> list[Gun | None]:
+    """The secondary gun of each primary in `weapons` (`secondary_of`): the pistol's theater row with the stand-in's
+    reload, rack and draw times; ``None`` where the class kit has no secondary."""
+    names = [secondary_of(w) for w in weapons]
+    table = {name: guns.stat_row(name) for name in sorted({n for n in names if n is not None})}
+    rows = dict(zip(table, kit_guns(list(table), {**guns.GUNS, **table}), strict=True))
+    return [None if name is None else rows[name] for name in names]
+
+
 def missing_racks(weapons: Sequence[str], table: Mapping[str, Gun] | None = None) -> list[str]:
     """The weapons among `weapons` with no rack time, measured or from a stand-in, sorted."""
     table = guns.GUNS if table is None else table
@@ -229,6 +243,7 @@ __all__ = [
     "missing_racks",
     "rack_stand_ins",
     "report_block",
+    "secondary_guns",
     "spares_differences",
     "stand_ins",
 ]

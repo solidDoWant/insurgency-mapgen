@@ -487,3 +487,11 @@ The owner answered these cases in the second part of the review (2026-12-08):
 8. The same slip is fixed in the scenario setup (the 1v1 goal pairs), the warm start (no `CLEAR_ROOM` in the clone episodes), the exam's win rule and pass rules (the peek-rate style rule became an exam observation, and the exchange-ratio rule replaced it), the missing-fields table and the dashboard fields.
 
 The owner approved the rest of the design as written (2026-12-08).
+
+## Second gun
+
+The `secondary_gun` switch is off by default. It needs combat and excludes `bullet_damage`. With it on, each bot carries a second gun beside its primary: the pistol that the buy order of its class kit names (`kits.secondary_of`). The pistol has its own magazines and ammunition. A bot whose kit has no secondary cannot switch.
+
+A switch swaps the gun in hand with the stashed one. A reload under way stops, and each gun keeps its rounds. The new gun waits before it fires. The wait is the holster time of the gun put away plus the draw time of the gun taken. A gun not yet racked takes its rack time as the draw. A spawn, a respawn and a resupply give the primary in hand and a full pistol.
+
+Two times are gaps. No holster time of a firearm is measured. The draw time of the gun put away stands in for it. The pistols have no measured reload, rack or draw time, so they play with the times of `weapon_colt9mm`. The operator is asked for a puppet run that measures both. Level 1 has no action that asks for a switch yet. The engagement reads the request from `switch_weapon` in the core state.
