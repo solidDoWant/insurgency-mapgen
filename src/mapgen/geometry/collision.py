@@ -47,6 +47,8 @@ What goes into the mesh:
 - ``prop_dynamic`` and ``prop_dynamic_override`` entities with a non-zero ``solid`` key, placed like static
   props where they stand at the start of the round. ``prop_physics*`` stay out: the game removes some of them at
   load by a rule not known here.
+- With `player_clip`, the brushes of `FLOOR_BRUSH_ENTITIES` (buttons, lifts, moving and turning platforms, physics
+  boxes) where they rest at the start of the round, as clip faces: a player stands on them, sight passes through.
 - Water and slime brushes are not in the mesh: a player wades through them. ``water_volumes`` lists them as boxes.
 - On request (``player_clip``), the player clip brushes that block no sight,
   marked as clip faces: a player stands on them (clip ramps over stairs and
@@ -123,6 +125,12 @@ LEFT_OUT_BRUSH_ENTITIES = frozenset(
         "ins_blockzone",
         "ins_spawnzone",
     }
+)
+# Brush entities that move, press or turn, which the mesh does not model as walls. A player stands on them where they
+# rest at the start of the round (a lift, a bridge span, a crate), so with `player_clip` they are added as floor
+# only: the floor queries see them and sight passes through, like player clip.
+FLOOR_BRUSH_ENTITIES = frozenset(
+    {"func_button", "func_elevator", "func_movelinear", "func_physbox", "func_rotating", "func_tracktrain"}
 )
 # func_brush's Solidity key: 0 toggles with the entity, 1 is never solid, 2 is always solid.
 _NEVER_SOLID = "1"
@@ -412,11 +420,33 @@ def collision_brushes(
         yield planes
 
 
+def _placement(entity: Entity, model: Any, is_world: bool, floor_only: bool) -> tuple[Matrix | None, Vec | None] | None:
+    """Where a brush entity's brushes stand, as (rotation, origin); None when the entity gives no brushes to the
+    mesh in question (`floor_only` picks the floor classes, else the solid ones)."""
+    classname = entity["classname"].lower()
+    if is_world and not floor_only:
+        return None, None
+    if floor_only:
+        wanted = classname in FLOOR_BRUSH_ENTITIES
+    else:
+        wanted = classname in SOLID_BRUSH_ENTITIES and starts_solid(entity)
+    if wanted:
+        return Matrix.from_angstr(entity["angles", "0 0 0"]), Vec.from_str(entity["origin", "0 0 0"])
+    if classname in DOOR_BRUSH_ENTITIES and not floor_only:
+        return None, _door_offset(entity, model)
+    return None
+
+
 def labelled_collision_brushes(
-    bsp: BSP, contents: BSPContents = BLOCKING_CONTENTS, exclude: BSPContents = BSPContents.EMPTY
+    bsp: BSP,
+    contents: BSPContents = BLOCKING_CONTENTS,
+    exclude: BSPContents = BSPContents.EMPTY,
+    *,
+    floor_only: bool = False,
 ) -> Iterator[tuple[str, BrushPlanes]]:
     """`collision_brushes`, each with its source: `world` for the world's brushes, else the lower-case class of
-    the brush entity that holds it."""
+    the brush entity that holds it. With `floor_only`, the brushes of `FLOOR_BRUSH_ENTITIES` instead of the
+    solid ones."""
     worldspawn = bsp.ents.by_class["worldspawn"]
     world = next(iter(worldspawn), None)
     placements: dict[int, tuple[Matrix | None, Vec | None]] = {}
@@ -427,20 +457,12 @@ def labelled_collision_brushes(
     for entity, model in bsp.bmodels.items():
         classname = entity["classname"].lower()
         label = "world" if entity is world else classname
-        if entity is world:
-            placement: tuple[Matrix | None, Vec | None] = (None, None)
-        elif classname in SOLID_BRUSH_ENTITIES:
-            if not starts_solid(entity):
-                continue
-            angles = Matrix.from_angstr(entity["angles", "0 0 0"])
-            placement = (angles, Vec.from_str(entity["origin", "0 0 0"]))
-        elif classname in DOOR_BRUSH_ENTITIES:
-            placement = (None, _door_offset(entity, model))
-        else:
+        placement = _placement(entity, model, entity is world, floor_only)
+        if placement is None:
             continue
         for leaf in model.node.iter_leafs():
             for brush in leaf.brushes:
-                if entity is world and sky.holds_brush(brush_index[id(brush)]):
+                if entity is world and not floor_only and sky.holds_brush(brush_index[id(brush)]):
                     continue
                 placements.setdefault(id(brush), placement)
                 sources.setdefault(id(brush), label)
@@ -856,6 +878,10 @@ def load_collision_mesh(bsp_path: Path, models_root: Path | None = None, *, play
         clip = mesh_from_brushes(collision_brushes(bsp, BSPContents.PLAYER_CLIP, BLOCKING_CONTENTS))
         clips.append((clip.vertices, clip.faces))
         sources += ["player_clip"] * len(clip.faces)
+        for label, planes in labelled_collision_brushes(bsp, floor_only=True):
+            moving = mesh_from_brushes([planes])
+            clips.append((moving.vertices, moving.faces))
+            sources += [label] * len(moving.faces)
     merged = _merge(parts + props + clips)
     count = len(merged.faces)
     prop_faces = np.zeros(count, dtype=np.bool_)
