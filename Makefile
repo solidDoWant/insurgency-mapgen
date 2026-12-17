@@ -298,12 +298,12 @@ scoreboard: ## Run every test named on a checklist `Tests:` line (corpus tests t
 	PHASE=$(PHASE) ./scripts/scoreboard.sh
 
 .PHONY: docs-check
-docs-check: ## Check the human-facing Markdown: links and anchors (lychee, offline), agent-prose tells, every docs/ page listed in docs/README.md. The plain-English style report is separate and advisory.
+docs-check: ## Check the human-facing Markdown: links and anchors (lychee, offline), agent-prose tells, every docs/ page listed in docs/README.md. The plain-English style report is separate (docs-style-report).
 	./scripts/docs/check.sh
 
 .PHONY: docs-style-report
-docs-style-report: ## Print the advisory plain-English style counts for the human-facing pages changed since origin/master. Never fails.
-	./scripts/docs/style_report.sh
+docs-style-report: ## Print the plain-English style violations the change adds to human-facing pages since origin/master. Fails if it adds any. FULL=1 also prints whole-page totals (for cleaning up a page).
+	./scripts/docs/style_report.sh $(if $(FULL),--full)
 
 ##@ Dependencies
 
