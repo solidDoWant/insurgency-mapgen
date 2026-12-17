@@ -795,8 +795,12 @@ class PlannerRaceTest(unittest.TestCase):
 class MasterRedTest(unittest.TestCase):
     def continuing(self, ns, streak=0):
         return {
-            f"worker:{n}": {"role": "issue-worker", "issue": n, "handoff": {"state": "incomplete"},
-                            "incomplete_streak": streak}
+            f"worker:{n}": {
+                "role": "issue-worker",
+                "issue": n,
+                "handoff": {"state": "incomplete"},
+                "incomplete_streak": streak,
+            }
             for n in ns
         }
 
@@ -2280,7 +2284,9 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(len(self.filed_sync), 1)
         title, body, labels = self.filed_sync[0]
         self.assertEqual(labels, ["needs-human", "area:ops"])
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True
+        ).stdout.strip()
         self.assertIn(head, body)
         self.assertIn("(detached HEAD)", body)
         self.assertIn("behind `origin/master`: 0", body)
@@ -4440,15 +4446,21 @@ class RunCancelTest(unittest.TestCase):
         # Pipelines-as-Code shows a Pending run as `in_progress`; the newest and the oldest are kept.
         runs = [[self.push(name, "in_progress")] for name in ("newest", "c", "b", "oldest")]
         found, shas = self.decide(*runs)
-        self.assertEqual([(c["run"], c["by"], c["reason"]) for c in found], [
-            ("c", shas[0], "not started"),
-            ("b", shas[0], "not started"),
-        ])
+        self.assertEqual(
+            [(c["run"], c["by"], c["reason"]) for c in found],
+            [
+                ("c", shas[0], "not started"),
+                ("b", shas[0], "not started"),
+            ],
+        )
 
     def test_while_a_superseded_run_shows_a_stage_every_waiting_one_is_cancelled(self):
         running = [self.push("running", "in_progress"), self.stage("unit", 60)]
         found, _ = self.decide(
-            [self.push("newest", "in_progress")], [self.push("b", "in_progress")], running, [self.push("a", "in_progress")]
+            [self.push("newest", "in_progress")],
+            [self.push("b", "in_progress")],
+            running,
+            [self.push("a", "in_progress")],
         )
         self.assertEqual([c["run"] for c in found], ["b", "a"])
 
