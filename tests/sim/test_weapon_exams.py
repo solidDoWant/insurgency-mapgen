@@ -256,6 +256,12 @@ def test_one_failing_rare_class_fails_the_stage_and_the_report_has_a_row_for_eac
     one_bad = with_classes({**good, "shotgun": 12.0})
     assert decl.passes(everywhere, warm)
     assert not decl.passes(one_bad, warm)
+    # A class the exam could not score (no learner value) has no margin, and a class with no margin never passes.
+    unscored = with_classes(good)
+    no_value = {"policy": {}, "scripted": {"error": 10.0}, "spread": {"error": 0.0}}
+    unscored["classes"]["lmg"] = {"training": no_value, "holdout": no_value}
+    assert decl.class_margins(unscored, warm)["lmg"] is None
+    assert not decl.passes(unscored, warm)
     rows = decl.class_rows(one_bad, warm)
     assert [r["class"] for r in rows] == sorted(GROUPS)
     assert {r["class"]: r["passed"] for r in rows} == {g: g != "shotgun" for g in GROUPS}

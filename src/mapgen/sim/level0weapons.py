@@ -307,9 +307,10 @@ def _scaled_damage(lost: Any) -> Any:
     return jnp.minimum(lost, bullet_damage.FULL_HEALTH) / bullet_damage.FULL_HEALTH * 2 - 1
 
 
-def draws(key: jax.Array, batch: int) -> tuple[tuple[Any, Any], tuple[Any, Any]]:
-    """Each episode's (weapon index, factors) for the learner and for the target, from `batch` keys of `key`."""
-    return jax.vmap(lambda k: level0draw.draw_pair(k, pool()))(jax.random.split(key, batch))
+def draws(key: jax.Array, batch: int, shares: jax.Array | None = None) -> tuple[tuple[Any, Any], tuple[Any, Any]]:
+    """Each episode's (weapon index, factors) for the learner and for the target, from `batch` keys of `key`.
+    `shares` (`level0draw.GROUPS` order) replaces the pool's group shares for the learner's draw."""
+    return jax.vmap(lambda k: level0draw.draw_pair(k, pool(), shares))(jax.random.split(key, batch))
 
 
 def class_members(group: str) -> tuple[str, ...]:

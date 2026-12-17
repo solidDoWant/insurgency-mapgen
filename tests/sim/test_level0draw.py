@@ -33,11 +33,12 @@ def test_class_shares_match_over_many_draws(drawn: d.Pool, many: tuple[np.ndarra
     classes = np.array([DOC["weapons"][drawn.weapon_at(int(i))]["class"] for i in index])
     rifle = np.isin(classes, d.RIFLE_CLASSES).mean()
     # 3 standard deviations of a share at 20000 draws is below 0.011.
-    assert rifle == pytest.approx(0.35, abs=0.015)
-    assert (classes == "sniper_rifle").mean() == pytest.approx(0.15, abs=0.015)
-    assert (classes == "shotgun").mean() == pytest.approx(0.05, abs=0.015)
-    assert (classes == "smg").mean() == pytest.approx(0.30, abs=0.015)
-    assert (classes == "lmg").mean() == pytest.approx(0.15, abs=0.015)
+    # Every group has the same share, whatever its size in the table.
+    assert rifle == pytest.approx(0.2, abs=0.015)
+    assert (classes == "sniper_rifle").mean() == pytest.approx(0.2, abs=0.015)
+    assert (classes == "shotgun").mean() == pytest.approx(0.2, abs=0.015)
+    assert (classes == "smg").mean() == pytest.approx(0.2, abs=0.015)
+    assert (classes == "lmg").mean() == pytest.approx(0.2, abs=0.015)
 
 
 def test_every_rifle_and_smg_has_an_equal_part_of_its_share(drawn: d.Pool) -> None:
@@ -45,15 +46,15 @@ def test_every_rifle_and_smg_has_an_equal_part_of_its_share(drawn: d.Pool) -> No
     rifles = [w for w in chance if DOC["weapons"][w]["class"] in d.RIFLE_CLASSES]
     smgs = [w for w in chance if DOC["weapons"][w]["class"] == "smg"]
     assert (len(rifles), len(smgs)) == (39, 18)
-    assert [chance[w] for w in rifles] == pytest.approx([0.35 / 39] * 39)
-    assert [chance[w] for w in smgs] == pytest.approx([0.30 / 18] * 18)
+    assert [chance[w] for w in rifles] == pytest.approx([0.2 / 39] * 39)
+    assert [chance[w] for w in smgs] == pytest.approx([0.2 / 18] * 18)
 
 
 def test_the_bolt_rifles_share_their_part_and_the_launchers_stay_out(drawn: d.Pool) -> None:
     bolts = [w for w in drawn.weapons if DOC["weapons"][w]["class"] == "sniper_rifle"]
     assert bolts == ["weapon_enfield", "weapon_gol", "weapon_m40a1", "weapon_mosin", "weapon_remingtonmsr"]
     chance = dict(zip(drawn.weapons, drawn.chances, strict=True))
-    assert [chance[w] for w in bolts] == pytest.approx([0.15 / 5] * 5)
+    assert [chance[w] for w in bolts] == pytest.approx([0.2 / 5] * 5)
     assert "weapon_m79" not in drawn.weapons
 
 
@@ -64,7 +65,7 @@ def test_the_burst_only_weapon_is_in_the_draw(drawn: d.Pool) -> None:
 def test_weapons_of_a_class_are_equally_likely(drawn: d.Pool) -> None:
     lmgs = [c for w, c in zip(drawn.weapons, drawn.chances, strict=True) if DOC["weapons"][w]["class"] == "lmg"]
     assert len(lmgs) == 6
-    assert lmgs == pytest.approx([0.15 / 6] * 6)
+    assert lmgs == pytest.approx([0.2 / 6] * 6)
     assert sum(drawn.chances) == pytest.approx(1.0)
 
 
@@ -79,6 +80,66 @@ def test_held_out_and_excluded_weapons_are_never_drawn(drawn: d.Pool, many: tupl
     assert {"weapon_sks", "weapon_m1garand"} <= set(drawn.weapons)
     # Every drawable weapon but the held-out ones shows up.
     assert seen == set(drawn.weapons)
+
+
+def test_every_semi_only_sniper_and_marksman_rifle_is_drawn_with_the_rifles(drawn: d.Pool) -> None:
+    semi_only = [
+        w for w, entry in DOC["weapons"].items() if entry["fire_modes"] == ["semi"] and entry["class"] != "pistol"
+    ]
+    rifles = [w for w in semi_only if DOC["weapons"][w]["class"] != "shotgun"]
+    # The marksman and anti-materiel rifles the theater holds; none is in the sniper-rifle class, which holds only the
+    # bolt rifles and the grenade launchers.
+    assert {"weapon_svd", "weapon_dragunovsvu", "weapon_m107", "weapon_sandstorm_m110", "weapon_m1a1"} <= set(rifles)
+    for weapon in rifles:
+        assert DOC["weapons"][weapon]["class"] in d.RIFLE_CLASSES
+        assert weapon in drawn.weapons or weapon in d.DrawConfig().held_out
+        assert d.group_of(DOC["weapons"][weapon]["class"]) == "rifle"
+    # The semi-only marksman rifle of the held-out set is examined, the others are drawn.
+    assert "weapon_sr25" in rifles
+    assert "weapon_sr25" in d.DrawConfig().held_out
+    snipers = [w for w, entry in DOC["weapons"].items() if entry["class"] == d.BOLT_CLASS]
+    assert all("bolt" in DOC["weapons"][w]["fire_modes"] or not DOC["weapons"][w]["fire_modes"] for w in snipers)
+
+
+def test_the_default_shares_are_equal_for_every_group() -> None:
+    shares = d.DrawConfig().shares()
+    assert tuple(shares) == d.GROUPS
+    assert list(shares.values()) == pytest.approx([1 / len(d.GROUPS)] * len(d.GROUPS))
+
+
+def test_a_lagging_class_gets_a_larger_share_within_the_bounds() -> None:
+    base = d.DrawConfig().shares()
+    even = dict.fromkeys(d.GROUPS, 0.3)
+    assert d.adapted_shares(base, even) == pytest.approx(base)
+    assert d.adapted_shares(base, dict.fromkeys(d.GROUPS)) == pytest.approx(base)
+    # The shotgun lags the others: it weighs twice its share, the rest keep theirs, and the shares sum to 1.
+    lagging = d.adapted_shares(base, {**even, "shotgun": -0.4})
+    assert lagging["shotgun"] == pytest.approx(2 / 6)
+    assert [lagging[g] for g in d.GROUPS if g != "shotgun"] == pytest.approx([1 / 6] * 4)
+    # A class the exam could not score counts as lagging.
+    unscored = d.adapted_shares(base, {**even, "lmg": None})
+    assert unscored["lmg"] > base["lmg"]
+    # However the margins fall, every share stays within half and twice its base share.
+    for margins in ({**even, "rifle": 1.0}, {"rifle": -1.0, "bolt": -1.0, "shotgun": -1.0, "smg": -1.0, "lmg": 2.0}):
+        shares = d.adapted_shares(base, margins)
+        assert sum(shares.values()) == pytest.approx(1.0)
+        for group in d.GROUPS:
+            assert base[group] / d.ADAPT_FACTOR - 1e-12 <= shares[group] <= base[group] * d.ADAPT_FACTOR + 1e-12
+        assert min(shares, key=lambda g: shares[g]) == ("lmg" if margins["lmg"] == 2.0 else "rifle")
+
+
+def test_shares_passed_to_the_draw_replace_the_pools_own(drawn: d.Pool) -> None:
+    shares = jax.numpy.asarray([0.1, 0.1, 0.6, 0.1, 0.1], jax.numpy.float32)
+    keys = jax.random.split(jax.random.key(8), N)
+    index, factors = jax.jit(jax.vmap(lambda k: d.draw(k, drawn, shares)))(keys)
+    groups = np.array([d.group_of(DOC["weapons"][drawn.weapon_at(int(i))]["class"]) for i in np.asarray(index)])
+    assert (groups == "shotgun").mean() == pytest.approx(0.6, abs=0.015)
+    assert (groups == "rifle").mean() == pytest.approx(0.1, abs=0.015)
+    # The pool's own shares as an argument give the pool's own chances, and the factors do not move.
+    base = jax.numpy.asarray(list(d.DrawConfig().shares().values()), jax.numpy.float32)
+    assert np.exp(np.asarray(drawn.logits_for(base))) == pytest.approx(np.asarray(drawn.chances), rel=1e-5)
+    plain = jax.jit(jax.vmap(lambda k: d.draw(k, drawn)))(keys)[1]
+    assert np.asarray(factors).tobytes() == np.asarray(plain).tobytes()
 
 
 def test_held_out_set_comes_from_the_config() -> None:
@@ -196,7 +257,7 @@ def test_upgraded_draws_appear_at_the_upgrade_share_and_keep_class_shares(
     upgraded = index >= drawn.offset
     assert upgraded.mean() == pytest.approx(0.5, abs=0.02)
     classes = np.array([DOC["weapons"][drawn.weapon_at(int(i))]["class"] for i in index])
-    assert (classes == "smg").mean() == pytest.approx(0.30, abs=0.015)
+    assert (classes == "smg").mean() == pytest.approx(0.2, abs=0.015)
 
 
 def test_every_variant_row_is_never_a_held_out_row(drawn: d.Pool, many: tuple[np.ndarray, np.ndarray]) -> None:

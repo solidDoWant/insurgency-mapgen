@@ -76,6 +76,7 @@ class AimEnvironment(Rehearsing):
         *,
         guns: str,
         cells: tuple[int, int] | None,
+        shares: jax.Array | None = None,
     ) -> tuple[Level0State, Observation]:
         config = replace(
             self.train_config,
@@ -86,7 +87,7 @@ class AimEnvironment(Rehearsing):
             min_hull_cells=cells,
             guns=guns,
         )
-        state, obs = aimexam.reset_kinds(key, config, jnp.arange(count) % len(aimexam.KINDS), tables)
+        state, obs = aimexam.reset_kinds(key, config, jnp.arange(count) % len(aimexam.KINDS), tables, shares)
         return level0env.without_tables(state), obs
 
     def episode_config(self) -> Level0Config:
@@ -114,6 +115,7 @@ class AimEnvironment(Rehearsing):
             config.min_degree,
             guns=config.guns,
             cells=config.min_hull_cells,
+            shares=self.shares_argument(),
         )
         return level0env.with_tables(drawn[0], tables), drawn[1]
 

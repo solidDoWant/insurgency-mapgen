@@ -118,6 +118,7 @@ def train_curriculum(
         rehearsal_share=settings.rehearsal_share if settings.curriculum == "level0" else 0.0,
         force_pass=settings.force_pass,
         fire_rate_alert_share=settings.fire_rate_alert_share,
+        adapt_draw_shares=settings.adapt_draw_shares,
     )
     if settings.curriculum == "level0":
         write_run_info(run_dir)

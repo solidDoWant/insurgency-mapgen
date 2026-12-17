@@ -1894,15 +1894,16 @@ def _recoil_table_of(state: Level0State) -> Any:
 
 
 def _weapon_draws(
-    config: Level0Config, key: jax.Array, exam_row: jax.Array | None = None
+    config: Level0Config, key: jax.Array, exam_row: jax.Array | None = None, draw_shares: jax.Array | None = None
 ) -> tuple[tuple[Any, Any], tuple[Any, Any]] | None:
-    """Each episode's learner and target (weapon index, factors) with `weapon_draw`, else None."""
+    """Each episode's learner and target (weapon index, factors) with `weapon_draw`, else None. `draw_shares`
+    (`level0draw.GROUPS` order) replaces the pool's group shares for the learner's draw."""
     if not config.draws_weapon:
         return None
     stream = jax.random.fold_in(key, WEAPON_STREAM)
     if config.exam_class is not None:
         return level0weapons.class_draws(stream, config.batch, config.exam_class)
-    own, target = level0weapons.draws(stream, config.batch)
+    own, target = level0weapons.draws(stream, config.batch, draw_shares)
     if config.exam_weapon is not None:
         # The compiled reset passes the weapon as an argument; a direct call names it in the config.
         row = level0weapons.catalogue_index(config.exam_weapon) if exam_row is None else exam_row[0].astype(jnp.int32)
@@ -3134,13 +3135,18 @@ def with_tables(state: Level0State, tables: MapTables) -> Level0State:
     return state._replace(**shared)
 
 
-def reset(key: jax.Array, config: Level0Config, tables: MapTables | None = None) -> tuple[Level0State, Observation]:
+def reset(
+    key: jax.Array, config: Level0Config, tables: MapTables | None = None, draw_shares: jax.Array | None = None
+) -> tuple[Level0State, Observation]:
     """`config.batch` new episodes from `key`: maps of the configured side of the split, routes, targets
     and knobs. With `min_sight_share` set, a setup whose target is rarely in sight is drawn again. A compiled
-    caller passes `tables` (`map_tables(config)`) as one of its arguments."""
+    caller passes `tables` (`map_tables(config)`) as one of its arguments, and may pass the weapon draw's group
+    shares (`draw_shares`, see `reset_counted`)."""
     if isinstance(key, jax.core.Tracer):
-        state, obs, _ = reset_counted(key, config, tables=tables)
+        state, obs, _ = reset_counted(key, config, tables=tables, draw_shares=draw_shares)
         return state, obs
+    if draw_shares is not None:
+        raise Level0EnvError("draw_shares are an argument of a compiled caller's reset only")
     tables = map_tables(config) if tables is None else tables
     state, obs, _ = _compiled_reset(config)(key, tables, knob_range_array(config))
     return with_tables(state, tables), obs
@@ -3290,11 +3296,13 @@ def reset_counted(
     tables: MapTables | None = None,
     *,
     knob_ranges: jax.Array | None = None,
+    draw_shares: jax.Array | None = None,
 ) -> tuple[Level0State, Observation, Setups]:
     """`reset`, with the number of setups kept and rejected per map. `tables` are the maps' tables (default:
     `map_tables(config)`); a compiled caller passes them as an argument, so its program holds no copy of them.
     `knob_ranges` (default: `knob_range_array(config)`) likewise, so configurations that differ only in their
-    ranges share one program (`program_key`).
+    ranges share one program (`program_key`). `draw_shares` replaces the weapon draw's group shares
+    (`level0draw.adapted_shares`); a traced argument, so a compiled caller serves every value of them.
 
     `setup` changes each drawn state (an exam's scenario) before it is judged. `valid` says which episodes are
     playable (default: the target is in sight for `config.min_sight_share` of the steps, or all when that is 0).
@@ -3326,7 +3334,14 @@ def reset_counted(
         # The first draw uses `key` itself, so an episode that is valid at once is the one a single draw gives.
         k = key if carry is None else split_keys[attempt]
         drawn, drawn_fell = _draw(
-            k, config, buckets, whole_ring=not defer_ring, tables=tables, kind_draws=kind_draws, knob_ranges=knob_ranges
+            k,
+            config,
+            buckets,
+            whole_ring=not defer_ring,
+            tables=tables,
+            kind_draws=kind_draws,
+            knob_ranges=knob_ranges,
+            draw_shares=draw_shares,
         )
         # The route check judges the drawn walk: a setup may hold a bot or target still on purpose.
         walks = route_whole(drawn) & ~within_reach(drawn.route[:, 0], drawn.goal)
@@ -3432,6 +3447,7 @@ def _draw(
     *,
     kind_draws: jax.Array | None = None,
     knob_ranges: jax.Array | None = None,
+    draw_shares: jax.Array | None = None,
 ) -> tuple[Level0State, jax.Array]:
     """`config.batch` new episodes from `key` with the range bucket of each, and which of them found no area in
     their bucket. No validity rule. Without `whole_ring` the ring is left empty for the caller to cast. `tables`
@@ -3496,7 +3512,7 @@ def _draw(
         parked = motors.position[:, LEARNER]
         motors = motors._replace(position=motors.position.at[:, TARGET].set(parked))
         target_route = jnp.broadcast_to(parked[:, None], target_route.shape)
-    guns = _gun_fields(config, jax.random.fold_in(key, 9), drawn := _weapon_draws(config, key, exam_row))
+    guns = _gun_fields(config, jax.random.fold_in(key, 9), drawn := _weapon_draws(config, key, exam_row, draw_shares))
     state = Level0State(
         key=k_next,
         step=jnp.zeros(batch, jnp.int32),
