@@ -31,7 +31,7 @@ import numpy as np
 from mapgen.sim.core import TICK
 from mapgen.sim.jaxmotor import PEEK, SLACK, IntentArrays, idle_intents
 from mapgen.sim.level0hook import Level0, Level0Carry, level0_carry, under_order_rules
-from mapgen.sim.level0io import Level0Input
+from mapgen.sim.level0io import Level0Input, lookahead_input
 from mapgen.sim.level0order import DRAW_SECONDS, PICKUP_NONE, Order, order_from_intents
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 
@@ -79,6 +79,8 @@ def _own(step: int, **changes: Any) -> Level0Input:
         sprint_time=jnp.float32(0.0),
         round_by_round=jnp.asarray(False),
         throw_point=jnp.asarray(THROW_POINT, jnp.float32),
+        # The checks give a single move point: no route point after it.
+        lookahead=lookahead_input(jnp.zeros(3, jnp.float32), jnp.zeros(3, jnp.float32), jnp.asarray(False)),
     )
     return own._replace(**{k: jnp.asarray(v) for k, v in changes.items()})
 

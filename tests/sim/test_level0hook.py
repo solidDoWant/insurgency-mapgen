@@ -39,7 +39,7 @@ from mapgen.sim.level0hook import (
     scripted_level0,
     under_order_rules,
 )
-from mapgen.sim.level0io import GAUSSIAN
+from mapgen.sim.level0io import GAUSSIAN, lookahead_input
 from mapgen.sim.level0order import CHANGED, DRAW_SECONDS, PICKUP_NONE, ROW_WIDTH, Order, order_from_intents, to_intents
 from mapgen.sim.level0tables import region_hull_field
 from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1EnvError, level1_envs
@@ -81,6 +81,7 @@ def _own() -> Level0Input:
         sprint_time=jnp.float32(0.0),
         round_by_round=jnp.asarray(False),
         throw_point=jnp.zeros(3, jnp.float32),
+        lookahead=lookahead_input(jnp.zeros(3, jnp.float32), jnp.zeros(3, jnp.float32), jnp.asarray(False)),
     )
 
 

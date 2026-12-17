@@ -90,6 +90,7 @@ from mapgen.sim.jaxskills import (
     NO_GOAL,
     JaxSkillParams,
     SkillState,
+    idle_skill_intents,
     jax_skill_params,
     no_goals,
     skill_state,
@@ -1351,7 +1352,7 @@ class Level1Env:
 
         def learner_init(players: int) -> LearnerState:
             action = no_action(players, self.config.urgency, self.config.heads)
-            order = idle_intents(players) if level0 is None else None
+            order = idle_skill_intents(players) if level0 is None else None
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH), order)
 
         def goal_init(players: int) -> LearnerState:
@@ -1406,7 +1407,8 @@ class Level1Env:
         own = self.batch.hook_state[0]
         tree = self._policy_hook._tree[team]
         state = jax.tree_util.tree_unflatten(tree, [own[f"state.{team}.{k}"] for k in range(tree.num_leaves)])
-        last = jax.tree_util.tree_map(jnp.asarray, state.skills.last)
+        # The next area is level 0's lookahead, not a choice of level 1's heads: the label leaves it out.
+        last = jax.tree_util.tree_map(jnp.asarray, state.skills.last._replace(move_next=None))
         opponents = self.batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)
         agents = np.flatnonzero(opponents)[np.asarray(order)]  # R x L x E
         aim = np.asarray(last.aim_at)
