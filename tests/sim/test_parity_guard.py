@@ -131,7 +131,6 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
 WALK_BY_EDGES = "level 2 walks the nav edges at fixed timings: no hull, no motor, no stairs"
 FALL_AT_ONCE = "the fall lands in one tick instead of falling for the time the height takes"
 NO_LADDER_MOUNT = "a bot the motor drives has no ladder mount, so it walks into the wall under the ladder"
-WHOLE_HIT_ARMOUR = "the armour factor is one mean for the whole hit, not the factor of the hit group"
 NO_HITBOX_DAMAGE = "level 2 kills by a chance per round: no hitbox, no health taken by a shot"
 DISAGREE: dict[tuple[str, Level], str] = {
     ("flat_walk_distance", "level2"): WALK_BY_EDGES,
@@ -147,7 +146,6 @@ DISAGREE: dict[tuple[str, Level], str] = {
         "level2",
     ): "level 2 climbs on the edge's timing, not level 0's mount, climb and dismount times",
     ("shot_damage_no_armour", "level2"): NO_HITBOX_DAMAGE,
-    ("shot_damage_with_armour", "level1"): WHOLE_HIT_ARMOUR,
     ("shot_damage_with_armour", "level2"): NO_HITBOX_DAMAGE,
 }
 
