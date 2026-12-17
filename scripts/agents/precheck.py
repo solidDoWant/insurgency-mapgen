@@ -13,6 +13,9 @@
 6. the body of the branch's open PR, when there is one: a body that says `Refs #N` with no closing keyword, lists
    nothing under `## Not done` and has no operator step would leave its issue open with no reason.
 
+7. when the branch changes a human-facing Markdown page (`scripts/docs/human_pages.sh`), the docs style report
+   (`scripts/docs/style_report.sh origin/master`, the check CI's `docs` stage runs): no page may gain violations.
+
 A new `tests/sim/test_*.py` file needs no group: `tests/ci/sim_groups.py` shards every simulator file over the `sim` stages.
 
 "Changed" means changed on this branch since `origin/master`, plus uncommitted and untracked files. The exit status is
@@ -133,6 +136,27 @@ def run(cmd: list[str]) -> tuple[bool, str]:
     return done.returncode == 0, (done.stdout + done.stderr).strip()
 
 
+def docs_style_check(changed: list[str], root: Path = ROOT) -> tuple[bool, str]:
+    """(ok, detail) of the docs style report when the branch changes a human-facing page; ok with a skip reason when
+    it changes none."""
+    ok, pages_out = run_in(["./scripts/docs/human_pages.sh"], root)
+    if not ok:
+        return False, f"cannot list the human-facing pages: {pages_out[-300:]}"
+    touched = set(pages_out.splitlines()) & set(changed)
+    if not touched:
+        return True, "skipped: no human-facing page changed"
+    ok, report = run_in(["./scripts/docs/style_report.sh", "origin/master"], root)
+    return ok, "" if ok else report[-1500:]
+
+
+def run_in(cmd: list[str], cwd: Path) -> tuple[bool, str]:
+    try:
+        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    except OSError as error:
+        return False, f"cannot run {cmd[0]}: {error}"
+    return done.returncode == 0, (done.stdout + done.stderr).strip()
+
+
 def is_test(path: str) -> bool:
     return path.startswith("tests/") and Path(path).name.startswith("test_") and path.endswith(".py")
 
@@ -183,6 +207,9 @@ def main() -> int:
             results.append(("PR body has a measured `## Timings` section", ok, detail))
     else:
         results.append(("PR body has a measured `## Timings` section", True, "skipped: no src/mapgen/sim file changed"))
+
+    ok, detail = docs_style_check(changed)
+    results.append(("docs style report (`./scripts/docs/style_report.sh origin/master`)", ok, detail))
 
     refs_body, refs_reason = pr_body()
     orphans = orphaning_refs(refs_body) if refs_body else []

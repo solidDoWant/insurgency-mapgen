@@ -1,6 +1,8 @@
 """The precheck's PR body check: a `Refs` body that undoes nothing and has no operator step is flagged."""
 
 import importlib.util
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -58,3 +60,39 @@ def test_not_done_text_that_only_starts_with_nothing_still_counts_as_undone(text
 
 def test_nothing_followed_by_a_note_is_still_empty() -> None:
     assert precheck.orphaning_refs(f"Refs {H}12\n\n## Not done\n\nNothing (the tests are in CI)\n") == ["12"]
+
+
+def _repo_with_docs(tmp_path: Path) -> Path:
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path, check=True)
+
+    git("init", "-q")
+    shutil.copytree(Path(__file__).resolve().parents[2] / "scripts" / "docs", tmp_path / "scripts" / "docs")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "page.md").write_text("# Page\n\nRun the tool.\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    git("update-ref", "refs/remotes/origin/master", "HEAD")
+    return tmp_path
+
+
+def test_docs_style_check_fails_when_a_page_gains_a_violation(tmp_path: Path) -> None:
+    root = _repo_with_docs(tmp_path)
+    (root / "docs" / "page.md").write_text("# Page\n\nRun the tool. You shouldn't simply leverage it, etc.\n")
+    ok, detail = precheck.docs_style_check(["docs/page.md"], root)
+    assert not ok
+    assert "docs/page.md" in detail
+
+
+def test_docs_style_check_passes_a_clean_page_change(tmp_path: Path) -> None:
+    root = _repo_with_docs(tmp_path)
+    (root / "docs" / "page.md").write_text("# Page\n\nRun the tool. Read the log.\n")
+    assert precheck.docs_style_check(["docs/page.md"], root) == (True, "")
+
+
+def test_docs_style_check_is_skipped_without_a_human_facing_page(tmp_path: Path) -> None:
+    root = _repo_with_docs(tmp_path)
+    ok, detail = precheck.docs_style_check(["src/mapgen/x.py", "docs/agents/a.md"], root)
+    assert ok
+    assert detail.startswith("skipped:")
