@@ -401,7 +401,7 @@ def test_the_contract_layout_is_recorded_and_a_changed_width_reads_retrain() -> 
     assert observation["contract"] == level1contract.FIELDS_LAYOUT
     assert observation["area_features"][-2:] == ["resupply_zone", "ally_goal_here"]
     patched = copy.deepcopy(on)
-    patched["layout"]["observation"]["contract"]["ally_kit"] = [99]
+    patched["layout"]["observation"]["contract"]["allowed_items"] = [99]
     assert compare(patched, on) == Verdict("retrain", ("observation",))
 
 

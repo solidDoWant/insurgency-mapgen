@@ -5,7 +5,7 @@ each pickup that changes its kit. A throw is not a report: the reported counts s
 event. Each event has one loss draw. Each reader (such as level 2's commander) reads an event its own delay after
 it, unless it was lost; a bot whose report was lost keeps its older report in that reader's view.
 
-The layout of the stats is the one of level 1's ally kit columns (`level1contract.ALLY_KIT_WIDTH`): the explosive
+The layout of the stats: the explosive
 counts in `explosive_use.KINDS` order, then the engagement class one-hot, then the armour class one-hot.
 """
 
@@ -18,10 +18,10 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
-from mapgen.sim.level1contract import ALLY_KIT_WIDTH
+from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.policy import ENGAGEMENT_CLASSES
 
-KIT_REPORT_WIDTH: Final = ALLY_KIT_WIDTH
+KIT_REPORT_WIDTH: Final = len(EXPLOSIVE_KINDS) + len(ENGAGEMENT_CLASSES) + len(ARMOUR_CLASSES)
 _COUNTS: Final = len(EXPLOSIVE_KINDS)
 _CLASS_AT: Final = _COUNTS
 _ARMOUR_AT: Final = _COUNTS + len(ENGAGEMENT_CLASSES)
@@ -29,7 +29,7 @@ _ARMOUR_AT: Final = _COUNTS + len(ENGAGEMENT_CLASSES)
 _LOSS_STREAM: Final = 6
 # The reader of the events that level 2's commander is.
 COMMANDER: Final = "commander"
-# The reader of the events that level 1's ally kit columns are, after the share delay of the team channel.
+# The reader of the events that level 1's ally known flag and report age are, after the share delay of the team channel.
 ALLIES: Final = "allies"
 
 

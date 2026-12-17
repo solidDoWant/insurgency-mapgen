@@ -606,8 +606,8 @@ class Observation(NamedTuple):
     own_kit: Any = None
     enemy_kit: Any = None
     # With `Level1Config.contract` (else None), reserved at their final width (`mapgen.sim.level1contract`) and 0
-    # until the parts that fill them exist. R x L x L (x 3, x width): each teammate's velocity, next waypoint,
-    # class and reported kit, seen or told after the share delay, with a known flag (0: no report yet) and the report's
+    # until the parts that fill them exist. R x L x L (x 3, x width): each teammate's velocity and next waypoint,
+    # seen or told after the share delay, with a known flag (0: no report yet) and the report's
     # age in seconds. The resupply-zone and ally-goal flags are the last columns of `area_features`
     # (`level1contract.AREA_COLUMNS`). R x L: seconds until the resupply is ready, the supply budget left and
     # the kit-change-pending flag. R x L x width: the summary of the items the class allows.
@@ -615,8 +615,6 @@ class Observation(NamedTuple):
     ally_known: Any = None
     ally_report_age: Any = None
     ally_next_waypoint: Any = None
-    ally_class: Any = None
-    ally_kit: Any = None
     resupply_in: Any = None
     supply_budget: Any = None
     kit_change_pending: Any = None
@@ -795,8 +793,6 @@ class TeamChannels(NamedTuple):
     ally_known: Any = None
     ally_report_age: Any = None
     ally_next_waypoint: Any = None
-    ally_class: Any = None
-    ally_kit: Any = None
 
 
 class MapKnowledge(NamedTuple):
@@ -915,8 +911,6 @@ def observe(knowledge: Knowledge) -> Observation:
         ally_known=team.ally_known,
         ally_report_age=team.ally_report_age,
         ally_next_waypoint=team.ally_next_waypoint,
-        ally_class=team.ally_class,
-        ally_kit=team.ally_kit,
         resupply_in=own.resupply_in,
         supply_budget=own.supply_budget,
         kit_change_pending=own.kit_change_pending,
@@ -1473,7 +1467,7 @@ class Level1Env:
             {n: jnp.asarray(v) for n, v in reserved_columns(rounds, count).items()} if self.config.contract else {}
         )
         if self.config.contract:
-            reserved.update(self._ally_kit_reading(team, alive))
+            reserved.update(self._ally_report_reading(team, alive))
             reserved.update(self._ally_plan_reading(team, players, position, alive))
         fire = self._fire_reading(team, players, alive, position) if self.config.fire_rows else {}
         items = self._item_reading(team, position) if self.config.contract else {}
@@ -1632,20 +1626,19 @@ class Level1Env:
                             waypoint[r, i, j] = point - position[r, i]
         return {"ally_velocity": jnp.asarray(velocity), "ally_next_waypoint": jnp.asarray(waypoint)}
 
-    def _ally_kit_reading(self, team: int, alive: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """The ally kit columns of `team`'s players (R x L x L rows): each teammate's last `kit` report that reached
-        the team `SHARE_DELAY` after it was sent, its known flag and its age. A bot's own row stays unknown."""
+    def _ally_report_reading(self, team: int, alive: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """The ally known flag and report age of `team`'s players (R x L x L rows): whether a teammate's `kit`
+        report reached the team `SHARE_DELAY` after it was sent, and its age. The kit itself is not an input of
+        level 1. A bot's own row stays unknown."""
         reports = self._kit_reports[team]
         rounds, count = alive.shape
-        stats = reports.deliver(ALLIES, self.time, SHARE_DELAY)
+        reports.deliver(ALLIES, self.time, SHARE_DELAY)
         mates = np.broadcast_to(~np.eye(count, dtype=bool), (rounds, count, count))
         known = np.broadcast_to(reports.known(ALLIES)[:, None, :], mates.shape) & mates
         age = np.broadcast_to(reports.report_age(ALLIES, self.time)[:, None, :], mates.shape)
-        kit = np.broadcast_to(stats[:, None, :, :], (*mates.shape, stats.shape[-1]))
         return {
             "ally_known": jnp.asarray(known.astype(np.float32)),
             "ally_report_age": jnp.asarray((age * known).astype(np.float32)),
-            "ally_kit": jnp.asarray((kit * known[..., None]).astype(np.float32)),
         }
 
     def _record(self) -> None:
