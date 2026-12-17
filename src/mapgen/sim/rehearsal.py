@@ -7,7 +7,9 @@ batch size does not change, and no second rollout pass is added.
 
 Episodes of stages with different lengths stack because every part gets the longest part's route length, and the
 rollout runs the longest part's steps (`mix_episodes` returns that count; `Trainer._ppo` counts only the first
-steps of each episode). When every part has the same length, the batch is the same as an ordinary one.
+steps of each episode). A part's length is that of its configuration as it is drawn, with the mixing stage's gun
+mode (`drawn_configs`): a drawn weapon adds its rack time. When every part has the same length, the batch is the
+same as an ordinary one.
 
 With the trainer's `rehearsal_own_lengths` switch, each run of parts of one length is rolled out on its own, for
 its own steps (`rollout_parts`), so a short stage's episodes do not play the long stage's extra steps. The update
@@ -76,6 +78,14 @@ def rehearsal_counts(batch: int, share: float, stages: int) -> list[int]:
     return [each] * stages if each > 0 else []
 
 
+def drawn_configs(own: EpisodeSource, earlier: Sequence[EpisodeSource]) -> list[Level0Config]:
+    """Each part's configuration as `mix_episodes` draws it: its stage's own, with the mixing stage's gun mode.
+    The gun mode can change the episode's length (a drawn weapon adds its rack time), so a part's route points
+    and steps are those of this configuration, not of its stage's own."""
+    config = own.episode_config()
+    return [config, *(replace(s.episode_config(), guns=config.guns) for s in earlier)]
+
+
 def rollout_parts(
     own: EpisodeSource, earlier: Sequence[EpisodeSource], share: float
 ) -> tuple[tuple[int, int], ...] | None:
@@ -86,7 +96,7 @@ def rollout_parts(
     if not counts:
         return None
     sizes = [config.batch - sum(counts), *counts]
-    lengths = [config.steps, *(s.episode_config().steps for s in earlier)]
+    lengths = [c.steps for c in drawn_configs(own, earlier)]
     if len(set(lengths)) == 1:
         return None
     runs: list[tuple[int, int]] = []
@@ -204,7 +214,7 @@ def mix_episodes(
     sources = [own, *earlier]
     # Every part is drawn with the mixing stage's gun mode, so the parts have the same gun fields and stack. The gun
     # mode changes the played time (the rack time), so the padding is measured on the configs as they are drawn.
-    configs = [replace(c, guns=config.guns) for c in (config, *(s.episode_config() for s in earlier))]
+    configs = drawn_configs(own, earlier)
     sizes = [config.batch - sum(counts), *counts]
     points = max(level0env.route_points(c) for c in configs)
     steps = max(c.steps for c in configs)
