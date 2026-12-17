@@ -10,6 +10,9 @@
 # running stage keeps a file `run.LABEL` with its expected MiB, touched every
 # few seconds; each waiting stage keeps `wait.LABEL`. A file not touched for
 # MEMORY_GATE_STALE seconds (default 60) belongs to a dead stage and is ignored.
+# A stage run with MEMORY_GATE_NOWAIT=1 starts at once, whatever runs, and its plan counts against the budget
+# of the stages that start after it: on a pull request the stages every run has (`unit`, `lint`, `docs`) start
+# together, and the split stages wait for the memory they leave.
 # The stage named by MEMORY_GATE_FIRST, when set, goes before all others; then the waiting stage
 # with the most expected MiB x seconds goes first (expected_seconds below): a simulation of the
 # stages' plans and run times gave a shorter run with this order than with the biggest or the longest
@@ -19,6 +22,13 @@
 # with the budget and what runs now.
 # A stage with no expected peak in the table below, or with no usable gate
 # directory, runs at once.
+#
+# Cold plan: a `sim` stage whose JAX compile cache is cold (cold_reason below) compiles most of its
+# programs again, which can take longer than the stage's own tests. At most MEMORY_GATE_COLD_MAX
+# (default 2; 0 turns the limit off) such stages run at once, whatever the memory budget would admit,
+# so they share the pod's cores with fewer others. A cold stage waiting for that limit does not hold
+# back a stage that could start. The wait at this gate never counts against a stage's hang guard:
+# ci.yaml starts the guard (`timeout`) inside the gate's command.
 #
 # The budget is MEMORY_BUDGET_PERCENT (default 80) of the pod limit:
 # MEMORY_POD_LIMIT_MIB (default 8192, the push pod's dind limit in .tekton/push.yaml), or the cgroup's memory.max
@@ -100,14 +110,22 @@ expected_seconds() {
 }
 
 # A pull request run (MEMORY_GATE_PLAN=pull-request) runs only a few files of a stage, one at a time, so its peak is
-# far below the master peak above. A stage plans the highest peak its `::: stage-table` line showed in its last five
+# far below the master peak above. A split stage's pull request command plans the files it runs
+# (MEMORY_EXPECTED_MIB from scripts/ci/fast-lane.sh and tests/ci/file_peaks.py); this table is its plan when one of
+# them has no measured peak.
+# A stage plans the highest peak its `::: stage-table` line showed in its last five
 # pull request runs, plus 10% (rounded up); a stage with no such run keeps its master plan (`sim-8` and `solve` had none).
 # `sim-3` and `sim-slow-2` had one run, `sim-10` three, `sim-pipeline` and `sim-slow-3` four. `unit` plans the 2,460 MiB
 # the gate sampled for the `unit` stage alone in a run whose selection reached sim-adjacent unit tests, plus 10%; its
 # stage-table line is not used, since it includes the stages that started beside it. The runs: the
-# `insurgency-mapgen-pull-request-` runs from 2026-12-14 04:26Z to 10:05Z. docs/dev/ci-fast-lane.md says how to refresh this table.
+# `insurgency-mapgen-pull-request-` runs from 2026-12-14 04:26Z to 10:05Z. `lint` and `docs` plan the highest
+# `stage-lint=` and `stage-docs=` sample of the stage-memory lines in the 146 pull request runs from 2026-12-15 12:00Z
+# to 2026-12-17 06:35Z (928 and 298 MiB), plus 10%, rounded up to 64 MiB; they start at once (MEMORY_GATE_NOWAIT).
+# docs/dev/ci-fast-lane.md says how to refresh this table.
 pull_request_mib() {
 	case $1 in
+	lint) echo 1024 ;;
+	docs) echo 384 ;;
 	sim) echo 3161 ;;
 	sim-4) echo 2823 ;;
 	sim-5) echo 2823 ;;
@@ -129,7 +147,7 @@ pull_request_mib() {
 }
 
 mine=${MEMORY_EXPECTED_MIB:-$(expected_mib "$label")}
-if [ -z "${MEMORY_EXPECTED_MIB:-}" ] && [ "${MEMORY_GATE_PLAN:-}" = pull-request ] && [ "$mine" -gt 0 ]; then
+if [ -z "${MEMORY_EXPECTED_MIB:-}" ] && [ "${MEMORY_GATE_PLAN:-}" = pull-request ]; then
 	pr=$(pull_request_mib "$label")
 	[ "$pr" -le 0 ] || mine=$pr
 fi
@@ -139,6 +157,35 @@ stale=${MEMORY_GATE_STALE:-60}
 poll=${MEMORY_GATE_POLL:-2}
 # A stage named here goes before the others (a pull request run sets it to `unit`, the one that always runs).
 first=${MEMORY_GATE_FIRST:-}
+cold_max=${MEMORY_GATE_COLD_MAX:-2}
+
+# Why this stage's JAX compile cache is cold, or nothing (exit 1) when it is warm or not a JAX `sim` stage.
+# The cache keeps the commit its last run saved (tests/compile_budget.py writes compile-misses/STAGE.commit);
+# a run since then of simulator code or of the locked packages changes the compiled programs. The check is
+# cautious: no saved commit, or one git cannot compare (a shallow clone), counts as cold.
+cold_reason() {
+	local cache=${JAX_COMPILATION_CACHE_DIR:-} saved status
+	case $label in sim | sim-*) ;; *) return 1 ;; esac
+	[ -n "$cache" ] || return 1
+	saved=$(head -n 1 "$cache/compile-misses/$label.commit" 2>/dev/null)
+	if [ -z "$saved" ]; then
+		echo "no commit saved in its compile cache"
+		return 0
+	fi
+	git diff --quiet "$saved" HEAD -- src/mapgen/sim uv.lock 2>/dev/null
+	status=$?
+	case $status in
+	0) return 1 ;;
+	1) echo "src/mapgen/sim or uv.lock changed since its cache's commit ${saved:0:12}" ;;
+	*) echo "git cannot compare HEAD with its cache's commit ${saved:0:12}" ;;
+	esac
+	return 0
+}
+cold=0
+why_cold=
+if [ "$cold_max" -gt 0 ] && why_cold=$(cold_reason); then
+	cold=1
+fi
 
 limit=${MEMORY_POD_LIMIT_MIB:-8192}
 max=$(cat "${MEMORY_CGROUP_DIR:-/sys/fs/cgroup}/memory.max" 2>/dev/null || true)
@@ -151,7 +198,8 @@ if [ "$mine" -le 0 ] || ! mkdir -p "$dir" 2>/dev/null; then
 	exec "$@"
 fi
 
-# The files of live stages whose name starts with $1, as "MiB label" lines.
+# The files of live stages whose name starts with $1, as "MiB label" lines (a waiting stage's line also
+# has its expected seconds and its cold flag before the label).
 live() {
 	local f mtime mib
 	for f in "$dir"/"$1".*; do
@@ -180,9 +228,9 @@ take_lock() {
 }
 
 # Give the other stages a moment to register, so the order really holds.
-sleep "${MEMORY_GATE_SETTLE:-3}"
-# A waiting stage's file holds its MiB and its expected seconds.
-echo "$mine $mysecs" >"$dir/wait.$label"
+[ "${MEMORY_GATE_NOWAIT:-}" = 1 ] || sleep "${MEMORY_GATE_SETTLE:-3}"
+# A waiting stage's file holds its MiB, its expected seconds and 1 when its JAX cache is cold.
+echo "$mine $mysecs $cold" >"$dir/wait.$label"
 started=$SECONDS
 last_log=$SECONDS
 log_every=${MEMORY_GATE_LOG_EVERY:-60}
@@ -190,19 +238,29 @@ while true; do
 	take_lock
 	running_list=$(live run)
 	running=$(printf '%s\n' "$running_list" | awk '{ s += $1 } END { print s + 0 }')
-	# Waiting stages that go before this one and are about to start (they fit now, or the pod is empty).
-	ahead=$(live wait | awk -v m="$mine" -v s="$mysecs" -v l="$label" -v r="$running" -v b="$budget" -v first="$first" '
+	# Running stages on a cold JAX cache (their run file is live and they left a cold marker).
+	cold_running=$(printf '%s\n' "$running_list" | while read -r _ l; do
+		[ -n "$l" ] && [ -e "$dir/cold.$l" ] && echo "$l"
+	done | wc -l)
+	cold_full=0
+	if [ "$cold_max" -gt 0 ] && [ "$cold_running" -ge "$cold_max" ]; then cold_full=1; fi
+	# Waiting stages that go before this one and are about to start (they fit now, or the pod is empty,
+	# and the cold limit lets them).
+	ahead=$(live wait | awk -v m="$mine" -v s="$mysecs" -v l="$label" -v r="$running" -v b="$budget" -v first="$first" -v cf="$cold_full" '
 		function goes_before(om, os, ol) {
 			if ((ol == first) != (l == first)) return ol == first
 			if (om * os != m * s) return om * os > m * s
 			if (om != m) return om > m
 			return ol < l
 		}
-		goes_before($1 + 0, $2 + 0, $3) && (r == 0 || r + $1 <= b) { n++ }
+		goes_before($1 + 0, $2 + 0, $NF) && (r == 0 || r + $1 <= b) && !(NF >= 4 && $3 == 1 && cf) { n++ }
 		END { print n + 0 }')
 	# An empty pod admits the first stage even when it is over the budget; otherwise any stage
-	# that fits beside the running ones starts.
-	if [ "$ahead" -eq 0 ] && { [ "$running" -eq 0 ] || [ "$((running + mine))" -le "$budget" ]; }; then
+	# that fits beside the running ones starts. A cold stage also waits while the cold limit is reached.
+	# A MEMORY_GATE_NOWAIT stage starts at once.
+	if [ "${MEMORY_GATE_NOWAIT:-}" = 1 ] || { [ "$ahead" -eq 0 ] && { [ "$cold" -eq 0 ] || [ "$cold_full" -eq 0 ]; } &&
+		{ [ "$running" -eq 0 ] || [ "$((running + mine))" -le "$budget" ]; }; }; then
+		[ "$cold" -eq 0 ] || : >"$dir/cold.$label"
 		echo "$mine" >"$dir/run.$label"
 		rm -f "$dir/wait.$label"
 		rmdir "$lock"
@@ -210,7 +268,7 @@ while true; do
 	fi
 	if [ "$((SECONDS - last_log))" -ge "$log_every" ]; then
 		last_log=$SECONDS
-		echo "::: memory gate: $label waits $((SECONDS - started)) s for memory: expected $mine MiB, running $running MiB ($(printf '%s\n' "$running_list" | awk 'NF { printf "%s=%s ", $2, $1 }')), budget $budget MiB" >&2
+		echo "::: memory gate: $label waits $((SECONDS - started)) s for memory: expected $mine MiB, running $running MiB ($(printf '%s\n' "$running_list" | awk 'NF { printf "%s=%s ", $2, $1 }')), budget $budget MiB$([ "$cold" -eq 0 ] || echo ", cold JAX cache: $cold_running of at most $cold_max cold stages running")" >&2
 	fi
 	touch "$dir/wait.$label"
 	rmdir "$lock"
@@ -219,6 +277,7 @@ done
 # The seconds spent waiting, for the stage's table line (MEMORY_GATE_WAITED_FILE), so a slow stage can be told from a queued one.
 [ -z "${MEMORY_GATE_WAITED_FILE:-}" ] || echo "$((SECONDS - started))" >"$MEMORY_GATE_WAITED_FILE" 2>/dev/null || true
 echo "::: memory plan of $label: expected $mine MiB, budget $budget MiB, running $running MiB, waited $((SECONDS - started)) s, planned run $mysecs s" >&2
+[ "$cold" -eq 0 ] || echo "::: memory plan of $label: cold JAX cache ($why_cold): at most $cold_max cold sim stages run at once" >&2
 
 (
 	while true; do
@@ -230,7 +289,7 @@ beat=$!
 # shellcheck disable=SC2329  # runs from the EXIT trap
 release() {
 	kill "$beat" 2>/dev/null
-	rm -f "$dir/run.$label" "$dir/wait.$label"
+	rm -f "$dir/run.$label" "$dir/wait.$label" "$dir/cold.$label"
 }
 trap release EXIT
 "$@"

@@ -380,10 +380,19 @@ def pytest_collectreport(report: pytest.CollectReport) -> None:
     _note_failure(report)
 
 
-def pytest_sessionfinish(session: pytest.Session) -> None:
-    """Hand an xdist worker's JAX compile counts to the controller."""
+EXIT_STATUS_FILE_ENV = "MAPGEN_PYTEST_EXIT_FILE"
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Hand an xdist worker's JAX compile counts to the controller. The controller writes its exit status to
+    MAPGEN_PYTEST_EXIT_FILE: 1 means every test ran and some failed, so scripts/ci/cached-tests.sh can still save the
+    files that passed (an interrupted or killed session writes another status, or none)."""
     if hasattr(session.config, "workeroutput"):
         session.config.workeroutput["jax_compiles"] = dict(_jax_compiles)
+        return
+    path = os.environ.get(EXIT_STATUS_FILE_ENV)
+    if path and _state["controller"]:
+        Path(path).write_text(f"{int(exitstatus)}\n")
 
 
 @pytest.fixture(autouse=True)

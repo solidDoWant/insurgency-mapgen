@@ -4366,8 +4366,28 @@ class RunCancelTest(unittest.TestCase):
         )
         self.assertEqual(found, [])
 
-    def test_a_superseded_in_progress_run_with_no_stage_check_may_be_deep_in_its_stages(self):
+    def test_the_oldest_superseded_run_with_no_stage_check_is_kept_as_the_one_that_may_run(self):
         found, _ = self.decide([self.push("new", "in_progress")], [self.push("old", "in_progress")])
+        self.assertEqual(found, [])
+
+    def test_superseded_runs_waiting_in_progress_behind_the_oldest_are_cancelled(self):
+        # Pipelines-as-Code shows a Pending run as `in_progress`; the newest and the oldest are kept.
+        runs = [[self.push(name, "in_progress")] for name in ("newest", "c", "b", "oldest")]
+        found, shas = self.decide(*runs)
+        self.assertEqual([(c["run"], c["by"], c["reason"]) for c in found], [
+            ("c", shas[0], "not started"),
+            ("b", shas[0], "not started"),
+        ])
+
+    def test_while_a_superseded_run_shows_a_stage_every_waiting_one_is_cancelled(self):
+        running = [self.push("running", "in_progress"), self.stage("unit", 60)]
+        found, _ = self.decide(
+            [self.push("newest", "in_progress")], [self.push("b", "in_progress")], running, [self.push("a", "in_progress")]
+        )
+        self.assertEqual([c["run"] for c in found], ["b", "a"])
+
+    def test_the_newest_run_waiting_alone_is_never_cancelled(self):
+        found, _ = self.decide([self.push("newest", "in_progress")], [self.push("done", "completed")])
         self.assertEqual(found, [])
 
     def test_a_run_with_a_finished_stage_check_has_started(self):

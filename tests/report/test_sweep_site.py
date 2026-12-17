@@ -19,9 +19,14 @@ from mapgen.sim import sweep_result
 from mapgen.sim.sweep import SweepError
 from mapgen.sim.sweep_driver import STATUS_NAME, SweepConfig
 from tests.report.sweep_fixture import STAGE, make_sweep
-from tests.sim.test_sweep_driver import _driver
+from tests.sim.test_sweep_driver import _driver, skip_heap_trims
 
 RUN = Path(__file__).parents[1] / "fixtures" / "synthetic_run"
+
+
+@pytest.fixture
+def no_heap_trims(monkeypatch: pytest.MonkeyPatch) -> None:
+    skip_heap_trims(monkeypatch)
 
 
 @pytest.fixture
@@ -90,6 +95,7 @@ def test_a_trial_listed_twice_in_the_status_is_shown_once(sweep: Path, tmp_path:
     assert re.findall(r'<tr data-trial="(\d+)">', _read(out / "trials.html")) == [str(n) for n in range(8)]
 
 
+@pytest.mark.usefixtures("no_heap_trims")
 def test_a_sweep_stopped_and_resumed_shows_each_trial_once(tmp_path: Path) -> None:
     stopper: list[Any] = []
     calls = {"n": 0}
@@ -110,6 +116,7 @@ def test_a_sweep_stopped_and_resumed_shows_each_trial_once(tmp_path: Path) -> No
     assert sorted(p.name for p in out.glob("trial-*")) == [f"trial-{n:04d}" for n in range(6)]
 
 
+@pytest.mark.usefixtures("no_heap_trims")
 def test_the_driver_status_carries_the_parameter_importance(tmp_path: Path) -> None:
     folder = tmp_path / "s"
     _driver(folder).run()

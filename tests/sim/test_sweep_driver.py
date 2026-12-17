@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from mapgen.sim import curriculum_trainer
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.nvml import GpuReading
@@ -32,6 +33,19 @@ from mapgen.sim.trainer import strip_human_limits
 STAGE = "tiny"
 BASE = {"checkpoint_every": 2, "log_every": 1}
 NO_GPU = {"state": "unknown", "memory_used_mb": None, "memory_total_mb": None, "utilisation": None}
+
+
+def skip_heap_trims(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The trials run the real curriculum trainer, which collects garbage and trims the heap several times
+    per seed. In a test process that holds JAX those calls took most of each sweep's time, and a tiny stage
+    has nothing to free."""
+    monkeypatch.setattr(curriculum_trainer, "trim_heap", lambda: None)
+    monkeypatch.setattr(curriculum_trainer, "release_compiled_memory", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_heap_trims(monkeypatch: pytest.MonkeyPatch) -> None:
+    skip_heap_trims(monkeypatch)
 
 
 @dataclass

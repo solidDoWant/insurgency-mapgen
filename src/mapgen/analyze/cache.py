@@ -13,6 +13,7 @@ would tie each key to all of them.
 """
 
 import ast
+import functools
 import hashlib
 import json
 import os
@@ -91,11 +92,18 @@ class _ImportCollector(ast.NodeVisitor):
 
 
 def _module_file(name: str) -> Path | None:
+    return _module_file_under(_PACKAGE_ROOT, name)
+
+
+# Kept for the process: every key walks the same few hundred modules, and looking each one up on disk
+# again made one key cost about a second.
+@functools.cache
+def _module_file_under(package_root: Path, name: str) -> Path | None:
     parts = name.split(".")[1:]
     if not parts:
-        return _PACKAGE_ROOT / "__init__.py"
+        return package_root / "__init__.py"
     relative = Path(*parts)
-    for candidate in (_PACKAGE_ROOT / relative.with_suffix(".py"), _PACKAGE_ROOT / relative / "__init__.py"):
+    for candidate in (package_root / relative.with_suffix(".py"), package_root / relative / "__init__.py"):
         if candidate.is_file():
             return candidate
     return None

@@ -49,6 +49,16 @@ if [ "$stage" != unit ]; then
   [ "$count" -ge "$cap" ] || cap=$count
   echo "fast-lane: $stage runs only the test files that reach the changed files ($cap workers):"
   echo "$selected"
+  # The memory gate plans the measured peaks of these files (tests/ci/file_peaks.py), not the stage's heaviest
+  # file; with a file that has no measured peak it keeps the stage's own plan.
+  if [ "${MEMORY_GATE_PLAN:-}" = pull-request ] && [ -z "${MEMORY_EXPECTED_MIB:-}" ]; then
+    # shellcheck disable=SC2086  # one argument per file
+    mib=$(python3 -m tests.ci.file_peaks plan $selected 2>/dev/null) || mib=
+    if [ -n "$mib" ]; then
+      echo "fast-lane: $stage plans $mib MiB, from the measured peaks of its files"
+      export MEMORY_EXPECTED_MIB="$mib"
+    fi
+  fi
   # The rest of the command line (the memory gate and `make test-selected-py`) runs only now, so a
   # stage that is skipped never waits for memory.
   export PYTEST_WORKERS="$cap" PYTEST_DIST=loadgroup TESTS="${selected//$'\n'/ }"

@@ -127,8 +127,11 @@ from mapgen.sim.regions import (
     LONG_RADIUS,
     MAX_AREAS,
     RADIUS,
+    REGION_HELD_OUT_MAPS,
     STOCK_MAPS,
     Region,
+    community_held_out,
+    community_map_names,
     ladder_counts,
     shared_sources,
     training_ladder_total,
@@ -545,6 +548,10 @@ class TrainConfig(BaseModel):
     # and these maps are not in it). Needs `corpus` or `region_files`. Nothing from these maps is committed.
     extra_region_files: str | None = None
     extra_region_maps: tuple[str, ...] = ()
+    # A folder `mapgen sim export-regions` wrote for community (workshop) maps: every map in it joins the movement
+    # stage's regions, split by map name (`regions.COMMUNITY_HELD_OUT_MAPS` are held out). The folder may lack the
+    # hull files; the first start builds them. Needs `corpus` or `region_files`. Nothing from these maps is committed.
+    community_region_files: str | None = None
     # Judge the ladder rules of the movement stage like the other terrain kinds.
     ladder_training: bool = False
     # A folder that keeps the sampled regions between starts (the curriculum run sets it to `regions/` in the run
@@ -636,6 +643,8 @@ class TrainConfig(BaseModel):
             raise ValueError("set extra_region_files and extra_region_maps together")
         if self.extra_region_files is not None and not (self.ladder_training and (self.corpus or self.region_files)):
             raise ValueError("extra regions need ladder_training and a corpus or region_files")
+        if self.community_region_files is not None and not (self.corpus or self.region_files):
+            raise ValueError("community_region_files needs a corpus or region_files")
         if set(self.extra_region_maps) & set(STOCK_MAPS):
             raise ValueError("extra_region_maps must name maps outside the stock maps")
         refuse_generated_maps(self.region_maps, "region_maps")
@@ -1342,6 +1351,15 @@ class Trainer:
                 if c.region_files is None
                 else shared_sources(Path(c.region_files), exported=True)
             )
+            self.community_names: tuple[str, ...] = ()
+            if c.community_region_files is not None and c.stage == "movement" and self.sources is not None:
+                folder = Path(c.community_region_files)
+                self.community_names = community_map_names(folder)
+                refuse_generated_maps(self.community_names, "community_region_files")
+                taken = set(self.community_names) & (set(self.sources) | set(c.extra_region_maps))
+                if taken:
+                    raise ValueError(f"community_region_files holds maps already in use: {sorted(taken)}")
+                self.sources = {**self.sources, **shared_sources(folder, self.community_names, exported=True)}
             if c.extra_region_files is not None and c.stage == "movement" and self.sources is not None:
                 self.sources = {
                     **self.sources,
@@ -1374,6 +1392,11 @@ class Trainer:
             batch=batch,
             episode_seconds=c.seconds,
             region_sources=self.sources,
+            held_out=(
+                tuple(sorted(REGION_HELD_OUT_MAPS | community_held_out(self.community_names)))
+                if self.community_names
+                else None
+            ),
             region_count=c.region_count,
             ladder_training=c.ladder_training,
             cover_ladders=c.stage == "movement",

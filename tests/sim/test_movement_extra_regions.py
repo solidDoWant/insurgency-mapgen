@@ -11,7 +11,7 @@ import pytest
 
 from mapgen.sim import trainer as trainer_module
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
-from mapgen.sim.regions import STOCK_MAPS, Region, RegionSource, clear_memory, ladder_edge_held_out
+from mapgen.sim.regions import STOCK_MAPS, Region, RegionSource, clear_memory, community_held_out, ladder_edge_held_out
 from mapgen.sim.trainer import TrainConfig, Trainer
 
 EXTRA = "extra_map"
@@ -306,3 +306,102 @@ def test_a_held_out_region_keeps_the_end_of_a_ladder_longer_than_the_region_radi
 def test_generated_maps_are_refused_in_training_configs(changes: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match=r"generated maps"):
         _config(**changes)
+
+
+COMMUNITY = ("alpha_map", "beta_map", "cementplant", "gamma_map", "operation_intrude_v2", "prophet_coop2021")
+
+
+def _community_folder(tmp_path: Path, names: tuple[str, ...] = COMMUNITY) -> Path:
+    folder = tmp_path / "community"
+    folder.mkdir()
+    for name in names:
+        (folder / f"{name}.simmap.json").write_text("{}", encoding="utf-8")
+    return folder
+
+
+def _community_trainer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **changes: Any) -> Trainer:
+    _fake_sources(monkeypatch)
+    folder = _community_folder(tmp_path)
+    config = _config(
+        extra_region_files=None,
+        extra_region_maps=(),
+        ladder_training=False,
+        community_region_files=str(folder),
+        **changes,
+    )
+    return Trainer(tmp_path / "run", config)
+
+
+def _region_maps(trainer: Trainer, holdout: bool) -> set[str]:
+    return {m.map_name for m in replace(trainer.env, holdout=holdout).maps() if isinstance(m, Region)}
+
+
+def test_community_maps_split_by_name_with_the_pinned_maps_held_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trainer = _community_trainer(tmp_path, monkeypatch, region_count=120)
+    training, held = _region_maps(trainer, False), _region_maps(trainer, True)
+    pinned = {"cementplant", "operation_intrude_v2", "prophet_coop2021"}
+    assert held <= pinned | {"contact_coop", "ministry_coop", "siege_coop", "sinjar_coop"}
+    assert pinned <= held
+    assert training & {"alpha_map", "beta_map", "gamma_map"} == {"alpha_map", "beta_map", "gamma_map"}
+    assert not training & pinned
+
+
+def test_a_night_variant_is_held_out_with_its_day_map() -> None:
+    assert community_held_out(["cementplant", "cementplant_night", "other", "other_night"]) == {
+        "cementplant",
+        "cementplant_night",
+    }
+
+
+def test_community_maps_are_not_loaded_outside_the_movement_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trainer = _community_trainer(tmp_path, monkeypatch, stage="aim")
+    assert trainer.sources is not None
+    assert "alpha_map" not in trainer.sources
+
+
+def test_a_community_folder_with_a_generated_map_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_sources(monkeypatch)
+    folder = _community_folder(tmp_path, ("alpha_map", "mg_first_coop"))
+    config = _config(
+        extra_region_files=None, extra_region_maps=(), ladder_training=False, community_region_files=str(folder)
+    )
+    with pytest.raises(ValueError, match=r"generated maps"):
+        Trainer(tmp_path / "run", config)
+
+
+def test_a_community_folder_with_a_stock_map_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_sources(monkeypatch)
+    folder = _community_folder(tmp_path, ("alpha_map", "market_coop"))
+    config = _config(
+        extra_region_files=None, extra_region_maps=(), ladder_training=False, community_region_files=str(folder)
+    )
+    with pytest.raises(ValueError, match=r"already in use"):
+        Trainer(tmp_path / "run", config)
+
+
+def test_community_regions_need_a_region_source() -> None:
+    with pytest.raises(ValueError, match=r"community_region_files"):
+        _config(region_files=None, extra_region_files=None, extra_region_maps=(), community_region_files="x")
+
+
+def test_the_curriculum_movement_stage_plays_community_regions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen.sim.movementstage import MovementEnvironment  # noqa: PLC0415
+
+    _fake_sources(monkeypatch)
+    config = _config(
+        extra_region_files=None,
+        extra_region_maps=(),
+        ladder_training=False,
+        community_region_files=str(_community_folder(tmp_path)),
+        curriculum="level0",
+    )
+    stage = MovementEnvironment(config, tmp_path / "stage")
+    assert stage.config.community_region_files == config.community_region_files
+    assert stage.trainer.sources is not None
+    assert set(COMMUNITY) <= set(stage.trainer.sources)
+    assert stage.trainer.env.held_out is not None
+    assert "operation_intrude_v2" in stage.trainer.env.held_out

@@ -770,3 +770,7 @@ The scripted level-0 bot (`scripted_policy` in `level0env.py`) is the reference 
 ### Training maps are human-made only
 
 Bot training never plays maps from the project's generator (names that start with `mg_`). `TrainConfig` refuses `region_maps` or `extra_region_maps` that name one (`corpus.roles.refuse_generated_maps`). Generated maps may appear only in evaluation configs. In the movement stage, each exam entry in `exams.json` has an `overfit` block (`sim.overfit.overfit_gaps`): per terrain kind, the reach rate and fall rate on the training maps and on the held-out maps, and the gap, positive when the held-out maps do worse. No pass rule reads it.
+
+### Community maps in level 0 training
+
+Set `community_region_files` to a folder `mapgen sim export-regions` wrote for community (workshop) maps. In the movement stage, every `<map>.simmap.json` in it joins the regions, split by map name. The held-out maps are the four stock ones plus `regions.COMMUNITY_HELD_OUT_MAPS` (`operation_intrude_v2`, `prophet_coop2021`, `cementplant`; a `_night` variant follows its day map). Each of the three has ladders, drops, stairs and open ground, so every terrain kind has held-out maps. The key needs a `corpus` or `region_files`. A folder that holds a stock map, an `extra_region_maps` map or a generated (`mg_`) map is refused. The folder may lack the hull files (`--no-hull-links`): the first start builds them into it. Other stages do not read the folder.

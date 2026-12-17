@@ -23,7 +23,7 @@ def test_gated_pull_request_stages_plan_for_the_dind_limit() -> None:
     limit = _dind_limit_mib()
     for name, stage in stages.items():
         command = stage.get("run-pull-request", "")
-        if "stage-memory.sh" not in command:
+        if "stage-memory.sh" not in command and "memory-gate.sh" not in command:
             continue
         found = re.search(r"MEMORY_POD_LIMIT_MIB=(\d+)", command)
         assert found, f"{name}: the pull request command does not tell the memory gate the pod limit"
@@ -62,3 +62,29 @@ def test_every_memory_gated_pull_request_stage_plans_at_its_pull_request_peak() 
     assert "unit" in gated
     for name in gated:
         assert "MEMORY_GATE_PLAN=pull-request" in stages[name]["run-pull-request"], name
+
+
+def test_every_pull_request_stage_that_runs_the_python_environment_is_in_the_memory_gate() -> None:
+    # The stages left out (`trace-package`, `chart`, `scoreboard`, `scripts`) use under 0.2 GiB and fit in the
+    # 20% of the pod the gate's budget leaves.
+    stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
+    for name, stage in stages.items():
+        command = stage.get("run-pull-request", stage["run"])
+        if "UV_PROJECT_ENVIRONMENT" in command:
+            assert "memory-gate.sh" in command or "stage-memory.sh" in command, name
+            assert "MEMORY_GATE_PLAN=pull-request" in command, name
+
+
+def test_the_stages_every_pull_request_runs_start_at_once() -> None:
+    stages = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]
+    for name in ("unit", "lint", "docs"):
+        assert "MEMORY_GATE_NOWAIT=1 " in stages[name]["run-pull-request"], name
+    for name, stage in stages.items():
+        if name.startswith(("sim", "solve")):
+            assert "MEMORY_GATE_NOWAIT" not in stage.get("run-pull-request", ""), name
+
+
+def test_perf_gates_on_master_only() -> None:
+    perf = yaml.safe_load((ROOT / "ci.yaml").read_text())["stages"]["perf"]
+    assert "make perf" not in perf["run-pull-request"]
+    assert "--history" in perf["run"] and "memory-gate.sh perf" in perf["run"]

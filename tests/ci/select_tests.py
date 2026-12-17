@@ -61,11 +61,16 @@ def names_data_file(text: str, file: str) -> bool:
     return bool(folder) and bool(re.search(rf"[\"']{re.escape(folder)}[\"']", text, re.IGNORECASE))
 
 
-def named_pages() -> set[str]:
+def named_pages() -> frozenset[str]:
     """The tracked Markdown pages that some test file names, so a change to one can break that test."""
+    return _named_pages_in(sc.ROOT)
+
+
+@functools.cache
+def _named_pages_in(root: Path) -> frozenset[str]:
     # The tests of the CI setup always run, so their example file names do not count.
-    tests = [(sc.ROOT / f).read_text() for f in _test_files() if not f.startswith("tests/ci/")]
-    return {page for page in _tracked_markdown() if any(names_data_file(text, page) for text in tests)}
+    tests = [(root / f).read_text() for f in _test_files() if not f.startswith("tests/ci/")]
+    return frozenset(page for page in _tracked_markdown() if any(names_data_file(text, page) for text in tests))
 
 
 def _not_code(file: str) -> bool:
@@ -86,17 +91,32 @@ def has_own_stage(file: str) -> bool:
     return any(file == s or file.startswith(f"{s}/") for s in _split_tests())
 
 
-def _graph_files() -> list[Path]:
-    roots = [sc.ROOT / "tests", sc.ROOT / "src", *sorted((sc.ROOT / "packages").glob("*/src"))]
-    return sorted(p for root in roots for p in root.rglob("*.py") if "__pycache__" not in p.parts)
+def _graph_files() -> tuple[Path, ...]:
+    return _graph_files_in(sc.ROOT)
+
+
+# Listed once per checkout: a selector run asks for these lists again for every plan and stage.
+@functools.cache
+def _graph_files_in(checkout: Path) -> tuple[Path, ...]:
+    roots = [checkout / "tests", checkout / "src", *sorted((checkout / "packages").glob("*/src"))]
+    return tuple(sorted(p for root in roots for p in root.rglob("*.py") if "__pycache__" not in p.parts))
 
 
 def _is_test(file: str) -> bool:
     return bool(re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$", file)) and file.startswith("tests/")
 
 
-def _test_files() -> list[str]:
-    return sorted(str(p.relative_to(sc.ROOT)) for p in _graph_files() if _is_test(str(p.relative_to(sc.ROOT))))
+def _test_files() -> tuple[str, ...]:
+    return _test_files_in(sc.ROOT)
+
+
+@functools.cache
+def _test_files_in(checkout: Path) -> tuple[str, ...]:
+    return tuple(
+        sorted(
+            str(p.relative_to(checkout)) for p in _graph_files_in(checkout) if _is_test(str(p.relative_to(checkout)))
+        )
+    )
 
 
 def _sources() -> dict[str, str]:
@@ -187,8 +207,14 @@ def forces_full_run(file: str) -> bool:
     return file in FULL_RUN_FILES or file.startswith(FULL_RUN_PREFIXES) or Path(file).name == "conftest.py"
 
 
-def stage_tests(stage: str) -> set[str]:
+def stage_tests(stage: str) -> frozenset[str]:
     """The test files (or folders) a split stage runs; `sim` is the first shard of the simulator tests."""
+    return _stage_tests_in(sc.ROOT, stage)
+
+
+@functools.cache
+def _stage_tests_in(checkout: Path, stage: str) -> frozenset[str]:
+    # `checkout` only keys the cache: makefile_tests reads the Makefile of the current sc.ROOT.
     groups = {
         "sim": ["SIM_1_TESTS"],
         "sim-2": ["SIM_2_TESTS"],
@@ -207,11 +233,11 @@ def stage_tests(stage: str) -> set[str]:
         "sim-pipeline": ["SIM_PIPELINE_TESTS", "SMOKE_TESTS"],
         "solve": ["SOLVE_TESTS"],
     }
-    return {t for variable in groups[stage] for t in sc.makefile_tests(variable)}
+    return frozenset(t for variable in groups[stage] for t in sc.makefile_tests(variable))
 
 
 def _in_stage(file: str, stage: str) -> bool:
-    def listed(entries: set[str]) -> bool:
+    def listed(entries: frozenset[str]) -> bool:
         return any(file == e or file.startswith(f"{e}/") for e in entries)
 
     return listed(stage_tests(stage))
