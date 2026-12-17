@@ -3,10 +3,14 @@
 # every MASTER_FULL_EVERY-th commit (default 4) runs every stage in full, so a failure that a selective run
 # skipped shows within 3 merges. The rule keeps no state: k = commits on master's first-parent line % N.
 #   k == 0   full run.
-#   k != 0   base = HEAD~k, the last full run's commit. The stage runs only the tests that reach the files
-#            changed since the base. A green selective run then still covers every merge since the base.
-# A run is full when it cannot tell: no full history, no answer from the GitHub API, or a base commit whose
-# push run did not finish green or was superseded, so tested nothing (then the selective runs after it would not prove the merges before it).
+#   k != 0   base = the newest commit on master's first-parent line, below HEAD and at most MASTER_LANE_LOOKBACK
+#            (default 20) commits back, whose `stage: STAGE` check run passed. The stage runs only the tests that
+#            reach the files changed since the base. A pass proves the stage at that commit: a full pass ran every
+#            test, and a selective pass ran every test that its own base had not proved. So a green selective run
+#            still covers every merge since the base, and one stage that fails does not send the other stages
+#            back to a full run (with a red master they kept running in full, and no run finished).
+# A run is full when it cannot tell: no full history, no answer from the GitHub API, or no passing run of the stage
+# in the lookback (a cancelled, timed-out or superseded run posts no passing check run, so it is passed over).
 # A change to the CI config, the dependency files or the pytest setup also runs in full (tests/ci/select_tests.py).
 #
 # A stage that ran only some of its tests, or none, prints `::: fast-lane: selective since <sha>` last; the red-master guard and the stage-time
@@ -20,8 +24,8 @@ set -u
 stage=$1
 shift
 every=${MASTER_FULL_EVERY:-4}
+lookback=${MASTER_LANE_LOOKBACK:-20}
 repo=${MASTER_LANE_REPO:-solidDoWant/insurgency-mapgen}
-push_check=${MASTER_LANE_CHECK:-Tekton CI / insurgency-mapgen-push-}
 
 api=${MASTER_LANE_API:-https://api.github.com}
 reason=
@@ -46,40 +50,46 @@ with open(sys.argv[1], "a") as f:
   count=$(git rev-list --count --first-parent HEAD) || { reason="cannot count commits"; return 1; }
   k=$((count % every))
   if [ "$k" -eq 0 ]; then reason="every ${every}th commit"; return 1; fi
-  base=$(git rev-parse "HEAD~$k") || { reason="no base commit"; return 1; }
-  local checks
-  checks=$(python3 -c '
-import os, sys, urllib.request
-req = urllib.request.Request(sys.argv[1])
-if os.environ.get("GITHUB_TOKEN"):
-    req.add_header("Authorization", "Bearer " + os.environ["GITHUB_TOKEN"])
-try:
-    sys.stdout.write(urllib.request.urlopen(req, timeout=20).read().decode())
-except Exception as e:
-    sys.exit(f"{type(e).__name__}: {e}")
-' "$api/repos/$repo/commits/$base/check-runs?per_page=100" 2>&1) || { reason="GitHub API did not answer: ${checks//$'\n'/ }"; return 1; }
-  local verdict
-  verdict=$(printf '%s' "$checks" | python3 -c '
-import json, sys
-name = sys.argv[1]
-runs = json.load(sys.stdin).get("check_runs", [])
-if not any(r.get("name") == name and r.get("conclusion") == "success" for r in runs):
-    print("red")
-    sys.exit(0)
-# A run the superseded check skipped also ends as success, with every stage skipped; it tested nothing.
-# Same rule as all_stages_superseded in scripts/agents/master_guard.py.
-def superseded(r):
-    out = r.get("output") or {}
-    text = "\n".join(str(out.get(k) or "") for k in ("title", "summary", "text")).lower()
-    return (r.get("conclusion") or "").lower() == "skipped" and "superseded:" in text
-stages = [r for r in runs if (r.get("name") or "").startswith("stage: ")]
-print("superseded" if stages and all(superseded(r) for r in stages) else "green")
-' "$push_check") || { reason="the run of ${base:0:12} cannot be read"; return 1; }
-  case "$verdict" in
-    green) ;;
-    superseded) reason="the run of ${base:0:12} was superseded"; return 1 ;;
-    *) reason="the run of ${base:0:12} is not green"; return 1 ;;
-  esac
+  local commits
+  commits=$(git rev-list --first-parent --max-count="$lookback" HEAD~1 2>/dev/null) || { reason="no commit below HEAD"; return 1; }
+  # The check runs of each commit are read once per run: the stages share the source tree, so the first stage to
+  # need a commit asks the API and saves the answer in .git/master-lane-checks for the others.
+  local found
+  found=$(printf '%s\n' "$commits" | python3 -c '
+import fcntl, json, os, sys, urllib.request
+api, repo, name = sys.argv[1], sys.argv[2], "stage: " + sys.argv[3]
+cache = os.path.join(".git", "master-lane-checks")
+os.makedirs(cache, exist_ok=True)
+def runs(sha):
+    path = os.path.join(cache, sha + ".json")
+    with open(path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if os.path.exists(path):
+            with open(path) as f:
+                return json.load(f)
+        req = urllib.request.Request(f"{api}/repos/{repo}/commits/{sha}/check-runs?per_page=100")
+        if os.environ.get("GITHUB_TOKEN"):
+            req.add_header("Authorization", "Bearer " + os.environ["GITHUB_TOKEN"])
+        try:
+            found = json.load(urllib.request.urlopen(req, timeout=20)).get("check_runs", [])
+        except Exception as e:
+            sys.exit(f"GitHub API did not answer: {type(e).__name__}: {e}")
+        with open(path + ".tmp", "w") as f:
+            json.dump(found, f)
+        os.replace(path + ".tmp", path)
+        return found
+for sha in sys.stdin.read().split():
+    mine = [r for r in runs(sha) if r.get("name") == name]
+    # A stage run again on the same commit posts another check run; the newest one counts.
+    if mine and max(mine, key=lambda r: r.get("id") or 0).get("conclusion") == "success":
+        print(sha)
+        sys.exit(0)
+' "$api" "$repo" "$stage" 2>&1) || { reason=${found//$'\n'/ }; return 1; }
+  if [ -z "$found" ]; then
+    reason="no run of $stage passed in the last $lookback commits"
+    return 1
+  fi
+  base=$found
   return 0
 }
 

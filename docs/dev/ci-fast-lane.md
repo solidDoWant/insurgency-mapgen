@@ -35,7 +35,7 @@ If either part fails, it leaves nothing behind, and the stages select their test
 `tests/ci/result_cache.py` gives each test file a key: a hash of the files in its import closure, the data files that closure names, and `uv.lock`. A test file whose key already passed cannot give a new result, so it is skipped. `scripts/ci/cached-tests.sh` does this for `unit`:
 
 - The saved keys are files in `$(uv cache dir)/test-results`. The golden cache of the last good `master` run carries that folder.
-- A `master` run (`MAPGEN_SAVE_TEST_RESULTS=1`) runs the unit test files with no saved key. If every one passes, it saves their keys. A pull request run reads the keys and never saves.
+- A `master` run (`MAPGEN_SAVE_TEST_RESULTS=1`) runs the unit test files with no saved key. If every one passes, it saves their keys. If some tests fail after pytest ran every test (exit status 1), it saves the keys of the files with no failed test. A red `master` then still fills the cache. An interrupted or killed run saves nothing. A pull request run reads the keys and never saves.
 - The log prints `result cache: N of M test files already passed with the same inputs`. That is the hit rate.
 - A page the test names counts as an input too. A test that reads a file without naming it in the source (a path built at run time) is not tracked. Put the file name in the test as a literal.
 
@@ -52,11 +52,11 @@ Each stage that runs JAX tests prints the 10 tests with the most JAX compile sec
 A push to `master` does not run every stage every time. `scripts/ci/master-lane.sh` wraps the test command of `unit`, `solve` and each `sim` stage and decides from the commit count:
 
 - Every 4th commit on master's first-parent line (`MASTER_FULL_EVERY`) runs every stage in full. This is the check that catches a failure a selective run skipped, at most 3 merges later.
-- Any other commit has a base: the last full commit, `HEAD~k` with `k` the commit count modulo 4. The stage runs only the test files that reach the files changed since the base (`python3 -m tests.ci.select_tests --master STAGE BASE`). A green selective run still covers every merge since the base.
+- Any other commit has a base for each stage: the newest commit on master's first-parent line, at most 20 commits below `HEAD` (`MASTER_LANE_LOOKBACK`), whose `stage: STAGE` check run passed. The stage runs only the test files that reach the files changed since the base (`python3 -m tests.ci.select_tests --master STAGE BASE`). A pass proves the stage at its commit. A full pass ran every test, and a selective pass ran every test that its own base did not prove. So a green selective run still covers every merge since the base. A stage that fails does not send the other stages back to a full run.
   - `unit` runs the selected files, as a pull request does.
   - A split stage with no reached test prints that it was skipped and exits 0. A split stage with a reached test runs in full.
   - A stage that ran only some tests, or none, prints `::: fast-lane: selective since <sha>` last. The red-master guard and the stage-time watcher read it ([`ci-guard.md`](ci-guard.md)).
-- The stage runs in full when it cannot tell: no full git history, no answer from the GitHub API (no token is needed), or a base commit whose push run is not green (cancelled, failed, or superseded). Then selective runs after it would not prove the merges before it.
+- The stage runs in full when it cannot tell: no full git history, no answer from the GitHub API (no token is needed), or no passing run of the stage in the lookback. A cancelled, timed-out or superseded run posts no passing check run, so it is never a base. The stages of one run ask the API once per commit and share the answers in `.git/master-lane-checks`.
 - A change to `ci.yaml`, `Makefile`, `uv.lock`, `pyproject.toml`, `flake.nix`, `flake.lock`, any `conftest.py`, `.tekton/`, `scripts/ci/` or `tests/ci/` runs in full.
 
 A docs or dashboard merge therefore runs no JAX stage, unless it changes a page a test names: the push trigger in `.tekton/push.yaml` and the `paths` of the stage that runs the test list those pages, and `tests/ci` checks both lists. `lint`, `docs`, `scripts` and the other stages keep their `paths` rules.
