@@ -792,6 +792,57 @@ class PlannerRaceTest(unittest.TestCase):
         self.assertEqual(keys(plan_for(snap([issue(5)]), state)), ["worker:5"])
 
 
+class MasterRedTest(unittest.TestCase):
+    def continuing(self, ns, streak=0):
+        return {
+            f"worker:{n}": {
+                "role": "issue-worker",
+                "issue": n,
+                "handoff": {"state": "incomplete"},
+                "incomplete_streak": streak,
+            }
+            for n in ns
+        }
+
+    def test_master_red_issue_outranks_continuations(self):
+        issues = [issue(n, status="status:in-progress") for n in (1, 2)]
+        issues.append(issue(9, labels=("master-red",), milestone=None))
+        plan = plan_for(snap(issues), {"sessions": self.continuing((1, 2))})
+        self.assertEqual(keys(plan), ["worker:9", "worker:1", "worker:2"])
+        # Even a critical current-phase continuation sorts after it.
+        self.assertLess(plan.jobs[0].sort, plan.jobs[1].sort)
+        self.assertEqual(plan.jobs[0].sort[0], -1)
+        self.assertEqual(plan.jobs[0].tier, 4)
+
+    def test_master_red_is_not_held_back_by_the_new_work_cap(self):
+        sn = snap([issue(9, labels=("master-red",))])
+        plan = plan_for(sn)
+        running = {str(i): {"key": f"x{i}", "tier": 5} for i in range(4)}
+        chosen, _ = s.select_jobs(plan, {"running": running}, CFG, 1, {}, NOW)
+        self.assertEqual([j.key for j in chosen], ["worker:9"])
+
+    def test_continuation_cap_leaves_a_slot_for_fresh_work(self):
+        issues = [issue(n, status="status:in-progress") for n in (1, 2, 3, 4)] + [issue(5)]
+        plan = plan_for(snap(issues), {"sessions": self.continuing((1, 2, 3, 4))})
+        chosen, queue = s.select_jobs(plan, {"running": {}}, CFG, 4, {}, NOW)
+        self.assertEqual([j.key for j in chosen], ["worker:1", "worker:2", "worker:3", "worker:5"])
+        self.assertEqual(dict((j.key, st) for j, st in queue)["worker:4"], "continuation cap (3 slots)")
+
+    def test_running_continuations_count_against_the_cap(self):
+        issues = [issue(n, status="status:in-progress") for n in (1, 2)]
+        plan = plan_for(snap(issues), {"sessions": self.continuing((1, 2))})
+        running = {str(i): {"key": f"x{i}", "continuation": True} for i in range(3)}
+        chosen, _ = s.select_jobs(plan, {"running": running}, CFG, 2, {}, NOW)
+        self.assertEqual(chosen, [])
+
+    def test_third_run_after_two_incomplete_hand_backs_waits_for_the_planner(self):
+        issues = [issue(1, status="status:in-progress"), issue(2, status="status:in-progress")]
+        sessions = self.continuing((1,), streak=2) | self.continuing((2,), streak=1)
+        plan = plan_for(snap(issues), {"sessions": sessions})
+        self.assertEqual(keys(plan), ["worker:2"])
+        self.assertTrue(any(k == "worker:1" and "planner" in why for k, why in plan.skipped))
+
+
 class SelectTest(unittest.TestCase):
     def test_no_title_locks_by_default(self):
         self.assertEqual(set(CFG["locks"]), {"release"})
@@ -1782,6 +1833,25 @@ class SchedulerTest(unittest.TestCase):
         events = self.events("precheck_failed")
         self.assertEqual(events[0]["lines"], sess["precheck_failed"])
 
+    def test_the_second_incomplete_hand_back_in_a_row_goes_to_the_planner(self):
+        self.gh.draft_prs = (10,)
+        self.sched.precheck_failures = lambda run: ["FAIL: x"]
+        sess = self.finish_pr_ready_run([])
+        self.assertEqual(sess["incomplete_streak"], 1)
+        self.assertFalse(any("in a row" in r for r in self.sched.state["planner"].get("pending", [])))
+        sess = self.finish_pr_ready_run([])
+        self.assertEqual(sess["incomplete_streak"], 2)
+        self.assertTrue(any("in a row" in r for r in self.sched.state["planner"].get("pending", [])))
+        self.sched.precheck_failures = lambda run: []
+        self.sched.precheck_failures = lambda run: ["FAIL: x"]
+        self.sched.state["planner"]["pending"] = []
+        sess = self.finish_pr_ready_run([])
+        self.assertEqual(sess["incomplete_streak"], 3)
+        self.assertTrue(any("in a row" in r for r in self.sched.state["planner"]["pending"]))
+        self.sched.precheck_failures = lambda run: []
+        sess = self.finish_pr_ready_run([])
+        self.assertEqual(sess["incomplete_streak"], 0)
+
     def test_precheck_failures_are_the_fail_lines_of_make_precheck(self):
         wt = Path(self.tmp.name) / "wt"
         wt.mkdir()
@@ -2236,7 +2306,9 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(len(self.filed_sync), 1)
         title, body, labels = self.filed_sync[0]
         self.assertEqual(labels, ["needs-human", "area:ops"])
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True
+        ).stdout.strip()
         self.assertIn(head, body)
         self.assertIn("(detached HEAD)", body)
         self.assertIn("behind `origin/master`: 0", body)
@@ -4396,15 +4468,21 @@ class RunCancelTest(unittest.TestCase):
         # Pipelines-as-Code shows a Pending run as `in_progress`; the newest and the oldest are kept.
         runs = [[self.push(name, "in_progress")] for name in ("newest", "c", "b", "oldest")]
         found, shas = self.decide(*runs)
-        self.assertEqual([(c["run"], c["by"], c["reason"]) for c in found], [
-            ("c", shas[0], "not started"),
-            ("b", shas[0], "not started"),
-        ])
+        self.assertEqual(
+            [(c["run"], c["by"], c["reason"]) for c in found],
+            [
+                ("c", shas[0], "not started"),
+                ("b", shas[0], "not started"),
+            ],
+        )
 
     def test_while_a_superseded_run_shows_a_stage_every_waiting_one_is_cancelled(self):
         running = [self.push("running", "in_progress"), self.stage("unit", 60)]
         found, _ = self.decide(
-            [self.push("newest", "in_progress")], [self.push("b", "in_progress")], running, [self.push("a", "in_progress")]
+            [self.push("newest", "in_progress")],
+            [self.push("b", "in_progress")],
+            running,
+            [self.push("a", "in_progress")],
         )
         self.assertEqual([c["run"] for c in found], ["b", "a"])
 

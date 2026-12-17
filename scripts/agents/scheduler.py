@@ -12,7 +12,8 @@ code, and keeps up to `slots` independent `claude -p` processes running:
   2. PR whose CI finished: green and unarmed -> armed here; red -> its worker;
      conflicting -> merge-fixer. (With `reviews` on, a reviewer instead, and
      tier 3 sends requested changes back to the worker.)
-  4. continuations (a worker handed back "incomplete", a job waited on a PR
+  4. master-red issues (label `master-red`, ahead of everything else in this
+     tier: they take the next free slot), then continuations (a worker handed back "incomplete", a job waited on a PR
      that has merged, an in-progress issue with no PR, a draft PR sent back
      for more work: outside the new-work cap) and planner-queued
      special jobs (bug-hunter, security-auditor, release-manager)
@@ -90,6 +91,14 @@ DEFAULT_CONFIG = {
     # New issues (tier 5) may hold at most this many slots, so PR fix-ups and
     # special jobs never wait behind a slot pool full of long new work.
     "max_new_work_slots": 4,
+    # Continuations may hold at most this many slots, so one slot stays free for
+    # fresh work however many drafts are looping on the time box.
+    "max_continuation_slots": 3,
+    # An issue with this label is master-red work: it outranks every continuation.
+    "master_red_label": "master-red",
+    # After this many incomplete hand-backs in a row the planner decides (splits
+    # the issue) before another run.
+    "max_incomplete_in_row": 2,
     "poll_interval_s": 60,
     "model": "opus",
     # Per-role overrides of the model and reasoning effort ({role: {"model", "effort"}}).
@@ -902,6 +911,7 @@ class Job:
     claims: tuple = ()  # ("issue:N", "pr:N")
     locks: tuple = ()
     special_id: str | None = None
+    continuation: bool = False  # counts against max_continuation_slots
 
 
 def pr_issue(pr: PR) -> int | None:
@@ -1022,10 +1032,15 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
     def held(kind, n):
         return holds.get(f"{kind}:{n}")
 
+    def red(issue):
+        return cfg["master_red_label"] in issue.labels
+
     def issue_sort(n):
         issue = snap.issues.get(n)
         if not issue:
             return (1, 1, 0, n or 0)
+        if red(issue):
+            return (-1, 0, 0, n)
         p = issue_phase(issue, snap)
         phase_tier = 0 if p == phase else (1 if p is None or (phase and p < phase) else 2)
         return (phase_tier, 0 if is_critical(issue, snap, cfg) else 1, -deps.get(n, 0), n)
@@ -1321,7 +1336,11 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
             continue  # closed; cleanup forgets it
         if issue and held("issue", issue):
             continue
-        if state_ == "incomplete" or sess.get("interrupted"):
+        if (state_ == "incomplete" and sess.get("incomplete_streak", 0) >= cfg["max_incomplete_in_row"]
+                and (issue not in snap.issues or snap.issues[issue].status != "status:todo")):
+            plan.skipped.append((key, f"handed back incomplete {sess['incomplete_streak']} times in a row; "
+                                      "planner splits the issue (status:todo again resumes it)"))
+        elif state_ == "incomplete" or sess.get("interrupted"):
             why = "interrupted" if sess.get("interrupted") else "handed back incomplete"
             add(Job(key, sess["role"], 4, issue_sort(issue), f"continue ({why})",
                     "Continue where you stopped: your previous run " +
@@ -1332,12 +1351,14 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                     (f" Its trigger was: {sess['last_trigger']}" if sess.get("last_trigger") else "") +
                     " Your ~45-minute time box starts now: time spent in earlier runs does not count.",
                     issue, sess.get("pr"), tuple(x for x in (f"issue:{issue}" if issue else None,
-                                                             f"pr:{sess['pr']}" if sess.get("pr") else None) if x)))
+                                                             f"pr:{sess['pr']}" if sess.get("pr") else None) if x),
+                    continuation=not (issue in snap.issues and red(snap.issues[issue]))))
         elif state_ == "wait-pr" and handoff.get("pr") and handoff["pr"] not in snap.prs \
                 and handoff["pr"] not in snap.issues:
             add(Job(key, sess["role"], 4, issue_sort(issue), f"PR #{handoff['pr']} closed/merged",
                     f"PR #{handoff['pr']}, which you were waiting on, is no longer open (merged or closed). Continue.",
-                    issue, sess.get("pr"), (f"issue:{issue}",) if issue else ()))
+                    issue, sess.get("pr"), (f"issue:{issue}",) if issue else (),
+                    continuation=not (issue in snap.issues and red(snap.issues[issue]))))
 
     # Special jobs queued by the planner (tier 4).
     for sid, spec in sorted(state.get("specials", {}).items()):
@@ -1392,17 +1413,18 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
             add(Job(key, "issue-worker", 4, issue_sort(n), "in-progress, no PR, no agent",
                     f"Issue #{n} is status:in-progress but has no open PR and no running agent. An earlier agent "
                     f"may have left a branch (`git branch -r --list 'origin/*-{n}'`): continue from it if so, "
-                    "else start the issue.", n, None, (f"issue:{n}",), issue_locks(issue, cfg)))
+                    "else start the issue.", n, None, (f"issue:{n}",), issue_locks(issue, cfg),
+                    continuation=not red(issue)))
             continue
         blockers = issue.open_blockers()
         if blockers:
             plan.skipped.append((target, f"blocked by {', '.join('#%d' % b for b in blockers)}"))
             continue
-        if (not cfg.get("later_phase_work", True) and issue_sort(n)[0] != 0
+        if (not cfg.get("later_phase_work", True) and issue_sort(n)[0] > 0
                 and handed_back not in ("question", "blocked")):
             plan.skipped.append((target, "outside the current phase (later_phase_work off)"))
             continue
-        tier_note = ["current phase", "no/earlier milestone", "later-phase filler"][issue_sort(n)[0]]
+        tier_note = ["master-red", "current phase", "no/earlier milestone", "later-phase filler"][issue_sort(n)[0] + 1]
         crit = "critical" if issue_sort(n)[1] == 0 else "other"
         trigger = f"Implement issue #{n}: {issue.title}"
         if todo_draft and handed_back not in ("question", "blocked"):
@@ -1418,7 +1440,7 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
         # new issues and outside the new-work cap, so a review's send-back doesn't wait behind fresh starts.
         # That holds after a question or blocked handoff too: the work is still on the existing draft.
         sent_back = bool(todo_draft)
-        add(Job(key, "issue-worker", 4 if sent_back else 5, issue_sort(n),
+        add(Job(key, "issue-worker", 4 if sent_back or red(issue) else 5, issue_sort(n),
                 f"sent back: rework of PR #{draft}" if sent_back
                 else f"ready ({tier_note}, {crit}, unblocks {deps.get(n, 0)})",
                 trigger, n, draft, claims, issue_locks(issue, cfg)))
@@ -1488,6 +1510,8 @@ def select_jobs(plan: Plan, state: dict, cfg: dict, free: int, locks_held: dict,
     locks = dict(locks_held)
     new_cap = cfg.get("max_new_work_slots", cfg["slots"])
     new_work = sum(1 for r in state.get("running", {}).values() if r.get("tier") == 5)
+    cont_cap = cfg.get("max_continuation_slots", cfg["slots"])
+    conts = sum(1 for r in state.get("running", {}).values() if r.get("continuation"))
     chosen, queue = [], []
     for job in plan.jobs:
         status = "ready"
@@ -1505,10 +1529,13 @@ def select_jobs(plan: Plan, state: dict, cfg: dict, free: int, locks_held: dict,
                 status = f"lock {busy[0]} held by {locks[busy[0]]}"
             elif job.tier == 5 and new_work >= new_cap:
                 status = f"new-work cap ({new_cap} slots)"
+            elif job.continuation and conts >= cont_cap:
+                status = f"continuation cap ({cont_cap} slots)"
         if status == "ready" and len(chosen) < free:
             chosen.append(job)
             status = "launch"
             new_work += job.tier == 5
+            conts += job.continuation
             claimed |= set(job.claims)
             for name in job.locks:
                 locks.setdefault(name, f"#{job.issue}" if job.issue else job.key)
@@ -1986,6 +2013,11 @@ class Scheduler:
                         sess["ready_failed_pr"] = run.get("pr") or found
                     elif ready == "ok" and found is not None and run.get("issue"):
                         self.mark_in_review(run["issue"])
+            sess["incomplete_streak"] = (sess.get("incomplete_streak", 0) + 1
+                                         if handoff and handoff["state"] == "incomplete" else 0)
+            if sess["incomplete_streak"] >= self.cfg["max_incomplete_in_row"]:
+                self.planner_reason(f"{key} handed back incomplete {sess['incomplete_streak']} times in a row: "
+                                    "split the issue or move it to status:todo to let it run again")
             if handoff and handoff["state"] == "wait-pr" and run.get("ci_fp"):
                 sess["wait_own"] = {"fp": run["ci_fp"], "at": iso(now)}
             else:
@@ -2404,7 +2436,7 @@ class Scheduler:
         run = {"key": job.key, "role": job.role, "issue": job.issue, "pr": job.pr, "marker": marker, "pid": None,
                "started": iso(now), "log": str(log), "worktree": str(wt), "mode": mode, "session_id": session_id,
                "trigger": job.trigger[:1000], "claims": list(job.claims), "locks": list(job.locks),
-               "special_id": job.special_id, "tier": job.tier}
+               "special_id": job.special_id, "tier": job.tier, "continuation": job.continuation}
         if job.pr and job.pr in snap.prs:
             run["fingerprint"] = pr_fingerprint(snap.prs[job.pr], job.reason)
             run["ci_fp"] = ci_failure_fingerprint(snap.prs[job.pr])
