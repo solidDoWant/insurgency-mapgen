@@ -135,7 +135,18 @@ _AMMO_KEYS: Final = (
     "penetrationdamage/",
     *(f"damagehitgroups/hitgroup_{g}" for g in BULLET_HIT_GROUPS),
 )
-_GEAR_KEYS: Final = ("penetration_power_loss", *(f"damagehitgroups/hitgroup_{g}" for g in HIT_GROUPS))
+_GEAR_KEYS: Final = (
+    "penetration_power_loss",
+    "extra_ammo/primary",
+    "extra_ammo/secondary",
+    *(f"damagehitgroups/hitgroup_{g}" for g in HIT_GROUPS),
+)
+# The gear whose ``extra_ammo`` a played gun carries (`gun`): the lightest vest of the security kits, which is the
+# least spare ammo a kit can wear. The engine gives each weapon of a kit the counts of the gear it wears, so the
+# level-0 episode, which equips no gear on its shooter, plays the default kit's.
+KIT_GEAR: Final = "sec_chest_rig"
+# The classes that sit in the secondary slot; every other firearm takes the gear's ``primary`` count.
+SECONDARY_CLASSES: Final = frozenset({"pistol"})
 _PLAYER_KEYS: Final = tuple(f"damage/damagehitgroups/hitgroup_{g}" for g in BULLET_HIT_GROUPS)
 _UPGRADE_KEYS: Final = ("magsize_override", "reload_speed", "optics_fov_override/fov_wpn_scope")
 _UPGRADE_NAMES: Final = ("ammo_type_override", "attach_weapon", "upgrade_slot", "lock_slot")
@@ -499,7 +510,23 @@ def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
         played = replace(played, magazine=configured.magazine)
     for name in configured.reload_upgrades:
         played = with_upgrade(played, name)
-    return played
+    return _with_gear_ammo(doc, configured, played)
+
+
+def _with_gear_ammo(doc: Mapping[str, Any], configured: Configured, played: Gun) -> Gun:
+    """`played` with the ``extra_ammo`` of `KIT_GEAR` for the weapon's slot added to its spares, as the engine's
+    kit hand-out does (found by static analysis of the server library): a magazine weapon gets that many more
+    magazines; a weapon whose ammo is loose rounds (round by round) gets that many tubes of rounds, a tube being
+    its magazine capacity. A table without the gear, or without a count for the slot, changes nothing."""
+    extra = (
+        doc["gear"]
+        .get(KIT_GEAR, {})
+        .get("extra_ammo/" + ("secondary" if configured.weapon_class in SECONDARY_CLASSES else "primary"))
+    )
+    if not extra or played.spares is None:
+        return played
+    count = int(extra) * (max(played.magazine or 1, 1) if played.round_by_round else 1)
+    return replace(played, spares=played.spares + count)
 
 
 def _reloads(played: Gun) -> tuple[float, float]:
@@ -952,6 +979,7 @@ __all__ = [
     "HIT_GROUPS",
     "INTERIM_BY_FEED",
     "INTERIM_STAND_INS",
+    "KIT_GEAR",
     "KIT_LAYOUT",
     "KIT_WIDTH",
     "LAYOUT",

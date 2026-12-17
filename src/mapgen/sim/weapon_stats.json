@@ -2310,6 +2310,14 @@
     }
   },
   "gear": {
+    "ins_chest_carrier": {
+      "extra_ammo/primary": 3.0,
+      "extra_ammo/secondary": 4.0
+    },
+    "ins_chest_rig": {
+      "extra_ammo/primary": 2.0,
+      "extra_ammo/secondary": 2.0
+    },
     "ins_heavy_armor": {
       "damagehitgroups/hitgroup_chest": 0.1,
       "damagehitgroups/hitgroup_head": 1.0,
@@ -2319,6 +2327,14 @@
       "damagehitgroups/hitgroup_chest": 0.4,
       "damagehitgroups/hitgroup_head": 1.0,
       "damagehitgroups/hitgroup_stomach": 0.4
+    },
+    "sec_chest_carrier": {
+      "extra_ammo/primary": 4.0,
+      "extra_ammo/secondary": 4.0
+    },
+    "sec_chest_rig": {
+      "extra_ammo/primary": 2.0,
+      "extra_ammo/secondary": 2.0
     },
     "sec_heavy_armor": {
       "damagehitgroups/hitgroup_chest": 0.1,
@@ -2334,6 +2350,14 @@
       "damagehitgroups/hitgroup_chest": 0.1,
       "damagehitgroups/hitgroup_head": 1.0,
       "damagehitgroups/hitgroup_stomach": 0.1
+    },
+    "sec_medic_tactical_carrier": {
+      "extra_ammo/primary": 8.0,
+      "extra_ammo/secondary": 8.0
+    },
+    "sec_tactical_carrier": {
+      "extra_ammo/primary": 8.0,
+      "extra_ammo/secondary": 8.0
     }
   },
   "layout": {
@@ -2551,7 +2575,7 @@
       "lo": 0.5855
     },
     "spare_magazines": {
-      "hi": 6.0,
+      "hi": 8.0,
       "kind": "log1p",
       "lo": 0.0
     },
