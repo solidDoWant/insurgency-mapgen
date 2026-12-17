@@ -208,7 +208,7 @@ def test_every_weapon_of_the_gun_table_has_a_damage_curve_and_hit_group_factors(
         # The stock theater has no definition of the TUG-only weapons.
         values = tv.load()
         held_out = [w for w in weapons if not bd.ammo_curve(values, w, "stock")]
-        # The 45 weapons with TUG times and the eight bolt and pump weapons exist only in the TUG theater.
+        # The 45 weapons with TUG times and the bolt and pump weapons of the tuple exist only in the TUG theater.
         assert set(_TUG_ONLY_BOLT_AND_PUMP) <= set(held_out)
         assert len(held_out) == 45 + len(_TUG_ONLY_BOLT_AND_PUMP)
         weapons = [w for w in weapons if w not in held_out]
