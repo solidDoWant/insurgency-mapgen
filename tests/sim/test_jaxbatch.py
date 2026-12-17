@@ -5,9 +5,7 @@ from __future__ import annotations
 import dataclasses
 import statistics
 from pathlib import Path
-from typing import Any
 
-import jax
 import numpy as np
 import pytest
 
@@ -18,6 +16,7 @@ from mapgen.sim.core import AgentSpec, Batch
 from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_PARAMS
 from mapgen.sim.engagement import Engagement
 from mapgen.sim.jaxbatch import (
+    DeviceState,
     JaxBatch,
     JaxCheckpointRules,
     JaxEngagement,
@@ -31,7 +30,7 @@ from mapgen.sim.routes import DEFAULT_PARAMS as SCRIPTED_PARAMS
 from mapgen.sim.routes import ScriptedParams
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings
-from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+from tests.sim.jax_support import ATTACK, DEFEND, corridor_map, count_host_copies, state_bytes
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 ROUNDS = 400
@@ -185,19 +184,28 @@ def test_stepping_a_batch_with_other_game_settings_compiles_nothing() -> None:
     assert drain_compiles() == {}
 
 
-def test_a_step_copies_the_state_to_the_host_in_one_transfer(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_step_leaves_the_state_on_the_device(monkeypatch: pytest.MonkeyPatch) -> None:
     batch, _ = _corridor_batch(SCRIPTED_PARAMS, ENGAGEMENT_PARAMS)
     batch.step()
-    calls: list[int] = []
-    real = jax.device_get
-
-    def counting(tree: Any) -> Any:
-        calls.append(1)
-        return real(tree)
-
-    monkeypatch.setattr(jax, "device_get", counting)
+    assert isinstance(batch.state, DeviceState)
+    copied = count_host_copies(monkeypatch)
     batch.step()
-    assert len(calls) == 1
+    # Only whether each round is over leaves the device: a step asks it before it plays.
+    assert copied == [state_bytes({"round_over": batch.state.raw("round_over")})]
+    # Reading an entry copies that entry alone.
+    del copied[:]
+    positions = batch.state["positions"]
+    assert copied == [positions.nbytes]
+    assert "route_edges" in batch.state.on_device()
+
+
+def test_a_host_change_to_the_state_reaches_the_next_step() -> None:
+    batch, _ = _corridor_batch(SCRIPTED_PARAMS, ENGAGEMENT_PARAMS)
+    batch.step()
+    # The tick an agent first saw an enemy is kept once set; a host write to it in place stays.
+    batch.state["seen_tick"][0, 0] = 1234
+    batch.step()
+    assert batch.state["seen_tick"][0, 0] == 1234
 
 
 def test_stepping_one_tick_at_a_time_ends_in_the_state_of_the_whole_batch_loop() -> None:

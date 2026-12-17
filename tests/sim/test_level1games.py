@@ -13,12 +13,14 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.jaxbatch import DeviceState
 from mapgen.sim.jaxskills import MOVE_TO
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Action, Level1Config, Level1Env, no_action
 from mapgen.sim.level1games import step_games
 from mapgen.sim.map import SimMap
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region
+from tests.sim.jax_support import count_host_copies, state_bytes
 from tests.sim.test_level1env import _source
 
 # Two regions of the fixture whose areas (5 and 6) and edges fall in the same buckets, with the same largest area
@@ -114,3 +116,34 @@ def test_games_with_goal_opponents_stepped_together_match_each_game_stepped_alon
         opponent = np.flatnonzero(env.batch.team == OPPONENT_TEAM)
         moved = np.linalg.norm(np.asarray(env.batch.state["positions"])[:, opponent] - before[:, opponent], axis=-1)
         assert (moved > 1.0).any()
+
+
+def _all_state_bytes(envs: list[Level1Env]) -> int:
+    return state_bytes(*(s for env in envs for s in (env.batch.state, *env.batch.hook_state)))
+
+
+@pytest.mark.parametrize("together", [True, False])
+def test_a_decision_step_copies_far_less_than_the_game_state_to_the_host(
+    together: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    envs = [_env(1, SMALL, LONG, 5), _env(1, LARGE, LONG, 6)]
+    actions: list[Action | None] = [_goto(env, max(a.id for a in env.sim_map.areas)) for env in envs]
+    reports = [LEARNER_TEAM, OPPONENT_TEAM]
+
+    def decision_step() -> None:
+        if together:
+            step_games(envs, actions, [None, None], reports)
+        else:
+            for env, action, report in zip(envs, actions, reports, strict=True):
+                env.step(action, None, report)
+
+    decision_step()
+    full = _all_state_bytes(envs)
+    copied = count_host_copies(monkeypatch)
+    decision_step()
+    # The step reads a few small entries (who is alive, health, positions): far less than the core and hook states,
+    # and most entries of the core state never leave the device.
+    assert sum(copied) < full // 4
+    for env in envs:
+        assert isinstance(env.batch.state, DeviceState)
+        assert len(env.batch.state.on_device()) > len(env.batch.state) // 2
