@@ -52,13 +52,32 @@ def _areas(centers: np.ndarray, count: int, points: np.ndarray) -> np.ndarray:
     return np.asarray(distance.argmin(axis=1))
 
 
-def _expected(centers: np.ndarray, count: int, route: np.ndarray, index: int, move_point: np.ndarray) -> np.ndarray:
+def _goal_end(route: np.ndarray, goal: np.ndarray) -> int:
+    """The index of the first route point whose segment from the point before it holds the goal."""
+
+    def gap(j: int) -> float:
+        run = route[j] - route[j - 1]
+        share = float(np.clip(np.dot(goal - route[j - 1], run) / max(float(np.dot(run, run)), 1e-9), 0.0, 1.0))
+        return float(np.linalg.norm(goal - (route[j - 1] + share * run)))
+
+    return next(j for j in range(1, len(route)) if gap(j) < 1e-2)
+
+
+def _expected(
+    centers: np.ndarray, count: int, route: np.ndarray, index: int, move_point: np.ndarray, goal: np.ndarray
+) -> np.ndarray:
     """The route point after the move point's area, read off the whole route: the first point, from the move point's
-    own visit on, in another area. None when the route ends in the move point's area."""
+    own visit on, in another area, and no further than the point that ends the goal's segment. None when the route
+    ends in the move point's area, or the move point is that end: the order goes no further than the goal."""
+    end = _goal_end(route, goal)
+    if (move_point == route[end]).all():
+        return np.full(3, np.nan)
     areas = _areas(centers, count, route)
     own = _areas(centers, count, move_point[None])[0]
     visit = next(j for j in range(index, len(route)) if areas[j] == own)
     after = [k for k in range(visit + 1, len(route)) if areas[k] != own]
+    if after and after[0] >= end:
+        return route[end]
     return route[after[0]] if after else np.full(3, np.nan)
 
 
@@ -75,6 +94,7 @@ def test_the_lookahead_is_the_route_point_one_area_past_the_move_point_at_every_
                 np.asarray(state.route)[episode],
                 int(np.asarray(state.route_at)[episode]),
                 np.asarray(state.order.move_point)[episode],
+                np.asarray(state.goal)[episode],
             )
             ahead = np.asarray(obs.lookahead)[episode]
             if np.isnan(point).any():

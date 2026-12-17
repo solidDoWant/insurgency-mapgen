@@ -1274,6 +1274,13 @@ def route_ahead(centers: jax.Array, count: jax.Array, route: jax.Array, index: j
     point after the bot's own area, searched from `index` on (`route_index`), whose area is another; the last point
     of the window (`ROUTE_WINDOW`) when the window ends in the bot's area. A bot in none of the reachable areas
     (`_reachable`) gets the first point after the area of `index`."""
+    return _route_ahead_at(centers, count, route, index, position)[1]
+
+
+def _route_ahead_at(
+    centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, position: jax.Array
+) -> tuple[Any, Any]:
+    """`route_ahead` with the point's index into `route`."""
     here = _area_of(centers, count, position)
     order, points, areas = _route_window(centers, count, route, index)
     inside = _reachable(order, areas, index) & (areas == here)
@@ -1283,7 +1290,8 @@ def route_ahead(centers: jax.Array, count: jax.Array, route: jax.Array, index: j
     start = jnp.argmax(order >= index)
     anchor = jnp.where(jnp.any(inside), jnp.argmax(inside), start)
     onward = (order > order[anchor]) & (areas != areas[anchor])
-    return jnp.where(jnp.any(onward), points[jnp.argmax(onward)], points[-1])
+    at = jnp.where(jnp.any(onward), jnp.argmax(onward), order.shape[0] - 1)
+    return order[at], points[at]
 
 
 def _walk(
@@ -1823,9 +1831,12 @@ def _lookahead(state: Level0State) -> jax.Array:
     position = state.motors.position[LEARNER]
     if state.route_order is None or state.route_at is None:
         return level0io.lookahead_input(position, position, jnp.bool_(False))
-    point, has_next = route_lookahead(
-        episode_centers(state), state.area_count, state.route, state.route_at, state.order.move_point
-    )
+    centers, count, move_point = episode_centers(state), state.area_count, state.order.move_point
+    at, point = _route_ahead_at(centers, count, state.route, state.route_at, move_point)
+    has_next = _area_of(centers, count, point) != _area_of(centers, count, move_point)
+    # The order ends at the end of the goal's route segment (`_short_of_goal`): no point lies past it.
+    point, last = _short_of_goal(state, at, point)
+    has_next = (has_next | last) & ~jnp.all(move_point == state.route[_goal_end(state)])
     return level0io.lookahead_input(position, point, has_next & state.route_order)
 
 
@@ -2959,7 +2970,12 @@ def _play_step(  # noqa: PLR0915
             lambda a, b: jnp.stack([a, b]), learner._replace(landing=None), target._replace(landing=None)
         ),
         progress=progress,
-        order=_route_ordered(state, progress, route_at, learner.position),
+        order=_route_ordered(
+            state._replace(goal=follow.goal, follow_up=follow.follow_up, leg_distance=follow.leg_distance),
+            progress,
+            route_at,
+            learner.position,
+        ),
         route_at=route_at,
         target_next=target_next,
         history=history,
@@ -3772,19 +3788,43 @@ def _with_placed_defaults(state: Level0State, config: Level0Config) -> Level0Sta
     )
 
 
+def _goal_end(state: Level0State) -> Any:
+    """The index into the route (one episode) of the point that ends the route segment the current order's goal
+    lies on, as `_route_point` placed the goal: the goal distance along the route, or the first leg's distance while a
+    follow-up is still to come."""
+    distance = jnp.minimum(goal_distance(state), state.route_arc[-1])
+    if state.follow_up is not None:
+        distance = jnp.where(state.follow_up != FOLLOW_NONE, state.leg_distance, distance)
+    arc = state.route_arc
+    d = jnp.clip(distance, 0.0, arc[-1])
+    return jnp.clip(jnp.searchsorted(arc, d, side="right", method="compare_all"), 1, state.route.shape[0] - 1)
+
+
+def _short_of_goal(state: Level0State, index: Any, point: Any) -> tuple[Any, Any]:
+    """`point`, the route point `index`, or the route point that ends the goal's segment (`_goal_end`) when `index`
+    lies past it, and whether the point is that end. The order is a destination order: the bot does not see the goal,
+    so a move point further on would lead a bot that cuts toward it past a goal at a bend. The order stops at the end
+    of the goal's segment, not at the goal itself: a goal on a drop or a ladder lies in the air between two floors,
+    and the bot passes it on its way down to, or up to, the end of the segment."""
+    end = _goal_end(state)
+    return jnp.where(index >= end, state.route[end], point), index >= end
+
+
 def _route_ordered(state: Level0State, progress: Any, route_at: Any, position: Any) -> Any:
     """One episode's order, when the episode issues its order along the route (`route_order`), with its move point
     in the route's next area after the one the bot at `position` stands in (`route_ahead`, searched from the route
-    place `route_at`), else as it is. The point moves on as soon as the bot enters that area, not when it comes
-    within `REACHED` of a centre: a bot steered to each centre in turn would brake at every one, and one heading for
-    the foot area's centre would not face the ladder it is to mount. The search does not start at the waypoint
-    `progress`: on a route into a dead end and back, the waypoint at the start's centre is already in the dead end, and
-    a search from it would find the start area's later visit and skip the dead end, where the goal can lie."""
+    place `route_at`, and no further than the end of the goal's segment, `_short_of_goal`), else as it is. The
+    point moves on as soon as the bot enters that area, not when it comes within `REACHED` of a centre: a bot steered
+    to each centre in turn would brake at every one, and one heading for the foot area's centre would not face the
+    ladder it is to mount. The search does not start at the waypoint `progress`: on a route into a dead end and back,
+    the waypoint at the start's centre is already in the dead end, and a search from it would find the start area's
+    later visit and skip the dead end, where the goal can lie."""
     if state.route_order is None:
         return state.order
     index = progress if route_at is None else route_at
-    ahead = route_ahead(episode_centers(state), state.area_count, state.route, index, position)
     centers = episode_centers(state)
+    at, ahead = _route_ahead_at(centers, state.area_count, state.route, index, position)
+    ahead, _ = _short_of_goal(state, at, ahead)
     # In the area that holds the goal the point is the goal: a route that turns back there (a ladder's top and the
     # way down again) would otherwise point away from the goal as soon as the bot enters the area.
     # A goal out of vertical reach of the bot's floor is not one the bot can walk to from here.
