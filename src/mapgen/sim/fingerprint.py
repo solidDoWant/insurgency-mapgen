@@ -191,7 +191,7 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             bursts = level0loadout.plays_bursts(
                 mode,
                 weapon_draw=config.weapon_draw,
-                launcher=config.launcher is not None or bool(config.launcher_mix),
+                launcher=config.launcher is not None,
                 fire_mode=config.fire_mode,
             )
             return list(level0loadout.played_columns(mode, drawn=drawn, bursts=bursts))

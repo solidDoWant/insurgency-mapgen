@@ -463,7 +463,7 @@ class Level0Config:
         """The episode's weapon can fire bursts: a drawn weapon (the pool holds a burst-only one) or the fire-mode
         choice."""
         return level0loadout.plays_bursts(
-            self.guns, weapon_draw=self.weapon_draw, launcher=self.has_launcher_inputs, fire_mode=self.fire_mode
+            self.guns, weapon_draw=self.weapon_draw, launcher=self.launcher is not None, fire_mode=self.fire_mode
         )
 
     @property
@@ -557,12 +557,11 @@ class Level0Config:
             raise Level0EnvError("launcher_mix and launcher are exclusive: a mix draws its launcher per episode")
         if self.launcher_share > 0.0 and not self.launcher_mix:
             raise Level0EnvError("a launcher_share needs launcher_mix rows to draw from")
-        if self.mixes_launcher and (
-            self.target_health or self.weapon_draw or self.recoil_by_weight or self.target_fires
-        ):
-            raise Level0EnvError(
-                "a launcher mix does not play with target_health, weapon_draw, recoil_by_weight or target_fires yet"
-            )
+        if self.mixes_launcher and (self.recoil_by_weight or self.target_fires):
+            raise Level0EnvError("a launcher mix does not play with recoil_by_weight or target_fires yet")
+        if self.mixes_launcher and self.target_health and not self.weapon_draw:
+            # Only the drawn weapons' hit model has rows to hold the launchers' rounds beside the guns'.
+            raise Level0EnvError("a launcher mix plays with target_health only with weapon_draw")
 
     def _check_gun(self) -> None:
         if self.aim_group not in bullet_damage.HIT_GROUPS:
@@ -577,7 +576,8 @@ class Level0Config:
             raise Level0EnvError("a launcher needs a gun: set guns to aim or full")
         self._check_launcher_mix()
         if self.launcher is not None and self.target_health:
-            # The damage and the weapon columns of the hit model are the weapon's, not the launcher's.
+            # The damage and the weapon columns of the hit model are the weapon's, not the launcher's. A launcher mix
+            # with `weapon_draw` has its own rows for them (`launcher_hit_rows`); a single launcher has not.
             raise Level0EnvError("a launcher does not play with target_health or episode_loadout yet")
         if self.guns != "off":
             if abs(self.dt - TICK) > 1e-9:
@@ -585,6 +585,8 @@ class Level0Config:
             try:
                 for row in self.launcher_mix:
                     level0guns.launcher_values(row)
+                    if self.target_health:
+                        level0guns.blast_damage(row)
                 level0guns.learner_gun(self.weapon, self.gun, self.launcher)
             except ValueError as error:
                 raise Level0EnvError(str(error)) from error
@@ -1915,6 +1917,8 @@ def _gun_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> dict
     if config.guns == "off":
         # A bot with the launcher inputs reads zeros where the stage has no gun.
         return {"launcher_zero": jnp.zeros(config.batch, jnp.bool_)} if config.launcher_mix else {}
+    if drawn is not None and config.mixes_launcher:
+        return _drawn_mixed_gun_fields(config, key, drawn)
     if drawn is not None:
         return _drawn_gun_fields(config, key, drawn)
     if config.mixes_launcher:
@@ -1984,6 +1988,57 @@ def _drawn_gun_fields(config: Level0Config, key: jax.Array, drawn: Any) -> dict[
     }
 
 
+def _pad_slots(table: Any, slots: int) -> Any:
+    """`table` (a `GunTables`) with `start_mags` padded with empty magazine slots up to `slots`."""
+    mags = table.start_mags
+    return table._replace(start_mags=jnp.pad(mags, [(0, 0)] * (mags.ndim - 1) + [(0, slots - mags.shape[-1])]))
+
+
+def _per_episode(mask: Any, launcher: Any, rifle: Any) -> Any:
+    """`launcher` where an episode plays a launcher (`mask`, one per episode), else `rifle`, leaf by leaf."""
+
+    def pick(a: Any, b: Any) -> Any:
+        a = jnp.asarray(a)
+        return jnp.where(mask.reshape((-1,) + (1,) * (a.ndim - 1)), a, jnp.asarray(b, a.dtype))
+
+    return jax.tree.map(pick, launcher, rifle)
+
+
+def _drawn_mixed_gun_fields(config: Level0Config, key: jax.Array, drawn: Any) -> dict[str, Any]:
+    """The gun fields of a batch with a launcher mix and a weapon draw: an episode that plays a launcher has the
+    launcher's tables and gun state (`_mixed_gun_fields`), and every other episode its drawn weapon's
+    (`_drawn_gun_fields`)."""
+    rifle = _drawn_gun_fields(config, key, drawn)
+    launchers = _mixed_gun_fields(config, key)
+    mask = launchers["launcher_kind"] > 0
+    slots = max(rifle["drawn_gun_table"].start_mags.shape[-1], launchers["drawn_gun_table"].start_mags.shape[-1])
+    tables = _per_episode(
+        mask, _pad_slots(launchers["drawn_gun_table"], slots), _pad_slots(rifle["drawn_gun_table"], slots)
+    )
+    drawn_gun = {
+        k: v.astype(launchers["gun"][k].dtype) if k in launchers["gun"] else v for k, v in rifle["gun"].items()
+    }
+    drawn_gun["mags"] = jnp.pad(drawn_gun["mags"], [(0, 0), (0, 0), (0, slots - drawn_gun["mags"].shape[-1])])
+    padded = {
+        **launchers["gun"],
+        "mags": jnp.pad(launchers["gun"]["mags"], [(0, 0), (0, 0), (0, slots - launchers["gun"]["mags"].shape[-1])]),
+    }
+    gun = {k: _per_episode(mask, padded[k], drawn_gun[k]) if k in drawn_gun else padded[k] for k in padded}
+    recoil = _per_episode(mask, launchers["drawn_recoil_table"], rifle["drawn_recoil_table"])
+    return {
+        **rifle,
+        "gun": gun,
+        "gun_table": jax.tree.map(lambda a: a[0], tables),
+        "recoil_table": jax.tree.map(lambda a: a[0], recoil),
+        "drawn_gun_table": tables,
+        "drawn_recoil_table": recoil,
+        # A launcher's round has no weapon perturbation: its damage factor is 1.
+        "weapon_factors": jnp.where(mask[:, None], 1.0, rifle["weapon_factors"]),
+        "launcher_kind": launchers["launcher_kind"],
+        "launcher_arming": launchers["launcher_arming"],
+    }
+
+
 def _recoil_table(config: Level0Config, played: Gun) -> level0recoil.RecoilTable:
     table = level0recoil.table_of(
         config.weapon,
@@ -1993,7 +2048,9 @@ def _recoil_table(config: Level0Config, played: Gun) -> level0recoil.RecoilTable
     return table if config.launcher is None else level0guns.launcher_recoil(table, config.launcher)
 
 
-def _health_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> dict[str, Any]:
+def _health_fields(
+    config: Level0Config, key: jax.Array, drawn: Any = None, launcher_kind: Any = None
+) -> dict[str, Any]:
     """The target's health fields of a new batch: none with `target_health` off. With `episode_loadout` the model
     holds every ammo and armour an episode may draw, and each episode gets its draw from `key`. With `drawn` (the
     learner's and the target's weapon draws), the model holds every pool weapon and the episode fires its drawn one."""
@@ -2001,7 +2058,7 @@ def _health_fields(config: Level0Config, key: jax.Array, drawn: Any = None) -> d
         return {}
     fields: dict[str, Any] = {"target_health": jnp.full(config.batch, bullet_damage.FULL_HEALTH, jnp.float32)}
     if drawn is not None:
-        return {**fields, **_drawn_health_fields(config, key, drawn)}
+        return {**fields, **_drawn_health_fields(config, key, drawn, launcher_kind)}
     if not config.episode_loadout:
         return {
             "hit_model": hit_model(config.weapon, aim_group=config.aim_group, armour=config.target_armour),
@@ -2051,23 +2108,35 @@ def _target_fire_fields(config: Level0Config, drawn: Any = None) -> dict[str, An
     }
 
 
-def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any) -> dict[str, Any]:
+def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any, launcher_kind: Any = None) -> dict[str, Any]:
     (index, factors), (target, target_factors) = drawn
     _, armour = level0loadout.draw(key, config.batch, 1)
     base = hit_model(config.weapon, aim_group=config.aim_group, armours=level0loadout.ARMOUR_ITEMS)
     cat = level0weapons.catalogue()
+    blasts = [level0guns.blast_damage(row) for row in config.launcher_mix] if config.mixes_launcher else []
+    distances, damages, factor_rows, pellets = level0weapons.launcher_hit_rows(
+        blasts, jnp.asarray(cat.distances), jnp.asarray(cat.damages), jnp.asarray(cat.factors), jnp.asarray(cat.pellets)
+    )
     model = base._replace(
-        distances=jnp.asarray(cat.distances),
-        damages=jnp.asarray(cat.damages),
-        factors=jnp.asarray(cat.factors),
-        pellet_counts=jnp.asarray(cat.pellets),
+        distances=distances,
+        damages=damages,
+        factors=factor_rows,
+        pellet_counts=pellets,
         pellet_axis=jnp.arange(int(cat.pellets.max()), dtype=jnp.int32),
     )
     played = level0loadout.played_columns(config.guns, drawn=True, bursts=config.plays_bursts)
     vectors = jax.vmap(lambda i, f: level0weapons.own_vector(i, f, played, level0loadout.ARMOUR_ITEMS))(index, factors)
+    ammo = index.astype(jnp.int32)
+    if launcher_kind is not None:
+        # A launcher episode fires its own round: the hit model row after the catalogue's, the launcher's own damage
+        # (no perturbation) and its own stat vector.
+        launched = launcher_kind > 0
+        rows = jnp.stack([level0weapons.launcher_vector(b, played, level0loadout.ARMOUR_ITEMS) for b in blasts])
+        ammo = jnp.where(launched, len(cat.pellets) + launcher_kind - 1, ammo)
+        vectors = jnp.where(launched[:, None], rows[jnp.maximum(launcher_kind - 1, 0)], vectors)
     return {
         "hit_model": model,
-        "loadout_ammo": index.astype(jnp.int32),
+        "loadout_ammo": ammo,
         "loadout_armour": armour,
         "loadout_weapon": vectors,
         "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32) if config.armour_seen else None,
@@ -3422,6 +3491,7 @@ def _draw(
         parked = motors.position[:, LEARNER]
         motors = motors._replace(position=motors.position.at[:, TARGET].set(parked))
         target_route = jnp.broadcast_to(parked[:, None], target_route.shape)
+    guns = _gun_fields(config, jax.random.fold_in(key, 9), drawn := _weapon_draws(config, key, exam_row))
     state = Level0State(
         key=k_next,
         step=jnp.zeros(batch, jnp.int32),
@@ -3493,8 +3563,8 @@ def _draw(
         ray_stride=rays.stride(config.rays, config.ray_refresh),
         ray_reach=rays.reach_samples(config.ray_step),
         ray_heights=rays.stance_heights(config.ray_crouch),
-        **_gun_fields(config, jax.random.fold_in(key, 9), drawn := _weapon_draws(config, key, exam_row)),
-        **_health_fields(config, jax.random.fold_in(key, 10), drawn),
+        **guns,
+        **_health_fields(config, jax.random.fold_in(key, 10), drawn, guns.get("launcher_kind")),
         **_target_fire_fields(config, drawn),
         **_climb_fields(config, t),
         urgency=_episode_urgency(config, key, batch, fixed_urgency),

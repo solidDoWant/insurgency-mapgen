@@ -257,15 +257,50 @@ def own_vector(index: Any, factors: Any, played: tuple[str, ...], armours: tuple
         vec = vec.at[layout.index(name)].set(2.0 * (x - lo) / (hi - lo) - 1.0 if hi > lo else 0.0)
     table = armour_factors(armours)
     damage = _factor(factors, "damage")
-    for a, (name, _) in enumerate(weapon_stats.ARMOUR_ITEMS):
-        for distance in weapon_stats.DAMAGE_RANGES:
-            lost = hit_lost(index, damage, "chest", float(distance), jnp.asarray(table[a]))
-            vec = vec.at[layout.index(f"damage_chest_{name}_{distance}")].set(_scaled_damage(lost))
-    for distance in weapon_stats.HEAD_RANGES:
-        lost = hit_lost(index, damage, "head", float(distance), jnp.asarray(table[0]))
-        vec = vec.at[layout.index(f"damage_head_{distance}")].set(_scaled_damage(lost))
+    vec = _with_damage(vec, lambda group, distance, a: hit_lost(index, damage, group, distance, jnp.asarray(table[a])))
     mask = jnp.asarray(np.isin(np.asarray(layout), played))
     return jnp.where(mask, vec, 0.0).astype(jnp.float32)
+
+
+def _with_damage(vec: Any, lost: Any) -> Any:
+    """`vec` with its damage columns set from `lost(group, distance, armour index)`, the health one round takes."""
+    layout = list(weapon_stats.LAYOUT)
+    for a, (name, _) in enumerate(weapon_stats.ARMOUR_ITEMS):
+        for distance in weapon_stats.DAMAGE_RANGES:
+            vec = vec.at[layout.index(f"damage_chest_{name}_{distance}")].set(
+                _scaled_damage(lost("chest", float(distance), a))
+            )
+    for distance in weapon_stats.HEAD_RANGES:
+        vec = vec.at[layout.index(f"damage_head_{distance}")].set(_scaled_damage(lost("head", float(distance), 0)))
+    return vec
+
+
+def launcher_vector(blast: Any, played: tuple[str, ...], armours: tuple[str, ...]) -> Any:
+    """The stat vector the learner reads of a launcher it plays: every column 0 but the damage ones, which hold the
+    health a round that lands takes (`blast`, times each armour's hit-group factor). The launcher has no class,
+    flags or cycle in the weapon stat vector. Columns not in `played` read 0."""
+    layout = list(weapon_stats.LAYOUT)
+    table = jnp.asarray(armour_factors(armours))
+
+    def lost(group: str, _distance: float, a: int) -> Any:
+        return jnp.floor(blast + 0.5) * table[a][bullet_damage.HIT_GROUPS.index(group)]
+
+    vec = _with_damage(jnp.zeros(len(layout), jnp.float32), lost)
+    mask = jnp.asarray(np.isin(np.asarray(layout), played))
+    return jnp.where(mask, vec, 0.0).astype(jnp.float32)
+
+
+def launcher_hit_rows(blasts: Any, distances: Any, damages: Any, factors: Any, pellets: Any) -> tuple[Any, ...]:
+    """The catalogue's damage tables (`distances`, `damages`, `factors`, `pellets`) with one row more for each launcher
+    round of `blasts` (its detonation damage, the same at every range and in every hit group, one pellet)."""
+    count = len(blasts)
+    wide = distances.shape[1]
+    return (
+        jnp.concatenate([distances, jnp.broadcast_to(distances[:1], (count, wide))]),
+        jnp.concatenate([damages, jnp.broadcast_to(jnp.asarray(blasts, jnp.float32)[:, None], (count, wide))]),
+        jnp.concatenate([factors, jnp.ones((count, factors.shape[1]), jnp.float32)]),
+        jnp.concatenate([pellets, jnp.ones(count, pellets.dtype)]),
+    )
 
 
 def _scaled_damage(lost: Any) -> Any:
