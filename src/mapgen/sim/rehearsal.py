@@ -126,9 +126,8 @@ def ppo_on_mix(
     parts = None
     if steps is not None and trainer.config.rehearsal_own_lengths:
         parts = rollout_parts(stage, stage.rehearsed, stage.rehearsal_share)
-    own = stage.episode_config().batch - sum(
-        rehearsal_counts(stage.episode_config().batch, stage.rehearsal_share, len(stage.rehearsed))
-    )
+    counts = rehearsal_counts(stage.episode_config().batch, stage.rehearsal_share, len(stage.rehearsed))
+    own = stage.episode_config().batch - sum(counts)
     result: tuple[Any, Any, Any] = trainer._ppo_step(
         params,
         opt_state,
@@ -139,6 +138,7 @@ def ppo_on_mix(
         steps=steps,
         parts=parts,
         own_episodes=own,
+        sources=(own, *counts),
         # Only the aim stage passes its estimate; the other stages call as before.
         **({} if skill is None else {"skill": skill}),
     )

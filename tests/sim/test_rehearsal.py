@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -169,7 +170,7 @@ def test_the_own_lengths_switch_rolls_out_the_parts_on_their_own(
     stage.rehearse_with(0.25, [Source(_config(MOVEMENT_WEIGHTS, seconds=3.0))])
     trainer = _Recorder(TrainConfig(rehearsal_own_lengths=own_lengths))
     ppo_on_mix(stage, trainer, None, None, jax.random.key(0), iteration=4)
-    assert trainer.calls == [{"iteration": 4, "steps": 30, "parts": expected, "own_episodes": 6}]
+    assert trainer.calls == [{"iteration": 4, "steps": 30, "parts": expected, "own_episodes": 6, "sources": (6, 2)}]
 
 
 @dataclass
@@ -436,3 +437,43 @@ def test_a_gunless_stage_mixes_into_a_gun_stage_whose_weapon_draw_lengthens_the_
     state, obs, steps = mix_episodes(own, [movement], 0.25, jax.random.key(3))
     assert state.step.shape[0] == obs.time.shape[0] == 8
     assert steps == drawn.steps
+
+
+def test_advantages_are_standardised_within_each_source_of_a_mixed_batch() -> None:
+    from mapgen.sim.trainer import _standardise, _standardise_by_source  # noqa: PLC0415
+
+    rng = np.random.default_rng(0)
+    small = rng.normal(size=(10, 6)) * 0.003 + 0.1
+    large = rng.normal(size=(10, 2)) * 1.0 + 5.0  # about 300 times the scale
+    advantages = jnp.asarray(np.concatenate([small, large], axis=1), jnp.float32)
+    valid = jnp.ones_like(advantages)
+    out = np.asarray(_standardise_by_source(advantages, valid, (6, 2), False)).reshape(10, 8)
+    for block in (out[:, :6], out[:, 6:]):
+        assert block.mean() == pytest.approx(0.0, abs=1e-4)
+        assert block.std() == pytest.approx(1.0, abs=1e-3)
+    # Batch-wide standardising leaves the small source near zero.
+    whole = np.asarray(_standardise(advantages.reshape(-1), None)).reshape(10, 8)
+    assert whole[:, :6].std() < 0.05
+
+
+def test_advantages_of_padded_episodes_do_not_count_in_their_source() -> None:
+    from mapgen.sim.trainer import _standardise_by_source  # noqa: PLC0415
+
+    advantages = jnp.asarray([[1.0, 100.0], [3.0, 300.0], [999.0, 999.0]], jnp.float32)
+    valid = jnp.asarray([[1.0, 1.0], [1.0, 1.0], [0.0, 0.0]], jnp.float32)
+    out = np.asarray(_standardise_by_source(advantages, valid, (1, 1), True)).reshape(3, 2)
+    np.testing.assert_allclose(out[:2, 0], [-1.0, 1.0], atol=1e-4)
+    np.testing.assert_allclose(out[:2, 1], [-1.0, 1.0], atol=1e-4)
+
+
+def test_a_stage_without_rehearsal_standardises_over_the_whole_batch_as_before(tmp_path: Path) -> None:
+    config = TrainConfig(hidden=8, rollout_episodes=8, episode_seconds=2.0, ppo_epochs=1)
+    trainer = Trainer(tmp_path, config)
+    state = trainer._initial()
+    own = Source(replace(trainer.env, reward_weights={"path_error": 0.1, "hit": 1.0}))
+    env_state, obs, _ = mix_episodes(own, [], 0.0, jax.random.key(1))
+    opt = trainer.ppo_optimizer.init(state.params)
+    plain, _, _ = trainer._ppo_step(state.params, opt, env_state, obs, jax.random.key(2))
+    one, _, _ = trainer._ppo_step(state.params, opt, env_state, obs, jax.random.key(2), sources=(8,))
+    for a, b in zip(jax.tree.leaves(plain), jax.tree.leaves(one), strict=True):
+        assert np.array_equal(np.asarray(a), np.asarray(b))
