@@ -1623,8 +1623,6 @@ def test_the_trainer_judges_a_stalled_stage_once_per_exam(monkeypatch: pytest.Mo
 
 
 def test_every_stage_main_metric_is_a_metric_the_stage_declares() -> None:
-    from mapgen.sim.curriculum import CURRICULUM
-
     for decl in CURRICULUM:
         if decl.main_metric is not None:
             assert decl.main_metric in {m.key for m in decl.metrics}, decl.stage.name
