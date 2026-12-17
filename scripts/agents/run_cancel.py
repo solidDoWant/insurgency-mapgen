@@ -1,8 +1,12 @@
 """Cancels superseded master push runs that wait or hang. The rules are in docs/dev/ci-guard.md:
 
 - A master push run is superseded when a newer master commit has a push run of its own.
-- A superseded run that has not started (its push check run is `queued`, and its commit has no `stage: ` check
-  run) is cancelled.
+- A superseded run that has not started is cancelled: its push check run is `queued`, or `in_progress` with no
+  `stage: ` check run on its commit. Pipelines-as-Code shows `in_progress` from the moment the PipelineRun exists,
+  and each stage posts its check run as it ends, so a run with no stage check run either waits for a node or
+  started a few minutes ago. Only one master run runs at a time, so of the superseded `in_progress` runs with no
+  stage check run the oldest is kept (it may be the one that runs), unless another superseded run has a stage
+  check run (that one runs). A superseded run whose pod starts skips every stage, so cancelling it loses nothing.
 - A superseded run that has started is cancelled only when a stage has run longer than STAGE_LIMIT_S plus
   HANG_MARGIN_S. A long run whose stages are all within that time is left alone.
 - The run of the newest commit that has a push run is never cancelled.
@@ -55,6 +59,9 @@ def to_cancel(commits: list[tuple[str, list[dict]]], now: datetime) -> list[dict
     "reason"}` for each superseded push run that waits or hangs."""
     out = []
     newest: str | None = None
+    # Superseded `in_progress` runs with no stage check run, oldest last; and whether a superseded run shows a stage.
+    waiting: list[tuple[str, dict]] = []
+    one_runs = False
     for sha, runs in commits:
         pushes = [r for r in runs if r.get("name") == PUSH_CHECK]
         if not pushes:
@@ -62,19 +69,24 @@ def to_cancel(commits: list[tuple[str, list[dict]]], now: datetime) -> list[dict
         if newest is None:
             newest = sha
             continue
-        # The push check run shows `in_progress` from the moment the PipelineRun exists ("CI has Started"),
-        # and the stage check runs are posted only when the run ends, so nothing on GitHub tells a run that
-        # waits for a node from one that is deep in its stages. Only `queued` is a safe sign of not started.
         has_stage = any((r.get("name") or "").startswith(STAGE_PREFIX) for r in runs)
         for push in sorted(pushes, key=lambda r: r.get("id") or 0):
             status = push.get("status")
-            if status == "queued" and not has_stage:
-                reason = "not started"
-            elif status in ("queued", "in_progress") and (stage := hung_stage(runs, now)):
-                reason = f"stage hung: {stage}"
-            else:
+            if status not in ("queued", "in_progress"):
                 continue
-            out.append({"sha": sha, "run": run_name(push), "by": newest, "reason": reason})
+            if has_stage:
+                one_runs = True
+                if stage := hung_stage(runs, now):
+                    out.append({"sha": sha, "run": run_name(push), "by": newest, "reason": f"stage hung: {stage}"})
+            elif status == "queued":
+                out.append({"sha": sha, "run": run_name(push), "by": newest, "reason": "not started"})
+            else:
+                waiting.append((sha, push))
+    # The oldest waiting run may be the one that runs, before its first stage has ended.
+    if waiting and not one_runs:
+        waiting.pop()
+    for sha, push in waiting:
+        out.append({"sha": sha, "run": run_name(push), "by": newest or "", "reason": "not started"})
     return out
 
 
