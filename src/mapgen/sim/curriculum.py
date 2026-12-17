@@ -206,10 +206,15 @@ class ExamRule:
                 if count:
                     # A binomial interval at the benchmark's rate: the policy's rate over `count` episodes.
                     stderr = (min(max(ref, 0.0), 1.0) * (1.0 - min(max(ref, 0.0), 1.0)) / count) ** 0.5
-                    band = max(band, 1.0 / count, NOISE_SIGMAS * stderr)
+                    band = max(band, 1.0 / count + RATE_ROUNDING, NOISE_SIGMAS * stderr)
             if -gap <= band:
                 return 0.0, True
         return gap, False
+
+
+# The exams round a rate to 4 decimals, so a rate read from an exam is off by up to 5e-5 and the gap of two rates by
+# up to 1e-4. The one-episode tie band of a rate rule allows for it.
+RATE_ROUNDING: Final = 1e-4
 
 
 # The learner's fire rate below this share of the scripted shooter's raises the `fires_too_little` alert
