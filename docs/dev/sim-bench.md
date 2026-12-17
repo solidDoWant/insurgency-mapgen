@@ -181,4 +181,4 @@ The CI stage `perf` is its own stage. It passes `--history` and fails when a rat
 - is below its budget in `perf-budgets.json` (a benchmark with no budget has only the next check), or
 - is more than 25% below master's rate: the median of the last 5 master rates. With no saved master rate yet, only the budget applies.
 
-A master run saves its rates to `perf/history.json` in the CI cache when the gate passes (`--save-history`), the same way as the compile counts. A pull request run only reads it. The decision logic is `mapgen.sim.perfgate`. Do not run the stage again to beat noise.
+A master run saves its rates to `perf/history.json` in the CI cache when the gate passes (`--save-history`), the same way as the compile counts. The stage runs on master only: in the shared 4-CPU pull request pod the rates fell to a fraction of the budgets and failed most runs. To check a change's rates before a merge, run `mapgen sim perf` on the host. The decision logic is `mapgen.sim.perfgate`. Do not run the stage again to beat noise.

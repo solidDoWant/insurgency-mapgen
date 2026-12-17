@@ -10,6 +10,9 @@
 # running stage keeps a file `run.LABEL` with its expected MiB, touched every
 # few seconds; each waiting stage keeps `wait.LABEL`. A file not touched for
 # MEMORY_GATE_STALE seconds (default 60) belongs to a dead stage and is ignored.
+# A stage run with MEMORY_GATE_NOWAIT=1 starts at once, whatever runs, and its plan counts against the budget
+# of the stages that start after it: on a pull request the stages every run has (`unit`, `lint`, `docs`) start
+# together, and the split stages wait for the memory they leave.
 # The stage named by MEMORY_GATE_FIRST, when set, goes before all others; then the waiting stage
 # with the most expected MiB x seconds goes first (expected_seconds below): a simulation of the
 # stages' plans and run times gave a shorter run with this order than with the biggest or the longest
@@ -107,14 +110,22 @@ expected_seconds() {
 }
 
 # A pull request run (MEMORY_GATE_PLAN=pull-request) runs only a few files of a stage, one at a time, so its peak is
-# far below the master peak above. A stage plans the highest peak its `::: stage-table` line showed in its last five
+# far below the master peak above. A split stage's pull request command plans the files it runs
+# (MEMORY_EXPECTED_MIB from scripts/ci/fast-lane.sh and tests/ci/file_peaks.py); this table is its plan when one of
+# them has no measured peak.
+# A stage plans the highest peak its `::: stage-table` line showed in its last five
 # pull request runs, plus 10% (rounded up); a stage with no such run keeps its master plan (`sim-8` and `solve` had none).
 # `sim-3` and `sim-slow-2` had one run, `sim-10` three, `sim-pipeline` and `sim-slow-3` four. `unit` plans the 2,460 MiB
 # the gate sampled for the `unit` stage alone in a run whose selection reached sim-adjacent unit tests, plus 10%; its
 # stage-table line is not used, since it includes the stages that started beside it. The runs: the
-# `insurgency-mapgen-pull-request-` runs from 2026-12-14 04:26Z to 10:05Z. docs/dev/ci-fast-lane.md says how to refresh this table.
+# `insurgency-mapgen-pull-request-` runs from 2026-12-14 04:26Z to 10:05Z. `lint` and `docs` plan the highest
+# `stage-lint=` and `stage-docs=` sample of the stage-memory lines in the 146 pull request runs from 2026-12-15 12:00Z
+# to 2026-12-17 06:35Z (928 and 298 MiB), plus 10%, rounded up to 64 MiB; they start at once (MEMORY_GATE_NOWAIT).
+# docs/dev/ci-fast-lane.md says how to refresh this table.
 pull_request_mib() {
 	case $1 in
+	lint) echo 1024 ;;
+	docs) echo 384 ;;
 	sim) echo 3161 ;;
 	sim-4) echo 2823 ;;
 	sim-5) echo 2823 ;;
@@ -136,7 +147,7 @@ pull_request_mib() {
 }
 
 mine=${MEMORY_EXPECTED_MIB:-$(expected_mib "$label")}
-if [ -z "${MEMORY_EXPECTED_MIB:-}" ] && [ "${MEMORY_GATE_PLAN:-}" = pull-request ] && [ "$mine" -gt 0 ]; then
+if [ -z "${MEMORY_EXPECTED_MIB:-}" ] && [ "${MEMORY_GATE_PLAN:-}" = pull-request ]; then
 	pr=$(pull_request_mib "$label")
 	[ "$pr" -le 0 ] || mine=$pr
 fi
@@ -217,7 +228,7 @@ take_lock() {
 }
 
 # Give the other stages a moment to register, so the order really holds.
-sleep "${MEMORY_GATE_SETTLE:-3}"
+[ "${MEMORY_GATE_NOWAIT:-}" = 1 ] || sleep "${MEMORY_GATE_SETTLE:-3}"
 # A waiting stage's file holds its MiB, its expected seconds and 1 when its JAX cache is cold.
 echo "$mine $mysecs $cold" >"$dir/wait.$label"
 started=$SECONDS
@@ -246,8 +257,9 @@ while true; do
 		END { print n + 0 }')
 	# An empty pod admits the first stage even when it is over the budget; otherwise any stage
 	# that fits beside the running ones starts. A cold stage also waits while the cold limit is reached.
-	if [ "$ahead" -eq 0 ] && { [ "$cold" -eq 0 ] || [ "$cold_full" -eq 0 ]; } &&
-		{ [ "$running" -eq 0 ] || [ "$((running + mine))" -le "$budget" ]; }; then
+	# A MEMORY_GATE_NOWAIT stage starts at once.
+	if [ "${MEMORY_GATE_NOWAIT:-}" = 1 ] || { [ "$ahead" -eq 0 ] && { [ "$cold" -eq 0 ] || [ "$cold_full" -eq 0 ]; } &&
+		{ [ "$running" -eq 0 ] || [ "$((running + mine))" -le "$budget" ]; }; }; then
 		[ "$cold" -eq 0 ] || : >"$dir/cold.$label"
 		echo "$mine" >"$dir/run.$label"
 		rm -f "$dir/wait.$label"

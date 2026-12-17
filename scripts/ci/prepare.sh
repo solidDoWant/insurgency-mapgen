@@ -41,8 +41,9 @@ plan() {
     return 0
   fi
   {
-    # scripts/ci/fast-lane.sh skips `scripts` on every pull request.
+    # scripts/ci/fast-lane.sh skips `scripts` on every pull request, and `perf` runs on master only (ci.yaml).
     echo "scripts fast-lane: scripts runs on master; skipped on a pull request"
+    echo "perf perf runs on master only; a pull request does not gate its rates"
     for file in "$dir"/*; do
       stage=${file##*/}
       if [ "$stage" != unit ] && [ ! -s "$file" ]; then

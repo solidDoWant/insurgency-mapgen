@@ -210,6 +210,42 @@ class MemoryGate(unittest.TestCase):
         self.assertIn("expected 2816 MiB", self.plan_of("sim-9", ""))
         self.assertIn("expected 3968 MiB", self.plan_of("sim-4", ""))
 
+    def test_a_pull_request_plans_lint_and_docs_though_docs_has_no_master_plan(self) -> None:
+        self.assertIn("expected 1024 MiB", self.plan_of("lint", "pull-request"))
+        self.assertIn("expected 384 MiB", self.plan_of("docs", "pull-request"))
+
+    def test_a_nowait_stage_starts_beside_a_full_pod_and_counts_against_the_budget(self) -> None:
+        # Budget 800: "unit" (700) runs; "lint" (500) starts at once beside it with MEMORY_GATE_NOWAIT, and
+        # "small" (200), which fits beside unit alone, waits until lint ends.
+        os.environ["NAP"] = "3"
+        try:
+            unit = self.launch("unit", 700, settle="0")
+            self.wait_registered(unit, "unit")
+            os.environ["MEMORY_GATE_NOWAIT"] = "1"
+            os.environ["NAP"] = "2"
+            try:
+                lint = self.launch("lint", 500, settle="5")
+            finally:
+                del os.environ["MEMORY_GATE_NOWAIT"]
+            self.wait_registered(lint, "lint")
+            os.environ["NAP"] = "0"
+            small = self.launch("small", 100, settle="0")
+        finally:
+            del os.environ["NAP"]
+        for p in (unit, lint, small):
+            p.communicate(timeout=60)
+        events = self.events()
+        self.assertLess(events.index("start lint"), events.index("end unit"))
+        self.assertLess(events.index("end lint"), events.index("start small"))
+
+    def wait_registered(self, process: subprocess.Popen[str], label: str) -> None:
+        registered = self.dir / "gate" / f"run.{label}"
+        deadline = time.monotonic() + 30
+        while not registered.exists():
+            self.assertIsNone(process.poll())
+            self.assertLess(time.monotonic(), deadline, f"{label} never registered")
+            time.sleep(0.05)
+
     def test_a_push_run_plans_lint_and_perf(self) -> None:
         self.assertIn("expected 1152 MiB", self.plan_of("lint", ""))
         self.assertIn("expected 1664 MiB", self.plan_of("perf", ""))
