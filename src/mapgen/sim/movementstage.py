@@ -1,4 +1,4 @@
-"""The environment of the movement sub-stage for the curriculum trainer.
+"""The environment of the movement stage for the curriculum trainer.
 
 It implements `mapgen.sim.curriculum_trainer.StageEnvironment` on the level-0 trainer (`mapgen.sim.trainer`)
 with `stage: movement`: the reward counts reaching the goal, time and falls (`curriculum.MOVEMENT_REWARD`),

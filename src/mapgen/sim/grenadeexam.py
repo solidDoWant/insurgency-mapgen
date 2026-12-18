@@ -1,4 +1,4 @@
-"""The exam of the grenade sub-stage of level 0: throws of each geometry on the hold-out maps.
+"""The exam of the grenade stage of level 0: throws of each geometry on the hold-out maps.
 
 A policy throws one grenade at each episode of `mapgen.sim.grenadeenv`, for each thrown kind (frag, smoke) and each
 geometry (open, over cover). The exam reports, for each of the four, the share of throws that go off within
