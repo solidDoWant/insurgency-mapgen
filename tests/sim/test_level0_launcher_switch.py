@@ -69,13 +69,12 @@ def test_the_launcher_observations_are_own_state() -> None:
     assert LEVEL0["launcher_switching"] is Source.OWN_STATE
 
 
-def test_the_switch_choice_follows_the_crouch_column() -> None:
+def test_the_switch_choice_follows_the_lean_columns() -> None:
     config = TrainConfig(launcher=RPG, guns="aim")
-    assert trainer.extra_choices(config) == trainer.LEAN_CHOICES + trainer.CROUCH_CHOICES + trainer.SWITCH_CHOICES
-    assert trainer.extra_choices(TrainConfig(crouch=True)) == trainer.LEAN_CHOICES + trainer.CROUCH_CHOICES
+    assert trainer.extra_choices(config) == trainer.LEAN_CHOICES + trainer.SWITCH_CHOICES
     _, obs = reset(jax.random.key(3), _config(RPG))
     batch = obs.time.shape[0]
-    wide = trainer.ACTION + trainer.LEAN_CHOICES + trainer.CROUCH_CHOICES + trainer.SWITCH_CHOICES
+    wide = trainer.ACTION + trainer.LEAN_CHOICES + trainer.SWITCH_CHOICES
     action = jnp.zeros((batch, wide)).at[0, wide - 1].set(1.0)
     intents = trainer.to_intent(obs, action)
     assert np.asarray(intents.switch).tolist() == [True] + [False] * (batch - 1)
@@ -142,19 +141,10 @@ def test_the_teacher_label_keeps_the_launcher_out_while_the_teacher_keeps_it_out
     state, obs = reset(jax.random.key(3), config)
     intents = scripted_policy(obs, jax.random.key(0))
     assert intents.switch is None
-    wide = trainer.ACTION + trainer.LEAN_CHOICES + trainer.CROUCH_CHOICES + trainer.SWITCH_CHOICES
+    wide = trainer.ACTION + trainer.LEAN_CHOICES + trainer.SWITCH_CHOICES
     label = trainer.teacher_actions(state, obs, intents)
     assert label.shape[-1] == wide
     assert np.asarray(label[:, -1]).tolist() == [1.0] * label.shape[0]
     assert float(jnp.abs(label[:, trainer.ACTION : -1]).sum()) == 0.0
     away = trainer.teacher_actions(state, obs, intents._replace(switch=jnp.zeros_like(intents.fire)))
     assert float(away[:, -1].sum()) == 0.0
-
-
-def test_a_launcher_without_the_crouch_switch_never_asks_the_motor_to_crouch() -> None:
-    _, obs = reset(jax.random.key(3), _config(RPG))
-    batch = obs.time.shape[0]
-    wide = trainer.ACTION + trainer.LEAN_CHOICES + trainer.CROUCH_CHOICES + trainer.SWITCH_CHOICES
-    action = jnp.ones((batch, wide), jnp.float32)
-    assert not bool(trainer.to_intent(obs, action, crouch=False).crouch.any())
-    assert bool(trainer.to_intent(obs, action, crouch=True).crouch.all())

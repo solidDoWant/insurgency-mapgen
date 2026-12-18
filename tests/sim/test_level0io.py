@@ -12,18 +12,14 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import fingerprint, level0env, rays, weapon_stats
+from mapgen.sim import fingerprint, level0env, level0order, rays, weapon_stats
 from mapgen.sim.level0env import Level0Config, Observation, reset, scripted_policy, step
 from mapgen.sim.level0hook import Level0Input, learned_intents, learner_input, level0_features
 from mapgen.sim.level0io import (
     ACTION,
-    CROUCH_CHOICES,
-    FIRE_MODE_CHOICES,
-    FIRE_MODE_FEATURES,
     GAUSSIAN,
     LEAN_CHOICES,
     LOOKAHEAD_FEATURES,
-    SWITCH_CHOICES,
 )
 from mapgen.sim.level0orderinput import ORDER_FEATURES
 from mapgen.sim.trainer import (
@@ -109,7 +105,7 @@ def test_with_orders_the_teacher_labels_decode_back_to_the_teacher_move_point_an
 
 def test_the_trainer_and_the_hook_decode_an_action_to_the_same_intents() -> None:
     state, obs = _moving(ORDERED)
-    width = ACTION + LEAN_CHOICES + CROUCH_CHOICES
+    width = ACTION + LEAN_CHOICES
     action = jax.random.uniform(jax.random.key(9), (ORDERED.batch, width), minval=-1.0, maxval=1.5)
     trained = to_intent(obs, action)
     own = _hook_input(state, obs)
@@ -125,31 +121,20 @@ def test_the_trainer_and_the_hook_decode_an_action_to_the_same_intents() -> None
             "reload",
             "slide",
             "lean",
-            "crouch",
         ):
             expected = np.asarray(getattr(trained, name)[bot])
             assert np.asarray(getattr(hooked, name)).tobytes() == expected.tobytes(), (bot, name)
 
 
-def test_with_orders_and_the_fire_mode_the_input_carries_the_mode_and_both_decode_the_burst() -> None:
-    config = dataclasses.replace(ORDERED, fire_mode=True)
-    state, obs = _moving(config)
-    trained = np.asarray(features(obs, False))
-    plain = np.asarray(features(_moving(ORDERED)[1], False))
-    assert trained.shape[-1] == plain.shape[-1] + FIRE_MODE_FEATURES
-    assert trained.shape[-1] == feature_count(orders=True, fire_mode=True) + rays.ray_features(config.rays)
-    own = _hook_input(state, obs)._replace(fire_burst=obs.fire_burst, burst_left=obs.burst_left)
-    for bot in range(config.batch):
-        hooked = np.asarray(level0_features(_bot(own, bot), _bot(obs.order, bot)))
-        assert trained[bot].tobytes() == hooked.tobytes(), bot
-    width = ACTION + LEAN_CHOICES + CROUCH_CHOICES + SWITCH_CHOICES + FIRE_MODE_CHOICES
-    action = jax.random.uniform(jax.random.key(12), (config.batch, width), minval=-1.0, maxval=1.5)
-    decoded = to_intent(obs, action)
-    assert decoded.burst is not None
-    np.testing.assert_array_equal(np.asarray(decoded.burst), np.asarray(action[:, -1] > 0.5))
-    for bot in range(config.batch):
-        hooked_intents = learned_intents(action[bot], _bot(own, bot), _bot(obs.order, bot))
-        assert np.asarray(hooked_intents.burst).tobytes() == np.asarray(decoded.burst[bot]).tobytes(), bot
+def test_the_hook_carries_the_orders_gait_stance_and_fire_mode_to_the_motor() -> None:
+    state, obs = _moving(ORDERED)
+    own = _hook_input(state, obs)
+    action = jax.random.uniform(jax.random.key(12), (ORDERED.batch, ACTION + LEAN_CHOICES), minval=-1.0, maxval=1.5)
+    for bot in range(ORDERED.batch):
+        order = _bot(obs.order, bot)
+        hooked = learned_intents(action[bot], _bot(own, bot), order)
+        for name, fields in level0order.gait_fields(order).items():
+            assert np.asarray(getattr(hooked, name)).tobytes() == np.asarray(fields).tobytes(), (bot, name)
 
 
 def test_orders_refuse_a_switch_whose_input_level1_cannot_give() -> None:
@@ -196,8 +181,8 @@ def test_orders_accept_senses_and_falling_and_give_them_no_input() -> None:
 
 
 def test_orders_keep_the_switches_the_level1_hook_plays() -> None:
-    config = TrainConfig(orders=True, lean=True, crouch=True, weapon_lowering=True, ladder_training=True)
-    assert (config.orders, config.lean, config.crouch, config.weapon_lowering, config.ladder_training) == (True,) * 5
+    config = TrainConfig(orders=True, lean=True, weapon_lowering=True, ladder_training=True)
+    assert (config.orders, config.lean, config.weapon_lowering, config.ladder_training) == (True,) * 4
 
 
 def test_an_order_checkpoint_of_the_old_layout_reads_retrain(tmp_path: Path) -> None:

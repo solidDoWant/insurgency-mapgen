@@ -133,12 +133,8 @@ def current_fingerprint(stored: Mapping[str, Any], params: Any) -> fingerprint.F
         (m for m in modes if list(level0loadout.played_columns(m)) == played),
         "off",
     )
-    fire_mode = "fire_mode" in layout.get("action_heads", {})
     config = TrainConfig(
         guns=guns,
-        # The fire-mode column comes after the crouch and switch columns, so a run with the choice has crouch.
-        fire_mode=fire_mode,
-        crouch=fire_mode,
         senses=observation.get("senses", False),
         weapon_lowering=observation.get("weapon_lowering", False),
         episode_loadout=observation.get("episode_loadout", False),
@@ -211,8 +207,8 @@ def examine_checkpoint(checkpoint: Path) -> list[str]:
 
 def _unsupported_inputs(stored: Mapping[str, Any]) -> str | None:
     """Why level 1 cannot fill the input of the network `stored` describes, or None. Level 1's live input has no
-    launcher state (out, switch under way) and no fire mode (mode asked, burst left), so a network trained with
-    either would read an input too narrow; and its ray ring uses level 0's default settings, so a ring of other
+    launcher state (out, switch under way) so a network trained with
+    it would read an input too narrow; and its ray ring uses level 0's default settings, so a ring of other
     settings would read other values."""
     layout = stored.get("layout", {})
     observation, ring = layout.get("observation", {}), layout.get("rays", {})
@@ -225,10 +221,9 @@ def _unsupported_inputs(stored: Mapping[str, Any]) -> str | None:
             f"{'on' if ring.get('crouch') else 'off'}, but level 1 casts the ring every {DEFAULT_RAY_STEP:g} units "
             "with the standing hull only"
         )
-    missing = [label for key, label in (("launcher", "launcher"), ("fire_mode", "fire mode")) if observation.get(key)]
-    if not missing:
+    if not observation.get("launcher"):
         return None
-    return f"it was trained with the {' and '.join(missing)} input, which level 1 does not fill"
+    return "it was trained with the launcher input, which level 1 does not fill"
 
 
 def pin_checkpoint(
@@ -363,19 +358,17 @@ def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
             pinned.record,
         )
     # A curriculum run's stages play the drawn gun in each gun mode, and level 1 plays the whole gun.
-    drawn = config.weapon_draw or config.fire_mode or config.curriculum == "level0"
+    drawn = config.weapon_draw or config.curriculum == "level0"
     loadout_guns = ("full" if drawn else config.guns) if config.episode_loadout else None
     switches = Level0Switches(
         lean=config.lean,
-        crouch=config.crouch,
+        crouch=True,
         weapon_lowering=config.weapon_lowering,
         weapon_reach=Level0Config().weapon_reach,
         ladders=config.ladder_training,
         loadout_guns=loadout_guns,
         loadout_bursts=loadout_guns is not None
-        and level0loadout.plays_bursts(
-            loadout_guns, weapon_draw=config.weapon_draw, launcher=False, fire_mode=config.fire_mode
-        ),
+        and level0loadout.plays_bursts(loadout_guns, weapon_draw=config.weapon_draw, launcher=False),
     )
     # The run's config.yaml gives the lean and crouch switches (a different choice builds a network of other shapes,
     # refused above); the checkpoint's own layout records the other two, and the config must agree with it.

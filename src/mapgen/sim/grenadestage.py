@@ -139,7 +139,6 @@ class GrenadeEnvironment:
             self.config.ladder_training,
             orders=self.config.orders,
             launcher=self.config.launcher is not None or bool(self.config.launcher_mix),
-            fire_mode=self.config.fire_mode,
             health=self.config.falling,
             armour_seen=self.config.armour_seen,
             own_armour=self.config.own_armour,

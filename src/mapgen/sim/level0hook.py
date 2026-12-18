@@ -79,7 +79,6 @@ from mapgen.sim.level0env import (
 )
 from mapgen.sim.level0io import (
     ACTION,
-    LEAN_CHOICES,
     Level0Input,
     action_intents,
     level0_features,
@@ -325,9 +324,9 @@ def own_rays(
 def learned_intents(action: Any, own: Level0Input, order: Order) -> IntentArrays:
     """One bot's intents from a network output `action` under `order`: the move, the view change, fire, the
     primitive (a peek about the order's primitive point), its side and, when the action has their columns, slide,
-    lean, crouch, the launcher switch and burst fire, decoded as the level-0 trainer decodes them
-    (`mapgen.sim.level0io.action_intents`). The order's speed, aim target, primitive hold, reload, throw and pickup
-    pass through: level 0 has no reload output of its own."""
+    lean and the launcher switch, decoded as the level-0 trainer decodes them
+    (`mapgen.sim.level0io.action_intents`). The order's speed, stance, fire mode, aim target, primitive hold, reload,
+    throw and pickup pass through (`level0order.gait_fields`): level 0 has no output for them."""
     decoded = jax.tree.map(
         lambda leaf: leaf[0],
         action_intents(
@@ -346,13 +345,10 @@ def learned_intents(action: Any, own: Level0Input, order: Order) -> IntentArrays
             "primitive_side",
             "slide",
             "lean",
-            "crouch",
             "switch",
-            "burst",
         )
-        # An action without the crouch column leaves the order's stance; one without the switch or the fire-mode
-        # column decodes them as None, and the order's stay.
-        if getattr(decoded, name) is not None and (name != "crouch" or action.shape[-1] > ACTION + LEAN_CHOICES)
+        # An action without the switch column decodes it as None, and the order's stays.
+        if getattr(decoded, name) is not None
     }
     return to_intents(order)._replace(move_to=jnp.int32(-1), **taken)
 

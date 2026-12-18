@@ -46,12 +46,14 @@ def test_a_policy_that_follows_the_order_holds_its_speed_and_stance() -> None:
     assert scores["stance_held"] >= 0.9
 
 
-def test_a_policy_that_ignores_the_ordered_speed_and_stance_is_graded_down() -> None:
+def test_the_motor_holds_the_ordered_speed_and_stance_whatever_the_policy_asks() -> None:
+    # The speed and the stance are the order's, applied by the motor: a policy that asks for the run speed standing
+    # still goes at the ordered gait.
     followed, ignored = _sit(_follows_the_order), _sit(_ignores_the_order)
     for gait in ("stand_walk", "crouch_walk", "crouch_run"):
-        assert ignored[f"speed_held_{gait}"] < 0.2 < followed[f"speed_held_{gait}"]
-    assert ignored["stance_held_crouch_walk"] < 0.2 < followed["stance_held_crouch_walk"]
-    assert ignored["speed_held"] < followed["speed_held"] - 0.3
+        assert ignored[f"speed_held_{gait}"] >= 0.8, gait
+        assert ignored[f"speed_held_{gait}"] == pytest.approx(followed[f"speed_held_{gait}"], abs=0.05)
+    assert ignored["stance_held_crouch_walk"] >= 0.9
 
 
 def test_the_time_ratio_is_the_time_over_the_ideal_seconds_of_the_episodes_that_arrived() -> None:
@@ -62,8 +64,8 @@ def test_the_time_ratio_is_the_time_over_the_ideal_seconds_of_the_episodes_that_
     assert 0.7 <= scores["time_ratio"] <= 1.05
     for gait in ("stand_walk", "stand_run", "crouch_walk", "crouch_run"):
         assert 0.7 <= scores[f"time_ratio_{gait}"] <= 1.1
-    # A walk order met with a run takes under the walk's time.
-    assert _sit(_ignores_the_order)["time_ratio_stand_walk"] < 0.75 * scores["time_ratio_stand_walk"]
+    # A walk order met with a run request still takes the walk's time: the motor holds the ordered speed.
+    assert _sit(_ignores_the_order)["time_ratio_stand_walk"] == pytest.approx(scores["time_ratio_stand_walk"], rel=0.1)
 
 
 @pytest.mark.parametrize(
@@ -103,7 +105,7 @@ def test_episodes_that_never_arrive_are_left_out_of_the_time_ratio_and_counted_i
     assert scores["time_ratio"] == round(expected, 4)
 
 
-def test_an_order_that_names_no_speed_is_still_graded_on_its_stance() -> None:
+def test_an_order_that_names_no_speed_is_still_graded_on_its_stance_which_the_motor_holds() -> None:
     def no_speed_crouched(state: level0env.Level0State) -> level0env.Level0State:
         order = state.order
         return state._replace(
@@ -113,8 +115,8 @@ def test_an_order_that_names_no_speed_is_still_graded_on_its_stance() -> None:
     config = movementexam.exam_config(replace(TRAINING, batch=32), _maps(), 32)
     episodes = movementexam.play(_ignores_the_order, config, SEED, no_speed_crouched)
     scores = movementexam.scores(episodes)
-    # The policy stands, and the order asks for a crouch run: its stance is never held.
-    assert scores["stance_held"] == 0.0
+    # The policy stands, and the order asks for a crouch run: the motor crouches the bot, so its stance is held.
+    assert scores["stance_held"] >= 0.9
     assert scores["episodes"] == 32.0
 
 

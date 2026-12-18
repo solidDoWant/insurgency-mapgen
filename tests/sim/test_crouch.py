@@ -88,7 +88,6 @@ def test_low_cover_hides_a_crouched_eye_and_not_a_standing_one(height: float, se
 
 def test_the_crouch_switch_is_off_by_default_and_gives_no_eye_state() -> None:
     assert Level0Config().crouch is False
-    assert trainer.TrainConfig().crouch is False
     state, _ = reset(jax.random.key(0), SMALL)
     assert state.motors.eye is None
     on, _ = reset(jax.random.key(0), replace(SMALL, crouch=True))
@@ -120,13 +119,9 @@ def test_with_the_switch_off_a_crouch_intent_does_not_change_the_sight_or_exposu
     assert _bytes(plain.info) == _bytes(asked.info)
 
 
-def test_the_network_chooses_crouch_and_to_intent_reads_it() -> None:
+def test_the_network_has_no_crouch_column() -> None:
     assert trainer.extra_choices(trainer.TrainConfig()) == 0
     assert trainer.extra_choices(trainer.TrainConfig(lean=True)) == trainer.LEAN_CHOICES
-    on = trainer.TrainConfig(crouch=True)
-    assert trainer.extra_choices(on) == trainer.LEAN_CHOICES + trainer.CROUCH_CHOICES
     _, obs = reset(jax.random.key(0), replace(SMALL, batch=4))
-    action = jnp.zeros((4, trainer.ACTION + 4), jnp.float32).at[:, trainer.ACTION + 3].set(jnp.array([0, 1, 0, 1.0]))
-    assert np.asarray(trainer.to_intent(obs, action).crouch).tolist() == [False, True, False, True]
     off = trainer.to_intent(obs, jnp.ones((4, trainer.ACTION + 3), jnp.float32))
     assert not np.any(np.asarray(off.crouch))

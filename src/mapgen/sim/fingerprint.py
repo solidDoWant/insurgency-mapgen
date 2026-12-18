@@ -37,7 +37,7 @@ SIDECAR_SUFFIX: Final = ".fingerprint.json"
 # 5: the ray ring is no longer zeroed on a map with a hull field. 6: the conflict rows for a reload or a throw in a
 # sprint, a throw during a reload and a reload under a sprint follow the measured engine values. 7: the input holds
 # the lookahead, the route point after the order's move point (`mapgen.sim.level0io.lookahead_input`).
-ORDER_INTERFACE_VERSION: Final = 7
+ORDER_INTERFACE_VERSION: Final = 8
 # The way level 0's environment casts the ray ring; a checkpoint with a ring of another version reads other values.
 RAY_CAST_VERSION: Final = 2
 
@@ -119,7 +119,6 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
                 config.ladder_training,
                 orders=config.orders,
                 launcher=config.launcher is not None or bool(config.launcher_mix),
-                fire_mode=config.fire_mode,
                 health=config.falling and not config.orders,
                 armour_seen=config.armour_seen,
                 own_armour=config.own_armour,
@@ -134,8 +133,6 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             **({"orders": True} if config.orders else {}),
             # Likewise the launcher inputs (out, switch under way).
             **({"launcher": True} if config.launcher is not None or config.launcher_mix else {}),
-            # And the fire-mode inputs (mode asked, share of the burst left).
-            **({"fire_mode": True} if config.fire_mode else {}),
             # And the armour read off the target.
             **({"armour_seen": True} if config.armour_seen else {}),
             # And the bot's own armour class.
@@ -163,9 +160,6 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             "view": trainer.VIEW,
             "choices": trainer.CHOICES,
             "lean": trainer.LEAN_CHOICES,
-            "crouch": trainer.CROUCH_CHOICES,
-            # Only a run with the choice records the key, so a checkpoint of an older run compares as it did.
-            **({"fire_mode": trainer.FIRE_MODE_CHOICES} if config.fire_mode else {}),
         },
     }
     if config.launcher is not None or config.launcher_mix:
@@ -190,21 +184,20 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
             layout["observation"]["weapon_upgrades"] = [[w, u] for w, u in drawn.variants]
             layout["observation"]["weapon_upgrade_share"] = drawn.upgrade_share
 
-        # The columns the run fills: a checkpoint that read 0 in a column cannot read it filled. Without the draw and
-        # the fire-mode choice, those of the run's gun mode. With either, those of each gun mode, because a curriculum
+        # The columns the run fills: a checkpoint that read 0 in a column cannot read it filled. Without the draw,
+        # those of the run's gun mode. With it, those of each gun mode, because a curriculum
         # run's stages play the drawn gun and the choice in their own modes while the run's config keeps `guns` off.
         def columns(mode: Literal["off", "aim", "full"], drawn: bool) -> list[str]:
             bursts = level0loadout.plays_bursts(
                 mode,
                 weapon_draw=config.weapon_draw,
                 launcher=config.launcher is not None,
-                fire_mode=config.fire_mode,
             )
             return list(level0loadout.played_columns(mode, drawn=drawn, bursts=bursts))
 
         layout["observation"]["weapon_played_columns"] = (
             {mode: columns(mode, drawn_gun) for mode in level0guns.GUN_MODES}
-            if drawn_gun or config.fire_mode
+            if drawn_gun
             else columns(config.guns, False)
         )
     if throw_head:
