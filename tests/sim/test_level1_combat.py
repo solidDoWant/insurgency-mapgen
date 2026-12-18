@@ -12,7 +12,7 @@ import pytest
 
 from mapgen.sim import weapon_stats
 from mapgen.sim.areafeatures import FEATURES
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.jaxsightmemory import JaxSightMemory
 from mapgen.sim.kits import attacker_weapons, kit_guns, secondary_of

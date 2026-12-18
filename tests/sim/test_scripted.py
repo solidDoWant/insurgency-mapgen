@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.checkpoint import CheckpointRules
-from mapgen.sim.core import AgentSpec, Batch
+from mapgen.sim.core import Batch
 from mapgen.sim.drive import PolicyDriver
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.scripted import (

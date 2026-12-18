@@ -76,24 +76,14 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import bullet_damage, fireperception, jaxcache, jaxsuppression, ladders, turning
+from mapgen.sim.agentspec import AgentSpec, SimCoreError, _check_settings, _round_seeds, expand_route
+from mapgen.sim.areageometry import _Geometry, distance_travelled
 from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules, counterattack_clock, round_limit
 from mapgen.sim.checkpoint import SCHEMA_NAME as RULES_SCHEMA_NAME
 from mapgen.sim.checkpoint import SCHEMA_VERSION as RULES_SCHEMA_VERSION
 from mapgen.sim.climbs import movement_of
 from mapgen.sim.concealment import cover_volumes, depth_through
-from mapgen.sim.core import (
-    FULL_HEALTH,
-    SCHEMA_NAME,
-    SCHEMA_VERSION,
-    TICK,
-    AgentSpec,
-    SimCoreError,
-    _check_settings,
-    _Geometry,
-    _round_seeds,
-    distance_travelled,
-    expand_route,
-)
+from mapgen.sim.constants import FULL_HEALTH, SCHEMA_NAME, SCHEMA_VERSION, TICK
 from mapgen.sim.engagement import DEFAULT_PARAMS
 from mapgen.sim.explosive_use import (
     EYE_HEIGHT,

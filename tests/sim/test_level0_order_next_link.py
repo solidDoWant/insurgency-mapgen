@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0env, trainer
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.level0io import MOVE_SCALE, NEXT_LINK_FEATURES, next_link_input

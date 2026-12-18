@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.fog import FogController
 from mapgen.sim.fogsight import see_chance
 from mapgen.sim.map import SimMap

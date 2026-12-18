@@ -156,7 +156,8 @@ def _net_inputs() -> tuple[Any, Any, Any]:
 
 
 # The digest of `_digest_of_a_learned_run` on the code before the pickup head existed.
-# Re-pinned when every bot of both teams began to move through the motor and block its enemies: the opponents' positions change, the pickup head does not.
+# Re-pinned when every bot of both teams began to move through the motor and block its enemies:
+# the opponents' positions change, the pickup head does not.
 DIGEST_BEFORE_THE_PICKUP_HEAD = "51a613276780010f69caf406b94dc680a6bfdff0e35a0ff20072cbb0d19d0851"
 
 

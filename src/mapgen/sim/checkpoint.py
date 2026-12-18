@@ -77,7 +77,10 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.model.nav import Vec3
-from mapgen.sim.core import TICK, Batch, Bools, Ints, SimCoreError
+from mapgen.sim.agentspec import SimCoreError
+from mapgen.sim.areageometry import Bools, Ints
+from mapgen.sim.constants import TICK
+from mapgen.sim.core import Batch
 from mapgen.sim.map import SimMap, SimObjective
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
 

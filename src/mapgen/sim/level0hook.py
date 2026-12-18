@@ -42,7 +42,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import rays as ray_ring
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.hullfield import (
     STANCE_HEIGHTS,
     HullField,

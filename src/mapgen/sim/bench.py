@@ -27,7 +27,8 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.sanity import RoundFlags, flags_block

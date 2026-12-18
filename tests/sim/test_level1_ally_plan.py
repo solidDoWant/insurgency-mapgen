@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from mapgen.sim.areafeatures import FEATURES
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.level1contract import AREA_COLUMNS
 from mapgen.sim.level1env import Level1Env
 from mapgen.sim.level1order import GoalOrder, shortest_path

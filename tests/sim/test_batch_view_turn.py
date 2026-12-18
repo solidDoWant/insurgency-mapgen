@@ -5,7 +5,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import remembered_view_point, turned_view
 
 POSITIONS = jnp.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0]], jnp.float32)

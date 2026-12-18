@@ -11,7 +11,8 @@ import pytest
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.objectives import VERTICAL_TOLERANCE
-from mapgen.sim.core import AgentSpec, Batch, run_batch
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.core import Batch, run_batch
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from tests.sim.support import BACKENDS, batch_bytes, new_batch, with_rays_like_nav
 

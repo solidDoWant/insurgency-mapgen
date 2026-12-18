@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import fireperception as fp
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
 from mapgen.sim.policy import TeamObservations, TeamOrders
 from mapgen.sim.settings import PositionNoise

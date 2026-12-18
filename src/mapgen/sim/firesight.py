@@ -20,7 +20,7 @@ from typing import Any, Final
 
 import numpy as np
 
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 
 # The height of the opaque flame volume above the fire's floor: about one player tall (the capture).
 FLAME_HEIGHT: Final = 72.0

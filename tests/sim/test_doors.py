@@ -11,7 +11,7 @@ import pytest
 
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.nav import AreaAttribute
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.doors import DoorFeatures, DoorRulesError, apply_doors
 from mapgen.sim.map import EYE_HEIGHT, SimArea, SimDoor, SimEdge, SimMap, read_sim_map, visibility_matrix, write_sim_map
 from tests.sim.support import BACKENDS, batch_bytes, with_rays_like_nav

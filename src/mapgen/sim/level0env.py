@@ -68,7 +68,7 @@ from mapgen.sim import (
     target_styles,
     weightmotion,
 )
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TACTIC_TERMS, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.guns import Gun

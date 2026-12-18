@@ -51,7 +51,8 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
 from mapgen.sim import weapon_stats
-from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features

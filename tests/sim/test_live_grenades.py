@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import grenadeperception
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import EYE_HEIGHT, FLASH, FRAG, GONE_OFF, PENDING
 from mapgen.sim.fireperception import RECENT_SECONDS, hearing_range
 from mapgen.sim.jaxexplosives import JaxExplosives

@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import FIRE, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.fire import FireValues, area_damage_facts, fire_values
 from mapgen.sim.jaxexplosives import JaxExplosives

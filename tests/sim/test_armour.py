@@ -10,8 +10,8 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import loadout
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.armour import HIT_GROUPS, armour_factor, group_factor
-from mapgen.sim.core import AgentSpec
 from mapgen.sim.features import Features
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement

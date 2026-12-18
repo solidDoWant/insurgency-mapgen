@@ -8,7 +8,7 @@ import math
 import numpy as np
 import pytest
 
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.map import SimArea, SimMap
 from tests.sim import parity_world as world

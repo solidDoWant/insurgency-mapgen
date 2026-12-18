@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Final
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.core import FULL_HEALTH, TICK
+from mapgen.sim.constants import FULL_HEALTH, TICK
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch, State

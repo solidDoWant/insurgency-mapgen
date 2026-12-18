@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim.core import AgentSpec, Batch, SimCoreError
+from mapgen.sim.agentspec import AgentSpec, SimCoreError
+from mapgen.sim.core import Batch
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from tests.sim.support import OPEN_AIR
 

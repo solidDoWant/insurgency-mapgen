@@ -67,7 +67,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.guns import Gun
 from mapgen.sim.settings import DEFAULT_AMMO_NOISE, AmmoNoise
 

@@ -8,7 +8,7 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import GONE_OFF, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.jaxexplosives import JaxExplosives
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map

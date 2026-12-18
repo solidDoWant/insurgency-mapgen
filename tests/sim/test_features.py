@@ -8,7 +8,9 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim.core import TICK, AgentSpec, Batch, TickHook
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.constants import TICK
+from mapgen.sim.core import Batch, TickHook
 from mapgen.sim.features import CurriculumStage, Exam, Features, FeaturesError
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
