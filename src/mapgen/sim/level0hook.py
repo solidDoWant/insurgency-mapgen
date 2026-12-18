@@ -808,13 +808,13 @@ class Level0Hook:
         """The scripted bots' intents this tick (the scripted level 0's order): go to the next area of the walk
         their policy chose (or of the route the host set, `JaxBatch.set_route`), read from the area they stand in,
         and to the goal once there. The stance and the aimed agent are the policy's orders (`TeamOrders`, in the
-        policies' state `own`); with no aimed agent a bot looks at the first enemy it sees. A scripted bot never
-        holds its fire: the engagement's own rule (an enemy in sight past the reaction time) decides each round, as
-        it does for every bot the motor does not drive."""
+        policies' state `own`); with no aimed agent a bot looks at the first enemy it sees. A scripted bot fires
+        when its policy says so (a passive opponent never does); the engagement's own rule (an enemy in sight past
+        the reaction time) then decides each round."""
         s = self._players[self._learners :]
         here = batch.area_at(core["positions"][s])
         walk = core["walk"][s]
-        hop = batch._next_edge[jnp.maximum(walk, 0), here] if hasattr(batch, "_next_edge") else jnp.full_like(walk, -1)
+        hop = batch._next_edge[jnp.maximum(walk, 0), here]
         # On a route: the first edge of it that leaves the area the bot stands in.
         edges = core["route_edges"][s]
         on_route = jnp.arange(edges.shape[-1])[None, :] < core["route_length"][s][:, None]
@@ -824,19 +824,24 @@ class Level0Hook:
         )
         hop = jnp.where(walk >= 0, hop, route_hop)
         area = jnp.where(hop >= 0, batch._target[jnp.maximum(hop, 0)], core["goal"][s])
+        # A bot with no walk and no route has nowhere to go: it stays where it stands, not at the centre of its area.
+        idle = (walk < 0) & (core["route_length"][s] == 0)
+        area = jnp.where(idle, -1, area)
         seen = sight[s] & batch._enemies[s]
         agents = core["alive"].shape[0]
         stance, aimed = jnp.zeros(agents, jnp.int32), jnp.full(agents, -1, jnp.int32)
+        fires = jnp.zeros(agents, jnp.bool_)
         for team in self.scripted_teams:
             players = jnp.asarray(self.policies._players[team])
             stance = stance.at[players].set(own[f"stance.{team}"].astype(jnp.int32))
             aimed = aimed.at[players].set(own[f"aim_agent.{team}"].astype(jnp.int32))
+            fires = fires.at[players].set(own[f"fire.{team}"].astype(jnp.bool_))
         first_seen = jnp.where(seen.any(axis=-1), jnp.argmax(seen, axis=-1), -1)
         return idle_intents(s.shape[0])._replace(
             move_to=self.policies._ids[area].astype(jnp.int32),
             crouch=stance[s] == STANCES.index("crouch"),
             aim_at=jnp.where(aimed[s] >= 0, aimed[s], first_seen).astype(jnp.int32),
-            fire=jnp.ones(s.shape[0], jnp.bool_),
+            fire=fires[s],
         )
 
     def _orders(self, state: Any, own: State) -> Order:
