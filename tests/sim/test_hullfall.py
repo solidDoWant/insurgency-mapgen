@@ -323,7 +323,7 @@ def test_a_250_unit_drop_takes_the_engines_damage_from_the_learners_health() -> 
     expected = 100.0 * (math.sqrt(2.0 * GRAVITY * 250.0) - 560.0) / (720.0 - 560.0)
     assert lost[-1] == pytest.approx(expected, rel=1e-4)
     assert health[0] == 1.0
-    assert health[-1] == pytest.approx(1.0 - expected / 100.0, rel=1e-4)
+    assert health[-1] == 0.5, "a hurt learner reads the one hurt value, not what is left"
     assert not any(done[:-1])
 
 
