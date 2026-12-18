@@ -531,9 +531,20 @@ def test_arriving_at_the_goal_by_any_path_pays_the_goal_and_ends_the_episode(
     jumped = state._replace(motors=motors._replace(position=at_goal))
     result = level0env.step(jumped, idle_intents(config.batch))
     weights = config.reward_weights
-    assert bool(np.asarray(result.info.reached).all())
-    assert bool(np.asarray(result.info.goal_done).all())
-    assert (np.asarray(result.reward) > weights["goal"] - 1.0).all()
+    # An episode with a follow-up still to come gets it on arrival and goes on; the others end paid.
+    pending = np.asarray(state.follow_up) != level0env.FOLLOW_NONE
+    final = ~pending
+    assert final.any()
+    reached = np.asarray(result.info.reached)
+    goal_done = np.asarray(result.info.goal_done)
+    assert reached[final].all()
+    assert goal_done[final].all()
+    assert (np.asarray(result.reward)[final] > weights["goal"] - 1.0).all()
+    assert pending.any()
+    assert not reached[pending].any()
+    assert not goal_done[pending].any()
+    assert (np.asarray(result.state.follow_up)[pending] == level0env.FOLLOW_NONE).all()
+    assert np.allclose(np.asarray(result.state.goal)[pending], np.asarray(state.follow_goal)[pending])
 
 
 def test_a_vertical_aim_episode_never_puts_the_target_on_the_bot(configs: Callable[[str], Level0Config]) -> None:
