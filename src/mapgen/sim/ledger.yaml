@@ -351,7 +351,7 @@ rows:
   - id: door.times
     rule: A door opens and closes in a time, and a player opens it by touch or by use.
     source: engine
-    value: "touch: open 1.20 s, pass 1.46 s, closes after 3.63 s; use: open 0.92 s, pass 1.31 s, closes after 3.91 s. Each crossing pays open plus pass, because the door closes again."
+    value: "touch: open 1.20 s, pass 1.46 s, closes after 3.63 s. Use: open 0.92 s, pass 1.31 s, closes after 3.91 s. Each crossing pays open plus pass, because the door closes again."
     implemented_at: [mapgen.sim.doors.DOOR_TIMES]
     engine_check: none
     parity_case: none
@@ -433,7 +433,7 @@ rows:
   - id: round.capture_progress
     rule: A point is captured by the attackers on it, at a speed that rises with their number.
     source: measured
-    value: "progress holds with no attacker in the zone (mp_cp_deteriorate_time 0); the cache timer restarts"
+    value: "progress holds with no attacker in the zone (mp_cp_deteriorate_time 0). The cache timer restarts."
     implemented_at: [mapgen.sim.checkpoint.capture_seconds]
     engine_check: none
     parity_case: unguarded
