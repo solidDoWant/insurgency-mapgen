@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Iterator, Protocol
 
 PUSH_CHECK = "Tekton CI / insurgency-mapgen-push-"
 STAGE_PREFIX = "stage: "
@@ -516,6 +516,14 @@ class MasterGuard:
     def infra_note(infra: list[str]) -> str:
         return f" (infrastructure-failed commits: {', '.join(c[:10] for c in infra)})" if infra else ""
 
+    def older_commits(self, commits: list[str], newest_red: str) -> Iterator[str]:
+        """The commits below `newest_red`, newest first. When the window ends, read further back (up to
+        `history_commits`), because one master run can cover more merges than the window holds."""
+        yield from commits[commits.index(newest_red) + 1 :]
+        longer = self.gh.master_commits(self.cfg.get("history_commits", 100))
+        if newest_red in longer:
+            yield from longer[max(longer.index(newest_red) + 1, len(commits)) :]
+
     def first_red(self, commits: list[str], newest_red: str, verdict: dict) -> tuple[str, list[str], list[str]]:
         """The merge that broke master, and the commits passed over because their run was cancelled.
 
@@ -525,7 +533,7 @@ class MasterGuard:
         counts only when its merge changed a file a failing test depends on."""
         failed = {STAGE_PREFIX + stage["name"] for stage in verdict["stages"]}
         row: list[tuple[str, dict]] = [(newest_red, verdict)]
-        for sha in commits[commits.index(newest_red) + 1 :]:
+        for sha in self.older_commits(commits, newest_red):
             older_runs = self.gh.commit_check_runs(sha)
             older = classify(older_runs)
             if older["kind"] == "success" or passed_once(older_runs):
