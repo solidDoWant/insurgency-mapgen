@@ -15,6 +15,8 @@ from typing import Literal
 import numpy as np
 import pytest
 
+from mapgen.sim.guns import Gun
+from mapgen.sim.jaxguns import NONE
 from mapgen.sim.regions import RegionSource
 from tests.sim import parity_world as world
 from tests.sim.parity_world import Point, Trace
@@ -118,6 +120,102 @@ def _shot_armoured(level: str) -> float:
     return _shot(level, "sec_light_armor", 0.0)
 
 
+# One gun for each rule, with the trigger held and level 0's learner and level 1's learner playing the same gun.
+MAGAZINE_GUN = Gun(cycle=0.25, magazine=5, spares=2, chamber=False, tactical=1.0, empty=1.5)
+BURST_GUN = Gun(
+    cycle=0.1,
+    magazine=9,
+    spares=1,
+    chamber=False,
+    tactical=1.0,
+    empty=1.5,
+    burst_rounds=3,
+    burst_delay=0.5,
+    burst_only=True,
+)
+TUBE_GUN = Gun(
+    cycle=0.3,
+    magazine=4,
+    spares=6,
+    chamber=False,
+    round_by_round=True,
+    first_round=0.5,
+    per_round=0.3,
+    chamber_time=0.4,
+    interrupt=0.2,
+    no_interrupt=True,
+)
+GAP_GUN = Gun(cycle=0.25, magazine=5, spares=2, chamber=False, tactical=1.0, empty=1.5, reload_fire_gap=0.5)
+WINDOW = 8  # steps after the first round, in which the rounds fired are counted
+
+
+def _gun(level: str, gun: Gun, steps: int = 60, *, reload_when_dry: bool = True) -> world.GunTrace:
+    """The learner's gun in a world, holding the trigger. Level 1's learner sees an enemy a little after the start,
+    so each measure begins at its own first round."""
+    play = world.run_gun_level0 if level == "level0" else world.run_gun_level1
+    return play(gun, steps, reload_when_dry=reload_when_dry)
+
+
+def _rounds_fired(trace: world.GunTrace, gun: Gun, window: int = WINDOW) -> float:
+    """The rounds fired in the `window` steps from the first round."""
+    first = int(_first_step(trace.clip < gun.magazine))
+    return float(gun.magazine - trace.clip[first + window])
+
+
+def _first_reload(trace: world.GunTrace) -> tuple[int, int]:
+    """The step the first reload starts and the step after it ends."""
+    start = int(_first_step(trace.kind != NONE))
+    return start, start + int(_first_step(trace.kind[start:] == NONE))
+
+
+def _reload_steps(trace: world.GunTrace) -> float:
+    start, end = _first_reload(trace)
+    return float(end - start)
+
+
+def _fire_cycle(level: str) -> float:
+    return _rounds_fired(_gun(level, MAGAZINE_GUN), MAGAZINE_GUN)
+
+
+def _burst(level: str) -> float:
+    return _rounds_fired(_gun(level, BURST_GUN), BURST_GUN, 10)
+
+
+def _magazines(level: str) -> float:
+    """The rounds in the spare magazines at the start, and the rounds a first reload takes from them."""
+    trace = _gun(level, MAGAZINE_GUN)
+    return float(trace.spares[0] * 100 + trace.spares[0] - trace.spares[-1])
+
+
+def _reload_time(level: str) -> float:
+    return _reload_steps(_gun(level, MAGAZINE_GUN))
+
+
+def _reload_start(level: str) -> float:
+    """The steps a gun reloads in 60 when nothing asks, and the rounds it holds at the end."""
+    trace = _gun(level, MAGAZINE_GUN, reload_when_dry=False)
+    return float((trace.kind != NONE).sum() * 100 + trace.clip[-1])
+
+
+def _round_by_round_reload(level: str) -> float:
+    trace = _gun(level, TUBE_GUN, 90)
+    return _reload_steps(trace) * 100 + float(trace.clip[_first_reload(trace)[1]])
+
+
+def _reload_to_fire_gap(level: str) -> float:
+    """The steps from the end of the first reload to the next round."""
+    trace = _gun(level, GAP_GUN)
+    ended = _first_reload(trace)[1]
+    return _first_step(trace.clip[ended:] < trace.clip[ended])
+
+
+def _count_after_reload(level: str) -> float:
+    """The bot's count of its gun minus the rounds in it, at the end of the first reload."""
+    trace = _gun(level, MAGAZINE_GUN)
+    ended = _first_reload(trace)[1]
+    return float(trace.estimate[ended] - trace.clip[ended])
+
+
 # Each rule: what is measured in a world, and how far two worlds may differ (in the unit of the measure).
 RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "flat_walk_distance": (_flat_walk, 1.0),
@@ -129,7 +227,27 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "ladder_climb_steps": (_ladder_climb, 0.0),
     "shot_damage_no_armour": (_shot_bare, 0.01),
     "shot_damage_with_armour": (_shot_armoured, 0.01),
+    "fire_cycle": (_fire_cycle, 0.0),
+    "burst_fire": (_burst, 0.0),
+    "magazines": (_magazines, 0.0),
+    "reload_time": (_reload_time, 0.0),
+    "reload_start": (_reload_start, 0.0),
+    "round_by_round_reload": (_round_by_round_reload, 0.0),
+    "reload_to_fire_gap": (_reload_to_fire_gap, 0.0),
+    "ammo_count_after_reload": (_count_after_reload, 0.0),
 }
+# Level 2's bots fire and reload by their scripted skills, not on an order to hold the trigger, so the gun rules are
+# played in level 0 and level 1 only.
+GUN_RULES = (
+    "fire_cycle",
+    "burst_fire",
+    "magazines",
+    "reload_time",
+    "reload_start",
+    "round_by_round_reload",
+    "reload_to_fire_gap",
+    "ammo_count_after_reload",
+)
 
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
 NO_HITBOX_DAMAGE = "level 2 kills by a chance per round: no hitbox, no health taken by a shot"
@@ -143,6 +261,8 @@ def _cases() -> list[object]:
     cases: list[object] = []
     for rule in RULES:
         for level in LEVELS:
+            if rule in GUN_RULES and level == "level2":
+                continue
             reason = DISAGREE.get((rule, level))
             marks = [pytest.mark.xfail(strict=True, reason=reason)] if reason else []
             cases.append(pytest.param(rule, level, marks=marks, id=f"{rule}-{level}"))
