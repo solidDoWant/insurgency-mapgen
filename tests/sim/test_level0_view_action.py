@@ -135,8 +135,14 @@ def movement_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> bytes:
 
 @pytest.mark.xdist_group("movement-checkpoint")
 @pytest.mark.parametrize("stage", [AimEnvironment, MoveAndShootEnvironment, PositionalEnvironment, GrenadeEnvironment])
-def test_every_stage_trains_a_few_steps_from_the_movement_checkpoint(stage: Any, movement_checkpoint: bytes) -> None:
+def test_every_stage_trains_a_few_steps_from_the_movement_checkpoint(
+    stage: Any, movement_checkpoint: bytes, tmp_path: Path
+) -> None:
     env = stage(CONFIG)
+    if stage is not GrenadeEnvironment:
+        # A new stage's critic starts at 0 and these tiny episodes pay no hits, so the stage alone has nothing to
+        # learn from; its rehearsal of the movement stage pays the goal reward, as in the curriculum.
+        env.rehearse_with(0.5, [MovementEnvironment(CONFIG, tmp_path)])
     if stage is GrenadeEnvironment:  # throws need a region with a collision mesh: the one-wall test region
         env.train_config = replace(_config(FLOOR, WALL), batch=CONFIG.rollout_episodes)
     state = env.start(movement_checkpoint)
