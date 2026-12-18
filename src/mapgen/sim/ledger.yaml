@@ -1055,7 +1055,7 @@ rows:
   - id: w57.suppression_from_blasts
     rule: "Explosions, flashbangs and passing rockets raise suppression. Suppression changes bot aim."
     source: measured
-    value: "a blast raises the suppression of each player it reaches by 100 with a hold time of 0, and the theater's resistance does not apply (static read, `suppression.blast.*` in `static_reads`). A blast that reaches an agent by the area blast table suppresses it. A passing rocket adds none beyond its blast. Suppression moves the sway only, as measured."
+    value: "a blast raises the suppression of each player it reaches by 100, with a hold time of 0. The theater's resistance does not apply (static read, `suppression.blast.*` in `static_reads`). A blast suppresses each agent that the area blast table reaches. A passing rocket adds none beyond its blast."
     implemented_at: [mapgen.sim.jaxsuppression.step]
     engine_check: tests/sim/test_blast_suppression.py::test_a_blast_has_no_hold_so_the_level_falls_at_once
     parity_case: none
@@ -1172,7 +1172,7 @@ rows:
   - id: armour.blasts
     rule: "Armour can change damage from a blast."
     source: measured
-    value: "no effect: the game applies no armour factor to blasts, the gear hit-group factor is read only on the bullet trace path (static read, `armour.applies_to_blasts`). Armour applies to bullets only, and the simulator's blast damage ignores it, as in the game."
+    value: "no effect. The game reads the gear hit-group factor only on the bullet trace path (static read, `armour.applies_to_blasts`). Armour applies to bullets only. The simulator's blast damage ignores it, as in the game."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_blast_suppression.py::test_an_armoured_and_an_unarmoured_agent_take_the_same_blast_damage
     parity_case: none
