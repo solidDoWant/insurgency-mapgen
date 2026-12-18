@@ -175,15 +175,16 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
     learner = state.motors.position[:, 0]
     to_target, reachable = pick(sign[:, None] * (z - learner[:, None, 2]), on_map, k_target)
     pair_gap = sign[:, None, None] * (z[:, None, :] - z[:, :, None])
-    pair, _ = pick(pair_gap, on_map[:, :, None] & on_map[:, None, :], k_pair)
-    relocate = (sign != 0.0) & ~reachable
+    pair, has_pair = pick(pair_gap, on_map[:, :, None] & on_map[:, None, :], k_pair)
+    # A map with no height difference has no vertical episode: it plays the static kind, not a target on the bot.
+    relocate = (sign != 0.0) & ~reachable & has_pair
     low, high = pair // areas, pair % areas
     bot = jnp.take_along_axis(centers, low[:, None, None], axis=1)[:, 0]
     far = jnp.take_along_axis(centers, high[:, None, None], axis=1)[:, 0]
     near = jnp.take_along_axis(centers, to_target[:, None, None], axis=1)[:, 0]
     start = jnp.where(relocate[:, None], bot, learner)
     goal = jnp.where(relocate[:, None], far, near)
-    vertical = sign != 0.0
+    vertical = (sign != 0.0) & (reachable | has_pair)
     target_start = jnp.where(vertical[:, None], goal, state.motors.position[:, 1])
     still = kinds != _MOVING
     held = jnp.broadcast_to(target_start[:, None, :], state.target_route.shape)

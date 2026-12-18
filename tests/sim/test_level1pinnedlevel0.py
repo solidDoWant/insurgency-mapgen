@@ -15,7 +15,7 @@ import pytest
 from flax import serialization
 
 from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
-from mapgen.sim import explosives, fingerprint, level0loadout, level1run, weapon_stats
+from mapgen.sim import explosives, fingerprint, level0env, level0loadout, level1run, weapon_stats
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level0hook import frozen_level0, own_weapon_vectors, scripted_level0
 from mapgen.sim.level0io import GAUSSIAN
@@ -37,7 +37,9 @@ CONFIG = TrainConfig(hidden=8, orders=True)
 MEAN, CHOICE = "Dense_2", "Dense_3"
 
 
-def _checkpoint(root: Path, move_x: float, fire: bool, config: TrainConfig = CONFIG) -> Level0Spec:
+def _checkpoint(
+    root: Path, move_x: float, fire: bool, config: TrainConfig = CONFIG, single_value: bool = False
+) -> Level0Spec:
     """A level-0 checkpoint in a run folder with its config.yaml and fingerprint, whose greedy action is a move of
     `move_x` (in the network's move units) along x and `fire` whatever the input."""
     params: Any = copy.deepcopy(initial_params(level0_net(config), config))
@@ -48,6 +50,13 @@ def _checkpoint(root: Path, move_x: float, fire: bool, config: TrainConfig = CON
     choices = np.full(net[CHOICE]["bias"].shape, -1.0, np.float32)
     choices[0] = 1.0 if fire else -1.0
     net[CHOICE]["bias"] = choices
+    if single_value:
+        # A checkpoint from before the critic had one output per reward term: the value layer has one column.
+        terms = len(level0env.REWARD_TERMS)
+        (name,) = [
+            n for n, layer in net.items() if isinstance(layer, dict) and np.shape(layer["kernel"])[-1:] == (terms,)
+        ]
+        net[name] = {"kernel": net[name]["kernel"][:, :1], "bias": net[name]["bias"][:1]}
     run = root / "run"
     path = run / "checkpoints" / "step-00000001.msgpack"
     path.parent.mkdir(parents=True)
@@ -114,6 +123,14 @@ def test_the_plug_keeps_the_ray_ring_and_motor_switches_of_the_checkpoint_run(tm
     assert (plugged.plug.switches.crouch, plugged.plug.switches.weapon_lowering) == (True, True)
     assert not plugged.plug.switches.lean
     assert np.shape(plugged.plug.carry) == (GAUSSIAN + np.shape(plugged.plug.params["params"][CHOICE]["bias"])[0],)
+
+
+def test_a_checkpoint_with_one_value_output_plays_like_one_with_a_value_per_term(tmp_path: Path) -> None:
+    old = pinned_plug(pin_level0(_checkpoint(tmp_path / "old", 1.0, False, single_value=True)))
+    new = pinned_plug(pin_level0(_checkpoint(tmp_path / "new", 1.0, False)))
+    assert old is not None
+    assert new is not None
+    assert np.allclose(_learner_x(_play(old.plug)), _learner_x(_play(new.plug)))
 
 
 def test_a_checkpoint_trained_with_ladders_reads_the_next_link_under_level1(tmp_path: Path) -> None:

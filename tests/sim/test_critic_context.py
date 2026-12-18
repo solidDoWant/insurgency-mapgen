@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -27,6 +28,18 @@ from mapgen.sim.trainer import (
 
 REAL_TRAINER = Trainer
 CONFIG = TrainConfig(hidden=32, rollout_episodes=64, exam_episodes=8, episode_seconds=4.0, seed=1)
+
+
+def _valued(params: Any) -> Any:
+    """`params` with a random value layer: a fresh one values everything at 0, whatever it reads."""
+    terms = len(level0env.REWARD_TERMS)
+    inner = dict(params["params"])
+    (name,) = [
+        n for n, layer in inner.items() if isinstance(layer, dict) and np.shape(layer["kernel"])[-1:] == (terms,)
+    ]
+    kernel = jax.random.normal(jax.random.key(5), np.shape(inner[name]["kernel"]))
+    inner[name] = {**inner[name], "kernel": kernel}
+    return {**params, "params": inner}
 
 
 def _explained_variance(tmp_path: Path, monkeypatch: object, context: bool) -> float:
@@ -55,7 +68,7 @@ def test_the_critic_explains_more_of_the_return_with_the_goal_and_time_left(
 def test_the_actor_ignores_the_critic_inputs_and_the_value_reads_them() -> None:
     config = CONFIG.model_copy(update={"critic_context": True})
     net = level0_net(config)
-    params = initial_params(net, config)
+    params = _valued(initial_params(net, config))
     width = plain_width(config)
     x = jax.random.normal(jax.random.key(3), (4, width + CRITIC_CONTEXT_FEATURES))
     other = x.at[:, width:].add(1.0)
@@ -83,13 +96,15 @@ def test_the_time_left_is_the_share_of_each_episodes_own_step_limit() -> None:
 
 def test_the_policy_value_reads_the_goal_and_time_left_of_the_episode(tmp_path: Path) -> None:
     trainer = MovementEnvironment(CONFIG, tmp_path).trainer
-    params = trainer._initial().params
+    params = _valued(trainer._initial().params)
     state, obs = level0env.reset(jax.random.key(0), replace(trainer.env, batch=1))
     with pytest.raises(TrainerError):
         trainer.policy_outputs(params, obs)
     plain = features(obs, trainer.config.senses)
-    expected = trainer.net.apply(params, jnp.concatenate([plain, critic_context(state, obs)], axis=-1))[3]  # type: ignore[misc]
-    padded = trainer.net.apply(params, jnp.concatenate([plain, jnp.zeros((1, CRITIC_CONTEXT_FEATURES))], axis=-1))[3]  # type: ignore[misc]
+    weights = jnp.asarray(state.weights, jnp.float32)
+    given = jnp.concatenate([plain, critic_context(state, obs), weights], axis=-1)
+    blank = jnp.concatenate([plain, jnp.zeros((1, CRITIC_CONTEXT_FEATURES)), weights], axis=-1)
+    expected, padded = trainer._apply(params, given)[3], trainer._apply(params, blank)[3]
     assert float(expected[0]) != float(padded[0])
     value = trainer.policy_outputs(params, obs, state)["value"]
     assert abs(value - float(expected[0]) / trainer.config.return_scale) < 1e-4
