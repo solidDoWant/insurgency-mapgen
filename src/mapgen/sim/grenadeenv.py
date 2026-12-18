@@ -53,7 +53,8 @@ from mapgen.sim.regions import Region
 GEOMETRIES: Final = THROW_GEOMETRIES
 GRENADES: Final = THROW_GRENADES
 OPEN, OVER = range(2)
-ENTITIES: Final = {"frag": "grenade_m67", "smoke": "grenade_m18"}
+# The thrown kinds the model can fly. The stage samples only `GRENADES`; the molotov is flown by index 2.
+ENTITIES: Final = {"frag": "grenade_m67", "smoke": "grenade_m18", "molotov": "grenade_molotov"}
 # Seconds from the press to the release, and from the press to the start of the fuse (overhand, underhand).
 RELEASE: Final = (1.81, 1.48)
 FUSE_START: Final = (1.39, 1.48)
@@ -76,14 +77,17 @@ class GrenadeEnvError(ValueError):
     """A configuration the throw environment cannot run."""
 
 
-def _facts() -> tuple[tuple[float, float], float, float, float]:
+def _facts() -> tuple[tuple[float, ...], float, float, float]:
     facts = explosive_facts()
-    fuses = (facts[ENTITIES["frag"]]["fuse"].value, facts[ENTITIES["smoke"]]["fuse"].value)
+    fuses = tuple(facts[entity]["fuse"].value for entity in ENTITIES.values())
     frag = facts[ENTITIES["frag"]]
     return fuses, frag["radius"].value, frag["damage"].value, throw_speed().value
 
 
 FUSES, SCORE_RADIUS, FRAG_DAMAGE, THROW_SPEED = _facts()
+# An explosive whose theater fuse is 0 has no timer: it goes off at its first contact (the molotov). Read from the
+# fuses, so a theater that gives another explosive no fuse makes it an impact explosive too.
+IMPACT: Final = tuple(fuse <= 0.0 for fuse in FUSES)
 
 # A throw succeeds when the grenade goes off this near the target point (units): the farthest a frag still deals
 # `FULL_HEALTH`. The blast falls off linearly from its theater damage at the blast to 0 at its theater radius
@@ -120,6 +124,7 @@ class Outcome(NamedTuple):
     error: Any  # distance of the blast to the target point
     success: Any
     dwell: Any  # seconds on the ground before the blast
+    blast_time: Any  # seconds from the release to the blast
     reward: Any
 
 
@@ -312,11 +317,13 @@ def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[A
 
 
 def flight_seconds(grenade: Any, underhand: Any, cook: Any) -> Any:
-    """Seconds from the release to the blast."""
+    """Seconds from the release to the blast: the fuse's end, or for an impact explosive the longest flight (it goes
+    off at its first contact, which `throw` finds)."""
     under = np.asarray(underhand).astype(np.int64)
     release = np.maximum(np.asarray(RELEASE)[under], cook)
     blast = np.asarray(FUSE_START)[under] + np.asarray(FUSES)[np.asarray(grenade)]
-    return np.clip(blast - release, 0.0, MAX_FLIGHT)
+    fused = np.clip(blast - release, 0.0, MAX_FLIGHT)
+    return np.where(np.asarray(IMPACT)[np.asarray(grenade)], MAX_FLIGHT, fused)
 
 
 class Flight(NamedTuple):
@@ -353,6 +360,8 @@ def fly(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh]) -> Fli
         free = meshes[key].visible_many(segments).reshape(len(rows), steps)
         blocked = ~free
         hit[rows] = np.where(blocked.any(axis=1), blocked.argmax(axis=1), steps)
+    # An impact explosive goes off at its first contact, so it never lies on the ground.
+    flight = np.where(np.asarray(IMPACT)[np.asarray(ep.grenade)], np.minimum(hit * DT, flight), flight)
     return Flight(points[np.arange(count), hit], hit, flight, steps)
 
 
@@ -362,11 +371,12 @@ def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
     blast, hit, flight = flown.blast, flown.hit, flown.flight
     touched = hit < flown.steps
     dwell = np.where(touched, np.maximum(flight - hit * DT, 0.0), 0.0)
+    blast_time = flight
     # The target moves off a grenade on the ground once it has lain for the reaction time: it runs straight away
     # from it, so the blast reaches the point the target left.
     error = np.linalg.norm(blast - ep.target, axis=1) + RUN_SPEED * np.maximum(dwell - REACTION_SECONDS, 0.0)
     damage = np.maximum(1.0 - error / SCORE_RADIUS, 0.0)
-    return Outcome(error, error <= SUCCESS_RADIUS, dwell, damage)
+    return Outcome(error, error <= SUCCESS_RADIUS, dwell, blast_time, damage)
 
 
 def landing_time(ep: Episode, action: Action) -> Any:
