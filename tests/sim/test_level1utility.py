@@ -341,6 +341,8 @@ def test_a_bot_without_the_item_fails_alone_and_a_bot_without_an_order_never_fai
     env, start, y = _two_bot_env()
     counts = np.asarray(env.batch.state["explosive_count"]).copy()
     counts[:, int(env._players[1]), SMOKE] = 0
+    counts[:, int(env._players[0]), FRAG] = 0  # a bot with no order reads kind 0 (frag): the mask must hold
+    counts[:, int(env._players[1]), FRAG] = 0
     env.batch.state["explosive_count"] = counts
     order = GoalOrder("hold", start, utility_kind="smoke", utility_area=y)
     env.set_order([order, order])
