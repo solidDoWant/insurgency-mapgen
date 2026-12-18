@@ -1098,6 +1098,7 @@ class Level2Env:
             ["rifle"] * len(agents),
             reactions=[reaction_of(s) for s in self.episode.skill],
             guns=guns,
+            level0_guns=guns is not None,
             # With guns, a round hits by hit group and takes health as level 0's do (`mapgen.sim.jaxbullets`).
             bullet_weapons=self.weapons if config.guns else None,
             team_kill_credit=config.guns,

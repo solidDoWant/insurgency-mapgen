@@ -272,6 +272,8 @@ def switch_guns(catalogue: GunTables, g: dict[str, Any], request: Any, *, rackin
         "kind": jnp.where(request, NONE, g["kind"]),
         "reload": jnp.where(request, 0.0, g["reload"]),
         "wait": jnp.where(request, seconds, g["wait"]),
+        # A burst under way ends with the switch.
+        **({"queue": jnp.where(request, 0, g["queue"]), "held": g["held"] & ~request} if "queue" in g else {}),
     }
 
 
