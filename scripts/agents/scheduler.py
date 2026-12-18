@@ -187,7 +187,7 @@ DEFAULT_CONFIG = {
     "infra_rerun_wait_s": 300,
     # Master's push runs (master_guard.py, docs/dev/ci-guard.md): revert the merge that failed a test, retry an
     # infrastructure failure once. dry_run (or --master-guard-dry-run) logs what it would do and writes nothing.
-    "master_guard": {"enabled": True, "dry_run": False, "every_s": 120, "commits": 10},
+    "master_guard": {"enabled": True, "dry_run": False, "every_s": 120, "commits": 10, "history_commits": 100},
     # Reports slow master stages in one ci-health issue (stage_watch.py, docs/dev/ci-guard.md). It only reports.
     "stage_watch": {"enabled": True, "every_s": 600, "commits": 100, "fetch_per_step": 30},
     # A worker that handed back `wait-pr` on its own PR after a failed check is not started again for the same

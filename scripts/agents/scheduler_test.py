@@ -2949,6 +2949,31 @@ class MasterGuardTest(unittest.TestCase):
         self.guard(gh)[0].step()
         self.assertEqual(gh.writes[0][:2], ("revert", self.C))
 
+    def long_history(self, tied):
+        # The failing run's commit is the 10th newest, so the window ends on it; the older merge sits below.
+        newer = [chr(ord("g") + i) * 40 for i in range(9)]
+        head, older, base = "p" * 40, "q" * 40, self.A
+        runs = {head: red(30, "run-head"), older: red(20, "run-older"), base: green(1, "run-base")}
+        for sha in newer:
+            runs[sha] = [push_run(40, None, "run-n", status="in_progress")]
+        gh = FakeGuardGitHub([*newer, head, older, base], runs)
+        gh.changes[head] = (older, ["docs/user/x.md"])
+        gh.changes[older] = (base, ["tests/sim/test_walk.py"] if tied else ["docs/user/y.md"])
+        for sha in newer:
+            gh.changes[sha] = (head, ["docs/user/z.md"])
+        return gh, older
+
+    def test_a_tied_merge_below_the_commit_window_is_reverted(self):
+        gh, older = self.long_history(tied=True)
+        self.guard(gh)[0].step()
+        self.assertEqual(gh.writes[0][:2], ("revert", older))
+
+    def test_a_failure_with_no_tied_merge_before_the_last_green_run_is_filed_as_flaky(self):
+        gh, _ = self.long_history(tied=False)
+        self.guard(gh)[0].step()
+        self.assertEqual(self.kinds(gh), ["issue"])
+        self.assertIn("flaky test:", gh.writes[0][1])
+
     def selective_green(self, n, run):
         return [
             push_run(n, "success", run),
