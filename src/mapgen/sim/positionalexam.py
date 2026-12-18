@@ -47,7 +47,6 @@ from mapgen.analyze.output import dumps
 from mapgen.sim import hullfield, level0env, ranges
 from mapgen.sim.curriculum import POSITIONAL_KINDS
 from mapgen.sim.jaxmotor import PEEK, PIE_CORNER, IntentArrays, idle_intents
-from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_OFFSET
 from mapgen.sim.level0env import (
     TARGET,
     Level0Config,
@@ -63,6 +62,7 @@ from mapgen.sim.level0env import (
 from mapgen.sim.level0env import _observe as _observe_one
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 from mapgen.sim.level0orderinput import PRIMITIVE_HOLDS
+from mapgen.sim.motorconstants import CORNER_RADIUS, PEEK_OFFSET
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 
 SCHEMA_NAME: Final = "positional_exam"

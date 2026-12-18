@@ -27,9 +27,10 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.analyze.output import dumps
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.bench import summary_block
 from mapgen.sim.checkpoint import OUTCOMES
-from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.record import ANGLE_STEPS, RECORD_SCHEMA, RECORD_VERSION, record_path, write_npz

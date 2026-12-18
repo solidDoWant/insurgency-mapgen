@@ -36,7 +36,7 @@ import numpy as np
 from scipy.sparse import csr_array
 from scipy.sparse.csgraph import dijkstra
 
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch

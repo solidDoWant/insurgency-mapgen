@@ -12,7 +12,8 @@ import pytest
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, motor
-from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS, ExplosiveFeatures, Explosives
 from mapgen.sim.guns import Gun
 from mapgen.sim.intent import Intent

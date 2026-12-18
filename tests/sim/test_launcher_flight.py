@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand
 from mapgen.sim.launcher_flight import area_grid, flight_times, fly, round_values
 from mapgen.sim.launchers import LauncherTableError, load_table

@@ -17,8 +17,9 @@ import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.checkpoint import CheckpointRules
-from mapgen.sim.core import AgentSpec, Batch
+from mapgen.sim.core import Batch
 from mapgen.sim.drive import PolicyDriver
 from mapgen.sim.engagement import Engagement
 from mapgen.sim.jaxplay import Played, ray_map

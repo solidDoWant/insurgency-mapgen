@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import weapon_stats
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import LEARNER_TEAM, Observation

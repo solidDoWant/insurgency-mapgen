@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0env, level0tables, movementexam
-from mapgen.sim.core import _Geometry
+from mapgen.sim.areageometry import _Geometry
 from mapgen.sim.level0env import Level0Config, scripted_policy
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix

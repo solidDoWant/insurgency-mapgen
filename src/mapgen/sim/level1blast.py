@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Final
 import numpy as np
 
 from mapgen.sim import grenadeperception as grenades
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.jaxexplosives import blasting
 
 if TYPE_CHECKING:

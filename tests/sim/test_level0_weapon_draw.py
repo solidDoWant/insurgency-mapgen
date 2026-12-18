@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import bullet_hits, level0draw, level0guns, level0weapons, weapon_stats
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.jaxmotor import landing_damage
 from mapgen.sim.level0env import (
     Level0Config,

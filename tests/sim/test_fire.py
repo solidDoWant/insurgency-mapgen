@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 
 from mapgen.sim import explosives
-from mapgen.sim.core import TICK, SimCoreError
+from mapgen.sim.agentspec import SimCoreError
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import NEAREST_ENEMY, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.fire import AREA_DAMAGE_KEYS, SOURCES, FireValues, area_damage_facts, fire_values
 from tests.sim.jax_support import corridor_map
@@ -315,7 +316,7 @@ def test_a_victim_burning_only_in_the_second_fire_of_a_slot_is_hit_from_that_fir
 def test_an_incendiary_thrown_at_the_nearest_enemy_does_not_follow_another_during_the_fuse() -> None:
     import jax.numpy as jnp  # noqa: PLC0415
 
-    from mapgen.sim.core import AgentSpec  # noqa: PLC0415
+    from mapgen.sim.agentspec import AgentSpec  # noqa: PLC0415
     from mapgen.sim.jaxexplosives import JaxExplosives  # noqa: PLC0415
     from tests.sim.jax_support import ATTACK, DEFEND  # noqa: PLC0415
     from tests.sim.support import new_batch  # noqa: PLC0415

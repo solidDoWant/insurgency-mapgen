@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import numpy as np
 
+from mapgen.sim.areageometry import Bools
 from mapgen.sim.checkpoint import CheckpointRules
 from mapgen.sim.climbs import movement_of
-from mapgen.sim.core import TICK, Batch, Bools
+from mapgen.sim.constants import TICK
+from mapgen.sim.core import Batch
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     DECISION_STEP,

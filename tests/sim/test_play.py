@@ -20,7 +20,7 @@ from mapgen.sim import play, render
 from mapgen.sim import record as records
 from mapgen.sim.bench import measure, summary_block
 from mapgen.sim.checkpoint import OUTCOMES
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import clear_loop_cache
 from mapgen.sim.map import write_sim_map
 from mapgen.sim.sanity import SanitySettings

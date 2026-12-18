@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.enemyevents import DEATH, HIT, RELOAD, SHOT, TRACKER_STREAM, EnemyEvents, notice_chance, roughly
 from mapgen.sim.level1env import LEARNER_TEAM
 from tests.sim.test_level1_combat import _env

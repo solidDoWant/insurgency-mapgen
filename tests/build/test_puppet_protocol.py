@@ -49,7 +49,8 @@ from mapgen.build.puppet_protocol import (
     write_response,
 )
 from mapgen.sim.intent import INTENT_SCHEMA_VERSION, PEEK, PIE_CORNER, PRIMITIVES, STRAFE_SHOOT, Intent, Primitive
-from mapgen.sim.kinematics import (
+from mapgen.sim.limits import MAX_CROUCH_SPEED, MIN_REACTION, RUN_SPEED, TURN_RATE
+from mapgen.sim.motorconstants import (
     CORNER_RADIUS,
     FIRE_CONE,
     PEEK_HOLD,
@@ -58,7 +59,6 @@ from mapgen.sim.kinematics import (
     STRAFE_PERIOD,
     STRAFE_SPEED_FACTOR,
 )
-from mapgen.sim.limits import MAX_CROUCH_SPEED, MIN_REACTION, RUN_SPEED, TURN_RATE
 from mapgen.sim.policy import (
     AimAgent,
     AimPoint,

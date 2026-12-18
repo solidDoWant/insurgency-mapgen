@@ -29,18 +29,20 @@ import numpy as np
 from mapgen.sim import turning
 from mapgen.sim.intent import PEEK, PIE_CORNER, STRAFE_SHOOT, Intent, Primitive
 from mapgen.sim.limits import RUN_SPEED, SPRINT_ABOVE, aim_draw, aim_pitch_at, aim_spread_at, limit_speed
+from mapgen.sim.lookat import look_at
+from mapgen.sim.motorconstants import (
+    CORNER_RADIUS,
+    FIRE_CONE,
+    PEEK_HOLD,
+    PEEK_OFFSET,
+    PIE_SWEEP,
+    STRAFE_PERIOD,
+    STRAFE_SPEED_FACTOR,
+    TRACK_HISTORY,
+)
 from mapgen.sim.policy import Vec3
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
-CORNER_RADIUS = 60.0
-PIE_SWEEP = 90.0
-PEEK_OFFSET = 40.0
-PEEK_HOLD = 0.4
-STRAFE_PERIOD = 0.6
-STRAFE_SPEED_FACTOR = 0.5
-FIRE_CONE = 5.0
-# Positions of the aim target a bot remembers for its tracking lag, one for each step.
-TRACK_HISTORY = 64
 # Times are compared with this slack, so a sample exactly at the lagged time counts as reached.
 _TIME_SLACK = 1e-6
 
@@ -52,12 +54,6 @@ class Pose:
     position: Vec3
     yaw: float
     pitch: float
-
-
-def look_at(origin: Vec3, target: Vec3) -> tuple[float, float]:
-    """The yaw and pitch, in degrees, from `origin` to `target`."""
-    dx, dy, dz = (t - o for t, o in zip(target, origin, strict=True))
-    return math.degrees(math.atan2(dy, dx)), math.degrees(math.atan2(dz, math.hypot(dx, dy)))
 
 
 def lagged_point(samples: Sequence[tuple[float, Vec3]], when: float) -> Vec3:
@@ -218,16 +214,4 @@ class Motor:
         return self.pose
 
 
-__all__ = [
-    "CORNER_RADIUS",
-    "FIRE_CONE",
-    "PEEK_HOLD",
-    "PEEK_OFFSET",
-    "PIE_SWEEP",
-    "STRAFE_PERIOD",
-    "TRACK_HISTORY",
-    "Motor",
-    "Pose",
-    "lagged_point",
-    "look_at",
-]
+__all__ = ["Motor", "Pose", "lagged_point"]

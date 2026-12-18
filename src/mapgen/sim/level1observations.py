@@ -18,7 +18,7 @@ from typing import Any, Final
 import jax
 import numpy as np
 
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.level0order import ordered_speed
 from mapgen.sim.level1intent import IntentTrace, RoutePoint, aim_errors, alert, path_errors
 from mapgen.sim.policy import DECISION_STEP

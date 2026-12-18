@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import explosive_use, level1exam
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import FIRE, FRAG, INCENDIARY, SMOKE, ExplosiveFeatures
 from mapgen.sim.fire import FireValues
