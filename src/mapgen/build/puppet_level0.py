@@ -56,7 +56,6 @@ import numpy as np
 
 from mapgen.sim import turning
 from mapgen.sim.intent import PEEK, STRAFE_SHOOT, Intent
-from mapgen.sim.kinematics import FIRE_CONE
 from mapgen.sim.limits import (
     AIM_ERROR_DEG,
     MIN_REACTION,
@@ -66,6 +65,7 @@ from mapgen.sim.limits import (
     aim_pitch_at,
     aim_spread_at,
 )
+from mapgen.sim.motorconstants import FIRE_CONE
 from mapgen.sim.policy import Contact, Observation, Vec3
 
 # A wished move whose read speed stays below this many units per second for STUCK_SECONDS is stuck.

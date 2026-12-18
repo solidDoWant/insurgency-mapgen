@@ -22,7 +22,7 @@ clock allows.
 Capture zone. Attackers alive in the zone's nav areas capture it. With n of
 them the capture takes `capture_time / (1 + speedup_rate * (min(n, speedup_max) - 1))`
 seconds. A living defender in the zone blocks the capture (the progress holds).
-With no attacker in the zone the progress drops to zero.
+With no attacker in the zone the progress holds (the server sets `mp_cp_deteriorate_time` to 0).
 
 Cache. An attacker alive in the cache's nav areas destroys it after
 `cache_destroy_time` seconds there; the time restarts when none is there.
@@ -77,7 +77,10 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.model.nav import Vec3
-from mapgen.sim.core import TICK, Batch, Bools, Ints, SimCoreError
+from mapgen.sim.agentspec import SimCoreError
+from mapgen.sim.areageometry import Bools, Ints
+from mapgen.sim.constants import TICK
+from mapgen.sim.core import Batch
 from mapgen.sim.map import SimMap, SimObjective
 from mapgen.sim.settings import ROUND_SERVER, GameSettings
 
@@ -259,7 +262,7 @@ class CheckpointRules:
         taking = live & has_objective & (self.phase == _CAPTURING)
         # Cache: attackers present count up, none present resets. Zone: also held by a defender.
         cache_step = np.where(attackers > 0, TICK / s.cache_destroy_time, -self.progress)
-        zone_step = np.where(attackers == 0, -self.progress, np.where(defenders == 0, TICK / capture, 0.0))
+        zone_step = np.where((attackers > 0) & (defenders == 0), TICK / capture, 0.0)
         self.progress = np.where(taking, self.progress + np.where(is_cache, cache_step, zone_step), self.progress)
         if batch.cache_hit is not None:
             # An attacker's launcher hit on an area of the active cache destroys it (`mapgen.sim.explosive_use`).

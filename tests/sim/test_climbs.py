@@ -12,8 +12,8 @@ import pytest
 from mapgen.analyze.climbs import describe_ladder, reachable_surfaces
 from mapgen.analyze.output import dumps
 from mapgen.model.navgraph import GRAVITY, JUMP_PENALTY
+from mapgen.sim.agentspec import AgentSpec, SimCoreError
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
-from mapgen.sim.core import AgentSpec, SimCoreError
 from mapgen.sim.map import (
     SimArea,
     SimEdge,

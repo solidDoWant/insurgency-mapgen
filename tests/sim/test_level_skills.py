@@ -10,14 +10,17 @@ import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.checkpoint import CheckpointRules
 from mapgen.sim.commander import FollowRoute, MoveTo
-from mapgen.sim.core import AgentSpec, Batch
+from mapgen.sim.core import Batch
 from mapgen.sim.drive import PolicyDriver
 from mapgen.sim.intent import PEEK, PIE_CORNER, STRAFE_SHOOT, Intent, Primitive
-from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_OFFSET, Motor, Pose, look_at
+from mapgen.sim.kinematics import Motor, Pose
 from mapgen.sim.layered import LayeredAttackerFactory, LayeredDefenderFactory
 from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION, RUN_SPEED
+from mapgen.sim.lookat import look_at
+from mapgen.sim.motorconstants import CORNER_RADIUS, PEEK_OFFSET
 from mapgen.sim.policy import Contact, Observation, Vec3, read_observations, write_observations
 from mapgen.sim.skill_params import BOUNDS, SkillParams
 from mapgen.sim.team_skills import ClearRoom, HoldAngle, SkillBrain, SkillGoal

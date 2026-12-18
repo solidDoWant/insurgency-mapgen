@@ -46,8 +46,8 @@ from mapgen.build.puppet_level0 import (
     wrap,
 )
 from mapgen.sim.intent import PEEK, Intent, Primitive
-from mapgen.sim.kinematics import look_at
 from mapgen.sim.limits import MIN_REACTION, TURN_RATE
+from mapgen.sim.lookat import look_at
 from mapgen.sim.policy import Contact, Observation
 
 TICK = 1.0 / 64.0

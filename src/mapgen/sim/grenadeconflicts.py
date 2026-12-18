@@ -28,7 +28,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.jaxmotor import PEEK, SLACK, IntentArrays, idle_intents
 from mapgen.sim.level0hook import Level0, Level0Carry, level0_carry, under_order_rules
 from mapgen.sim.level0io import Level0Input, lookahead_input

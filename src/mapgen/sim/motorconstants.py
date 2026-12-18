@@ -1,0 +1,13 @@
+"""The sizes and times of level 0's movement primitives and of its aim, shared with the puppet plugin."""
+
+from __future__ import annotations
+
+CORNER_RADIUS = 60.0
+PIE_SWEEP = 90.0
+PEEK_OFFSET = 40.0
+PEEK_HOLD = 0.4
+STRAFE_PERIOD = 0.6
+STRAFE_SPEED_FACTOR = 0.5
+FIRE_CONE = 5.0
+# Positions of the aim target a bot remembers for its tracking lag, one for each step.
+TRACK_HISTORY = 64

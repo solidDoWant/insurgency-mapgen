@@ -144,7 +144,6 @@
   "tests/sim/test_jax_spread.py": 5.39,
   "tests/sim/test_jax_stock.py": 9.58,
   "tests/sim/test_jaxbatch.py": 12.02,
-  "tests/sim/test_jaxblocking.py": 28.19,
   "tests/sim/test_jaxcore.py": 25.15,
   "tests/sim/test_jaxplay.py": 3.75,
   "tests/sim/test_kit_reports.py": 5.13,

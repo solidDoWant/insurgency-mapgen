@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, SimMapError, visibility_matrix, write_sim_map
 from mapgen.sim.regionmap import region_sim_map

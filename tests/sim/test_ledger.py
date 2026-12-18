@@ -18,6 +18,7 @@ def _row(**change: Any) -> dict[str, Any]:
         "value": "1",
         "implemented_at": ["mapgen.sim.movement.RUN_SPEED"],
         "engine_check": "none",
+        "parity_case": "none",
         "used_by": [],
         "owner": "#50",
     }
@@ -30,7 +31,8 @@ def test_the_seeded_rows_pass_every_check() -> None:
 
 def test_a_known_duplicate_whose_copy_is_gone_is_reported() -> None:
     assert ledger.stale_duplicates(ledger.load()) == []
-    assert ledger.stale_duplicates([_row(id="ladder.mount_dismount")]) == ["ladder.mount_dismount"]
+    stale = ledger.stale_duplicates([_row(id="ladder.mount_dismount")])
+    assert set(stale) == set(ledger.KNOWN_DUPLICATES)
 
 
 def test_the_page_matches_the_data_file() -> None:
@@ -47,6 +49,8 @@ def test_the_page_matches_the_data_file() -> None:
         ({"source": "not_modelled", "owner": "none"}, "names no issue"),
         ({"implemented_at": ["mapgen.sim.movement.NOT_THERE"]}, "does not exist"),
         ({"engine_check": "tests/sim/test_ledger.py::test_not_there"}, "engine_check"),
+        ({"used_by": ["level0", "level1"]}, "no parity_case"),
+        ({"used_by": ["level0", "level1"], "parity_case": "not_a_case"}, "not a case of the parity guard"),
         ({"implemented_at": ["mapgen.sim.movement.RUN_SPEED", "mapgen.sim.movement.WALK_SPEED"]}, "KNOWN_DUPLICATES"),
     ],
 )
@@ -60,3 +64,57 @@ def test_a_row_with_a_missing_column_is_reported() -> None:
     row = _row()
     del row["source"]
     assert "missing columns" in ledger.problems([row], ROOT)[0]
+
+
+def test_every_weapon_rule_of_the_inventory_has_a_row() -> None:
+    ids = {str(r["id"]).split(".")[0] for r in ledger.load()}
+    assert {f"w{n}" for n in range(1, 67)} <= ids
+
+
+def test_the_spread_factor_is_an_engine_value_of_one() -> None:
+    row = next(r for r in ledger.load() if r["id"] == "w6.spread_factor")
+    assert row["source"] == "engine"
+    assert row["value"].startswith("1.")
+
+
+def test_a_shared_rule_may_name_a_guard_case_or_say_it_is_unguarded() -> None:
+    shared = {"used_by": ["level0", "level1"]}
+    assert ledger.problems([_row(**shared, parity_case="drop_damage")], ROOT) == []
+    assert ledger.problems([_row(**shared, parity_case="unguarded")], ROOT) == []
+
+
+def test_every_guard_case_a_row_names_is_a_case_of_the_guard() -> None:
+    cases = ledger.guard_cases(ROOT)
+    assert "ladder_climb_steps" in cases
+    assert {r["parity_case"] for r in ledger.load()} - {"none", "unguarded"} <= set(cases)
+
+
+def test_the_guard_disagreements_are_read_with_their_reasons() -> None:
+    found = ledger.guard_disagreements(ROOT)
+    assert ("drop_damage", "level2", "level 2 charges no fall damage on a drop edge") in found
+    assert any(case == "flat_walk_distance" and "no hull" in reason for case, _, reason in found)
+
+
+def test_the_page_lists_the_rows_that_have_no_engine_check_and_the_guard_disagreements() -> None:
+    rows = [
+        _row(id="a.b", source="measured"),
+        _row(
+            id="c.d",
+            source="engine",
+            engine_check="tests/sim/test_ledger.py::test_a_row_with_a_missing_column_is_reported",
+        ),
+    ]
+    assert ledger.unchecked(rows) == ["a.b"]
+    page = ledger.render(rows, ROOT)
+    assert "1 rows come from the engine or a measurement and have no engine check:\n\n- `a.b`\n" in page
+    assert "- `drop_damage`, level2:" in page
+
+
+def test_the_measured_rows_of_level_zero_that_the_golden_file_covers_have_an_engine_check() -> None:
+    checked = {str(r["id"]) for r in ledger.load() if r["engine_check"] != "none"}
+    assert {"stance.eye.change", "stance.lean.time", "stance.slide", "w17.racking", "w57.suppression"} <= checked
+
+
+def test_every_row_that_needs_an_owner_names_the_decision_or_the_issue_that_settles_it() -> None:
+    unsigned = [str(r["id"]) for r in ledger.load() if r["source"] in ledger.NEEDS_OWNER and r["owner"] == "#3921"]
+    assert unsigned == []

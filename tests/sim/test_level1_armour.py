@@ -99,8 +99,11 @@ def test_a_heavier_class_takes_less_damage() -> None:
         env = _env(opponents="shooting", bullet_damage=True)
         _worn(env)[:] = armour
         engagement = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
-        shape = np.shape(engagement["armour_groups"])
-        engagement["armour_groups"] = np.full(shape, FACTORS[armour], np.float32)
+        # Only the learners' class changes: armour on both sides would slow the opponents' deaths too, and a longer
+        # fight can cost the learners more health in all.
+        factors = np.full(np.shape(engagement["armour_groups"]), FACTORS[0], np.float32)
+        factors[..., env.batch.team == LEARNER_TEAM, :] = FACTORS[armour]
+        engagement["armour_groups"] = factors
         env.play(None, seconds=6.0)
         health = np.asarray(env.batch.state["health"])[:, env.batch.team == LEARNER_TEAM]
         return float((100.0 - health).sum())

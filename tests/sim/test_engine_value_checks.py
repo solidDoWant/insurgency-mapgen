@@ -1,0 +1,137 @@
+"""Level 0's stance, lean and slide play the values in `tests/fixtures/engine_golden.json`.
+
+Each test reads the measured number from the golden file and compares the motor's outcome with it, so the mechanics
+ledger can name it as the engine check of its row."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from mapgen.sim import guns, jaxdrops, jaxmotor
+from mapgen.sim.constants import TICK
+from mapgen.sim.jaxbatch import JaxBatch
+from mapgen.sim.jaxdrops import FIREARM
+from tests.sim.test_crouch import DT as CROUCH_DT
+from tests.sim.test_crouch import _eye_after
+from tests.sim.test_drops_engine import _aim_and_use, _batch, _held_gun, _items, _kill_agent_1
+from tests.sim.test_jax_guns import _agent_out_of_sight_with, _steps
+from tests.sim.test_lean import _leaning
+from tests.sim.test_slide import _slid_at, _sprint, _step
+
+GOLDEN = json.loads((Path(__file__).parent.parent / "fixtures" / "engine_golden.json").read_text())
+VALUES = {v["name"]: v.get("expected") for v in GOLDEN["values"]}
+
+
+def test_the_eye_takes_the_measured_ticks_to_lower_and_to_rise() -> None:
+    lower = int(VALUES["stance_ticks.weapon_m4a1.stand.crouch.ticks"])
+    rise = int(VALUES["stance_ticks.weapon_m4a1.crouch.stand.ticks"])
+    crouch_eye, stand_eye = float(VALUES["crouch_eye"]), jaxmotor.STAND_EYE_HEIGHT
+    assert _eye_after(lower - 1, True) > crouch_eye + 0.1
+    assert _eye_after(lower, True) == pytest.approx(crouch_eye, abs=0.5)
+    assert _eye_after(rise - 1, False, jaxmotor.CROUCH_EYE_HEIGHT) < stand_eye - 0.1
+    assert _eye_after(rise, False, jaxmotor.CROUCH_EYE_HEIGHT) == pytest.approx(stand_eye)
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+def test_a_lean_reaches_full_in_the_measured_ticks_and_not_before(side: int) -> None:
+    ticks = int(VALUES["lean.0.left.ticks"])
+    assert float(_leaning(ticks - 1, side).lean) * side < 1.0
+    assert float(_leaning(ticks, side).lean) == side
+
+
+def test_a_slide_covers_the_measured_distance_in_the_measured_seconds() -> None:
+    seconds = float(VALUES["slide.hold.flat.weapon_m4a1.seconds"])
+    distance = float(VALUES["slide.hold.flat.weapon_m4a1.distance"])
+    assert seconds == jaxmotor.SLIDE_SECONDS
+    ticks = int(seconds / CROUCH_DT)
+    assert _slid_at(ticks) < distance
+    assert _slid_at(ticks + 2) == pytest.approx(distance, abs=1e-3)
+
+
+def test_a_sprint_slides_from_the_measured_least_sprint_and_not_from_a_shorter_one() -> None:
+    shortest = float(VALUES["slide_thresholds.sprint.shortest_slid"])
+    assert shortest == jaxmotor.SLIDE_MIN_SPRINT
+
+    def slid(sprint_seconds: float) -> bool:
+        state, now = _sprint(sprint_seconds)
+        begin = float(state.position[0])
+        state = _step(state, now, slide=True, move=False)
+        for i in range(1, 40):
+            state = _step(state, now + i * CROUCH_DT, move=False)
+        return float(state.position[0]) - begin > 100.0
+
+    assert slid(shortest)
+    assert not slid(1.2)
+
+
+@pytest.mark.parametrize("weapon", ["weapon_m590", "weapon_m40a1"])
+def test_a_round_by_round_gun_loads_its_rounds_at_the_measured_times(weapon: str) -> None:
+    first = float(VALUES[f"round_by_round.{weapon}.first_round_seconds"])
+    per_round = float(VALUES[f"round_by_round.{weapon}.round_seconds"])
+    magazine = int(VALUES[f"fire.{weapon}.magazine"])
+    played = guns.MEASURED[weapon]
+    assert played.first_round == pytest.approx(first, abs=0.05)
+    assert played.per_round == pytest.approx(per_round, abs=0.016)
+    # The gun is built from the measured values, so the loading logic of `gun_tick` is what is compared.
+    gun = replace(
+        played, magazine=magazine, spares=magazine * 2, first_round=first, per_round=per_round, chamber_time=0.0
+    )
+    batch, _ = _agent_out_of_sight_with(0, gun)
+    states = _steps(batch, int((first + per_round * magazine) / TICK) + 10)
+    clips = [int(s["clip"][0]) for s in states]
+    for rounds in range(1, magazine + 1):
+        expected = first + per_round * (rounds - 1)
+        arrived = next(i for i, clip in enumerate(clips) if clip >= rounds) + 1
+        assert expected - 1e-6 <= arrived * TICK <= expected + 2 * TICK
+    assert clips[-1] == magazine
+
+
+def _pickup_at(distance: float) -> tuple[JaxBatch, int, int]:
+    """Agent 1's gun lies `distance` units in front of agent 0, which aims at it and presses use; gives the batch,
+    the rounds in the item and the rounds in the gun agent 0 held."""
+    batch = _batch()
+    _kill_agent_1(batch)
+    own = batch.hook_state[0]
+    item = int(np.flatnonzero(_items(batch)["kind"] == FIREARM)[0])
+    me = np.asarray(batch.state["positions"])[0, 0]
+    own["item_pos"][0, item] = me + np.array([distance, 0.0, 0.0])
+    in_item = int(_items(batch)["rounds"][item])
+    held = int(np.asarray(own["gun_clip"])[0, 0])
+    _aim_and_use(batch, me + np.array([distance, 0.0, 0.0]))
+    return batch, in_item, held
+
+
+def test_a_pickup_at_the_measured_longest_distance_works_and_one_at_the_shortest_miss_does_not() -> None:
+    name = "pickup.weapon_m4a1.weapon_m4a1"
+    longest = float(VALUES[f"{name}.longest_picked"])
+    missed = float(VALUES[f"{name}.shortest_missed"])
+    assert _held_gun(_pickup_at(longest)[0]) == 1
+    assert _held_gun(_pickup_at(missed)[0]) == 0
+
+
+def test_a_firearm_pickup_swaps_the_guns_and_keeps_the_clips() -> None:
+    name = "pickup.weapon_m4a1.weapon_m4a1"
+    assert VALUES[f"{name}.swapped"] == "yes"
+    assert VALUES[f"{name}.clip_kept"] == "yes"
+    assert int(VALUES[f"{name}.gained"]) == 1
+    batch, in_item, held = _pickup_at(float(VALUES[f"{name}.longest_picked"]))
+    # The firearm goes to slot 0 of the kit, which `_held_gun` reads.
+    assert int(VALUES[f"{name}.slot"]) == 0
+    assert _held_gun(batch) == 1
+    # The agent has only the rounds of the item; its own gun lies where it stands, with its clip.
+    assert int(np.asarray(batch.hook_state[0]["gun_clip"])[0, 0]) == in_item
+    items = _items(batch)
+    dropped = np.flatnonzero(items["kind"] == FIREARM)
+    assert [int(items["gun"][n]) for n in dropped] == [0]
+    assert int(items["rounds"][dropped[0]]) == held
+    assert int(np.asarray(batch.hook_state[0]["gun_mags"])[0, 0].sum()) == int(VALUES[f"{name}.reserve"])
+
+
+def test_a_pickup_takes_the_measured_time() -> None:
+    seconds = float(VALUES["pickup.weapon_m4a1.weapon_m4a1.seconds"])
+    assert pytest.approx(seconds, abs=0.016) == jaxdrops.PICKUP_SECONDS

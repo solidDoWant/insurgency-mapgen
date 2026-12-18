@@ -8,7 +8,8 @@ from typing import Any
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS, Choice, Gun, with_upgrade
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map

@@ -2938,5 +2938,434 @@
     "weapon_m4a1": "rifle",
     "weapon_m590": "shotgun",
     "weapon_ump45": "smg"
+  },
+  "static_reads": [
+    {
+      "name": "armour.applies_to_blasts",
+      "expected": "no",
+      "source": "server_library",
+      "offsets": [
+        "0x69ac60",
+        "0x69ae10",
+        "0x2316c8"
+      ],
+      "note": "gearDefinition_t::ComputeDamageModification and CTheaterPlayerSettings::ComputeDamageModification are called only from CINSPlayer::TraceAttack (0x69ac60, 0x69ae10), the trace path of bullets. CINSRules::RadiusDamage (0x231060) deals blast damage through CBaseEntity::TakeDamage (0x2316c8), which does not pass through it. Static read: the blast path has no hit-group armour factor."
+    },
+    {
+      "name": "cache_health_default",
+      "expected": 200,
+      "source": "server_library",
+      "offsets": [
+        "0x161d23"
+      ],
+      "note": "ConVar ins_cache_health, default string, registered in a static initialiser at 0x161d23. No theater or server config sets it. The operator's cache tries measured the same 200."
+    },
+    {
+      "name": "explosive.grenade_anm14",
+      "expected": {
+        "fuse_seconds": 1.8,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_anm14/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_c4",
+      "expected": {
+        "fuse_seconds": 0.5,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_c4/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_f1",
+      "expected": {
+        "fuse_seconds": 4.0,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_f1/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_geballteladung",
+      "expected": {
+        "fuse_seconds": 5.0,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_geballteladung/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_gp25_he",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_gp25_he/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_gp25_smoke",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_gp25_smoke/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_ied",
+      "expected": {
+        "fuse_seconds": 0.5,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_ied/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m18",
+      "expected": {
+        "fuse_seconds": 3.5,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m18/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m18_impact",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m18_impact/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m18_ins",
+      "expected": {
+        "fuse_seconds": 3.5,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m18_ins/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m18_us",
+      "expected": {
+        "fuse_seconds": 3.5,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m18_us/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m18_wp_us",
+      "expected": {
+        "fuse_seconds": 3.5,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m18_wp_us/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m203_he",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m203_he/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m203_incid",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m203_incid/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m203_smoke",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m203_smoke/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m26a2",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m26a2/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m67",
+      "expected": {
+        "fuse_seconds": 4.0,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m67/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m777_ins",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m777_ins/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m777_us",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m777_us/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m777_wp_us",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m777_wp_us/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m79",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m79/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m79_napalm",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m79_napalm/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m79_smoke",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m79_smoke/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_m84",
+      "expected": {
+        "fuse_seconds": 1.8,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_m84/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_molotov",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_molotov/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.grenade_rifle_enfield",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": true
+      },
+      "source": "owner_theater",
+      "key": "explosives/grenade_rifle_enfield/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.healthkit",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/healthkit/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.rocket_arty_ins",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/rocket_arty_ins/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.rocket_arty_us",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/rocket_arty_us/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.rocket_at4",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/rocket_at4/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "explosive.rocket_rpg7",
+      "expected": {
+        "fuse_seconds": 0.0,
+        "impact_detonation": false
+      },
+      "source": "owner_theater",
+      "key": "explosives/rocket_rpg7/FuseTime, ImpactDetonation (unset: 0, no)"
+    },
+    {
+      "name": "grenade_physics.grenade_m79_napalm.elasticity",
+      "expected": 0.0,
+      "source": "owner_theater",
+      "key": "explosives/grenade_m79_napalm/Elasticity"
+    },
+    {
+      "name": "grenade_physics.grenade_molotov.elasticity",
+      "expected": 0.0,
+      "source": "owner_theater",
+      "key": "explosives/grenade_molotov/Elasticity"
+    },
+    {
+      "name": "grenade_physics.weapon_grenade_base.roll_speed",
+      "expected": 425,
+      "source": "owner_theater",
+      "key": "weapons/weapon_grenade_base/explosives/GrenadeRollSpeed",
+      "unit": "units/s"
+    },
+    {
+      "name": "grenade_physics.weapon_grenade_base.roll_speed_prone",
+      "expected": 350,
+      "source": "owner_theater",
+      "key": "weapons/weapon_grenade_base/explosives/GrenadeRollSpeedProne",
+      "unit": "units/s"
+    },
+    {
+      "name": "grenade_physics.weapon_grenade_base.roll_up_speed",
+      "expected": 250,
+      "source": "owner_theater",
+      "key": "weapons/weapon_grenade_base/explosives/GrenadeRollUpSpeed",
+      "unit": "units/s"
+    },
+    {
+      "name": "grenade_physics.weapon_grenade_base.roll_up_speed_prone",
+      "expected": 200,
+      "source": "owner_theater",
+      "key": "weapons/weapon_grenade_base/explosives/GrenadeRollUpSpeedProne",
+      "unit": "units/s"
+    },
+    {
+      "name": "grenade_physics.weapon_grenade_base.throw_speed",
+      "expected": 1000,
+      "source": "owner_theater",
+      "key": "weapons/weapon_grenade_base/explosives/GrenadeThrowSpeed",
+      "unit": "units/s"
+    },
+    {
+      "name": "grenade_physics.weapon_grenade_base.throw_speed_prone",
+      "expected": 620,
+      "source": "owner_theater",
+      "key": "weapons/weapon_grenade_base/explosives/GrenadeThrowSpeedProne",
+      "unit": "units/s"
+    },
+    {
+      "name": "smoke.fade",
+      "expected": 5.0,
+      "source": "server_library",
+      "offsets": [
+        "0x2a8a78"
+      ],
+      "note": "Built-in fade of the smoke blocker when the key is unset.",
+      "unit": "seconds"
+    },
+    {
+      "name": "smoke.life",
+      "expected": 60.0,
+      "source": "server_library",
+      "offsets": [
+        "0x2a8b50",
+        "0x2a8b58"
+      ],
+      "note": "The smoke keys DetonateSmokeDuration, DetonateSmokeFadeDuration, DetonateSmokeRadiusInner and DetonateSmokeRadiusOuter are unset in every explosive of the theater (default 0, read by explosiveDefinition_t::Clear at 0x2c1de9..0x2c1e07). CVisibilityBlockers::FireGameEvent then adds the smoke blocker with the built-in life.",
+      "unit": "seconds"
+    },
+    {
+      "name": "smoke.radius",
+      "expected": 270.0,
+      "source": "server_library",
+      "offsets": [
+        "0x2a8ad8",
+        "0x2a8ae0"
+      ],
+      "note": "Built-in radius of the smoke blocker when the inner and outer radius are unset (mean of the two when both are set).",
+      "unit": "units"
+    },
+    {
+      "name": "suppression.blast.amount_blast_flag",
+      "expected": 100.0,
+      "source": "server_library",
+      "offsets": [
+        "0x231901",
+        "0x231920"
+      ],
+      "note": "The amount is the damage clamped to the player's value, and is the constant 100 when the damage type has the blast bit 0x40 (0x231901..0x231920)."
+    },
+    {
+      "name": "suppression.blast.hold_seconds",
+      "expected": 0.0,
+      "source": "server_library",
+      "offsets": [
+        "0x21bad0",
+        "0x2c1e94"
+      ],
+      "note": "CBaseDetonator::GetDetonateSuppressionHoldTime (0x21bad0) reads explosive-definition field 0x214, cleared to 0 by explosiveDefinition_t::Clear (0x2c1e94); no explosive of the theater sets a hold time.",
+      "unit": "seconds"
+    },
+    {
+      "name": "suppression.blast.raises",
+      "expected": "yes",
+      "source": "server_library",
+      "offsets": [
+        "0x2319ba"
+      ],
+      "note": "CINSRules::RadiusDamage calls CINSPlayer::IncrementSuppressionServer (0x2319ba) for each living player in the blast with line of sight to the centre; the suppression is an engine rule, not a theater one."
+    }
+  ],
+  "static_sources": {
+    "owner_theater": {
+      "theater": "tug_nvg_default_checkpoint",
+      "file": "theater_tug_nvg_default_checkpoint.theater",
+      "note": "the flat theater of the test server; an unset key reads as the engine default"
+    },
+    "server_library": {
+      "file": "server/insurgency/bin/server_srv.so",
+      "sha256": "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483",
+      "note": "static read; offsets are file offsets of server_srv.so"
+    }
   }
 }

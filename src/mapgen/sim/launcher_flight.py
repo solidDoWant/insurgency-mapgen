@@ -35,7 +35,7 @@ from typing import Any, Final
 
 import numpy as np
 
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.launchers import LauncherTableError, load_table
 
 # Samples of the flight in one tick: a 40 mm round moves 300 units a tick, more than a corridor area is long.

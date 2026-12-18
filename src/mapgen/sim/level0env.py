@@ -69,7 +69,7 @@ from mapgen.sim import (
     target_styles,
     weightmotion,
 )
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TACTIC_TERMS, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.guns import Gun
@@ -102,6 +102,7 @@ from mapgen.sim.movement import WALK_SPEED
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES
 from mapgen.sim.regions import MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
+from mapgen.sim.skillknobs import DEFAULT_SKILLS, SkillOverrides
 
 logger = logging.getLogger(__name__)
 
@@ -407,6 +408,8 @@ class Level0Config:
     # armour class (`armour_seen`), which misreads more often with range. Off: no glance is drawn and the
     # observation holds no armour.
     armour_seen: bool = False
+    # The skill knobs of the episode that the aim knobs do not carry (`mapgen.sim.skillknobs`).
+    skills: SkillOverrides = DEFAULT_SKILLS
     # Each episode's learner wears an armour class (none, light or heavy: `level0loadout.draw` from the episode's
     # key). The observation holds the class as a one-hot (`own_armour`), and with `target_fires` the class scales the
     # damage of every round the target lands on the learner by the theater's hit-group factor. Off: the learner
@@ -876,6 +879,9 @@ class Level0State(NamedTuple):
     # read the route from there: the learner's waypoint (`progress`) moves on only when it walks within `REACHED` of
     # an area centre, which its move points do not aim at.
     route_at: Any = None
+    # R: the area each point of `route` lies in, computed when the route is set (the route and the area centres are
+    # fixed for the episode), so the fall rule only compares it with the area the learner stands in.
+    route_areas: Any = None
     # With `ladder_training` (else None): the lowest height a bot can be at without having fallen on a route that
     # takes a ladder: the lower of the start and the ends of the ladders it takes (infinite on a route with none).
     # The fall term charges a bot only below it, as the exam counts falls (`movementexam.ladder_floors`).
@@ -895,6 +901,10 @@ class Level0State(NamedTuple):
     # the health its falls have cost it so far.
     fall_speed: Any = None
     fall_lost: Any = None
+    # The skill knobs `w42.armour_misread` (with `armour_seen`) and `damage.bot_scale` (with `falling`), one per
+    # episode (`mapgen.sim.skillknobs`).
+    misread_most: Any = None
+    bot_scale: Any = None
     # With `orders` (else None): whether the bot has picked up the ordered item, and the seconds from the start of
     # the episode within which a pickup is paid (`Level0Config.pickup_search`), one per episode.
     picked: Any = None
@@ -954,6 +964,14 @@ def map_episodes(fn: Callable[[Level0State], Any], state: Level0State) -> Any:
     """`fn(episode)` for each episode of the batch `state`, stacked: the leaves of `fn`'s result with a leading
     batch axis. The shared tables reach `fn` whole."""
     return jax.vmap(fn, in_axes=(EPISODE_AXES,))(state)
+
+
+def fall_place(state: Level0State) -> Any:
+    """The route index (one episode) the fall rule measures the learner against after a step: the later of its
+    waypoint and the first route point at or after its route place in the area it stands in (`route_place_anywhere`)."""
+    here = state.motors.position[LEARNER]
+    place = route_place_anywhere(episode_centers(state), state.area_count, state.route_areas, state.route_at, here)
+    return jnp.maximum(state.progress, place)
 
 
 def episode_leaves(fn: Callable[..., Any], *states: Level0State) -> Level0State:
@@ -1280,6 +1298,23 @@ def route_index(centers: jax.Array, count: jax.Array, route: jax.Array, index: j
     order, _, areas = _route_window(centers, count, route, index)
     inside = _reachable(order, areas, index) & (areas == here)
     return jnp.where(jnp.any(inside), order[jnp.argmax(inside)], index).astype(jnp.int32)
+
+
+def route_areas_of(centers: jax.Array, count: jax.Array, route: jax.Array) -> Any:
+    """R: the area of each point of `route` (one episode), for `Level0State.route_areas`."""
+    return jax.vmap(lambda point: _area_of(centers, count, point))(route).astype(jnp.int32)
+
+
+def route_place_anywhere(
+    centers: jax.Array, count: jax.Array, route_areas: jax.Array, index: jax.Array, position: jax.Array
+) -> Any:
+    """The index of the first point of the route from `index` on that lies in the area of the bot at `position`, over
+    the whole route (`route_areas` holds each point's area); `index` when none does. A learner that cut across a
+    drop to an area further along than the next one has no waypoint in `route_index`'s window; the fall rule
+    measures it against this point instead."""
+    here = _area_of(centers, count, position)
+    inside = (jnp.arange(route_areas.shape[0]) >= index) & (route_areas == here)
+    return jnp.where(jnp.any(inside), jnp.argmax(inside), index).astype(jnp.int32)
 
 
 def route_ahead(centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, position: jax.Array) -> Any:
@@ -1613,7 +1648,7 @@ def _armour_read(state: Level0State, seen: jax.Array) -> jax.Array:
     learner reads nothing (`level0loadout.NOT_SEEN`) while it is out of sight."""
     distance = jnp.linalg.norm(state.motors.position[TARGET] - state.motors.position[LEARNER])
     key = jax.random.fold_in(jax.random.fold_in(state.key, 11), state.step)
-    fresh = level0loadout.glance(key, state.loadout_armour, distance, seen)
+    fresh = level0loadout.glance(key, state.loadout_armour, distance, seen, state.misread_most)
     kept = jnp.where(state.armour_read != level0loadout.NOT_SEEN, state.armour_read, fresh)
     return jnp.where(seen, kept, level0loadout.NOT_SEEN).astype(jnp.int32)
 
@@ -2213,6 +2248,9 @@ def _health_fields(
             level0loadout.weapon_vectors(config.weapon, config.gun, config.guns, config.plays_bursts)
         )[ammo],
         "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32) if config.armour_seen else None,
+        "misread_most": jnp.full(config.batch, config.skills.armour_misread, jnp.float32)
+        if config.armour_seen
+        else None,
     }
 
 
@@ -2273,6 +2311,9 @@ def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any, launc
         "loadout_armour": armour,
         "loadout_weapon": vectors,
         "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32) if config.armour_seen else None,
+        "misread_most": jnp.full(config.batch, config.skills.armour_misread, jnp.float32)
+        if config.armour_seen
+        else None,
         "target_weapon": target.astype(jnp.int32),
         "target_factors": target_factors,
     }
@@ -2884,7 +2925,7 @@ def _target_round(state: Level0State, target: MotorState, key: jax.Array, expose
     )
     left = jnp.maximum(hullfield.FALL_FULL_HEALTH - state.fall_lost[LEARNER], 0.0)
     landed = target.fired & (shots > 0) & exposed
-    return gun, jnp.minimum(jnp.where(landed, target.landing[1], 0.0), left)
+    return gun, jnp.minimum(jnp.where(landed, target.landing[1] * state.bot_scale, 0.0), left)
 
 
 def _play_step(  # noqa: PLR0915
@@ -2963,7 +3004,12 @@ def _play_step(  # noqa: PLR0915
     heads_for = progress
     if state.route_at is not None:
         route_at = route_index(episode_centers(state), state.area_count, state.route, state.route_at, learner.position)
-        heads_for = jnp.maximum(progress, route_at)
+        heads_for = jnp.maximum(
+            progress,
+            route_place_anywhere(
+                episode_centers(state), state.area_count, state.route_areas, route_at, learner.position
+            ),
+        )
     # Arrival is outcome only: the bot is within reach of the goal, by whatever path it took.
     near = within_reach(learner.position, state.goal)
     follow = _follow_up(state, near, time, learner.position, route_at)
@@ -3694,6 +3740,7 @@ def _draw(
         ),
         route=route,
         route_arc=arc,
+        route_areas=jax.vmap(route_areas_of)(jnp.asarray(centers)[map_id], episode_count, route),
         progress=jnp.zeros(batch, jnp.int32),
         target_route=target_route,
         target_next=jnp.zeros(batch, jnp.int32),
@@ -3745,6 +3792,7 @@ def _draw(
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
         fall_speed=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
         fall_lost=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
+        bot_scale=jnp.full(batch, config.skills.bot_scale, jnp.float32) if config.falling else None,
         picked=jnp.zeros(batch, jnp.bool_) if config.orders else None,
         pickup_search=jnp.full(batch, config.pickup_search, jnp.float32) if config.orders else None,
         path_paid=jnp.zeros(batch, jnp.float32),

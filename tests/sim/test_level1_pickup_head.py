@@ -156,7 +156,10 @@ def _net_inputs() -> tuple[Any, Any, Any]:
 
 
 # The digest of `_digest_of_a_learned_run` on the code before the pickup head existed.
-DIGEST_BEFORE_THE_PICKUP_HEAD = "d5ff65cca70cedc9a7de5018d4ac12016797c1a71759cbaa60edd4e07736e623"
+# Re-pinned when every bot of both teams began to move through the motor and block its enemies:
+# the opponents' positions change, the pickup head does not. Re-pinned again when a passive opponent began to hold
+# its fire and an idle scripted bot to stay where it stands.
+DIGEST_BEFORE_THE_PICKUP_HEAD = "ab8e60a445f788fe228fb324899ad35e077d01a5bb82f02db32b97dfe79bc8a0"
 
 
 def _hooked_env(contract: bool) -> Level1Env:

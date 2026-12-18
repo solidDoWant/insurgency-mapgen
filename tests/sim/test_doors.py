@@ -12,8 +12,8 @@ import pytest
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.nav import AreaAttribute
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.sim.core import AgentSpec
-from mapgen.sim.doors import DoorFeatures, DoorRulesError, apply_doors
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.doors import DOOR_TIMES, DoorFeatures, DoorRulesError, apply_doors
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, read_sim_map, visibility_matrix, write_sim_map
 from tests.sim.support import BACKENDS, batch_bytes, with_rays_like_nav
 
@@ -152,3 +152,24 @@ def test_doors_survive_writing_and_reading_the_map(tmp_path: Path) -> None:
     sim = _map(_door(), _door(entity=5, kind="breakable", opening_mode="none", crossings=((2, 4),)))
     back = read_sim_map(write_sim_map(sim, tmp_path))
     assert back.doors == sim.doors
+
+
+def test_default_features_use_the_measured_times_of_each_mode() -> None:
+    assert DOOR_TIMES["touch"].open == 1.20
+    assert DOOR_TIMES["touch"].close_after == 3.63
+    assert DOOR_TIMES["use"].open == 0.92
+    assert DOOR_TIMES["use"].close_after == 3.91
+    base = _path_seconds(_map(_door()), 1, 3)
+    for mode in ("touch", "use"):
+        times = DOOR_TIMES[mode]
+        sim = apply_doors(_map(_door(opening_mode=mode)), DoorFeatures(doors=True))
+        assert _path_seconds(sim, 1, 3) == pytest.approx(base + times.open + times.pass_through)
+
+
+def test_a_door_costs_its_time_on_every_crossing_because_it_closes_again() -> None:
+    sim = apply_doors(_map(_door()), DoorFeatures(doors=True))
+    there = _path_seconds(sim, 1, 3)
+    back = _path_seconds(sim, 3, 1)
+    assert there == pytest.approx(back)
+    # Crossing twice (there and back) pays the door twice: it does not stay open.
+    assert there + back == pytest.approx(2 * (_path_seconds(_map(_door()), 1, 3) + 1.20 + 1.46))

@@ -11,7 +11,7 @@ import pytest
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.navgraph import LADDER_SPEED
 from mapgen.sim import ladders
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.movement import RUN_SPEED
 from tests.sim.support import BACKENDS, new_batch, with_rays_like_nav

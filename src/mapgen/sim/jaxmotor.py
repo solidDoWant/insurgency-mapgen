@@ -45,15 +45,6 @@ from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import jaxcache, settings, turning, weightmotion
 from mapgen.sim.flash import GOLDEN_FILE
 from mapgen.sim.jaxguns import BODY_RADIUS
-from mapgen.sim.kinematics import (
-    CORNER_RADIUS,
-    PEEK_HOLD,
-    PEEK_OFFSET,
-    PIE_SWEEP,
-    STRAFE_PERIOD,
-    STRAFE_SPEED_FACTOR,
-    TRACK_HISTORY,
-)
 from mapgen.sim.limits import (
     AIM_FLOOR_DEG,
     AIM_MAX_ERROR_DEG,
@@ -66,6 +57,15 @@ from mapgen.sim.limits import (
     MAX_SPEED,
     RUN_SPEED,
     SPRINT_ABOVE,
+)
+from mapgen.sim.motorconstants import (
+    CORNER_RADIUS,
+    PEEK_HOLD,
+    PEEK_OFFSET,
+    PIE_SWEEP,
+    STRAFE_PERIOD,
+    STRAFE_SPEED_FACTOR,
+    TRACK_HISTORY,
 )
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs

@@ -49,11 +49,12 @@ import numpy as np
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import firesight, kit_values, weapon_stats
 from mapgen.sim import grenadeperception as grenades
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
 from mapgen.sim.armour import HIT_GROUPS, group_factor
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.concealment import cover_volumes, depth_through
-from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.enemyevents import EnemyEvents
 from mapgen.sim.explosive_use import (
@@ -1155,7 +1156,6 @@ class Level1Env:
         level0: Level0Plug | None = None,
         commands: Callable[[IntentArrays], TeamOrders] | None = None,
         episode: Level1Episode | None = None,
-        block_enemies: bool = False,
         play_seed: int | None = None,
         record_blast_damage: bool = False,
         hull_field: HullField | None = None,
@@ -1191,7 +1191,8 @@ class Level1Env:
         self._policy_hook = self._policies(len(agents), None if level0 is not None else commands or scripted_commands)
         # An exam passes the episode it wants; training lets the seed draw one.
         self.episode = episode or sample_episode(config, seed, len(agents))
-        hooks: list[Any] = [self._policy_hook]
+        # Every bot moves through the motor: the learners under their level 0 when one is plugged in, every other
+        # bot under the scripted level 0 along the walk its policy chose.
         self._level0_hook: Level0Hook | None = None
         if level0 is not None:
             self._level0_hook = Level0Hook(
@@ -1199,8 +1200,9 @@ class Level1Env:
                 LEARNER_TEAM,
                 frozen_level0(under_order_rules(level0.level0), level0.params),
                 level0_carry(level0.carry, pickups=config.contract),
+                scripted_teams=(OPPONENT_TEAM,),
                 latency=latency_steps(config.order_latency, TICK),
-                knobs=self.episode.knobs[: self.learners],
+                knobs=self.episode.knobs[: len(agents)],
                 rays=rays,
                 field=hull_field,
                 switches=level0.switches,
@@ -1208,7 +1210,20 @@ class Level1Env:
                 pickups=config.contract,
                 own_weapons=attacker_weapons(self.learners),
             )
-            hooks = [self._level0_hook]
+            hooks: list[Any] = [self._level0_hook]
+        else:
+            hooks = [
+                Level0Hook(
+                    self._policy_hook,
+                    LEARNER_TEAM,
+                    None,
+                    (),
+                    scripted_teams=(LEARNER_TEAM, OPPONENT_TEAM),
+                    latency=0,
+                    knobs=self.episode.knobs[: len(agents)],
+                    field=hull_field,
+                )
+            ]
         self._explosives: JaxExplosives | None = None
         self._flame_memory: dict[int, tuple[Any, Any]] = {}
         if config.fire_rows and not features.explosives.fire:
@@ -1336,9 +1351,6 @@ class Level1Env:
             start_separation=MIN_START_SEPARATION,
             # Maps of other sizes in the same buckets share the compiled ticks and can be stepped together.
             bucket=next_power_of_two,
-            block_enemies=block_enemies,
-            # Every area is a spawn zone here (bots respawn anywhere), so no zone exempts a player.
-            spawn_exemption=False,
         )
         if play_seed is not None:
             self.batch.keys = round_keys(play_seed, first_round, config.rounds)

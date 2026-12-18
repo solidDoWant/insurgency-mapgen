@@ -15,12 +15,13 @@ Orders reach level 0 late, as they do live: `latency_steps` turns `Level1Config.
 (an order takes effect at the first step at or after the delay), and `delayed_order` keeps the orders still on
 their way in a queue the caller holds.
 
-`Level0Hook` plays a level 0 for one team of a `mapgen.sim.jaxbatch.JaxBatch` (level 1's learners). It wraps the
-batch's policy hook: after the policies decide, it reads each learner's order from its team state (the
-`order` field the team keeps), calls level 0 on it and moves and turns the bot with
-`mapgen.sim.jaxmotor.motor_step`, then writes the bot's position into the batch state. The batch never walks these
-bots (``motor_driven`` in the core state), and their rounds leave only when level 0 fires (``fire_hold``). The other
-teams stay on the batch's own walk.
+`Level0Hook` moves the bots of a `mapgen.sim.jaxbatch.JaxBatch` through the motor. It wraps the batch's policy
+hook. After the policies decide, it reads each learner's order from its team state (the `order` field the team
+keeps) and calls level 0 on it. The bots of the scripted teams get the scripted level 0's order instead: go to the
+next area of the walk their policy chose, look at the enemy they see and fire. Every bot is then moved and turned
+with `mapgen.sim.jaxmotor.motor_step`, against the hull field and its enemies (`hullfield.players_move`), and its
+position is written into the batch state. The batch never walks these bots (``motor_driven`` in the core state), and
+their rounds leave only when their level 0 fires (``fire_hold``).
 
 `learned_level0` is a level 0 with parameters: a network `apply(params, own, order)` reads `level0_features` and
 gives the outputs of the level-0 trainer's network, decoded as the trainer decodes them (both from
@@ -41,8 +42,17 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import rays as ray_ring
-from mapgen.sim.core import TICK
-from mapgen.sim.hullfield import STANCE_HEIGHTS, HullField, fall_damage, fall_step, hull_move_substeps, hull_sight
+from mapgen.sim.constants import TICK
+from mapgen.sim.hullfield import (
+    STANCE_HEIGHTS,
+    HullField,
+    fall_damage,
+    fall_step,
+    hull_move_substeps,
+    hull_sight,
+    players_fall,
+    players_move,
+)
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import (
@@ -92,7 +102,7 @@ from mapgen.sim.level0order import (
     to_intents,
 )
 from mapgen.sim.level0orderinput import with_area_move_point
-from mapgen.sim.policy import TeamOrders
+from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
 # The outputs of a learned level 0: the level-0 trainer's action without the lean and crouch choices
@@ -269,7 +279,7 @@ def order_queue(order: Order, steps: int) -> Any:
     return jax.tree.map(lambda leaf: jnp.stack([jnp.asarray(leaf)] * steps), order) if steps else ()
 
 
-def delayed_order(queue: Any, order: Order) -> tuple[Order, Any]:
+def delayed_order[Queued](queue: Any, order: Queued) -> tuple[Queued, Any]:
     """The order that takes effect this step and the queue after it: `order` goes in at the back, and the oldest
     comes out. With an empty queue (no latency) `order` takes effect at once."""
     if not jax.tree.leaves(queue):
@@ -463,24 +473,26 @@ def own_weapon_vectors(weapons: Sequence[str], guns: str, bursts: bool) -> np.nd
 
 class Level0Hook:
     """A JAX hook that wraps `policies` and plays `level0` (a frozen level 0: `(carry, input, order) -> (intents,
-    carry)`) for the players of `team` through the motor.
+    carry)`) for the players of `team` through the motor, and the scripted level 0 for the players of
+    `scripted_teams`: each goes to the next area of the walk its policy chose (`route_intents`). With `level0` None
+    no team is learned. Enemies block each other as the engine's players do (`hullfield.players_move`).
 
-    `carry` is one bot's carry before the first step; `latency` the level-0 steps an order waits
-    (`latency_steps`); `knobs` the level-0 knobs of each player of the team (reaction, aim spread, tracking lag and
-    turn rate of its motor); `rays` the slots of the ray ring in the input, cast on `field` (the hull field of the
-    map; without one the ring reads open space, see `own_rays`). `switches` are the switches of level 0's own
-    environment it was trained with (`Level0Switches`): its motor leans, has an eye that follows its stance and
-    lowers its weapon as there; `slides` lets its slide intent through (the stage's `slide` feature);
-    `ray_step` and `ray_crouch` are the ring settings of level 0's
-    environment."""
+    `carry` is one bot's carry before the first step; `latency` the level-0 steps a learner's order waits
+    (`latency_steps`); `knobs` the level-0 knobs of each agent of the batch, by agent index (reaction, aim
+    spread, tracking lag and turn rate of its motor); `rays` the slots of the ray ring in the input, cast on
+    `field` (the hull field of the map; without one the ring reads open space, see `own_rays`). `switches` are the
+    switches of level 0's own environment it was trained with (`Level0Switches`): its motor leans, has an eye that
+    follows its stance and lowers its weapon as there; `slides` lets its slide intent through (the stage's `slide`
+    feature); `ray_step` and `ray_crouch` are the ring settings of level 0's environment."""
 
     def __init__(
         self,
         policies: JaxPolicies,
         team: int,
-        level0: Callable[[Any, Level0Input, Order], tuple[IntentArrays, Any]],
+        level0: Callable[[Any, Level0Input, Order], tuple[IntentArrays, Any]] | None,
         carry: Any,
         *,
+        scripted_teams: Sequence[int] = (),
         latency: int,
         knobs: Sequence[Level0Knobs] = (),
         rays: int = 0,
@@ -502,11 +514,17 @@ class Level0Hook:
         self.carry, self.latency, self.knobs, self.rays = carry, latency, tuple(knobs), rays
         self.field, self.switches, self.slides = field, switches or Level0Switches(), slides
         self.ray_step, self.ray_crouch = ray_step, ray_crouch
+        self.scripted_teams = tuple(sorted(set(scripted_teams) - ({team} if level0 is not None else set())))
 
     def setup(self, batch: JaxBatch) -> State:
         own = self.policies.setup(batch)
-        players = np.flatnonzero(batch.team == self.team)
+        learners = np.flatnonzero(batch.team == self.team) if self.level0 is not None else np.zeros(0, np.int64)
+        scripted = np.flatnonzero(np.isin(batch.team, self.scripted_teams))
+        players = np.concatenate([learners, scripted])
+        # The learners come first: `_learners` of them, then the scripted bots.
         self._players = jnp.asarray(players, jnp.int32)
+        self._learners = len(learners)
+        self._teams = jnp.asarray(np.asarray(batch.team)[players], jnp.int32)
         rounds = batch.alive.shape[0]
         # The bots stand where the batch placed them; from now on the motor moves them.
         placed = jax.vmap(batch._place)(batch.state)
@@ -520,7 +538,7 @@ class Level0Hook:
         batch.state["view"] = np.full((*batch.alive.shape, 2), np.nan, np.float32)
         # The stance level 0 carries out, which the bullets read for the learners.
         batch.state["crouched"] = np.zeros(batch.alive.shape, bool)
-        knobs = [self.knobs[i] if i < len(self.knobs) else DEFAULT_KNOBS for i in range(len(players))]
+        knobs = [self.knobs[i] if i < len(self.knobs) else DEFAULT_KNOBS for i in players]
         positions = np.asarray(batch.state["positions"])[:, players]
         switches = self.switches
         motors = [
@@ -552,13 +570,17 @@ class Level0Hook:
         self._ladders = _ladder_tables(batch)
         # What a respawned bot starts from again: a fresh motor (at its new place), carry and order queue.
         # On the device, so they are inputs of the tick and not constants of its trace.
+        learned = self._learners
         self._fresh = jax.tree.map(
-            jnp.asarray, (motors[0], _stack(self.carry, 1, len(players)), _stack(one_queue, 1, len(players)))
+            jnp.asarray, (motors[0], _stack(self.carry, 1, learned), _stack(one_queue, 1, learned))
         )
+        self._fresh_script = jax.tree.map(jnp.asarray, _stack(self._script_queue(), 1, len(players) - learned))
         tree = {
             "motor": jax.tree.map(lambda *xs: jnp.stack(xs), *motors),
-            "carry": _stack(self.carry, rounds, len(players)),
-            "queue": _stack(one_queue, rounds, len(players)),
+            "carry": _stack(self.carry, rounds, learned),
+            "queue": _stack(one_queue, rounds, learned),
+            # The scripted bots' intents on their way: they wait the learners' order latency too.
+            "script_queue": _stack(self._script_queue(), rounds, len(players) - learned),
             "velocity": np.zeros((rounds, len(players), 3), np.float32),
             # The ladder each bot is on (an index into the ladder tables' slots, -1 for none) and its steps on it.
             "climb_link": np.full((rounds, len(players)), -1, np.int32),
@@ -574,12 +596,16 @@ class Level0Hook:
             # Level 1's pickup orders, next to the other order fields: set by the host, only read here.
             own.update(
                 {
-                    PICKUP_HAS: np.zeros((rounds, len(players)), bool),
-                    PICKUP_POINT: np.zeros((rounds, len(players), 3), np.float32),
-                    PICKUP_KIND: np.full((rounds, len(players)), -1, np.int32),
+                    PICKUP_HAS: np.zeros((rounds, learned), bool),
+                    PICKUP_POINT: np.zeros((rounds, learned, 3), np.float32),
+                    PICKUP_KIND: np.full((rounds, learned), -1, np.int32),
                 }
             )
         return own
+
+    def _script_queue(self) -> Any:
+        """One scripted bot's queue of intents on their way before the first step: idle ones."""
+        return order_queue(jax.tree.map(lambda leaf: leaf[0], idle_intents(1)), self.latency)
 
     def pickup_status(self, own: State) -> np.ndarray[Any, Any]:
         """R x L `pickup_status` (`mapgen.sim.level0order` PICKUP_*) that level 0 keeps in its carry, in the hook's
@@ -597,6 +623,7 @@ class Level0Hook:
         return (
             self.policies.trace_key(),
             self.team,
+            self.scripted_teams,
             self.level0,
             _Same(self.field),
             self.latency,
@@ -610,44 +637,73 @@ class Level0Hook:
             self.pickups,
         )
 
-    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:  # noqa: PLR0915 - one tick of the learners: each step of their motor and world
+    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:  # noqa: PLR0915 - one tick of the bots: each step of their motor and world
         names = self._names
         mine = jax.tree_util.tree_unflatten(self._tree, [own[n] for n in names])
         rest = {k: v for k, v in own.items() if k not in names and k not in PICKUP_LEAVES}
         core, rest = self.policies.tick(batch, core, rest, sight=sight, key=key, tick=tick)
-        team_tree = self.policies._tree[self.team]
-        state = jax.tree_util.tree_unflatten(
-            team_tree, [rest[f"state.{self.team}.{k}"] for k in range(team_tree.num_leaves)]
-        )
-        p = self._players
+        p, count = self._players, self._learners
+        learners = p[:count]
         positions = core["positions"]
         mine = self._renew(mine, core["respawns"][p], positions[p])
-        orders = self._with_move_points(batch, self._orders(state, own))
-        orders, queue = jax.vmap(delayed_order)(mine["queue"], orders)
         motors: MotorState = mine["motor"]._replace(position=positions[p])
-        ammo = core["ammo_estimate"][p] if "ammo_estimate" in core else jnp.zeros(p.shape[0], jnp.float32)
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
-        measured = core["draw_seconds"][p] if "draw_seconds" in core else jnp.zeros(p.shape[0], jnp.float32)
         centers = batch._centers
         ids = self.policies._ids
-        thrown = (ids[None, :] == orders.throw_area[:, None]) & (orders.throw_area[:, None] >= 0)
-        throw_point = jnp.where(thrown.any(axis=-1)[:, None], centers[jnp.argmax(thrown, axis=-1)], positions[p])
-        inputs = learner_input(
-            motors,
-            mine["velocity"],
-            own_rays(self.field, positions[p], motors.yaw, self.rays, step=self.ray_step, crouch=self.ray_crouch),
-            now,
-            ammo_estimate=ammo,
-            reloading=core["reloading"][p],
-            round_by_round=core["round_by_round"][p],
-            throw_point=throw_point,
-            draw_seconds=measured,
-            picked_kind=core["picked_kind"][p] if "picked_kind" in core else None,
-            own_weapon=self.own_weapon,
+        intents, carry, queue, move_to = (
+            self._route_intents(batch, core, rest, sight),
+            mine["carry"],
+            mine["queue"],
+            None,
         )
-        inputs = self._route_inputs(inputs, batch, positions[p], orders)
-        intents, carry = jax.vmap(self.level0)(mine["carry"], inputs, orders)
-        intents = self._taught(intents)
+        script_queue = mine["script_queue"]
+        if jax.tree.leaves(script_queue):
+            intents, script_queue = jax.vmap(delayed_order)(script_queue, intents)
+        if count:
+            team_tree = self.policies._tree[self.team]
+            state = jax.tree_util.tree_unflatten(
+                team_tree, [rest[f"state.{self.team}.{k}"] for k in range(team_tree.num_leaves)]
+            )
+            orders = self._with_move_points(batch, self._orders(state, own))
+            orders, queue = jax.vmap(delayed_order)(mine["queue"], orders)
+            mine_motors = jax.tree.map(lambda leaf: leaf[:count], motors)
+            ammo = core["ammo_estimate"][learners] if "ammo_estimate" in core else jnp.zeros(count, jnp.float32)
+            measured = core["draw_seconds"][learners] if "draw_seconds" in core else jnp.zeros(count, jnp.float32)
+            thrown = (ids[None, :] == orders.throw_area[:, None]) & (orders.throw_area[:, None] >= 0)
+            throw_point = jnp.where(
+                thrown.any(axis=-1)[:, None], centers[jnp.argmax(thrown, axis=-1)], positions[learners]
+            )
+            inputs = learner_input(
+                mine_motors,
+                mine["velocity"][:count],
+                own_rays(
+                    self.field,
+                    positions[learners],
+                    mine_motors.yaw,
+                    self.rays,
+                    step=self.ray_step,
+                    crouch=self.ray_crouch,
+                ),
+                now,
+                ammo_estimate=ammo,
+                reloading=core["reloading"][learners],
+                round_by_round=core["round_by_round"][learners],
+                throw_point=throw_point,
+                draw_seconds=measured,
+                picked_kind=core["picked_kind"][learners] if "picked_kind" in core else None,
+                own_weapon=self.own_weapon,
+            )
+            inputs = self._route_inputs(inputs, batch, positions[learners], orders)
+            assert self.level0 is not None
+            learned, carry = jax.vmap(self.level0)(mine["carry"], inputs, orders)
+            learned = self._taught(learned)
+            move_to = orders.move_to
+            intents = _joined(learned, self._taught(intents))
+        else:
+            intents = self._taught(intents)
+        # The area each bot's route goes to: the learner's order's, the scripted bot's next area.
+        scripted_to = intents.move_to[count:]
+        move_to = scripted_to if move_to is None else jnp.concatenate([move_to, scripted_to])
         match = (ids[None, :] == intents.move_to[:, None]) & (intents.move_to[:, None] >= 0)
         where = jnp.argmax(match, axis=-1)
         has_walk = match.any(axis=-1)
@@ -661,7 +717,11 @@ class Level0Hook:
         live = present[p]
         target = jnp.where(live[:, None], moved.position, positions[p])
         crouched = _crouched(moved, intents)
-        new_position = self._hull_move(batch, positions[p], target, crouched)
+        toward = jnp.where(has_walk, where, -1)
+        falls = live & (mine["climb_link"] < 0)
+        new_position, floors = self._players_move(
+            batch, positions[p], target, crouched, live, toward, mine["fall_speed"], falls
+        )
         # Level 0's own ladder rules (`climb_on_ladders`): the bot mounts, climbs and leaves a ladder as there.
         climbed, climb_link, climb_time = self._climb(
             batch,
@@ -669,7 +729,7 @@ class Level0Hook:
             intents,
             walk_to,
             has_walk,
-            orders,
+            move_to,
             crouched,
             live,
             mine["climb_link"],
@@ -677,7 +737,7 @@ class Level0Hook:
         )
         # A bot that walked off a ledge falls over time and pays for the landing, as in level 0's own environment.
         climbed, fall_speed, landed = self._fall(
-            positions[p, 2], new_position[:, 2], climbed, mine, climb_link=climb_link, live=live
+            positions[p, 2], floors, climbed, mine, climb_link=climb_link, live=live
         )
         moved = moved._replace(position=climbed)
         # A lowered weapon fires no round, as in level 0's own environment.
@@ -698,12 +758,15 @@ class Level0Hook:
             "crouched": core["crouched"].at[p].set(crouched & live),
             "sight_hidden": self._hidden(batch, core, head_from, moved),
         }
-        core, rest = self._requests(core, rest, intents, live, tick)
+        if count:
+            learned_part = jax.tree.map(lambda leaf: leaf[:count], intents)
+            core, rest = self._requests(core, rest, learned_part, live[:count], tick)
         velocity = jnp.where(live[:, None], (climbed - positions[p]) / TICK, 0.0)
         tree = {
             "motor": moved,
             "carry": carry,
             "queue": queue,
+            "script_queue": script_queue,
             "velocity": velocity,
             "climb_link": climb_link,
             "climb_time": climb_time,
@@ -721,25 +784,65 @@ class Level0Hook:
         intents: IntentArrays,
         walk_to: Any,
         has_walk: Any,
-        orders: Order,
+        move_to: Any,
         crouched: Any,
         live: Any,
         link: Any,
         time: Any,
     ) -> tuple[Any, Any, Any]:
-        """The learners' positions with the ladders applied, and their `climb_link` and `climb_time`: level 0's
-        `climb_on_ladders`, fed the point each bot heads for and the point its order's route takes it to."""
+        """The bots' positions with the ladders applied, and their `climb_link` and `climb_time`: level 0's
+        `climb_on_ladders`, fed the point each bot heads for and the area its route takes it to (`move_to`)."""
         if self._ladders is None:
             return positions, link, time
         heading = jnp.where(intents.has_move_point[:, None], intents.move_point, walk_to)
         going = intents.has_move_point | has_walk
         ids = self.policies._ids
-        hit = (ids[None, :] == orders.move_to[:, None]) & (orders.move_to[:, None] >= 0)
+        hit = (ids[None, :] == move_to[:, None]) & (move_to[:, None] >= 0)
         ahead = jnp.where(hit.any(axis=-1)[:, None], batch._centers[jnp.argmax(hit, axis=-1)], positions)
         new, new_link, new_time = climb_on_ladders(
             self._ladders, positions, heading, going, ahead, crouched, jnp.where(live, link, -1), time
         )
         return jnp.where(live[:, None], new, positions), new_link, new_time
+
+    def _route_intents(self, batch: JaxBatch, core: State, own: State, sight: Any) -> IntentArrays:
+        """The scripted bots' intents this tick (the scripted level 0's order): go to the next area of the walk
+        their policy chose (or of the route the host set, `JaxBatch.set_route`), read from the area they stand in,
+        and to the goal once there. The stance and the aimed agent are the policy's orders (`TeamOrders`, in the
+        policies' state `own`); with no aimed agent a bot looks at the first enemy it sees. A scripted bot fires
+        when its policy says so (a passive opponent never does); the engagement's own rule (an enemy in sight past
+        the reaction time) then decides each round."""
+        s = self._players[self._learners :]
+        here = batch.area_at(core["positions"][s])
+        walk = core["walk"][s]
+        hop = batch._next_edge[jnp.maximum(walk, 0), here]
+        # On a route: the first edge of it that leaves the area the bot stands in.
+        edges = core["route_edges"][s]
+        on_route = jnp.arange(edges.shape[-1])[None, :] < core["route_length"][s][:, None]
+        leaves = (batch._source[edges] == here[:, None]) & on_route
+        route_hop = jnp.where(
+            leaves.any(axis=-1), jnp.take_along_axis(edges, jnp.argmax(leaves, -1)[:, None], 1)[:, 0], -1
+        )
+        hop = jnp.where(walk >= 0, hop, route_hop)
+        area = jnp.where(hop >= 0, batch._target[jnp.maximum(hop, 0)], core["goal"][s])
+        # A bot with no walk and no route has nowhere to go: it stays where it stands, not at the centre of its area.
+        idle = (walk < 0) & (core["route_length"][s] == 0)
+        area = jnp.where(idle, -1, area)
+        seen = sight[s] & batch._enemies[s]
+        agents = core["alive"].shape[0]
+        stance, aimed = jnp.zeros(agents, jnp.int32), jnp.full(agents, -1, jnp.int32)
+        fires = jnp.zeros(agents, jnp.bool_)
+        for team in self.scripted_teams:
+            players = jnp.asarray(self.policies._players[team])
+            stance = stance.at[players].set(own[f"stance.{team}"].astype(jnp.int32))
+            aimed = aimed.at[players].set(own[f"aim_agent.{team}"].astype(jnp.int32))
+            fires = fires.at[players].set(own[f"fire.{team}"].astype(jnp.bool_))
+        first_seen = jnp.where(seen.any(axis=-1), jnp.argmax(seen, axis=-1), -1)
+        return idle_intents(s.shape[0])._replace(
+            move_to=self.policies._ids[area].astype(jnp.int32),
+            crouch=stance[s] == STANCES.index("crouch"),
+            aim_at=jnp.where(aimed[s] >= 0, aimed[s], first_seen).astype(jnp.int32),
+            fire=fires[s],
+        )
 
     def _orders(self, state: Any, own: State) -> Order:
         """The learners' orders this tick: level 1's intents, and with `pickups` its pickup orders."""
@@ -808,14 +911,53 @@ class Level0Hook:
         hit = (ids[None, :] == move_next[:, None]) & (move_next[:, None] >= 0)
         return jax.vmap(lookahead_input)(positions, batch._centers[jnp.argmax(hit, axis=-1)], hit.any(axis=-1))
 
-    def _hull_move(self, batch: JaxBatch, start: Any, target: Any, crouched: Any) -> Any:
-        """Where each learner ends up moving from `start` toward `target`."""
+    def _players_move(  # noqa: PLR0917 - the pieces of one bot's step
+        self,
+        batch: JaxBatch,
+        start: Any,
+        target: Any,
+        crouched: Any,
+        live: Any,
+        toward: Any,
+        fall_speed: Any,
+        falls: Any,
+    ) -> tuple[Any, Any]:
+        """Where each bot ends up moving from `start` toward `target`, against the map (`_hull_move`) and its
+        enemies: a living bot blocks the living bots of the other teams. Also the floor each bot falls against.
+        With a hull field a bot that `falls` (falling at `fall_speed`) is tested at the height of its fall, as in
+        level 0's own environment (`hullfield.players_fall`); without one nobody falls (`hullfield.players_move`)."""
+        height = jnp.where(crouched, STANCE_HEIGHTS[1], STANCE_HEIGHTS[0])
+        players = (start[None], target[None], height[None], self._teams[None], live[None])
+
+        def world(a: Any, b: Any) -> Any:
+            return self._hull_move(batch, a[0], b[0], crouched, toward)[None]
+
         if self.field is None:
-            # No collision mesh: the bot stays on the nav area under it.
+            moved: Any = players_move(*players, world=world)
+            return moved[0], moved[0][:, 2]
+
+        def air_height(i: int, z: Any, floor: Any) -> Any:
+            return fall_step(z, fall_speed[None, i, None], floor, jnp.float32(TICK))[0]
+
+        places, floors = players_fall(*players, world=world, air_height=air_height, falls=falls[None])
+        return places[0], floors[0]
+
+    def _hull_move(self, batch: JaxBatch, start: Any, target: Any, crouched: Any, toward: Any) -> Any:
+        """Where each bot ends up moving from `start` toward `target` against the map; `toward` is the index of
+        the area its route goes to (-1: none)."""
+        if self.field is None:
+            # No collision mesh: the bot stays on the nav area under it, or between it and the area its route goes
+            # to, so it crosses an edge between two areas that do not touch.
             xy = target[:, :2]
-            area = batch.area_at(target)
-            rect = batch._rects[area]
+            rect = batch._rects[batch.area_at(target)]
+            here = batch._rects[batch.area_at(start)]
+            ahead = batch._rects[jnp.maximum(toward, 0)]
+            joined = jnp.concatenate(
+                [jnp.minimum(here[:, :2], ahead[:, :2]), jnp.maximum(here[:, 2:], ahead[:, 2:])], axis=-1
+            )
+            rect = jnp.where((toward >= 0)[:, None], joined, rect)
             xy = jnp.clip(xy, rect[:, :2], rect[:, 2:])
+            area = batch.area_at(jnp.concatenate([xy, target[:, 2:]], axis=-1))
             return jnp.concatenate([xy, batch._height_at(area, xy)[:, None]], axis=-1)
         # The hull moves against the collision mesh, as in level 0's own environment: it stops at a wall, climbs at
         # most a stair step and falls down a drop.
@@ -824,8 +966,9 @@ class Level0Hook:
         return jax.vmap(lambda a, b, h: hull_move_substeps(grid, a, b, h))(start, target, height)
 
     def _hidden(self, batch: JaxBatch, core: State, head_from: Any, moved: MotorState) -> Any:
-        """A x A: the pairs of a learner and an enemy that a wall of the hull field hides from each other, because
-        the line from the enemy's eye to the learner's head is not clear. Nothing is hidden without a hull field."""
+        """A x A: the pairs of a driven bot and an enemy that a wall of the hull field hides from each other,
+        because the line from the enemy's eye to the bot's head is not clear. Nothing is hidden without a hull
+        field."""
         count = core["alive"].shape[0]
         hidden = jnp.zeros((count, count), jnp.bool_)
         if self.field is None:
@@ -833,8 +976,9 @@ class Level0Hook:
         p = self._players
         grid = (jnp.asarray(self.field.floors), jnp.asarray(self.field.free), jnp.asarray(self.field.origin))
         up = jnp.array([0.0, 0.0, 1.0], jnp.float32)
-        eyes = core["positions"] + up * jnp.float32(STAND_EYE_HEIGHT)
         heads = head_from[p] + up * jax.vmap(eye_height)(moved)[:, None]
+        # A bot the motor drives sees from its head, leaned as it is; any other bot from a standing eye.
+        eyes = (core["positions"] + up * jnp.float32(STAND_EYE_HEIGHT)).at[p].set(heads)
         clear = jax.vmap(lambda head: jax.vmap(lambda eye: hull_sight(grid, eye, head))(eyes))(heads)
         blocked = ~clear & batch._enemies[p]
         hidden = hidden.at[p].set(blocked)
@@ -876,9 +1020,14 @@ class Level0Hook:
         motor0, carry0, queue0 = self._fresh
         motor0 = motor0._replace(position=positions)
 
-        def renew(fresh: Any, old: Any) -> Any:
-            fresh = jnp.reshape(jnp.asarray(fresh), old.shape)
-            return jnp.where(jnp.reshape(back, (-1,) + (1,) * (old.ndim - 1)), fresh, old)
+        def renew_of(came_back: Any) -> Callable[[Any, Any], Any]:
+            def renew(fresh: Any, old: Any) -> Any:
+                fresh = jnp.reshape(jnp.asarray(fresh), old.shape)
+                return jnp.where(jnp.reshape(came_back, (-1,) + (1,) * (old.ndim - 1)), fresh, old)
+
+            return renew
+
+        renew, renew_learner = renew_of(back), renew_of(back[: self._learners])
 
         return {
             **mine,
@@ -886,15 +1035,16 @@ class Level0Hook:
             "climb_time": jnp.where(back, 0, mine["climb_time"]),
             "fall_speed": jnp.where(back, 0.0, mine["fall_speed"]),
             "motor": jax.tree.map(renew, motor0, mine["motor"]),
-            "carry": jax.tree.map(renew, carry0, mine["carry"]),
-            "queue": jax.tree.map(renew, queue0, mine["queue"]),
+            "carry": jax.tree.map(renew_learner, carry0, mine["carry"]),
+            "queue": jax.tree.map(renew_learner, queue0, mine["queue"]),
+            "script_queue": jax.tree.map(renew_of(back[self._learners :]), self._fresh_script, mine["script_queue"]),
         }
 
     def _requests(self, core: State, own: State, intents: IntentArrays, live: Any, tick: Any) -> tuple[State, State]:
         """The learners' reload, throw and aim requests and their team orders, from what level 0 carries out
         (after the latency and the conflict rules), never from level 1's order itself. A request is made at a
         decision step, as the policies make theirs."""
-        p, team = self._players, self.team
+        p, team = self._players[: self._learners], self.team
         orders = command(intents._replace(move_to=jnp.full_like(intents.move_to, -1)), requests=True)
         decide = tick % self.policies._every == 0
         reload = orders.reload & live
@@ -959,6 +1109,23 @@ def _ladder_tables(batch: JaxBatch) -> EpisodeLadders | None:
         jnp.int32(areas),
         jnp.float32(TICK),
     )
+
+
+def _joined(first: IntentArrays, second: IntentArrays) -> IntentArrays:
+    """The intents of two groups of bots, one after the other. A field one group leaves out (None) is the other's
+    zero value for it: no lean, no aim group, no switch."""
+    fields: dict[str, Any] = {}
+    for name in IntentArrays._fields:
+        a, b = getattr(first, name), getattr(second, name)
+        if a is None and b is None:
+            fields[name] = None
+            continue
+        if a is None:
+            a = jnp.zeros((jnp.shape(first.fire)[0], *jnp.shape(b)[1:]), jnp.asarray(b).dtype)
+        if b is None:
+            b = jnp.zeros((jnp.shape(second.fire)[0], *jnp.shape(a)[1:]), jnp.asarray(a).dtype)
+        fields[name] = jnp.concatenate([jnp.asarray(a), jnp.asarray(b).astype(jnp.asarray(a).dtype)])
+    return IntentArrays(**fields)
 
 
 def _crouched(moved: MotorState, intents: IntentArrays) -> Any:

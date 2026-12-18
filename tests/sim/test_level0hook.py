@@ -16,7 +16,7 @@ import pytest
 
 from mapgen.geometry.collision import load_collision_mesh
 from mapgen.sim import level0env
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.hullfield import GRAVITY, PAD, HullField, build_field
 from mapgen.sim.jaxbullets import BulletHits
@@ -45,7 +45,7 @@ from mapgen.sim.level0io import GAUSSIAN, lookahead_input
 from mapgen.sim.level0order import CHANGED, DRAW_SECONDS, PICKUP_NONE, ROW_WIDTH, Order, order_from_intents, to_intents
 from mapgen.sim.level0orderinput import with_area_move_point
 from mapgen.sim.level0tables import region_hull_field
-from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1EnvError, level1_envs
+from mapgen.sim.level1env import OPPONENT_TEAM, Level0Plug, Level1Config, Level1Env, Level1EnvError, level1_envs
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 from mapgen.sim.rays import RANGE
 from mapgen.sim.regions import Region, RegionSource
@@ -862,3 +862,40 @@ def test_a_bot_lands_at_the_speed_it_fell_to() -> None:
     assert float(placed[0, 2]) == 0.0
     assert float(speed[0]) == 0.0
     assert float(landed[0]) == pytest.approx(math.sqrt(400.0**2 + 2 * GRAVITY * 1.0), rel=1e-5)
+
+
+def _opponent_rows(env: Level1Env) -> np.ndarray[Any, Any]:
+    return np.flatnonzero(np.asarray(env.batch.team) == OPPONENT_TEAM)
+
+
+def _stand_and_look(opponents: str, ticks: int = 6) -> Level1Env:
+    env = Level1Env(
+        _region_map(),
+        _config(1, opponents=opponents, bullet_damage=True),
+        3,
+        explosive_tables=_tables(),
+        level0=Level0Plug(scripted_level0),
+        hull_field=_fixture_field(),
+    )
+    for _ in range(ticks):
+        env.step(no_action_batch(env))
+    return env
+
+
+def test_a_passive_opponent_holds_its_fire_and_a_shooting_one_does_not() -> None:
+    passive, shooting = _stand_and_look("passive"), _stand_and_look("shooting")
+    held = np.asarray(passive.batch.state["fire_hold"])[:, _opponent_rows(passive)]
+    open_ = np.asarray(shooting.batch.state["fire_hold"])[:, _opponent_rows(shooting)]
+    assert held.all()
+    assert not open_.any()
+
+
+def test_a_passive_opponent_with_no_walk_stays_where_it_stands() -> None:
+    env = _stand_and_look("passive", ticks=0)
+    # Off the centre of its area, where a bot that walked to its area's centre would show.
+    env.batch.positions[:, _opponent_rows(env), 1] += 30.0
+    start = np.asarray(env.batch.positions)[:, _opponent_rows(env)].copy()
+    for _ in range(10):
+        env.step(no_action_batch(env))
+    end = np.asarray(env.batch.positions)[:, _opponent_rows(env)]
+    assert np.allclose(end[..., :2], start[..., :2], atol=1e-3)

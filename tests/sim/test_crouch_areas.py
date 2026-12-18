@@ -8,7 +8,8 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.nav import AreaAttribute
-from mapgen.sim.core import AgentSpec, Batch
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.core import Batch
 from mapgen.sim.engagement import Engagement
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix

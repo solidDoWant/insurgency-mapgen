@@ -16,9 +16,9 @@ from mapgen.sim import positionalexam
 from mapgen.sim.curriculum import LEVEL0_POSITIONAL
 from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, IntentArrays, idle_intents, motor_state
 from mapgen.sim.jaxmotor import motor_step as _motor_step
-from mapgen.sim.kinematics import PEEK_OFFSET
 from mapgen.sim.level0env import Level0Config, Observation
 from mapgen.sim.level0orderinput import PRIMITIVE_HOLDS
+from mapgen.sim.motorconstants import PEEK_OFFSET
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 from mapgen.sim.positionalexam import scripted_positional
 from tests.sim.test_positionalexam import _fast_knobs, _training

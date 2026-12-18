@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import EYE_HEIGHT
 from mapgen.sim.guns import Gun

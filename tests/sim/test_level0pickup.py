@@ -8,7 +8,7 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.jaxdrops import FIREARM, FREE, GRENADE, ItemTables, use_pick
 from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT, IntentArrays, idle_intents
 from mapgen.sim.level0hook import Level0Carry, Level0Input, level0_carry, under_order_rules

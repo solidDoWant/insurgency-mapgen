@@ -17,7 +17,7 @@ from typing import Any, Final
 
 import numpy as np
 
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 
 HINT_PERIOD: Final = 30.0  # seconds between two "Total enemies alive" hints
 # The seconds left that the plugin announces: 140 s, 70 s, and every second from 10 s to 0.

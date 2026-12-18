@@ -31,7 +31,9 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.sim import bullet_damage, bullet_hits, settings
-from mapgen.sim.core import TICK, Batch, Bools, Floats
+from mapgen.sim.areageometry import Bools, Floats
+from mapgen.sim.constants import TICK
+from mapgen.sim.core import Batch
 from mapgen.sim.explosive_use import blind_strength
 from mapgen.sim.limits import AIM_ERROR_DEG, AIM_MAX_ERROR_DEG, AIM_TAIL_DF, aim_pitch_at, aim_spread_at
 from mapgen.sim.map import crouch_only

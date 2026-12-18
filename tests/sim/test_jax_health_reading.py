@@ -6,8 +6,9 @@ from typing import Any
 
 import numpy as np
 
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.bullet_damage import HIT_GROUPS
-from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS
 from mapgen.sim.jaxbatch import NO_HIT_AGO, JaxBatch, JaxEngagement
 from mapgen.sim.settings import HealthNoise

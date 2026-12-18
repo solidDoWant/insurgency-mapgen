@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import GONE_OFF, KINDS, PENDING
 from mapgen.sim.fireperception import hearing_range

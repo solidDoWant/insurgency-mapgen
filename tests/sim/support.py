@@ -8,8 +8,9 @@ from typing import Any
 
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.checkpoint import CheckpointRules
-from mapgen.sim.core import AgentSpec, Batch
+from mapgen.sim.core import Batch
 from mapgen.sim.engagement import Engagement
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
 from mapgen.sim.map import SimMap

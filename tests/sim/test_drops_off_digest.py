@@ -8,7 +8,7 @@ from typing import Any
 import jax
 import numpy as np
 
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
@@ -21,10 +21,11 @@ RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty
 # The digests of the same runs before the drops switch was played by any engine path.
 # The contract digest was re-pinned after the contract dropped its ally kit columns and the own kit gained a
 # secondary-weapon block, and again when the utility kind row gained the launcher: each changes the observation,
-# none touches the drops-off run.
+# none touches the drops-off run. Both level-1 digests were re-pinned when every bot of both teams began to move
+# through the motor and to block its enemies: the opponents' positions change, the drops-off rules do not.
 ENGINE_DIGEST = "0c9a0d691bef356138564f20a7f53c407019b1b1212dbbf8fcadd38f1f11f915"
-LEVEL1_DIGEST = "99741554d5bf73e9888b0c06b1562ca68d3f8873f598f801244938d4a0962730"
-LEVEL1_CONTRACT_DIGEST = "219de933aab56454e16157585b9fa8ba639cdafbe7818d4f49dbde61374c0af0"
+LEVEL1_DIGEST = "dc4d1932ea3e2126f9bedac4703661ac27c3de8e105829ad25287c576c642534"
+LEVEL1_CONTRACT_DIGEST = "94cee2bfb3a1d9fe51dcbc68e26c9275aabba5cf36285df892a7f56e624adfb4"
 
 
 def _digest(leaves: list[Any]) -> str:

@@ -10,8 +10,10 @@ from typing import Any
 import numpy as np
 import pytest
 
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.checkpoint import CheckpointRules, capture_seconds
-from mapgen.sim.core import TICK, AgentSpec, Batch, TickHook
+from mapgen.sim.constants import TICK
+from mapgen.sim.core import Batch, TickHook
 from mapgen.sim.engagement import Engagement
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.settings import OWNER_SERVER, ROUND_SERVER, GameSettings, SettingsError, profile
@@ -115,16 +117,18 @@ def test_a_defender_in_the_zone_blocks_the_capture_and_the_round_runs_to_the_tim
     assert result["ended_at"] == pytest.approx(60.0, abs=TICK)
 
 
-def test_the_capture_restarts_when_the_attacker_leaves_the_zone() -> None:
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_the_capture_progress_holds_while_no_attacker_is_in_the_zone(backend: str) -> None:
     def leave_and_return(batch: Batch, sight: object) -> None:
-        # At 20 s the only attacker steps out of the zone for one tick.
+        # At 20 s the only attacker steps out of the zone for 5 s.
         if abs(batch.time - 20.0) < TICK / 2:
             batch.place(np.array([[True, False]]), np.array([[2, 0]]))
-        if abs(batch.time - 20.1) < TICK / 2:
+        if abs(batch.time - 25.0) < TICK / 2:
             batch.place(np.array([[True, False]]), np.array([[3, 0]]))
 
-    batch, rules = _play(_map(("capture_zone",)), _agents(1), hooks=(leave_and_return,))
-    assert _outcome(batch, rules)["ended_at"] == pytest.approx(20.1 + 30.0, abs=2 * TICK)
+    batch, rules = _play(_map(("capture_zone",)), _agents(1), hooks=(leave_and_return,), backend=backend)
+    # 20 s of progress are kept, so the remaining 10 s run after the return: 5 s + 30 s would mean it was lost.
+    assert _outcome(batch, rules)["ended_at"] == pytest.approx(35.0, abs=2 * TICK)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

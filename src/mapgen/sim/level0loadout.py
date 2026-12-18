@@ -164,17 +164,18 @@ def draw(key: jax.Array, batch: int, ammo_count: int) -> tuple[jax.Array, jax.Ar
     return ammo, armour
 
 
-def misread_chance(distance: Any) -> Any:
-    """The chance of reading the target's armour class wrong at `distance` units."""
-    near, far, most = MISREAD_CURVE
+def misread_chance(distance: Any, most: Any = MISREAD_CURVE[2]) -> Any:
+    """The chance of reading the target's armour class wrong at `distance` units; `most` is the chance at the far
+    range (the skill knob `w42.armour_misread`)."""
+    near, far, _ = MISREAD_CURVE
     return most * jnp.clip((distance - near) / (far - near), 0.0, 1.0)
 
 
-def glance(key: jax.Array, armour: Any, distance: Any, in_sight: Any) -> Any:
+def glance(key: jax.Array, armour: Any, distance: Any, in_sight: Any, most: Any = MISREAD_CURVE[2]) -> Any:
     """The class index the learner reads off a target of class `armour` at `distance` units, or `NOT_SEEN` when
     the target is not in sight. `key` is the glance's own key (one per episode and step)."""
     k_wrong, k_which = jax.random.split(jax.random.fold_in(key, _GLANCE_STREAM))
-    wrong = jax.random.uniform(k_wrong) < misread_chance(distance)
+    wrong = jax.random.uniform(k_wrong) < misread_chance(distance, most)
     # One of the two other classes: shift the true class by 1 or 2 places round the ring.
     shift = jax.random.randint(k_which, (), 1, len(ARMOUR_CLASSES), jnp.int32)
     read = jnp.where(wrong, (armour + shift) % len(ARMOUR_CLASSES), armour)

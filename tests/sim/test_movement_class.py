@@ -11,8 +11,8 @@ import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs, movement_of
-from mapgen.sim.core import AgentSpec
 from mapgen.sim.drive import PolicyDriver
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.jaxscripted import JaxTeamPolicy

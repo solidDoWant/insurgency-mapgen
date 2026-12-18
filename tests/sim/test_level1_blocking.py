@@ -14,11 +14,13 @@ from tests.sim.test_level1env import _region_map, _tables
 pytestmark = pytest.mark.xdist_group("heavy-sim-files")
 
 RESPAWNS = 2
+# How far short of contact a blocked bot may stop: one tick of a run (a cut move keeps part of the step).
+CONTACT_SLACK = 17.0
 
 
-def test_two_enemies_on_one_corridor_edge_still_block_with_respawns_on() -> None:
+def test_two_enemies_walking_at_each_other_stop_at_contact_with_respawns_on() -> None:
     config = Level1Config(stage=LEVEL1[RESPAWNS].stage, learners=1, opponents_count=1, rounds=1, episode_seconds=30.0)
-    env = Level1Env(_region_map(), config, 5, explosive_tables=_tables(), block_enemies=True)
+    env = Level1Env(_region_map(), config, 5, explosive_tables=_tables())
     batch = env.batch
     team = batch.team
     mine, theirs = int(np.flatnonzero(team != OPPONENT_TEAM)[0]), int(np.flatnonzero(team == OPPONENT_TEAM)[0])
@@ -31,11 +33,21 @@ def test_two_enemies_on_one_corridor_edge_still_block_with_respawns_on() -> None
     areas = np.zeros((1, len(team)), dtype=np.int64)
     areas[0, mine], areas[0, theirs] = start, goal
     batch.place(mask, areas)
+    # The motor moves every bot from where it stands: stand each on its area's centre.
+    places = np.asarray(batch.state["positions"]).copy()
+    places[0, mine] = next(a.center for a in env.sim_map.areas if a.id == start)
+    places[0, theirs] = next(a.center for a in env.sim_map.areas if a.id == goal)
+    batch.state["positions"] = places
     assert batch.set_route(0, mine, goal)
     assert batch.set_route(0, theirs, start)
-    gaps = []
+    gaps, sides = [], []
+    axis = centers[goal] - centers[start]
     for _ in range(120):
         batch.step()
         p = batch.positions[0]
         gaps.append(float(np.linalg.norm(p[mine, :2] - p[theirs, :2])))
-    assert min(gaps) >= 2 * HULL_HALF_WIDTH
+        sides.append(float(np.dot(p[theirs, :2] - p[mine, :2], axis)))
+    # They meet: the walker stops at the other's hull, never inside it, and does not pass him.
+    assert min(gaps) >= 2 * HULL_HALF_WIDTH - 0.01
+    assert min(gaps) <= 2 * HULL_HALF_WIDTH + CONTACT_SLACK
+    assert min(sides) > 0

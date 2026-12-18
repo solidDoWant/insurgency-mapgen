@@ -13,7 +13,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from mapgen.sim.areafeatures import FEATURES
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.jaxguns import agent_tables, switch_seconds

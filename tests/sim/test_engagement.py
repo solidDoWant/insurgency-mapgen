@@ -6,7 +6,10 @@ import numpy as np
 import pytest
 
 from mapgen.sim import bullet_hits
-from mapgen.sim.core import TICK, AgentSpec, Batch, Bools, Floats
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.areageometry import Bools, Floats
+from mapgen.sim.constants import TICK
+from mapgen.sim.core import Batch
 from mapgen.sim.engagement import Engagement
 from mapgen.sim.guns import GUNS
 from mapgen.sim.limits import AIM_MAX_ERROR_DEG

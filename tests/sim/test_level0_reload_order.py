@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0guns
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxguns import EMPTY, NONE, gun_tick
 from mapgen.sim.level0env import (

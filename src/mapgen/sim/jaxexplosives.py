@@ -17,7 +17,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import turning
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import (
     EYE_HEIGHT,
     FIRE,
