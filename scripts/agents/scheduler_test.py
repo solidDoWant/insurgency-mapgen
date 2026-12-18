@@ -421,6 +421,17 @@ class PlanTest(unittest.TestCase):
         # A ready (non-draft) PR still waits for review instead.
         self.assertEqual(keys(plan_for(snap([issue(1)], [pr(10, 1, check="pending")]), {"sessions": sessions})), [])
 
+    def test_pr_whose_issue_is_closed_starts_no_worker_and_is_named_in_the_plan(self):
+        cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
+        for auto in (False, True):
+            failed = pr(10, 1, check="failure", auto=auto)
+            plan = plan_for(snap([issue(2, status="status:blocked")], [failed]), cfg=cfg)
+            self.assertEqual(keys(plan), [])
+            self.assertIn("PR #10: its issue #1 is closed", plan.notes)
+            self.assertEqual([t for t, _ in plan.skipped], ["PR #10"])
+            # With the issue open the same PR does get a worker.
+            self.assertEqual(keys(plan_for(snap([issue(1)], [failed]), cfg=cfg)), ["worker:1"])
+
     def test_ci_failure_skips_a_worker_waiting_on_an_open_pr(self):
         cfg = s.deep_merge(CFG, {"reviews": False, "arm_auto_merge": True})
         for auto in (False, True):
@@ -2280,6 +2291,35 @@ class SchedulerTest(unittest.TestCase):
         self.sched.cleanup_closed(snap([]))
         self.assertFalse(wt.exists())
         self.assertNotIn("worker:1", self.sched.state["sessions"])
+
+    def test_running_worker_is_stopped_once_its_issue_closes(self):
+        os.environ["FAKE_CLAUDE_MODE"] = "sleep"
+        os.environ["FAKE_CLAUDE_SLEEP"] = "30"
+        self.disable_planner()
+        self.sched.poll()
+        self.assertEqual([r["key"] for r in self.sched.state["running"].values()], ["worker:1"])
+        self.gh.snap = snap([])
+        self.sched.poll()
+        self.sched.poll()  # a second poll must not stop it again
+        self.wait_idle()
+        events = self.events("stop_closed_issue")
+        self.assertEqual([(e["key"], e["issue"]) for e in events], [("worker:1", 1)])
+
+    def test_running_worker_is_kept_while_its_issue_is_open_or_the_snapshot_is_partial(self):
+        os.environ["FAKE_CLAUDE_MODE"] = "sleep"
+        os.environ["FAKE_CLAUDE_SLEEP"] = "30"
+        self.disable_planner()
+        self.sched.poll()
+        partial = snap([])
+        partial.complete = False
+        self.gh.snap = partial
+        self.sched.poll()
+        self.gh.snap = snap([issue(1)])
+        self.sched.poll()
+        self.assertEqual(self.events("stop_closed_issue"), [])
+        for run in self.sched.state["running"].values():
+            os.killpg(run["pid"], s.signal.SIGKILL)
+        self.wait_idle()
 
     def test_failing_fetch_in_sync_main_checkout_is_logged_not_raised(self):
         s.subprocess.run(
