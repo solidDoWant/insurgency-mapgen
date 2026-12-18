@@ -824,7 +824,7 @@ rows:
     value: "one set of functions shared by level 0 and the bullet model. The source of the curve is unchecked."
     implemented_at: [mapgen.sim.jaxmotor.aim_spread_at]
     engine_check: none
-    parity_case: unguarded
+    parity_case: shot_misses_far_off_aim
     used_by: [level0, level1]
     owner: "#2995"
   - id: w33.damage_by_hit_group
