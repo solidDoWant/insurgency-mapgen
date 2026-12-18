@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import functools
 import math
@@ -17,7 +18,7 @@ from mapgen.geometry.collision import load_collision_mesh
 from mapgen.sim import level0env
 from mapgen.sim.core import TICK
 from mapgen.sim.curriculum import LEVEL1
-from mapgen.sim.hullfield import PAD, HullField, build_field
+from mapgen.sim.hullfield import GRAVITY, PAD, HullField, build_field
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxmotor import CROUCH_SECONDS, LEAN_RIGHT, PEEK, IntentArrays, idle_intents
 from mapgen.sim.level0env import Level0Config
@@ -25,6 +26,7 @@ from mapgen.sim.level0hook import (
     LEARNED_ACTION,
     Level0,
     Level0Carry,
+    Level0Hook,
     Level0Input,
     Level0Switches,
     delayed_order,
@@ -787,3 +789,76 @@ def test_the_move_point_of_an_area_order_is_the_area_centre(
     out = with_area_move_point(_area_order(move_to, has_point, 5.0 if has_point else 0.0), center, jnp.asarray(found))
     assert bool(out.has_move_point) is expect_has
     assert float(out.move_point[0]) == expect_x
+
+
+def _hook_and_bots() -> tuple[Level0Hook, dict[str, Any]]:
+    """The level 0 hook of a played level 1 environment, and the state of its first round's learners as the
+    hook's tick sees them."""
+    env = _play(Level0Plug(scripted_level0), ticks=1)
+    hook = env._level0_hook
+    assert hook is not None
+    state = env.batch.hook_state[env.batch.hooks.index(hook)]
+    mine = jax.tree_util.tree_unflatten(hook._tree, [jax.tree.map(lambda x: x[0], state[n]) for n in hook._names])
+    return hook, mine
+
+
+def test_a_bot_that_respawns_mid_fall_starts_on_the_ground_again() -> None:
+    hook, mine = _hook_and_bots()
+    falling = {**mine, "fall_speed": jnp.full_like(mine["fall_speed"], 300.0)}
+    back = hook._renew(falling, mine["respawns"] + 1, jnp.zeros_like(mine["motor"].position))
+    same = hook._renew(falling, mine["respawns"], jnp.zeros_like(mine["motor"].position))
+    assert np.asarray(back["fall_speed"]).tolist() == [0.0] * mine["fall_speed"].shape[0]
+    assert np.asarray(same["fall_speed"]).tolist() == [300.0] * mine["fall_speed"].shape[0]
+
+
+def _fall_from(
+    hook: Level0Hook, mine: dict[str, Any], *, climb_link: Any = None, live: Any = None
+) -> tuple[float, float, float]:
+    """The height, fall speed and landing speed of the first learner after one tick that starts 100 units above
+    the ground it is over (the hull move put its height at 50)."""
+    count = mine["fall_speed"].shape[0]
+    placed, speed, landed = hook._fall(
+        jnp.full(count, 100.0),
+        jnp.zeros(count),
+        jnp.full((count, 3), 50.0),
+        mine,
+        climb_link=jnp.full(count, -1, jnp.int32) if climb_link is None else climb_link,
+        live=jnp.ones(count, jnp.bool_) if live is None else live,
+    )
+    return float(placed[0, 2]), float(speed[0]), float(landed[0])
+
+
+def test_a_bot_over_a_drop_falls_by_gravity_and_other_bots_stay_where_the_move_put_them() -> None:
+    hook, mine = _hook_and_bots()
+    height, speed, _ = _fall_from(hook, mine)
+    assert speed == pytest.approx(GRAVITY * TICK, rel=1e-5)
+    assert height == pytest.approx(100.0 - 0.5 * GRAVITY * TICK**2, rel=1e-5)
+    ladder = jnp.zeros(mine["fall_speed"].shape, jnp.int32)
+    dead = jnp.zeros(mine["fall_speed"].shape, jnp.bool_)
+    on_ladder_before = {**mine, "climb_link": ladder}
+    no_field = copy.copy(hook)
+    no_field.field = None
+    cases = [
+        _fall_from(hook, mine, climb_link=ladder),
+        _fall_from(hook, on_ladder_before),
+        _fall_from(hook, mine, live=dead),
+        _fall_from(no_field, mine),
+    ]
+    assert cases == [(50.0, 0.0, 0.0)] * 4
+
+
+def test_a_bot_lands_at_the_speed_it_fell_to() -> None:
+    hook, mine = _hook_and_bots()
+    count = mine["fall_speed"].shape[0]
+    falling = {**mine, "fall_speed": jnp.full(count, 400.0)}
+    placed, speed, landed = hook._fall(
+        jnp.full(count, 1.0),
+        jnp.zeros(count),
+        jnp.full((count, 3), 1.0),
+        falling,
+        climb_link=jnp.full(count, -1, jnp.int32),
+        live=jnp.ones(count, jnp.bool_),
+    )
+    assert float(placed[0, 2]) == 0.0
+    assert float(speed[0]) == 0.0
+    assert float(landed[0]) == pytest.approx(math.sqrt(400.0**2 + 2 * GRAVITY * 1.0), rel=1e-5)
