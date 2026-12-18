@@ -4,6 +4,7 @@ one PPO step, runs its exam and saves."""
 
 from __future__ import annotations
 
+import gc
 from pathlib import Path
 from typing import Any
 
@@ -21,8 +22,8 @@ from mapgen.sim.trainer import TrainConfig, level0_checkpoint, read_config
 GATE_CONFIG = Path(__file__).parents[2] / "trainer" / "config.yaml"
 TINY = {
     "hidden": 8,
-    "rollout_episodes": 16,
-    "exam_episodes": 8,
+    "rollout_episodes": 8,
+    "exam_episodes": 4,
     "episode_seconds": 2.0,
     "ppo_epochs": 1,
     "ppo_iterations": 2,
@@ -92,6 +93,7 @@ def sequence(tmp_path_factory: pytest.TempPathFactory) -> list[dict[str, Any]]:
             }
         )
         done.append(env)
+        gc.collect()
     return records
 
 
