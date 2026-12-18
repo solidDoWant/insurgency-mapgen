@@ -89,13 +89,14 @@ def yard(top: float = PLATEAU, *, ladder: bool = False, stairs: bool = False, se
         # Step m is m * STEP_RISE high and reaches STEP_RUN further out than step m + 1.
         boxes += [(-200.0, -200.0, 0.0, EDGE - (m - 1) * STEP_RUN, far, m * STEP_RISE) for m in range(1, count)]
     boxes.append((-200.0, -200.0, 0.0, plateau_end, far, top))
-    # Walls around the far corner, where the enemy stands: the sight of a world without the area matrix (level 2's
-    # eye line alone) does not see the learner through them either.
-    corner = (SIDE - 1.5) * SPACING
-    boxes += [
-        (corner - 8.0, corner - 8.0, 0.0, corner, far, top + 100.0),
-        (corner - 8.0, corner - 8.0, 0.0, far, corner, top + 100.0),
-    ]
+    if not sees:
+        # Walls around the far corner, where the enemy stands: the sight of a world without the area matrix (level
+        # 2's eye line alone) does not see the learner through them either.
+        corner = (SIDE - 1.5) * SPACING
+        boxes += [
+            (corner - 8.0, corner - 8.0, 0.0, corner, far, top + 100.0),
+            (corner - 8.0, corner - 8.0, 0.0, far, corner, top + 100.0),
+        ]
     return RegionSource(replace(nav, ray_visibility=nav.visibility), _box_mesh(boxes))
 
 
