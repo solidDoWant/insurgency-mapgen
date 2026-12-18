@@ -86,23 +86,21 @@ def test_the_same_seed_samples_the_same_episode() -> None:
     assert sample_episode(config, 4, 6) == sample_episode(config, 4, 6)
 
 
-def test_a_bot_that_fires_uses_ammo_and_reloads() -> None:
+def test_a_bot_that_fires_uses_ammo_and_does_not_reload_by_itself() -> None:
+    """Level 0's gun has no automatic reload: a bot that fires its clip empty stays empty until it asks to reload."""
     env = _env(MANY, opponents="shooting")
     start = np.asarray(env.observation().ammo)
     assert (start > 0).all()
-    low = np.asarray(env.batch.hook_state[env.batch.hooks.index(env._engagement)]["gun_clip"]).copy()
+    engagement = env.batch.hooks.index(env._engagement)
+    low = np.asarray(env.batch.hook_state[engagement]["gun_clip"]).copy()
     low[:] = 2
-    env.batch.hook_state[env.batch.hooks.index(env._engagement)]["gun_clip"] = low
+    env.batch.hook_state[engagement]["gun_clip"] = low
     spares = np.asarray(env.observation().magazines)
-    seen_empty_or_reload = False
     for _ in range(40):
         env.step(None)
-        obs = env.observation()
-        if (np.asarray(obs.magazines) < spares).any():
-            seen_empty_or_reload = True
-            break
-    assert seen_empty_or_reload
-    assert (np.asarray(env.observation().ammo) != 2).any()
+    assert (np.asarray(env.batch.hook_state[engagement]["gun_clip"]) == 0).any()
+    assert (np.asarray(env.observation().ammo) < 2).any()
+    np.testing.assert_array_equal(np.asarray(env.observation().magazines), spares)
 
 
 def _kill_first_learner(env: Level1Env) -> None:
