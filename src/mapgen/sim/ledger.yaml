@@ -57,7 +57,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#4031"
   - id: stance.eye.stand
     rule: The eye of a standing player is at a fixed height above the feet.
     source: theater
@@ -201,7 +201,7 @@ rows:
     engine_check: tests/sim/test_turning.py::test_a_state_with_a_fraction_gets_the_cap_times_the_fraction
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: move.mantle
     rule: The game has no mantle or vault. A jump clears a ledge of at most 48 units.
     source: not_modelled
@@ -210,7 +210,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: []
-    owner: "#3921"
+    owner: "#50: signed as out"
   - id: view.turn_rate.human
     rule: People turn the view no faster than a cap on each axis. The cap is the 99th percentile of the faster view axis.
     source: human_trace
@@ -237,7 +237,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#2995"
+    owner: "#4029, #2995"
   - id: aim.tracking_lag
     rule: A bot aims at where a moving target was a short time ago.
     source: placeholder
@@ -246,7 +246,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#2995"
+    owner: "#4029, #2995"
   # Sight, visibility and sound.
   - id: sight.fog
     rule: The chance to see a target falls with the fog on the line of sight, and a target at the fog end is never seen. The game's own bots ignore fog.
@@ -256,25 +256,25 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [sight, level0, level1]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: sight.fire_through_smoke
     rule: A fire seen through a smoke cloud on the sight line is seen with a chance that falls with distance.
-    source: placeholder
+    source: model_choice
     value: "0.9 at 400 units or less, 0.5 at 1,000 units or more, a straight line between. It is from one capture at 720p on a night map."
     implemented_at: [mapgen.sim.level1env.smoked_fire_seen_chance]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: sight.flames_block
     rule: Flames between the viewer and a target block the line, as an opaque volume over the burn radius.
-    source: placeholder
+    source: model_choice
     value: "volume 72 units tall (`FLAME_HEIGHT`). The height is not measured."
     implemented_at: [mapgen.sim.firesight.FLAME_HEIGHT]
     engine_check: none
     parity_case: none
     used_by: [sight, level1]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: sight.concealment
     rule: Smoke and foliage hide a target without blocking sight. They widen the position error and make a miss more likely, by the depth of the line inside them.
     source: placeholder
@@ -283,7 +283,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#4026"
   - id: sight.position_noise
     rule: A player's idea of where a seen enemy or a seen shot is has an error that grows with the range. A seen shot's time is also off a little.
     source: placeholder
@@ -292,16 +292,16 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#4026, #4029"
   - id: sight.enemy_memory
     rule: A bot remembers where it last saw an enemy for a limited time, then forgets it.
-    source: placeholder
+    source: model_choice
     value: "30 s"
     implemented_at: [mapgen.sim.sightings.KNOWN_ENEMY_MAX_AGE]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: sight.enemy_fov
     rule: Sight of an enemy has no field of view. If the line is clear, a bot sees an enemy behind it.
     source: not_modelled
@@ -310,7 +310,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#4026"
   - id: sight.darkness
     rule: Darkness and night vision do not change what a bot sees.
     source: not_modelled
@@ -319,16 +319,16 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#50: signed as out"
   - id: sound.landing
     rule: A grenade landing is heard inside a hearing range that depends on its sound level.
-    source: placeholder
+    source: model_choice
     value: "90 dB (`LANDING_DB`) for every landing"
     implemented_at: [mapgen.sim.grenadeperception.LANDING_DB]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: sound.footsteps
     rule: A bot does not hear footsteps.
     source: not_modelled
@@ -337,7 +337,16 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#50: signed as later"
+  - id: sound.voice_lines
+    rule: A character makes sounds through the chat wheel and other triggers (callouts, reload and grenade shouts), and others hear them like other sounds.
+    source: not_modelled
+    value: "no voice line is played and no hearing input carries one"
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4032"
   # Doors, collision and glass.
   - id: door.blocks
     rule: A closed `func_door` and `prop_door_rotating` block players. A Starts-Open `func_door` stands moved along `movedir` by its size.
@@ -356,7 +365,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3925"
+    owner: "#4025, #3925"
   - id: collision.breakable
     rule: A `func_breakable` and `func_breakable_surf` block players until shots break them. Nothing breaks in the simulator, so they stay solid.
     source: measured
@@ -401,7 +410,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#50: signed as later"
   - id: collision.destructible_cover
     rule: Destructible cover does not break.
     source: not_modelled
@@ -410,7 +419,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#50: signed as later"
   # Death, objectives and round flow.
   - id: round.cache_destroy
     rule: An attacker must stay at a cache for a fixed time to destroy it. With no attacker there, the time restarts.
@@ -420,7 +429,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level2]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: round.counterattack
     rule: A counterattack gives the defenders a clock after the point is taken, with its own capture speed.
     source: model_choice
@@ -429,7 +438,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level2]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: round.capture_progress
     rule: A point is captured by the attackers on it, at a speed that rises with their number.
     source: measured
@@ -447,7 +456,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level2]
-    owner: "#3921"
+    owner: "#50: signed as later"
   - id: round.owner_respawn
     rule: The owner plugin respawns defenders from a shared pool of lives, with its own placement retries.
     source: not_modelled
@@ -456,16 +465,16 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level2]
-    owner: "#3921"
+    owner: "#50: signed as later"
   - id: settings.ranges
     rule: Each game setting has a low, a centre and a high value, and the ends of the range are not all tied to a source.
-    source: placeholder
+    source: model_choice
     value: "ends of `SETTING_RANGES` are model choices, except where a stock server value is cited"
     implemented_at: [mapgen.sim.settings.SETTING_RANGES]
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   # Latency and perception.
   - id: latency.order
     rule: An order of level 1 reaches level 0 after a delay.
@@ -475,7 +484,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#4026"
   - id: perception.hit_flash
     rule: A player that is hit sees a full-screen colour flash. It starts within 40 ms, fades in about 0.5 s and is the same size for 5 to 50 damage.
     source: measured
@@ -502,7 +511,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3368"
+    owner: "#3368, #4026"
   - id: perception.team_channels
     rule: A player learns of teammates only through channels, each with its own refresh, delay and noise.
     source: placeholder
@@ -511,7 +520,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#4026"
   - id: w1.fire_cycle
     rule: "A living agent with a round in its clip and no reload under way fires while it holds the trigger. Rounds follow one fire cycle apart, and several can leave in one 0.1 s tick."
     source: placeholder
@@ -520,7 +529,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
-    owner: "#3703"
+    owner: "#4024, #3703"
   - id: w2.fire_modes
     rule: "A weapon fires semi, full or burst. With the fire-mode switch on, level 0 lets the learner choose burst on a weapon that has it. Levels 1 and 2 have no fire mode. The game fires one round per press for a semi-only weapon."
     source: model_choice
@@ -574,7 +583,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3585"
+    owner: "#50: signed as out"
   - id: w7.recoil_view_kick
     rule: "Each round kicks the view up and sideways by a random draw from the weapon's ranges."
     source: theater
@@ -610,7 +619,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#50: signed as later"
   - id: w11.magazines
     rule: "A gun has a clip with a chambered round and a list of carried magazines with the rounds in each."
     source: theater
@@ -628,7 +637,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
-    owner: "#3927"
+    owner: "#4029, #3927"
   - id: w13.reload_time
     rule: "A reload is empty or tactical, each with its own measured time, and the magazine swaps at its end."
     source: placeholder
@@ -637,7 +646,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
-    owner: "#3781"
+    owner: "#4024, #3781"
   - id: w14.reload_start
     rule: "An agent starts a reload by asking for it. In the game, a player with an empty magazine presses reload. Nothing reloads by itself."
     source: model_choice
@@ -664,7 +673,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: w17.racking
     rule: "A gun waits its rack time before its first shot after a spawn, a respawn or a resupply. A switch to an unracked gun waits it too."
     source: measured
@@ -682,7 +691,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1]
-    owner: "#3703"
+    owner: "#4024, #3703"
   - id: w19.draw_after_throw
     rule: "After a throw the gun can fire again only once it is drawn."
     source: placeholder
@@ -691,7 +700,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3703"
+    owner: "#4024, #3703"
   - id: w20.reload_in_sprint
     rule: "A reload pressed in a sprint is dropped and the sprint goes on, unless the game setting allows reload in a sprint."
     source: engine
@@ -709,7 +718,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#4024"
   - id: w22.reload_to_fire_gap
     rule: "After a magazine reload ends, the first shot follows a measured gap later."
     source: placeholder
@@ -718,7 +727,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
-    owner: "#3703"
+    owner: "#4024, #3703"
   - id: w23.launcher_switch
     rule: "A launcher takes a measured time to take out and to put away."
     source: measured
@@ -745,7 +754,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#4033"
   - id: w26.bullet_origin
     rule: "A round leaves from the eye at the stance height, or from the lean offset for a leaning shooter."
     source: measured
@@ -781,16 +790,16 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: w30.kill_rate
     rule: "Level 2 kills by a chance per round. So does level 1 without a level 0 hook. The chance depends on distance, stance and weapon class. There is no hitbox and no health taken by a shot."
-    source: placeholder
+    source: model_choice
     value: "rate = base x stance factors / (1 + (d / half distance)^2). Base rates rifle 0.9, smg 0.8, shotgun 1.2, sniper 0.6. Half distances 1200, 700, 350 and 3000 units. Reaction 0.3 s. All are for calibration to fit."
     implemented_at: [mapgen.sim.settings.EngagementParams, mapgen.sim.jaxmotor.landing_damage]
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]
-    owner: "#3928"
+    owner: "#3928, #50: signed as a model choice"
   - id: w31.bullet_damage_model
     rule: "With `bullet_damage` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group."
     source: model_choice
@@ -853,7 +862,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1]
-    owner: "#3921"
+    owner: "#50: signed as later"
   - id: w38.damage_falloff
     rule: "Damage falls with distance. The `maxrange` key can stop a bullet."
     source: placeholder
@@ -862,7 +871,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
-    owner: "#3928"
+    owner: "#4024, #3928"
   - id: w39.bullet_friendly_fire
     rule: "A round that hits a teammate hurts it."
     source: not_modelled
@@ -871,7 +880,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#50: signed as later"
   - id: w40.target_shoots_back
     rule: "In the level 0 aim stage the target has an unlimited gun that never reloads. Its round lands on an exposed learner."
     source: model_choice
@@ -880,7 +889,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: w41.weapon_draw_noise
     rule: "Each drawn weapon's damage curve and continuous values scale by a factor between 0.9 and 1.1. This is training noise, not a game rule."
     source: model_choice
@@ -889,7 +898,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: w42.armour_misread
     rule: "A player reads an enemy's armour class wrongly with a chance that grows with range."
     source: placeholder
@@ -898,7 +907,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#4029"
   - id: w43.explosive_counts
     rule: "Each agent carries a count per kind of explosive. A use takes one. With none it cannot use one."
     source: model_choice
@@ -907,7 +916,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: w44.throw_area_level
     rule: "A throw needs the throw table to reach the target area. The grenade goes off at the centre of that area after the fuse."
     source: model_choice
@@ -925,7 +934,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1]
-    owner: "#3929"
+    owner: "#4025, #4030, #3929"
   - id: w45.grenade_bounce
     rule: "A grenade bounces and rolls after it touches something, and a bank throw uses it."
     source: not_modelled
@@ -934,7 +943,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1]
-    owner: "#3921"
+    owner: "#4025"
   - id: w46.release_and_fuse
     rule: "A grenade leaves the hand a measured time after the press, and the fuse starts at a measured time. Cooking shortens the flight."
     source: measured
@@ -961,7 +970,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: w49.smoke_grenade
     rule: "A smoke grenade makes a cloud at eye height above the target area for a fixed time."
     source: placeholder
@@ -970,7 +979,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#4025"
   - id: w50.flashbang
     rule: "A flashbang blinds each living agent that sees the blast, by distance and angle. Its blast damages like a frag."
     source: placeholder
@@ -979,7 +988,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#50: signed as later"
   - id: w51.fire_area
     rule: "A molotov or incendiary fire burns for its lifetime. Its radius grows to a full radius, and each tick takes damage times one minus distance over radius."
     source: placeholder
@@ -988,7 +997,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#50: signed as later"
   - id: w52.burning_players
     rule: "A fire hit adds a flame of 7 s to a player. Each flame takes 0.5 health per flame tick, also after leaving the fire. Going prone puts it out."
     source: placeholder
@@ -997,7 +1006,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#50: signed as later"
   - id: w53.grenade_reaction
     rule: "A target runs straight away from a grenade that has lain for the reaction time."
     source: measured
@@ -1015,7 +1024,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3962"
+    owner: "#3962, #50: signed as later"
   - id: w55.launcher_level0
     rule: "In level 0 a launcher is a one-round gun with a cycle of its reload or 1 s and spread from the table. A shot is scored by the hit test."
     source: placeholder
@@ -1024,7 +1033,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3962"
+    owner: "#3962, #50: signed as later"
   - id: w56.cache_by_explosive
     rule: "An attacker's launcher round that stops on the active cache destroys it at once."
     source: placeholder
@@ -1033,7 +1042,7 @@ rows:
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]
-    owner: "#3921"
+    owner: "#4025"
   - id: w57.suppression
     rule: "A round that passes close to a head raises its suppression, which holds and then decays."
     source: measured
@@ -1051,7 +1060,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3921"
+    owner: "#4034"
   - id: w58.suppression_sway
     rule: "Suppression widens a player's sway by its stance."
     source: measured
@@ -1072,13 +1081,13 @@ rows:
     owner: "#3921"
   - id: w60.pickup_search
     rule: "A pickup finds an item by the game's use search: the view ray (96 units) hits its box, or it is within 74 units and 0.82 of the view."
-    source: placeholder
+    source: model_choice
     value: "measured, fits all 54 aim cells. The near range and the box size are fitted, not read."
     implemented_at: [mapgen.sim.jaxdrops.use_pick]
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: w61.pickup_rule
     rule: "A firearm pickup puts the item's gun in hand and drops the held one. The agent has only the rounds in the item. It takes 0.0312 s, stops a reload and blocks fire. A grenade pickup adds one grenade."
     source: measured
@@ -1090,13 +1099,13 @@ rows:
     owner: "#3921"
   - id: w62.item_limit
     rule: "Items never leave the world. A drop with no free slot is lost."
-    source: placeholder
+    source: model_choice
     value: "capacity at least 20. The measurement gives only lower bounds: an item stayed over 120 s and 20 drops all stayed."
     implemented_at: [mapgen.sim.jaxdrops.MIN_ITEM_LIMIT]
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: w63.ordered_pickup
     rule: "In level 0 a bot picks up an item once its order asks for it. The item must be free, the time inside the search limit and the use search must find it. Nothing enters its inventory."
     source: model_choice
@@ -1105,7 +1114,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: w64.resupply
     rule: "An agent in its team's spawn zone gets health and ammunition back once per 15 s. Its grenade counts reset and a pending kit change applies."
     source: engine
@@ -1117,13 +1126,13 @@ rows:
     owner: "#3921"
   - id: w65.class_kits
     rule: "A player carries a class kit. A new gun asked for is held until the next respawn or resupply, then replaces the old one with a full kit."
-    source: placeholder
+    source: model_choice
     value: "stock class kits (22 classes, 25 weapons). The live bot supply budget and the kit-change timing are interim."
     implemented_at: [mapgen.sim.kit_values.load]
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]
-    owner: "#3921"
+    owner: "#50: signed as a model choice"
   - id: w66.weapon_draw_and_vector
     rule: "Each level 0 episode draws a weapon and an armour class, and the network sees the gun as a stat vector."
     source: placeholder
@@ -1132,7 +1141,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3703"
+    owner: "#4024, #3703"
   - id: gun.sights_up
     rule: "Sights up is an action: it takes time to raise, slows movement and changes spread and recoil."
     source: not_modelled
@@ -1141,7 +1150,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#50: signed as later"
   - id: damage.bot_scale
     rule: "The game scales damage taken by bots by 0.25."
     source: not_modelled
@@ -1150,7 +1159,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#4029"
   - id: damage.wounds_revive
     rule: "A player can be wounded, can die at once by a fatal chance, and a medic can revive it."
     source: not_modelled
@@ -1159,7 +1168,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#4036, #50: signed as later"
   - id: armour.blasts
     rule: "Armour can change damage from a blast."
     source: not_modelled
@@ -1168,7 +1177,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#4034"
   - id: gun.melee
     rule: "A player can attack with a knife or a bayonet."
     source: not_modelled
@@ -1177,7 +1186,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#4028"
   - id: gun.jams
     rule: "A gun can jam."
     source: not_modelled
@@ -1186,7 +1195,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#50: signed as out"
   - id: gun.bipod
     rule: "A bipod changes recoil and spread."
     source: not_modelled
@@ -1195,7 +1204,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#4027"
   - id: resupply.ammo_caches
     rule: "An ammo cache and a supply gain give ammunition near the cache. An ammo pickup also gives it."
     source: not_modelled
@@ -1204,4 +1213,4 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#3921"
+    owner: "#50: signed as out"

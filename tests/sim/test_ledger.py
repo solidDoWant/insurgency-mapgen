@@ -113,3 +113,8 @@ def test_the_page_lists_the_rows_that_have_no_engine_check_and_the_guard_disagre
 def test_the_measured_rows_of_level_zero_that_the_golden_file_covers_have_an_engine_check() -> None:
     checked = {str(r["id"]) for r in ledger.load() if r["engine_check"] != "none"}
     assert {"stance.eye.change", "stance.lean.time", "stance.slide", "w17.racking", "w57.suppression"} <= checked
+
+
+def test_every_row_that_needs_an_owner_names_the_decision_or_the_issue_that_settles_it() -> None:
+    unsigned = [str(r["id"]) for r in ledger.load() if r["source"] in ledger.NEEDS_OWNER and r["owner"] == "#3921"]
+    assert unsigned == []
