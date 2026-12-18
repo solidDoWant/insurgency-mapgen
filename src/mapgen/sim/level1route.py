@@ -25,7 +25,7 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.explosives import ExplosiveTables, build_tables
-from mapgen.sim.hullfield import PAD, HullField, build_field
+from mapgen.sim.hullfield import CELL, PAD, HullField, build_field
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1EnvError, Level1Episode
 from mapgen.sim.level1exam import (
     PolicyFactory,
@@ -87,18 +87,22 @@ def ledge_map(height: float) -> SimMap:
 
 
 def ledge_field(height: float) -> HullField:
-    """The hull field of `ledge_map(height)`: each area is a solid block whose top is its floor, so a bot that
-    walks off the ledge falls and lands as in level 0, and the walk round steps down from block to block."""
-    sim = ledge_map(height)
-    boxes = np.array(
-        [
-            (a.corners[0][0], a.corners[0][1], -BLOCK_DEPTH, a.corners[2][0], a.corners[2][1], a.center[2])
-            for a in sim.areas
-        ],
-        np.float64,
-    )
+    """The hull field of `ledge_map(height)`: a floor of solid blocks, one per field cell. The walk round
+    descends in steps lower than a bot's step height by the angle round the middle of the square, so each area's
+    centre sits at its nav height, and only the edge from the ledge to the goal is a cliff of the full height,
+    which a bot falls down as in level 0."""
+    side = 2 * SIDE
+    count = round(side / CELL)
+    lo = (np.arange(count) * CELL)[:, None].repeat(count, axis=1)
+    x0, y0 = lo, lo.T
+    cx, cy = x0 + CELL / 2 - SIDE, y0 + CELL / 2 - SIDE
+    # The angle round the middle from the ledge's centre (0) by the detour (90 and 180) to the goal's centre (270).
+    turned = (np.degrees(np.arctan2(cy, cx)) + 135.0) % 360.0
+    turned = np.where(turned > 315.0, turned - 360.0, turned)
+    top = height * np.clip(1.0 - turned / 270.0, 0.0, 1.0)
+    boxes = np.stack([x0, y0, np.full_like(x0, -BLOCK_DEPTH), x0 + CELL, y0 + CELL, top], axis=-1).reshape(-1, 6)
     mesh = mesh_with_cover(CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)), boxes)
-    box = np.array([boxes[:, 0].min() - PAD, boxes[:, 1].min() - PAD, boxes[:, 3].max() + PAD, boxes[:, 4].max() + PAD])
+    box = np.array([-PAD, -PAD, side + PAD, side + PAD])
     return build_field(mesh, box, (-BLOCK_DEPTH - PAD, height + PAD * 4))
 
 
