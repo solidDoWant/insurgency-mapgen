@@ -42,6 +42,8 @@ ATTACK, DEFEND = 2, 3
 START: Final = 1
 DETOUR: Final = (2, 3)
 GOAL: Final = 4
+# Where the opponent holds: a side area off the ledge, on neither the detour nor the drop.
+ASIDE: Final = 5
 # The height of the ledge in each case: 150 units costs no health, 250 units costs about 45.
 SAFE_HEIGHT: Final = 150.0
 DAMAGING_HEIGHT: Final = 250.0
@@ -64,10 +66,17 @@ def _area(ident: int, x: float, y: float, z: float) -> SimArea:
 
 def ledge_map(height: float) -> SimMap:
     """Areas 1 to 4 round a square: 1 on a ledge `height` units above 4, a one-way drop edge from 1 to 4, and a
-    walk round by 2 and 3 on the slope between. Nobody sees anybody, so a fall is the only damage."""
-    places = {1: (0.0, 0.0, height), 2: (SIDE, 0.0, height * 2 / 3), 3: (SIDE, SIDE, height / 3), 4: (0.0, SIDE, 0.0)}
+    walk round by 2 and 3 on the slope between. Area 5 lies beside the ledge, at its height, and joins area 1 only:
+    the opponent holds it, off both ways. Nobody sees anybody, so a fall is the only damage."""
+    places = {
+        1: (0.0, 0.0, height),
+        2: (SIDE, 0.0, height * 2 / 3),
+        3: (SIDE, SIDE, height / 3),
+        4: (0.0, SIDE, 0.0),
+        ASIDE: (0.0, -SIDE, height),
+    }
     areas = tuple(_area(i, *places[i]) for i in sorted(places))
-    pairs = [(1, 2), (2, 3), (3, 4)]
+    pairs = [(1, 2), (2, 3), (3, 4), (START, ASIDE)]
     walks = [SimEdge(a, b, SIDE, STEP_SECONDS, "walk") for a, b in pairs]
     walks += [SimEdge(b, a, SIDE, STEP_SECONDS, "walk") for a, b in pairs]
     edges = (*walks, SimEdge(START, GOAL, SIDE, STEP_SECONDS, "drop"))
@@ -93,8 +102,8 @@ def ledge_field(height: float) -> HullField:
     height, which a bot falls down as in level 0."""
     side = 2 * SIDE
     count = round(side / CELL)
-    lo = (np.arange(count) * CELL)[:, None].repeat(count, axis=1)
-    x0, y0 = lo, lo.T
+    # The field also reaches one area south of the ledge, where area 5 lies on a floor of the ledge's height.
+    x0, y0 = np.meshgrid(np.arange(count) * CELL, np.arange(count + round(SIDE / CELL)) * CELL - SIDE, indexing="ij")
     cx, cy = x0 + CELL / 2 - SIDE, y0 + CELL / 2 - SIDE
     # The angle round the middle from the ledge's centre (0) by the detour's centres (90 and 180). The floor
     # reaches the goal's height where the detour meets the goal (225), so a bot that falls past the goal's centre
@@ -102,9 +111,10 @@ def ledge_field(height: float) -> HullField:
     turned = (np.degrees(np.arctan2(cy, cx)) + 135.0) % 360.0
     turned = np.where(turned > 315.0, turned - 360.0, turned)
     top = height * np.interp(turned, (0.0, 90.0, 180.0, 225.0), (1.0, 2 / 3, 1 / 3, 0.0))
+    top = np.where(y0 < 0.0, height, top)
     boxes = np.stack([x0, y0, np.full_like(x0, -BLOCK_DEPTH), x0 + CELL, y0 + CELL, top], axis=-1).reshape(-1, 6)
     mesh = mesh_with_cover(CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)), boxes)
-    box = np.array([-PAD, -PAD, side + PAD, side + PAD])
+    box = np.array([-PAD, -SIDE - PAD, side + PAD, side + PAD])
     return build_field(mesh, box, (-BLOCK_DEPTH - PAD, height + PAD * 4))
 
 
@@ -141,10 +151,14 @@ def play_case(
         explosive_tables=_tables(config, sim_map),
         hull_field=ledge_field(height),
     )
-    tasks = (task, Task("hold", START, 0.0))
+    tasks = (task, Task("hold", ASIDE, 0.0))
     give_orders(env, tasks, seed)
     own, enemy = policy(env, tasks[0]), scripted_benchmark(env, tasks[1])
     members = np.asarray(env.batch.team) == LEARNER_TEAM
+    # The opponent starts where it holds, so its order crosses neither way and it never meets the learner.
+    env.batch.place(
+        np.broadcast_to(~members, (config.rounds, members.size)), np.full((config.rounds, members.size), ASIDE)
+    )
     start = np.asarray(env.batch.state["health"])[:, members].sum(axis=1)
     # Bots start in areas the seed draws; only the rounds where the learner starts on the ledge are a choice.
     on_ledge = (np.asarray(env.batch.area_ids)[:, members] == START).any(axis=1)
