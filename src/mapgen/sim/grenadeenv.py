@@ -41,12 +41,12 @@ import numpy.typing as npt
 from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import GRAVITY
+from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.curriculum import THROW_GEOMETRIES, THROW_GRENADES
 from mapgen.sim.explosives import LAND_HEIGHT, explosive_facts, throw_speed
 from mapgen.sim.grenade_reaction import REACTION_SECONDS
 from mapgen.sim.level0env import Level0Config
-from mapgen.sim.map import EYE_HEIGHT
 from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.regions import Region
 

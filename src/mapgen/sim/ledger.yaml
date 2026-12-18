@@ -69,13 +69,13 @@ rows:
     owner: "#4031"
   - id: stance.eye.stand
     rule: The eye of a standing player is at a fixed height above the feet.
-    source: theater
-    value: "64 units"
-    implemented_at: [mapgen.sim.jaxmotor.STAND_EYE_HEIGHT]
-    engine_check: none
+    source: measured
+    value: "69 units"
+    implemented_at: [mapgen.model.spawnsafety.EYE_HEIGHT]
+    engine_check: tests/sim/test_ladder_fire.py::test_a_standing_eye_is_69_above_the_feet_in_every_model
     parity_case: none
     used_by: [sight, level0]
-    owner: "#50"
+    owner: "#3922"
   - id: stance.eye.crouch
     rule: The eye of a crouched player, and of a player in a slide, is at the measured crouch height.
     source: measured
@@ -187,9 +187,9 @@ rows:
   - id: ladder.fire
     rule: A player on a ladder cannot fire.
     source: measured
-    value: "cannot fire, but the simulator allows it (`CAN_SHOOT` is true)"
-    implemented_at: [mapgen.sim.ladders.CAN_SHOOT]
-    engine_check: none
+    value: "cannot fire (`ladder.up.fires` is false in the golden file)"
+    implemented_at: [mapgen.sim.jaxmotor.motor_step]
+    engine_check: tests/sim/test_ladder_fire.py::test_a_motor_on_a_ladder_fires_no_round_and_off_it_fires
     parity_case: none
     used_by: [level0]
     owner: "#3922"

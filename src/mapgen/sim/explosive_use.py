@@ -62,6 +62,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import numpy as np
 
+from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import limits, settings, turning
 from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
@@ -102,7 +103,6 @@ DEFAULT_SMOKE_SECONDS: Final = 60.0
 DEFAULT_SMOKE_RADIUS: Final = 270.0
 DEFAULT_LAUNCHER_RANGE: Final = float(MAX_RANGE)
 # Height of a standing player's eye over the surface its sight starts from.
-EYE_HEIGHT: Final = 64.0
 # A command's state: not yet due; refused, or spent with no effect; used and waiting for its fuse; gone off.
 WAITING, NOTHING, PENDING, GONE_OFF = -1, 0, 1, 2
 

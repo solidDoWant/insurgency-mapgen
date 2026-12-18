@@ -97,7 +97,7 @@ def test_lint_solver_and_validation_cast_the_same_pairs_and_heights(monkeypatch:
 
 
 def test_rays_use_standing_zone_top_and_crouched_eyes_at_both_ends() -> None:
-    assert EYE_HEIGHTS == (64, 128, 46)
+    assert EYE_HEIGHTS == (69, 128, 46)
     rays = zone_rays([(0, 0, 0)], [(10, 0, 0)])
     assert sorted((a[2], b[2]) for a, b in rays) == sorted((a, b) for a in EYE_HEIGHTS for b in EYE_HEIGHTS)
 

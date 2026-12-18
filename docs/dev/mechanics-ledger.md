@@ -15,7 +15,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `move.speed.side_back` | A step to the side or backward is slower than a step forward, by a fraction of the speed. | measured | theater side 0.60 and back 0.65. The engine measured a different pair. | `mapgen.sim.jaxmotor.limit_speed` | none | none | `movement`, `level0` | #3923 |
 | `move.stuck_recovery` | A scripted bot that is stuck jumps and steps half aside. Each recovery goes to the other side. A learned level 0 has no such rule. | engine | Stuck is under 20 units/s for 1.0 s. Recovery lasts 0.5 s. The values are `STUCK_SPEED`, `STUCK_SECONDS` and `RECOVER_SECONDS` of `mapgen.build.puppet_level0`, from `GuardStuck` and `Sidestep` of the plugin's `mapgen_drive.inc`. The simulator has no jump, so it plays the step aside only. | `mapgen.sim.stuckguard.guard_step` | tests/sim/test_stuckguard.py::test_the_stuck_start_jump_side_and_end_follow_the_plugins_guard | none | `level0` | #3993 |
 | `move.weight` | Kit weight changes acceleration and friction a little. | placeholder | weight tables of the theater, played only behind the `weight_motion` switch, which is off | none | none | none | `level0` | #4031 |
-| `stance.eye.stand` | The eye of a standing player is at a fixed height above the feet. | theater | 64 units | `mapgen.sim.jaxmotor.STAND_EYE_HEIGHT` | none | none | `sight`, `level0` | #50 |
+| `stance.eye.stand` | The eye of a standing player is at a fixed height above the feet. | measured | 69 units | `mapgen.model.spawnsafety.EYE_HEIGHT` | tests/sim/test_ladder_fire.py::test_a_standing_eye_is_69_above_the_feet_in_every_model | none | `sight`, `level0` | #3922 |
 | `stance.eye.crouch` | The eye of a crouched player, and of a player in a slide, is at the measured crouch height. | measured | 44 units | `mapgen.sim.jaxmotor.CROUCH_EYE_HEIGHT` | tests/sim/test_ladder_values.py::test_crouch_eye_height_is_the_measured_one | none | `sight`, `level0` | #50 |
 | `stance.eye.change` | The eye moves between the standing and the crouched height in the measured number of ticks. | measured | ticks from `engine_golden.json` at 64 ticks/s | `mapgen.sim.jaxmotor.next_eye` | tests/sim/test_engine_value_checks.py::test_the_eye_takes_the_measured_ticks_to_lower_and_to_rise | none | `sight`, `level0` | #50 |
 | `stance.lean.offset` | A lean moves the shot start and the head box by the measured offsets, by stance. | measured | shot start 14 left and 27 right standing | `mapgen.sim.jaxmotor.lean_shot_offset` | none | none | `level0` | #50 |
@@ -28,7 +28,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `ladder.mount_dismount` | Getting on and off a ladder takes the measured time, by direction. | measured | mount 0.312 s up, 0.718 s down, dismount 0.281 s up, 0 s down | `mapgen.sim.level0env.ladder_steps`, `mapgen.sim.jaxbatch.JaxPolicies._walk` | tests/sim/test_ladder_values.py::test_a_climb_waits_for_the_measured_mount_time | ladder_climb_steps | `movement`, `level0`, `level2` | #3865 |
 | `ladder.mount_angle` | If a standing player on the ground faces the ladder within 60 degrees, it can mount the ladder. Otherwise it cannot. | engine | ladder_mountdot 0.5 | `mapgen.sim.level0env.MOUNT_COSINE` | none | none | `movement`, `level0` | #50 |
 | `ladder.eye_height` | The eye of a player on a ladder is 69 units above the feet for the whole climb. | measured | 69 units, but the simulator reads the stance eye height instead | `mapgen.sim.jaxmotor.next_eye` | none | none | `sight`, `level0` | #3922 |
-| `ladder.fire` | A player on a ladder cannot fire. | measured | cannot fire, but the simulator allows it (`CAN_SHOOT` is true) | `mapgen.sim.ladders.CAN_SHOOT` | none | none | `level0` | #3922 |
+| `ladder.fire` | A player on a ladder cannot fire. | measured | cannot fire (`ladder.up.fires` is false in the golden file) | `mapgen.sim.jaxmotor.motor_step` | tests/sim/test_ladder_fire.py::test_a_motor_on_a_ladder_fires_no_round_and_off_it_fires | none | `level0` | #3922 |
 | `view.pitch_clamp` | The game keeps the view pitch within 89 degrees up or down and wraps the yaw. | engine | +-89 degrees | `mapgen.sim.jaxmotor.clamp_view` | none | none | `level0` | #50 |
 | `view.turn_limit` | The view turns at most a cap times a theater fraction per second, by state (sprint, lean, crawl). | model_choice | cap 180 degrees/s times the theater fraction (sprint 0.85, lean 0.95, crawl 0.5) | `mapgen.sim.jaxmotor.view_limit` | tests/sim/test_turning.py::test_a_state_with_a_fraction_gets_the_cap_times_the_fraction | none | `level0` | #50: signed as a model choice |
 | `move.mantle` | The game has no mantle or vault. A jump clears a ledge of at most 48 units. | not_modelled | standing jump apex 49.75 units, highest ledge 48 units | none | none | none | none | #50: signed as out |
@@ -146,13 +146,12 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Measured, not checked
 
-27 rows come from the engine or a measurement and have no engine check:
+26 rows come from the engine or a measurement and have no engine check:
 
 - `move.speed.side_back`
 - `stance.lean.offset`
 - `ladder.mount_angle`
 - `ladder.eye_height`
-- `ladder.fire`
 - `view.pitch_clamp`
 - `door.blocks`
 - `door.times`

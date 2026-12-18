@@ -85,9 +85,9 @@ def test_the_two_reported_sight_lines_are_both_gone_after_solving() -> None:
     spec = _spec(two_ray_data())
     assert [f.message for f in sightline_findings(spec)] == [
         "in stage s2 the capture zone and the defenders spawn zone see each other: "
-        "the ray from (2544, -328, 64) to (1648, -1328, 64) is not blocked",
+        "the ray from (2544, -328, 69) to (1648, -1328, 69) is not blocked",
         "in stage s3 the capture zone and the attackers spawn zone see each other: "
-        "the ray from (2584, 1776, 64) to (1824, 1344, 64) is not blocked",
+        "the ray from (2584, 1776, 69) to (1824, 1344, 69) is not blocked",
     ]
     fixed, _ = solve(spec)
     assert sightline_findings(fixed) == []

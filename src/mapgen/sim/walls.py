@@ -14,7 +14,8 @@ import numpy as np
 import trimesh
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim.map import EYE_HEIGHT, SimArea
+from mapgen.model.spawnsafety import EYE_HEIGHT
+from mapgen.sim.map import SimArea
 from mapgen.sim.regions import Region, area_bounds
 
 # How far beyond the rectangle of the areas the slice reaches, in Hammer units.

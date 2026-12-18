@@ -1,7 +1,8 @@
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim.map import EYE_HEIGHT, SimArea
+from mapgen.model.spawnsafety import EYE_HEIGHT
+from mapgen.sim.map import SimArea
 from mapgen.sim.regions import Region
 from mapgen.sim.walls import eye_levels, outside_areas, wall_slices
 

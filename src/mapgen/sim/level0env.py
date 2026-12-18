@@ -47,6 +47,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.model.navgraph import JUMP_HEIGHT, LADDER_SPEED
+from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import (
     bullet_damage,
     bullet_hits,
@@ -95,7 +96,7 @@ from mapgen.sim.level0tables import (
     map_tables,
 )
 from mapgen.sim.limits import RUN_SPEED
-from mapgen.sim.map import EYE_HEIGHT, LADDER_REACH
+from mapgen.sim.map import LADDER_REACH
 from mapgen.sim.micromaps import JITTER, LADDER_SIZES, SPACING, MicroMap, micro_maps, split
 from mapgen.sim.movement import WALK_SPEED
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES
@@ -2626,6 +2627,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         hits=model,
         # An ordered peek holds for the order's hold; without orders it holds for the motor's default.
         peek_hold=None if state.order is None else resolved_order(state)[0].primitive_hold,
+        climbing=False if state.climb_link is None else state.climb_link[LEARNER] >= 0,
         **lowering,
     )._replace(tracking_lag=before.tracking_lag, ground_speed=None, motion=None)
     target_hits = None

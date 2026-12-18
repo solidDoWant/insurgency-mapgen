@@ -101,7 +101,7 @@ def hit_trace(victim_team: int, pitch: float = 0.0) -> HumanTrace:
             "type": "shot",
             "player": ME,
             "weapon": "weapon_m4a1",
-            "origin": [0, 0, 64],
+            "origin": [0, 0, 69],
             "dir": [0, 0],
             "spread": 0.1,
         },
@@ -121,9 +121,9 @@ def hit_trace(victim_team: int, pitch: float = 0.0) -> HumanTrace:
 def test_aim_error_is_the_angle_from_the_view_to_the_chest() -> None:
     result = measure([hit_trace(3)])
     error = result["measured"]["rifle"]["aim_error_near"]
-    # Eye (0, 0, 64), chest (300, 30, 48): cos = 300 / sqrt(300^2 + 30^2 + 16^2) -> 6.4722 degrees.
+    # Eye (0, 0, 69), chest (300, 30, 51.75): cos = 300 / sqrt(300^2 + 30^2 + 17.25^2) -> 6.5801 degrees.
     assert error["n"] == 1
-    assert error["p50"] == pytest.approx(6.4722, abs=0.01)
+    assert error["p50"] == pytest.approx(6.5801, abs=0.01)
 
 
 def test_aim_error_ignores_hits_on_a_teammate() -> None:
@@ -140,7 +140,7 @@ def test_aim_error_far_is_kept_apart() -> None:
             "type": "shot",
             "player": ME,
             "weapon": "weapon_m4a1",
-            "origin": [0, 0, 64],
+            "origin": [0, 0, 69],
             "dir": [0, 0],
             "spread": 0.1,
         },
@@ -311,7 +311,7 @@ def flick_trace(shot_time: float, shot_weapon: str = "weapon_m4a1", damage_weapo
             "type": "shot",
             "player": ME,
             "weapon": shot_weapon,
-            "origin": [0, 0, 48],
+            "origin": [0, 0, 51.75],
             "dir": [0, 0],
             "spread": 0.1,
         },
@@ -335,7 +335,7 @@ def test_aim_error_is_interpolated_to_the_shot_time() -> None:
 
 
 def test_aim_error_uses_the_origin_of_the_shot() -> None:
-    # The chest is at z = 48; an origin at z = 48 sees it level, so only the yaw offset remains.
+    # The chest is at z = 51.75; an origin at z = 51.75 sees it level, so only the yaw offset remains.
     result = measure([flick_trace(2.0625)])
     assert result["measured"]["rifle"]["aim_error_near"]["p50"] == pytest.approx(0.0, abs=0.01)
 
@@ -353,7 +353,7 @@ def test_a_burst_counts_only_the_shot_that_hit() -> None:
             "type": "shot",
             "player": ME,
             "weapon": "weapon_m4a1",
-            "origin": [0, 0, 48],
+            "origin": [0, 0, 51.75],
             "dir": [0, 0],
             "spread": 0.1,
         }
@@ -426,7 +426,7 @@ def test_damage_before_a_shot_does_not_pair_with_it() -> None:
             "type": "shot",
             "player": ME,
             "weapon": "weapon_m4a1",
-            "origin": [0, 0, 48],
+            "origin": [0, 0, 51.75],
             "dir": [0, 0],
             "spread": 0.1,
         },
@@ -457,7 +457,7 @@ def test_aim_error_interpolates_the_view_across_the_yaw_seam() -> None:
             "type": "shot",
             "player": ME,
             "weapon": "weapon_m4a1",
-            "origin": [0, 0, 48],
+            "origin": [0, 0, 51.75],
             "dir": [0, 0],
             "spread": 0.1,
         },
@@ -676,7 +676,7 @@ def shot_event(t: float = 2.0, direction: tuple[float, float] = (0.0, 0.0)) -> d
         "type": "shot",
         "player": ME,
         "weapon": "weapon_m4a1",
-        "origin": [0, 0, 64],
+        "origin": [0, 0, 69],
         "dir": list(direction),
         "spread": 0.1,
     }
@@ -690,12 +690,12 @@ def miss_trace(foes: list[tuple[str, int, float, float]], direction: tuple[float
 
 
 def test_a_shot_that_hits_nothing_still_gives_its_miss_in_units() -> None:
-    # Eye (0, 0, 64), chest (300, 30, 48), bullet along +x: 30 units to the side, 16 units below the line.
+    # Eye (0, 0, 69), chest (300, 30, 51.75), bullet along +x: 30 units to the side, 17.25 units below the line.
     result = measure([miss_trace([(FOE, 3, 300, 30)])])
     rifle = result["measured"]["rifle"]
     assert rifle["shot_side_c10_near"]["n"] == 1
     assert rifle["shot_side_c10_near"]["p50"] == pytest.approx(30.0, abs=1e-3)
-    assert rifle["shot_up_c10_near"]["p50"] == pytest.approx(-16.0, abs=1e-3)
+    assert rifle["shot_up_c10_near"]["p50"] == pytest.approx(-17.25, abs=1e-3)
     assert "hit_side_c10_near" not in rifle
 
 

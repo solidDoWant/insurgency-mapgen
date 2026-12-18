@@ -41,6 +41,7 @@ from typing import Any, Final, NamedTuple
 import jax
 import jax.numpy as jnp
 
+from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import jaxcache, settings, turning, weightmotion
 from mapgen.sim.flash import GOLDEN_FILE
 from mapgen.sim.jaxguns import BODY_RADIUS
@@ -139,7 +140,7 @@ LEAN_SPEED: Final = ENGINE_TICKS_PER_SECOND / LEAN_TICKS
 LEAN_LEFT, LEAN_NONE, LEAN_RIGHT = -1, 0, 1
 # The eye above the origin standing and crouched (`mapgen.sim.map.EYE_HEIGHT` and `mapgen.model.exposure.
 # CROUCH_EYE_HEIGHT`).
-STAND_EYE_HEIGHT: Final = 64.0
+STAND_EYE_HEIGHT: Final = EYE_HEIGHT
 CROUCH_EYE_HEIGHT: Final = 44.0
 
 
@@ -677,12 +678,15 @@ def motor_step(  # noqa: PLR0915, PLR0917
     hits: HitModel | None = None,
     peek_hold: Any = None,
     pellet_punch: Any = None,
+    climbing: Any = False,
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
 
     With `pellet_punch` (P x 2: the yaw and pitch turn of each pellet slot of a `hits` model with pellets) the round
     is P pellets, each leaving by its own turn; `hits.pellet_mask` says which slots the weapon fires. The round
     is on target when any fired pellet is, and its damage is the sum of the pellets' damage.
+
+    A bot with `climbing` set is on a ladder and fires no round, as in the game.
 
     A peek holds its spot for `peek_hold` seconds (`PEEK_HOLD` when None).
 
@@ -835,7 +839,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
             landed = pellet_sum(each, hits.pellet_mask)
         # With a hit model, a round hits when it lands on a silhouette cell, the same shape that pays the damage.
         on_target = turning & (landed[0] >= 0)
-        shooting = intent.fire & ~sliding & (kind != AIM_NONE)
+        shooting = intent.fire & ~sliding & ~jnp.asarray(climbing, jnp.bool_) & (kind != AIM_NONE)
         landing = jnp.where(shooting, landed, jnp.array([float(-1), 0.0]))
     lean, lean_offsets = None, None
     if state.lean is not None:
@@ -868,7 +872,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
         primitive_since=since,
         primitive_hold=hold,
         origin=origin,
-        fired=intent.fire & on_target & ~sliding & can_fire,
+        fired=intent.fire & on_target & ~sliding & ~jnp.asarray(climbing, jnp.bool_) & can_fire,
         track_times=track_times,
         track_points=track_points,
         reaction_time=state.reaction_time,

@@ -1,6 +1,6 @@
 """Low cover for the level-0 exam maps: a short wall in a corner of an area of a stock-map region.
 
-The wall is `COVER_HEIGHT` units high: above a crouched eye (44 units) and below a standing one (64), so a bot
+The wall is `COVER_HEIGHT` units high: above a crouched eye (44 units) and below a standing one (69), so a bot
 crouched behind it is out of a standing eye's sight and a standing bot is not. It is added to the triangles the
 hull field is built from, so the hull moves, the routes and the sight lines all see it, and to the mesh the
 region's sight tables are cast through (`covered_sight`).

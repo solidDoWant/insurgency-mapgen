@@ -2,7 +2,7 @@
 
 The mount and dismount times are measured in the game for each direction; a test ties them to the golden
 values in `tests/fixtures/engine_golden.json`. The climb speed is `mapgen.model.navgraph.LADDER_SPEED`.
-`CAN_SHOOT` is still the simulator's own choice, not a measured value.
+A player on a ladder cannot fire (measured: `engine_golden.json`, `ladder.up.fires`), so there is no constant for it.
 """
 
 from __future__ import annotations
@@ -16,6 +16,3 @@ MOUNT_DOWN_SECONDS: Final = 0.718
 # Seconds a player needs to get off a ladder, after the climb ends: going up, going down.
 DISMOUNT_UP_SECONDS: Final = 0.281
 DISMOUNT_DOWN_SECONDS: Final = 0.0
-
-# Whether a player on a ladder can fire.
-CAN_SHOOT: Final = True

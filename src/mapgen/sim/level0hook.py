@@ -718,9 +718,9 @@ class Level0Hook:
         present = core["alive"] & ~core["round_over"]
         keys = jax.random.split(key, p.shape[0])
         wall = self._wall_ahead(motors)
-        moved = jax.vmap(lambda m, i, w, h, k, a: motor_step(m, i, now, TICK, positions, present, w, h, k, a))(
-            motors, intents, walk_to, has_walk, keys, wall
-        )
+        moved = jax.vmap(
+            lambda m, i, w, h, k, a, c: motor_step(m, i, now, TICK, positions, present, w, h, k, a, climbing=c)
+        )(motors, intents, walk_to, has_walk, keys, wall, mine["climb_link"] >= 0)
         live = present[p]
         target = jnp.where(live[:, None], moved.position, positions[p])
         crouched = _crouched(moved, intents)
@@ -751,7 +751,7 @@ class Level0Hook:
         lowered = jnp.zeros(p.shape[0], jnp.bool_)
         if moved.weapon_ready_at is not None:
             lowered = moved.weapon_ready_at > now + jnp.float32(TICK)
-        hold = jnp.zeros(core["alive"].shape, jnp.bool_).at[p].set(~intents.fire | lowered)
+        hold = jnp.zeros(core["alive"].shape, jnp.bool_).at[p].set(~intents.fire | lowered | (climb_link >= 0))
         shot, head = jax.vmap(leaned_points)(moved)
         head_from = positions.at[p].set(head)
         view = core["view"].at[p].set(jnp.stack([moved.yaw, moved.pitch], axis=-1))

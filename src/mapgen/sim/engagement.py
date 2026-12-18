@@ -30,7 +30,7 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.sim import bullet_damage, bullet_hits, ladders, settings
+from mapgen.sim import bullet_damage, bullet_hits, settings
 from mapgen.sim.areageometry import Bools, Floats
 from mapgen.sim.constants import TICK
 from mapgen.sim.core import Batch
@@ -118,8 +118,8 @@ class Engagement:
         distance = np.sqrt((delta**2).sum(axis=3))
         # The nearest ready enemy of each shooter; ties go to the lowest index.
         nearest = np.argmin(np.where(ready, distance, np.inf), axis=2)
-        # A climber fires only when the game lets a player fire on a ladder.
-        has = ready.any(axis=2) & (ladders.CAN_SHOOT | ~batch.climbing)
+        # A player on a ladder cannot fire.
+        has = ready.any(axis=2) & ~batch.climbing
         d = np.take_along_axis(distance, nearest[..., None], axis=2)[..., 0]
         exposure = np.take_along_axis(self.exposure(batch, sight), nearest[..., None], axis=2)[..., 0]
         half = self._half[None, :]

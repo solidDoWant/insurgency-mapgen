@@ -75,7 +75,7 @@ import networkx as nx
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import bullet_damage, fireperception, jaxcache, jaxsuppression, ladders, turning
+from mapgen.sim import bullet_damage, fireperception, jaxcache, jaxsuppression, turning
 from mapgen.sim.agentspec import AgentSpec, SimCoreError, _check_settings, _round_seeds, expand_route
 from mapgen.sim.areageometry import _Geometry, distance_travelled
 from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules, counterattack_clock, round_limit
@@ -2490,9 +2490,9 @@ class JaxEngagement:
         ready = sight & (visible_for >= self._ready_at[:, None])
         squared = agent_squared_distances(core["positions"])
         nearest = jnp.argmin(jnp.where(ready, squared, jnp.inf), axis=1)
-        # A climber fires only when the game lets a player fire on a ladder, and an agent whose level 0 holds its
+        # A player on a ladder cannot fire, and an agent whose level 0 holds its
         # fire (`mapgen.sim.level0hook.Level0Hook`) fires no round.
-        has = ready.any(axis=1) & (ladders.CAN_SHOOT | ~core["climbing"]) & ~core.get("fire_hold", jnp.asarray(False))
+        has = ready.any(axis=1) & ~core["climbing"] & ~core.get("fire_hold", jnp.asarray(False))
         # The square root of the one distance each shooter's rate needs, not of the whole matrix.
         d = jnp.sqrt(jnp.take_along_axis(squared, nearest[:, None], axis=1)[:, 0])
         target = jnp.where(self._crouch_only[core["area_index"]], self._crouch_target, self._target)

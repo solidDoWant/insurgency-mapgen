@@ -22,13 +22,13 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.analyze.output import dumps
+from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import level0env
 from mapgen.sim.jaxdrops import ITEM_CENTRE_HEIGHT
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.level0env import Level0Config, Observation, Policy
 from mapgen.sim.level0exam import ExamError
 from mapgen.sim.level0orderinput import STAGES as ORDER_STAGES
-from mapgen.sim.map import EYE_HEIGHT
 
 # The stages whose orders can carry a pickup. The positional stage's order always holds a primitive, and the pickup
 # waits until a primitive ends (the conflict table's pickup + primitive row), so it has nothing to pick up.

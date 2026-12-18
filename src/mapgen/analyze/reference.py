@@ -132,7 +132,7 @@ def _profile_section() -> str:
         "from the areas the cache is on. `null` when the region has no nav area.\n"
         "- **Defender view.** The defender side is every nav area the defenders' spawn zone reaches in no more "
         "travel time than the attackers' spawn zone does. For each one, a sight line from "
-        f"{profile.EYE_HEIGHT:g} units above the area centre to any sight target must cross no collision "
+        f"{spawnsafety.EYE_HEIGHT:g} units above the area centre to any sight target must cross no collision "
         "geometry (`mapgen.geometry.collision`). The sight targets are the objective point and the centres of the "
         f"objective's own nav areas, {profile.AREA_TARGET_HEIGHT:g} units above each (the {profile.MAX_AREA_TARGETS} "
         "nearest to the objective point, lower id first on a tie). The objective point is the control point for a "

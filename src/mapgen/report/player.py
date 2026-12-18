@@ -24,9 +24,9 @@ from pathlib import Path
 from typing import Any, Final
 
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
+from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.report.episode_schema import EpisodeSchemaError, validate_full, validate_light
 from mapgen.sim.curriculum import CURRICULUM, INSPECTOR_FIELDS
-from mapgen.sim.map import EYE_HEIGHT
 
 PAGE: Final = "player.html"
 SCRIPT: Final = "player.js"

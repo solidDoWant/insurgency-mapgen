@@ -30,7 +30,7 @@ from mapgen.model.nav import NavMesh
 Vec3 = tuple[float, float, float]
 
 # Height of a standing player's eyes above the floor.
-EYE_HEIGHT: Final = 64.0
+EYE_HEIGHT: Final = 69.0
 # Height of a standing player's body.
 BODY_TOP: Final = 72.0
 # Rays per ray-cast batch, to bound memory.
