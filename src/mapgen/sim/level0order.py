@@ -28,7 +28,7 @@ from typing import Any, Final, NamedTuple
 import jax.numpy as jnp
 
 from mapgen.sim.jaxdrops import PICKUP_RANGE
-from mapgen.sim.jaxmotor import NO_PRIMITIVE, SLACK, SLIDE_MIN_SPRINT, IntentArrays
+from mapgen.sim.jaxmotor import FIRE_BURST, FIRE_SEMI, NO_PRIMITIVE, SLACK, SLIDE_MIN_SPRINT, IntentArrays
 from mapgen.sim.limits import SPRINT_ABOVE
 from mapgen.sim.movement import CROUCH_RUN_SPEED, CROUCH_WALK_SPEED, RUN_SPEED, WALK_SPEED
 
@@ -88,6 +88,9 @@ class Order(NamedTuple):
     # Level 1 asks to swap the primary and the secondary (`mapgen.sim.jaxbatch.JaxEngagement`); None (no leaves): no
     # swap. Level 0 passes it on as it is: its order features do not read it.
     weapon_switch: Any = None
+    # The fire mode asked (`mapgen.sim.jaxmotor.FIRE_AUTO`, `FIRE_SEMI`, `FIRE_BURST`; `FIRE_WEAPON` for the weapon's
+    # own); None (no leaves): the weapon's own. The motor applies it to the gun; level 0's network has no output for it.
+    fire_mode: Any = None
 
 
 class OrderContext(NamedTuple):
@@ -190,7 +193,23 @@ def order_from_intents(
         switch=intents.switch,
         move_next=intents.move_next,
         weapon_switch=intents.weapon_switch,
+        fire_mode=intents.fire_mode,
     )
+
+
+def gait_fields(order: Order) -> dict[str, Any]:
+    """The intent fields the motor applies from the order and no network decides: the speed cap (NaN: the stance's
+    default), the stance and the fire mode. The one function level 0's own environment and the level-1 hook both
+    read, so a speed or a stance reaches the motor the same way in training and under level 1."""
+    return {"speed": order.speed, "crouch": order.crouch, "fire_mode": order.fire_mode}
+
+
+def fire_flags(fire_mode: Any) -> tuple[Any, Any]:
+    """The burst and semi asks of the gun for an intent's `fire_mode` (None: neither)."""
+    if fire_mode is None:
+        return jnp.bool_(False), jnp.bool_(False)
+    mode = jnp.asarray(fire_mode)
+    return mode == FIRE_BURST, mode == FIRE_SEMI
 
 
 def to_intents(order: Order) -> IntentArrays:
@@ -218,6 +237,7 @@ def to_intents(order: Order) -> IntentArrays:
         switch=order.switch,
         move_next=order.move_next,
         weapon_switch=order.weapon_switch,
+        fire_mode=order.fire_mode,
     )
 
 
@@ -533,6 +553,8 @@ __all__ = [
     "ROW_WIDTH",
     "Order",
     "OrderContext",
+    "fire_flags",
+    "gait_fields",
     "order_context",
     "order_from_intents",
     "resolve",

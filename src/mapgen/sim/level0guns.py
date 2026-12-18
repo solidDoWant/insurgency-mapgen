@@ -247,12 +247,13 @@ def tick(
     key: Any,
     switch: Any = None,
     burst: Any = False,
+    semi: Any = False,
 ) -> tuple[dict[str, Any], Any]:
     """One step of an episode's gun (an agent axis of 1). `firing`: the trigger is held; `reload`: the bot asks for
     a reload; `sees`: the target is in sight. `unlimited` (the ``aim`` mode) keeps the gun full and unreloading.
     Otherwise (the ``full`` mode) nothing reloads by itself: a dry gun stays dry until `reload`.
     `burst`: the bot asks for burst mode (a weapon with no burst mode ignores it, a burst-only weapon needs no ask; see
-    `mapgen.sim.jaxguns`).
+    `mapgen.sim.jaxguns`). `semi`: the bot asks for one round per press (a semi-only weapon needs no ask).
     `switch` (a gun with a launcher, `with_launcher`) is a level: whether the bot wants the launcher out (None: it
     stays as it is). A change of level makes the gun wait the switch time (at least what it already waited). While
     the launcher is away nothing fires, no reload starts and a reload under way does not advance; the step that
@@ -296,6 +297,7 @@ def tick(
         # The ``aim`` mode refills the gun each step, so its dry reload never shows; it keeps the shared rule.
         dry_reload=jnp.asarray(unlimited)[None],
         burst=jnp.asarray(burst)[None],
+        semi=jnp.asarray(semi)[None],
     )
     full = tables.magazine[g["kit"]]
     kept = {

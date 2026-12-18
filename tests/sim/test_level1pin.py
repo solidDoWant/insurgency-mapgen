@@ -218,7 +218,7 @@ def test_a_checkpoint_without_the_order_input_is_refused(tmp_path: Path) -> None
 
 @pytest.mark.parametrize(
     ("update", "named"),
-    [({"launcher": "weapon_rpg7"}, "launcher"), ({"fire_mode": True, "crouch": True}, "fire mode")],
+    [({"launcher": "weapon_rpg7"}, "launcher")],
 )
 def test_a_checkpoint_with_an_input_level1_does_not_fill_is_refused(
     tmp_path: Path, update: dict[str, Any], named: str

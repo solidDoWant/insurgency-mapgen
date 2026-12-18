@@ -2555,6 +2555,8 @@ class JaxEngagement:
                 reload_request=core.get("reload_request", False),
                 auto_reload=False if self.level0_guns else core.get("auto_reload", True),
                 dry_reload=not self.level0_guns,
+                burst=core.get("fire_burst", False),
+                semi=core.get("fire_semi", False),
                 racking=self.racking,
                 cancel_reload=core.get("reload_cancel", False),
             )

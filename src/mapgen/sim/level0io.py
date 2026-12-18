@@ -38,23 +38,17 @@ from mapgen.sim.micromaps import SPACING
 # The output of a level-0 network: the move as an offset of the bot (x, y, z in `MOVE_SCALE` units), the view
 # change (yaw and pitch in `VIEW_SCALE` degrees), then the choices fire, peek, pie corner and side (set: right, clear:
 # left). There is no reload choice: level 0 reloads when its order says so (level 1 decides when). A network with lean
-# on also gives `LEAN_CHOICES` (slide, lean left, lean right), one with
-# crouch on `CROUCH_CHOICES` after those, one with a launcher `SWITCH_CHOICES` after those (launcher out: set), and
-# one with the fire mode `FIRE_MODE_CHOICES` after those (burst: set).
+# on also gives `LEAN_CHOICES` (slide, lean left, lean right), and one with a launcher `SWITCH_CHOICES` after those
+# (launcher out: set). There is no crouch, gait or fire-mode output: the motor applies those from the order.
 MOVE: Final = 3
 VIEW: Final = 2
 GAUSSIAN: Final = MOVE + VIEW
 CHOICES: Final = 4
 ACTION: Final = GAUSSIAN + CHOICES
 LEAN_CHOICES: Final = 3
-CROUCH_CHOICES: Final = 1
 SWITCH_CHOICES: Final = 1
 # The inputs of a level 0 with a launcher: the launcher is out, and a switch to or from it is still under way.
 LAUNCHER_FEATURES: Final = 2
-FIRE_MODE_CHOICES: Final = 1
-# The inputs of a level 0 with the fire mode: the mode it asked for last step (burst set), and the share of its burst
-# left to fire.
-FIRE_MODE_FEATURES: Final = 2
 MOVE_SCALE: Final = SPACING
 VIEW_SCALE: Final = episode_record.VIEW_SCALE
 # A choice column above this asks for its choice.
@@ -95,9 +89,6 @@ class Level0Input(NamedTuple):
     # With a launcher (else None): the launcher is out, and a switch to or from it is still under way.
     launcher_out: Any = None
     launcher_switching: Any = None
-    # With the fire mode (else None): the mode asked last step (burst set), and the share of the burst left to fire.
-    fire_burst: Any = None
-    burst_left: Any = None
     # With the episode loadout (else None): the stat vector of the bot's own weapon (`weapon_stats.LAYOUT`). The bot
     # knows its own weapon, so level 1 can give it.
     own_weapon: Any = None
@@ -143,19 +134,16 @@ def feature_width(
     rays: int,
     *,
     launcher: bool = False,
-    fire_mode: bool = False,
     ladders: bool = False,
     own_weapon: bool = False,
     armour_seen: bool = False,
 ) -> int:
-    """The width of `level0_features` with a ring of `rays` rays, the launcher's inputs when `launcher`, the fire
-    mode's when `fire_mode`, the own weapon's stat vector when `own_weapon`, the armour read when `armour_seen` and
-    the next link's when `ladders`."""
+    """The width of `level0_features` with a ring of `rays` rays, the launcher's inputs when `launcher`, the own
+    weapon's stat vector when `own_weapon`, the armour read when `armour_seen` and the next link's when `ladders`."""
     return (
         OWN_FEATURES
         + 3 * rays
         + (LAUNCHER_FEATURES if launcher else 0)
-        + (FIRE_MODE_FEATURES if fire_mode else 0)
         + (OWN_WEAPON_FEATURES if own_weapon else 0)
         + (ARMOUR_SEEN_FEATURES if armour_seen else 0)
         + (NEXT_LINK_FEATURES if ladders else 0)
@@ -173,11 +161,10 @@ def _bounded_view(view: Any) -> jax.Array:
 
 def level0_features(own: Level0Input, order: Order) -> jax.Array:
     """The input of a level-0 network that takes orders: the bot's own state scaled to about 1, the ray ring as three
-    runs (every ray's distance, then every floor, then every crouch gain), the launcher's inputs and then the fire
-    mode's when `own` has them, then the own weapon's stat vector when it has one, then the armour read off the
-    target when it has one, then the next link when it has one, then the lookahead
-    (`lookahead_input`), then the order in level 0's one order encoding (`mapgen.sim.level0orderinput.order_features`),
-    last. Nothing else: no route, no target, no knob."""
+    runs (every ray's distance, then every floor, then every crouch gain), the launcher's inputs when `own` has them,
+    then the own weapon's stat vector when it has one, then the armour read off the target when it has one, then the
+    next link when it has one, then the lookahead (`lookahead_input`), then the order in level 0's one order encoding
+    (`mapgen.sim.level0orderinput.order_features`), last. Nothing else: no route, no target, no knob."""
     if own.lookahead is None:
         raise ValueError("level 0's input needs the lookahead (level0io.lookahead_input)")
     rays = jnp.asarray(own.rays, jnp.float32)
@@ -197,11 +184,6 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
             jnp.asarray(own.launcher_out, jnp.float32)[..., None],
             jnp.asarray(own.launcher_switching, jnp.float32)[..., None],
         ]
-    if own.fire_burst is not None:
-        parts += [
-            jnp.asarray(own.fire_burst, jnp.float32)[..., None],
-            jnp.asarray(own.burst_left, jnp.float32)[..., None],
-        ]
     if own.own_weapon is not None:
         parts.append(jnp.asarray(own.own_weapon, jnp.float32))
     if own.armour_seen is not None:
@@ -220,8 +202,6 @@ def action_intents(
     action: Any,
     peek_point: Callable[[], Any],
     aim_at: Callable[[int], Any] | None = None,
-    *,
-    crouch: bool = True,
 ) -> IntentArrays:
     """The motor intents of a batch of network outputs (`action`, batch x columns) for bots at `position`: move to
     the offset point, turn the view, fire, and a peek (about the point `peek_point()` gives) or a pie corner (around
@@ -231,21 +211,16 @@ def action_intents(
 
     An action with one more column than `ACTION` (the slide bit) also asks for a slide. Two more after it
     (`LEAN_CHOICES` in all) ask for a lean left and a lean right (both or neither: upright). One more after those
-    (`CROUCH_CHOICES`) asks to crouch, read only with `crouch` (a network with a launcher but no crouch has the column
-    and the motor never sees it), one more (`SWITCH_CHOICES`) asks for the launcher out (set) or away (clear), and
-    one more (`FIRE_MODE_CHOICES`) asks for burst fire. Without those columns the slide is off and the lean, crouch,
-    switch and fire mode are left out."""
+    (`SWITCH_CHOICES`) asks for the launcher out (set) or away (clear). Without those columns the slide is off and
+    the lean and switch are left out. The gait, the crouch and the fire mode are not outputs: the motor applies them
+    from the order (`mapgen.sim.level0order.gait_fields`)."""
     lean = None
     if action.shape[1] >= ACTION + LEAN_CHOICES:
         left = action[:, ACTION + 1] > CHOICE_THRESHOLD
         right = action[:, ACTION + 2] > CHOICE_THRESHOLD
         lean = jnp.where(left & ~right, LEAN_LEFT, jnp.where(right & ~left, LEAN_RIGHT, LEAN_NONE)).astype(jnp.int32)
-    asked_crouch = crouch and action.shape[1] > ACTION + LEAN_CHOICES
-    crouch_bit = action[:, ACTION + LEAN_CHOICES] > CHOICE_THRESHOLD if asked_crouch else None
-    switch_at = ACTION + LEAN_CHOICES + CROUCH_CHOICES
+    switch_at = ACTION + LEAN_CHOICES
     switch = action[:, switch_at] > CHOICE_THRESHOLD if action.shape[1] > switch_at else None
-    mode_at = switch_at + SWITCH_CHOICES
-    burst = action[:, mode_at] > CHOICE_THRESHOLD if action.shape[1] > mode_at else None
     batch = action.shape[0]
     point = position + action[:, :MOVE] * MOVE_SCALE
     peek, pie = action[:, GAUSSIAN + 1] > CHOICE_THRESHOLD, action[:, GAUSSIAN + 2] > CHOICE_THRESHOLD
@@ -260,9 +235,7 @@ def action_intents(
         primitive_side=jnp.where(action[:, GAUSSIAN + 3] > CHOICE_THRESHOLD, 1, -1).astype(jnp.int32),
         slide=action[:, ACTION] > CHOICE_THRESHOLD if action.shape[1] > ACTION else jnp.zeros(batch, jnp.bool_),
         lean=lean,
-        **({} if crouch_bit is None else {"crouch": crouch_bit}),
         switch=switch,
-        **({} if burst is None else {"burst": burst}),
     )
 
 
@@ -271,9 +244,6 @@ __all__ = [
     "AMMO_SCALE",
     "ARMOUR_SEEN_FEATURES",
     "CHOICES",
-    "CROUCH_CHOICES",
-    "FIRE_MODE_CHOICES",
-    "FIRE_MODE_FEATURES",
     "GAUSSIAN",
     "LAUNCHER_FEATURES",
     "LEAN_CHOICES",

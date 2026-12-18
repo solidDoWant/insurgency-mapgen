@@ -13,7 +13,16 @@ import pytest
 from mapgen.sim import fingerprint
 from mapgen.sim import level0orderinput as oi
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
-from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER
+from mapgen.sim.jaxmotor import (
+    FIRE_AUTO,
+    FIRE_BURST,
+    FIRE_MODES,
+    FIRE_SEMI,
+    FIRE_WEAPON,
+    NO_PRIMITIVE,
+    PEEK,
+    PIE_CORNER,
+)
 from mapgen.sim.level0env import Level0Config, reset
 from mapgen.sim.level0io import LOOKAHEAD_FEATURES, OWN_FEATURES
 from mapgen.sim.level0order import Order
@@ -47,9 +56,9 @@ def _placed(batch: int, *, corner: bool = False, can_load: bool = True, by_round
     )
 
 
-def _sample(stage: str, batch: int = 64, *, crouch: bool = True, **placed: bool) -> Order:
+def _sample(stage: str, batch: int = 64, **placed: bool) -> Order:
     keys = jax.random.split(jax.random.key(7), batch)
-    return oi.sample_orders(stage, keys, _placed(batch, **placed), crouch=crouch)
+    return oi.sample_orders(stage, keys, _placed(batch, **placed))
 
 
 def test_the_movement_stage_orders_a_move_to_the_goal_and_nothing_else() -> None:
@@ -69,8 +78,20 @@ def test_the_movement_stage_orders_a_move_to_the_goal_and_nothing_else() -> None
     assert set(np.asarray(order.crouch).tolist()) == {False, True}
 
 
-def test_no_order_crouches_when_the_run_cannot_crouch() -> None:
-    assert not bool(np.any(_sample("movement", crouch=False).crouch))
+def test_the_shooting_stages_draw_every_fire_mode_and_the_movement_stage_none() -> None:
+    drawn = {int(m) for m in np.asarray(_sample("aim").fire_mode)}
+    assert drawn == {FIRE_WEAPON, FIRE_AUTO, FIRE_SEMI, FIRE_BURST}
+    assert {int(m) for m in np.asarray(_sample("positional").fire_mode)} == drawn
+    assert {int(m) for m in np.asarray(_sample("movement").fire_mode)} == {FIRE_WEAPON}
+
+
+def test_the_features_hold_the_fire_mode_as_a_one_hot_with_the_weapons_own_first() -> None:
+    order = _sample("aim", 32)
+    out = np.asarray(oi.order_features(order, jnp.zeros((32, 3), jnp.float32)))
+    one_hot = out[:, -FIRE_MODES:]
+    assert one_hot.shape == (32, 4)
+    np.testing.assert_array_equal(one_hot.argmax(axis=1), np.asarray(order.fire_mode) + 1)
+    assert bool(np.all(one_hot.sum(axis=1) == 1.0))
 
 
 def test_the_aim_stage_orders_the_targets_area_aimed_at_and_fired_on() -> None:
@@ -124,7 +145,7 @@ def test_a_grenade_order_is_the_throw_it_plays() -> None:
     out = np.asarray(oi.order_features(order, origin))
     assert out.shape == (3, oi.ORDER_FEATURES)
     # The throw point's offset is the throw's target relative to the hand.
-    start = oi.ORDER_FEATURES - oi.PICKUP_STATES - 4 - 4
+    start = oi.ORDER_FEATURES - FIRE_MODES - oi.PICKUP_STATES - 4 - 4
     np.testing.assert_allclose(out[:, start + 1 : start + 4] * oi.POINT_SCALE, np.asarray(target - origin), rtol=1e-5)
 
 
@@ -134,7 +155,8 @@ def test_the_throw_kind_one_hot_has_room_for_every_explosive_and_fire_kind() -> 
     for kind in range(oi.THROW_CHOICES):
         order = oi.grenade_order(kind, jnp.zeros(3), jnp.zeros(3))
         out = np.asarray(oi.order_features(order, jnp.zeros(3)))
-        block = out[-oi.PICKUP_STATES - 4 - 4 - width : -oi.PICKUP_STATES - 4 - 4]
+        tail = oi.PICKUP_STATES + 4 + 4 + FIRE_MODES
+        block = out[-tail - width : -tail]
         assert block.argmax() == kind + 1
         assert block.sum() == 1.0
 
@@ -152,7 +174,7 @@ def test_an_unknown_stage_has_no_sampler() -> None:
 
 
 def test_the_features_read_the_points_as_offsets_and_the_gait_as_a_one_hot() -> None:
-    order, goal = _sample("movement", 4, crouch=False), np.tile(GOAL, (4, 1))
+    order, goal = _sample("movement", 4), np.tile(GOAL, (4, 1))
     position = jnp.asarray([[100.0, 0.0, 0.0]] * 4)
     out = np.asarray(oi.order_features(order, position))
     assert out.shape == (4, oi.ORDER_FEATURES)

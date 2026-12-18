@@ -83,6 +83,10 @@ _SPRINT_ROW, _CRAWL_ROW = len(STANCES), len(STANCES) + 1
 SLACK = 1e-3
 
 NO_PRIMITIVE, PIE_CORNER, PEEK, STRAFE_SHOOT = 0, 1, 2, 3
+# The fire modes an order can name: none asked (the weapon fires in its own mode), automatic, semi-automatic (one round
+# per press) and burst. A weapon that lacks the mode asked fires in its own.
+FIRE_WEAPON, FIRE_AUTO, FIRE_SEMI, FIRE_BURST = -1, 0, 1, 2
+FIRE_MODES: Final = 4
 AIM_NONE, AIM_AGENT, AIM_POINT = 0, 1, 2
 
 # The slide, as measured in the engine on flat ground and down a 15 degree slope (the same for every weapon):
@@ -202,9 +206,9 @@ class IntentArrays(NamedTuple):
     # The bot asks to put its launcher away or take it out again (`Level0Config.launcher`); `None` (no leaves): no
     # switch asked, the same compiled code as before.
     switch: Any = None
-    # The bot asks for burst fire (`Level0Config.fire_mode`); a weapon with no burst mode ignores it. `None` (no
-    # leaves): no ask, the same compiled code as before.
-    burst: Any = None
+    # The fire mode the order asks for (`FIRE_AUTO`, `FIRE_SEMI` or `FIRE_BURST`; `FIRE_WEAPON`: the weapon's own). A
+    # weapon without the mode fires in its own. `None` (no leaves): no ask, the same compiled code as before.
+    fire_mode: Any = None
     # The nav area the bot's route goes to after `move_to` (-1: none), set by level 1's route skill. The motor never
     # reads it; a learned level 0 reads it as its lookahead (`mapgen.sim.level0io.lookahead_input`). `None` (no
     # leaves): no further area, the same compiled code as before.

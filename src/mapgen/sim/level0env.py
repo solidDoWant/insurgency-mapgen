@@ -381,14 +381,10 @@ class Level0Config:
     # the fitted upgrades (a suppressor adds 8 or 12; no stock gun has a barrel length), and the box half width on
     # top of it (`WEAPON_HALF_WIDTH`).
     weapon_reach: float = 0.0
-    # Let the learner crouch by choice (`IntentArrays.crouch` from the policy). On: the learner has an eye height
-    # that follows its stance, which its sight, its exposure and the target's sight of its head use. Off: its eye
-    # is always the standing one.
+    # The learner has an eye height that follows its stance, which its sight, its exposure and the target's sight of its
+    # head use (a crouch the order or a scripted intent asks for). On whenever `orders` is. Off: its eye is always the
+    # standing one.
     crouch: bool = False
-    # Let the learner choose its fire mode (`IntentArrays.burst`): burst for a weapon that has a burst mode, else the
-    # mode it fired in before. Off: a gun fires as it did, and only a burst-only weapon fires bursts. A stage with no
-    # gun ignores it.
-    fire_mode: bool = False
     # Put a low wall (`mapgen.sim.lowcover`) in a corner of every area of the stock-map regions, in the hull
     # field the moves, routes and sight lines read. Off: the maps are as they are. Micro-maps have no field.
     low_cover: bool = False
@@ -486,11 +482,8 @@ class Level0Config:
 
     @property
     def plays_bursts(self) -> bool:
-        """The episode's weapon can fire bursts: a drawn weapon (the pool holds a burst-only one) or the fire-mode
-        choice."""
-        return level0loadout.plays_bursts(
-            self.guns, weapon_draw=self.weapon_draw, launcher=self.launcher is not None, fire_mode=self.fire_mode
-        )
+        """The episode's weapon can fire bursts: a drawn weapon (the pool holds a burst-only one)."""
+        return level0loadout.plays_bursts(self.guns, weapon_draw=self.weapon_draw, launcher=self.launcher is not None)
 
     @property
     def has_launcher_inputs(self) -> bool:
@@ -755,10 +748,6 @@ class Observation(NamedTuple):
     # (`mapgen.sim.level0io.Level0Input`): its velocity over the last step (3, units/s) and whether its stance is low.
     velocity: Any = None
     crouched: Any = None
-    # With `Level0Config.fire_mode` (else None): the fire mode the bot asked for last step (burst set) and the share of
-    # its burst it has left to fire (`level0guns.observe_burst`). The bot knows both from its own trigger finger.
-    fire_burst: Any = None
-    burst_left: Any = None
     # With `Level0Config.falling` (else None): the learner's own health as a share of a full health, in [0, 1].
     health: Any = None
 
@@ -2016,15 +2005,8 @@ def _gun_observation(state: Level0State) -> dict[str, Any]:
     if "out" in state.gun:
         out, switching = level0guns.observe_launcher(state.gun)
         launcher = {"launcher_out": out, "launcher_switching": switching}
-    mode = {}
-    if state.history.burst is not None:
-        mode = {
-            "fire_burst": state.history.burst[0],
-            "burst_left": level0guns.observe_burst(_gun_table(state), state.gun),
-        }
     return {
         **launcher,
-        **mode,
         "ammo_estimate": estimate,
         "reloading": reloading,
         "magazines": magazines,
@@ -2406,11 +2388,6 @@ def _with_switch_history(past: IntentArrays, config: Level0Config) -> IntentArra
     return past if not config.has_launcher_inputs else past._replace(switch=jnp.ones(past.fire.shape, jnp.bool_))
 
 
-def _with_burst_history(past: IntentArrays, config: Level0Config) -> IntentArrays:
-    """The intent history with a burst column when the learner chooses its fire mode, else without."""
-    return past._replace(burst=jnp.zeros(past.fire.shape, jnp.bool_)) if config.fire_mode else past
-
-
 def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[IntentArrays, IntentArrays, Any]:
     """The new intent history, the intent applied this step (held back by the decision noise) and its lag.
 
@@ -2421,10 +2398,8 @@ def _applied(state: Level0State, action: IntentArrays, key: jax.Array) -> tuple[
         action = action._replace(lean=None)
     elif action.lean is None:
         action = action._replace(lean=jnp.zeros(state.history.lean.shape[1:], jnp.int32))
-    if state.history.burst is None:
-        action = action._replace(burst=None)
-    elif action.burst is None:
-        action = action._replace(burst=jnp.zeros(state.history.burst.shape[1:], jnp.bool_))
+    # The fire mode is the order's, applied after the history (`level0order.gait_fields`), never the policy's.
+    action = action._replace(fire_mode=None)
     if state.history.switch is None:
         action = action._replace(switch=None)
     elif action.switch is None:
@@ -2569,6 +2544,9 @@ def _target_hits(state: Level0State, learner_crouched: Any) -> Any:
 def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     key, k_lag, k_learner, k_target = jax.random.split(state.key, 4)
     history, applied, lag = _applied(state, action, k_lag)
+    if state.order is not None:
+        # The speed, the stance and the fire mode are the resolved order's: the motor applies them, as under level 1.
+        applied = applied._replace(**level0order.gait_fields(resolved_order(state)[0]))
     now = state.time
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     before = learner
@@ -2965,6 +2943,7 @@ def _play_step(  # noqa: PLR0915
         before_clip, before_kind = gun["clip"][0], gun["kind"][0]
         reload = applied.reload if state.order is None else applied.reload | resolved_order(state)[0].reload
         key, k_gun = jax.random.split(key)
+        burst, semi = level0order.fire_flags(applied.fire_mode)
         gun, shots = level0guns.tick(
             _gun_table(state),
             gun,
@@ -2975,7 +2954,8 @@ def _play_step(  # noqa: PLR0915
             sees=visible & state.has_target,
             key=k_gun,
             switch=applied.switch,
-            burst=False if applied.burst is None else applied.burst,
+            burst=burst,
+            semi=semi,
         )
         recoil, kick = level0recoil.after_shots(
             _recoil_table_of(state),
@@ -3739,7 +3719,7 @@ def _draw(
                 ),
                 config.lean,
             ),
-            config.crouch,
+            config.crouch or config.orders,
         ),
         route=route,
         route_arc=arc,
@@ -3748,11 +3728,8 @@ def _draw(
         target_route=target_route,
         target_next=jnp.zeros(batch, jnp.int32),
         decision_noise=noise,
-        history=_with_burst_history(
-            _with_switch_history(
-                past if not config.lean else past._replace(lean=jnp.zeros(past.fire.shape, jnp.int32)), config
-            ),
-            config,
+        history=_with_switch_history(
+            past if not config.lean else past._replace(lean=jnp.zeros(past.fire.shape, jnp.int32)), config
         ),
         lag=jnp.zeros(batch, jnp.int32),
         centers=centers,
@@ -3942,12 +3919,12 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     if not config.orders:
         return state
     keys = jax.random.split(jax.random.fold_in(key, ORDER_STREAM), state.step.shape[0])
-    order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config), crouch=config.crouch)
+    order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config))
     # The goal lies where the ordered gait reaches in the episode (a walk's is nearer than a run's), and the order
     # that moves to the goal is drawn again for it: the draws are the same, so the speed and stance do not change.
     state = state._replace(order=order, allow_reload_sprint=jnp.full(state.step.shape[0], config.allow_reload_sprint))
     state = state._replace(goal=jax.vmap(_route_point)(state.route, state.route_arc, goal_distance(state)))
-    order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config), crouch=config.crouch)
+    order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config))
     # A movement order points at the route's next area, not at the far goal: the bot sees the order and no route,
     # and walks straight to its move point, so a far goal behind a wall would leave it no way round. Arrival and time
     # are still graded at the goal.

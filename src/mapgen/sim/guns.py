@@ -115,6 +115,9 @@ class Gun:
     burst_delay: float = 0.0
     burst_only: bool = False
     no_interrupt: bool = False
+    # The weapon has a semi-automatic mode (one round per press), and semi is its only mode.
+    has_semi: bool = False
+    semi_only: bool = False
 
     def missing(self) -> tuple[str, ...]:
         """The fields the engagement model needs that are not measured yet."""
@@ -486,6 +489,8 @@ def table_row(
         burst_rounds=1 + int(values.get("bursts", ENGINE_BURSTS)) if bursts else 0,
         burst_delay=float(values.get("burst_delay", ENGINE_BURST_DELAY)) if bursts else 0.0,
         burst_only=modes == ["burst"],
+        has_semi="semi" in modes,
+        semi_only=modes == ["semi"],
     )
 
 

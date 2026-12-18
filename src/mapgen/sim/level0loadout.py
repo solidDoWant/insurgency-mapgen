@@ -81,10 +81,10 @@ def ammo_types() -> list[str]:
     return [w for w in kits.kit_primaries() if weapon_stats.configure(doc, w).weapon_class not in LEFT_OUT_CLASSES]
 
 
-def plays_bursts(guns: str, *, weapon_draw: bool, launcher: bool, fire_mode: bool) -> bool:
+def plays_bursts(guns: str, *, weapon_draw: bool, launcher: bool) -> bool:
     """The episode's weapon can fire bursts: a gun, and a drawn weapon (`weapon_draw` on a stage with no launcher: the
-    pool holds a burst-only weapon) or the fire-mode choice. The one rule of the environment and the fingerprint."""
-    return guns != "off" and ((weapon_draw and not launcher) or fire_mode)
+    pool holds a burst-only weapon). The one rule of the environment and the fingerprint."""
+    return guns != "off" and weapon_draw and not launcher
 
 
 def played_columns(guns: str, *, drawn: bool = False, bursts: bool = False) -> tuple[str, ...]:
