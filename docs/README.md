@@ -54,6 +54,7 @@ docs/admin/
 docs/dev/
   README.md                The layout, the commands, the test tiers and how to add an analyzer.
   metrics.md               The metric definitions and the analyzer JSON (made from the code).
+  mechanics-ledger.md      One row per game rule the simulator plays: source, value, code, check, owner (made from the code).
   nav-format.md            The Insurgency nav file format, field by field.
   map-spec.md              The map spec reader, the linter and its finding codes.
   validate.md              `mapgen validate`: the checks on a compiled map and their finding codes.

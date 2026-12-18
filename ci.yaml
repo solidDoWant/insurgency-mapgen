@@ -412,6 +412,7 @@ stages:
       - "ci.yaml"
       - "docs/design/game-mechanics.md"
       - "docs/dev/human-trace.md"
+      - "docs/dev/mechanics-ledger.md"
       - "flake.lock"
       - "flake.nix"
       - "packages/**"

@@ -45,6 +45,10 @@ EXCEPTIONS = {
     "scripts/check-tracking-ids.py": "defines the patterns",
     "scripts/check-tracking-ids_test.py": "tests the patterns",
     "scripts/agents/": "the scheduler reads issue and PR numbers",
+    "src/mapgen/sim/ledger.yaml": "the ledger's owner column names the issue that settles each row",
+    "src/mapgen/sim/ledger.py": "the list of known duplicates names the issue that removes each",
+    "docs/dev/mechanics-ledger.md": "made from the ledger, whose owner column names issues",
+    "tests/sim/test_ledger.py": "tests the owner column with issue numbers",
     "scripts/ci/": "CI tools read scenario IDs, issue and PR numbers",
 }
 
