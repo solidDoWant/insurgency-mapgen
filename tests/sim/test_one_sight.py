@@ -12,8 +12,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0env
-from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.core import SimCoreError
+from mapgen.sim.agentspec import AgentSpec, SimCoreError
 from mapgen.sim.hullfield import PAD, HullField, build_field
 from mapgen.sim.jaxbatch import JaxBatch, device_tree
 from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
