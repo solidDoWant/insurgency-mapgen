@@ -512,6 +512,24 @@ rows:
     parity_case: none
     used_by: [level1]
     owner: "#3921"
+  - id: perception.own_health_bit
+    rule: "A bot's own health is one bit, at every level: unhurt (100) or hurt (below 100). Exact health is never an input."
+    source: model_choice
+    value: "unhurt reads 100 (level 0: 1), hurt reads 50 (level 0: 0.5), dead reads 0. Anything finer is for the model to learn from the hits it observes. Finer cues from the medic plugin are not built. Owner decision on the level 1 curriculum issue."
+    implemented_at: [mapgen.sim.healthbit.health_bit]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#4055"
+  - id: sound.callout_ranges
+    rule: "A teammate's callout carries by voice or by radio, and an enemy can hear a voice."
+    source: placeholder
+    value: "Operator report: friendly voice carries 1,300 units (0.8 volume with no line of sight), radio 6,000 units, an enemy hears 550 units (0.1 volume with no line of sight), and bots relay by radio at 1,500 units. Not played yet: the channel delivers every sighting at any range. The knobs `team.callout_chance`, `team.callout_delay` and `team.callout_jitter` are placeholders until the owner session measures them."
+    implemented_at: [mapgen.sim.skillknobs.TeamSkills]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4055"
   - id: perception.low_health
     rule: A low-health cue is not shown, because none is measured.
     source: not_modelled
@@ -524,7 +542,7 @@ rows:
   - id: perception.team_channels
     rule: A player learns of teammates only through channels, each with its own refresh, delay and noise.
     source: placeholder
-    value: "values in `CHANNELS`. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. Method: a server plugin logs `player_hurt` with the hitgroup. A second client tests `mp_friendlyfire`. Audio goes through a PulseAudio null sink. First re-apply the client pod from `spikes/k8s/client-pod.yaml`."
+    value: "values in `CHANNELS`. The knobs `team.mark_noise` (the noise on a marked position, default `position_sigma`) and `team.callout_delay` (default `sighting_delay`) change them per run; the owner session will measure both. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. Method: a server plugin logs `player_hurt` with the hitgroup. A second client tests `mp_friendlyfire`. Audio goes through a PulseAudio null sink. First re-apply the client pod from `spikes/k8s/client-pod.yaml`."
     implemented_at: [mapgen.sim.teamchannels.CHANNELS]
     engine_check: none
     parity_case: none

@@ -73,6 +73,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TACTIC_TERMS, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.guns import Gun
+from mapgen.sim.healthbit import UNHURT, health_bit
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
     NO_PRIMITIVE,
@@ -2483,7 +2484,9 @@ def _over(state: Level0State) -> jax.Array:
 def _health(fall_lost: jax.Array) -> jax.Array:
     """The learner's health, a share of a full health in [0, 1], after the health its falls have cost it
     (`fall_lost`, batch x 2: the learner's column is the first)."""
-    return jnp.clip(1.0 - fall_lost[..., 0] / hullfield.FALL_FULL_HEALTH, 0.0, 1.0)
+    left = hullfield.FALL_FULL_HEALTH - fall_lost[..., 0]
+    share: jax.Array = health_bit(jnp, left, left > 0.0) / UNHURT
+    return share
 
 
 def _dead(fall_lost: jax.Array) -> jax.Array:

@@ -73,6 +73,7 @@ from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.fireperception import BEARING_NOISE, DISTANCE_NOISE, hearing_range
+from mapgen.sim.healthbit import health_bit
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import (
     DETECT_SEED,
@@ -155,6 +156,7 @@ from mapgen.sim.settings import (
 )
 from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
+from mapgen.sim.skillknobs import DEFAULT_TEAM_SKILLS, TeamSkills
 from mapgen.sim.teamchannels import CHANNELS
 from mapgen.sim.utilityorder import ordered_item_went_off
 from mapgen.sim.voiceperception import GRENADE, VoiceLog
@@ -239,8 +241,11 @@ class Level1Config:
     # With combat, the measured weapons get their spread cone and pellets (`mapgen.sim.guns.measured_spreads`).
     weapon_spread: bool = False
     settings: GameSettings = ROUND_SERVER
-    # When set, the health in the observation is only what the game shows (`HealthNoise`); off, the true value.
+    # When set, the observation has the seconds since the last hit too (`HealthNoise`). The health is one bit anyway.
     health_noise: HealthNoise | None = None
+    # The skill knobs of what teammates tell each other: the noise on a marked position, and whether and how late a
+    # sighting is called out (`mapgen.sim.skillknobs.TeamSkills`). The default plays as before.
+    team_skills: TeamSkills = DEFAULT_TEAM_SKILLS
     # When set, the enemy positions the bots observe carry an error (`mapgen.sim.settings.PositionNoise`) that
     # also grows with the seconds since the enemy was last seen; off, the last seen position is exact.
     position_noise: PositionNoise | None = None
@@ -518,9 +523,8 @@ class Observation(NamedTuple):
     enemy_seen_ago: Any
     enemy_known: Any
     enemy_in_sight: Any  # the learner itself sees that enemy now
-    # R x L: the learner's health as it believes it, 0 to 100 (0 when dead), and the seconds since the last hit
-    # while the hit flash lasts (else 0). With `Level1Config.health_noise` on, the health is full while alive (the
-    # game shows none); off, it is the true health and the age 0.
+    # R x L: the learner's own health, one bit (`mapgen.sim.healthbit`): 100 unhurt, 50 hurt, 0 dead. Then the seconds
+    # since the last hit while the hit flash lasts (else 0); with `Level1Config.health_noise` off the age is 0.
     health: Any
     health_age: Any
     # R x L x `Level1Config.area_rows` (x `areafeatures.FEATURES`): the areas each learner reads, nearest by path
@@ -1757,7 +1761,9 @@ class Level1Env:
         if self._hints is not None:
             self._take_hints(tick)
         reach = max(
-            CHANNELS.position_period + CHANNELS.position_delay, CHANNELS.sighting_delay, CHANNELS.kill_feed_delay
+            CHANNELS.position_period + CHANNELS.position_delay,
+            self.config.team_skills.callout_delay + self.config.team_skills.callout_jitter,
+            CHANNELS.kill_feed_delay,
         )
         keep = tick - round((reach + 1.0) / TICK)
         self._history = [h for h in self._history if h.tick >= keep or h is self._history[-1]]
@@ -1799,23 +1805,49 @@ class Level1Env:
         """The teammate channels of `team`'s players, from delayed snapshots, never the live state."""
         now = int(self.batch.tick)
         rounds, count = alive.shape
-        # A teammate's sighting, as it stood `sighting_delay` ago.
-        told = self._snapshot_at(now - round(CHANNELS.sighting_delay / TICK)) or self._history[0]
-        sees = told.sees[:, players] & told.alive[:, players]
-        sees_enemy = np.broadcast_to(sees[:, None, :], ally.shape) & ally
+        skills = self.config.team_skills
+        sees_enemy = np.broadcast_to(self._called_sightings(team, players, now)[:, None, :], ally.shape) & ally
         # The place each teammate called out last: sampled every `position_period`, there after `position_delay`.
         call = int(np.floor((now * TICK - CHANNELS.position_delay) / CHANNELS.position_period + 1e-9))
         relative = np.zeros((rounds, count, count, 3), np.float32)
         sample = self._snapshot_at(round(call * CHANNELS.position_period / TICK)) if call >= 0 else None
         if sample is not None:
             rng = np.random.default_rng(np.random.SeedSequence([self.seed, 3, team, call]))
-            noise = CHANNELS.position_sigma * rng.standard_normal(relative.shape)
+            noise = skills.mark_noise * rng.standard_normal(relative.shape)
             called = sample.positions[:, players][:, None, :, :] + noise
             relative = ((called - position[:, :, None, :]) * ally[..., None]).astype(np.float32)
         return {
             "ally_position": jnp.asarray(relative),
             "ally_sees_enemy": jnp.asarray(sees_enemy),
         }
+
+    def _called_sightings(self, team: int, players: np.ndarray[Any, Any], now: int) -> np.ndarray[Any, Any]:
+        """R x L: whether each teammate's sighting has been called out and has reached the others. A sighting is
+        told with the chance `callout_chance` (one draw per call window and teammate, so a held sighting does not
+        flicker) and arrives after the teammate's delay, `callout_delay` plus or minus `callout_jitter` (drawn
+        once per call window)."""
+        skills = self.config.team_skills
+        if skills.callout_chance >= 1.0 and skills.callout_jitter == 0.0:
+            told = self._snapshot_at(now - round(skills.callout_delay / TICK)) or self._history[0]
+            return np.asarray(told.sees[:, players] & told.alive[:, players])
+        rounds = self._history[0].alive.shape[0]
+        called = np.zeros((rounds, len(players)), bool)
+        window = CHANNELS.position_period
+        delay_draw = np.random.default_rng(np.random.SeedSequence([self.seed, 5, team, int(now * TICK / window)]))
+        spread = np.asarray(2.0 * delay_draw.random(called.shape) - 1.0)
+        delays = np.asarray(skills.callout_delay + skills.callout_jitter * spread)
+        for j in range(len(players)):
+            for r in range(rounds):
+                tick = now - round(float(delays[r, j]) / TICK)
+                told = self._snapshot_at(tick) or self._history[0]
+                seen = bool(told.sees[r, players[j]] and told.alive[r, players[j]])
+                if seen and skills.callout_chance < 1.0:
+                    gate = np.random.default_rng(
+                        np.random.SeedSequence([self.seed, 6, team, r, j, int(told.tick * TICK / window)])
+                    )
+                    seen = bool(gate.random() < skills.callout_chance)
+                called[r, j] = seen
+        return called
 
     def _throws_hook(self) -> bool:
         """Whether the stage has the explosives hook, whose sight table, smoke and flash the item sight test uses."""
@@ -2366,10 +2398,10 @@ class Level1Env:
         return int(self.batch.team[players[0]])
 
     def _health_reading(self, players: np.ndarray[Any, Any], alive: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """The health of `players` as each believes it (full while alive), and the seconds since the last hit while
-        its flash lasts (else 0). The game shows no health."""
+        """The health bit of `players` (`mapgen.sim.healthbit`), and the seconds since the last hit while its flash
+        lasts (else 0)."""
         state = self.batch.state
-        belief = np.asarray(state["health_estimate"] if "health_estimate" in state else state["health"])
+        belief = health_bit(np, np.asarray(state["health"]))
         if self.config.health_noise is None:
             age = np.zeros(belief[:, players].shape, np.float32)
         else:

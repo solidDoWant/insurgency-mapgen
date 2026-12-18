@@ -14,6 +14,7 @@ from mapgen.sim import weapon_stats
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.healthbit import HURT
 from mapgen.sim.jaxsightmemory import JaxSightMemory
 from mapgen.sim.kits import attacker_weapons, kit_guns, secondary_of
 from mapgen.sim.level1env import (
@@ -333,18 +334,18 @@ def _set_health(env: Level1Env, agent: int, value: float) -> None:
     env.batch.state["health"] = health
 
 
-def test_with_the_health_noise_off_a_bot_reads_its_true_health_with_age_zero() -> None:
+def test_with_the_health_noise_off_a_bot_reads_only_whether_it_is_hurt_with_age_zero() -> None:
     env = _env(MANY)
     env.play(None, seconds=2.0)
     _set_health(env, 0, 60.0)
     env.step(None)
     obs = env.observation()
-    assert np.allclose(np.asarray(obs.health)[:, 0], 60.0)
+    assert np.allclose(np.asarray(obs.health)[:, 0], HURT)
     assert np.allclose(np.asarray(obs.health)[:, 1], 100.0)
     assert (np.asarray(obs.health_age) == 0.0).all()
 
 
-def test_with_the_health_noise_on_a_bot_reads_full_health_and_only_the_flash_of_a_hit() -> None:
+def test_with_the_health_noise_on_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hit() -> None:
     env = _env(MANY, health_noise=HealthNoise())
     env.play(None, seconds=1.0)
     obs = env.observation()
@@ -353,13 +354,13 @@ def test_with_the_health_noise_on_a_bot_reads_full_health_and_only_the_flash_of_
     _set_health(env, 0, 60.0)
     env.step(None)
     obs = env.observation()
-    assert (np.asarray(obs.health)[:, 0] == 100.0).all()
+    assert (np.asarray(obs.health)[:, 0] == HURT).all()
     assert (np.asarray(obs.health_age)[:, 0] > 0.0).all()
     assert (np.asarray(obs.health_age)[:, 0] <= HealthNoise().flash).all()
     assert (np.asarray(obs.health_age)[:, 1] == 0.0).all()
     env.play(None, seconds=HealthNoise().flash + 0.5)
     obs = env.observation()
-    assert (np.asarray(obs.health)[:, 0] == 100.0).all()
+    assert (np.asarray(obs.health)[:, 0] == HURT).all()
     assert (np.asarray(obs.health_age) == 0.0).all()
 
 

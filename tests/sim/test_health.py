@@ -15,6 +15,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures, Explosives
+from mapgen.sim.healthbit import HURT
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.policy import TeamObservations, TeamOrders, TeamStep, team_observations
@@ -96,7 +97,7 @@ def test_the_jax_observations_carry_each_players_health() -> None:
     batch, trace = _blasted("jax", 40.0, FRAG_FUSE + 3, extra=(JaxPolicies(corridor_map(), teams, [6]),))
     observed = np.asarray(batch.hook_state[1][f"state.{DEFEND}.0"])  # R x P
     assert trace[-1][0][1] == 60.0
-    assert observed[:, 0].tolist() == [60.0, 60.0]
+    assert observed[:, 0].tolist() == [HURT, HURT], "a hurt player reads the one hurt value, not its 60"
 
 
 def test_the_array_form_of_a_batch_step_carries_health() -> None:

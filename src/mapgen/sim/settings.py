@@ -246,8 +246,8 @@ class HealthNoise:
     client). A player knows only that each life starts at full health. A hit gives it one event, a full-screen
     flash that is the same for every size of hit, so it carries no size. A hit that has a direction also gives
     the direction mark for `mark` seconds (`Observation.hit_direction`, `hit_ago`), whether the hit was
-    gunfire or a blast. The reading is therefore full health while alive, plus the seconds since the last hit
-    for as long as the flash lasts. A low-health cue is not modelled until one is measured.
+    gunfire or a blast. The reading is therefore one bit (`mapgen.sim.healthbit`: unhurt or hurt), plus the seconds
+    since the last hit for as long as the flash lasts. A low-health cue is not modelled until one is measured.
     """
 
     # Seconds the hit flash lasts: it starts within one frame and fades in about this long.

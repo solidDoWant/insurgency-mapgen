@@ -97,6 +97,7 @@ from mapgen.sim.explosive_use import (
 from mapgen.sim.firesight import backlit, fire_extent, flames_block
 from mapgen.sim.fogsight import master_fog, see_chance
 from mapgen.sim.guns import Gun
+from mapgen.sim.healthbit import health_bit
 from mapgen.sim.hullfield import STEP_HEIGHT, drop_damage
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxdrops import ITEM, initial_items, play_tick
@@ -2481,7 +2482,7 @@ class JaxEngagement:
         age = jnp.where(hit, TICK, jnp.minimum(own["health_age"] + TICK, NO_HIT_AGO))
         age = jnp.where(fresh & ~hit, NO_HIT_AGO, age)
         reading = {"health_prev": true, "health_age": age}
-        return {**core, "health_estimate": jnp.full_like(true, FULL_HEALTH)}, reading
+        return {**core, "health_estimate": health_bit(jnp, true, alive)}, reading
 
     def _fight(  # noqa: PLR0915
         self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any
@@ -3189,7 +3190,7 @@ class JaxPolicies:
             players=players,
             active=~core["round_over"],
             alive=core["alive"][players],
-            health=(core["health_estimate"] if "health_estimate" in core else core["health"])[players],
+            health=health_bit(jnp, core["health"][players], core["alive"][players]),
             positions=positions,
             nav_area=self._ids[core["area_index"][players]],
             enemies=enemies,
