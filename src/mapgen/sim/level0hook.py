@@ -50,6 +50,7 @@ from mapgen.sim.hullfield import (
     fall_step,
     hull_move_substeps,
     hull_sight,
+    players_fall,
     players_move,
 )
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State
@@ -717,7 +718,10 @@ class Level0Hook:
         target = jnp.where(live[:, None], moved.position, positions[p])
         crouched = _crouched(moved, intents)
         toward = jnp.where(has_walk, where, -1)
-        new_position = self._players_move(batch, positions[p], target, crouched, live, toward)
+        falls = live & (mine["climb_link"] < 0)
+        new_position, floors = self._players_move(
+            batch, positions[p], target, crouched, live, toward, mine["fall_speed"], falls
+        )
         # Level 0's own ladder rules (`climb_on_ladders`): the bot mounts, climbs and leaves a ladder as there.
         climbed, climb_link, climb_time = self._climb(
             batch,
@@ -733,7 +737,7 @@ class Level0Hook:
         )
         # A bot that walked off a ledge falls over time and pays for the landing, as in level 0's own environment.
         climbed, fall_speed, landed = self._fall(
-            positions[p, 2], new_position[:, 2], climbed, mine, climb_link=climb_link, live=live
+            positions[p, 2], floors, climbed, mine, climb_link=climb_link, live=live
         )
         moved = moved._replace(position=climbed)
         # A lowered weapon fires no round, as in level 0's own environment.
@@ -803,8 +807,10 @@ class Level0Hook:
     def _route_intents(self, batch: JaxBatch, core: State, own: State, sight: Any) -> IntentArrays:
         """The scripted bots' intents this tick (the scripted level 0's order): go to the next area of the walk
         their policy chose (or of the route the host set, `JaxBatch.set_route`), read from the area they stand in,
-        and to the goal once there. The stance, the aimed agent and fire are the policy's orders (`TeamOrders`, in
-        the policies' state `own`); with no aimed agent a bot looks at the first enemy it sees."""
+        and to the goal once there. The stance and the aimed agent are the policy's orders (`TeamOrders`, in the
+        policies' state `own`); with no aimed agent a bot looks at the first enemy it sees. A scripted bot never
+        holds its fire: the engagement's own rule (an enemy in sight past the reaction time) decides each round, as
+        it does for every bot the motor does not drive."""
         s = self._players[self._learners :]
         here = batch.area_at(core["positions"][s])
         walk = core["walk"][s]
@@ -820,18 +826,17 @@ class Level0Hook:
         area = jnp.where(hop >= 0, batch._target[jnp.maximum(hop, 0)], core["goal"][s])
         seen = sight[s] & batch._enemies[s]
         agents = core["alive"].shape[0]
-        stance, aimed, fire = jnp.zeros(agents, jnp.int32), jnp.full(agents, -1, jnp.int32), jnp.zeros(agents, bool)
+        stance, aimed = jnp.zeros(agents, jnp.int32), jnp.full(agents, -1, jnp.int32)
         for team in self.scripted_teams:
             players = jnp.asarray(self.policies._players[team])
             stance = stance.at[players].set(own[f"stance.{team}"].astype(jnp.int32))
             aimed = aimed.at[players].set(own[f"aim_agent.{team}"].astype(jnp.int32))
-            fire = fire.at[players].set(own[f"fire.{team}"].astype(bool))
         first_seen = jnp.where(seen.any(axis=-1), jnp.argmax(seen, axis=-1), -1)
         return idle_intents(s.shape[0])._replace(
             move_to=self.policies._ids[area].astype(jnp.int32),
             crouch=stance[s] == STANCES.index("crouch"),
             aim_at=jnp.where(aimed[s] >= 0, aimed[s], first_seen).astype(jnp.int32),
-            fire=fire[s],
+            fire=jnp.ones(s.shape[0], jnp.bool_),
         )
 
     def _orders(self, state: Any, own: State) -> Order:
@@ -902,20 +907,35 @@ class Level0Hook:
         return jax.vmap(lookahead_input)(positions, batch._centers[jnp.argmax(hit, axis=-1)], hit.any(axis=-1))
 
     def _players_move(  # noqa: PLR0917 - the pieces of one bot's step
-        self, batch: JaxBatch, start: Any, target: Any, crouched: Any, live: Any, toward: Any
-    ) -> Any:
+        self,
+        batch: JaxBatch,
+        start: Any,
+        target: Any,
+        crouched: Any,
+        live: Any,
+        toward: Any,
+        fall_speed: Any,
+        falls: Any,
+    ) -> tuple[Any, Any]:
         """Where each bot ends up moving from `start` toward `target`, against the map (`_hull_move`) and its
-        enemies: a living bot blocks the living bots of the other teams (`hullfield.players_move`)."""
+        enemies: a living bot blocks the living bots of the other teams. Also the floor each bot falls against.
+        With a hull field a bot that `falls` (falling at `fall_speed`) is tested at the height of its fall, as in
+        level 0's own environment (`hullfield.players_fall`); without one nobody falls (`hullfield.players_move`)."""
         height = jnp.where(crouched, STANCE_HEIGHTS[1], STANCE_HEIGHTS[0])
-        moved: Any = players_move(
-            start[None],
-            target[None],
-            height[None],
-            self._teams[None],
-            live[None],
-            world=lambda a, b: self._hull_move(batch, a[0], b[0], crouched, toward)[None],
-        )
-        return moved[0]
+        players = (start[None], target[None], height[None], self._teams[None], live[None])
+
+        def world(a: Any, b: Any) -> Any:
+            return self._hull_move(batch, a[0], b[0], crouched, toward)[None]
+
+        if self.field is None:
+            moved: Any = players_move(*players, world=world)
+            return moved[0], moved[0][:, 2]
+
+        def air_height(i: int, z: Any, floor: Any) -> Any:
+            return fall_step(z, fall_speed[None, i, None], floor, jnp.float32(TICK))[0]
+
+        places, floors = players_fall(*players, world=world, air_height=air_height, falls=falls[None])
+        return places[0], floors[0]
 
     def _hull_move(self, batch: JaxBatch, start: Any, target: Any, crouched: Any, toward: Any) -> Any:
         """Where each bot ends up moving from `start` toward `target` against the map; `toward` is the index of

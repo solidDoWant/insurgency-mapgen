@@ -107,7 +107,7 @@ from mapgen.sim.explosive_use import (
 from mapgen.sim.firesight import backlit, fire_extent, flames_block
 from mapgen.sim.fogsight import master_fog, see_chance
 from mapgen.sim.guns import Gun
-from mapgen.sim.hullfield import drop_damage
+from mapgen.sim.hullfield import STEP_HEIGHT, drop_damage
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxdrops import ITEM, initial_items, play_tick
 from mapgen.sim.jaxguns import (
@@ -984,8 +984,9 @@ class JaxBatch:
         }
 
     def area_at(self, position: Any) -> Any:
-        """The index of the area each point (... x 3) stands in: the area whose rectangle is nearest in x and y
-        (0 inside it) and whose floor is nearest in height."""
+        """The index of the area each point (... x 3) stands in: of the areas whose rectangle holds it in x and y,
+        the one with the highest floor at most a step above it, so a bot in the air is over the area it falls to;
+        with none, the area whose rectangle is nearest in x and y and whose floor is nearest in height."""
         xy = position[..., None, :2]
         rects = self._rects
         nearest = jnp.clip(xy, rects[:, :2], rects[:, 2:])
@@ -993,7 +994,9 @@ class JaxBatch:
         floor = self._height_at(jnp.arange(rects.shape[0]), xy)
         real = jnp.arange(rects.shape[0]) < self._real_areas
         score = jnp.where(real, flat + (floor - position[..., None, 2]) ** 2, jnp.inf)
-        return jnp.argmin(score, axis=-1).astype(jnp.int32)
+        under = real & (flat == 0.0) & (floor <= position[..., None, 2] + STEP_HEIGHT)
+        below = jnp.argmax(jnp.where(under, floor, -jnp.inf), axis=-1)
+        return jnp.where(under.any(axis=-1), below, jnp.argmin(score, axis=-1)).astype(jnp.int32)
 
     def _move(self, s: State, tick: Any, passes: int | None = None) -> tuple[State, Any]:
         """Advance every agent by one tick along its edges; also whether an agent still has an edge to finish.
@@ -1043,6 +1046,9 @@ class JaxBatch:
                 carry = advance(carry)
             left = pending(carry)
         step, progress, arrived_tick, rest, _, start, fall_lost = carry
+        if "motor_driven" in s:
+            # A motor-driven agent pays for its own landing (`mapgen.sim.level0hook.Level0Hook`), not for an edge.
+            fall_lost = jnp.where(s["motor_driven"], 0.0, fall_lost)
         health = jnp.maximum(s["health"] - fall_lost, 0.0)
         s = {
             **s,

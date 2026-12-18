@@ -96,8 +96,9 @@ def test_without_the_credit_the_engagement_state_has_no_teammate_count() -> None
 
 
 def _env(**kw: Any) -> Level1Env:
-    kw.setdefault("opponents", "shooting")
-    config = Level1Config(stage=LEVEL1[1].stage, learners=4, opponents_count=2, rounds=3, episode_seconds=20.0, **kw)
+    config = Level1Config(
+        stage=LEVEL1[1].stage, learners=4, opponents_count=2, rounds=3, episode_seconds=20.0, opponents="shooting", **kw
+    )
     return Level1Env(_region_map(), config, 5, explosive_tables=_tables())
 
 
@@ -236,8 +237,7 @@ def _blast_round(
 
 
 def test_a_frag_and_a_smoke_in_one_tick_credit_only_the_frags_thrower_with_the_real_record() -> None:
-    # Opponents that hold their fire: only the blasts kill here, so the credit counts nothing else.
-    env = _env(combat=False, opponents="passive")
+    env = _env(combat=False)
     # Agent 0's frag on area 2 kills agent 3, who counts as an enemy here; agent 1's smoke kills nobody.
     credit = _blast_round(env, [(0, FRAG, 2), (1, SMOKE_KIND, 3)], as_enemy=3)
     assert credit[0, 0].tolist() == [1, 0, 0, 0, 0, 0]
@@ -246,8 +246,7 @@ def test_a_frag_and_a_smoke_in_one_tick_credit_only_the_frags_thrower_with_the_r
 
 
 def test_two_frags_in_one_tick_each_credit_their_own_thrower_with_the_real_record() -> None:
-    # Opponents that hold their fire: only the blasts kill here, so the credit counts nothing else.
-    env = _env(combat=False, opponents="passive")
+    env = _env(combat=False)
     # Agent 0's frag kills teammate 3; agent 2's frag kills teammates 0 and 1 (agent 0 included).
     credit = _blast_round(env, [(0, FRAG, 2), (2, FRAG, 0)])
     assert credit[1, 0].tolist() == [1, 0, 2, 0, 0, 0]

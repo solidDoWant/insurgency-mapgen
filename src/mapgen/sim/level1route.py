@@ -25,6 +25,7 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.explosives import ExplosiveTables, build_tables
+from mapgen.sim.hullfield import PAD, HullField, build_field
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1EnvError, Level1Episode
 from mapgen.sim.level1exam import (
     PolicyFactory,
@@ -33,6 +34,7 @@ from mapgen.sim.level1exam import (
     scripted_benchmark,
     skill_knobs,
 )
+from mapgen.sim.lowcover import mesh_with_cover
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.settings import GameSettings
 
@@ -51,6 +53,8 @@ MAX_ROUNDS: Final = 256
 STEP_SECONDS: Final = 100.0 / 220.0
 SIDE: Final = 100.0
 RULES: Final = ("safe_drop_is_taken", "damaging_drop_is_avoided", "ordered_drop_is_taken")
+# How deep each area's block reaches under the lowest floor.
+BLOCK_DEPTH: Final = 64.0
 
 
 def _area(ident: int, x: float, y: float, z: float) -> SimArea:
@@ -82,6 +86,22 @@ def ledge_map(height: float) -> SimMap:
     return replace(sim, ray_visibility=sim.visibility.copy())
 
 
+def ledge_field(height: float) -> HullField:
+    """The hull field of `ledge_map(height)`: each area is a solid block whose top is its floor, so a bot that
+    walks off the ledge falls and lands as in level 0, and the walk round steps down from block to block."""
+    sim = ledge_map(height)
+    boxes = np.array(
+        [
+            (a.corners[0][0], a.corners[0][1], -BLOCK_DEPTH, a.corners[2][0], a.corners[2][1], a.center[2])
+            for a in sim.areas
+        ],
+        np.float64,
+    )
+    mesh = mesh_with_cover(CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)), boxes)
+    box = np.array([boxes[:, 0].min() - PAD, boxes[:, 1].min() - PAD, boxes[:, 3].max() + PAD, boxes[:, 4].max() + PAD])
+    return build_field(mesh, box, (-BLOCK_DEPTH - PAD, height + PAD * 4))
+
+
 def _config(config: Level1Config, rounds: int) -> Level1Config:
     return replace(config, contract=True, opponents="goals", learners=1, opponents_count=1, rounds=rounds)
 
@@ -108,7 +128,12 @@ def play_case(
     sim_map = ledge_map(height)
     knobs = (*skill_knobs("mid", 1, seed), *skill_knobs("mid", 1, seed + 1))
     env = Level1Env(
-        sim_map, config, seed, episode=Level1Episode(knobs, settings), explosive_tables=_tables(config, sim_map)
+        sim_map,
+        config,
+        seed,
+        episode=Level1Episode(knobs, settings),
+        explosive_tables=_tables(config, sim_map),
+        hull_field=ledge_field(height),
     )
     tasks = (task, Task("hold", START, 0.0))
     give_orders(env, tasks, seed)
