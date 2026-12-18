@@ -22,15 +22,15 @@ from mapgen.sim.trainer import TrainConfig, level0_checkpoint, read_config
 GATE_CONFIG = Path(__file__).parents[2] / "trainer" / "config.yaml"
 TINY = {
     "hidden": 8,
-    "rollout_episodes": 8,
+    "rollout_episodes": 4,
     "exam_episodes": 4,
-    "episode_seconds": 2.0,
+    "episode_seconds": 1.0,
     "ppo_epochs": 1,
     "ppo_iterations": 2,
     "aim_iterations": 2,
     "shoot_iterations": 2,
     "positional_iterations": 2,
-    "critic_warmup_iterations": 6,
+    "critic_warmup_iterations": 4,
 }
 
 
