@@ -67,6 +67,7 @@ from mapgen.sim.explosive_use import (
     ExplosiveCommand,
     blind_strength,
     smoke_blocks,
+    smoke_radii,
     ticks,
 )
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
@@ -1967,11 +1968,21 @@ class Level1Env:
             )
             centers_all, until_all = np.asarray(state["smoke_center"]), np.asarray(state["smoke_until"])
             if fire:
-                clear &= self._fire_clear_of_smoke(eyes, where, centers_all, until_all, radius=radius, tick=tick)
+                clear &= self._fire_clear_of_smoke(
+                    eyes, where, centers_all, until_all, radius=radius, tick=tick, life=self.batch.smoke_life_ticks
+                )
             else:
                 for r in range(clear.shape[0]):
                     points = np.concatenate([eyes[r], where[r]], axis=0)
-                    blocked = smoke_blocks(np, points, centers_all[r], until_all[r], radius=radius, tick=tick)
+                    blocked = smoke_blocks(
+                        np,
+                        points,
+                        centers_all[r],
+                        until_all[r],
+                        radius=radius,
+                        tick=tick,
+                        life=self.batch.smoke_life_ticks,
+                    )
                     clear[r] &= ~blocked[:agents, agents:]
         if "blind_peak" in state:
             strength = blind_strength(
@@ -1986,19 +1997,22 @@ class Level1Env:
         return clear
 
     def _fire_clear_of_smoke(
-        self, eyes: Any, where: Any, centers: Any, until: Any, *, radius: float, tick: int
+        self, eyes: Any, where: Any, centers: Any, until: Any, *, radius: float, tick: int, life: int
     ) -> np.ndarray[Any, Any]:
         """R x A x C: which eyes see each fire (`where`, R x C x 3) past the clouds (`centers` R x K x 3, `until`
         R x K) up at `tick`. A cloud holding a fire does not count for it; any other cloud on the sight line
         hides it with the chance `1 - smoked_fire_seen_chance(range)`. One draw of the tick's seeded key covers
         every round, eye and fire."""
-        up = (tick < until)[:, None, :] & ~(((centers[:, None] - where[:, :, None]) ** 2).sum(-1) <= radius**2)
+        now = smoke_radii(np, until, peak=radius, tick=tick, life=life)  # R x K
+        up = (tick < until)[:, None, :] & ~(
+            ((centers[:, None] - where[:, :, None]) ** 2).sum(-1) <= now[:, None, :] ** 2
+        )
         start = eyes[:, :, None, None, :]  # R x A x 1 x 1 x 3
         line = where[:, None, :, None, :] - start  # R x A x C x 1 x 3
         length = np.maximum((line**2).sum(-1), 1e-6)
         along = np.clip(((centers[:, None, None] - start) * line).sum(-1) / length, 0.0, 1.0)  # R x A x C x K
         nearest = start + along[..., None] * line
-        near = ((nearest - centers[:, None, None]) ** 2).sum(-1) <= radius**2
+        near = ((nearest - centers[:, None, None]) ** 2).sum(-1) <= now[:, None, None, :] ** 2
         through = (near & up[:, None]).any(-1)  # R x A x C
         hidden = 1.0 - smoked_fire_seen_chance(np.sqrt(length[..., 0]))
         key = jax.random.fold_in(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), 1)
@@ -2486,6 +2500,8 @@ class Level1Env:
                 smoke_center=None if smoke is None else np.asarray(smoke)[r],
                 smoke_until=None if until is None else np.asarray(until)[r],
                 smoke_radius=self.batch.smoke_radius,
+                smoke_life=self.batch.smoke_life_ticks,
+                smoke_density=cover.smoke_density,
                 tick=now,
             )
             count, slots = where.shape[1:3]
@@ -2564,6 +2580,8 @@ class Level1Env:
                 smoke_center=None if smoke is None else np.asarray(smoke)[r],
                 smoke_until=None if until is None else np.asarray(until)[r],
                 smoke_radius=self.batch.smoke_radius,
+                smoke_life=self.batch.smoke_life_ticks,
+                smoke_density=cover.smoke_density,
                 tick=tick,
             )
             depth[r] = depth_through(

@@ -86,6 +86,7 @@ from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.constants import FULL_HEALTH, SCHEMA_NAME, SCHEMA_VERSION, TICK
 from mapgen.sim.engagement import DEFAULT_PARAMS
 from mapgen.sim.explosive_use import (
+    DEFAULT_SMOKE_LIFE_TICKS,
     EYE_HEIGHT,
     VIEW_MEMORY,
     blind_strength,
@@ -538,6 +539,7 @@ class JaxBatch:
     # The radius of a smoke cloud when an explosives hook throws smoke (`mapgen.sim.jaxexplosives`); its
     # setup sets it and adds the clouds to the state, and `_sight` then lets no line through a cloud.
     smoke_radius: float | None = None
+    smoke_life_ticks: int = DEFAULT_SMOKE_LIFE_TICKS
     # With fire on (`mapgen.sim.jaxexplosives`), the tables by fire kind its setup sets: lifetime in ticks, spread
     # seconds, start radius and radius. The sight then follows `mapgen.sim.firesight`.
     fire_sight: tuple[Any, Any, Any, Any] | None = None
@@ -1069,7 +1071,15 @@ class JaxBatch:
         candidates = self._vis[area[:, None], area[None, :]] & living & ~s["round_over"]
         if self.smoke_radius is not None:
             eyes = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
-            smoked = smoke_blocks(jnp, eyes, s["smoke_center"], s["smoke_until"], radius=self.smoke_radius, tick=tick)
+            smoked = smoke_blocks(
+                jnp,
+                eyes,
+                s["smoke_center"],
+                s["smoke_until"],
+                radius=self.smoke_radius,
+                tick=tick,
+                life=self.smoke_life_ticks,
+            )
             candidates = candidates & ~smoked
         lit: Any = False
         if self.fire_sight is not None and "fire_start" in s:
@@ -3105,6 +3115,7 @@ class JaxPolicies:
         *,
         tick: Any,
         smoke_radius: float | None = None,
+        smoke_life: int = DEFAULT_SMOKE_LIFE_TICKS,
     ) -> tuple[Any, Any, Any]:
         """The team's positions of the agents it sees, with the error of `position_noise`, and the squared
         distance from each player to each agent as those positions give it. The error of an agent grows with
@@ -3118,7 +3129,7 @@ class JaxPolicies:
         sd = jnp.where(jnp.isfinite(away), noise.near + noise.per_range * away, 0.0)
         missed = jnp.zeros_like(seen_by)
         if noise.concealment is not None:
-            depth = self._concealment_depth(core, players, smoke_radius, tick)
+            depth = self._concealment_depth(core, players, smoke_radius, tick, smoke_life)
             nearest = jnp.argmin(jnp.where(seen_by, squared[players], jnp.inf), axis=0)
             sd = sd + noise.concealment.per_depth * depth[nearest, jnp.arange(depth.shape[1])]
             missed = jax.random.uniform(jax.random.fold_in(key, 11), depth.shape) < 1.0 - jnp.exp(
@@ -3131,7 +3142,9 @@ class JaxPolicies:
         seen = seen_by & ~missed
         return shown, jnp.where(seen, (delta * delta).sum(axis=-1), squared[players]), seen
 
-    def _concealment_depth(self, core: State, players: Any, smoke_radius: float | None, tick: Any) -> Any:
+    def _concealment_depth(
+        self, core: State, players: Any, smoke_radius: float | None, tick: Any, smoke_life: int
+    ) -> Any:
         """P x A: the depth of cover (`mapgen.sim.concealment`) from each player's eye to each agent's body, the
         smoke clouds still up plus the foliage, less for an agent that is moving."""
         noise = self.position_noise
@@ -3145,6 +3158,8 @@ class JaxPolicies:
             smoke_center=core.get("smoke_center"),
             smoke_until=core.get("smoke_until"),
             smoke_radius=smoke_radius,
+            smoke_life=smoke_life,
+            smoke_density=cover.smoke_density,
             tick=tick,
         )
         depth = depth_through(jnp, core["positions"][players] + eye, core["positions"] + eye, **volumes)
@@ -3164,6 +3179,7 @@ class JaxPolicies:
         mates: State | None = None,
         key: Any = None,
         smoke_radius: float | None = None,
+        smoke_life: int = DEFAULT_SMOKE_LIFE_TICKS,
     ) -> TeamObservations:
         """What one team's players observe in one round; `squared` is `agent_squared_distances` of the
         positions. `mates` holds the teammate sight (A x A) and the team's seen hits, when observed."""
@@ -3172,7 +3188,7 @@ class JaxPolicies:
         enemies = sight[players]
         if self.position_noise is not None and key is not None:
             positions, squared_seen, enemies = self._noisy_enemies(
-                core, sight, players, squared, key, tick=tick, smoke_radius=smoke_radius
+                core, sight, players, squared, key, tick=tick, smoke_radius=smoke_radius, smoke_life=smoke_life
             )
         stage = core["stage"]
         events = events or {}
@@ -3378,6 +3394,7 @@ class JaxPolicies:
                 mates=mates or None,
                 key=jax.random.fold_in(key, _POSITION_STREAM + team),
                 smoke_radius=batch.smoke_radius,
+                smoke_life=batch.smoke_life_ticks,
             )
             for name, value in events.items():
                 new_own[f"{name}.{team}"] = value
