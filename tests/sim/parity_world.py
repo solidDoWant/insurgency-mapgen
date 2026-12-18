@@ -89,6 +89,14 @@ def yard(top: float = PLATEAU, *, ladder: bool = False, stairs: bool = False, se
         # Step m is m * STEP_RISE high and reaches STEP_RUN further out than step m + 1.
         boxes += [(-200.0, -200.0, 0.0, EDGE - (m - 1) * STEP_RUN, far, m * STEP_RISE) for m in range(1, count)]
     boxes.append((-200.0, -200.0, 0.0, plateau_end, far, top))
+    if not sees:
+        # Walls around the far corner, where the enemy stands: the sight of a world without the area matrix (level
+        # 2's eye line alone) does not see the learner through them either.
+        corner = (SIDE - 1.5) * SPACING
+        boxes += [
+            (corner - 8.0, corner - 8.0, 0.0, corner, far, top + 100.0),
+            (corner - 8.0, corner - 8.0, 0.0, far, corner, top + 100.0),
+        ]
     return RegionSource(replace(nav, ray_visibility=nav.visibility), _box_mesh(boxes))
 
 
@@ -529,3 +537,87 @@ def lean_level1(crouched: bool, lean: int = 1, ticks: int = LEAN_TICKS) -> float
     for _ in range(ticks):
         env.step(stay)
     return _leaned_start(np.asarray(env.batch.positions)[0, 0], np.asarray(env.batch.state["shot_from"])[0, 0])
+
+
+# Pairs of standing points (viewer, target) on the plain yard: the plateau's edge looking across the yard, the
+# plateau's back looking down at the foot of its cliff (the plateau hides it), and across open ground.
+SIGHT_PAIRS: tuple[tuple[Point, Point], ...] = (
+    ((130.0, 48.0, PLATEAU), (400.0, 48.0, 0.0)),
+    ((48.0, 48.0, PLATEAU), (160.0, 48.0, 0.0)),
+    ((240.0, 0.0, 0.0), (240.0, 300.0, 0.0)),
+)
+
+
+def _sight_code(seen: list[bool]) -> float:
+    """The pairs seen, one bit each, in the order of `SIGHT_PAIRS`."""
+    return float(sum(1 << i for i, s in enumerate(seen) if s))
+
+
+def sight_level0(source: RegionSource) -> float:
+    """Level 0's sight (`level0env._in_sight`) for each of `SIGHT_PAIRS`, the learner the viewer."""
+    config = replace(
+        level0env.Level0Config(batch=1, episode_seconds=10.0),
+        region_sources={"parity_coop": source},
+        region_count=1,
+        held_out=(),
+    )
+    state, _ = level0env.reset(jax.random.key(3), config)
+    seen = []
+    for viewer, target in SIGHT_PAIRS:
+        position = state.motors.position.at[:, level0env.LEARNER].set(jnp.asarray(viewer, jnp.float32))
+        position = position.at[:, level0env.TARGET].set(jnp.asarray(target, jnp.float32))
+        placed = state._replace(
+            motors=state.motors._replace(position=position), has_target=jnp.ones_like(state.has_target)
+        )
+        seen.append(bool(np.asarray(level0env.map_episodes(level0env._in_sight, placed))[0]))
+    return _sight_code(seen)
+
+
+def _batch_sight(batch: Any, first: int, second: int) -> float:
+    """The batch's own sight (`JaxBatch.pair_sight`) for each of `SIGHT_PAIRS`, agent `first` the viewer."""
+    from mapgen.sim.jaxbatch import device_tree  # noqa: PLC0415
+
+    seen = []
+    for viewer, target in SIGHT_PAIRS:
+        state = dict(batch.state)
+        positions = np.asarray(state["positions"]).copy()
+        positions[0, first], positions[0, second] = viewer, target
+        state["positions"] = positions
+        state["eye_z"] = positions[..., 2].copy()
+        state["area_index"] = np.asarray(batch.area_at(jnp.asarray(positions))).astype(np.int32)
+        sight = jax.vmap(batch.pair_sight, in_axes=(0, None))(device_tree(state), jnp.int32(1))
+        seen.append(bool(np.asarray(sight)[0, first, second]))
+    return _sight_code(seen)
+
+
+def sight_level1(source: RegionSource) -> float:
+    """Level 1's sight for `SIGHT_PAIRS`, on the region level 0 plays, with its cast table."""
+    config = replace(
+        level0env.Level0Config(batch=1, episode_seconds=10.0),
+        region_sources={"parity_coop": source},
+        region_count=1,
+        held_out=(),
+    )
+    region = config.maps()[0]
+    assert isinstance(region, Region)
+    sim_map = region_sim_map(source.sim, region)
+    tables = explosives.build_tables(sim_map, CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
+    level1 = Level1Config(
+        stage=LEVEL1[0].stage, learners=1, opponents_count=1, rounds=1, episode_seconds=60.0, bullet_damage=True
+    )
+    env = Level1Env(
+        sim_map,
+        level1,
+        3,
+        explosive_tables=tables,
+        level0=Level0Plug(scripted_level0),
+        hull_field=field_of(source),
+        region=region,
+    )
+    return _batch_sight(env.batch, 0, 1)
+
+
+def sight_level2(source: RegionSource) -> float:
+    """Level 2's sight for `SIGHT_PAIRS`: a whole map, so the eye line in the hull field alone."""
+    env = level2_env(source, (0.0, 0.0, PLATEAU), (0.0, 96.0, PLATEAU))
+    return _batch_sight(env.batch, 0, 1)

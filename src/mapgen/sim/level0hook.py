@@ -567,9 +567,12 @@ class Level0Hook:
         ]
         # Where each agent's rounds start: its position, or a learner's leaned shot start.
         batch.state["shot_from"] = np.asarray(batch.state["positions"]).copy()
-        # The enemy pairs a wall of the hull field hides from each other: the line from the enemy's eye to the
-        # learner's head (a leaning learner's leaned head) is not clear.
-        batch.state["sight_hidden"] = np.zeros((*batch.alive.shape, batch.alive.shape[1]), bool)
+        # Where each agent's eye is from where it stands, which the batch's sight looks from (`mapgen.sim.sight`):
+        # a bot the motor drives looks from its head, leaned and at its stance's height; any other from a standing
+        # eye.
+        batch.state["eye_offset"] = np.broadcast_to(
+            np.array([0.0, 0.0, STAND_EYE_HEIGHT], np.float32), np.shape(batch.state["positions"])
+        ).copy()
         idle = _order_of(
             jax.tree.map(lambda leaf: leaf[0], idle_intents(1)),
             (jnp.bool_(False), jnp.zeros(3, jnp.float32), jnp.int32(-1)) if self.pickups else None,
@@ -767,7 +770,7 @@ class Level0Hook:
             "fire_hold": hold,
             "view": view,
             "crouched": core["crouched"].at[p].set(crouched & live),
-            "sight_hidden": self._hidden(batch, core, head_from, moved),
+            "eye_offset": self._eye_offset(positions.at[p].set(climbed), head_from, moved),
         }
         if count:
             learned_part = jax.tree.map(lambda leaf: leaf[:count], intents)
@@ -1001,24 +1004,13 @@ class Level0Hook:
         height = jnp.where(crouched, STANCE_HEIGHTS[1], STANCE_HEIGHTS[0])
         return jax.vmap(lambda a, b, h: hull_move_substeps(grid, a, b, h))(start, target, height)
 
-    def _hidden(self, batch: JaxBatch, core: State, head_from: Any, moved: MotorState) -> Any:
-        """A x A: the pairs of a driven bot and an enemy that a wall of the hull field hides from each other,
-        because the line from the enemy's eye to the bot's head is not clear. Nothing is hidden without a hull
-        field."""
-        count = core["alive"].shape[0]
-        hidden = jnp.zeros((count, count), jnp.bool_)
-        if self.field is None:
-            return hidden
+    def _eye_offset(self, positions: Any, head_from: Any, moved: MotorState) -> Any:
+        """A x 3: each agent's eye from where it stands (`positions`). A bot the motor drives looks from its head,
+        leaned as it is and at the height of its stance; any other bot from a standing eye."""
         p = self._players
-        grid = (jnp.asarray(self.field.floors), jnp.asarray(self.field.free), jnp.asarray(self.field.origin))
         up = jnp.array([0.0, 0.0, 1.0], jnp.float32)
         heads = head_from[p] + up * jax.vmap(eye_height)(moved)[:, None]
-        # A bot the motor drives sees from its head, leaned as it is; any other bot from a standing eye.
-        eyes = (core["positions"] + up * jnp.float32(STAND_EYE_HEIGHT)).at[p].set(heads)
-        clear = jax.vmap(lambda head: jax.vmap(lambda eye: hull_sight(grid, eye, head))(eyes))(heads)
-        blocked = ~clear & batch._enemies[p]
-        hidden = hidden.at[p].set(blocked)
-        return hidden | hidden.T
+        return (up * jnp.float32(STAND_EYE_HEIGHT) + jnp.zeros_like(positions)).at[p].set(heads - positions[p])
 
     def _taught(self, intents: IntentArrays) -> IntentArrays:
         """Level 0's intents with what its switches leave out taken out, as its own environment does: no lean

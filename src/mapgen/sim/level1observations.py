@@ -334,6 +334,8 @@ class Recorder:
         self._route = RoutePoint()
         self._counts_rounds = self._hook is not None and bool(env._engagement.count_rounds)
         self._throws = self._hook is not None and env._explosives is not None
+        # Who sees whom in each round, by the batch's own sight test.
+        self._pair_sight = jax.jit(jax.vmap(env.batch.pair_sight, in_axes=(0, None)))
         self.step()
 
     def _ordered(self) -> dict[str, np.ndarray[Any, Any]]:
@@ -363,8 +365,7 @@ class Recorder:
     def step(self) -> None:
         batch, state = self.env.batch, self.env.batch.state
         area = np.asarray(batch.area_ids)
-        index = np.asarray(state["area_index"])
-        visible = np.asarray(batch._vis)[index[:, :, None], index[:, None, :]]
+        visible = np.asarray(self._pair_sight(batch.state, batch.tick))
         enemies = np.asarray(batch.team)[:, None] != np.asarray(batch.team)[None, :]
         alive = np.asarray(state["alive"])
         extra: dict[str, np.ndarray[Any, Any]] = {}

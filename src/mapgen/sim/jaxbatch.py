@@ -49,9 +49,9 @@ each batch gets the bytes it gets from `step` alone.
 
 Differences from the NumPy core, on purpose: floats are 32 bit, so times are kept
 as whole ticks (plus the part of a tick an agent arrived before its end), and
-floats in the documents are rounded to `TIME_DIGITS` decimals. Sight is the ray
-matrix alone: `JaxBatch._refine_sight` is where a check of each pair of agents
-against the collision mesh would go. The random numbers differ from NumPy's,
+floats in the documents are rounded to `TIME_DIGITS` decimals. Sight is level
+0's test (`mapgen.sim.sight`): the coarse table, then each pair's eye line in
+the hull field, where the NumPy core has the ray matrix alone. The random numbers differ from NumPy's,
 so the two cores agree in distribution, not byte for byte. The same seed gives
 the same bytes on the same backend.
 """
@@ -67,7 +67,7 @@ import threading
 import time
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final, Protocol, cast, runtime_checkable
+from typing import Any, Final, Literal, Protocol, cast, runtime_checkable
 
 import jax
 import jax.numpy as jnp
@@ -100,7 +100,7 @@ from mapgen.sim.firesight import backlit, fire_extent, flames_block
 from mapgen.sim.fogsight import master_fog, see_chance
 from mapgen.sim.guns import Gun
 from mapgen.sim.healthbit import health_bit
-from mapgen.sim.hullfield import STEP_HEIGHT, drop_damage
+from mapgen.sim.hullfield import STEP_HEIGHT, HullField, drop_damage
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxdrops import ITEM, initial_items, play_tick
 from mapgen.sim.jaxguns import (
@@ -120,6 +120,7 @@ from mapgen.sim.jaxguns import (
 from mapgen.sim.jaxguns import (
     NONE as NO_RELOAD,
 )
+from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.movement import GAIT_SPEEDS
 from mapgen.sim.policy import (
@@ -143,6 +144,7 @@ from mapgen.sim.settings import (
     HealthNoise,
     PositionNoise,
 )
+from mapgen.sim.sight import pair_sight
 
 jaxcache.configure()
 
@@ -583,13 +585,24 @@ class JaxBatch:
         bucket: Callable[[int], int] | None = None,
         start_separation: float = 0.0,
         pair_sight: bool = False,
+        sight_table: tuple[Any, Any] | None = None,
+        hull_field: HullField | None = None,
+        coarse_sight: bool = True,
     ) -> None:
         """`start_separation`: when above 0, agents that choose among several routes start at least this far
         (units, centre to centre) from each earlier agent's start where some route allows it, so no two bots
         spawn on top of each other. 0 keeps the independent draws.
 
         `pair_sight`: when True, the state also holds `sight` (rounds x agents x agents), the enemies each agent
-        sees this tick, so a host can tell when a pair comes into sight. Off leaves the state as it was."""
+        sees this tick, so a host can tell when a pair comes into sight. Off leaves the state as it was.
+
+        Sight is `mapgen.sim.sight.pair_sight`, the test level 0 uses. `sight_table`: the coarse step's table of
+        the map (`sight`, A x A x G x G, and `bounds`, A x 4, in the order of the map's areas), or None for the
+        map's ray matrix, one cell per area. `hull_field`: the field each pair's eye line is checked in, or None
+        for no eye-line check. `coarse_sight` False skips the coarse step, so the eye line is the only wall test
+        (it needs a hull field)."""
+        if not coarse_sight and hull_field is None:
+            raise SimCoreError("sight without the coarse step needs a hull field")
         _check_settings(seed, rounds, first_round, time_limit, agents)
         if sim_map.ray_visibility is None:
             raise SimCoreError(f"simulator map {sim_map.map_name!r} has no ray visibility matrix")
@@ -627,7 +640,7 @@ class JaxBatch:
         chosen = self._chosen(options, start_separation)
         self.paths = [[options[a][int(c)] for a, c in enumerate(row)] for row in chosen]
 
-        self._tables(sim_map)
+        self._tables(sim_map, sight_table if coarse_sight else False, hull_field)
         self._enemies = jnp.asarray(self.team[:, None] != self.team[None, :])
 
         longest = self.size(max([len(p) - 1 for row in self.paths for p in row] + [1]))
@@ -802,7 +815,9 @@ class JaxBatch:
         widths = [(0, self.size(n) - n if axis in axes else 0) for axis, n in enumerate(array.shape)]
         return np.pad(array, widths, constant_values=fill)
 
-    def _tables(self, sim_map: SimMap) -> None:
+    def _tables(
+        self, sim_map: SimMap, sight_table: tuple[Any, Any] | Literal[False] | None, hull_field: HullField | None
+    ) -> None:
         """The map's per-edge and per-area arrays on the device, padded to their buckets when the batch pads."""
         g = self.geometry
         n = len(sim_map.areas)
@@ -835,13 +850,30 @@ class JaxBatch:
         self._edge_distance = edges(g.distance)
         self._agent_speeds = jnp.asarray(self.speeds, f)
         self._next_edge = jnp.full((1, self.size(n)), -1, jnp.int32)
+        # Device inputs, not constants of the trace: batches of the same shapes share a program.
         packed = sim_map.ray_visibility
         assert packed is not None
+        # What each area sees as a whole: where an item lies or a shot was fired is known only by its area. Who
+        # sees whom is not read from it but from `mapgen.sim.sight` (`_lines_of_sight`).
         self._vis = shared_table(
             sim_map,
             ("sight", self.size(n)),
             lambda: self.padded(np.unpackbits(packed, axis=1)[:, :n].astype(bool), False, (0, 1)),
         )
+        self._sight_table = None
+        if sight_table is None:
+            # Without a cast grid the area matrix is the coarse table, one cell per area: areas see each other as a
+            # whole, as level 0's tables hold for a region cast without a mesh.
+            self._sight_table = (self._vis[:, :, None, None], jnp.zeros((self._vis.shape[0], 4), jnp.float32))
+        elif sight_table is not False:
+            table, bounds = sight_table
+            self._sight_table = (
+                jnp.asarray(self.padded(np.asarray(table, bool), False, (0, 1))),
+                jnp.asarray(self.padded(np.asarray(bounds, np.float32), 0.0, (0,))),
+            )
+        self._hull_grid = None
+        if hull_field is not None:
+            self._hull_grid = tuple(jnp.asarray(x) for x in (hull_field.floors, hull_field.free, hull_field.origin))
 
     # -- host helpers ----------------------------------------------------
 
@@ -1057,21 +1089,22 @@ class JaxBatch:
         }
         return self._place(s), left
 
-    def _refine_sight(self, s: State, candidates: Any) -> Any:
-        """The pairs that really see each other. Sight is the ray matrix alone; a check of each
-        pair against the collision mesh would filter `candidates` here, from the eyes at the
-        positions' x and y and `eye_z` plus the area's eye height. The level-0 hook
-        (`mapgen.sim.level0hook.Level0Hook`) checks its learners against its hull field and publishes the pairs a
-        wall hides (``sight_hidden``)."""
-        if "sight_hidden" in s:
-            return candidates & ~s["sight_hidden"]
-        return candidates
+    def _eyes(self, s: State) -> Any:
+        """A x 3: each agent's eye. A hook that moves bots publishes where their eyes are from where they stand,
+        leaned and at the height of their stance (``eye_offset``); without it an agent looks from the eye of its
+        stance over where it stands."""
+        if "eye_offset" in s:
+            return s["positions"] + s["eye_offset"]
+        crouched = s["crouched"] if "crouched" in s else jnp.zeros(s["alive"].shape, jnp.bool_)
+        height = jnp.where(crouched, jnp.float32(CROUCH_EYE_HEIGHT), jnp.float32(STAND_EYE_HEIGHT))
+        return jnp.concatenate([s["positions"][:, :2], (s["eye_z"] + height)[:, None]], axis=-1)
 
     def _lines_of_sight(self, s: State, tick: Any) -> Any:
         """A x A: the pairs of living agents, of any team, whose line of sight is open this tick."""
         area = s["area_index"]
         living = s["alive"][:, None] & s["alive"][None, :]
-        candidates = self._vis[area[:, None], area[None, :]] & living & ~s["round_over"]
+        seen = pair_sight(self._sight_table, self._hull_grid, area, s["positions"], self._eyes(s))
+        candidates = seen & living & ~s["round_over"]
         if self.smoke_radius is not None:
             eyes = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
             smoked = smoke_blocks(
@@ -1110,13 +1143,17 @@ class JaxBatch:
             candidates = candidates & (draws < 1.0 - strength)[:, None]
         return candidates
 
+    def pair_sight(self, s: State, tick: Any) -> Any:
+        """A x A: the pairs of living agents, of any team, where the row sees the column this tick."""
+        return self._lines_of_sight(s, tick)
+
     def teammate_sight(self, s: State, tick: Any) -> Any:
         """A x A: the teammates each agent sees, by the test that gives the enemies it sees; never itself."""
         mates = ~self._enemies & ~jnp.eye(self._enemies.shape[0], dtype=jnp.bool_)
-        return self._refine_sight(s, self._lines_of_sight(s, tick) & mates)
+        return self._lines_of_sight(s, tick) & mates
 
     def _sight(self, s: State, tick: Any) -> tuple[State, Any]:
-        sight = self._refine_sight(s, self._lines_of_sight(s, tick) & self._enemies)
+        sight = self._lines_of_sight(s, tick) & self._enemies
         new = sight.any(axis=1) & (s["seen_tick"] < 0)
         seen_tick = jnp.where(new, tick, s["seen_tick"])
         seen_enemy = jnp.where(new, jnp.argmax(sight, axis=1).astype(jnp.int32), s["seen_enemy"])
