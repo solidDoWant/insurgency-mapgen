@@ -54,14 +54,14 @@ def test_the_movement_order_points_into_the_next_area_at_every_step_and_the_goal
     state, obs = level0env.reset(jax.random.key(3), config)
     goal = np.asarray(state.goal).copy()
     centers = np.asarray(state.centers)[0]
-    last_area = np.linalg.norm(centers[:, None, :2] - np.asarray(state.route)[:, -1][None, :, :2], axis=-1).argmin(0)
+    last_area = np.linalg.norm(centers[:, None, :2] - goal[None, :, :2], axis=-1).argmin(0)
     moved = False
     for index in range(40):
         assert obs.order is not None
         point = np.asarray(obs.order.move_point)
         bot = np.linalg.norm(centers[:, None, :2] - np.asarray(obs.position)[None, :, :2], axis=-1).argmin(0)
         aim = np.linalg.norm(centers[:, None, :2] - point[None, :, :2], axis=-1).argmin(0)
-        # Short of the route's last area, the move point is never in the area the bot stands in.
+        # Short of the goal's area, the move point is never in the area the bot stands in.
         assert ((aim != bot) | (bot == last_area)).all()
         result = level0env.step(state, _straight_to_the_order(obs, jax.random.key(index)))
         new_point = np.asarray(result.observation.order.move_point) if result.observation.order is not None else point
