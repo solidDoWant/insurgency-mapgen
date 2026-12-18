@@ -52,7 +52,7 @@ A round ends when all its agents arrived (unless the batch has `ends_on_arrival=
 
 ## Results
 
-`JaxBatch.run()` plays a batch to the end, and `document()` gives the results; `mapgen.analyze.output.dumps` writes them as JSON bytes with the shared deterministic writer. Keys are sorted and floats are rounded to six places. The document has these fields:
+`JaxBatch.run()` plays a batch to the end, and `document()` gives the results. `mapgen.analyze.output.dumps` writes them as JSON bytes with the shared deterministic writer. Keys are sorted and floats are rounded to six places. The document has these fields:
 
 - `schema`: `{"name": "sim_rounds", "version": 1}`.
 - `map`, `nav_sha256`, `seed`, `tick` and `time_limit` (game seconds).
