@@ -1,0 +1,74 @@
+"""Every noise and human-behaviour rule is a named skill knob whose default is what the rule played before."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.sim import ledger, level0loadout
+from mapgen.sim.settings import DEFAULT_AMMO_NOISE, DEFAULT_KNOBS, SettingsError
+from mapgen.sim.skillknobs import KNOB_BY_NAME, SKILL_KNOBS, SkillOverrides
+from tests.sim.test_level0env_target_fire import CONFIG, _idle_play
+
+
+def test_each_knob_has_one_name_and_a_sourced_ledger_row() -> None:
+    names = [k.name for k in SKILL_KNOBS]
+    assert len(set(names)) == len(names)
+    rows = {r["id"]: r for r in ledger.load()}
+    for knob in SKILL_KNOBS:
+        assert rows[knob.ledger_id]["source"] in ledger.SOURCES
+        assert rows[knob.ledger_id]["value"]
+    for needed in (
+        "w42.armour_misread",
+        "aim.reaction_time",
+        "aim.tracking_lag",
+        "aim.spread",
+        "w12.ammo_count_noise.shot",
+        "damage.bot_scale",
+    ):
+        assert needed in KNOB_BY_NAME
+
+
+def test_the_defaults_are_the_values_the_rules_played_before() -> None:
+    assert KNOB_BY_NAME["aim.reaction_time"].default == DEFAULT_KNOBS.reaction_time == 0.3
+    assert KNOB_BY_NAME["aim.tracking_lag"].default == 0.1
+    assert KNOB_BY_NAME["w12.ammo_count_noise.under_fire"].default == DEFAULT_AMMO_NOISE.under_fire == 0.2
+    assert KNOB_BY_NAME["w42.armour_misread"].default == 0.5
+    assert KNOB_BY_NAME["damage.bot_scale"].default == 1.0
+    assert SkillOverrides().bot_scale == 1.0
+    assert SkillOverrides().armour_misread == 0.5
+
+
+def test_bad_knob_values_are_refused() -> None:
+    with pytest.raises(SettingsError):
+        SkillOverrides(armour_misread=1.5)
+    with pytest.raises(SettingsError):
+        SkillOverrides(bot_scale=-1.0)
+
+
+def _misread_rate(distance: float, most: float) -> float:
+    keys = jax.random.split(jax.random.key(0), 4000)
+
+    def read(key: jax.Array) -> jax.Array:
+        return level0loadout.glance(key, jnp.int32(2), jnp.float32(distance), jnp.bool_(True), jnp.float32(most))  # type: ignore[no-any-return]
+
+    return float(np.mean(np.asarray(jax.vmap(read)(keys)) != 2))
+
+
+def test_the_armour_misread_knob_scales_the_chance_at_range() -> None:
+    assert _misread_rate(2400.0, 0.0) == 0.0
+    assert _misread_rate(2400.0, 1.0) == 1.0
+    assert 0.4 < _misread_rate(2400.0, 0.5) < 0.6
+
+
+def test_the_bot_damage_scale_scales_what_the_learner_takes() -> None:
+    base = _idle_play(CONFIG)["taken"].sum()
+    off = _idle_play(replace(CONFIG, skills=SkillOverrides(bot_scale=0.0)))["taken"].sum()
+    small = _idle_play(replace(CONFIG, skills=SkillOverrides(bot_scale=0.01)))["taken"].sum()
+    assert base == 400.0  # the total before the knob existed
+    assert off == 0.0
+    assert 0.0 < small < base
