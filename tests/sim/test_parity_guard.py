@@ -251,9 +251,7 @@ GUN_RULES = (
 
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
 NO_HITBOX_DAMAGE = "level 2 kills by a chance per round: no hitbox, no health taken by a shot"
-SELF_RELOAD = "level 1's batch reloads a dry gun by itself, but level 0 waits for the order to reload"
 DISAGREE: dict[tuple[str, Level], str] = {
-    ("reload_start", "level1"): SELF_RELOAD,
     ("shot_damage_no_armour", "level2"): NO_HITBOX_DAMAGE,
     ("shot_damage_with_armour", "level2"): NO_HITBOX_DAMAGE,
 }

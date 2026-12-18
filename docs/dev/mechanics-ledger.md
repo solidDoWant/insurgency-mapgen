@@ -222,6 +222,5 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 The `DISAGREE` entries of the parity guard: a level that plays a rule differently from level 0.
 
-- `reload_start`, level1: level 1's batch reloads a dry gun by itself, but level 0 waits for the order to reload
 - `shot_damage_no_armour`, level2: level 2 kills by a chance per round: no hitbox, no health taken by a shot
 - `shot_damage_with_armour`, level2: level 2 kills by a chance per round: no hitbox, no health taken by a shot
