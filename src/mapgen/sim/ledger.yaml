@@ -815,7 +815,7 @@ rows:
     value: "same hit-group map and damage function as level 0. Normal spread, no recoil punch, an optional heavy-tailed human aim error."
     implemented_at: [mapgen.sim.jaxbullets.BulletHits, mapgen.sim.jaxmotor.landing_damage]
     engine_check: none
-    parity_case: none
+    parity_case: shot_damage_no_armour
     used_by: [level1, level2]
     owner: "#3928"
   - id: w32.aim_error
