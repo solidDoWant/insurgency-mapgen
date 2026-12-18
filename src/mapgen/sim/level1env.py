@@ -1824,31 +1824,27 @@ class Level1Env:
 
     def _called_sightings(self, team: int, players: np.ndarray[Any, Any], now: int) -> np.ndarray[Any, Any]:
         """R x L: whether each teammate's sighting has been called out and has reached the others. A sighting is
-        told with the chance `callout_chance` (one draw per call window and teammate, so a held sighting does not
-        flicker) and arrives after the teammate's delay, `callout_delay` plus or minus `callout_jitter` (drawn
-        once per call window)."""
+        told with the chance `callout_chance` and arrives after the teammate's delay, `callout_delay` plus or
+        minus `callout_jitter`. Both are drawn once per call window and teammate."""
         skills = self.config.team_skills
         if skills.callout_chance >= 1.0 and skills.callout_jitter == 0.0:
             told = self._snapshot_at(now - round(skills.callout_delay / TICK)) or self._history[0]
             return np.asarray(told.sees[:, players] & told.alive[:, players])
         rounds = self._history[0].alive.shape[0]
-        called = np.zeros((rounds, len(players)), bool)
-        window = CHANNELS.position_period
-        delay_draw = np.random.default_rng(np.random.SeedSequence([self.seed, 5, team, int(now * TICK / window)]))
-        spread = np.asarray(2.0 * delay_draw.random(called.shape) - 1.0)
-        delays = np.asarray(skills.callout_delay + skills.callout_jitter * spread)
-        for j in range(len(players)):
-            for r in range(rounds):
-                tick = now - round(float(delays[r, j]) / TICK)
-                told = self._snapshot_at(tick) or self._history[0]
-                seen = bool(told.sees[r, players[j]] and told.alive[r, players[j]])
-                if seen and skills.callout_chance < 1.0:
-                    gate = np.random.default_rng(
-                        np.random.SeedSequence([self.seed, 6, team, r, j, int(told.tick * TICK / window)])
-                    )
-                    seen = bool(gate.random() < skills.callout_chance)
-                called[r, j] = seen
-        return called
+        # One draw of the delay offsets and the call chances per call window, shared by every tick of it, so a held
+        # sighting neither flickers nor changes its delay inside a window.
+        window = int(now * TICK / CHANNELS.position_period)
+        draw = np.random.default_rng(np.random.SeedSequence([self.seed, 5, team, window]))
+        shape = (rounds, len(players))
+        delays = skills.callout_delay + skills.callout_jitter * (2.0 * draw.random(shape) - 1.0)
+        gate = draw.random(shape) < skills.callout_chance
+        ticks = np.asarray([h.tick for h in self._history])
+        # The newest snapshot at or before each cell's tick, the first one when none is old enough.
+        want = now - np.rint(delays / TICK).astype(np.int64)
+        index = np.maximum(np.searchsorted(ticks, want, side="right") - 1, 0)
+        sees = np.stack([np.asarray(h.sees)[:, players] & np.asarray(h.alive)[:, players] for h in self._history])
+        told = sees[index, np.arange(rounds)[:, None], np.arange(len(players))[None, :]]
+        return np.asarray(told & gate)
 
     def _throws_hook(self) -> bool:
         """Whether the stage has the explosives hook, whose sight table, smoke and flash the item sight test uses."""

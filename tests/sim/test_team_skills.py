@@ -113,3 +113,18 @@ def test_replacing_the_skills_in_the_config_is_what_the_env_reads() -> None:
     base = _env(MANY)
     assert base.config.team_skills == TeamSkills()
     assert replace(base.config, team_skills=TeamSkills(mark_noise=1.0)).team_skills.mark_noise == 1.0
+
+
+def test_a_held_sighting_is_told_the_same_way_all_through_a_call_window() -> None:
+    skills = TeamSkills(callout_chance=0.5, callout_delay=1.0, callout_jitter=0.5)
+    env = _env(MANY, team_skills=skills)
+    env.play(None, seconds=1.0)
+    while int(env.batch.tick) % 20 != 0:  # the start of a 2 s call window
+        env.step(None)
+    seen = []
+    for _ in range(19):
+        env.step(None)
+        for snapshot in env._history:
+            snapshot.sees[:, 0] = True
+        seen.append(np.asarray(env.observation().ally_sees_enemy)[:, 1, 0].tobytes())
+    assert len(set(seen)) == 1
