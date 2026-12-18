@@ -363,7 +363,7 @@ A kind that has no episodes in the exam does not pass. `Level0Config.fixed_maps`
 
 ## The aim stage
 
-The aim stage plays the full gun (`shootstage.shooting_gun` without its longer episode), so rounds and reloads cost it time. The reward has no term for that cost. The aim stage starts from the weights it is handed, with the noise of the move and view heads set back to `initial_log_std`, so the noise of an earlier PPO stage does not carry over. A stage resumed from its own checkpoint keeps its saved weights.
+The aim stage plays the full gun (`shootstage.shooting_gun` without its longer episode), so rounds and reloads cost it time. The reward has no term for that cost. A PPO stage starts from the weights it is handed. The first stage of a skill-source group resets the noise of the move and view heads to `initial_log_std` (`skillsources.starts_group`). A later stage of the same group keeps it. A stage that starts from another stage's checkpoint trains the critic alone first. It uses rollouts of the carried actor and the stage's rehearsal mix (`rehearsal.warm_critic_on_mix`). The actor stays as loaded. If one iteration raises the explained variance by less than `critic_warmup_min_gain`, the warm-up stops. It also stops after `critic_warmup_iterations`. Set that to 0 to turn it off. The critic input that names the source is the episode's reward weights. They weigh the value of each reward term. A stage resumed from its own checkpoint keeps its saved weights.
 
 `mapgen.sim.aimexam` and `mapgen.sim.aimstage` are the second level-0 stage. `aimstage.AimEnvironment(train_config)` is its `StageEnvironment` for the curriculum trainer. It trains the level-0 network with PPO on the level-0 environment. One episode in four has each target kind:
 

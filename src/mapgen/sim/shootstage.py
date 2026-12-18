@@ -28,7 +28,7 @@ from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation, scripted_policy
 from mapgen.sim.level0exam import exam_config
-from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix
+from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix, warm_pending_critic
 from mapgen.sim.trainer import (
     TrainConfig,
     Trainer,
@@ -135,10 +135,13 @@ class MoveAndShootEnvironment(Rehearsing):
         return level0env.with_tables(drawn[0], tables), drawn[1]
 
     def start(self, checkpoint: bytes | None) -> _State:
-        return stage_start(self.trainer, "shoot", checkpoint)
+        state = stage_start(self.trainer, "shoot", checkpoint)
+        self.carried = checkpoint is not None and state.step == 0
+        return state
 
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
+        state = warm_pending_critic(self, state, key)
         params, opt_state, self.logged = ppo_on_mix(
             self, self.trainer, state.params, state.opt_state, key, iteration=state.step
         )
