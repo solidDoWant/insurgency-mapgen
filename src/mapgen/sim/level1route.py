@@ -88,18 +88,20 @@ def ledge_map(height: float) -> SimMap:
 
 def ledge_field(height: float) -> HullField:
     """The hull field of `ledge_map(height)`: a floor of solid blocks, one per field cell. The walk round
-    descends in steps lower than a bot's step height by the angle round the middle of the square, so each area's
-    centre sits at its nav height, and only the edge from the ledge to the goal is a cliff of the full height,
-    which a bot falls down as in level 0."""
+    descends in steps lower than a bot's step height by the angle round the middle of the square, so each detour
+    area's centre sits at its nav height, and only the edge from the ledge to the goal is a cliff of the full
+    height, which a bot falls down as in level 0."""
     side = 2 * SIDE
     count = round(side / CELL)
     lo = (np.arange(count) * CELL)[:, None].repeat(count, axis=1)
     x0, y0 = lo, lo.T
     cx, cy = x0 + CELL / 2 - SIDE, y0 + CELL / 2 - SIDE
-    # The angle round the middle from the ledge's centre (0) by the detour (90 and 180) to the goal's centre (270).
+    # The angle round the middle from the ledge's centre (0) by the detour's centres (90 and 180). The floor
+    # reaches the goal's height where the detour meets the goal (225), so a bot that falls past the goal's centre
+    # still lands on the goal's flat floor.
     turned = (np.degrees(np.arctan2(cy, cx)) + 135.0) % 360.0
     turned = np.where(turned > 315.0, turned - 360.0, turned)
-    top = height * np.clip(1.0 - turned / 270.0, 0.0, 1.0)
+    top = height * np.interp(turned, (0.0, 90.0, 180.0, 225.0), (1.0, 2 / 3, 1 / 3, 0.0))
     boxes = np.stack([x0, y0, np.full_like(x0, -BLOCK_DEPTH), x0 + CELL, y0 + CELL, top], axis=-1).reshape(-1, 6)
     mesh = mesh_with_cover(CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)), boxes)
     box = np.array([-PAD, -PAD, side + PAD, side + PAD])
