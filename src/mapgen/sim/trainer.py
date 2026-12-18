@@ -268,7 +268,7 @@ def feature_count(
 MOVE: Final = level0io.MOVE
 VIEW: Final = level0io.VIEW  # the yaw and pitch change of the tick, in units of `episode_record.VIEW_SCALE` degrees
 GAUSSIAN: Final = level0io.GAUSSIAN
-CHOICES: Final = level0io.CHOICES  # fire, peek, pie corner, side (set: right, clear: left), reload
+CHOICES: Final = level0io.CHOICES  # fire, peek, pie corner, side (set: right, clear: left); the reload is the order's
 ACTION: Final = level0io.ACTION
 # The choices after `ACTION` that a policy with `lean` on also makes: slide, lean left, lean right. The slide bit
 # comes first so the columns keep the place `to_intent` reads them from; the environment drops a slide unless the
@@ -935,9 +935,10 @@ def level0_input(obs: Observation) -> level0io.Level0Input:
 
 
 def positional_bits(actions: IntentArrays) -> Any:
-    """The choice bits of intents: fire, peek, pie corner, right side, reload (the inverse of `to_intent`)."""
+    """The choice bits of intents: fire, peek, pie corner, right side (the inverse of `to_intent`). The reload is not
+    one: level 0 takes it from its order."""
     kinds = actions.primitive
-    columns = [actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0, actions.reload]
+    columns = [actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0]
     return jnp.stack(columns, axis=-1).astype(jnp.float32)
 
 
@@ -1301,25 +1302,6 @@ def stage_checkpoint(stage: str, state: _State) -> bytes:
     if state.aim_skill is not None:
         resume["aim_skill"] = np.float32(state.aim_skill)
     return bytes(serialization.to_bytes({"params": state.params, "resume": resume}))
-
-
-# The logit the reload output starts a full-gun stage at: a reload asked for about one step in fifty.
-RELOAD_START_LOGIT: Final = -4.0
-RELOAD_CHOICE: Final = 4  # the index of the reload bit among the choices (`CHOICES`)
-
-
-def reload_off(params: Any, depth: int) -> Any:
-    """`params` with the reload output set to "don't reload": its weights zeroed and its bias at
-    `RELOAD_START_LOGIT`. The earlier stages play an unlimited gun, so the output was never trained there and holds
-    only its random start; carried into the full gun it asks for a reload in about half the steps, and each reload
-    keeps the gun from firing for seconds."""
-    layer_name = f"Dense_{depth + 1}"  # after the actor's `depth` layers and the mean's
-    inner = dict(params["params"])
-    layer = dict(inner[layer_name])
-    layer["kernel"] = jnp.asarray(layer["kernel"]).at[:, RELOAD_CHOICE].set(0.0)
-    layer["bias"] = jnp.asarray(layer["bias"]).at[RELOAD_CHOICE].set(RELOAD_START_LOGIT)
-    inner[layer_name] = layer
-    return {**params, "params": inner}
 
 
 def stage_start(

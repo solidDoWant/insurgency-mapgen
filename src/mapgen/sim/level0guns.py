@@ -6,8 +6,10 @@
 * ``aim``: the weapon's fire cycle; the ammunition is unlimited and there is no reload, so the gun never runs
   dry.
 * ``full``: magazines, the empty and tactical reload times, the partial-magazine rules and the bot's own
-  estimate of the rounds in its gun. The bot asks for a reload with the intent's ``reload``; a gun that runs dry
-  starts its empty reload by itself, as in `jaxguns.gun_tick`.
+  estimate of the rounds in its gun. Nothing reloads by itself, as in the game, where the player presses reload: a
+  gun that runs dry stays dry and firing it fires nothing, and no tactical reload starts on its own. A reload starts
+  only from the intent's ``reload``, which level 0 takes from its order (level 1 decides when to reload); on a dry
+  gun it takes the empty reload time.
 
 A shot lands only when a round left the gun this step (``shots > 0``) and the motor's hit-box test passed. The
 aim error of the bot (its `aim_spread` knob) is applied by the motor, besides the weapon's own spread.
@@ -227,8 +229,8 @@ def partial_start(tables: GunTables, g: dict[str, Any], share: float, key: Any, 
 
 
 def run_dry_seconds(gun: Gun) -> float:
-    """Seconds a gun held on the trigger takes to empty its magazine and reload it empty, plus a second to fire
-    again: the shortest episode in which running dry is part of the play."""
+    """Seconds a gun held on the trigger takes to empty its magazine and reload it empty (on the order to reload),
+    plus a second to fire again: the shortest episode in which running dry is part of the play."""
     assert gun.cycle is not None
     assert gun.magazine is not None
     empty = gun.empty if gun.empty is not None else 0.0
@@ -249,6 +251,7 @@ def tick(
 ) -> tuple[dict[str, Any], Any]:
     """One step of an episode's gun (an agent axis of 1). `firing`: the trigger is held; `reload`: the bot asks for
     a reload; `sees`: the target is in sight. `unlimited` (the ``aim`` mode) keeps the gun full and unreloading.
+    Otherwise (the ``full`` mode) nothing reloads by itself: a dry gun stays dry until `reload`.
     `burst`: the bot asks for burst mode (a weapon with no burst mode ignores it, a burst-only weapon needs no ask; see
     `mapgen.sim.jaxguns`).
     `switch` (a gun with a launcher, `with_launcher`) is a level: whether the bot wants the launcher out (None: it
@@ -291,6 +294,8 @@ def tick(
         noise=_NOISE,
         reload_request=reload[None],
         auto_reload=jnp.zeros(1, jnp.bool_),
+        # The ``aim`` mode refills the gun each step, so its dry reload never shows; it keeps the shared rule.
+        dry_reload=jnp.asarray(unlimited)[None],
         burst=jnp.asarray(burst)[None],
     )
     full = tables.magazine[g["kit"]]

@@ -30,7 +30,8 @@ NO_ERROR = {
 
 def _play(weapon: str, *, empty: bool = False) -> dict[str, np.ndarray[Any, Any]]:
     """Play the scripted bot with `weapon`; the rounds fired, whether the aim punch had settled and the rounds in the
-    gun at the start of each step (steps x batch)."""
+    gun at the start of each step (steps x batch). An `empty` gun plays with orders: the bot reloads only on its
+    order, which asks for a reload while the gun is dry."""
     config = Level0Config(
         batch=BATCH,
         episode_seconds=SECONDS,
@@ -39,6 +40,7 @@ def _play(weapon: str, *, empty: bool = False) -> dict[str, np.ndarray[Any, Any]
         weapon=weapon,
         map_seeds=1,
         target_health=False,
+        orders=empty,
     )
     state, obs = reset(jax.random.key(0), config)
     if empty:

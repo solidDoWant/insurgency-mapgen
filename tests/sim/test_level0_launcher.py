@@ -43,8 +43,9 @@ def _config(launcher: str | None = RPG, **extra: Any) -> Level0Config:
 def _play(
     config: Level0Config, away: set[int] | None = None
 ) -> tuple[Any, np.ndarray[Any, Any], np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-    """The final state and the rounds fired in each step (steps x episodes) with the trigger held and the launcher
-    wanted away at the steps of `away`."""
+    """The final state and the rounds fired in each step (steps x episodes) with the trigger held, reload asked (a
+    one-round gun reloads only when asked; with the round in it the ask does nothing) and the launcher wanted away at
+    the steps of `away`."""
     state, obs = reset(jax.random.key(3), config)
     fired = []
     bad = []
@@ -52,7 +53,9 @@ def _play(
     for k in range(STEPS):
         action = scripted_policy(obs, jax.random.key(k))
         want_out = jnp.full_like(action.fire, k not in (away or set()))
-        result = step(state, action._replace(fire=jnp.ones_like(action.fire), switch=want_out))
+        result = step(
+            state, action._replace(fire=jnp.ones_like(action.fire), reload=jnp.ones_like(action.fire), switch=want_out)
+        )
         fired.append(np.asarray(result.info.shots))
         bad.append(np.asarray(result.info.bad_reload))
         hits.append(np.asarray(result.info.hit))

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import replace
 from typing import Any
 
@@ -12,11 +11,9 @@ import numpy as np
 
 from mapgen.sim import aimexam, shootexam
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT
-from mapgen.sim.guns import GUNS
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Observation, reset, rollout, scripted_policy, step
 from mapgen.sim.level0exam import SETTINGS
-from mapgen.sim.level0guns import DEFAULT_WEAPON
 
 CONFIG = Level0Config(batch=32, episode_seconds=12.0, guns="full", start_rounds=1.0, min_sight_share=0.5)
 
@@ -42,21 +39,11 @@ def test_a_learner_that_never_reloads_or_fires_is_timed_well() -> None:
 
 
 def test_a_learner_that_runs_dry_with_the_enemy_in_sight_is_timed_badly() -> None:
-    # A gun held on the trigger starts its empty reload by itself, so it stays dry only once its spare magazines
-    # are spent: the episode is long enough for the rifle to spend them all.
-    gun = GUNS[DEFAULT_WEAPON]
-    cycle, empty, magazine, spares = gun.cycle, gun.empty, gun.magazine, gun.spares
-    assert cycle is not None
-    assert empty is not None
-    assert magazine is not None
-    assert spares is not None
-    firing = magazine * (spares + 1) * cycle + spares * empty
-    config = replace(CONFIG, episode_seconds=math.ceil(firing * 1.25))
-    played = rollout(jax.random.key(1), config, _learner(reload=False, fire=True))
-    spent = np.asarray(played.observations.magazines) == 0
-    assert spent.any(axis=0).all()
-    bad = np.asarray(played.info.bad_reload)
-    assert (bad * spent).sum() > 1.0
+    # Nothing reloads by itself: a gun held on the trigger with no reload asked stays dry once its clip is spent.
+    played = rollout(jax.random.key(1), CONFIG, _learner(reload=False, fire=True))
+    dry = np.asarray(played.observations.ammo_estimate) == 0.0
+    assert dry.any(axis=0).all()
+    assert float(np.asarray(played.info.bad_reload).sum()) > 1.0
 
 
 def _dry_seconds(has_target: bool, reload: bool = True) -> float:
@@ -136,7 +123,8 @@ def _seconds(config: Level0Config, policy: Any) -> float:
 def _sharp_shooter(obs: Observation, key: jax.Array) -> IntentArrays:
     """Fires only with the target in sight and reloads only once its count says the clip is empty."""
     base = scripted_policy(obs, key)
-    return base._replace(fire=jnp.asarray(obs.target_visible, jnp.bool_))
+    empty = (obs.ammo_estimate < 0.5) & ~jnp.asarray(obs.reloading, jnp.bool_)
+    return base._replace(fire=jnp.asarray(obs.target_visible, jnp.bool_), reload=empty)
 
 
 def test_a_bot_that_keeps_hitting_and_reloads_only_when_empty_is_timed_no_worse_than_the_scripted_bot() -> None:
