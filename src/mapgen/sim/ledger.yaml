@@ -947,7 +947,7 @@ rows:
   - id: w45.grenade_bounce
     rule: "A grenade bounces and rolls after it touches something, and a bank throw uses it."
     source: placeholder
-    value: "the grenade stops at first contact. The physics library has no symbols, so a read of its files cannot say how two surfaces combine their elasticity, whether the frag and smoke add a bounce, or whether the model damping is a drag in flight. An in-game recording is asked for."
+    value: "the grenade stops at first contact. The physics library has no symbols. A read of its files cannot say how two surfaces combine their elasticity. It cannot say whether the frag and smoke add a bounce, or whether the model damping is a drag in flight. An in-game recording is asked for."
     implemented_at: []
     engine_check: none
     parity_case: unguarded
