@@ -46,7 +46,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `sound.landing` | A grenade landing is heard inside a hearing range that depends on its sound level. | placeholder | 90 dB (`LANDING_DB`) for every landing | `mapgen.sim.grenadeperception.LANDING_DB` | none | none | `level1` | #3921 |
 | `sound.footsteps` | A bot does not hear footsteps. | not_modelled | no footstep sound | none | none | none | `level1` | #3921 |
 | `door.blocks` | A closed `func_door` and `prop_door_rotating` block players. A Starts-Open `func_door` stands moved along `movedir` by its size. | measured | found in the game (build `build-01M9EZNBFRP056K3G124SAVE1M`) | `mapgen.sim.doors.apply_doors` | none | unguarded | `level0`, `level1` | #3925 |
-| `door.times` | A door opens and closes in a time, and a player opens it by touch or by use. | placeholder | the door times are not measured. The level-1 doors and climbs are on. The level-1 curriculum page says they are off. | `mapgen.sim.doors.player_can_open` | none | none | `level1` | #3925 |
+| `door.times` | A door opens and closes in a time, and a player opens it by touch or by use. | engine | touch: open 1.20 s, pass 1.46 s, closes after 3.63 s. Use: open 0.92 s, pass 1.31 s, closes after 3.91 s. Each crossing pays open plus pass, because the door closes again. | `mapgen.sim.doors.DOOR_TIMES` | none | none | `level1` | #3925 |
 | `collision.breakable` | A `func_breakable` and `func_breakable_surf` block players until shots break them. Nothing breaks in the simulator, so they stay solid. | measured | found in the game: they break. The simulator keeps them solid. | `mapgen.geometry.collision.SOLID_BRUSH_ENTITIES` | none | none | `level0` | #3921 |
 | `collision.wall_toggle` | A `func_wall_toggle` stays where it was compiled. | measured | found in the game | `mapgen.geometry.collision.SOLID_BRUSH_ENTITIES` | none | none | `level0` | #50 |
 | `collision.clip` | A `func_clip_vphysics` lets players and bullets through. A player clip blocks players and lets bullets through. | measured | found in the game. The no-hull and player-clip path exists behind `MAPGEN_HONOUR_NO_HULL` and is off by default. | `mapgen.sim.hullfield.honour_no_hull_setting` | none | none | `level0` | #3921 |
@@ -55,7 +55,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `collision.destructible_cover` | Destructible cover does not break. | not_modelled | cover is solid for the whole round | none | none | none | `level0` | #3921 |
 | `round.cache_destroy` | An attacker must stay at a cache for a fixed time to destroy it. With no attacker there, the time restarts. | model_choice | 5 s | `mapgen.sim.settings.GameSettings` | none | unguarded | `level0`, `level2` | #3921 |
 | `round.counterattack` | A counterattack gives the defenders a clock after the point is taken, with its own capture speed. | model_choice | clock from `counterattack_clock`, capture speedup in `counterattack_capture_speedup` | `mapgen.sim.checkpoint.counterattack_clock` | none | none | `level2` | #3921 |
-| `round.capture_progress` | A point is captured by the attackers on it, at a speed that rises with their number. | measured | measured disagreement with the simulator on capture progress | `mapgen.sim.checkpoint.capture_seconds` | none | unguarded | `level0`, `level2` | #3925 |
+| `round.capture_progress` | A point is captured by the attackers on it, at a speed that rises with their number. | measured | progress holds with no attacker in the zone (mp_cp_deteriorate_time 0). The cache timer restarts. | `mapgen.sim.checkpoint.capture_seconds` | none | unguarded | `level0`, `level2` | #3925 |
 | `round.preround` | The game freezes players for a time before the round starts. | not_modelled | the round starts after the freeze and the freeze is not played | none | none | none | `level2` | #3921 |
 | `round.owner_respawn` | The owner plugin respawns defenders from a shared pool of lives, with its own placement retries. | not_modelled | details of the plugin are not all played | none | none | none | `level2` | #3921 |
 | `settings.ranges` | Each game setting has a low, a centre and a high value, and the ends of the range are not all tied to a source. | placeholder | ends of `SETTING_RANGES` are model choices, except where a stock server value is cited | `mapgen.sim.settings.SETTING_RANGES` | none | unguarded | `level1`, `level2` | #3921 |
@@ -144,7 +144,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Measured, not checked
 
-26 rows come from the engine or a measurement and have no engine check:
+27 rows come from the engine or a measurement and have no engine check:
 
 - `move.speed.side_back`
 - `stance.lean.offset`
@@ -153,6 +153,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 - `ladder.fire`
 - `view.pitch_clamp`
 - `door.blocks`
+- `door.times`
 - `collision.breakable`
 - `collision.wall_toggle`
 - `collision.clip`
