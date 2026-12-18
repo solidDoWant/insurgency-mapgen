@@ -101,7 +101,7 @@ from mapgen.sim.level0order import (
     to_intents,
 )
 from mapgen.sim.level0orderinput import with_area_move_point
-from mapgen.sim.policy import TeamOrders
+from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
 # The outputs of a learned level 0: the level-0 trainer's action without the lean and crouch choices
@@ -649,7 +649,12 @@ class Level0Hook:
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         centers = batch._centers
         ids = self.policies._ids
-        intents, carry, queue, move_to = self._route_intents(batch, core, sight), mine["carry"], mine["queue"], None
+        intents, carry, queue, move_to = (
+            self._route_intents(batch, core, rest, sight),
+            mine["carry"],
+            mine["queue"],
+            None,
+        )
         script_queue = mine["script_queue"]
         if jax.tree.leaves(script_queue):
             intents, script_queue = jax.vmap(delayed_order)(script_queue, intents)
@@ -795,11 +800,11 @@ class Level0Hook:
         )
         return jnp.where(live[:, None], new, positions), new_link, new_time
 
-    def _route_intents(self, batch: JaxBatch, core: State, sight: Any) -> IntentArrays:
+    def _route_intents(self, batch: JaxBatch, core: State, own: State, sight: Any) -> IntentArrays:
         """The scripted bots' intents this tick (the scripted level 0's order): go to the next area of the walk
         their policy chose (or of the route the host set, `JaxBatch.set_route`), read from the area they stand in,
-        and to the goal once there; look at the first enemy they see and fire. The engagement model decides
-        whether a round leaves."""
+        and to the goal once there. The stance, the aimed agent and fire are the policy's orders (`TeamOrders`, in
+        the policies' state `own`); with no aimed agent a bot looks at the first enemy it sees."""
         s = self._players[self._learners :]
         here = batch.area_at(core["positions"][s])
         walk = core["walk"][s]
@@ -814,10 +819,19 @@ class Level0Hook:
         hop = jnp.where(walk >= 0, hop, route_hop)
         area = jnp.where(hop >= 0, batch._target[jnp.maximum(hop, 0)], core["goal"][s])
         seen = sight[s] & batch._enemies[s]
+        agents = core["alive"].shape[0]
+        stance, aimed, fire = jnp.zeros(agents, jnp.int32), jnp.full(agents, -1, jnp.int32), jnp.zeros(agents, bool)
+        for team in self.scripted_teams:
+            players = jnp.asarray(self.policies._players[team])
+            stance = stance.at[players].set(own[f"stance.{team}"].astype(jnp.int32))
+            aimed = aimed.at[players].set(own[f"aim_agent.{team}"].astype(jnp.int32))
+            fire = fire.at[players].set(own[f"fire.{team}"].astype(bool))
+        first_seen = jnp.where(seen.any(axis=-1), jnp.argmax(seen, axis=-1), -1)
         return idle_intents(s.shape[0])._replace(
             move_to=self.policies._ids[area].astype(jnp.int32),
-            aim_at=jnp.where(seen.any(axis=-1), jnp.argmax(seen, axis=-1), -1).astype(jnp.int32),
-            fire=jnp.ones(s.shape[0], jnp.bool_),
+            crouch=stance[s] == STANCES.index("crouch"),
+            aim_at=jnp.where(aimed[s] >= 0, aimed[s], first_seen).astype(jnp.int32),
+            fire=fire[s],
         )
 
     def _orders(self, state: Any, own: State) -> Order:
@@ -927,8 +941,9 @@ class Level0Hook:
         return jax.vmap(lambda a, b, h: hull_move_substeps(grid, a, b, h))(start, target, height)
 
     def _hidden(self, batch: JaxBatch, core: State, head_from: Any, moved: MotorState) -> Any:
-        """A x A: the pairs of a learner and an enemy that a wall of the hull field hides from each other, because
-        the line from the enemy's eye to the learner's head is not clear. Nothing is hidden without a hull field."""
+        """A x A: the pairs of a driven bot and an enemy that a wall of the hull field hides from each other,
+        because the line from the enemy's eye to the bot's head is not clear. Nothing is hidden without a hull
+        field."""
         count = core["alive"].shape[0]
         hidden = jnp.zeros((count, count), jnp.bool_)
         if self.field is None:
@@ -936,8 +951,9 @@ class Level0Hook:
         p = self._players
         grid = (jnp.asarray(self.field.floors), jnp.asarray(self.field.free), jnp.asarray(self.field.origin))
         up = jnp.array([0.0, 0.0, 1.0], jnp.float32)
-        eyes = core["positions"] + up * jnp.float32(STAND_EYE_HEIGHT)
         heads = head_from[p] + up * jax.vmap(eye_height)(moved)[:, None]
+        # A bot the motor drives sees from its head, leaned as it is; any other bot from a standing eye.
+        eyes = (core["positions"] + up * jnp.float32(STAND_EYE_HEIGHT)).at[p].set(heads)
         clear = jax.vmap(lambda head: jax.vmap(lambda eye: hull_sight(grid, eye, head))(eyes))(heads)
         blocked = ~clear & batch._enemies[p]
         hidden = hidden.at[p].set(blocked)
