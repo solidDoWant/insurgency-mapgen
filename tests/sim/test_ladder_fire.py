@@ -13,7 +13,7 @@ from mapgen.analyze import objective_profile
 from mapgen.model import sightlines
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import explosive_use, jaxbatch, level0env, level1env
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT, idle_intents, motor_state, motor_step
 from mapgen.sim.level0env import scripted_policy
 from mapgen.sim.map import SimArea
