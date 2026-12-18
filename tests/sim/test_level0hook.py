@@ -537,10 +537,11 @@ def _shot_from(plug: Level0Plug, ticks: int = 10) -> np.ndarray[Any, Any]:
 
 def test_a_level0_lean_moves_the_learners_shot_start_and_the_rounds_that_land() -> None:
     lean = Level0Switches(lean=True)
-    leaning = _dealt(Level0Plug(_leans_right, switches=lean))
-    upright = _dealt(Level0Plug(scripted_level0, switches=lean))
-    assert upright > 0.0
-    assert leaning != upright, (leaning, upright)
+    # Both kill their opponent given time (the damage is capped), so compare after the lean has landed rounds and the
+    # upright learner has not yet: the gun draws and racks before its first round.
+    leaning = _dealt(Level0Plug(_leans_right, switches=lean), ticks=20)
+    upright = _dealt(Level0Plug(scripted_level0, switches=lean), ticks=20)
+    assert leaning > upright, (leaning, upright)
     # The shot start moves to the side of a leaning learner only, and only with the lean switch.
     assert (np.linalg.norm(_shot_from(Level0Plug(_leans_right, switches=lean)), axis=-1) > 5.0).all()
     assert (_shot_from(Level0Plug(_leans_right)) == 0.0).all()
@@ -555,7 +556,7 @@ def _motor(env: Level1Env) -> Any:
     return jax.tree_util.tree_unflatten(hook._tree, [state[n] for n in hook._names])["motor"]
 
 
-def _hits_taken(plug: Level0Plug, field: HullField, ticks: int = 20) -> float:
+def _hits_taken(plug: Level0Plug, field: HullField, ticks: int = 26) -> float:
     env = Level1Env(
         _region_map(),
         _config(1, opponents="shooting", bullet_damage=True),
@@ -592,8 +593,9 @@ def test_a_learner_whose_weapon_meets_a_wall_fires_no_rounds_with_weapon_lowerin
     reach = Level0Switches(weapon_lowering=True, weapon_reach=300.0)
     # `_rounds_fired` reads the ammunition left, so a learner that fired no round still has what it started with.
     start = _rounds_fired(_play(Level0Plug(_fires_looking_down, switches=reach), ticks=0))
-    lowered = _rounds_fired(_play(Level0Plug(_fires_looking_down, switches=reach), ticks=15))
-    raised = _rounds_fired(_play(Level0Plug(_fires_looking_down), ticks=15))
+    # Long enough for every learner's gun to draw, rack and fire its first rounds.
+    lowered = _rounds_fired(_play(Level0Plug(_fires_looking_down, switches=reach), ticks=30))
+    raised = _rounds_fired(_play(Level0Plug(_fires_looking_down), ticks=30))
     assert (raised < start).all(), (start, raised)
     assert (lowered == start).all(), (start, lowered)
 
