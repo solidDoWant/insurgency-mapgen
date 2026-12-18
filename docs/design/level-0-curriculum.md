@@ -2,7 +2,7 @@
 
 This page says how level 0 is trained and judged. It names the skills, their order, what each stage pays for, what its exam checks, who the reference is and what a pass means. It is the design that the trainer, the stage environments and the exams follow. `docs/dev/sim-trainer.md` says how the code works. The contract between the levels is in [`level-contract.md`](level-contract.md), and the order input is in [`phase-4.md`](phase-4.md).
 
-The owner decided the points below on the decision log (answers 2, 5, 6, 7 and 9, 2026-12-17). If a stage in the code differs from this page, the page is the target and the code is behind.
+The owner decided the points below on the decision log (answers 1 to 13, 2026-12-17, with the stage split in answer 9). If a stage in the code differs from this page, the page is the target and the code is behind.
 
 ## What level 0 is graded on
 
@@ -37,12 +37,12 @@ Level 0 has ten stages. They run in this order, and each starts from the best ch
 |---|---|---|---|---|
 | **M1** walk to an ordered point | skill | No gun and no target. Flat, slope, stairs and drop-edge routes in equal shares. The ordered gait. A follow-up order in 0.25 of the episodes. | Reaching the goal, the time (against the time the ordered gait needs), and the health lost to a fall. | For each terrain kind: reach rate, time and health lost. At least 1,024 episodes for each kind. |
 | **M2** ladders | skill | Ladder routes only, on map regions and on ladder micro-maps. | As M1. | Reach rate, time and health lost on ladders. |
-| **MA** movement | aggregate | The mix of M1 and M2. | As M1. | The pooled rules of M1 and M2. The exams of M1 and M2 run again. |
+| **MA** movement | aggregate | Today's movement mix: routes with several terrain kinds, and follow-up orders. | As M1. | The pooled rules of M1 and M2. The exams of M1 and M2 run again. |
 | **A1** turn onto an ordered point | skill | The bot holds its position. An aim order, fire off. The start view is drawn over the whole circle. The point is level, above or below. | Once, at the step the view first comes within the hit-box angle of the point, and the time to get there. | The share on the point within a time limit, and the time to get there. |
 | **A2** fire on a static target | skill | An aim order and a fire order. A static target at full health, at every range. One magazine, no reload. Some episodes order hold fire. | The health removed. | Kill rate, time to first hit, by range and by weapon class. Rounds fired against a hold-fire order: none. |
-| **A3** track a moving target and control recoil | skill | A moving target that needs several hits, at mid and long range. The target as the bot sees it, and the recoil state. | The health removed. | Health removed for each second in sight, and the time to kill, by weapon class. |
+| **A3** track a moving target and control recoil | skill | A moving target that needs several hits, at mid and long range. The target as the bot sees it (its position in sight, and an in-sight flag) and the bot's own recoil state. | The health removed. | Health removed for each second in sight, and the time to kill, by weapon class. |
 | **AA** aim | aggregate | Every target kind, range and drawn weapon. Reload orders at a dry clip, and some tactical ones. Switch orders. Launchers stay a 0.25 mix. | The health removed. | Health removed per episode. An ordered reload done within the weapon's reload time. The exams of A1 to A3 run again. |
-| **MS** move and shoot | aggregate | Movement and a target together. The move point follows the route, as in MA. | The health removed, reaching the goal and the time. | Reach rate, time and health removed. The exams of MA and AA run again. |
+| **MS** move and shoot | aggregate of both groups | Movement and a target together. The move point follows the route, as in MA. | The health removed, reaching the goal and the time. | Reach rate, time and health removed. The exams of MA and AA run again. |
 | **Positional** | single stage | A target hidden from the start, and an opening that sees it. Peek and pie-corner orders with a hold. The target fires back (`target_fires`). | The health removed, and the health lost to the target's fire. | The order carried out, the health removed and the health lost. A peek is carried out: the watch point was in sight during the hold, and the bot was back in cover after it. |
 | **Grenades** | single stage | One frag or smoke thrown from one area of a stock-map region to another. | The share of the blast's damage that reaches the target. | For each kind and geometry: the share of throws that go off near the target, and the mean distance of the blast. Both against the reference. |
 
@@ -54,7 +54,7 @@ A fall is counted as **health lost** (owner answer 6). The simulator already tak
 
 ## References
 
-The exam compares the learner with a scripted **reference**. The reference reads only what the learner reads: its own state, the ray ring and the order (`Level0Input` and `Order`). It never reads the whole route. It never reads the target's position out of the learner's sight. It never reads a visibility flag or any other field that the learner is not given. Suppose a reference needs one more input to reach its bar. Then the missing input is a finding about the contract. Report it. Do not add the input to the reference alone.
+The exam compares the learner with a scripted **reference**. Its arguments are the input types of level 0, `Level0Input` and `Order`, so the two have the same information by construction. The reference reads only what the learner reads: its own state, the ray ring and the order (`Level0Input` and `Order`). It never reads the whole route. It never reads the target's position out of the learner's sight. It never reads a visibility flag or any other field that the learner is not given. Suppose a reference needs one more input to reach its bar. Then the missing input is a finding about the contract. Report it. Do not add the input to the reference alone.
 
 The test of this rule changes every other observation field and checks that the reference's actions do not change.
 
@@ -81,12 +81,23 @@ A stage advances on **two passes in a row** (answer 5, with the trainer's platea
 
 ## Hand-over between stages
 
-- Each stage starts from the best checkpoint of the stage before it. The best checkpoint is the one with the largest rank (`docs/dev/sim-trainer.md`).
-- The first stage of a group (M1, A1) starts from the last stage of the group before it, or from a new network.
-- When an aggregate ends, the exams of its group run again on its best checkpoint. If a skill no longer passes, the aggregate does not pass.
-- The last checkpoint of level 0 is examined on all ten stages. The gate counts only after that check passes.
-- Rehearsal runs during every stage, as above.
-- The checkpoint file and the fingerprint beside it are the hand-over files. A stage's environment saves them and the next stage reads them.
+| Item | Rule |
+|---|---|
+| Actor | Carried whole to the next stage. |
+| Critic | New at every stage start. It reads a critic-only input that names the source. It trains alone on rollouts of the carried actor until its explained variance stops rising. Only then does the actor update. A carried critic predicted a return that the new stage did not pay. |
+| `log_std` | Reset at the first stage of each group (M1, A1). Carried within the group. This is a first rule with low confidence, and the hand-over test records what it does. |
+| Reload output | Gone. The reload is applied from the order, so no stage resets it. |
+| Rehearsal | 0.25 of the batch, drawn from the aggregates of finished groups and the finished skills of the current group, so at most about five sources. The advantage is standardised for each source. |
+| Retention | The exam of the earlier skill, with the pass rule above. |
+| Repairing one skill | Any skill stage can run from the final checkpoint with every other skill as rehearsal, followed by all exams. |
+| Layout changes | For added input columns and removed outputs, a checkpoint loads with the new columns at zero. |
+| Pinned checkpoint | Level 1 pins a checkpoint that passes every skill exam and every aggregate in one exam run. |
+
+Each stage starts from the best checkpoint of the stage before it. The best checkpoint is the one with the largest rank (`docs/dev/sim-trainer.md`). When an aggregate ends, the exams of its group run again on its best checkpoint, and the aggregate passes only with them. The checkpoint file and the fingerprint beside it are the hand-over files.
+
+## Later stages
+
+Each of these joins once its mechanic or contract exists: carrying out a pickup order, launchers (the decided 0.25 mix stays inside aim and move-and-shoot until the aim group passes), crouch, sprint, jump and prone. Falls are not a stage. Whether to take a drop is a route choice, which belongs to level 1. At level 0 a fall is an outcome of walking and climbing, so M1 and M2 count the health it costs.
 
 ## What the page does not decide
 
