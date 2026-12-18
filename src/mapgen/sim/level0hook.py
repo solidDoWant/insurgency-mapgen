@@ -270,6 +270,10 @@ def frozen_level0(level0: Level0, params: Any) -> Callable[[Any, Level0Input, Or
     return lambda carry, own, order: level0(fixed, carry, own, order)
 
 
+# The seconds an order of level 1 takes to reach level 0: the measured live delay.
+ORDER_LATENCY: Final = 0.0625
+
+
 def latency_steps(latency: float, step: float) -> int:
     """How many level-0 steps of `step` seconds an order waits: it takes effect at the first step at or after
     `latency` seconds. A step that ends within a millionth of a step of the delay counts as at it."""

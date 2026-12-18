@@ -56,6 +56,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
+from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxlayered import (
@@ -89,6 +90,7 @@ from mapgen.sim.jaxstock import stock_defenders, stock_params, stock_state, stoc
 from mapgen.sim.kitreport import COMMANDER, KitReports, kit_stats, reported_counts
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
+from mapgen.sim.level0hook import ORDER_LATENCY, Level0Hook, latency_steps
 from mapgen.sim.level0loadout import ARMOUR_CLASSES
 from mapgen.sim.loadout import ENGAGEMENT_CLASS
 from mapgen.sim.map import SimMap
@@ -273,8 +275,8 @@ class Level2Config:
     # leaves the observation and every output as they were.
     recent_fire: bool = False
     # Each bot plays a gun of its own (the attackers' slot weapons, the defenders' by their share of kills) with
-    # that gun's cycle, magazine and reloads, and a shot can hit a teammate. Off, every bot plays the same generic
-    # rifle.
+    # that gun's cycle, magazine and reloads, and its rounds hit by hit group and take health as level 0's do; a
+    # shot can hit a teammate. Off, every bot plays the same generic rifle.
     guns: bool = False
     # The commander also reads the kit block of each of its bots (`CommanderObs.kit`, `mapgen.sim.weapon_stats`),
     # with only the columns the simulator plays filled. Needs `guns`: a block must describe the gun that is played.
@@ -1002,7 +1004,12 @@ def _map_tables(sim_map: SimMap, config: Level2Config) -> _MapTables:
 
 @on_sim_device
 class Level2Env:
-    """A batch of level-2 episodes: build one to reset, then `step` it with a commander policy."""
+    """A batch of level-2 episodes: build one to reset, then `step` it with a commander policy.
+
+    Every bot of both teams moves through the motor (`Level0Hook` with the scripted level 0) along the walk its
+    policy chose, its intents reaching the motor `ORDER_LATENCY` late, and enemies block each other as level 0's do.
+    `hull_field` is the map's hull field the motor moves against; without one a bot moves inside the box of its own
+    area and the next one on its walk."""
 
     def __init__(
         self,
@@ -1013,6 +1020,7 @@ class Level2Env:
         first_round: int = 0,
         explosive_tables: ExplosiveTables | None = None,
         episode: Episode | None = None,
+        hull_field: HullField | None = None,
     ) -> None:
         features = config.stage.features
         if sim_map.attacking_team is None:
@@ -1046,7 +1054,7 @@ class Level2Env:
         guns = kit_guns(self.weapons) if config.guns else None
         self._kits = (
             weapon_stats.played_kit_vectors(
-                weapon_stats.load(), self.weapons, guns, bullet_damage=False, weapon_spread=False
+                weapon_stats.load(), self.weapons, guns, bullet_damage=True, weapon_spread=False
             )
             if config.kit_stats and guns is not None
             else None
@@ -1055,6 +1063,8 @@ class Level2Env:
             ["rifle"] * len(agents),
             reactions=[reaction_of(s) for s in self.episode.skill],
             guns=guns,
+            # With guns, a round hits by hit group and takes health as level 0's do (`mapgen.sim.jaxbullets`).
+            bullet_weapons=self.weapons if config.guns else None,
             team_kill_credit=config.guns,
             drops=features.drops and config.contract and config.guns,
         )
@@ -1065,7 +1075,7 @@ class Level2Env:
             rounds=config.rounds,
             first_round=first_round,
             time_limit=self.rules.time_limit if config.time_limit is None else config.time_limit,
-            hooks=(self.policies, *self._explosive_hooks(explosive_tables, len(agents)), engage, self.rules),
+            hooks=(self._motor(hull_field), *self._explosive_hooks(explosive_tables, len(agents)), engage, self.rules),
             ends_on_arrival=False,
             pair_sight=config.contract,
         )
@@ -1274,6 +1284,19 @@ class Level2Env:
                 policy_throws=True,
                 launcher_spread=INTERIM_LAUNCHER_SPREAD if self.explosives.launcher else None,
             ),
+        )
+
+    def _motor(self, hull_field: HullField | None) -> Level0Hook:
+        """The policies of both teams, with every bot moved by the motor under the scripted level 0."""
+        return Level0Hook(
+            self.policies,
+            self.attack_team,
+            None,
+            (),
+            scripted_teams=(self.attack_team, self.defend_team),
+            # The bots' intents reach their motor as late as level 1's orders reach level 0.
+            latency=latency_steps(ORDER_LATENCY, TICK),
+            field=hull_field,
         )
 
     def _policies(self, agents: int) -> JaxPolicies:

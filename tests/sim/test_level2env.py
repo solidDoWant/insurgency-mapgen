@@ -15,7 +15,7 @@ import networkx as nx
 import numpy as np
 import pytest
 
-from mapgen.sim import fingerprint, weapon_stats
+from mapgen.sim import bullet_damage, fingerprint, theater_values, weapon_stats
 from mapgen.sim.features import FeaturesError
 from mapgen.sim.jaxbatch import JaxEngagement, clear_loop_cache, step_traces
 from mapgen.sim.jaxskills import CLEAR_ROOM, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO, NO_GOAL, Goals
@@ -70,6 +70,16 @@ def test_a_short_run_of_a_stage_is_the_same_bytes_for_a_seed() -> None:
 
     assert run(5) == run(5)
     assert run(5) != run(6)
+
+
+def test_every_bot_of_both_teams_moves_through_the_motor() -> None:
+    env = Level2Env(_sim(), CONFIG, 5)
+    start = env.batch.positions.copy()
+    env.play(scripted_commander(env.sim_map), seconds=3.0)
+    assert np.asarray(env.batch.state["motor_driven"]).all()
+    # The motor moved the bots: the attackers walk their route from the first decision on.
+    attackers = env.batch.team == env.attack_team
+    assert (np.linalg.norm(env.batch.positions - start, axis=-1)[:, attackers] > 1.0).any()
 
 
 def test_the_stage_names_are_unique_and_each_stage_has_its_own_flags() -> None:
@@ -561,6 +571,18 @@ def test_each_bot_fires_its_own_guns_cycle_and_magazine() -> None:
     assert (fired <= clip).all()
 
 
+def test_with_guns_a_round_takes_health_by_hit_group_so_a_hit_bot_can_live_on_wounded() -> None:
+    # Without armour a chest round kills, so enough rounds that some first land on a limb.
+    env = Level2Env(_sim(), replace(GUNS, rounds=8), 3)
+    wounded = np.zeros(np.shape(env.batch.state["health"]), bool)
+    for _ in range(300):
+        env.tick()
+        health = np.asarray(env.batch.state["health"])
+        wounded |= np.asarray(env.batch.state["alive"]) & (health > 0.0) & (health < 100.0)
+    # A kill by a chance per round takes no health: a bot is either whole or dead.
+    assert wounded.any()
+
+
 def test_without_the_guns_switch_every_bot_plays_the_generic_rifle_as_before() -> None:
     env = Level2Env(_sim(), CONFIG, 3)
     engagement = env.batch.hooks[env._engage]
@@ -570,8 +592,8 @@ def test_without_the_guns_switch_every_bot_plays_the_generic_rifle_as_before() -
     for _ in range(120):
         env.tick()
     digest = hashlib.sha256(np.round(env.batch.positions, 3).tobytes() + repr(env.outcomes()).encode()).hexdigest()
-    # Worked out with the environment as it was before guns existed.
-    assert digest == "3e4902459ae4b0d8dfea37007393b15c9cb8fcb24f0a628f1d7426d71cd81662"
+    # Worked out with every bot moving through the motor, and the environment otherwise as before guns existed.
+    assert digest == "34486db749813073cc551da381cf507497106398bb8ea74bd500bd6e2a8a8820"
 
 
 def test_the_kit_blocks_need_the_guns_they_describe() -> None:
@@ -606,10 +628,17 @@ def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_e
     kit = np.asarray(env.observation(side).kit)  # type: ignore[arg-type]
     assert kit.shape == (CONFIG.rounds, 3, weapon_stats.KIT_WIDTH)
     weapons = attacker_weapons(3) if side == "attack" else defender_weapons(3)
-    played = set(weapon_stats.played_columns(bullet_damage=False, weapon_spread=False))
+    played = set(weapon_stats.played_columns(bullet_damage=True, weapon_spread=False))
     width = len(weapon_stats.LAYOUT)
-    for bot, gun in enumerate(kit_guns(weapons)):
+    theater = theater_values.load()
+    for bot, (weapon, gun) in enumerate(zip(weapons, kit_guns(weapons), strict=True)):
         want = _expected_host(table, gun)
+        # The rounds hit by hit group, so the damage columns are played: the health lost, scaled to -1 to 1.
+        shotgun = weapon == "weapon_m590"
+        for name in weapon_stats.PLAYED_DAMAGE:
+            group, distance = name.split("_")[1], int(name.rsplit("_", 1)[1])
+            lost = bullet_damage.health_lost(theater, weapon, group, distance, "stock")
+            want[name] = 0.0 if shotgun else lost / 50 - 1
         assert set(want) == played
         for block in kit[:, bot]:
             assert block[0] == 1.0

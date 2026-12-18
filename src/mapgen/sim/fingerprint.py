@@ -358,7 +358,8 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     kit = (
         {
             "kit": weapon_stats.kit_fingerprint(weapon_stats.load()),
-            "played": list(weapon_stats.played_columns(bullet_damage=False, weapon_spread=False)),
+            # The kit blocks need guns, and with guns the rounds hit by hit group, so the damage columns are played.
+            "played": list(weapon_stats.played_columns(bullet_damage=True, weapon_spread=False)),
         }
         if config.kit_stats
         else None
@@ -376,8 +377,9 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
         layout["heads"] = list(level2policy.CONTRACT_HEAD_NAMES)
     if params is not None:
         layout["input_width"] = _rows(_network(params), "Dense_1")
-    # With guns on, the bots fire the gun rows, so a new gun model means re-examining the checkpoint.
-    models = {"gun": mv.GUN_VERSION} if config.guns else {}
+    # With guns on, the bots fire the gun rows and their rounds hit by hit group, so a new gun or hit model means
+    # re-examining the checkpoint.
+    models = {"gun": mv.GUN_VERSION, "hit_model": mv.HIT_MODEL_VERSION} if config.guns else {}
     return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 
 

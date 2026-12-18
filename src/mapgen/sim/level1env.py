@@ -103,6 +103,7 @@ from mapgen.sim.kits import attacker_weapons, kit_guns, secondary_guns, secondar
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_grid, area_under
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level0hook import (
+    ORDER_LATENCY,
     PICKUP_HAS,
     PICKUP_KIND,
     PICKUP_POINT,
@@ -309,7 +310,7 @@ class Level1Config:
     secondary_gun: bool = False
     # The seconds an order of level 1 takes to reach level 0 (the measured live delay). It takes effect at the
     # first level-0 step at or after the delay (`mapgen.sim.level0hook.latency_steps`): one step at the default.
-    order_latency: float = 0.0625
+    order_latency: float = ORDER_LATENCY
     # The contract switch: the observation holds the input columns that the level-2 order and the loadout inputs fill
     # later (`mapgen.sim.level1contract`: the ally rows, the resupply and kit inputs), at their final width and all 0.
     # Off: the fields are None and nothing changes. With it on, each bot also holds the order of level 2 or of the
