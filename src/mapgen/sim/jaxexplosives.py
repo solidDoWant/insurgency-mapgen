@@ -192,6 +192,9 @@ class JaxExplosives(ExplosiveSettings):
         # Where the last blast that struck each agent went off, and its tick (-1 for none): the hit direction.
         batch.state["blast_from"] = np.full((rounds, agents, 3), np.nan, dtype=np.float32)
         batch.state["blast_hit_tick"] = np.full((rounds, agents), -1, dtype=np.int32)
+        # The tick of the last blast (not a burn or a bullet) that struck each agent: the engagement model's
+        # suppression reads it.
+        batch.state["blast_strike_tick"] = np.full((rounds, agents), -1, dtype=np.int32)
         if self.features.launcher:
             batch.state["cache_hit"] = np.full(rounds, -1, dtype=np.int32)
             # Padded areas get no rectangle (NaN), so no round is ever over one; the grid holds only real areas.
@@ -369,6 +372,7 @@ class JaxExplosives(ExplosiveSettings):
         victims = own.get("command_victims")
         damage = own.get("command_damage")
         blast_from, blast_hit_tick = core["blast_from"], core["blast_hit_tick"]
+        blast_strike_tick = core["blast_strike_tick"]
         flash = self.features.flash
         if flash:
             if self.view_turns and "view_memory_tick" in core:
@@ -517,6 +521,7 @@ class JaxExplosives(ExplosiveSettings):
             health = jnp.where(struck, jnp.maximum(health - strength, 0.0), health)
             blast_from = jnp.where(struck[:, None], centre, blast_from)
             blast_hit_tick = jnp.where(struck, tick, blast_hit_tick)
+            blast_strike_tick = jnp.where(struck, tick, blast_strike_tick)
             killed = struck & (health <= 0.0)
             kills = kills + killed.sum().astype(jnp.int32)
             if victims is not None:
@@ -566,6 +571,7 @@ class JaxExplosives(ExplosiveSettings):
         if flames is not None:
             core["flame_until"] = flames
         core["blast_from"], core["blast_hit_tick"] = blast_from, blast_hit_tick
+        core["blast_strike_tick"] = blast_strike_tick
         if flash:
             core["view_yaw"], core["view_from"] = yaw, positions
             core["blind_peak"], core["blind_from"], core["blind_ticks"] = blind

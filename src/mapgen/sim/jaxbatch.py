@@ -2360,6 +2360,8 @@ class JaxEngagement:
                 # And who was hit by gunfire in the last tick, so a teammate who sees it can tell.
                 batch.state["hit"] = np.zeros((rounds, count), dtype=np.bool_)
                 own["suppression_hold"] = np.zeros((rounds, count), dtype=np.float32)
+                # The last blast strike already turned into suppression.
+                own["blast_seen"] = np.full((rounds, count), -1, dtype=np.int32)
             self._stance = jnp.asarray(
                 [2 if spec.gait == "prone" else int(spec.gait == "crouch") for spec in batch.agents]
             )
@@ -2562,12 +2564,16 @@ class JaxEngagement:
             if gained is not None:
                 # A dead agent starts again at 0 when it respawns.
                 alive = core["alive"]
+                # A blast that struck an agent since this hook last looked suppresses it, whichever hook ran first.
+                struck = core["blast_strike_tick"] if "blast_strike_tick" in core else own["blast_seen"]
                 level, after["suppression_hold"] = jaxsuppression.step(
                     jnp.where(alive, core["suppression"], 0.0),
                     jnp.where(alive, own["suppression_hold"], 0.0),
                     jnp.where(alive, gained, 0.0),
                     TICK,
+                    blast=alive & (struck > own["blast_seen"]),
                 )
+                after["blast_seen"] = jnp.maximum(own["blast_seen"], struck)
                 core = {**core, "suppression": level}
         if self.count_rounds:
             fired_now = jnp.where(has & ~core["round_over"], guns["shots"], 0) if self._guns is not None else landed
