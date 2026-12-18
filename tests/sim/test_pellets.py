@@ -253,7 +253,10 @@ def test_a_drawn_pump_shotgun_fires_at_its_pump_cycle_and_reloads_round_by_round
     )
     kinds, clips = [], []
     for i in range(110):
-        result = step(state, scripted_policy(obs, jax.random.key(i)))
+        # With no order nothing reloads by itself: the bot asks once its own count says the gun is empty.
+        action = scripted_policy(obs, jax.random.key(i))
+        empty = (obs.ammo_estimate < 0.5) & ~jnp.asarray(obs.reloading, jnp.bool_)
+        result = step(state, action._replace(reload=empty))
         state, obs = result.state, result.observation
         kinds.append(int(np.asarray(state.gun["kind"])[0, 0]))
         clips.append(int(np.asarray(state.gun["clip"])[0, 0]))

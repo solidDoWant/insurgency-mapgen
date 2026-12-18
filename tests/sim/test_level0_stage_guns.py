@@ -1,15 +1,12 @@
-"""The gun model in the aim and move-and-shoot stages: modes, the learned reload bit, part-clip starts."""
+"""The gun model in the aim and move-and-shoot stages: modes, no reload column in the action, part-clip starts."""
 
 from __future__ import annotations
-
-from dataclasses import replace
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-from flax import serialization
 
-from mapgen.sim import level0env, level0guns
+from mapgen.sim import level0guns
 from mapgen.sim.aimstage import AimEnvironment
 from mapgen.sim.guns import GUNS
 from mapgen.sim.level0env import Level0Config, reset, step
@@ -47,10 +44,10 @@ def test_a_longer_set_episode_is_kept() -> None:
     assert shooting_gun(SMALL.model_copy(update={"episode_seconds": 60.0}))["episode_seconds"] == 60.0
 
 
-def test_the_reload_bit_is_the_last_choice() -> None:
+def test_the_action_has_no_reload_column() -> None:
+    assert ACTION == GAUSSIAN + 4
     obs = reset(jax.random.key(0), Level0Config(batch=2, episode_seconds=1.0))[1]
-    action = jnp.zeros((2, ACTION)).at[0, GAUSSIAN + 4].set(1.0)
-    assert np.asarray(to_intent(obs, action).reload).tolist() == [True, False]
+    assert not bool(to_intent(obs, jnp.ones((2, ACTION))).reload.any())
 
 
 def test_part_clip_starts_are_drawn_from_one_to_the_magazine() -> None:
@@ -70,14 +67,13 @@ def test_no_part_clip_start_keeps_every_gun_full() -> None:
     assert set(np.asarray(state.gun["clip"])[:, 0].tolist()) == {GUNS[level0guns.DEFAULT_WEAPON].magazine}
 
 
-def test_a_dry_learner_that_asks_reloads() -> None:
-    config = Level0Config(batch=4, episode_seconds=2.0, guns="full", start_rounds=1.0)
+def test_a_dry_learner_reloads_on_its_order_alone() -> None:
+    config = Level0Config(batch=4, episode_seconds=2.0, guns="full", start_rounds=1.0, orders=True, order_stage="aim")
     state, obs = reset(jax.random.key(2), config)
     state = state._replace(
         gun={**state.gun, "clip": jnp.zeros_like(state.gun["clip"]), "estimate": jnp.zeros_like(state.gun["estimate"])}
     )
-    action = jnp.zeros((4, ACTION)).at[:, GAUSSIAN + 4].set(1.0)
-    result = step(state, to_intent(obs, action))
+    result = step(state, to_intent(obs, jnp.ones((4, ACTION))))
     assert bool(result.observation.reloading.all())
 
 
@@ -95,17 +91,3 @@ def test_each_gun_stage_trains_a_few_iterations() -> None:
         for step_number in range(2):
             state = env.step(state, step_number)
         assert state.step == 2
-
-
-def test_a_policy_that_asked_for_reloads_in_the_unlimited_gun_stops_asking_in_the_full_gun_stage() -> None:
-    env = MoveAndShootEnvironment(SMALL)
-    params = env.trainer._initial().params
-    logits_layer = f"Dense_{SMALL.depth + 1}"
-    inner = dict(params["params"])
-    # The aim stage never trained the reload output: it holds a leftover that asks for a reload on every step.
-    inner[logits_layer] = {**inner[logits_layer], "bias": inner[logits_layer]["bias"].at[4].set(5.0)}
-    checkpoint = bytes(serialization.to_bytes({"params": {**params, "params": inner}}))
-    asked = level0env.rollout(
-        jax.random.key(3), replace(env.train_config, batch=8, holdout=False), env._policy(env.start(checkpoint))
-    ).actions.reload
-    assert float(np.asarray(asked).mean()) < 0.1

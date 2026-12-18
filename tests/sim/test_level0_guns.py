@@ -32,9 +32,13 @@ def _config(guns: str, gun: Gun | None = FIVE, **extra: Any) -> Level0Config:
 
 
 def _fire_every_step(obs: Any, key: Any) -> Any:
-    # The scripted reference waits for its aim punch to settle; these tests need a round every step.
+    # The scripted reference waits for its aim punch to settle; these tests need a round every step. With no order
+    # nothing reloads by itself, so it asks for a reload once its own count says the gun is empty.
     action = scripted_policy(obs, key)
-    return action._replace(fire=jnp.ones_like(action.fire))
+    empty = jnp.zeros_like(action.reload)
+    if obs.ammo_estimate is not None:
+        empty = (obs.ammo_estimate < 0.5) & ~jnp.asarray(obs.reloading, jnp.bool_)
+    return action._replace(fire=jnp.ones_like(action.fire), reload=empty)
 
 
 def _play(config: Level0Config, policy: Any = _fire_every_step) -> list[Any]:

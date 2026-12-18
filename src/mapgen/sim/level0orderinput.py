@@ -167,9 +167,9 @@ def _aim(key: Any, p: Placed, crouch: bool) -> Order:
 
 
 def _move_and_shoot(key: Any, p: Placed, crouch: bool) -> Order:
-    """As the aim stage, and a reload asked on a fair draw when the gun can load."""
-    order = _aim(key, p, crouch)
-    return order._replace(reload=jax.random.bernoulli(jax.random.fold_in(key, 1)) & p.can_load)
+    """As the aim stage. No sampler draws a reload: the environment adds it to the order step by step, when the gun is
+    dry and now and then a tactical one (`mapgen.sim.level0env.practice_reload`)."""
+    return _aim(key, p, crouch)
 
 
 def _positional(key: Any, p: Placed, crouch: bool) -> Order:

@@ -116,6 +116,8 @@ ORDER_STREAM = 0x5A
 WEAPON_STREAM = 0x5B
 # Folded into a reset key to draw each episode's follow-up order (`Level0Config.follow_up_share`).
 FOLLOW_STREAM = 0x5C
+# Folded into a reset key to draw which episodes' orders ask for tactical reloads (`TACTICAL_RELOAD_SHARE`).
+RELOAD_STREAM = 0x5D
 
 jaxcache.configure()
 
@@ -182,6 +184,13 @@ FALL_DEPTH: Final = 96.0
 # a weight of 4 makes that cost about -0.95 per second, against about -0.51 for firing at random with a 1% hit share.
 NEEDLESS_RELOAD_SHARE: Final = 0.25
 NEEDLESS_RELOAD_WEIGHT: Final = 4.0
+# Level 0 never decides to reload: with `orders` and the full gun its practice orders ask for a reload
+# (`practice_reload`), as level 1 does. Every episode's order asks for one while the gun is dry and a spare can load
+# it. A `TACTICAL_RELOAD_SHARE` of the episodes also ask for a tactical reload while the target is out of sight and
+# the clip holds fewer than `TACTICAL_RELOAD_BELOW` of the magazine: occasional, so most episodes practise firing a
+# clip down, and below `NEEDLESS_RELOAD_SHARE`, so an ordered tactical reload is never a needless one.
+TACTICAL_RELOAD_SHARE: Final = 0.25
+TACTICAL_RELOAD_BELOW: Final = NEEDLESS_RELOAD_SHARE
 # Reward terms in the order of `Level0State.weights`. A term that lasts (path_error, time, fall, exposed, bad_reload)
 # is a weight per second, scaled by the step length once where the reward is summed (with `orders` `time` is instead
 # the step's share of `ideal_seconds`); goal, hit and shot pay events.
@@ -909,6 +918,9 @@ class Level0State(NamedTuple):
     follow_time: Any = None
     leg_start: Any = None
     leg_distance: Any = None
+    # With `orders` (else None): the share of the magazine below which the episode's order asks for a tactical reload
+    # out of the target's sight (`practice_reload`); 0 for an episode that asks for none.
+    tactical_reload_below: Any = None
 
 
 # The fields of `Level0State` that hold one table per map, shared by every episode of the batch: an episode reads
@@ -1732,13 +1744,15 @@ def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
     net is shown and the motor plays. `state.order` stays the order as drawn. The bot's gun and motor give the state
     the rows read; no throw is under way, as the environment has no throws. The sampler already resolved the order
     once for a bot with nothing under way, so the rows that fire at the start of an episode show `KEPT` here: the
-    flag and rows report what the state of this step changes."""
+    flag and rows report what the state of this step changes. The order's reload is the drawn one or the practice
+    reload of this step (`practice_reload`), which holds the fire."""
     learner = jax.tree.map(lambda a: a[LEARNER], state.motors)
     if state.gun is None:
         reloading = by_round = jnp.bool_(False)
     else:
-        reloading = level0guns.observe(state.gun_table, state.gun)[1]
-        by_round = state.gun_table.by_round[state.gun["kit"][0]]
+        # The episode's own table: with `weapon_draw` the shared one holds the first pool weapon's rows.
+        reloading = level0guns.observe(_gun_table(state), state.gun)[1]
+        by_round = _gun_table(state).by_round[state.gun["kit"][0]]
     ready = jnp.bool_(True) if learner.weapon_ready_at is None else learner.weapon_ready_at <= state.time
     context = level0order.order_context(
         now=jnp.asarray(state.time, jnp.float32),
@@ -1755,7 +1769,30 @@ def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
         carried_throw_point=learner.position,
         allow_reload_sprint=False if state.allow_reload_sprint is None else state.allow_reload_sprint,
     )
-    return level0order.resolve(state.order, context)
+    # A practice reload comes without fire, as level 1 orders it: fire would interrupt a round-by-round reload.
+    practice = practice_reload(state)
+    order = state.order._replace(reload=state.order.reload | practice, fire=state.order.fire & ~practice)
+    return level0order.resolve(order, context)
+
+
+def practice_reload(state: Level0State) -> Any:
+    """Whether one episode's order asks for a reload now: the gun is not unlimited, a spare can load it, and it is
+    dry, or the episode asks for tactical reloads (`tactical_reload_below`), the target is out of sight and the clip
+    holds fewer than that share of the magazine. Level 1 decides when to reload; level 0's practice orders stand in for
+    it, so level 0 learns to carry a reload order out (`TACTICAL_RELOAD_SHARE`). Always False without `orders` or a
+    gun."""
+    if state.gun is None or state.tactical_reload_below is None:
+        return jnp.bool_(False)
+    gun, table = state.gun, _gun_table(state)
+    clip = gun["clip"][0]
+    spare = level0guns.observe(table, gun)[2] > 0
+    if "out" in gun:
+        # A launcher put away reloads nothing: the gun's step drops the reload (`level0guns.tick`).
+        spare = spare & gun["out"][0]
+    learner, target = state.motors.position[LEARNER], state.motors.position[TARGET]
+    sees = state.has_target & state.visible[state.map_id, area_of(state, learner), area_of(state, target)]
+    low = clip.astype(jnp.float32) < state.tactical_reload_below * table.magazine[gun["kit"][0]]
+    return ~state.gun_unlimited & spare & ((clip == 0) | (low & ~sees))
 
 
 def knowledge(state: Level0State, exposed: bool = True) -> Knowledge:
@@ -2880,13 +2917,15 @@ def _play_step(  # noqa: PLR0915
     charged: Any = None
     if gun is not None:
         before_clip, before_kind = gun["clip"][0], gun["kind"][0]
+        reload = applied.reload if state.order is None else applied.reload | resolved_order(state)[0].reload
         key, k_gun = jax.random.split(key)
         gun, shots = level0guns.tick(
             _gun_table(state),
             gun,
             unlimited=state.gun_unlimited,
             firing=applied.fire if ready_at is None else applied.fire & (ready_at <= now + state.dt + SLACK),
-            reload=applied.reload,
+            # The reload is the order's (a scripted test policy may still ask with its intent).
+            reload=reload,
             sees=visible & state.has_target,
             key=k_gun,
             switch=applied.switch,
@@ -2905,7 +2944,7 @@ def _play_step(  # noqa: PLR0915
         )
         kicked_yaw, kicked_pitch = clamp_view(learner.yaw + kick[0], learner.pitch + kick[1])
         learner = learner._replace(yaw=kicked_yaw, pitch=kicked_pitch, fired=learner.fired & (shots > 0))
-        wasted = _bad_gun_seconds(state, gun, applied.reload, before_clip, before_kind)
+        wasted = _bad_gun_seconds(state, gun, reload, before_clip, before_kind)
         # The reward charges a needless reload's seconds `NEEDLESS_RELOAD_WEIGHT` times over; they are in `wasted` once.
         charged = wasted + (NEEDLESS_RELOAD_WEIGHT - 1.0) * jnp.where(
             _needless_reload(state, gun, before_clip), state.dt, 0.0
@@ -3862,6 +3901,9 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     follows = jnp.full(state.step.shape[0], config.order_stage == "movement")
     state = state._replace(order=order, route_order=follows)
     state = _with_follow_ups(state, config, jax.random.fold_in(key, FOLLOW_STREAM))
+    drawn = jax.random.uniform(jax.random.fold_in(key, RELOAD_STREAM), (state.step.shape[0],))
+    below = jnp.where(drawn < TACTICAL_RELOAD_SHARE, TACTICAL_RELOAD_BELOW, 0.0).astype(jnp.float32)
+    state = state._replace(tactical_reload_below=below)
     return state._replace(order=_ordered_now(state))
 
 
@@ -4084,19 +4126,17 @@ def scripted_policy(obs: Observation, key: jax.Array) -> IntentArrays:
         move_point=obs.waypoint,
         aim_at=jnp.full(batch, TARGET, jnp.int32),
         fire=fire,
-        # With a gun the scripted bot reloads once its own count says the gun is empty.
+        # It reloads only when its order says so (level 1 decides when).
         reload=scripted_reload(obs),
     )
 
 
 def scripted_reload(obs: Observation) -> jax.Array:
-    """The scripted bot's reload request: once its own count says the gun is empty and no reload is under way (never
-    without a gun). The count is one step old, so on the step a reload ends it still says empty; asking then would
-    start a second reload of the clip just filled."""
-    if obs.ammo_estimate is None:
+    """The scripted bot's reload request: its order's reload (after the conflict rows), never one of its own, as level
+    0 reloads only when level 1 orders it. False without an order."""
+    if obs.order is None:
         return jnp.zeros(obs.time.shape[0], jnp.bool_)
-    empty = obs.ammo_estimate < 0.5
-    return empty if obs.reloading is None else jnp.asarray(empty & ~jnp.asarray(obs.reloading, jnp.bool_))
+    return jnp.asarray(obs.order.reload, jnp.bool_)
 
 
 def walking_policy(obs: Observation, key: jax.Array) -> IntentArrays:
@@ -4374,6 +4414,7 @@ __all__ = [
     "order_fire_scores",
     "peek_line_point",
     "placed",
+    "practice_reload",
     "reset",
     "reset_counted",
     "reset_setups",

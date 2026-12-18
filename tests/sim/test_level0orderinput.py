@@ -80,12 +80,11 @@ def test_the_aim_stage_orders_the_targets_area_aimed_at_and_fired_on() -> None:
     assert not bool(np.any(order.reload))
 
 
-def test_the_move_and_shoot_stage_also_draws_reloads_that_drop_the_fire() -> None:
+def test_the_move_and_shoot_stage_draws_no_reload() -> None:
+    # The environment adds the reload step by step (`level0env.practice_reload`), as level 1 orders it.
     order = _sample("move-and-shoot", 128)
-    assert set(np.asarray(order.reload).tolist()) == {False, True}
-    # A magazine reload and fire are in conflict: the resolved order keeps the reload and drops the fire.
-    assert not bool(np.any(order.reload & order.fire))
-    assert bool(np.all(order.fire[~order.reload]))
+    assert not bool(np.any(order.reload))
+    assert bool(np.all(order.fire))
 
 
 def test_a_gun_that_cannot_load_is_never_ordered_to_reload() -> None:

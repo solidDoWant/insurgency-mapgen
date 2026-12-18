@@ -222,14 +222,14 @@ def _digest(*arrays: Any) -> str:
 
 # What the trainer reads and decodes without orders. The input gained the "aim punch has settled" feature (790ac96d7),
 # so the digest was refreshed.
-PLAIN_DIGEST = "3c4502723349c77eda84bf947d02e0c0742dd97e997cab7f6c8c4c6863f36ab4"
+PLAIN_DIGEST = "2891a308ebd79500c9a057d16370e3c2582f91bc07b29e225f35c7984bba5e70"
 
 
 def test_without_orders_the_trainer_input_and_decode_are_unchanged() -> None:
     _, obs = _moving(PLAIN)
     action = jax.random.uniform(jax.random.key(9), (PLAIN.batch, ACTION), minval=-1.0, maxval=1.5)
     # Choice values on both sides of the decode's threshold, and close to it.
-    action = action.at[:, GAUSSIAN:].set(jnp.linspace(0.3, 0.7, PLAIN.batch * 5).reshape(PLAIN.batch, 5))
+    action = action.at[:, GAUSSIAN:].set(jnp.linspace(0.3, 0.7, PLAIN.batch * 4).reshape(PLAIN.batch, 4))
     intents = to_intent(obs, action)
     leaves = [leaf for leaf in jax.tree.leaves(intents) if leaf is not None]
     assert _digest(features(obs, True), *leaves) == PLAIN_DIGEST

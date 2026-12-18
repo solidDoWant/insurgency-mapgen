@@ -36,7 +36,8 @@ start. Holding fire does not start the rack sooner or make it shorter. The first
 
 The rules. A shooter fires while it has a target, its gun holds rounds, it is not reloading and its cycle
 has passed; with a cycle shorter than a tick it fires several rounds in one tick. A gun that runs dry
-starts an empty reload. With no enemy in sight, a gun that is not full starts a tactical reload when a
+starts an empty reload (unless `gun_tick` gets ``dry_reload`` off: then only a reload request starts it). With no
+enemy in sight, a gun that is not full starts a tactical reload when a
 carried magazine (or a loose round) can add rounds. A magazine reload takes the magazine the weapon's
 choice rule picks (the fullest, or the first with rounds) and puts the old one at the end of the list
 with its rounds (a gun with `Gun.drop_partial` loses it); a tactical reload on a closed-bolt
@@ -361,6 +362,7 @@ def gun_tick(
     noise: AmmoNoise = DEFAULT_AMMO_NOISE,
     reload_request: Any = False,
     auto_reload: Any = True,
+    dry_reload: Any = True,
     racking: bool = False,
     burst: Any = False,
     cancel_reload: Any = False,
@@ -382,8 +384,10 @@ def gun_tick(
     `reload_request` (per agent) asks for a reload: it starts when the gun is idle, the agent believes the gun is
     not full and a spare magazine (or a loose round) can add rounds, and it takes the gun's tactical or
     empty time. `auto_reload` (per agent) lets the agent start a tactical reload on its own when no enemy
-    is in sight, as the scripted policies do; a learned policy asks with `reload_request` instead. A gun that runs
-    dry reloads either way.
+    is in sight, as the scripted policies do; a learned policy asks with `reload_request` instead. With `dry_reload`
+    (per agent, the default) a gun that runs dry reloads either way. Without it a dry gun stays dry until a
+    `reload_request`, which then starts the empty reload whenever a spare can load, whatever the estimate says: the
+    game reloads only when the player presses reload (level 0 plays it so, `mapgen.sim.level0guns`).
 
     `racking` (one switch for the batch): a spawn or a resupply leaves the gun unracked, and it waits its
     rack time from the start of that tick before it can fire.
@@ -472,7 +476,7 @@ def gun_tick(
         "racked": g["racked"] | (shots > 0),
         **burst_state,
     }
-    # Start reloads: an empty gun always, a gun that is not full when no enemy is in sight.
+    # Start reloads: an empty gun always (with `dry_reload`), a gun that is not full when no enemy is in sight.
     loose = g["mags"][:, 0]
     best = g["mags"].max(axis=1)
     has_spare = jnp.where(t.by_round, loose > 0, best > 0)
@@ -481,7 +485,12 @@ def gun_tick(
     idle = alive & live & (g["kind"] == NONE)
     gives_up = (clip == 0) & has_spare & (believed <= 0)
     wants = (believed < t.magazine) & adds
-    start = idle & (gives_up | (auto_reload & ~sees & wants) | (reload_request & wants))
+    # Without `dry_reload` a request on a dry gun starts the empty reload whenever a spare can load it.
+    start = idle & (
+        (jnp.asarray(dry_reload) & gives_up)
+        | (auto_reload & ~sees & wants)
+        | (reload_request & (wants | (~jnp.asarray(dry_reload) & (clip == 0) & has_spare)))
+    )
     dry = clip == 0
     kind = jnp.where(t.by_round, ROUNDS, jnp.where(dry, EMPTY, TACTICAL))
     seconds = jnp.where(

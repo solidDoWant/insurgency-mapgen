@@ -4,7 +4,8 @@
 the one builder of a level-0 network's input from it and the order: the level-0 trainer with `orders` on
 (`mapgen.sim.trainer.features`) and the level-1 hook (`mapgen.sim.level0hook.learned_level0`) both call it, so the
 network reads under level 1 exactly what it trained on. `action_intents` is the one decode of the network's output
-(the move offset, the view change and the choice bits) into motor intents, which both call too.
+(the move offset, the view change and the choice bits) into motor intents, which both call too. The network has no
+reload output: the reload is the order's (`mapgen.sim.level0order.Order.reload`).
 
 Every function takes leading axes: one bot's arrays or a batch.
 """
@@ -35,14 +36,15 @@ from mapgen.sim.limits import MAX_SPEED
 from mapgen.sim.micromaps import SPACING
 
 # The output of a level-0 network: the move as an offset of the bot (x, y, z in `MOVE_SCALE` units), the view
-# change (yaw and pitch in `VIEW_SCALE` degrees), then the choices fire, peek, pie corner, side (set: right, clear:
-# left) and reload. A network with lean on also gives `LEAN_CHOICES` (slide, lean left, lean right), one with
+# change (yaw and pitch in `VIEW_SCALE` degrees), then the choices fire, peek, pie corner and side (set: right, clear:
+# left). There is no reload choice: level 0 reloads when its order says so (level 1 decides when). A network with lean
+# on also gives `LEAN_CHOICES` (slide, lean left, lean right), one with
 # crouch on `CROUCH_CHOICES` after those, one with a launcher `SWITCH_CHOICES` after those (launcher out: set), and
 # one with the fire mode `FIRE_MODE_CHOICES` after those (burst: set).
 MOVE: Final = 3
 VIEW: Final = 2
 GAUSSIAN: Final = MOVE + VIEW
-CHOICES: Final = 5
+CHOICES: Final = 4
 ACTION: Final = GAUSSIAN + CHOICES
 LEAN_CHOICES: Final = 3
 CROUCH_CHOICES: Final = 1
@@ -223,7 +225,8 @@ def action_intents(
 ) -> IntentArrays:
     """The motor intents of a batch of network outputs (`action`, batch x columns) for bots at `position`: move to
     the offset point, turn the view, fire, and a peek (about the point `peek_point()` gives) or a pie corner (around
-    the offset point) on the side asked, and reload. The aim target is `aim_at(batch)`, or the idle one without it.
+    the offset point) on the side asked. No reload: the network has no reload output, and the reload is the order's.
+    The aim target is `aim_at(batch)`, or the idle one without it.
     Both are functions so the caller's program computes them where it always did.
 
     An action with one more column than `ACTION` (the slide bit) also asks for a slide. Two more after it
@@ -255,7 +258,6 @@ def action_intents(
         primitive=jnp.where(pie, PIE_CORNER, jnp.where(peek, PEEK, NO_PRIMITIVE)).astype(jnp.int32),
         primitive_point=jnp.where(pie[:, None], point, peek_point()),
         primitive_side=jnp.where(action[:, GAUSSIAN + 3] > CHOICE_THRESHOLD, 1, -1).astype(jnp.int32),
-        reload=action[:, GAUSSIAN + 4] > CHOICE_THRESHOLD,
         slide=action[:, ACTION] > CHOICE_THRESHOLD if action.shape[1] > ACTION else jnp.zeros(batch, jnp.bool_),
         lean=lean,
         **({} if crouch_bit is None else {"crouch": crouch_bit}),
