@@ -36,6 +36,10 @@ NEAR_MISS_RADIUS: Final = 64.0
 # The vertical segment from the eye down that a round's path is measured against.
 HEAD_SEGMENT: Final = 24.0
 MAX_LEVEL: Final = 100.0
+# A blast adds a fixed 100 to each player it reaches, with no hold (static reads `suppression.blast.*` in
+# `tests/fixtures/engine_golden.json`). The theater's resistance does not apply to it.
+BLAST_RISE: Final = 100.0
+BLAST_HOLD_SECONDS: Final = 0.0
 # Measured in the engine (`suppression_decay.hold` and `.rate` in `tests/fixtures/engine_golden.json`).
 HOLD_SECONDS: Final = 1.1093
 DECAY_PER_SECOND: Final = 3.6091
@@ -122,18 +126,24 @@ def head_offset(up: Any, eye: Any) -> Any:
     return jnp.maximum(jnp.maximum(eye - HEAD_SEGMENT - up, up - eye), 0.0)
 
 
-def step(level: Any, hold: Any, rise: Any, dt: float) -> tuple[Any, Any]:
+def step(level: Any, hold: Any, rise: Any, dt: float, blast: Any = None) -> tuple[Any, Any]:
     """One tick of the level (A) and the hold left (A seconds): the decay of the time past the hold, then the
-    rise, which restarts the hold."""
+    rise, which restarts the hold. `blast` (A, bool) marks the agents a blast reached this tick: each gains
+    `BLAST_RISE` with a hold of `BLAST_HOLD_SECONDS`, after the rise of the rounds."""
     falling = jnp.maximum(dt - hold, 0.0)
     level = jnp.maximum(level - DECAY_PER_SECOND * falling, 0.0)
     hold = jnp.maximum(hold - dt, 0.0)
     level = jnp.minimum(level + rise, MAX_LEVEL)
     hold = jnp.where(rise > 0.0, HOLD_SECONDS, hold)
+    if blast is not None:
+        level = jnp.where(blast, jnp.minimum(level + BLAST_RISE, MAX_LEVEL), level)
+        hold = jnp.where(blast, BLAST_HOLD_SECONDS, hold)
     return level, hold
 
 
 __all__ = [
+    "BLAST_HOLD_SECONDS",
+    "BLAST_RISE",
     "DECAY_PER_SECOND",
     "HEAD_SEGMENT",
     "HOLD_SECONDS",
