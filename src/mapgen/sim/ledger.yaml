@@ -946,13 +946,13 @@ rows:
     owner: "#4030"
   - id: w45.grenade_bounce
     rule: "A grenade bounces and rolls after it touches something, and a bank throw uses it."
-    source: not_modelled
-    value: "the grenade stops at first contact."
+    source: placeholder
+    value: "the grenade stops at first contact. The physics library has no symbols, so a read of its files cannot say how two surfaces combine their elasticity, whether the frag and smoke add a bounce, or whether the model damping is a drag in flight. An in-game recording is asked for."
     implemented_at: []
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1]
-    owner: "#4025"
+    owner: "#4025, #4051"
   - id: w46.release_and_fuse
     rule: "A grenade leaves the hand a measured time after the press, and the fuse starts at a measured time. Cooking shortens the flight."
     source: measured
