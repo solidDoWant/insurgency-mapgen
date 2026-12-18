@@ -76,6 +76,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import bullet_damage, fireperception, jaxcache, jaxsuppression, turning
+from mapgen.sim import glare as glare_module
 from mapgen.sim.agentspec import AgentSpec, SimCoreError, _check_settings, _round_seeds, expand_route
 from mapgen.sim.areageometry import _Geometry, distance_travelled
 from mapgen.sim.checkpoint import OUTCOMES, CheckpointRules, counterattack_clock, round_limit
@@ -3138,7 +3139,12 @@ class JaxPolicies:
             )
         if noise.darkness is not None:
             dark = noise.darkness
-            share = jnp.clip(1.0 - self._light[core["area_index"]] / dark.full_light, 0.0, 1.0)
+            light = self._light[core["area_index"]]
+            if noise.glare is not None and noise.glare.lit:
+                # A lit flashlight shows its bearer.
+                lit = jnp.zeros(light.shape, jnp.bool_).at[jnp.asarray(noise.glare.lit)].set(True)
+                light = glare_module.lit_light(noise.glare, light, lit, dark.full_light, jnp)
+            share = jnp.clip(1.0 - light / dark.full_light, 0.0, 1.0)
             sd = sd + jnp.where(jnp.isfinite(away), dark.per_dark * share, 0.0)
             missed = missed | (
                 jax.random.uniform(jax.random.fold_in(key, 12), seen_by.shape) < dark.miss_dark * share[None, :]

@@ -320,6 +320,15 @@ rows:
     parity_case: none
     used_by: [level1]
     owner: "#4026"
+  - id: sight.glare
+    rule: A bright light that shines at a viewer hides what is near it in the viewer's view. It is close to blinding at short range. It is weaker with distance and with the angle between the beam and the viewer. A lit flashlight makes its bearer easier to see in the dark. It never hides its bearer.
+    source: placeholder
+    value: "Strength 1 at point-blank range and a half at 400 units. The beam cosine is raised to the 4th power. The viewer must look inside a 90 degree cone. A target within 25 degrees of the light in the view is hidden, and the hiding falls to 0 at that edge. A lit flashlight adds 0.5 of the full-light level to its bearer's light. The theater has no blind or flash value for a flashlight, so all values are interim. Method: a person stands in front of a lit flashlight at several ranges and angles. The person marks each range and angle at which a target beside it is still seen. Turning a flashlight on or off is a later order. It is not built."
+    implemented_at: [mapgen.sim.settings.Glare]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4046: owner addition"
   - id: sight.darkness
     rule: A target in a dark area is missed more often and seen with a larger position error. The effect is zero at full light. Stock bots do not change.
     source: placeholder

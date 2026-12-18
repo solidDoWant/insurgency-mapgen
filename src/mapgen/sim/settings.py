@@ -241,6 +241,44 @@ class Darkness:
 
 
 @dataclass(frozen=True)
+class Glare:
+    """Glare from a bright light that shines at a viewer, as a perception effect only (`mapgen.sim.glare`).
+
+    The values are interim: the theater has no blind or flash value for a flashlight, and no engine round has
+    measured it. A person who stands in front of a lit flashlight at several ranges and angles and marks when a
+    target next to it can be seen gives the fit.
+    """
+
+    # A multiplier of every light's strength; 0 switches glare off. At 1 a light at point-blank range, aimed
+    # straight at a viewer who looks at it, hides a target next to it for certain.
+    scale: float = 1.0
+    # The distance, in units, at which the strength of a light is a half.
+    range: float = 400.0
+    # The beam's cosine to the viewer is raised to this power: a higher power is a narrower beam.
+    beam_power: float = 4.0
+    # The full width, in degrees, of the cone in front of the viewer inside which a light glares.
+    view_cone: float = 90.0
+    # A target this many degrees (or more) away from the light, in the viewer's view, is not hidden by it.
+    hide_cone: float = 25.0
+    # The share, 0..1, of the full-light level (`Darkness.full_light`) that a lit flashlight adds to its bearer's light.
+    flashlight_light: float = 0.5
+    # The agent numbers whose flashlight is lit, aimed along their view. A player turning it on or off would
+    # become an order later; it is not one yet.
+    lit: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in ("scale", "range", "beam_power", "view_cone", "hide_cone", "flashlight_light"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value >= 0.0):
+                raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
+        for name in ("range", "hide_cone"):
+            if getattr(self, name) <= 0.0:
+                raise SettingsError(f"{name} must be above 0, not {getattr(self, name)!r}")
+        if self.flashlight_light > 1.0:
+            raise SettingsError(f"flashlight_light must be at most 1, not {self.flashlight_light!r}")
+
+
+@dataclass(frozen=True)
 class PositionNoise:
     """How wrong a player's idea of where a seen enemy or a seen shot is, when the observation is switched on.
 
@@ -262,6 +300,8 @@ class PositionNoise:
     concealment: Concealment | None = None
     # Low light in the target's area; None gives none.
     darkness: Darkness | None = None
+    # Lights that shine at a viewer and hide what is near them; None gives none.
+    glare: Glare | None = None
 
     def __post_init__(self) -> None:
         for name in ("near", "per_range", "fire_time", "per_second_unseen"):
