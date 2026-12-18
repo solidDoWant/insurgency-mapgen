@@ -497,14 +497,8 @@ class StageDeclaration:
 
     def unmeasured_required(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None = None) -> list[str]:
         """The metric keys of the rules that keep the stage from passing, sorted: a required rule the exam cannot
-        judge, and any gating rule whose shortfall the exam cannot tell from noise."""
-        by_key = {m.key: m for m in self.metrics}
-        return sorted(
-            r.metric
-            for r in self.rules
-            if not r.unused
-            and ((r.required and self._unjudged(r, exam, warm)) or (r.gate and r.undecided(by_key, exam, warm, self.z)))
-        )
+        judge (too few episodes, or a shortfall it cannot tell from noise)."""
+        return sorted(r.metric for r in self.rules if not r.unused and r.required and self._unjudged(r, exam, warm))
 
     def unmeasured_required_reasons(self, exam: Mapping[str, Any]) -> list[str]:
         """Why the stage cannot pass for want of episodes, one text per kind, such as

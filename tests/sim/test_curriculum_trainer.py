@@ -379,13 +379,20 @@ def test_a_batched_stage_stops_at_each_logged_step_and_logs_its_samples_per_seco
     assert all(line["samples_per_second"] > 0 for line in timing)
 
 
-def _aim_exam(policy: dict[str, float], *, scripted: float = 0.75, spread: float = 0.005, ret: float = -5.0) -> Any:
+def _aim_exam(
+    policy: dict[str, float],
+    *,
+    scripted: float = 0.75,
+    spread: float = 0.005,
+    ret: float = -5.0,
+    episodes: float = 64.0,
+) -> Any:
     kinds = ("static", "moving", "above", "below")
     return {
         "holdout": {
             "policy": {
                 **{f"hit_rate_in_sight_{k}": policy.get(k, scripted) for k in kinds},
-                **{f"episodes_{k}": 64.0 for k in kinds},
+                **{f"episodes_{k}": episodes for k in kinds},
                 "path_error": 10.0,
             },
             "scripted": {**{f"hit_rate_in_sight_{k}": scripted for k in kinds}, "path_error": 10.0},
@@ -402,8 +409,8 @@ def test_aim_stage_that_equals_a_warm_start_meeting_every_rule_passes() -> None:
 
 
 def test_aim_stage_short_of_the_scripted_benchmark_by_more_than_the_spread_does_not_pass() -> None:
-    warm = _aim_exam({"moving": 0.5})
-    assert not LEVEL0_AIM.passes(_aim_exam({"moving": 0.55}, ret=-4.0), warm)
+    warm = _aim_exam({"moving": 0.5}, episodes=1000.0)
+    assert not LEVEL0_AIM.passes(_aim_exam({"moving": 0.55}, ret=-4.0, episodes=1000.0), warm)
 
 
 def test_aim_stage_that_learned_and_ties_the_benchmark_within_the_spread_passes() -> None:

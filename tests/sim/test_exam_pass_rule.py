@@ -112,3 +112,10 @@ def test_a_stage_advances_only_on_two_passing_exams_with_different_seeds() -> No
     assert _two_passes(stage, [failing, first]) is None
     assert _two_passes(stage, [first, second]) == (1, 3)
     assert _two_passes(stage, [first, _passing(stage, 3, 7)]) is None
+
+
+def test_an_undecided_rule_that_is_not_required_does_not_block_the_pass() -> None:
+    stage = _stage()
+    exam = _exam(stage, 76 / 77, 1.0, 77)
+    assert stage.rule_results(exam, None)[0]["status"] == "not_measured"
+    assert stage.unmeasured_required(exam) == []
