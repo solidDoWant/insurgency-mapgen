@@ -157,6 +157,7 @@ from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.teamchannels import CHANNELS
 from mapgen.sim.utilityorder import ordered_item_went_off
+from mapgen.sim.voiceperception import GRENADE, VoiceLog
 
 LEARNER_TEAM, OPPONENT_TEAM = 2, 3
 # Why a bot's utility order failed (`Level1Env.utility_failed`): not failed; at arrival the bot carried no item of the
@@ -278,6 +279,10 @@ class Level1Config:
     # teammates' "grenade!" callouts (`mapgen.sim.grenadeperception`). Needs a stage with explosives. Off: the
     # fields are None and nothing changes.
     live_grenades: bool = False
+    # The voice-lines switch: a player who reloads or throws a grenade shouts it, and the players inside its range
+    # hear it as one more heard sound in the `grenade_heard_*` rows (`mapgen.sim.voiceperception`). Needs
+    # `live_grenades`. Off: nothing changes.
+    voice_lines: bool = False
     # The fire-rows switch: the observation gets the fires the learner sees and the ones it hears
     # (`Observation.flame_seen_*`, `flame_heard_*`). It needs `Features.explosives.fire` on. Off: they are None.
     fire_rows: bool = False
@@ -1186,7 +1191,10 @@ class Level1Env:
             raise Level1EnvError("a stage with explosives on needs the explosive tables of the map")
         if config.live_grenades and not (throws and explosive_tables is not None):
             raise Level1EnvError("live grenades need a stage with explosives on")
+        if config.voice_lines and not config.live_grenades:
+            raise Level1EnvError("voice lines need live grenades, whose heard rows carry them")
         self._grenade_static: dict[str, Any] | None = None
+        self._voice: VoiceLog | None = None
         self._area_tables: tuple[Any, Any, Any] | None = None
         self._policy_hook = self._policies(len(agents), None if level0 is not None else commands or scripted_commands)
         # An exam passes the episode it wants; training lets the seed draw one.
@@ -1369,6 +1377,8 @@ class Level1Env:
                 for x in no_orders(len(self._players))
             )
         )
+        if config.voice_lines:
+            self._voice = VoiceLog(*np.asarray(self.batch.state["alive"]).shape)
         self._history: list[_Snapshot] = []
         # R x P: how often each player has died since the env began, also when a respawn followed.
         self.death_counts = np.zeros(np.asarray(self.batch.state["alive"]).shape, np.int32)
@@ -1732,6 +1742,8 @@ class Level1Env:
             grenade = self._grenade_sight()[1].any(axis=-1)
         if self._kit_reports:
             self._send_kit_reports()
+        if self._voice is not None:
+            self._speak(tick)
         self._history.append(
             _Snapshot(
                 tick,
@@ -2002,6 +2014,21 @@ class Level1Env:
             plain = {**world, "level_db": np.full(world["landed"].shape, grenades.LANDING_DB, np.float32)}
             world = {k: np.concatenate([plain[k], rounds[k]], axis=1) for k in rounds}
             seen = np.concatenate([seen, self._seen_in(rounds)], axis=-1)
+        if self._voice is not None:
+            # Shouts are heard, never seen: their columns are not live.
+            if "level_db" not in world:
+                world = {**world, "level_db": np.full(world["landed"].shape, grenades.LANDING_DB, np.float32)}
+            if "level_db" not in world:
+                world = {**world, "level_db": np.full(world["landed"].shape, grenades.LANDING_DB, np.float32)}
+            voice = self._voice.world()
+            shouts = voice["landed"].shape[1]
+            seen = np.concatenate([seen, np.zeros((*seen.shape[:2], shouts), bool)], axis=-1)
+            world = {
+                **{k: np.concatenate([world[k], voice[k]], axis=1) for k in voice},
+                "kind": np.concatenate(
+                    [world["kind"], np.full(voice["landed"].shape, -1, world["kind"].dtype)], axis=1
+                ),
+            }
         tick = int(self.batch.tick)
         state = self.batch.state
         positions = np.asarray(state["positions"])
@@ -2020,7 +2047,7 @@ class Level1Env:
             positions=positions,
             alive=np.asarray(state["alive"]),
             noise=noise,
-            level_db=world["level_db"] if rounds is not None else None,
+            level_db=world.get("level_db"),
         )
         return {
             "grenade_known": jnp.asarray(rows.known),
@@ -2931,6 +2958,18 @@ class Level1Env:
         assert tables is not None
         size = np.asarray(tables.magazine) + np.asarray(tables.chamber)
         return np.asarray(size[np.asarray(gun["gun_kit"])[:, players]], np.float32)
+
+    def _speak(self, tick: int) -> None:
+        """Let the agents whose reload began, or whose grenade left the hand, in this tick shout it."""
+        assert self._voice is not None
+        state = self.batch.state
+        positions, alive = np.asarray(state["positions"]), np.asarray(state["alive"])
+        self._voice.reload_state(state["reloading"], tick=tick, positions=positions, alive=alive)
+        world = self._grenade_world()
+        thrown = np.zeros(alive.shape, bool)
+        rows, columns = np.nonzero(world["landed"] & (world["landed_tick"] == tick))
+        thrown[rows, world["thrower"][rows, columns]] = True
+        self._voice.speak(GRENADE, thrown, tick=tick, positions=positions, alive=alive)
 
     def has_secondary(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
         """R x L: whether each player of `team` carries a second gun to switch to (all false without
