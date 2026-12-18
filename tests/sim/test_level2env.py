@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import bullet_damage, fingerprint, theater_values, weapon_stats
+from mapgen.sim.armour import HIT_GROUPS
 from mapgen.sim.features import FeaturesError
 from mapgen.sim.jaxbatch import JaxEngagement, clear_loop_cache, step_traces
 from mapgen.sim.jaxskills import CLEAR_ROOM, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO, NO_GOAL, Goals
@@ -583,6 +584,68 @@ def test_with_guns_a_round_takes_health_by_hit_group_so_a_hit_bot_can_live_on_wo
     assert wounded.any()
 
 
+# The armour classes (none, light, heavy) that the stock classes of each weapon wear, read off the theater by hand.
+WEAPON_ARMOUR = {
+    "weapon_m16a4": {1, 2},
+    "weapon_m590": {1, 2},
+    "weapon_m4a1": {1},
+    "weapon_sterling": {0},
+    "weapon_mp5": {0},
+    "weapon_rpk": {2},
+}
+
+
+def _armour_env(seed: int = 3, **changes: Any) -> Level2Env:
+    config = replace(GUNS, rounds=12, attackers=6, defenders=6, armour_classes=True, **changes)
+    return Level2Env(_sim(), config, seed)
+
+
+def test_a_bots_drawn_armour_is_one_of_the_classes_of_its_weapon() -> None:
+    env = _armour_env()
+    drawn = env.armour_class
+    assert drawn is not None
+    checked = 0
+    for a, weapon in enumerate(env.weapons):
+        if weapon in WEAPON_ARMOUR:
+            checked += 1
+            assert set(drawn[:, a].tolist()) <= WEAPON_ARMOUR[weapon]
+    assert checked >= 2
+    # A weapon with two classes of different armour wears both over the episodes.
+    both = [a for a, w in enumerate(env.weapons) if len(WEAPON_ARMOUR.get(w, ())) == 2]
+    assert both
+    assert any(len(set(drawn[:, a].tolist())) == 2 for a in both)
+
+
+def test_the_armour_draw_follows_the_seed_and_the_switch() -> None:
+    first, again = _armour_env(5).armour_class, _armour_env(5).armour_class
+    assert first is not None
+    assert again is not None
+    assert first.tobytes() == again.tobytes()
+    off = Level2Env(_sim(), replace(GUNS, rounds=12, attackers=6, defenders=6), 5)
+    assert off.armour_class is None
+    assert off._armour == [0] * len(off.weapons)
+
+
+def test_armour_classes_need_the_guns_they_scale() -> None:
+    with pytest.raises(Level2EnvError, match="armour_classes needs guns"):
+        replace(CONFIG, armour_classes=True)
+
+
+def test_the_armour_the_engagement_plays_follows_the_drawn_class() -> None:
+    env = _armour_env()
+    engagement = env.batch.hooks[env._engage]
+    assert isinstance(engagement, JaxEngagement)
+    factors = np.asarray(engagement.armour_rounds)
+    # A heavier class takes less from a chest round than none does.
+    chest = HIT_GROUPS.index("chest")
+    assert env.armour_class is not None
+    none = factors[env.armour_class == 0][:, chest]
+    heavy = factors[env.armour_class == 2][:, chest]
+    assert heavy.size
+    assert (heavy < 1.0).all()
+    assert none.size == 0 or (none == 1.0).all()
+
+
 def test_without_the_guns_switch_every_bot_plays_the_generic_rifle_as_before() -> None:
     env = Level2Env(_sim(), CONFIG, 3)
     engagement = env.batch.hooks[env._engage]
@@ -676,3 +739,10 @@ def test_a_new_gun_model_re_examines_a_checkpoint_only_with_guns_on(monkeypatch:
     monkeypatch.setattr(model_versions, "GUN_VERSION", model_versions.GUN_VERSION + 1)
     assert fingerprint.compare(guns, fingerprint.level2_fingerprint(GUNS)) == fingerprint.Verdict("reexamine", ("gun",))
     assert fingerprint.compare(plain, fingerprint.level2_fingerprint(CONFIG)) == fingerprint.Verdict("ok")
+
+
+def test_a_checkpoint_trained_with_armour_reads_retrain_without_it() -> None:
+    plain = fingerprint.level2_fingerprint(GUNS)
+    worn = fingerprint.level2_fingerprint(replace(GUNS, armour_classes=True))
+    assert plain != worn
+    assert fingerprint.level2_fingerprint(GUNS) == plain

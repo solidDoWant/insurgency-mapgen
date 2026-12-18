@@ -155,7 +155,7 @@ def test_a_take_is_done_only_in_the_area_with_no_enemy_the_bot_knows_of() -> Non
     # Where bot 0 of each round last saw each defender alive, -1 for one it never saw or saw die.
     known = np.full((2, 3), -1)
     contested = cleared = 0
-    for _ in range(300):
+    for step in range(300):
         env.tick()
         status = _goal_status(env)
         seen = np.asarray(env.batch.sight)[:, 0, 3:]
@@ -174,6 +174,12 @@ def test_a_take_is_done_only_in_the_area_with_no_enemy_the_bot_knows_of() -> Non
                 assert status[r, 0] == GOAL_STATUS_DONE
             else:
                 assert status[r, 0] == GOAL_STATUS_IN_PROGRESS
+        if step == 0:
+            # Enemies block each other, so bot 0 would not get into the defenders' area while they stand in it. It
+            # sees them from its spawn; it then steps into that area, with them known there.
+            into = np.zeros((2, 6), bool)
+            into[:, 0] = True
+            env.batch.place(into, np.full((2, 6), enemy_area))
     # The walk saw both cases: the take in the area while the bot knew of a defender there, and after.
     assert contested > 0
     assert cleared > 0

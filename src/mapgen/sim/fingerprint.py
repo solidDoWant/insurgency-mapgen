@@ -375,6 +375,9 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     # is absent with the switch off, so the fingerprints of posture checkpoints do not change.
     if config.contract:
         layout["heads"] = list(level2policy.CONTRACT_HEAD_NAMES)
+    # Likewise absent with the switch off: armour changes the damage the bots take.
+    if config.armour_classes:
+        layout["armour_classes"] = True
     if params is not None:
         layout["input_width"] = _rows(_network(params), "Dense_1")
     # With guns on, the bots fire the gun rows and their rounds hit by hit group, so a new gun or hit model means
