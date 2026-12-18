@@ -5,7 +5,8 @@
 
 1. `tests/sim/test_model_versions.py` (model versions and source hashes);
 2. `ruff check` and `ruff format --check` on the changed Python files;
-3. the changed and new test files;
+3. the changed and new test files, except those in `tests/paused_model_tests.txt` (CI leaves them out too; each is
+   printed as paused and skipped);
 4. the `tests/ci` consistency tests, except `test_select_tests.py` (it takes minutes), when the branch changes
    `ci.yaml`, `Makefile`, `.tekton/` or `scripts/ci/`, or adds a file under `tests/`;
 5. when the branch changes a file under `src/mapgen/sim/`, the open PR's body has a `## Timings` section with a
@@ -30,7 +31,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
+from tests.ci import sim_groups  # noqa: E402  (the one reader of tests/paused_model_tests.txt)
 
 SIM_SOURCE = "src/mapgen/sim/"
 TIMINGS_HEADING = re.compile(r"^##[ \t]+Timings[ \t]*$", re.M)
@@ -188,13 +192,18 @@ def is_test(path: str) -> bool:
     return path.startswith("tests/") and Path(path).name.startswith("test_") and path.endswith(".py")
 
 
+def split_paused(tests: list[str], paused: frozenset[str]) -> tuple[list[str], list[str]]:
+    """(tests to run, tests skipped because tests/paused_model_tests.txt pauses them)."""
+    return [t for t in tests if t not in paused], [t for t in tests if t in paused]
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--body", help="PR body file to check when the branch has no open PR yet")
     body_file = parser.parse_args(argv).body or None
     changed, added = changed_files()
     py = [f for f in changed if f.endswith(".py")]
-    tests = [f for f in changed if is_test(f)]
+    tests, paused_tests = split_paused([f for f in changed if is_test(f)], sim_groups.paused(ROOT))
     results: list[tuple[str, bool, str]] = []
 
     ok, out = run(["./scripts/agents/pytest-capped.sh", "tests/sim/test_model_versions.py", "-q"])
@@ -213,7 +222,11 @@ def main(argv: list[str]) -> int:
         ok, out = run(["./scripts/agents/pytest-capped.sh", *tests, "-q"])
         results.append((f"changed test files ({len(tests)})", ok, "" if ok else out[-600:]))
     else:
-        results.append(("changed test files", True, "none changed"))
+        results.append(("changed test files", True, "none to run"))
+    for name in paused_tests:
+        results.append(
+            (f"changed test file {name}", True, "skipped: paused in tests/paused_model_tests.txt, CI leaves it out")
+        )
 
     if needs_ci_tests(changed, added):
         ok, out = run(
