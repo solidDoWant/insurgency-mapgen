@@ -34,7 +34,7 @@ from mapgen.sim.level1env import (
 )
 from mapgen.sim.level1exam import Outcome, Task
 from mapgen.sim.limits import SHARE_DELAY
-from mapgen.sim.settings import ROUND_SERVER, Concealment, HealthNoise, PositionNoise
+from mapgen.sim.settings import ROUND_SERVER, Concealment, Glare, HealthNoise, PositionNoise
 from mapgen.sim.teamchannels import CHANNELS
 from tests.sim.test_level1env import _region_map, _tables
 
@@ -745,3 +745,34 @@ def test_with_the_health_noise_on_the_direction_mark_lasts_one_second() -> None:
     obs = env.observation()
     assert (np.asarray(obs.hit_direction)[:, 1] == HIT_NONE).all()
     assert (np.asarray(obs.hit_ago)[:, 1] == 0.0).all()
+
+
+def _glare_scene(glare: Glare | None, aimed_at_learner: bool, seed: int) -> Any:
+    """A learner at the origin looks along +x at an enemy seen beside another enemy's lit flashlight 60 units ahead."""
+    noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, glare=glare)
+    env = _env(MANY, seed, position_noise=noise)
+    enemies = np.flatnonzero(env.batch.team != LEARNER_TEAM)
+    seen, bearer = int(enemies[0]), int(enemies[1])
+    env.play(None, seconds=2.0)
+    _forget(env)
+    state = env.batch.state
+    where = np.asarray(state["positions"]).copy()
+    where[:, 0], where[:, bearer] = (0.0, 0.0, 0.0), (60.0, 0.0, 0.0)
+    state["positions"] = where
+    state["alive"] = np.ones_like(np.asarray(state["alive"]))
+    own = env.batch.hook_state[0]
+    yaw = np.asarray(own["perceived.view_yaw"]).copy()
+    yaw[:, 0], yaw[:, bearer] = 0.0, np.pi if aimed_at_learner else 0.0
+    own["perceived.view_yaw"] = yaw
+    _look(env, 0, seen, (60.0, 0.0, 0.0), tick=env.batch.tick)
+    return np.asarray(env.observation().enemy_in_sight)[:, 0], bearer
+
+
+def test_a_lit_flashlight_aimed_at_a_learner_hides_the_enemy_beside_it_and_not_when_aimed_away() -> None:
+    probe, bearer = _glare_scene(None, True, seed=1)
+    lit = Glare(lit=(bearer,), range=1e9)  # full strength at any range, so the hiding is certain
+    aimed = np.concatenate([_glare_scene(lit, True, seed=s)[0].ravel() for s in range(4)])
+    away = np.concatenate([_glare_scene(lit, False, seed=s)[0].ravel() for s in range(4)])
+    assert probe.any()
+    assert not aimed.any()
+    assert away.sum() == probe.sum() * 4  # aimed away: seen as often as with no light at all

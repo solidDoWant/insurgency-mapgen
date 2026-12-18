@@ -48,6 +48,7 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import firesight, kit_values, weapon_stats
+from mapgen.sim import glare as glare_module
 from mapgen.sim import grenadeperception as grenades
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
@@ -150,6 +151,7 @@ from mapgen.sim.settings import (
     ROUND_SERVER,
     Concealment,
     GameSettings,
+    Glare,
     HealthNoise,
     Level0Knobs,
     PositionNoise,
@@ -1309,6 +1311,7 @@ class Level1Env:
         )
         hooks.append(self._engagement)
         self._areas = area_features(self.sim_map) if config.area_rows > 0 else None
+        self._lamp_table: tuple[Any, Any] | Literal[False] | None = False
         self._throw_tables = explosive_tables if throws and config.heads else None
         self._area_order = [int(a.id) for a in self.sim_map.areas]
         self._area_row = {a: k for k, a in enumerate(self._area_order)}
@@ -2437,6 +2440,9 @@ class Level1Env:
                 sd = sd + cover.per_depth * depth
                 missed = rng.random(depth.shape) < 1.0 - np.exp(-cover.miss_per_depth * depth)
                 in_sight = in_sight & ~missed
+            if noise.glare is not None:
+                dazzled = rng.random(in_sight.shape) < self._glare_miss(players, where, order, enemies, noise.glare)
+                in_sight = in_sight & ~dazzled
             relative = np.where(known[..., None], relative + sd[..., None] * rng.standard_normal(relative.shape), 0.0)
         uncertainty = {}
         if noise is not None:
@@ -2486,6 +2492,71 @@ class Level1Env:
         classes = np.take_along_axis(self.armour_class[:, None, :], enemies, axis=-1)
         hot = np.eye(len(ARMOUR_CLASSES), dtype=np.float32)[classes] * seen[..., None]
         return {"enemy_armour": jnp.asarray(hot)}
+
+    def _glare_miss(self, players: Any, where: Any, order: Any, enemies: Any, glare: Glare) -> Any:
+        """R x P x E: the chance that each player misses each enemy slot because a light shines at it.
+
+        The lights are the lit flashlights (aimed along their bearer's view) and the strongest lamps of the player's
+        area (shining every way). A flashlight never hides its own bearer."""
+        state = self.batch.state
+        eye = np.array([0.0, 0.0, EYE_HEIGHT])
+        positions = np.asarray(state["positions"], np.float64)
+        yaw = np.degrees(np.asarray(self.batch.hook_state[0]["perceived.view_yaw"], np.float64))
+        rounds, count = positions.shape[0], len(players)
+        lit = np.array(glare.lit, dtype=np.int64)
+        sources, beams, shine, bearer = [], [], [], []
+        if len(lit):
+            beam = np.stack(
+                [np.cos(np.radians(yaw[:, lit])), np.sin(np.radians(yaw[:, lit])), np.zeros((rounds, len(lit)))],
+                axis=-1,
+            )
+            sources.append(np.broadcast_to((positions[:, lit] + eye)[:, None], (rounds, count, len(lit), 3)))
+            beams.append(np.broadcast_to(beam[:, None], (rounds, count, len(lit), 3)))
+            on = (np.asarray(state["alive"])[:, lit])[:, None] & (
+                lit[None, None, :] != np.asarray(players)[None, :, None]
+            )
+            shine.append(on.astype(np.float64))
+            bearer.append(np.broadcast_to(lit[None, None, :], (rounds, count, len(lit))))
+        table = self._lamps()
+        if table is not None:
+            where_lamps, light = table
+            area = np.asarray(state["area_index"])[:, players]
+            sources.append(where_lamps[area])
+            beams.append(np.zeros((rounds, count, where_lamps.shape[1], 3)))
+            shine.append(light[area])
+            bearer.append(np.full((rounds, count, where_lamps.shape[1]), -1))
+        if not sources:
+            return np.zeros(where.shape[:3])
+        source, beam, shine_, bearer_ = (np.concatenate(x, axis=2) for x in (sources, beams, shine, bearer))
+        slot_agent = np.asarray(enemies)[np.asarray(order)]  # R x P x E: the agent in each slot
+        eyes = positions[:, players] + eye
+        # One call over R x P x E: a slot axis goes in front of the lights' axis.
+        return glare_module.miss_chance(
+            glare,
+            eyes[:, :, None],
+            yaw[:, players][:, :, None],
+            target=where + eye,
+            source=source[:, :, None],
+            beam=beam[:, :, None],
+            brightness=shine_[:, :, None],
+            own=bearer_[:, :, None] == slot_agent[..., None],
+        )
+
+    def _lamps(self) -> tuple[Any, Any] | None:
+        """The map's strongest lamps of each area: positions (A x S x 3) and their 0..1 brightness (A x S); None when
+        no area has one. Indexed like the batch's `area_index`."""
+        if self._lamp_table is False:
+            ordered = sorted(self.sim_map.areas, key=lambda a: a.id)
+            slots = max((len(a.glare) for a in ordered), default=0)
+            self._lamp_table = None
+            if slots:
+                where = np.zeros((len(ordered), slots, 3))
+                light = np.zeros((len(ordered), slots))
+                for i, a in enumerate(ordered):
+                    for j, g in enumerate(a.glare):
+                        where[i, j], light[i, j] = g.position, min(1.0, g.light)
+                self._lamp_table = (where, light)
+        return self._lamp_table
 
     def _remembered_cover(self, players: Any, where: Any, cover: Concealment, now: int) -> Any:
         """R x P x E: the depth of cover from each player's eye to the place of each of its enemy slots."""

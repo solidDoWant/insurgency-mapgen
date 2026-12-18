@@ -11,7 +11,7 @@ import pytest
 
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
-from mapgen.sim.settings import Darkness, PositionNoise, SettingsError
+from mapgen.sim.settings import Darkness, Glare, PositionNoise, SettingsError
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.test_position_noise import SHOOTER, TARGET, _record
 
@@ -42,8 +42,8 @@ def _seen(noise: PositionNoise | None, light: float) -> np.ndarray[Any, Any]:
     return np.asarray(state[key])
 
 
-def _noise(darkness: Darkness | None) -> PositionNoise:
-    return PositionNoise(near=0.0, per_range=0.0, fire_time=0.0, darkness=darkness)
+def _noise(darkness: Darkness | None, glare: Glare | None = None) -> PositionNoise:
+    return PositionNoise(near=0.0, per_range=0.0, fire_time=0.0, darkness=darkness, glare=glare)
 
 
 def test_a_target_in_the_dark_is_seen_in_fewer_rounds_than_one_in_the_light() -> None:
@@ -82,3 +82,14 @@ def test_darkness_values_that_are_not_numbers_are_refused() -> None:
         Darkness(full_light=0.0)
     with pytest.raises(SettingsError):
         Darkness(miss_dark=1.5)
+
+
+def test_a_lit_flashlight_makes_its_bearer_seen_in_more_rounds_in_the_dark() -> None:
+    dark = Darkness(full_light=100.0, per_dark=0.0, miss_dark=0.9)
+    off = int(np.any(_seen(_noise(dark), 0.0) != 0.0, axis=-1).sum())
+    on = int(np.any(_seen(_noise(dark, Glare(lit=(1,), flashlight_light=0.1)), 0.0) != 0.0, axis=-1).sum())
+    other = int(np.any(_seen(_noise(dark, Glare(lit=(0,), flashlight_light=0.1)), 0.0) != 0.0, axis=-1).sum())
+    full = int(np.any(_seen(_noise(dark, Glare(lit=(1,), flashlight_light=1.0)), 0.0) != 0.0, axis=-1).sum())
+    assert 0 < off < on < full
+    assert other == off  # another player's light does not show the bearer
+    assert full == 64  # a lit flashlight that gives full light removes the effect
