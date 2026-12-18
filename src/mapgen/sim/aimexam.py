@@ -195,6 +195,11 @@ def with_kinds(state: Level0State, kinds: jax.Array, key: jax.Array) -> Level0St
             target_route=jnp.where(still[:, None, None], held, state.target_route),
             route=jnp.where(relocate[:, None, None], stays, state.route),
             route_arc=jnp.where(relocate[:, None], 0.0, state.route_arc),
+            route_areas=jax.vmap(level0env.route_areas_of)(
+                jnp.asarray(state.centers)[state.map_id],
+                state.area_count,
+                jnp.where(relocate[:, None, None], stays, state.route),
+            ),
         )
     )
 
