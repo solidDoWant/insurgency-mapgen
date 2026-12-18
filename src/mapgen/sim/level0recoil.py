@@ -21,8 +21,9 @@ What this model does not settle, with the value used (the design lists them as n
   part (by speed) times the stance curve times the lean part, capped by the max curve, all at the carried weight
   (`recoil_scale`). The engine reads the lean part from the base curve, not from the lean curve. The learner has no
   bipod, iron sights, prone stance, stance change or stamina, so those parts are 1.
-* The speed, stance and spray curves and `spray_frac_*` keys of the spread factor are not in the theater values: the
-  spread factor is 1 (`spread_factor` is where the curves go).
+* The stock and TUG theaters set none of the speed, stance or spray curves or the `spray_frac_*` keys of the spread
+  factor, so the engine's factor is 1 for them and `spread_factor` returns 1 (a static read of the game libraries;
+  see the spread section of the mechanics design page). A theater that sets them needs the curves here.
 * A lean does not turn the kick. The engine turns a leaning player's kick in the plane of the screen by the lean
   amount times the maximum lean roll (`CINSPlayer::GetMaxLeanRollOffset`), but the theater report does not read the
   player's lean keys, so the angle has no value here.
