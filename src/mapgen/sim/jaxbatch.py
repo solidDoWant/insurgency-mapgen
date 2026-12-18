@@ -1960,7 +1960,7 @@ class JaxCheckpointRules:
 
         taking = live & self._has_objective[stage] & (phase == _CAPTURING)
         cache_step = jnp.where(attackers > 0, cache_rate, -progress)
-        zone_step = jnp.where(attackers == 0, -progress, jnp.where(defenders == 0, TICK / capture, 0.0))
+        zone_step = jnp.where((attackers > 0) & (defenders == 0), TICK / capture, 0.0)
         progress = jnp.where(taking, progress + jnp.where(self._is_cache[stage], cache_step, zone_step), progress)
         if "cache_hit" in core:
             # An attacker's launcher hit on an area of the active cache destroys it (`mapgen.sim.jaxexplosives`).
