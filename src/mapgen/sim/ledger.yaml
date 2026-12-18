@@ -893,7 +893,7 @@ rows:
   - id: w37.penetration
     rule: "A round goes through thin walls and bodies and loses damage."
     source: engine
-    value: "bodies only, level 1 with the penetration switch (`bullet_penetration`): a round along a line hits every opponent on it, nearest first. Each hit takes the ammo penetration power at its distance minus the penetration value P. At 0 or less the round stops. Damage is scaled by the ammo penetration-damage curve read at P. A body adds its cost 35 (TUG 3.9) times its thickness 16 (an assumed width) to P. Level 0 has one opposing body, so a round has nothing behind it. `mapgen.sim.wall_penetration` plays the wall rule for a list of surfaces, but level 0 and level 1 do not call it yet, so a wall stops every round there (walls: #4058). Rule: the bullet-penetration page of the developer docs."
+    value: "bodies only, level 1 bullet model: a round along a line hits every opponent on it, nearest first. Each hit takes the ammo penetration power at its distance minus the penetration value P. At 0 or less the round stops. Damage is scaled by the ammo penetration-damage curve read at P. A body adds its cost 35 (TUG 3.9) times its thickness 16 (an assumed width) to P. Level 0 has one opposing body, so a round has nothing behind it. `mapgen.sim.wall_penetration` plays the wall rule for a list of surfaces, but level 0 and level 1 do not call it yet, so a wall stops every round there (walls: #4058). Rule: the bullet-penetration page of the developer docs."
     implemented_at: [mapgen.sim.bullet_pierce.chain_factors, mapgen.sim.wall_penetration.pass_through]
     engine_check: none
     parity_case: unguarded

@@ -46,7 +46,6 @@ class BulletHits:
         theater: str = "stock",
         aim_spread: Sequence[float] | None = None,
         suppression: bool = False,
-        penetration: bool = False,
     ) -> None:
         hit_map = bullet_hits.committed_map(theater)
         table = bullet_hits.damage_table(weapons, theater)
@@ -68,10 +67,8 @@ class BulletHits:
         if suppression:
             self.suppression = jaxsuppression.Suppression(weapons, theater)
             self.eyes = jnp.asarray([hit_map.middle(stance, "head") for stance in bullet_hits.STANCES], f)
-        # The penetration switch: a round goes on through the bodies it hits (`mapgen.sim.bullet_pierce`).
-        self.pierce: bullet_pierce.PierceTable | None = None
-        if penetration:
-            self.pierce = bullet_pierce.pierce_table(weapons, theater)
+        # A round goes on through the bodies it hits (`mapgen.sim.bullet_pierce`).
+        self.pierce = bullet_pierce.pierce_table(weapons, theater)
         spreads = [AIM_ERROR_DEG] * len(weapons) if aim_spread is None else list(aim_spread)
         self.aim_spread = jnp.asarray(spreads, f)
         # A gun fires at most every cycle that starts inside a tick.
@@ -103,11 +100,11 @@ class BulletHits:
         `mapgen.sim.jaxmotor.landing_damage` does. `blocked` (A, bool) marks the shooters
         whose rounds a wall stops: they add no suppression.
 
-        With the penetration switch, `positions` (A x 3) and `bodies` (A x A, bool: row i marks the agents a round of
-        shooter i can hit: the living opponents) are needed. A round then goes along its line through every body of
-        `bodies` that the line hits, nearest first, with the power left after each (`mapgen.sim.bullet_pierce`), and
-        each body takes its own hit group's damage times the factor of the round at that body. A round counts as
-        landed (the second output) when it hits `target`, as without the switch.
+        `positions` (A x 3) and `bodies` (A x A, bool: row i marks the agents a round of shooter i can hit, the
+        living opponents) are optional. Without them, a round hits only its target. With them, a round goes along
+        its line through every body of `bodies` that the line hits, nearest first, with the power left after each
+        (`mapgen.sim.bullet_pierce`). Each body takes its own hit group's damage times the factor of the round at
+        that body. A round counts as landed (the second output) when it hits `target`.
 
         `shots` (A) is the rounds each shooter fired at `target` (A, agent index) `distance` (A) away;
         `stance` (A) is each agent's stance index in `bullet_hits.STANCES`. `blind` (A) is each shooter's flash
@@ -163,9 +160,9 @@ class BulletHits:
             fired = k < shots
             if blind is not None:
                 fired = fired & ~misses[k]
-            if armour is not None and self.pierce is None:
+            if armour is not None and positions is None:
                 health = health * armour[target, jnp.maximum(group, 0)]
-            if self.pierce is None:
+            if positions is None:
                 lost = lost.at[target].add(jnp.where(fired, health, 0.0))
             else:
                 lost = lost + self._through_bodies(
@@ -211,7 +208,6 @@ class BulletHits:
         agent, the line is turned by the angles between the two bearings from the shooter, and the same hit test
         reads that agent's silhouette at its own distance, at the height of the group
         the shooter aims at."""
-        assert self.pierce is not None
         assert positions is not None
         assert bodies is not None
         count = fired.shape[0]

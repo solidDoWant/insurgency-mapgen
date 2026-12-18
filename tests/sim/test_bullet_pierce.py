@@ -23,7 +23,7 @@ WEAK = "weapon_ak74"
 def _fire(weapon: str, *, switch: bool, side: float = 0.0) -> np.ndarray[Any, Any]:
     """The health lost by three agents when agent 0 fires one round at agent 1, with agent 2 `side` units to the side
     of the line, twice as far."""
-    bullets = BulletHits([weapon] * 3, [0.1] * 3, aim_spread=[0.0] * 3, penetration=switch)
+    bullets = BulletHits([weapon] * 3, [0.1] * 3, aim_spread=[0.0] * 3)
     positions = jnp.asarray([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [200.0, side, 0.0]], jnp.float32)
     opponents = jnp.asarray([[False, True, True], [False] * 3, [False] * 3])
     lost, _, _ = bullets.tick(
@@ -34,8 +34,8 @@ def _fire(weapon: str, *, switch: bool, side: float = 0.0) -> np.ndarray[Any, An
         stance=jnp.zeros(3, jnp.int32),
         aim_group=jnp.asarray(bullets.initial_aim(1, 3)[0]),
         spread_tan=jnp.zeros(3),
-        positions=positions,
-        bodies=opponents,
+        positions=positions if switch else None,
+        bodies=opponents if switch else None,
     )
     return np.asarray(lost)
 
@@ -56,13 +56,13 @@ def test_a_player_off_the_line_is_not_hit() -> None:
     assert _fire(STRONG, switch=True, side=60.0)[2] == 0
 
 
-def test_without_the_switch_a_round_hits_only_its_target() -> None:
+def test_without_body_positions_a_round_hits_only_its_target() -> None:
     lost = _fire(STRONG, switch=False)
     assert lost[1] > 0
     assert lost[2] == 0
 
 
-def test_the_first_body_takes_the_same_damage_with_and_without_the_switch() -> None:
+def test_the_first_body_takes_the_same_damage_with_and_without_body_positions() -> None:
     assert _fire(STRONG, switch=True)[1] == _fire(STRONG, switch=False)[1]
 
 
@@ -80,3 +80,21 @@ def test_the_chain_stops_after_the_body_that_the_power_cannot_pay_for() -> None:
     )
     # Taken nearest first: 100 passes, 200 gets 140 power and a use of 560: hit, stops, 300 is never reached.
     assert np.asarray(factors).tolist() == [[0.0, 1.0, 1.0]]
+
+
+def test_the_bullet_model_gives_the_factors_of_the_shared_chain_for_two_bodies() -> None:
+    table = bullet_pierce.pierce_table([STRONG])
+    factors = np.asarray(
+        bullet_pierce.chain_factors(
+            power_x=jnp.asarray(table.power_x, jnp.float32),
+            power_y=jnp.asarray(table.power_y, jnp.float32),
+            scale_x=jnp.asarray(table.scale_x, jnp.float32),
+            scale_y=jnp.asarray(table.scale_y, jnp.float32),
+            distance=jnp.asarray([[100.0, 200.0]]),
+            hit=jnp.asarray([[True, True]]),
+        )
+    )[0]
+    lost = _fire(STRONG, switch=True)
+    # Both bodies are the same silhouette cell, so the damage of the second is the first's times its factor.
+    assert factors[0] == 1.0
+    assert lost[2] == pytest.approx(lost[1] * factors[1], abs=1.0)
