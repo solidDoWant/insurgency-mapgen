@@ -955,6 +955,14 @@ def map_episodes(fn: Callable[[Level0State], Any], state: Level0State) -> Any:
     return jax.vmap(fn, in_axes=(EPISODE_AXES,))(state)
 
 
+def fall_place(state: Level0State) -> Any:
+    """The route index (one episode) the fall rule measures the learner against after a step: the later of its
+    waypoint and the first route point at or after its route place in the area it stands in (`route_place_anywhere`)."""
+    here = state.motors.position[LEARNER]
+    place = route_place_anywhere(episode_centers(state), state.area_count, state.route, state.route_at, here)
+    return jnp.maximum(state.progress, place)
+
+
 def episode_leaves(fn: Callable[..., Any], *states: Level0State) -> Level0State:
     """`fn` applied to each per-episode leaf of `states` (as `jax.tree.map`); the shared tables are taken from the
     first state unchanged."""
@@ -1279,6 +1287,18 @@ def route_index(centers: jax.Array, count: jax.Array, route: jax.Array, index: j
     order, _, areas = _route_window(centers, count, route, index)
     inside = _reachable(order, areas, index) & (areas == here)
     return jnp.where(jnp.any(inside), order[jnp.argmax(inside)], index).astype(jnp.int32)
+
+
+def route_place_anywhere(
+    centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, position: jax.Array
+) -> Any:
+    """The index of the first point of `route` from `index` on that lies in the area of the bot at `position`, over
+    the whole route; `index` when none does. A learner that cut across a drop to an area further along than the
+    next one has no waypoint in `route_index`'s window; the fall rule measures it against this point instead."""
+    here = _area_of(centers, count, position)
+    areas = jax.vmap(lambda point: _area_of(centers, count, point))(route)
+    inside = (jnp.arange(route.shape[0]) >= index) & (areas == here)
+    return jnp.where(jnp.any(inside), jnp.argmax(inside), index).astype(jnp.int32)
 
 
 def route_ahead(centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, position: jax.Array) -> Any:
@@ -2961,7 +2981,10 @@ def _play_step(  # noqa: PLR0915
     heads_for = progress
     if state.route_at is not None:
         route_at = route_index(episode_centers(state), state.area_count, state.route, state.route_at, learner.position)
-        heads_for = jnp.maximum(progress, route_at)
+        heads_for = jnp.maximum(
+            progress,
+            route_place_anywhere(episode_centers(state), state.area_count, state.route, route_at, learner.position),
+        )
     # Arrival is outcome only: the bot is within reach of the goal, by whatever path it took.
     near = within_reach(learner.position, state.goal)
     follow = _follow_up(state, near, time, learner.position, route_at)
