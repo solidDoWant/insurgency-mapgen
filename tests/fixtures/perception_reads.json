@@ -30,6 +30,30 @@
       "expected": 67,
       "unit": "Hz",
       "source": "server config base cfg/autoexec.cfg, key sv_maxcmdrate"
+    },
+    {
+      "name": "bot_vis_fov_frac_easy",
+      "expected": 0.95,
+      "unit": "factor on the cone",
+      "source": "game library server_srv.so (sha256 5d7fa541...b483), ConVar constructor call at offset 0x15ee7a, default string read from its arguments, range 0.1 to 3; not set in the owner's betterbots.cfg"
+    },
+    {
+      "name": "bot_vis_fov_frac_hard",
+      "expected": 1.05,
+      "unit": "factor on the cone",
+      "source": "game library server_srv.so (sha256 5d7fa541...b483), ConVar constructor call at offset 0x15eee6, default string read from its arguments, range 0.1 to 3; not set in the owner's betterbots.cfg"
+    },
+    {
+      "name": "bot_vis_fov_frac_impossible",
+      "expected": 1.1,
+      "unit": "factor on the cone",
+      "source": "game library server_srv.so (sha256 5d7fa541...b483), ConVar constructor call at offset 0x15ef4c, default string read from its arguments, range 0.1 to 3; not set in the owner's betterbots.cfg"
+    },
+    {
+      "name": "owner_server_bot_difficulty",
+      "expected": 1,
+      "unit": "ins_bot_difficulty",
+      "source": "server config test cfg/server_checkpoint.cfg, key ins_bot_difficulty; the main config does not set it. The game library was not read for which name the number 1 means, so the cone factor for it is not fixed here"
     }
   ]
 }

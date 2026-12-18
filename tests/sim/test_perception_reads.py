@@ -29,3 +29,8 @@ def test_the_order_delay_is_a_whole_number_of_server_ticks() -> None:
 def test_the_order_delay_is_not_shorter_than_one_client_command() -> None:
     longest_command_gap = 1 / VALUE["sv_mincmdrate"]
     assert Level1Config().order_latency >= longest_command_gap
+
+
+def test_a_harder_difficulty_gives_a_wider_cone() -> None:
+    easy, hard, impossible = (VALUE[f"bot_vis_fov_frac_{n}"] for n in ("easy", "hard", "impossible"))
+    assert easy < 1 < hard < impossible

@@ -305,7 +305,7 @@ rows:
   - id: sight.enemy_fov
     rule: Sight of an enemy has no field of view. If the line is clear, a bot sees an enemy behind it.
     source: not_modelled
-    value: "the game's bots have a view cone: 90 degrees in an attack and 150 degrees at rest. Source: the cvars `bot_vis_fov_attack_base` and `bot_vis_fov_idle_base` in the game library. The simulator does not play the cone."
+    value: "the game's bots have a view cone: 90 degrees in an attack and 150 degrees at rest. A factor sets it by difficulty: 0.95 easy, 1.05 hard, 1.1 impossible. Source: the cvars `bot_vis_fov_attack_base` and `bot_vis_fov_idle_base` in the game library. The simulator does not play the cone."
     implemented_at: []
     engine_check: none
     parity_case: none
