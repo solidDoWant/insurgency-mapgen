@@ -5,7 +5,7 @@ and the lane it uses exists in the fixture."""
 import re
 from pathlib import Path
 
-from srctools import VMF, Vec
+from srctools import VMF, Keyvalues, Vec
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCEMOD = ROOT / "images" / "builder" / "sourcemod"
@@ -58,7 +58,7 @@ def test_the_step_logs_each_tick_and_ends_after_15_seconds() -> None:
 def test_the_fixture_has_a_flat_lane_of_the_walked_length() -> None:
     lane = float(re.search(r"#define HEADON_LANE ([\d.]+)", _source()).group(1))  # type: ignore[union-attr]
     assert lane >= 600.0
-    vmf = VMF.parse(FIXTURE)
+    vmf = VMF.parse(Keyvalues.parse(FIXTURE.read_text(encoding="utf-8")))
     station = next(e for e in vmf.by_class["info_target"] if e["targetname"] == "measure_drop_flat")
     start = Vec.from_str(station["origin"])
     far = start.x + lane
