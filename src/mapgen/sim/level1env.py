@@ -2530,19 +2530,17 @@ class Level1Env:
         source, beam, shine_, bearer_ = (np.concatenate(x, axis=2) for x in (sources, beams, shine, bearer))
         slot_agent = np.asarray(enemies)[np.asarray(order)]  # R x P x E: the agent in each slot
         eyes = positions[:, players] + eye
-        chance = np.zeros(where.shape[:3])
-        for e in range(where.shape[2]):
-            chance[:, :, e] = glare_module.miss_chance(
-                glare,
-                eyes,
-                yaw[:, players],
-                target=where[:, :, e] + eye,
-                source=source,
-                beam=beam,
-                brightness=shine_,
-                own=bearer_ == slot_agent[:, :, e, None],
-            )
-        return chance
+        # One call over R x P x E: a slot axis goes in front of the lights' axis.
+        return glare_module.miss_chance(
+            glare,
+            eyes[:, :, None],
+            yaw[:, players][:, :, None],
+            target=where + eye,
+            source=source[:, :, None],
+            beam=beam[:, :, None],
+            brightness=shine_[:, :, None],
+            own=bearer_[:, :, None] == slot_agent[..., None],
+        )
 
     def _lamps(self) -> tuple[Any, Any] | None:
         """The map's strongest lamps of each area: positions (A x S x 3) and their 0..1 brightness (A x S); None when
