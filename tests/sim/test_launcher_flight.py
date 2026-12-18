@@ -104,7 +104,7 @@ def test_a_cache_falls_only_when_the_round_lands_on_it(backend: str) -> None:
     )
 
     def done() -> bool:
-        stage = np.asarray(batch.hook_state[1]["stage_done"]) if backend == "jax" else batch.hooks[1].stage_done
+        stage = np.asarray(batch.hook_state[1]["stage_done"])
         return bool(np.isfinite(stage[0, 0]) and stage[0, 0] >= 0)
 
     for _ in range(6):
@@ -145,7 +145,7 @@ def _landings(
     )
     for _ in range(10):
         batch.step()
-    state = batch.hook_state[0] if backend == "jax" else hook.state
+    state = batch.hook_state[0]
     return np.asarray(state["launch_point"])[:, 0]
 
 
@@ -160,10 +160,6 @@ def test_the_launcher_spread_scatters_where_rounds_land(backend: str) -> None:
 
 def test_launcher_landings_are_the_same_bytes_in_two_runs() -> None:
     assert _landings("jax", 3.0).tobytes() == _landings("jax", 3.0).tobytes()
-
-
-def test_both_cores_land_an_unscattered_round_at_the_same_point() -> None:
-    np.testing.assert_allclose(_landings("numpy", 0.0), _landings("jax", 0.0), rtol=1e-6, atol=1e-4)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

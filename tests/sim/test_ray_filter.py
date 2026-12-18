@@ -1,17 +1,17 @@
-"""The batch filters sight with the ray matrix and a per-pair ray on the collision mesh."""
+"""The batch filters sight with the map's ray matrix."""
 
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.agentspec import AgentSpec, SimCoreError
-from mapgen.sim.core import Batch
+from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
-from tests.sim.support import OPEN_AIR
 
 
 def _map(nav_sees: bool, ray_sees: bool) -> SimMap:
@@ -31,41 +31,31 @@ def _map(nav_sees: bool, ray_sees: bool) -> SimMap:
     return SimMap("rays", 2, areas, edges, nav, (), ray_visibility=rays)
 
 
-def _first_seen(sim: SimMap, mesh: CollisionMesh | None) -> np.ndarray:
+def _first_seen(sim: SimMap) -> list[Any]:
     agents = [AgentSpec(2, ((0,),)), AgentSpec(3, ((1,),))]
-    batch = Batch(sim, agents, seed=1, rounds=1, time_limit=1.0, mesh=mesh, ends_on_arrival=False)
+    batch = JaxBatch(sim, agents, seed=1, rounds=1, time_limit=1.0, ends_on_arrival=False)
     batch.run()
-    return batch.first_seen_time
-
-
-def _wall() -> CollisionMesh:
-    vertices = [(400, -1000, -10), (400, 1000, -10), (400, 1000, 400), (400, -1000, 400)]
-    return CollisionMesh(vertices, [(0, 1, 2), (0, 2, 3)])
+    document: Any = batch.document()
+    return [agent["first_seen"] for agent in document["rounds"][0]["agents"]]
 
 
 def test_agents_in_areas_only_the_ray_matrix_links_see_each_other() -> None:
-    assert not np.isnan(_first_seen(_map(nav_sees=False, ray_sees=True), OPEN_AIR)).any()
+    assert all(seen is not None for seen in _first_seen(_map(nav_sees=False, ray_sees=True)))
 
 
 def test_agents_in_areas_only_the_nav_links_do_not_see_each_other() -> None:
-    assert np.isnan(_first_seen(_map(nav_sees=True, ray_sees=False), OPEN_AIR)).all()
-
-
-def test_a_blocked_engagement_ray_stops_a_pair_the_ray_matrix_links() -> None:
-    sim = _map(nav_sees=True, ray_sees=True)
-    assert np.isnan(_first_seen(sim, _wall())).all()
-    assert not np.isnan(_first_seen(sim, OPEN_AIR)).any()
+    assert all(seen is None for seen in _first_seen(_map(nav_sees=True, ray_sees=False)))
 
 
 def test_a_map_without_a_ray_matrix_is_refused_with_a_message_naming_it() -> None:
     sim = replace(_map(nav_sees=True, ray_sees=True), ray_visibility=None)
     with pytest.raises(SimCoreError, match="ray visibility matrix"):
-        Batch(sim, [AgentSpec(2, ((0,),))], seed=0, rounds=1, time_limit=1.0, mesh=OPEN_AIR)
+        JaxBatch(sim, [AgentSpec(2, ((0,),))], seed=0, rounds=1, time_limit=1.0)
 
 
-def test_a_map_built_in_code_needs_a_mesh() -> None:
-    with pytest.raises(SimCoreError, match="collision mesh"):
-        Batch(_map(True, True), [AgentSpec(2, ((0,),))], seed=0, rounds=1, time_limit=1.0)
+def _wall() -> CollisionMesh:
+    vertices = [(400, -1000, -10), (400, 1000, -10), (400, 1000, 400), (400, -1000, 400)]
+    return CollisionMesh(vertices, [(0, 1, 2), (0, 2, 3)])
 
 
 def test_the_ray_matrix_is_the_same_on_any_number_of_threads(monkeypatch: pytest.MonkeyPatch) -> None:

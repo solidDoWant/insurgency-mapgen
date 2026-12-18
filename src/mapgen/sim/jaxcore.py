@@ -2,18 +2,16 @@
 
 It plays a `mapgen.sim.workload.Scenario`: movement on the nav graph, the ray
 visibility lookup, the engagement model and the checkpoint rules (captures, caches,
-stages, waves and the end of a round), the same rules as `mapgen.sim.core`,
-`mapgen.sim.engagement` and `mapgen.sim.checkpoint`. Routes and geometry are built
-on the host with the NumPy simulator's own code; the tick loop is one jitted
+stages, waves and the end of a round), the rules of `mapgen.sim.jaxbatch`. Routes and geometry are built
+on the host; the tick loop is one jitted
 `lax.while_loop`, `vmap`ped over rounds, so nothing leaves the device while
 rounds play.
 
-Differences from the NumPy simulator, all on purpose:
+Design:
 
 * floats are 32 bit (what a GPU is good at), not 64 bit;
 * each round's random stream is `fold_in(PRNGKey(seed), round)`, then `fold_in(.., tick)`. A round
-  depends only on the seed and its index, never on the batch size, but the numbers differ from
-  NumPy's, so the two backends agree in distribution, not byte for byte;
+  depends only on the seed and its index, never on the batch size;
 * the attackers follow a table of next edges instead of a stored route (the same quickest paths);
 * no refinement of sight by rays, and no counterattacks (`Scenario` refuses them).
 
@@ -33,7 +31,6 @@ from mapgen.sim import jaxcache
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.areageometry import _Geometry
 from mapgen.sim.constants import TICK
-from mapgen.sim.core import Batch
 from mapgen.sim.map import crouch_only
 from mapgen.sim.movement import GAIT_SPEEDS
 from mapgen.sim.sanity import (
@@ -82,11 +79,7 @@ class JaxSimulator:
         self.scenario = scenario
         sim = scenario.sim_map
         agents = [AgentSpec(t, ((s,),)) for t, s in zip(scenario.teams, scenario.spawns, strict=True)]
-        host = Batch(
-            sim, agents, seed=0, rounds=1, time_limit=scenario.time_limit, refine_sight=lambda m, p, a, c: c,
-            ends_on_arrival=False,
-        )  # fmt: skip
-        g: _Geometry = host.geometry
+        g = _Geometry(sim)
         guide = guidance(sim, g)
         f = jnp.float32
         count = len(agents)

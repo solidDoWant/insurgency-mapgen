@@ -1,4 +1,4 @@
-"""The JAX port of the core step: agreement with the NumPy simulator, determinism and the benchmark report."""
+"""The JAX port of the core step: determinism and the benchmark report."""
 
 from __future__ import annotations
 
@@ -15,25 +15,8 @@ import pytest
 from mapgen.sim.bench import SCHEMA_NAME, SCHEMA_VERSION, benchmark_bytes, default_sweep, live_ticks
 from mapgen.sim.jaxcore import JaxSimulator, play_jax
 from mapgen.sim.settings import ROUND_SERVER
-from mapgen.sim.workload import RoundResults, WorkloadError, objective_scenario, play_numpy, summarize
+from mapgen.sim.workload import RoundResults, WorkloadError, objective_scenario
 from tests.sim.jax_support import corridor_map, corridor_scenario
-
-ROUNDS = 400
-# With 400 rounds each, the standard error of the difference of two means is about 0.08 objectives
-# and 0.3 seconds, so these allow about 2.5 standard errors.
-OBJECTIVES_TOLERANCE = 0.2
-SECONDS_TOLERANCE = 1.0
-
-
-def test_both_backends_agree_in_distribution_on_objectives_and_time_per_objective() -> None:
-    scenario = corridor_scenario()
-    reference = summarize(play_numpy(scenario, seed=11, rounds=ROUNDS))
-    ported = summarize(play_jax(scenario, seed=12, rounds=ROUNDS))
-    # The scenario must exercise captures and kills, or agreeing would mean nothing.
-    assert 0.5 < reference.objectives_per_round < 2.8
-    assert abs(ported.objectives_per_round - reference.objectives_per_round) < OBJECTIVES_TOLERANCE
-    assert abs(ported.seconds_per_objective - reference.seconds_per_objective) < SECONDS_TOLERANCE
-
 
 _SIMULATOR = JaxSimulator(corridor_scenario())
 
@@ -56,8 +39,8 @@ def test_a_round_gives_the_same_result_in_a_small_and_a_large_batch() -> None:
     assert np.array_equal(small.outcome, large.outcome[8:16])
 
 
-def test_the_benchmark_report_has_the_fields_for_both_backends() -> None:
-    for backend in ("numpy", "jax"):
+def test_the_benchmark_report_has_the_fields() -> None:
+    for backend in ("jax",):
         document = json.loads(
             benchmark_bytes(corridor_scenario(time_limit=30.0), backend, seed=1, rounds=2, batch_size=1, sweep=[1, 2])
         )
@@ -83,20 +66,18 @@ def test_the_gpu_backend_refuses_to_run_without_a_cuda_device() -> None:
 
 def test_small_sweep_batches_play_at_most_sixteen_batches() -> None:
     document = json.loads(
-        benchmark_bytes(
-            corridor_scenario(time_limit=10.0), "numpy", seed=1, rounds=100, batch_size=50, sweep=[1, 4, 256]
-        )
+        benchmark_bytes(corridor_scenario(time_limit=10.0), "jax", seed=1, rounds=100, batch_size=50, sweep=[1, 4, 256])
     )
     assert [run["rounds"] for run in document["sweep"]] == [16, 64, 256]
 
 
 def test_the_gpu_sweep_starts_at_large_batches() -> None:
     assert default_sweep("jax-gpu") == (256, 1024, 4096, 16384)
-    assert default_sweep("numpy") == (1, 4, 16, 64, 256, 1024)
+    assert default_sweep("jax") == (1, 4, 16, 64, 256, 1024)
 
 
 def test_progress_goes_to_stderr_and_the_report_stays_on_stdout(capsys: pytest.CaptureFixture[str]) -> None:
-    data = benchmark_bytes(corridor_scenario(time_limit=10.0), "numpy", seed=1, rounds=4, batch_size=2, sweep=[])
+    data = benchmark_bytes(corridor_scenario(time_limit=10.0), "jax", seed=1, rounds=4, batch_size=2, sweep=[])
     captured = capsys.readouterr()
     assert "batch 2: 4/4 rounds" in captured.err
     assert captured.out == ""
@@ -142,7 +123,7 @@ def test_a_batch_of_65536_rounds_gives_the_same_results_as_smaller_batches_on_th
 def test_every_sweep_entry_reports_its_summary_and_live_ticks() -> None:
     scenario = corridor_scenario()
     agents = 7
-    for backend in ("numpy", "jax"):
+    for backend in ("jax",):
         document = json.loads(benchmark_bytes(scenario, backend, seed=2, rounds=4, batch_size=2, sweep=[2, 4]))
         for entry in (document, *document["sweep"]):
             assert entry["summary"] is not None
@@ -164,12 +145,10 @@ def test_live_ticks_count_each_round_until_it_ended() -> None:
     assert live_ticks(results) == (28, 25)
 
 
-@pytest.mark.parametrize("backend", ["numpy", "jax"])
-def test_the_ported_round_clock_resets_at_each_capture(backend: str) -> None:
+def test_the_ported_round_clock_resets_at_each_capture() -> None:
     settings = replace(ROUND_SERVER, round_time=25.0)
     scenario = objective_scenario(corridor_map(), 4, 3, settings=settings)
-    play = play_jax if backend == "jax" else play_numpy
-    results = play(scenario, seed=3, rounds=16)
+    results = play_jax(scenario, seed=3, rounds=16)
     on_time = results.outcome == 0
     last_capture = np.where(np.isnan(results.stage_done), 0.0, results.stage_done).max(axis=1)
     # A round that ends on time ends a full round time after its last capture (or the start).

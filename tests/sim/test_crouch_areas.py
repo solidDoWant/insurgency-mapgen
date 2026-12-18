@@ -4,17 +4,13 @@ from __future__ import annotations
 
 import numpy as np
 
-from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.nav import AreaAttribute
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.core import Batch
-from mapgen.sim.engagement import Engagement
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.settings import EngagementParams
-from tests.sim.support import OPEN_AIR
 
 # A wall between the crouched eye and the standing one: it hides only the crouched eye.
 WALL_HEIGHT = 50.0
@@ -62,62 +58,6 @@ def test_the_ray_matrix_uses_the_crouched_eye_in_a_crouch_area() -> None:
     assert not crouch.ray_visible(0, 1)
     assert not crouch.ray_visible(1, 0)
     assert standing.ray_visible(0, 1)
-
-
-def _first_seen(sim: SimMap, mesh: CollisionMesh) -> np.ndarray:
-    agents = [AgentSpec(2, ((0,),)), AgentSpec(3, ((1,),))]
-    batch = Batch(sim, agents, seed=1, rounds=1, time_limit=1.0, mesh=mesh, ends_on_arrival=False)
-    batch.run()
-    return batch.first_seen_time
-
-
-def test_an_agent_in_a_crouch_area_is_seen_from_its_crouched_eye() -> None:
-    # The ray matrix links the two areas, so only the per-agent ray decides.
-    assert np.isnan(_first_seen(_map(AreaAttribute.CROUCH), _wall())).all()
-    assert not np.isnan(_first_seen(_map(0), _wall())).any()
-
-
-def _kills_of_agent_in_area_zero(attributes: int) -> int:
-    # A crouched target is never hit and a standing one always can be, so the area alone decides.
-    params = EngagementParams(target_stance=(("stand", 1.0), ("crouch", 0.0)))
-    engagement = Engagement(("rifle", "rifle"), params)
-    agents = [AgentSpec(2, ((0,),)), AgentSpec(3, ((1,),))]
-    batch = Batch(
-        _map(attributes),
-        agents,
-        seed=1,
-        rounds=200,
-        time_limit=5.0,
-        hooks=(engagement,),
-        ends_on_arrival=False,
-        mesh=OPEN_AIR,
-    )
-    batch.run()
-    return sum(1 for r in engagement.kills for k in r if k.victim == 0)
-
-
-def test_an_agent_in_a_crouch_area_is_a_crouched_target_whatever_its_gait() -> None:
-    assert _kills_of_agent_in_area_zero(AreaAttribute.CROUCH) == 0
-    assert _kills_of_agent_in_area_zero(0) > 0
-
-
-def test_rounds_with_a_crouch_area_give_identical_bytes_for_the_same_seed() -> None:
-    def play() -> bytes:
-        agents = [AgentSpec(2, ((0, 1),)), AgentSpec(3, ((1, 0),))]
-        batch = Batch(
-            _map(AreaAttribute.CROUCH),
-            agents,
-            seed=7,
-            rounds=20,
-            time_limit=5.0,
-            hooks=(Engagement(("rifle", "rifle"), EngagementParams()),),
-            ends_on_arrival=False,
-            mesh=_wall(),
-        )
-        batch.run()
-        return dumps(batch.document())
-
-    assert play() == play()
 
 
 def _jax_deaths_in_area_zero(attributes: int) -> int:

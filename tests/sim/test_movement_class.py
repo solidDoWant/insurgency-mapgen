@@ -1,4 +1,4 @@
-"""Each team walks the graph of its movement class, which its policy decides, in both backends."""
+"""Each team walks the graph of its movement class, which its policy decides, on the JAX core."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ import pytest
 from mapgen.analyze.output import dumps
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs, movement_of
-from mapgen.sim.drive import PolicyDriver
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
 from mapgen.sim.jaxscripted import JaxTeamPolicy
 from mapgen.sim.jaxstock import (
@@ -69,7 +68,7 @@ def _go_to(area: int) -> Any:
 
 
 class _GoToFactory:
-    """The human-like policy for the NumPy core's driver."""
+    """The human-like policy as a factory."""
 
     def __init__(self, area: int) -> None:
         self.area = area
@@ -81,26 +80,14 @@ class _GoToFactory:
         return JaxTeamPolicy(_go_to(self.area), lambda players, _: jnp.zeros(players), jnp.float32(0), seeds)
 
 
-class _StockHolding(StockDefenderFactory):
-    """The stock defenders with one hold area."""
-
-    def __init__(self, area: int) -> None:
-        super().__init__()
-        self.area = area
-
-    def tables(self, sim_map: SimMap) -> StockTables:
-        return _tables_holding(self.area)
-
-
 def _hooks(backend: str, sim: SimMap, target: int, stock_fn: Any = None) -> list[Any]:
-    if backend == "jax":
-        stock = stock_fn if stock_fn is not None else stock_defenders(_tables_holding(target))
-        teams = {
-            HUMAN: JaxTeam(_go_to(target), jnp.zeros, jnp.float32(0)),
-            STOCK: JaxTeam(stock, stock_state, stock_params()),
-        }
-        return [JaxPolicies(sim, teams, [target])]
-    return [PolicyDriver(sim, {HUMAN: _GoToFactory(target), STOCK: _StockHolding(target)})]
+    assert backend == "jax"
+    stock = stock_fn if stock_fn is not None else stock_defenders(_tables_holding(target))
+    teams = {
+        HUMAN: JaxTeam(_go_to(target), jnp.zeros, jnp.float32(0)),
+        STOCK: JaxTeam(stock, stock_state, stock_params()),
+    }
+    return [JaxPolicies(sim, teams, [target])]
 
 
 def _play(backend: str, sim: SimMap, target: int, *, seed: int = 5, stock_fn: Any = None) -> tuple[Any, bytes]:
@@ -157,9 +144,8 @@ def test_with_the_flags_off_a_stock_defender_walks_as_a_human_like_agent(backend
     assert movement_of(unmarked) == "human"
     trace, as_stock = _play(backend, played, 1)
     assert (trace[-1, :, :] == 1).all()
-    if backend == "jax":
-        _, as_human = _play(backend, played, 1, stock_fn=unmarked)
-        assert as_stock == as_human
+    _, as_human = _play(backend, played, 1, stock_fn=unmarked)
+    assert as_stock == as_human
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
