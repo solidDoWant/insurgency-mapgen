@@ -187,3 +187,35 @@ rows:
     engine_check: none
     used_by: []
     owner: "#3921"
+  - id: view.turn_rate.human
+    rule: People turn the view no faster than a cap on each axis. The cap is the 99th percentile of the faster view axis.
+    source: human_trace
+    value: "580 degrees/s. It is the 99th percentile of 24.3 million samples of 752 rounds (rifle 566, machine gun 560). The 90th percentile is 106. Only `MAPGEN_HUMAN_LIMITS=turn` plays it. The default is 360."
+    implemented_at: [mapgen.sim.settings.MEASURED_TURN_RATE]
+    engine_check: none
+    used_by: [level0]
+    owner: "#2995"
+  - id: aim.error.human
+    rule: The aim error of a shot is an angle plus a small offset in units at the target. It has a heavy tail and is cut off at 30 degrees.
+    source: human_trace
+    value: "Sideways: angle 2.63 degrees, offset 17.5 units. Vertical: angle 0.57 times that, offset 10.75 units. The draw is Student-t with 3.25 degrees of freedom. It is fitted to the miss of all shots of 752 rounds. Rifle sideways p50 is 17.3, 28.7 and 50.1 units at 250, 750 and 1,500 units. The p90 is 44.0, 87.1 and 177 units. Only `MAPGEN_HUMAN_LIMITS=aim` plays it. The default angle is 1.5."
+    implemented_at: [mapgen.sim.limits.aim_spread_at]
+    engine_check: none
+    used_by: [level0]
+    owner: "#2995"
+  - id: aim.reaction_time
+    rule: A bot turns toward a new aim target after a reaction time.
+    source: placeholder
+    value: "0.3 s, in the 0.15 to 0.6 s range that training samples. A trace has no map. So the time from an enemy coming into sight cannot be measured."
+    implemented_at: [mapgen.sim.limits.MIN_REACTION]
+    engine_check: none
+    used_by: [level0]
+    owner: "#2995"
+  - id: aim.tracking_lag
+    rule: A bot aims at where a moving target was a short time ago.
+    source: placeholder
+    value: "0.1 s. A hit on a moving enemy cannot separate the lag from the aim error, so it is not measured."
+    implemented_at: [mapgen.sim.settings.Level0Knobs]
+    engine_check: none
+    used_by: [level0]
+    owner: "#2995"

@@ -48,8 +48,8 @@ SLOTS: Final = 4
 POSITION_SCALE: Final = 128.0
 # The item kinds a slot can show, one-hot in this order.
 ITEM_KINDS: Final = ("firearm", "grenade")
-# The grenade kinds a slot can show, from the shared order schema.
-GRENADE_KINDS: Final = UTILITY_NAMES[UTILITY_FRAG:]
+# The grenade kinds a slot can show: the utility kinds of the shared order schema that are thrown, not fired.
+GRENADE_KINDS: Final = tuple(k for k in UTILITY_NAMES[UTILITY_FRAG:] if k != "launcher")
 # A firearm's class row: its engagement class (one-hot over `policy.ENGAGEMENT_CLASSES`), then its kit block
 # (`weapon_stats.KIT_LAYOUT`).
 CLASS_WIDTH: Final = len(ENGAGEMENT_CLASSES) + KIT_WIDTH

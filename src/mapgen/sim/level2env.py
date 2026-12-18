@@ -104,6 +104,7 @@ from mapgen.sim.ordercontract import (
     GOAL_TAKE,
     URGENCIES,
     UTILITY_DEADLINE,
+    UTILITY_NONE,
     UTILITY_STATUS_DONE,
     UTILITY_STATUS_FAILED,
     UTILITY_STATUS_NONE,
@@ -120,8 +121,6 @@ from mapgen.sim.walks import WalkGraph, walk_graph
 from mapgen.sim.weapon_stats import KIT_WIDTH
 
 POSTURE_NONE, POSTURE_AGGRESSIVE, POSTURE_CAUTIOUS, POSTURE_HOLD, POSTURE_OVERWATCH = range(5)
-# A utility order is `UTILITY_NONE`, or 1 + the index of an explosive kind (`mapgen.sim.explosive_use.KINDS`).
-UTILITY_NONE: Final = 0
 # What each agent carries in a stage with explosives: the one fixed kit.
 DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1), ("launcher", 1))
 # A hold spreads over the areas this close to its goal area (game units).

@@ -38,7 +38,7 @@ bring dead bots back there; with it off nobody respawns.
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final, Literal, NamedTuple
 
@@ -1289,10 +1289,12 @@ class Level1Env:
         self._area_row = {a: k for k, a in enumerate(self._area_order)}
         # With the contract on: each team's held orders, R x L (None: no order yet).
         self._held: dict[int, list[list[HeldOrder | None]]] = {}
-        # With the contract on: each team's utility order (none: no entry), as its kind (an `explosive_use.KINDS`
-        # index), area Y, the tick it arrived and, R x L, the tick its item went off in Y in time (-1: not yet) and
-        # why it failed (`UTILITY_NOT_FAILED`, `UTILITY_NO_KIT`, `UTILITY_LATE`).
-        self._utility: dict[int, tuple[int, int, int, np.ndarray[Any, Any], np.ndarray[Any, Any]]] = {}
+        # With the contract on: each team's utility orders (none: no entry), as R x L kinds (an `explosive_use.KINDS`
+        # index, -1 for no order) and areas Y, the tick they arrived and, R x L, the tick the bot's item went off in Y
+        # in time (-1: not yet) and why it failed (`UTILITY_NOT_FAILED`, `UTILITY_NO_KIT`, `UTILITY_LATE`).
+        self._utility: dict[
+            int, tuple[np.ndarray[Any, Any], np.ndarray[Any, Any], int, np.ndarray[Any, Any], np.ndarray[Any, Any]]
+        ] = {}
         # Each team's orders as they were given: (game second, held orders), oldest first. A teammate's plan shows
         # in the ally rows `SHARE_DELAY` after the order was given.
         self._order_log: dict[int, list[tuple[float, list[list[HeldOrder | None]]]]] = {}
@@ -2647,30 +2649,59 @@ class Level1Env:
         )[..., 0]
         return orders._replace(aim_agent=np.where((slot >= 0) & known, picked, -1).astype(np.int32))
 
-    def set_order(self, order: GoalOrder, team: int = LEARNER_TEAM) -> None:
-        """Give `order` to every bot of `team` in every round, from now (`mapgen.sim.level1order`). With no route in
-        the order, each bot's route is the shortest nav path from its area now to X. Needs the contract switch."""
+    def set_order(
+        self, order: GoalOrder | Sequence[GoalOrder] | Sequence[Sequence[GoalOrder]], team: int = LEARNER_TEAM
+    ) -> None:
+        """Give `team` its orders from now (`mapgen.sim.level1order`), per bot. `order` is one `GoalOrder` for every bot
+        in every round, or L orders (bot k of every round gets the k-th), or R rows of L orders. With no route in an
+        order, that bot's route is the shortest nav path from its area now to X. Needs the contract switch."""
         if not self.config.contract:
             raise Level1EnvError("orders from above need the contract switch")
+        rounds, count = self.config.rounds, len(self._team_players(team))
+        grid = self._order_grid(order, rounds, count)
         known = self._area_row
-        if order.kind is not None and order.area not in known:
-            raise OrderError(f"goal area {order.area} is not an area of the map")
-        if order.utility_kind is not None and order.utility_area not in known:
-            raise OrderError(f"utility area {order.utility_area} is not an area of the map")
-        if any(a not in known for a in order.route):
-            raise OrderError("the route names an area that is not on the map")
+        for row in grid:
+            for one in row:
+                if one.kind is not None and one.area not in known:
+                    raise OrderError(f"goal area {one.area} is not an area of the map")
+                if one.utility_kind is not None and one.utility_area not in known:
+                    raise OrderError(f"utility area {one.utility_area} is not an area of the map")
+                if any(a not in known for a in one.route):
+                    raise OrderError("the route names an area that is not on the map")
         graph = self._nav_graph
         area = self.batch.area_ids[:, self._team_players(team)]
-        self._held[team] = [[hold_order(order, int(a), self.time, graph) for a in row] for row in area]
+        self._held[team] = [
+            [hold_order(grid[r][i], int(a), self.time, graph) for i, a in enumerate(row)] for r, row in enumerate(area)
+        ]
         self._utility.pop(team, None)
-        if order.utility_kind is not None:
-            kind = EXPLOSIVE_KINDS.index(order.utility_kind)
+        kind = np.asarray(
+            [[-1 if o.utility_kind is None else EXPLOSIVE_KINDS.index(o.utility_kind) for o in row] for row in grid],
+            np.int64,
+        ).reshape(rounds, count)
+        if (kind >= 0).any():
+            target = np.asarray([[o.utility_area for o in row] for row in grid], np.int64).reshape(rounds, count)
             done = np.full(area.shape, -1, np.int64)
-            carried = self.held_explosives(team)[..., kind] > 0
-            on = self.explosives.enabled()[kind]
+            carried = np.take_along_axis(self.held_explosives(team), np.maximum(kind, 0)[..., None], axis=2)[..., 0] > 0
+            on = np.asarray(self.explosives.enabled())[np.maximum(kind, 0)]
             failed = np.where(on & carried, UTILITY_NOT_FAILED, UTILITY_NO_KIT).astype(np.int8)
-            self._utility[team] = (kind, order.utility_area, int(self.batch.tick), done, failed)
+            failed = np.where(kind >= 0, failed, UTILITY_NOT_FAILED).astype(np.int8)
+            self._utility[team] = (kind, target, int(self.batch.tick), done, failed)
         self._order_log.setdefault(team, []).append((self.time, self._held[team]))
+
+    @staticmethod
+    def _order_grid(order: Any, rounds: int, count: int) -> list[list[GoalOrder]]:
+        """`order` as R x L orders; a shape that fits neither a single order, L orders nor R rows of L is an error."""
+        if isinstance(order, GoalOrder):
+            return [[order] * count for _ in range(rounds)]
+        items = list(order)
+        if len(items) == count and all(isinstance(o, GoalOrder) for o in items):
+            return [list(items) for _ in range(rounds)]
+        if any(isinstance(o, GoalOrder) for o in items):
+            raise OrderError(f"orders must be one order, {count} orders or {rounds} rows of {count} orders")
+        rows = [list(row) for row in items]
+        if len(rows) != rounds or any(len(row) != count for row in rows):
+            raise OrderError(f"orders must be one order, {count} orders or {rounds} rows of {count} orders")
+        return rows
 
     def utility_done_seconds(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
         """R x L: for each bot of `team`, the seconds from its utility order's arrival to the tick an item of the
@@ -2692,14 +2723,16 @@ class Level1Env:
 
     def has_utility_order(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
         """R x L: whether each bot of `team` holds a utility order."""
-        return np.full((self.config.rounds, len(self._team_players(team))), team in self._utility)
+        if team not in self._utility:
+            return np.zeros((self.config.rounds, len(self._team_players(team))), bool)
+        return self._utility[team][0] >= 0
 
     def _watch_utility(self) -> None:
         """Mark each utility order whose item went off in Y within `UTILITY_DEADLINE` of its arrival, and each one
         still pending once that deadline has passed as late."""
         self._watch_utility_blasts()
-        for _, _, since, done, failed in self._utility.values():
-            late = (done < 0) & (failed == UTILITY_NOT_FAILED)
+        for kind, _, since, done, failed in self._utility.values():
+            late = (done < 0) & (failed == UTILITY_NOT_FAILED) & (kind >= 0)
             if (int(self.batch.tick) - since) * TICK > UTILITY_DEADLINE + 1e-6:
                 failed[late] = UTILITY_LATE
 
@@ -2727,7 +2760,11 @@ class Level1Env:
                 area,
             )
             new = (
-                went & (done < 0) & (failed == UTILITY_NOT_FAILED) & ((tick - since) * TICK <= UTILITY_DEADLINE + 1e-6)
+                went
+                & (kind >= 0)
+                & (done < 0)
+                & (failed == UTILITY_NOT_FAILED)
+                & ((tick - since) * TICK <= UTILITY_DEADLINE + 1e-6)
             )
             done[new] = tick[new]
 

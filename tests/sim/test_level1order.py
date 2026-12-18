@@ -34,6 +34,7 @@ from mapgen.sim.ordercontract import (
     GOAL_TAKE,
     UTILITY_FLASH,
     UTILITY_FRAG,
+    UTILITY_LAUNCHER,
     UTILITY_NAMES,
     UTILITY_NONE,
     UTILITY_SMOKE,
@@ -109,7 +110,7 @@ def test_an_order_route_is_kept_and_ends_in_the_goal_area() -> None:
         {"kind": "clear"},
         {"kind": "move", "urgency": 1.5},
         {"kind": "move", "urgency": -0.1},
-        {"kind": "move", "utility_kind": "launcher"},
+        {"kind": "move", "utility_kind": "rocket"},
     ],
 )
 def test_an_order_outside_the_contract_is_refused(bad: dict[str, Any]) -> None:
@@ -181,7 +182,7 @@ def test_the_utility_row_and_the_order_age() -> None:
     env.step(_goto(env, area))
     obs = env.observation()
     _, now = _bot(env)
-    assert np.asarray(obs.utility_kind)[0, 0].tolist() == [0, 1, 0]
+    assert np.asarray(obs.utility_kind)[0, 0].tolist() == [0, 1, 0, 0]
     np.testing.assert_allclose(np.asarray(obs.utility_center)[0, 0], _center(env, area) - now, atol=1e-3)
     assert np.asarray(obs.order_age)[0, 0] == pytest.approx(0.2, abs=1e-6)
     assert np.asarray(obs.utility_age)[0, 0] == pytest.approx(0.2, abs=1e-6)
@@ -284,6 +285,12 @@ def test_the_order_names_follow_the_shared_kind_numbers() -> None:
     names = {GOAL_MOVE: "move", GOAL_TAKE: "take", GOAL_HOLD: "hold", GOAL_LEAVE: "leave"}
     assert {kind: GOAL_NAMES[kind] for kind in names} == names
     assert GOAL_NAMES[GOAL_NONE] == "none"
-    utilities = {UTILITY_FRAG: "frag", UTILITY_SMOKE: "smoke", UTILITY_FLASH: "flash", UTILITY_NONE: "none"}
+    utilities = {
+        UTILITY_FRAG: "frag",
+        UTILITY_SMOKE: "smoke",
+        UTILITY_LAUNCHER: "launcher",
+        UTILITY_FLASH: "flash",
+        UTILITY_NONE: "none",
+    }
     assert {kind: UTILITY_NAMES[kind] for kind in utilities} == utilities
     assert len(GOAL_NAMES) == GOAL_KINDS
