@@ -216,6 +216,15 @@ def _count_after_reload(level: str) -> float:
     return float(trace.estimate[ended] - trace.clip[ended])
 
 
+def _lean_standing(level: str) -> float:
+    """How far a standing bot holding a right lean moves its shot start from its position."""
+    return world.lean_level0(False) if level == "level0" else world.lean_level1(False)
+
+
+def _lean_crouched(level: str) -> float:
+    return world.lean_level0(True) if level == "level0" else world.lean_level1(True)
+
+
 # Each rule: what is measured in a world, and how far two worlds may differ (in the unit of the measure).
 RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "flat_walk_distance": (_flat_walk, 1.0),
@@ -235,6 +244,8 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "round_by_round_reload": (_round_by_round_reload, 0.0),
     "reload_to_fire_gap": (_reload_to_fire_gap, 0.0),
     "ammo_count_after_reload": (_count_after_reload, 0.0),
+    "lean_shot_start_standing": (_lean_standing, 0.01),
+    "lean_shot_start_crouched": (_lean_crouched, 0.01),
 }
 # Level 2's bots fire and reload by their scripted skills, not on an order to hold the trigger, so the gun rules are
 # played in level 0 and level 1 only.
@@ -248,6 +259,8 @@ GUN_RULES = (
     "reload_to_fire_gap",
     "ammo_count_after_reload",
 )
+# Level 2's bots have no lean: their skills give no lean order.
+NO_LEVEL_2 = (*GUN_RULES, "lean_shot_start_standing", "lean_shot_start_crouched")
 
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
 NO_HITBOX_DAMAGE = "level 2 kills by a chance per round: no hitbox, no health taken by a shot"
@@ -261,7 +274,7 @@ def _cases() -> list[object]:
     cases: list[object] = []
     for rule in RULES:
         for level in LEVELS:
-            if rule in GUN_RULES and level == "level2":
+            if rule in NO_LEVEL_2 and level == "level2":
                 continue
             reason = DISAGREE.get((rule, level))
             marks = [pytest.mark.xfail(strict=True, reason=reason)] if reason else []

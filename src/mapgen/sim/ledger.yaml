@@ -797,7 +797,7 @@ rows:
     value: "measured in the engine."
     implemented_at: [mapgen.sim.jaxmotor.lean_shot_offset]
     engine_check: none
-    parity_case: unguarded
+    parity_case: lean_shot_start_standing
     used_by: [level0, level1]
     owner: "#3921"
   - id: w27.hit_silhouette

@@ -95,7 +95,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `w23.launcher_switch` | A launcher takes a measured time to take out and to put away. | measured | launcher table. The launcher mix is off in the committed trainer settings. | `mapgen.sim.level0guns.launcher_gun` | none | none | `level0` | #3921 |
 | `w24.aimed_zoom` | A player with sights up sees farther, so its kill-rate half distance is larger. | theater | theater zoom factor. Only the calibration path passes it. Level 0 does not model it. | `mapgen.sim.aimed_zoom.zoom_factor` | none | none | `level1` | #3921 |
 | `w25.optics` | An optic changes how well a player sees at range. | placeholder | carried as a name per agent and has no effect on any result. | `mapgen.sim.jaxbatch.JaxBatch` | none | none | `level1` | #4033 |
-| `w26.bullet_origin` | A round leaves from the eye at the stance height, or from the lean offset for a leaning shooter. | measured | measured in the engine. | `mapgen.sim.jaxmotor.lean_shot_offset` | none | unguarded | `level0`, `level1` | #3921 |
+| `w26.bullet_origin` | A round leaves from the eye at the stance height, or from the lean offset for a leaning shooter. | measured | measured in the engine. | `mapgen.sim.jaxmotor.lean_shot_offset` | none | lean_shot_start_standing | `level0`, `level1` | #3921 |
 | `w27.hit_silhouette` | With a hit model, view, aim error, recoil punch and spread must land on a cell of the target's hit-group silhouette for a hit. The same cell sets the damage. | model_choice | level 0 only. Level 1 uses the bullet model (normal spread, no recoil punch). | `mapgen.sim.jaxmotor.landing_damage`, `mapgen.sim.jaxbullets.BulletHits` | none | unguarded | `level0`, `level1` | #3928 |
 | `w28.hit_disc` | Without a hit model, a round hits with an aim offset inside a disc at the target's distance. | model_choice | the switch `target_health` is off. The disc size is unverified. It differs from the silhouette by design. | `mapgen.sim.jaxmotor.hit_box_offset`, `mapgen.sim.jaxbullets.BulletHits` | none | unguarded | `level0`, `level1` | #3928 |
 | `w29.hit_accounting` | A hit is a round fired with the target in sight. The target's health falls by the damage of the landing cell, and the reward pays health removed over 100. | model_choice | level 0 only. | `mapgen.sim.level0env.step` | none | none | `level0` | #50: signed as a model choice |
@@ -184,7 +184,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Shared rules with no parity case
 
-32 rules that more than one level plays have no guard case:
+31 rules that more than one level plays have no guard case:
 
 - `sight.fog`
 - `door.blocks`
@@ -197,7 +197,6 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 - `w5.spread_cone`
 - `w17.racking`
 - `w18.weapon_switch`
-- `w26.bullet_origin`
 - `w27.hit_silhouette`
 - `w28.hit_disc`
 - `w30.kill_rate`

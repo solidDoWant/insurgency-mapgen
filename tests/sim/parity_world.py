@@ -20,7 +20,7 @@ from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import PAD, HullField, build_field
 from mapgen.sim.jaxguns import gun_state, gun_tables
-from mapgen.sim.level0hook import scripted_level0
+from mapgen.sim.level0hook import Level0Switches, scripted_level0
 from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, no_action
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regionmap import region_sim_map
@@ -145,7 +145,12 @@ def run_level0(source: RegionSource, start: Point, goal: Point, steps: int, *, l
 
 
 def level1_env(
-    source: RegionSource, start: Point, level0: Any = scripted_level0, *, bullet_damage: bool = True
+    source: RegionSource,
+    start: Point,
+    level0: Any = scripted_level0,
+    *,
+    bullet_damage: bool = True,
+    switches: Level0Switches | None = None,
 ) -> Level1Env:
     """A level-1 world of one learner and one standing opponent on `source`, the learner moved to `start`."""
     nav = source.sim
@@ -163,7 +168,14 @@ def level1_env(
         episode_seconds=60.0,
         bullet_damage=bullet_damage,
     )
-    env = Level1Env(sim_map, config, 3, explosive_tables=tables, level0=Level0Plug(level0), hull_field=field_of(source))
+    env = Level1Env(
+        sim_map,
+        config,
+        3,
+        explosive_tables=tables,
+        level0=Level0Plug(level0, switches=Level0Switches() if switches is None else switches),
+        hull_field=field_of(source),
+    )
     far = np.asarray(env.batch.state["positions"]).copy()
     far[:, 0] = np.asarray(start, np.float32)
     far[:, 1] = np.asarray((SIDE * SPACING, SIDE * SPACING, 0.0), np.float32)
@@ -470,3 +482,50 @@ def run_gun_level1(gun: Gun, steps: int, *, reload_when_dry: bool = True) -> Gun
             (held["gun_clip"][0, 0], held["gun_kind"][0, 0], held["gun_estimate"][0, 0], held["gun_mags"][0, 0].sum())
         )
     return _gun_trace(rows)
+
+
+LEAN_TICKS = 20
+
+
+def _leaned_start(position: Any, shot: Any) -> float:
+    """How far a shot starts from the bot's position: the distance in the plane and the height, combined."""
+    return float(np.linalg.norm(np.asarray(shot) - np.asarray(position)))
+
+
+def lean_level0(crouched: bool, lean: int = 1, ticks: int = LEAN_TICKS) -> float:
+    """How far a learner of level 0's environment that holds a lean (`lean`: -1 left, 1 right) moves its shot start from
+    its position, after `ticks` steps."""
+    from mapgen.sim.level0env import leaned_points  # noqa: PLC0415
+
+    config = replace(level0env.Level0Config(batch=2, episode_seconds=ticks * TICK + 2.0, lean=True), region_count=1)
+    config = replace(config, region_sources={"parity_coop": yard()}, held_out=())
+    state, obs = level0env.reset(jax.random.key(3), config)
+    stepper = jax.jit(level0env.step)
+    for k in range(ticks):
+        action = level0env.scripted_policy(obs, jax.random.key(k))
+        action = action._replace(
+            lean=jnp.full(action.fire.shape, lean, jnp.int32),
+            crouch=jnp.full(action.fire.shape, crouched, jnp.bool_),
+            move_point=jnp.tile(jnp.asarray(FLOOR_START, jnp.float32), (2, 1)),
+        )
+        result = stepper(state, action)
+        state, obs = result.state, result.observation
+    motor = jax.tree.map(lambda leaf: leaf[0, 0], state.motors)
+    shot, _ = leaned_points(motor)
+    return _leaned_start(motor.position, shot)
+
+
+def lean_level1(crouched: bool, lean: int = 1, ticks: int = LEAN_TICKS) -> float:
+    """The same hold of a lean by a learner in level 1's world, read from where the world starts its rounds."""
+    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
+
+    def hold_lean(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+        del params, own
+        return to_intents(order)._replace(lean=jnp.int32(lean), crouch=jnp.bool_(crouched)), carry
+
+    source = yard()
+    env = level1_env(source, FLOOR_START, hold_lean, switches=Level0Switches(lean=True))
+    stay = move_to_area(env, nearest_area(source, FLOOR_START))
+    for _ in range(ticks):
+        env.step(stay)
+    return _leaned_start(np.asarray(env.batch.positions)[0, 0], np.asarray(env.batch.state["shot_from"])[0, 0])
