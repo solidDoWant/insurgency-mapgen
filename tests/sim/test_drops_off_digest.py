@@ -23,9 +23,11 @@ RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty
 # secondary-weapon block, and again when the utility kind row gained the launcher: each changes the observation,
 # none touches the drops-off run. Both level-1 digests were re-pinned when every bot of both teams began to move
 # through the motor and to block its enemies: the opponents' positions change, the drops-off rules do not.
+# Both were re-pinned again when the scripted bots stopped drifting while holding and held fire when passive:
+# the opponents move differently, the drops-off rules do not.
 ENGINE_DIGEST = "0c9a0d691bef356138564f20a7f53c407019b1b1212dbbf8fcadd38f1f11f915"
-LEVEL1_DIGEST = "dc4d1932ea3e2126f9bedac4703661ac27c3de8e105829ad25287c576c642534"
-LEVEL1_CONTRACT_DIGEST = "94cee2bfb3a1d9fe51dcbc68e26c9275aabba5cf36285df892a7f56e624adfb4"
+LEVEL1_DIGEST = "f5767c2a9ab16742c07b00c49693949f4649472ddb905ed8b2bccd847a4aa4ac"
+LEVEL1_CONTRACT_DIGEST = "e95544233ae537f7a491c7d0bbc0dd9c69ad008b7b271e1a92a3ec24a1eae4d2"
 
 
 def _digest(leaves: list[Any]) -> str:
