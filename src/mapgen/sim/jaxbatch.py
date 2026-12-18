@@ -2701,6 +2701,8 @@ class JaxEngagement:
             blind=blind,
             view_error=self._view_error(core, target),
             armour=own.get("armour_groups"),
+            positions=core["positions"],
+            bodies=self._opponents(core),
         )
         health = jnp.maximum(core["health"] - lost, 0.0)
         if self.suppression:
@@ -2708,6 +2710,10 @@ class JaxEngagement:
         died = core["alive"] & (health <= 0.0)
         direct = (fired & (landed > 0))[:, None] & (jnp.arange(count)[None, :] == target[:, None])
         return {**core, "health": health}, died, direct, gained, landed
+
+    def _opponents(self, core: State) -> Any:
+        """A x A: whether agent j is a living opponent of agent i, so a round of i can hit it."""
+        return (self._team[:, None] != self._team[None, :]) & core["alive"][None, :]
 
     @staticmethod
     def _aim_group(core: State, own: State) -> Any:
