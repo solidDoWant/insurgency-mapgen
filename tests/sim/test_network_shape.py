@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from flax import linen
 
-from mapgen.sim import trainer
+from mapgen.sim import level0env, trainer
 from mapgen.sim.grenadestage import THROW_FEATURES, GrenadeEnvironment
 from mapgen.sim.sweep import checkpoint_shape
 
@@ -45,16 +45,25 @@ def _config(**extra: Any) -> trainer.TrainConfig:
 
 
 def test_the_default_network_has_the_parameters_and_outputs_of_the_original() -> None:
+    """Apart from the value layer, which has one output per reward term and starts at zero."""
     x = jax.random.normal(jax.random.key(1), (4, trainer.FEATURES))
     new = trainer.Level0Net(hidden=8)
     old = _OriginalNet(hidden=8)
     new_params = new.init(jax.random.key(0), x)
     old_params = old.init(jax.random.key(0), x)
     assert str(jax.tree_util.tree_structure(new_params)) == str(jax.tree_util.tree_structure(old_params))
-    for got, want in zip(jax.tree_util.tree_leaves(new_params), jax.tree_util.tree_leaves(old_params), strict=True):
+    value = "Dense_6"
+    for name, layer in new_params["params"].items():
+        if name == value:
+            assert np.shape(layer["kernel"]) == (8, len(level0env.REWARD_TERMS))
+            assert not any(np.asarray(leaf).any() for leaf in layer.values())
+            continue
+        for got, want in zip(jax.tree.leaves(layer), jax.tree.leaves(old_params["params"][name]), strict=True):
+            assert np.array_equal(np.asarray(got), np.asarray(want))
+    *outputs, values = new.apply(new_params, x)
+    for got, want in zip(outputs, old.apply(old_params, x)[:3], strict=True):
         assert np.array_equal(np.asarray(got), np.asarray(want))
-    for got, want in zip(new.apply(new_params, x), old.apply(old_params, x), strict=True):
-        assert np.array_equal(np.asarray(got), np.asarray(want))
+    assert not np.asarray(values).any()
 
 
 @pytest.mark.parametrize(
@@ -80,7 +89,7 @@ def test_a_run_of_each_network_choice_trains_one_step_and_its_checkpoint_shows_t
 ) -> None:
     config = _config(**extra)
     (tmp_path / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
-    assert trainer.train(tmp_path) == 3
+    assert trainer.train(tmp_path) == 1
     last = sorted((tmp_path / trainer.CHECKPOINT_DIR).glob("step-*.msgpack"))[-1]
     assert checkpoint_shape(last.read_bytes()) == (8, extra.get("depth", 2), extra.get("layer_norm", False))
 
