@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import BaseModel, ConfigDict
 
 from mapgen.atomic import write_bytes_atomic
 from mapgen.cli import main
@@ -111,7 +112,7 @@ def test_second_stage_starts_from_the_first_stage_best_checkpoint_with_the_same_
         folder = tmp_path / run
         result = CurriculumTrainer(folder, {"one": one, "two": two}, stages=stages, checkpoint_every=EVERY).run()
         assert result.stopped is None
-        assert [r.best for r in result.results] == [6, 12]
+        assert [r.best for r in result.results] == [6, 10]
         assert two.starts == [checkpoint_path(folder, 6).read_bytes()]
         assert _status(folder)["two"]["starts_from_checkpoint"] == 6
         folders.append(folder)
@@ -121,38 +122,35 @@ def test_second_stage_starts_from_the_first_stage_best_checkpoint_with_the_same_
         assert (folders[0] / name).read_bytes() == (folders[1] / name).read_bytes(), name
 
 
-def test_a_stage_that_passes_but_still_improves_keeps_training_and_records_its_cap(tmp_path: Path) -> None:
-    scores = [0.81 + 0.05 * k for k in range(10)]
+def test_a_stage_that_passes_once_and_then_falls_back_fails_at_its_cap(tmp_path: Path) -> None:
     stages = (_stage("one", cap=20), _stage("two", "one"))
     two = Synthetic([0.9])
     result = CurriculumTrainer(
-        tmp_path, {"one": Synthetic(scores), "two": two}, stages=stages, checkpoint_every=EVERY
+        tmp_path, {"one": Synthetic([0.9, 0.5] * 10), "two": two}, stages=stages, checkpoint_every=EVERY
     ).run()
     entry = _status(tmp_path)["one"]
     assert entry["checkpoints"] == list(range(2, 21, 2))
-    assert entry["passed"] is True
-    assert entry["plateaued"] is False
+    assert entry["passed"] is False
     assert entry["capped"] is True
-    assert entry["result"] == "capped, not plateaued"
-    assert entry["best_checkpoint"] == 20
-    assert result.results[0].advances
-    assert two.starts == [checkpoint_path(tmp_path, 20).read_bytes()]
+    assert entry["state"] == "failed"
+    assert not result.results[0].advances
+    assert two.starts == []
 
 
-def test_a_stage_that_passes_and_stays_inside_the_spread_advances_from_its_best_checkpoint(tmp_path: Path) -> None:
-    # The exams at steps 6 to 10 are within the spread of each other; those at steps 4 to 8 are not.
-    one = Synthetic([0.5, 0.75, 0.875, 0.9375, 0.90625, 0.5])
+def test_a_stage_advances_on_its_best_checkpoint_after_two_passing_exams_in_a_row(tmp_path: Path) -> None:
+    # Exams at steps 2 and 4 fail, 6 passes, 8 fails, 10 and 12 pass: the stage ends at step 12.
+    one = Synthetic([0.5, 0.75, 0.875, 0.5, 0.9375, 0.90625])
     two = Synthetic([0.9])
     stages = (_stage("one", window=3), _stage("two", "one"))
     CurriculumTrainer(tmp_path, {"one": one, "two": two}, stages=stages, checkpoint_every=EVERY).run()
     entry = _status(tmp_path)["one"]
-    assert entry["checkpoints"] == [2, 4, 6, 8, 10]
+    assert entry["checkpoints"] == [2, 4, 6, 8, 10, 12]
     assert entry["plateaued"] is True
-    assert (entry["plateau_from"], entry["plateau_to"]) == (6, 10)
+    assert (entry["plateau_from"], entry["plateau_to"]) == (10, 12)
     assert entry["capped"] is False
     assert entry["result"] == "passed, plateaued"
-    assert entry["best_checkpoint"] == 8
-    assert two.starts == [checkpoint_path(tmp_path, 8).read_bytes()]
+    assert entry["best_checkpoint"] == 10
+    assert two.starts == [checkpoint_path(tmp_path, 10).read_bytes()]
 
 
 @dataclass
@@ -181,29 +179,17 @@ def test_a_stage_blocked_by_too_few_episodes_of_a_required_rule_says_so(tmp_path
     assert entry["result"].endswith("not enough rare episodes (3 of 5)")
 
 
-def test_a_spread_one_step_too_wide_is_not_a_plateau(tmp_path: Path) -> None:
-    wide = tmp_path / "wide"
-    one = Synthetic([1.0, 1.25] * 6, spread=0.249)
-    CurriculumTrainer(wide, {"one": one}, stages=(_stage("one", cap=12),), checkpoint_every=EVERY).run()
-    assert _status(wide)["one"]["plateaued"] is False
-    exact = tmp_path / "exact"
-    one = Synthetic([1.0, 1.25] * 6, spread=0.25)
-    CurriculumTrainer(exact, {"one": one}, stages=(_stage("one", cap=12),), checkpoint_every=EVERY).run()
-    assert _status(exact)["one"]["plateaued"] is True
-
-
-def test_a_stage_that_plateaus_without_passing_does_not_advance(tmp_path: Path) -> None:
+def test_a_stage_that_never_passes_runs_to_its_cap_and_does_not_advance(tmp_path: Path) -> None:
     two = Synthetic([0.9])
     stages = (_stage("one", cap=12), _stage("two", "one"))
     result = CurriculumTrainer(
         tmp_path, {"one": Synthetic([0.7]), "two": two}, stages=stages, checkpoint_every=EVERY
     ).run()
     entry = _status(tmp_path)["one"]
-    assert entry["plateaued"] is True
+    assert entry["plateaued"] is False
     assert entry["passed"] is False
     assert entry["state"] == "failed"
-    # The best checkpoint is the first exam and no later exam beats it, so the stage ends once the window is full.
-    assert entry["checkpoints"] == [2, 4, 6, 8]
+    assert entry["checkpoints"] == list(range(2, 13, 2))
     assert two.starts == []
     assert "two" not in _status(tmp_path)
     assert result.stopped is not None
@@ -251,13 +237,13 @@ def test_the_stage_records_load_in_the_dashboard(tmp_path: Path) -> None:
     records = {s["stage"]: s for s in live.stages_document(run)["stages"]}
     assert records["one"]["passed"] is True
     assert records["one"]["plateaued"] is True
-    assert records["one"]["plateau"] == {"from": 2, "to": 6}
+    assert records["one"]["plateau"] == {"from": 2, "to": 4}
     assert records["one"]["best_checkpoint"] == 2
     assert records["two"]["passed"] is False
 
 
 def test_a_stage_ends_on_its_best_checkpoint_when_the_score_collapses_after_the_peak(tmp_path: Path) -> None:
-    one = Synthetic([0.5, 0.95, 0.9, 0.6, 0.4, 0.3, 0.2, 0.1])
+    one = Synthetic([0.5, 0.95, 0.7, 0.6, 0.4, 0.3, 0.2, 0.1])
     two = Synthetic([0.9])
     stages = (_stage("one", cap=40), _stage("two", "one"))
     CurriculumTrainer(tmp_path, {"one": one, "two": two}, stages=stages, checkpoint_every=EVERY).run()
@@ -265,7 +251,7 @@ def test_a_stage_ends_on_its_best_checkpoint_when_the_score_collapses_after_the_
     assert entry["best_checkpoint"] == 4
     assert entry["passed"] is True
     assert entry["collapsed"] is True
-    assert entry["checkpoints"] == [2, 4, 6, 8, 10, 12]
+    assert entry["checkpoints"] == [2, 4, 6, 8, 10]
     assert two.starts == [checkpoint_path(tmp_path, 4).read_bytes()]
 
 
@@ -369,7 +355,7 @@ class Batched(Synthetic):
 
 
 def test_a_batched_stage_runs_to_each_checkpoint_in_one_call_with_the_same_files(tmp_path: Path) -> None:
-    scores = [0.5, 0.75, 0.9375, 0.875, 0.90625]
+    scores = [0.5, 0.75, 0.9375, 0.5, 0.90625]
     stages = (_stage("one", cap=11),)
     single, batched = tmp_path / "single", tmp_path / "batched"
     CurriculumTrainer(single, {"one": Synthetic(scores)}, stages=stages, checkpoint_every=3).run()
@@ -383,7 +369,7 @@ def test_a_batched_stage_runs_to_each_checkpoint_in_one_call_with_the_same_files
 
 
 def test_a_batched_stage_stops_at_each_logged_step_and_logs_its_samples_per_second(tmp_path: Path) -> None:
-    env = Batched([0.5, 0.75, 0.9375, 0.875, 0.90625])
+    env = Batched([0.5, 0.75, 0.9375, 0.5, 0.90625])
     CurriculumTrainer(tmp_path, {"one": env}, stages=(_stage("one", cap=11),), checkpoint_every=4, log_every=3).run()
     assert env.calls == [3, 1, 2, 2, 1, 2]  # to step 3 (log), 4 (checkpoint), 6 (log), 8 (both), 9, 11 (cap)
     lines = [json.loads(line) for line in (tmp_path / "timing.jsonl").read_text().splitlines()]
@@ -393,13 +379,20 @@ def test_a_batched_stage_stops_at_each_logged_step_and_logs_its_samples_per_seco
     assert all(line["samples_per_second"] > 0 for line in timing)
 
 
-def _aim_exam(policy: dict[str, float], *, scripted: float = 0.75, spread: float = 0.005, ret: float = -5.0) -> Any:
+def _aim_exam(
+    policy: dict[str, float],
+    *,
+    scripted: float = 0.75,
+    spread: float = 0.005,
+    ret: float = -5.0,
+    episodes: float = 64.0,
+) -> Any:
     kinds = ("static", "moving", "above", "below")
     return {
         "holdout": {
             "policy": {
                 **{f"hit_rate_in_sight_{k}": policy.get(k, scripted) for k in kinds},
-                **{f"episodes_{k}": 64.0 for k in kinds},
+                **{f"episodes_{k}": episodes for k in kinds},
                 "path_error": 10.0,
             },
             "scripted": {**{f"hit_rate_in_sight_{k}": scripted for k in kinds}, "path_error": 10.0},
@@ -416,8 +409,8 @@ def test_aim_stage_that_equals_a_warm_start_meeting_every_rule_passes() -> None:
 
 
 def test_aim_stage_short_of_the_scripted_benchmark_by_more_than_the_spread_does_not_pass() -> None:
-    warm = _aim_exam({"moving": 0.5})
-    assert not LEVEL0_AIM.passes(_aim_exam({"moving": 0.55}, ret=-4.0), warm)
+    warm = _aim_exam({"moving": 0.5}, episodes=1000.0)
+    assert not LEVEL0_AIM.passes(_aim_exam({"moving": 0.55}, ret=-4.0, episodes=1000.0), warm)
 
 
 def test_aim_stage_that_learned_and_ties_the_benchmark_within_the_spread_passes() -> None:
@@ -434,18 +427,6 @@ def test_aim_stage_improvement_inside_the_spread_is_not_learning() -> None:
     assert LEVEL0_AIM.passes(exam, warm)
 
 
-def test_plateau_is_not_declared_before_the_stage_minimum_of_exams(tmp_path: Path) -> None:
-    scores = [0.9] * 20
-    for minimum, expected in ((0, 3), (6, 6)):
-        decl = _stage("one", window=3)
-        decl = StageDeclaration(
-            decl.stage, 0, decl.metrics, decl.rules, decl.fields, plateau_window=3, step_cap=40, min_exams=minimum
-        )
-        folder = tmp_path / str(minimum)
-        CurriculumTrainer(folder, {"one": Synthetic(scores)}, stages=(decl,), checkpoint_every=EVERY).run()
-        assert len(_status(folder)["one"]["checkpoints"]) == expected
-
-
 def test_a_stage_that_never_passed_does_not_collapse_when_its_exams_wobble_downward(tmp_path: Path) -> None:
     # Every exam is short of the threshold (negative margin) and the last three sit far below the best one.
     one = Synthetic([0.3, 0.45, 0.4, 0.15, 0.1, 0.05], spread=0.0)
@@ -456,7 +437,7 @@ def test_a_stage_that_never_passed_does_not_collapse_when_its_exams_wobble_downw
 
 
 def test_a_stage_cannot_collapse_while_it_clones_the_scripted_controller(tmp_path: Path) -> None:
-    scores = [0.5, 0.95, 0.9, 0.6, 0.4, 0.3, 0.2, 0.1]
+    scores = [0.5, 0.95, 0.7, 0.6, 0.4, 0.3, 0.2, 0.1]
     cloning = replace(_stage("one", cap=40), collapse_after=12)
     CurriculumTrainer(tmp_path, {"one": Synthetic(scores)}, stages=(cloning,), checkpoint_every=EVERY).run()
     entry = _status(tmp_path)["one"]
@@ -466,7 +447,7 @@ def test_a_stage_cannot_collapse_while_it_clones_the_scripted_controller(tmp_pat
 
 
 def test_a_stage_that_passed_and_then_falls_back_collapses(tmp_path: Path) -> None:
-    scores = [0.969, 0.988, 0.984, 0.898, 0.410, 0.270, 0.2]
+    scores = [0.5, 0.988, 0.7, 0.898, 0.410, 0.270, 0.2]
     CurriculumTrainer(
         tmp_path,
         {"one": Synthetic(scores, spread=0.0)},
@@ -498,13 +479,13 @@ def test_a_drop_beyond_the_exam_noise_band_collapses_a_stage_with_a_main_metric(
 
 
 def test_a_peak_then_fall_in_the_main_metric_collapses_the_stage(tmp_path: Path) -> None:
-    scores = [0.969, 0.988, 0.984, 0.898, 0.410, 0.270]
+    scores = [0.5, 0.988, 0.7, 0.898, 0.410, 0.270]
     stage = replace(_stage("one", window=7, cap=40), main_metric="score")
     CurriculumTrainer(tmp_path, {"one": Synthetic(scores, spread=0.0)}, stages=(stage,), checkpoint_every=EVERY).run()
     entry = _status(tmp_path)["one"]
     assert entry["collapsed"] is True
     assert entry["best_checkpoint"] == 4
-    assert entry["checkpoints"] == [2, 4, 6, 8, 10, 12]
+    assert entry["checkpoints"] == [2, 4, 6, 8, 10]
 
 
 @dataclass
@@ -533,16 +514,15 @@ def _retention_run(tmp_path: Path, retained: float) -> tuple[Any, Retaining, dic
     return result, one, _status(tmp_path)
 
 
-def test_a_later_stage_that_keeps_an_earlier_stage_inside_its_noise_band_passes(tmp_path: Path) -> None:
-    result, one, status = _retention_run(tmp_path, 0.79)
-    assert result.stopped is None
-    assert checkpoint_path(tmp_path, result.results[1].best or 0).read_bytes() in one.examined
+def test_a_later_stage_that_falls_just_short_of_an_earlier_stage_rule_forgot_it(tmp_path: Path) -> None:
+    # There is no retention tolerance: the rule of the earlier stage must hold as it does for that stage.
+    result, _, status = _retention_run(tmp_path, 0.79)
+    assert result.stopped is not None
     kept = status["two"]["retention"]
     assert [(r["stage"], r["passes"], r["within_noise_band"], r["retained"]) for r in kept] == [
-        ("one", False, True, True)
+        ("one", False, False, False)
     ]
-    assert status["two"]["passed"] is True
-    assert "retention" not in status["one"] or status["one"]["retention"] == []
+    assert status["two"]["forgot"] == ["one"]
 
 
 def test_a_later_stage_that_forgets_an_earlier_stage_beyond_its_noise_band_fails(tmp_path: Path) -> None:
@@ -567,7 +547,7 @@ def test_a_later_stage_that_still_passes_an_earlier_stage_passes_even_with_a_big
 
 def test_retention_is_written_the_same_bytes_twice(tmp_path: Path) -> None:
     for run in ("a", "b"):
-        _retention_run(tmp_path / run, 0.79)
+        _retention_run(tmp_path / run, 0.81)
     assert (tmp_path / "a" / "stages.json").read_bytes() == (tmp_path / "b" / "stages.json").read_bytes()
 
 
@@ -597,7 +577,7 @@ def test_the_record_counts_the_latest_exams_that_are_flat_together(
     entry = _status(tmp_path)["one"]
     assert entry["plateau_window"] == 3
     assert entry["plateau_flat"] == flat
-    assert entry["plateaued"] is (flat == 3)
+    assert entry["plateaued"] is True  # the last two exams pass, which is what plateaued now says
 
 
 def test_the_record_holds_the_verdict_of_each_rule_on_the_best_checkpoint(tmp_path: Path) -> None:
@@ -634,11 +614,12 @@ def _drop_exam(policy_falls: float, count: float) -> dict[str, Any]:
     }
 
 
-def test_a_fall_rate_one_episode_above_the_benchmark_is_a_tie_but_two_episodes_are_not() -> None:
+def test_a_fall_rate_a_few_episodes_above_the_benchmark_is_a_tie_but_ten_episodes_are_not() -> None:
     rule = ExamRule("fall_rate_drop", "scripted", 0.0, count_key="episodes_drop")
     metrics = {"fall_rate_drop": StageMetric("fall_rate_drop", "Falls", "lower")}
     assert rule.assess(metrics, _drop_exam(round(1 / 51, 4), 51.0), None) == (0.0, True)
-    gap, tie = rule.assess(metrics, _drop_exam(round(2 / 51, 4), 51.0), None)
+    assert rule.assess(metrics, _drop_exam(round(2 / 51, 4), 51.0), None) == (0.0, True)
+    gap, tie = rule.assess(metrics, _drop_exam(round(10 / 51, 4), 51.0), None)
     assert not tie
     assert gap is not None
     assert gap < 0
@@ -659,7 +640,7 @@ def test_the_parts_of_a_setup_are_written_to_the_timing_log_when_a_stage_starts(
 
 
 def test_cloning_steps_of_a_stage_log_the_cloning_phase(tmp_path: Path) -> None:
-    env = Batched([0.5, 0.75, 0.9375, 0.875, 0.90625])
+    env = Batched([0.5, 0.75, 0.9375, 0.5, 0.90625])
     stage = replace(_stage("one", cap=11), collapse_after=4)
     CurriculumTrainer(tmp_path, {"one": env}, stages=(stage,), checkpoint_every=4, log_every=3, run_to_cap=True).run()
     rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines()]
@@ -701,7 +682,7 @@ def test_cloning_updates_log_the_cloning_phase_after_the_collapse_window(tmp_pat
 
 
 def test_a_stage_that_does_not_clone_logs_only_ppo(tmp_path: Path) -> None:
-    env = Batched([0.5, 0.75, 0.9375, 0.875, 0.90625])
+    env = Batched([0.5, 0.75, 0.9375, 0.5, 0.90625])
     CurriculumTrainer(
         tmp_path, {"one": env}, stages=(_stage("one", cap=11),), checkpoint_every=4, log_every=3, run_to_cap=True
     ).run()
@@ -806,7 +787,7 @@ def test_run_files_are_written_without_a_visible_partial_state(tmp_path: Path, m
 
 
 def test_each_checkpoint_writes_the_seconds_of_its_parts_and_of_the_steps_after_it(tmp_path: Path) -> None:
-    env = Batched([0.5, 0.75, 0.9375, 0.875, 0.90625])
+    env = Batched([0.5, 0.75, 0.9375, 0.5, 0.90625])
     CurriculumTrainer(tmp_path, {"one": env}, stages=(_stage("one", cap=11),), checkpoint_every=4, log_every=3).run()
     lines = [json.loads(line) for line in (tmp_path / "timing.jsonl").read_text().splitlines()]
     checkpoints = [line for line in lines if line.get("phase") == "checkpoint"]
@@ -973,7 +954,7 @@ def test_a_forced_pass_counts_a_failing_stage_as_passed(tmp_path: Path) -> None:
 def test_memory_every_writes_a_memory_line_at_every_that_many_steps(tmp_path: Path) -> None:
     CurriculumTrainer(
         tmp_path,
-        {"one": Synthetic([0.9, 0.9, 0.9])},
+        {"one": Synthetic([0.9, 0.5, 0.9, 0.5, 0.9, 0.5])},
         stages=(_stage("one"),),
         checkpoint_every=EVERY,
         log_every=3,
@@ -1062,7 +1043,7 @@ class Requesting(Synthetic):
 
 
 def test_an_end_stage_request_ends_the_stage_at_its_next_checkpoint_and_hands_on_its_best(tmp_path: Path) -> None:
-    scores = [0.81 + 0.05 * k for k in range(10)]
+    scores = [0.81 + 0.05 * (k % 2) if k % 2 else 0.5 for k in range(10)]
     one = Requesting(scores, run=tmp_path)
     two = Synthetic([0.9])
     stages = (_stage("one", cap=20), _stage("two", "one"))
@@ -1079,7 +1060,7 @@ def test_an_end_stage_request_ends_the_stage_at_its_next_checkpoint_and_hands_on
 
 
 def test_an_end_stage_request_for_another_stage_is_left_alone(tmp_path: Path) -> None:
-    scores = [0.81 + 0.05 * k for k in range(10)]
+    scores = [0.9, 0.5] * 5
     one = Requesting(scores, run=tmp_path, stage="two")
     stages = (_stage("one", cap=8), _stage("two", "one"))
     CurriculumTrainer(tmp_path, {"one": one, "two": Synthetic([0.9])}, stages=stages, checkpoint_every=EVERY).run()
@@ -1274,13 +1255,14 @@ def test_a_policy_with_zeroed_movement_weights_fails_movement_retention() -> Non
     assert {"reach_rate_flat", "fall_rate_flat"} <= failed
 
 
-def test_a_movement_time_inside_ten_percent_of_its_own_best_is_retained() -> None:
-    assert _movement_retention(_movement_exam(20, reach=0.95, time=5.49, fall=0.02, ret=-2.0))["retained"] is True
+def test_a_movement_time_worse_than_the_benchmark_is_not_retained_whatever_its_own_best() -> None:
+    # The old 10% tolerance of the stage's own best is gone: only the pass rule counts.
+    assert _movement_retention(_movement_exam(20, reach=0.95, time=5.49, fall=0.02, ret=-2.0))["retained"] is False
     assert _movement_retention(_movement_exam(20, reach=0.95, time=5.51, fall=0.02, ret=-2.0))["retained"] is False
 
 
 def test_a_return_that_moved_between_stages_does_not_fail_retention() -> None:
-    entry = _movement_retention(_movement_exam(20, reach=0.95, time=5.0, fall=0.02, ret=-50.0))
+    entry = _movement_retention(_movement_exam(20, reach=0.95, time=4.0, fall=0.02, ret=-50.0))
     assert entry["retained"] is True
     assert all(r["metric"] != "return" for r in entry["rules"])
 
@@ -1564,15 +1546,15 @@ def test_a_failing_stage_whose_best_checkpoint_stopped_improving_plateaus_though
     assert curriculum_trainer._plateau(stage, rising) is None
 
 
-def test_a_failing_stage_whose_best_checkpoint_is_not_beaten_for_a_window_ends_before_its_cap(tmp_path: Path) -> None:
+def test_a_failing_stage_whose_best_checkpoint_is_not_beaten_still_runs_to_its_cap(tmp_path: Path) -> None:
     # Peak at the second exam, below the threshold, then a slow drift down: still not collapsed, never improving.
     one = Synthetic([0.5, 0.6, 0.59, 0.58, 0.57, 0.56, 0.55, 0.54], spread=0.0)
     CurriculumTrainer(tmp_path, {"one": one}, stages=(_stage("one", cap=40),), checkpoint_every=EVERY).run()
     entry = _status(tmp_path)["one"]
     assert entry["passed"] is False
     assert entry["best_checkpoint"] == 4
-    assert entry["checkpoints"] == [2, 4, 6, 8, 10]
-    assert entry["capped"] is False
+    assert entry["checkpoints"] == list(range(2, 41, 2))
+    assert entry["capped"] is True
 
 
 def _scored_exams(scores: list[float]) -> list[dict[str, Any]]:
@@ -1626,3 +1608,26 @@ def test_every_stage_main_metric_is_a_metric_the_stage_declares() -> None:
     for decl in CURRICULUM:
         if decl.main_metric is not None:
             assert decl.main_metric in {m.key for m in decl.metrics}, decl.stage.name
+
+
+class _Cfg(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    exam_seed: int = 7
+
+
+@dataclass
+class Seeded(Synthetic):
+    config: Any = field(default_factory=_Cfg)
+    seen: list[int] = field(default_factory=list)
+
+    def exam(self, state: Any) -> dict[str, Any]:
+        self.seen.append(self.config.exam_seed)
+        return super().exam(state)
+
+
+def test_exams_alternate_their_seed_and_the_configured_seed_is_put_back(tmp_path: Path) -> None:
+    env = Seeded([0.9, 0.5] * 4)
+    CurriculumTrainer(tmp_path, {"one": env}, stages=(_stage("one", cap=8),), checkpoint_every=EVERY).run()
+    assert env.seen == [7, 1007, 7, 1007]
+    assert env.config.exam_seed == 7
+    assert [e["exam_seed"] for e in json.loads((tmp_path / "exams.json").read_text())["exams"]] == [7, 1007, 7, 1007]

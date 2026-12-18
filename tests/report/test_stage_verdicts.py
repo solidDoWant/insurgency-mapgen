@@ -22,11 +22,11 @@ def _tie_exam() -> dict[str, Any]:
     def scores(reach: float) -> dict[str, float]:
         out: dict[str, float] = {"return": 1.0}
         for k in kinds:
-            out |= {f"reach_rate_{k}": reach, f"time_{k}": 10.0, f"fall_rate_{k}": 0.0, f"episodes_{k}": 51.0}
+            out |= {f"reach_rate_{k}": reach, f"time_{k}": 10.0, f"fall_rate_{k}": 0.0, f"episodes_{k}": 151.0}
         return out
 
     policy, scripted = scores(1.0), scores(1.0)
-    policy["reach_rate_drop"] = 50 / 51
+    policy["reach_rate_drop"] = 150 / 151
     spread = dict.fromkeys(policy, 0.0) | {"reach_rate_drop": 0.025}
     return {
         "stage": NAME,
@@ -58,7 +58,7 @@ def test_a_shortfall_inside_the_noise_band_reads_as_a_tie_that_passes(tmp_path: 
     assert drop["tie"]
     assert drop["ok"]
     text = _page(tmp_path, {"state": "training", "passed": True, "rule_results": results}, exam)
-    assert "✓ tie within noise (\u22120.020, band ±0.025)" in text
+    assert "✓ tie within noise (\u22120.007, band ±0.025)" in text
     assert "✘ fails" not in text
 
 
@@ -108,7 +108,7 @@ def test_a_flawed_rule_judged_against_the_floor_says_so_when_it_holds_and_when_i
     held = _flawed_page(tmp_path / "a", True)
     assert "✔ holds: flawed benchmark, judged against its floor 0.05 (benchmark flawed)" in held
     # The page text has no tags: the policy's rate, then the floor the rule was judged at, in the reference column.
-    assert "0.9804 0.05 " in held
+    assert "0.9934 0.05 " in held
     failed = _flawed_page(tmp_path / "b", False)
     assert "✘ fails: flawed benchmark, judged against its floor 0.05 (benchmark flawed)" in failed
 
