@@ -53,10 +53,10 @@ def test_the_check_uses_five_round_servers_with_the_fixed_runs_balanced() -> Non
     assert len(lanes) == 5
     assert [[run.name for run in lane] for lane in lanes] == [
         ["measure-1"],
-        ["measure-2"],
+        ["measure-2", "suppression"],
         ["aim", "aim-range", "light"],
         ["grenade", "ladder"],
-        ["fire-control", "pickup", "suppression"],
+        ["fire-control", "pickup"],
     ]
 
 

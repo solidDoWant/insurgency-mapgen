@@ -2093,7 +2093,7 @@ void DropCreateConVars()
 
 bool DropKind(int kind)
 {
-    return kind == MEASURE_DROP_SETTLE;
+    return kind == MEASURE_DROP_SETTLE || BounceKind(kind);
 }
 
 // The tries of each item of `list`, dropped or thrown.
@@ -2145,12 +2145,16 @@ void DropAddTries()
 // Whether try `t` throws a throwable, which needs its reserve as a grenade try's does.
 bool DropThrowable(int t)
 {
-    return DropKind(g_tryKind[t]) && g_tryDropThrows[t];
+    return DropKind(g_tryKind[t]) && (BounceKind(g_tryKind[t]) || g_tryDropThrows[t]);
 }
 
 // The yaw of the running drop try: down a ramp faces west, every other surface east.
 float DropYaw()
 {
+    if (BounceKind(g_tryKind[g_measureTry]))
+    {
+        return 0.0;
+    }
     return StrContains(DROP_SURFACES[g_tryVariant[g_measureTry]], "_down") != -1 ? 180.0 : 0.0;
 }
 
@@ -2253,7 +2257,7 @@ void DropAct(int client, int &buttons, float now, const char[] map, int uid)
         {
             return;
         }
-        if (!g_tryDropThrows[t])
+        if (!DropThrowable(t))
         {
             if (weapon == INVALID_ENT_REFERENCE)
             {
@@ -2350,6 +2354,11 @@ void DropAct(int client, int &buttons, float now, const char[] map, int uid)
 // One line of the watch: the item's origin `tick` ticks after the watch began.
 void DropLog(const char[] map, int uid, int tick, const float origin[3], bool settled)
 {
+    if (BounceKind(g_tryKind[g_measureTry]))
+    {
+        BounceLog(map, uid, tick, origin, settled);
+        return;
+    }
     int t = g_measureTry;
     LogToGame("mapgen_puppet measure drop_settle map=%s uid=%d item=%s surface=%s speed=%d try=%d tick=%d x=%.2f y=%.2f z=%.2f settled=%d",
         map, uid, g_tryWeapon[t], DROP_SURFACES[g_tryVariant[t]], g_tryHeight[t], g_tryDropTry[t], tick,
