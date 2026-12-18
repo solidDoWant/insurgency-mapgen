@@ -779,7 +779,7 @@ rows:
     value: "level 0 only. Level 1 uses the bullet model (normal spread, no recoil punch)."
     implemented_at: [mapgen.sim.jaxmotor.landing_damage, mapgen.sim.jaxbullets.BulletHits]
     engine_check: none
-    parity_case: unguarded
+    parity_case: shot_damage_off_chest
     used_by: [level0, level1]
     owner: "#3928"
   - id: w28.hit_disc
@@ -851,7 +851,7 @@ rows:
     value: "100. Three constants of the same value."
     implemented_at: [mapgen.sim.bullet_damage.FULL_HEALTH]
     engine_check: none
-    parity_case: unguarded
+    parity_case: shot_kills_from_full_health
     used_by: [level0, level1, level2]
     owner: "#3921"
   - id: w36.armour
@@ -878,7 +878,7 @@ rows:
     value: "level 0 and the bullet model read the damage curve. The kill-rate model uses 1 / (1 + (d / half)^2). `maxrange` is not measured and the cutoff is infinite."
     implemented_at: [mapgen.sim.bullet_damage.curve_damage, mapgen.sim.jaxbatch.JaxBatch]
     engine_check: none
-    parity_case: unguarded
+    parity_case: shot_damage_far
     used_by: [level0, level1, level2]
     owner: "#4024, #3928"
   - id: w39.bullet_friendly_fire
