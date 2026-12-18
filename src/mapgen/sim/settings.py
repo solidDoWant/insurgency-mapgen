@@ -211,6 +211,33 @@ class Concealment:
 
 
 @dataclass(frozen=True)
+class Darkness:
+    """Low light in the target's area hides the target, as a perception effect only (like `Concealment`).
+
+    The share of missing light is `max(0, 1 - light / full_light)`, where `light` is the light level of the area
+    the target stands in (`mapgen.sim.lighting`; a map fact, not a knob). At `full_light` or above the share is 0
+    and nothing changes. A seen enemy's position gets an extra standard deviation of `per_dark * share`, and the
+    enemy is missed with probability `miss_dark * share` on each look. Both sizes are placeholders: no
+    human trace or engine measurement gives them yet (stock bots show no effect of light).
+    """
+
+    # The light level at and above which there is no darkness effect.
+    full_light: float = 300.0
+    # Extra standard deviation, in units, of the position of a target in total darkness.
+    per_dark: float = 20.0
+    # The chance per look that a target in total darkness is missed (0 to 1).
+    miss_dark: float = 0.5
+
+    def __post_init__(self) -> None:
+        for name in ("full_light", "per_dark", "miss_dark"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value >= 0.0):
+                raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")
+        if self.full_light <= 0.0 or self.miss_dark > 1.0:
+            raise SettingsError("full_light must be above 0 and miss_dark at most 1")
+
+
+@dataclass(frozen=True)
 class PositionNoise:
     """How wrong a player's idea of where a seen enemy or a seen shot is, when the observation is switched on.
 
@@ -230,6 +257,8 @@ class PositionNoise:
     per_second_unseen: float = 20.0
     # Smoke and foliage that hide a target without blocking; None gives none.
     concealment: Concealment | None = None
+    # Low light in the target's area; None gives none.
+    darkness: Darkness | None = None
 
     def __post_init__(self) -> None:
         for name in ("near", "per_range", "fire_time", "per_second_unseen"):
