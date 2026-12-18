@@ -2,7 +2,7 @@
 
 For: developers of the simulator.
 
-Two tick hooks plug into the simulator core (`mapgen.sim.core.Batch`). Pass the engagement model first and the checkpoint rules second in `hooks`, and pass `ends_on_arrival=False` to the batch. Then a round ends on the objectives or at the time limit, not when every agent arrived.
+Two tick hooks plug into the simulator core (`mapgen.sim.jaxbatch.JaxBatch`). Pass the engagement model first and the checkpoint rules second in `hooks`, and pass `ends_on_arrival=False` to the batch. Then a round ends on the objectives or at the time limit, not when every agent arrived.
 
 ## Settings
 
@@ -12,11 +12,11 @@ Two fields are model choices, not game values: `cache_destroy_time` and `counter
 
 ## Engagement model
 
-`mapgen.sim.engagement.Engagement` needs one weapon class for each agent: `rifle`, `smg`, `shotgun` or `sniper`. Each living agent shoots at the nearest enemy that it has seen for `reaction_time` seconds. In one tick the chance to kill is `1 - exp(-rate * 0.1)`. The rate is the weapon's base rate, times the stance factors of the shooter and the target, times the exposure of the target (1 unless you pass an exposure function), divided by `1 + (distance / half_distance) ** 2`. Stance is `crouch` for a crouching agent and `stand` for the others. All parameters are in `EngagementParams`, one structure for calibration to fit. Kills of one tick use the state at the start of the tick, so two agents can kill each other. Each round draws from its own generator, so its kills do not depend on the batch size.
+`mapgen.sim.jaxbatch.JaxEngagement` needs one weapon class for each agent: `rifle`, `smg`, `shotgun` or `sniper`. Each living agent shoots at the nearest enemy that it has seen for `reaction_time` seconds. In one tick the chance to kill is `1 - exp(-rate * 0.1)`. The rate is the weapon's base rate, times the stance factors of the shooter and the target, times the exposure of the target (1 unless you pass an exposure function), divided by `1 + (distance / half_distance) ** 2`. Stance is `crouch` for a crouching agent and `stand` for the others. All parameters are in `EngagementParams`, one structure for calibration to fit. Kills of one tick use the state at the start of the tick, so two agents can kill each other. Each round draws from its own generator, so its kills do not depend on the batch size.
 
 ## Checkpoint rules
 
-`mapgen.sim.checkpoint.CheckpointRules` follows these rules. The attackers are the team `SimMap.attacking_team`.
+`mapgen.sim.jaxbatch.JaxCheckpointRules` follows these rules. The attackers are the team `SimMap.attacking_team`.
 
 - Capture zone: with n attackers in the zone, the capture takes `mp_cp_capture_time / (1 + mp_cp_speedup_rate * (min(n, mp_cp_speedup_max) - 1))` seconds. A living defender in the zone holds the progress. With no attacker in the zone, the progress goes back to zero.
 - Cache: an attacker in the cache areas destroys it after `cache_destroy_time` seconds. Defenders do not stop it.

@@ -1,14 +1,13 @@
 """The simulator core on JAX: many rounds on one simulator map, stepped together.
 
-`JaxBatch` has the public interface of `mapgen.sim.core.Batch` (agents with routes
-and gaits, `step`, `run`, `place`, `set_route`, `document`) and follows the same
-rules: movement on the walkable graph, sight from the map's ray matrix, and tick
-hooks after movement and sight. One tick of one round is a JAX function, `vmap`ped
-over the rounds and jitted; `jax.default_backend()` picks the GPU or the CPU.
+`JaxBatch` takes agents with routes and gaits, and has `step`, `run`, `place`, `set_route` and `document`. Its
+rules are movement on the walkable graph, sight from the map's ray matrix, and tick hooks after movement and
+sight. One tick of one round is a JAX function, `vmap`ped over the rounds and jitted;
+`jax.default_backend()` picks the GPU or the CPU.
 
 Randomness. Round `i` of a seed gets the key made of the two words of
-`np.random.SeedSequence(seed).spawn(...)[i].generate_state(2)`, the same child
-seed the NumPy core uses. Each tick folds the tick number into it and each hook
+`np.random.SeedSequence(seed).spawn(...)[i].generate_state(2)`, the child
+seed of NumPy's `SeedSequence`. Each tick folds the tick number into it and each hook
 folds its position in the hook list into that, so a round depends only on the
 seed and its index, never on the batch size. Route choice uses the round key
 folded with tick 0, which no tick uses.
@@ -47,12 +46,11 @@ Stepping together. `step_together(batches)` plays one tick of many batches whose
 It keeps the separate programs of `step` (sense, each hook, finish) rather than the fused tick of `run`, so
 each batch gets the bytes it gets from `step` alone.
 
-Differences from the NumPy core, on purpose: floats are 32 bit, so times are kept
+Notes on the numbers: floats are 32 bit, so times are kept
 as whole ticks (plus the part of a tick an agent arrived before its end), and
 floats in the documents are rounded to `TIME_DIGITS` decimals. Sight is the ray
 matrix alone: `JaxBatch._refine_sight` is where a check of each pair of agents
-against the collision mesh would go. The random numbers differ from NumPy's,
-so the two cores agree in distribution, not byte for byte. The same seed gives
+against the collision mesh would go. The same seed gives
 the same bytes on the same backend.
 """
 
@@ -334,7 +332,7 @@ _NEVER_TICK: Final = np.iinfo(np.int32).max // 2
 
 
 def _ticks(seconds: float) -> int:
-    """The first tick at which `seconds` have passed, with the NumPy core's half-tick tolerance."""
+    """The first tick at which `seconds` have passed, with a half-tick tolerance."""
     return math.ceil(seconds / TICK - 0.5 - 1e-9)
 
 
@@ -2053,7 +2051,7 @@ class JaxCheckpointRules:
         return core, own
 
     def respawn_state(self, batch: JaxBatch) -> dict[str, np.ndarray[Any, Any]]:
-        """`CheckpointRules.respawn_state`: alive agents per team, and in lives mode the defenders' pool and
+        """The respawn state: alive agents per team, and in lives mode the defenders' pool and
         reinforcement countdown."""
         own = batch.hook_state[batch.hooks.index(self)]
         alive = np.asarray(batch.alive)
@@ -2833,7 +2831,7 @@ _AREA_FIRE = "area_fire."
 
 
 class JaxPolicies:
-    """The policies of every team as a JAX hook: `mapgen.sim.drive.PolicyDriver` on the device.
+    """The policies of every team as a JAX hook: the policies' observation and command loop on the device.
 
     Every decision step each team's policy gets its players' observations, built from the core state, the
     sight matrix and the stage the checkpoint rules publish, and its `PathToArea` moves are applied: a new

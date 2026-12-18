@@ -3,20 +3,16 @@
 from __future__ import annotations
 
 import math
+from typing import Any
+
+import numpy as np
 
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.checkpoint import CheckpointRules
-from mapgen.sim.core import Batch
-from mapgen.sim.drive import PolicyDriver
+from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
+from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
-from mapgen.sim.scripted import (
-    BatchAttackers,
-    ScriptedAttackerFactory,
-    ScriptedDefenderFactory,
-    ScriptedParams,
-    stage_routes,
-)
-from tests.sim.support import OPEN_AIR, with_rays_like_nav
+from mapgen.sim.scripted import ScriptedParams, stage_routes
+from tests.sim.support import with_rays_like_nav
 
 ATTACK, DEFEND = 2, 3
 
@@ -48,23 +44,29 @@ def two_route_map() -> SimMap:
 
 def play(
     sim: SimMap, params: ScriptedParams, rounds: int, *, seed: int = 7, limit: float = 120.0, defend_at: int = 8
-) -> tuple[Batch, PolicyDriver, CheckpointRules]:
+) -> tuple[JaxBatch, JaxCheckpointRules, np.ndarray[Any, Any]]:
+    """Six attackers and two defenders on the JAX core. The third result is the area of each agent after
+    every tick: ticks x rounds x agents."""
     agents = [AgentSpec(ATTACK, ((1,),)) for _ in range(6)] + [AgentSpec(DEFEND, ((defend_at,),)) for _ in range(2)]
-    rules = CheckpointRules(sim)
-    attackers = ScriptedAttackerFactory(params)
-    driver = PolicyDriver(sim, {ATTACK: attackers, DEFEND: ScriptedDefenderFactory(params)}, rules)
-    batch = Batch(
+    rules = JaxCheckpointRules(sim)
+    batch = JaxBatch(
         sim,
         agents,
         seed=seed,
         rounds=rounds,
         time_limit=limit,
-        hooks=(driver, rules),
+        hooks=(
+            scripted_policies(sim, attackers=ATTACK, defenders=DEFEND, attack=params, defend=params),
+            JaxEngagement(["rifle"] * len(agents)),
+            rules,
+        ),
         ends_on_arrival=False,
-        mesh=OPEN_AIR,
     )
-    batch.run()
-    return batch, driver, rules
+    areas = []
+    while not batch.finished:
+        batch.step()
+        areas.append(np.asarray(batch.area_ids))
+    return batch, rules, np.stack(areas)
 
 
 def test_the_stage_has_two_routes_that_share_no_area() -> None:
@@ -72,35 +74,42 @@ def test_the_stage_has_two_routes_that_share_no_area() -> None:
     assert sorted(routes) == [(1, 2, 3, 4, 8), (1, 5, 6, 7, 8)]
 
 
+def _lanes_used(areas: np.ndarray[Any, Any]) -> set[str]:
+    """The lanes the attackers walked in any round: the upper lane is areas 2 to 4, the lower one 5 to 7."""
+    attackers = areas[:, :, :6]
+    used = set()
+    if np.isin(attackers, (2, 3, 4)).any():
+        used.add("upper")
+    if np.isin(attackers, (5, 6, 7)).any():
+        used.add("lower")
+    return used
+
+
 def test_attackers_use_both_routes_over_many_seeded_rounds() -> None:
-    _, driver, _ = play(two_route_map(), ScriptedParams(spread=1.0), rounds=30, limit=5.0)
-    attackers = driver.team_policies[ATTACK]
-    assert isinstance(attackers, BatchAttackers)
-    used = {attackers.route_choice(r, a, 0) for r in range(30) for a in range(6)}
-    assert used == {0, 1}
+    _, _, areas = play(two_route_map(), ScriptedParams(spread=1.0), rounds=30, limit=5.0)
+    assert _lanes_used(areas) == {"upper", "lower"}
 
 
 def test_zero_spread_sends_every_group_on_the_shortest_route() -> None:
-    _, driver, _ = play(two_route_map(), ScriptedParams(spread=0.0), rounds=20, limit=5.0)
-    attackers = driver.team_policies[ATTACK]
-    assert isinstance(attackers, BatchAttackers)
-    used = {attackers.route_choice(r, a, 0) for r in range(20) for a in range(6)}
-    assert used == {0}
+    _, _, areas = play(two_route_map(), ScriptedParams(spread=0.0), rounds=20, limit=5.0)
+    assert len(_lanes_used(areas)) == 1
 
 
 def test_attackers_reach_and_capture_the_objective() -> None:
-    _, _, rules = play(two_route_map(), ScriptedParams(), rounds=3, limit=200.0)
-    assert (rules.outcome == 1).all()
+    batch, rules, _ = play(two_route_map(), ScriptedParams(), rounds=3, limit=200.0)
+    rounds: Any = rules.document(batch)["rounds"]
+    assert [r["outcome"] for r in rounds] == ["attackers_win"] * 3
 
 
 def test_defenders_walk_to_positions_within_the_hold_radius_of_the_objective() -> None:
     batch, _, _ = play(two_route_map(), ScriptedParams(hold_radius=150.0), rounds=6, limit=60.0, defend_at=1)
+    positions = np.asarray(batch.positions)
     for r in range(6):
         for a in (6, 7):
-            assert math.dist(tuple(batch.positions[r, a]), (450.0, 100.0, 0.0)) <= 150.0 + 50.0
+            assert math.dist(tuple(positions[r, a]), (450.0, 100.0, 0.0)) <= 150.0 + 50.0
 
 
 def test_the_same_seed_gives_identical_positions() -> None:
     first, _, _ = play(two_route_map(), ScriptedParams(), rounds=4, limit=30.0)
     second, _, _ = play(two_route_map(), ScriptedParams(), rounds=4, limit=30.0)
-    assert first.positions.tobytes() == second.positions.tobytes()
+    assert np.asarray(first.positions).tobytes() == np.asarray(second.positions).tobytes()

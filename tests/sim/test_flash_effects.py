@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -12,8 +11,7 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.engagement import DEFAULT_PARAMS, Engagement
-from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures, Explosives
+from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.jaxexplosives import JaxExplosives
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
@@ -38,9 +36,7 @@ def _play(backend: str, *, flash: bool, fire: bool = False, ticks: int = 200) ->
 
 def _weak_shooters(backend: str) -> Any:
     """An engagement model whose shooters are slow enough that agents are still alive when the flash goes off."""
-    if backend == "jax":
-        return JaxEngagement(["rifle", "rifle"], rate_scales=[0.05, 0.05])
-    return Engagement(["rifle", "rifle"], replace(DEFAULT_PARAMS, base_rate=(("rifle", 0.05),)))
+    return JaxEngagement(["rifle", "rifle"], rate_scales=[0.05, 0.05])
 
 
 def _play_alive(backend: str, *, flash: bool, fire: bool, ticks: int) -> tuple[np.ndarray[Any, Any], bytes, int]:
@@ -50,7 +46,7 @@ def _play_alive(backend: str, *, flash: bool, fire: bool, ticks: int) -> tuple[n
     # With flashbangs off the throw does nothing: the flashbang stays in the thrower's hand.
     features = ExplosiveFeatures(flash=flash, frag=True)
     commands = [ExplosiveCommand(r, 1, 0, "flash", 2) for r in range(ROUNDS)]
-    cls: Any = JaxExplosives if backend == "jax" else Explosives
+    cls: Any = JaxExplosives
     counts = [{"flash": 1, "frag": 1}] * 2
     hook = cls(tables, counts, commands, features=features)
     seen: list[int] = []
@@ -62,7 +58,7 @@ def _play_alive(backend: str, *, flash: bool, fire: bool, ticks: int) -> tuple[n
     )
     for _ in range(ticks):
         batch.step()
-    alive = np.asarray(batch.state["alive"] if backend == "jax" else batch.alive)
+    alive = np.asarray(batch.state["alive"])
     return np.asarray(seen), dumps(batch.document()), int(alive.sum())
 
 

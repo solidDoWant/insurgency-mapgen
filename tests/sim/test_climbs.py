@@ -92,9 +92,9 @@ def test_surface_is_routed_over_by_human_like_players_only() -> None:
     assert not nx.has_path(stock.graph(), 1, surface.id)
     assert not nx.has_path(stock.graph(), surface.id, 1)
     climber = [AgentSpec(team=2, routes=((3, surface.id),))]
-    new_batch("numpy", human, climber, seed=1, rounds=1, time_limit=10.0)
+    new_batch("jax", human, climber, seed=1, rounds=1, time_limit=10.0)
     with pytest.raises(SimCoreError, match="no walkable path"):
-        new_batch("numpy", stock, climber, seed=1, rounds=1, time_limit=10.0)
+        new_batch("jax", stock, climber, seed=1, rounds=1, time_limit=10.0)
     # Someone on the ledge sees what someone in the room it is reached from sees.
     assert human.visible_from(surface.id) == human.visible_from(1) == (2, 3)
     assert human.sees(4, surface.id)

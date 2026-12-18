@@ -2,7 +2,7 @@
 
 For: developers of the simulator and its calibration.
 
-`mapgen.sim.scripted` holds the first policies. They use the interface in `sim-policy.md`. `mapgen.sim.drive.PolicyDriver` is the tick hook that runs them in a batch: every 0.1 game seconds it builds each team's observations from the batch, calls that team's policy and applies the commands. Only `PathToArea` takes effect (`Batch.set_route`); the engagement model decides shooting. Each round and team has its own policy, seeded from the batch seed, the round and the team. If a team's factory has the batch form, the driver makes one batch call for that team over all rounds (`PolicyDriver.team_policies`). If not, or with `one_round=True`, it calls the one-round policy of each round. `BatchAttackers.route_choice(round, player, stage)` gives the route an attacker took. The simulator commands now play on the JAX core and use the JAX policies of the next section. `mapgen.sim.parallel.play_split` splits the rounds of a seed into one batch per CPU (`Batch(first_round=...)`) and joins the result documents. The joined bytes are the same for any number of processes.
+`mapgen.sim.scripted` holds the first policies. They use the interface in `sim-policy.md`. `mapgen.sim.jaxbatch.JaxPolicies` is the tick hook that runs them in a batch: every 0.1 game seconds it builds each team's observations from the batch, calls that team's policy and applies the commands. Only `PathToArea` takes effect (`Batch.set_route`); the engagement model decides shooting. Each round and team has its own policy, seeded from the batch seed, the round and the team. If a team's factory has the batch form, the driver makes one batch call for that team over all rounds (`PolicyDriver.team_policies`). If not, or with `one_round=True`, it calls the one-round policy of each round. `BatchAttackers.route_choice(round, player, stage)` gives the route an attacker took. The simulator commands now play on the JAX core and use the JAX policies of the next section. `mapgen.sim.parallel.play_split` splits the rounds of a seed into one batch per CPU (`Batch(first_round=...)`) and joins the result documents. The joined bytes are the same for any number of processes.
 
 ## Levels
 
@@ -32,7 +32,7 @@ The new levels are in four modules. The default policies above do not use them, 
 - `mapgen.sim.skill_params.SkillParams` lists the skill parameters with their bounds (`BOUNDS`). Evolution changes these and nothing else.
 - `mapgen.sim.limits` holds the human-likeness limits. Skill parameters cannot change them: the game speeds, the default reaction time (`MIN_REACTION`), the default aim error, the delay before a teammate knows a sighting (`SHARE_DELAY`) and the timing noise of decisions (`DECISION_NOISE`). Sight comes only from the observation, which the simulator builds from visibility.
 
-The batch core does not model the view, so `PolicyDriver` still applies only `PathToArea`. `Motor` is the level-0 step that the puppet plugin repeats in the engine.
+The batch core does not model the view, so the policy hook still applies only `PathToArea`. `Motor` is the level-0 step that the puppet plugin repeats in the engine.
 
 ## Attackers
 

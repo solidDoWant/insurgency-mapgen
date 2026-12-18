@@ -1,7 +1,6 @@
 """Thrown grenades, launchers, blasts and smoke in the simulator, driven by explosive commands.
 
-`Explosives` is the tick hook of the NumPy core (`mapgen.sim.core.Batch`), and
-`mapgen.sim.jaxexplosives.JaxExplosives` plays the same rules on the JAX core. An agent uses an explosive
+`mapgen.sim.jaxexplosives.JaxExplosives` plays these rules on the JAX core. An agent uses an explosive
 through an `ExplosiveCommand`: at a tick, throw a grenade or fire a launcher at a nav area. The scripted
 policies send no such command (tactics are learned, not programmed), so today only the caller and the tests
 send them.
@@ -58,11 +57,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final
 
 import numpy as np
 
-from mapgen.sim import limits, settings, turning
+from mapgen.sim import limits, settings
 from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosives import ExplosiveTables, Fact, explosive_facts
@@ -70,8 +69,6 @@ from mapgen.sim.fire import FireValues, area_damage_facts
 from mapgen.sim.fire import fire_values as fire_values_of
 from mapgen.sim.flash import flash_peaks
 from mapgen.sim.launcher_flight import (
-    area_grid,
-    flight_times,
     fly,
     round_values,
     spread_degrees,
@@ -79,10 +76,6 @@ from mapgen.sim.launcher_flight import (
 )
 from mapgen.sim.limits import AIM_ERROR_DEG
 from mapgen.sim.map import MAX_RANGE
-
-if TYPE_CHECKING:
-    from mapgen.sim.areageometry import Bools
-    from mapgen.sim.core import Batch
 
 KINDS: Final = ("frag", "smoke", "launcher", "flash")
 FRAG, SMOKE, LAUNCHER, FLASH = 0, 1, 2, 3
@@ -475,197 +468,3 @@ class ExplosiveSettings:
                 for r in radii
             ]
         )
-
-
-class Explosives(ExplosiveSettings):
-    """The explosives hook of the NumPy core. Put it before `mapgen.sim.checkpoint.CheckpointRules`."""
-
-    def __init__(self, *args: Any, view_turns: bool = False, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._batch: Batch | None = None
-        # With `view_turns`, the flash's view turns as in the JAX core: toward the nearest enemy in sight, else
-        # where one was last seen (`VIEW_MEMORY` seconds), else the move, at the motor's standing turn limit.
-        self.view_turns = view_turns
-
-    def _start(self, batch: Batch) -> None:
-        if self.features.fire:
-            raise SimCoreError("fire is played by the JAX core only")
-        if self.features.fuse_timing:
-            raise SimCoreError("fuse timing is played by the JAX core only")
-        g = batch.geometry
-        rounds, agents = batch.alive.shape
-        self.state = self.command_table(rounds, agents, g.index)
-        n = len(g.ids)
-        self._blast = self.blast_matrices(n)
-        self._throw = np.unpackbits(self.tables.throw, axis=1, count=n).astype(bool)
-        packed = batch.sim_map.ray_visibility
-        assert packed is not None
-        self._vis = np.unpackbits(packed, axis=1, count=n).astype(bool)
-        self._centers = g.centers
-        self._attacks = batch.team == batch.sim_map.attacking_team
-        self._flight = (g.rects, g.heights, self._vis, np.asarray(flight_times()), area_grid(g.rects))
-        self._seed = batch.seed
-        width = self.state["command_tick"].shape[1]
-        if self.features.smoke:
-            batch.smoke = (
-                np.zeros((rounds, width, 3)),
-                np.full((rounds, width), -1, dtype=np.int64),
-                self.smoke_radius,
-            )
-        if self.features.flash:
-            self.state["view_yaw"] = np.zeros((rounds, agents), dtype=np.float32)
-            # No position yet: the first tick keeps the yaw.
-            self.state["view_from"] = np.full((rounds, agents, 3), np.nan)
-            self.state["view_memory_point"] = np.zeros((rounds, agents, 3), dtype=np.float64)
-            self.state["view_memory_tick"] = np.full((rounds, agents), -1, dtype=np.int64)
-            self.state["blind_peak"] = np.zeros((rounds, agents), dtype=np.float32)
-            self.state["blind_from"] = np.zeros((rounds, agents), dtype=np.int32)
-            self.state["blind_ticks"] = np.zeros((rounds, agents), dtype=np.int32)
-            batch.blind = (self.state["blind_peak"], self.state["blind_from"], self.state["blind_ticks"])
-        self._batch = batch
-
-    def __call__(self, batch: Batch, sight: Bools) -> None:
-        if self._batch is not batch:
-            self._start(batch)
-        s = self.state
-        tick = batch.tick
-        live = ~batch.round_over
-        if self.features.flash:
-            for r in np.flatnonzero(live):
-                if self.view_turns:
-                    self._turn_view(batch, int(r), sight[r], tick)
-                else:
-                    s["view_yaw"][r] = stand_in_yaw(
-                        np, s["view_yaw"][r], s["view_from"][r], batch.positions[r], sight[r]
-                    )
-            s["view_from"] = np.array(batch.positions, dtype=np.float64)
-        if self.features.launcher:
-            batch.cache_hit = np.full(len(live), -1, dtype=np.int64)
-        for r in np.flatnonzero(live):
-            if self.features.launcher:
-                defer_launches(s["command_tick"][r], s["command_state"][r] == WAITING, s["command_kind"][r], tick)
-            for i in range(s["command_tick"].shape[1]):
-                self._command(batch, int(r), i, tick)
-        if self.features.launcher:
-            s["last_position"] = np.array(batch.positions, dtype=np.float64)
-
-    def _turn_view(self, batch: Batch, r: int, sight: Bools, tick: int) -> None:
-        s = self.state
-        positions = batch.positions[r]
-        sees = sight.any(axis=1)
-        gap = positions[None, :, :2] - positions[:, None, :2]
-        nearest = np.argmin(np.where(sight, (gap**2).sum(-1), np.inf), axis=1)
-        s["view_memory_point"][r] = np.where(sees[:, None], positions[nearest], s["view_memory_point"][r])
-        s["view_memory_tick"][r] = np.where(sees, tick, s["view_memory_tick"][r])
-        point, remembered = remembered_view_point(
-            np,
-            tick,
-            VIEW_MEMORY,
-            seen_tick=s["view_memory_tick"][r],
-            seen_point=s["view_memory_point"][r],
-        )
-        s["view_yaw"][r] = turned_view(
-            np,
-            s["view_yaw"][r],
-            s["view_from"][r],
-            positions,
-            sight,
-            point=point,
-            remembered=remembered,
-            max_turn=np.radians(turning.turn_limit("stand").yaw) * TICK,
-        )
-
-    def _fire(self, batch: Batch, r: int, i: int, tick: int, agent: int, area: int, target: int) -> tuple[int, int]:  # noqa: PLR0917
-        """Fly the launcher round of command `i`; returns the ticks until it stops and the area it stops in."""
-        s = self.state
-        rng = np.random.default_rng([self._seed, r, tick, i])
-        aim = rng.standard_t(limits.AIM_TAIL_DF, 2) if settings.HUMAN_AIM else rng.normal(size=2)
-        draws = np.concatenate([aim, rng.normal(size=2)])
-        position = np.asarray(batch.positions[r, agent], dtype=np.float64)
-        last = s["last_position"][r, agent]
-        moving = bool(np.isfinite(last).all() and np.linalg.norm(position - last) > 0)
-        stop, point, where, armed, speed = self.launch(
-            np, position, moving, self._centers[target], self.aim_spread[agent], draws, area, self._flight
-        )
-        s["launch_point"][r, i] = point
-        s["launch_origin"][r, i] = position + np.array([0.0, 0.0, EYE_HEIGHT])
-        s["launch_armed"][r, i] = bool(armed)
-        s["launch_speed"][r, i] = float(speed)
-        s["command_target"][r, i] = int(where)
-        return int(stop), int(where)
-
-    def _dud(self, batch: Batch, r: int, i: int, point: Any) -> None:
-        """A round that stops before it is armed: no blast, and no damage to a player it hits (measured)."""
-
-    def _command(self, batch: Batch, r: int, i: int, tick: int) -> None:
-        s = self.state
-        kind, agent, target = (int(s[k][r, i]) for k in ("command_kind", "command_agent", "command_target"))
-        area = int(batch.area_index[r, agent])
-        if s["command_tick"][r, i] == tick and s["command_state"][r, i] == WAITING:
-            usable = self.features.enabled()[kind] and batch.alive[r, agent] and s["count"][r, agent, kind] > 0
-            used = usable and (kind == LAUNCHER or bool(self._throw[area, target]))
-            # A launcher fires only at a target within its range; the round then flies and stops where it hits.
-            lands = kind != LAUNCHER or (
-                float(np.linalg.norm(self._centers[target] - batch.positions[r, agent])) <= self.launcher_range
-            )
-            if used:
-                s["count"][r, agent, kind] -= 1
-            fuse = ticks(self.fuse[kind])
-            if used and lands and kind == LAUNCHER:
-                fuse, target = self._fire(batch, r, i, tick, agent, area, target)
-            s["command_state"][r, i] = PENDING if used and lands else NOTHING
-            s["blast_tick"][r, i] = tick + fuse if used and lands else -1
-        if s["command_state"][r, i] != PENDING or s["blast_tick"][r, i] != tick:
-            return
-        s["command_state"][r, i] = GONE_OFF
-        centre = self._centers[target]
-        if kind == LAUNCHER:
-            centre = s["launch_point"][r, i].astype(np.float64)
-            if not s["launch_armed"][r, i]:
-                self._dud(batch, r, i, centre)
-                return
-        if kind == SMOKE:
-            if batch.smoke is not None:
-                batch.smoke[0][r, i] = centre + np.array([0.0, 0.0, EYE_HEIGHT])
-                batch.smoke[1][r, i] = tick + ticks(self.smoke_seconds) + 1
-            return
-        if kind == FLASH and self.features.flash:
-            eyes = batch.positions[r] + np.array([0.0, 0.0, EYE_HEIGHT])
-            sees = self._vis[target][batch.area_index[r]] | (batch.area_index[r] == target)
-            blind = (s["blind_peak"][r], s["blind_from"][r], s["blind_ticks"][r])
-            peak, start, length = flash_blinds(
-                np,
-                eyes,
-                s["view_yaw"][r],
-                centre,
-                sees & batch.alive[r],
-                tick=tick,
-                blind=blind,
-            )
-            s["blind_peak"][r], s["blind_from"][r], s["blind_ticks"][r] = peak, start, length
-        if kind == LAUNCHER and batch.cache_hit is not None and self._attacks[agent]:
-            batch.cache_hit[r] = target
-        if self.radius[kind] <= 0:
-            return
-        distance = np.linalg.norm(batch.positions[r] - centre, axis=-1)
-        strength = np.maximum(self.damage[kind] * (1.0 - distance / self.radius[kind]), 0.0)
-
-        struck = self._blast[kind, target][batch.area_index[r]] & batch.alive[r]
-        batch.health[r] = np.where(struck, np.maximum(batch.health[r] - strength, 0.0), batch.health[r])
-        killed = struck & (batch.health[r] <= 0.0)
-        s["blast_kills"][r] += int(killed.sum())
-        batch.alive[r] &= ~killed
-
-
-__all__ = [
-    "DEFAULT_LAUNCHER_RANGE",
-    "DEFAULT_SMOKE_RADIUS",
-    "DEFAULT_SMOKE_SECONDS",
-    "EYE_HEIGHT",
-    "KINDS",
-    "ExplosiveCommand",
-    "ExplosiveFeatures",
-    "ExplosiveSettings",
-    "Explosives",
-    "smoke_blocks",
-]

@@ -1,8 +1,7 @@
 """Rounds of the simulator's commands on the JAX core: the shared set-up and the probes they read.
 
 `mapgen sim calibrate`, `evolve`, the exploit search, `confirm report` and the generator's screen play
-their rounds here. `jax.default_backend()` picks the device. The NumPy core (`mapgen.sim.core`) stays as
-the reference the JAX core is tested against; these commands no longer use it.
+their rounds here. `jax.default_backend()` picks the device. The JAX core is the only core.
 
 `play` builds the agents (the first stage's spawns), the policies, the resupply zones (`mapgen.sim.jaxresupply`), the
 engagement model with each agent's gun and optic (the kits of the engine baselines, `mapgen.sim.kits`, or with
@@ -14,8 +13,7 @@ in its own state: `SampleLog`
 those near the active objective). The sanity flags (`mapgen.sim.sanity`) are always computed, by the last hook;
 `Played.flags()` reads them.
 
-Sight is the map's ray matrix. The NumPy core refined it with rays on the collision mesh each tick; here the
-matrix is built once from the mesh when the map has none.
+Sight is the map's ray matrix. The matrix is built once from the mesh when the map has none.
 """
 
 from __future__ import annotations
