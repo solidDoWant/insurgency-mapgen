@@ -573,6 +573,7 @@ class Level0Hook:
         self._fresh = jax.tree.map(
             jnp.asarray, (motors[0], _stack(self.carry, 1, learned), _stack(one_queue, 1, learned))
         )
+        self._fresh_script = jax.tree.map(jnp.asarray, _stack(self._script_queue(), 1, len(players) - learned))
         tree = {
             "motor": jax.tree.map(lambda *xs: jnp.stack(xs), *motors),
             "carry": _stack(self.carry, rounds, learned),
@@ -986,7 +987,6 @@ class Level0Hook:
             return renew
 
         renew, renew_learner = renew_of(back), renew_of(back[: self._learners])
-        fresh_script = _stack(self._script_queue(), 1, back.shape[0] - self._learners)
 
         return {
             **mine,
@@ -996,7 +996,7 @@ class Level0Hook:
             "motor": jax.tree.map(renew, motor0, mine["motor"]),
             "carry": jax.tree.map(renew_learner, carry0, mine["carry"]),
             "queue": jax.tree.map(renew_learner, queue0, mine["queue"]),
-            "script_queue": jax.tree.map(renew_of(back[self._learners :]), fresh_script, mine["script_queue"]),
+            "script_queue": jax.tree.map(renew_of(back[self._learners :]), self._fresh_script, mine["script_queue"]),
         }
 
     def _requests(self, core: State, own: State, intents: IntentArrays, live: Any, tick: Any) -> tuple[State, State]:
