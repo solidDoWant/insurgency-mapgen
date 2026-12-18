@@ -1003,7 +1003,7 @@ class Level0Hook:
         """The learners' reload, throw and aim requests and their team orders, from what level 0 carries out
         (after the latency and the conflict rules), never from level 1's order itself. A request is made at a
         decision step, as the policies make theirs."""
-        p, team = self._players, self.team
+        p, team = self._players[: self._learners], self.team
         orders = command(intents._replace(move_to=jnp.full_like(intents.move_to, -1)), requests=True)
         decide = tick % self.policies._every == 0
         reload = orders.reload & live
