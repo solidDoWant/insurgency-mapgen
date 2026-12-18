@@ -1462,8 +1462,10 @@ def with_term_values(params: Any, goal_weight: float) -> Any:
     if not isinstance(inner, dict):
         return params
     for name, layer in inner.items():
-        kernel = layer.get("kernel") if isinstance(layer, dict) else None
-        if not str(name).startswith("Dense_") or np.ndim(kernel) != 2 or np.shape(kernel)[1] != 1:
+        if not str(name).startswith("Dense_") or not isinstance(layer, dict) or "kernel" not in layer:
+            continue
+        kernel = layer["kernel"]
+        if np.ndim(kernel) != 2 or np.shape(kernel)[1] != 1:
             continue
         goal = level0env.REWARD_TERMS.index("goal")
         terms = len(level0env.REWARD_TERMS)

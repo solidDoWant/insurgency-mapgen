@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from flax import linen
 
-from mapgen.sim import trainer
+from mapgen.sim import level0env, trainer
 from mapgen.sim.grenadestage import THROW_FEATURES, GrenadeEnvironment
 from mapgen.sim.sweep import checkpoint_shape
 
@@ -55,7 +55,7 @@ def test_the_default_network_has_the_parameters_and_outputs_of_the_original() ->
     value = "Dense_6"
     for name, layer in new_params["params"].items():
         if name == value:
-            assert np.shape(layer["kernel"]) == (8, len(trainer.level0env.REWARD_TERMS))
+            assert np.shape(layer["kernel"]) == (8, len(level0env.REWARD_TERMS))
             assert not any(np.asarray(leaf).any() for leaf in layer.values())
             continue
         for got, want in zip(jax.tree.leaves(layer), jax.tree.leaves(old_params["params"][name]), strict=True):

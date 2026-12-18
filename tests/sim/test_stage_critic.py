@@ -37,7 +37,7 @@ def _value_layer(params: Any) -> str:
         if isinstance(layer, dict) and np.shape(layer["kernel"])[-1:] == (terms,)
     ]
     assert len(names) == 1
-    return names[0]
+    return str(names[0])
 
 
 def _old_movement_checkpoint(trainer: Trainer) -> bytes:
