@@ -26,6 +26,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from statistics import NormalDist
 from typing import Any, Final, Literal
 
 from mapgen.sim.climbs import ClimbFeatures
@@ -49,6 +50,13 @@ BENCHMARK_FLOOR: Final = 0.05
 BENCHMARK_CEILING: Final = 0.95
 NOISE_SHARE: Final = 0.05  # a value this share of the best one is never counted as a real change
 NOISE_SIGMAS: Final = 2.0  # how many standard errors (or seed spreads) a drop must exceed to be more than noise
+# The exams round a rate to 4 decimals, so a rate read from an exam is off by up to 5e-5 and the gap of two rates by
+# up to 1e-4. The resolution test of a rate rule allows for it.
+RATE_ROUNDING: Final = 1e-4
+# The resolution of a rate rule: a difference of one episode in a hundred.
+RATE_RESOLUTION: Final = 0.01
+STAGE_FALSE_FAIL: Final = 0.05  # the share of exams that may fail a stage by noise alone
+DEFAULT_Z: Final = 2.0  # used when a rule is judged outside a stage
 PASS_TOLERANCE: Final = 1e-9  # a margin this close to 0 passes (float rounding of the exam values)
 
 # Every field the replay inspector can show: name to (group, label). A stage lists the names it carries.
@@ -117,6 +125,14 @@ class ExamRule:
     # An exam key that is 1 when the rule is judged on too small a sample (too few distinct ladders, say). The
     # verdict stays what the rule gives; the result only carries the mark.
     sample_key: str | None = None
+    # The smallest difference to the reference that matters. A rate rule defaults to `RATE_RESOLUTION`. A shortfall
+    # above it that the exam cannot tell from noise makes the rule "not measured".
+    resolution: float | None = None
+
+    def resolution_of(self) -> float:
+        if self.resolution is not None:
+            return self.resolution
+        return RATE_RESOLUTION if "rate" in self.metric else 0.0
 
     def measured(self, exam: Mapping[str, Any]) -> bool:
         """False when the rule has a `count_key` and the exam's policy entry has too few such episodes."""
@@ -157,6 +173,60 @@ class ExamRule:
             return exam_score(warm, self.split, "policy", self.metric)
         return None
 
+    def _is_rate_with_count(self, exam: Mapping[str, Any]) -> bool:
+        return (
+            self.count_key is not None
+            and "rate" in self.metric
+            and bool(exam_score(exam, self.split, "policy", self.count_key))
+        )
+
+    def standard_error(self, exam: Mapping[str, Any], got: float, ref: float) -> float | None:
+        """The standard error of `got - ref`, or None when the exam gives no way to compute it.
+
+        An exam may carry the error of the paired per-episode difference as `exam[split]["se"][metric]`. Without it
+        a rate over `count` episodes uses the binomial error of the two rates, each moved half an episode toward
+        the middle so a rate of 0 or 1 still has a width."""
+        given = exam_score(exam, self.split, "se", self.metric)
+        if given is not None:
+            return given
+        count = None if self.count_key is None else exam_score(exam, self.split, "policy", self.count_key)
+        if not count or "rate" not in self.metric:
+            return None
+
+        def adjusted(rate: float) -> float:
+            return (min(max(rate, 0.0), 1.0) * count + 1.0) / (count + 2.0)
+
+        a, b = adjusted(got), adjusted(ref)
+        return float(((a * (1.0 - a) + b * (1.0 - b)) / count) ** 0.5)
+
+    def shortfall_class(
+        self, exam: Mapping[str, Any], got: float, ref: float, shortfall: float, z: float
+    ) -> Literal["small", "undecided"] | None:
+        """How a shortfall (positive) compares with the noise: "small" when under the rule's resolution,
+        "undecided" when over the resolution but inside `z` standard errors (the exam cannot tell a real loss from
+        noise), None when it is a real loss or the exam has no standard error."""
+        if shortfall <= self.resolution_of() + RATE_ROUNDING:
+            return "small"
+        se = self.standard_error(exam, got, ref)
+        if se is not None and shortfall <= z * se + PASS_TOLERANCE:
+            return "undecided"
+        return None
+
+    def undecided(
+        self, metrics: dict[str, StageMetric], exam: Mapping[str, Any], warm: Mapping[str, Any] | None, z: float
+    ) -> bool:
+        """True when the learner is short of the scripted benchmark by more than the resolution but inside the noise
+        of the exam: the rule is not measured, it neither passes nor fails."""
+        if self.reference != "scripted" or self.unused:
+            return False
+        got = exam_score(exam, self.split, "policy", self.metric)
+        ref = exam_score(exam, self.split, "scripted", self.metric)
+        if got is None or ref is None or self.benchmark_flaw(metrics, exam):
+            return False
+        sign = 1.0 if metrics[self.metric].better == "higher" else -1.0
+        shortfall = -(sign * (got - ref) - self.margin)
+        return shortfall > 0 and self.shortfall_class(exam, got, ref, shortfall, z) == "undecided"
+
     def describe(self, metrics: dict[str, StageMetric]) -> str:
         metric = metrics[self.metric]
         sign = "at least" if metric.better == "higher" else "at most"
@@ -170,15 +240,24 @@ class ExamRule:
         return f"{metric.label} within {abs(self.margin):g}{metric.unit} of {name}"
 
     def achieved(
-        self, metrics: dict[str, StageMetric], exam: Mapping[str, Any], warm: Mapping[str, Any] | None
+        self,
+        metrics: dict[str, StageMetric],
+        exam: Mapping[str, Any],
+        warm: Mapping[str, Any] | None,
+        z: float = DEFAULT_Z,
     ) -> float | None:
         """How far the exam is past the rule's threshold (negative: short of it); None without the values."""
-        return self.assess(metrics, exam, warm)[0]
+        return self.assess(metrics, exam, warm, z)[0]
 
     def assess(
-        self, metrics: dict[str, StageMetric], exam: Mapping[str, Any], warm: Mapping[str, Any] | None
+        self,
+        metrics: dict[str, StageMetric],
+        exam: Mapping[str, Any],
+        warm: Mapping[str, Any] | None,
+        z: float = DEFAULT_Z,
     ) -> tuple[float | None, bool]:
-        """`achieved`, and whether it is a tie: a shortfall inside the exam's spread that counts as no shortfall."""
+        """`achieved`, and whether it is a tie: a shortfall that the exam cannot tell from noise (`z` standard
+        errors of the difference, at least the rule's resolution) counts as no shortfall."""
         sign = 1.0 if metrics[self.metric].better == "higher" else -1.0
         got = exam_score(exam, self.split, "policy", self.metric)
         flawed = False
@@ -200,21 +279,10 @@ class ExamRule:
         if self.reference == "scripted" and gap < 0 and not flawed:
             # A shortfall inside the exam's own run-to-run spread is a tie, not a failure. The floor is strict.
             band = exam_score(exam, self.split, "spread", self.metric) or 0.0
-            if self.count_key is not None and "rate" in self.metric:
-                # A rate over n episodes moves in steps of 1/n: one episode's difference is never a real one.
-                count = exam_score(exam, self.split, "policy", self.count_key)
-                if count:
-                    # A binomial interval at the benchmark's rate: the policy's rate over `count` episodes.
-                    stderr = (min(max(ref, 0.0), 1.0) * (1.0 - min(max(ref, 0.0), 1.0)) / count) ** 0.5
-                    band = max(band, 1.0 / count + RATE_ROUNDING, NOISE_SIGMAS * stderr)
-            if -gap <= band:
+            noise = self.shortfall_class(exam, got, ref, -gap, z) is not None
+            if noise or (band >= -gap and not self._is_rate_with_count(exam)):
                 return 0.0, True
         return gap, False
-
-
-# The exams round a rate to 4 decimals, so a rate read from an exam is off by up to 5e-5 and the gap of two rates by
-# up to 1e-4. The one-episode tie band of a rate rule allows for it.
-RATE_ROUNDING: Final = 1e-4
 
 
 # The learner's fire rate below this share of the scripted shooter's raises the `fires_too_little` alert
@@ -344,11 +412,22 @@ class StageDeclaration:
     def name(self) -> str:
         return self.stage.name
 
+    @property
+    def z(self) -> float:
+        """How many standard errors a shortfall may be and still pass: one-sided, so a stage with all its gating rules
+        at the reference fails by noise alone in `STAGE_FALSE_FAIL` of its exams (2.73 for 16 rules, 2.13 for 3)."""
+        rules = max(1, sum(1 for r in self.rules if r.gate and not r.unused))
+        return NormalDist().inv_cdf(1.0 - STAGE_FALSE_FAIL / rules)
+
+    def _active(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> list[ExamRule]:
+        """The gating rules that are measured and decided on this exam."""
+        by_key = {m.key: m for m in self.metrics}
+        return [r for r in self.rules if r.gate and r.measured(exam) and not r.undecided(by_key, exam, warm, self.z)]
+
     def margin(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> float | None:
         """The smallest margin over the stage's rules: at least 0 when the exam passes. None: no rule, or no value."""
         by_key = {m.key: m for m in self.metrics}
-        gating = [rule for rule in self.rules if rule.gate and rule.measured(exam)]
-        found = [rule.achieved(by_key, exam, warm) for rule in gating]
+        found = [rule.achieved(by_key, exam, warm, self.z) for rule in self._active(exam, warm)]
         if not found or any(value is None for value in found):
             return None
         return min(value for value in found if value is not None)
@@ -376,9 +455,7 @@ class StageDeclaration:
         """
         by_key = {m.key: m for m in self.metrics}
         found = [
-            v
-            for v in (rule.achieved(by_key, exam, warm) for rule in self.rules if rule.gate and rule.measured(exam))
-            if v is not None
+            v for v in (rule.achieved(by_key, exam, warm, self.z) for rule in self._active(exam, warm)) if v is not None
         ]
         # An exam judged at fixed urgencies ranks by its worst urgency too.
         found += [m for m in self.urgency_margins(exam, warm).values() if m is not None]
@@ -409,13 +486,25 @@ class StageDeclaration:
         signed = value if main.better == "higher" else -value
         return 0.5 + math.atan(signed) / math.pi
 
-    def not_measured(self, exam: Mapping[str, Any]) -> list[str]:
-        """The metric keys of the rules the exam has no episodes for, sorted: these rules are not judged."""
-        return sorted(rule.metric for rule in self.rules if not rule.unused and not rule.measured(exam))
+    def _unjudged(self, rule: ExamRule, exam: Mapping[str, Any], warm: Mapping[str, Any] | None) -> bool:
+        """Whether the exam cannot judge the rule: too few episodes, or a shortfall it cannot tell from noise."""
+        by_key = {m.key: m for m in self.metrics}
+        return not rule.measured(exam) or rule.undecided(by_key, exam, warm, self.z)
 
-    def unmeasured_required(self, exam: Mapping[str, Any]) -> list[str]:
-        """The metric keys of the required rules the exam has too few episodes for, sorted: the stage cannot pass."""
-        return sorted(r.metric for r in self.rules if r.required and not r.unused and not r.measured(exam))
+    def not_measured(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None = None) -> list[str]:
+        """The metric keys of the rules the exam cannot judge, sorted: these rules neither pass nor fail."""
+        return sorted(rule.metric for rule in self.rules if not rule.unused and self._unjudged(rule, exam, warm))
+
+    def unmeasured_required(self, exam: Mapping[str, Any], warm: Mapping[str, Any] | None = None) -> list[str]:
+        """The metric keys of the rules that keep the stage from passing, sorted: a required rule the exam cannot
+        judge, and any gating rule whose shortfall the exam cannot tell from noise."""
+        by_key = {m.key: m for m in self.metrics}
+        return sorted(
+            r.metric
+            for r in self.rules
+            if not r.unused
+            and ((r.required and self._unjudged(r, exam, warm)) or (r.gate and r.undecided(by_key, exam, warm, self.z)))
+        )
 
     def unmeasured_required_reasons(self, exam: Mapping[str, Any]) -> list[str]:
         """Why the stage cannot pass for want of episodes, one text per kind, such as
@@ -456,7 +545,7 @@ class StageDeclaration:
         none required unmeasured."""
         margin = self.margin(exam, warm)
         at_each = self.met_everywhere(exam, warm)
-        return margin is not None and margin >= -PASS_TOLERANCE and at_each and not self.unmeasured_required(exam)
+        return margin is not None and margin >= -PASS_TOLERANCE and at_each and not self.unmeasured_required(exam, warm)
 
     def warm_start_met_rules(self, warm: Mapping[str, Any] | None) -> bool:
         """Whether the warm start itself meets every pass rule (it is judged against itself)."""
@@ -560,7 +649,7 @@ class StageDeclaration:
             margin is not None
             and margin >= -PASS_TOLERANCE
             and at_each
-            and not self.unmeasured_required(exam)
+            and not self.unmeasured_required(exam, warm)
             and self.learned_or_kept(exam, warm)
         )
 
@@ -577,12 +666,12 @@ class StageDeclaration:
             entry: dict[str, Any] = {"metric": rule.metric, "split": rule.split, "gate": rule.gate}
             if rule.unused:
                 entry["status"] = "not_used"
-            elif not rule.measured(exam):
+            elif not rule.measured(exam) or rule.undecided(by_key, exam, warm, self.z):
                 entry["status"] = "not_measured"
                 if rule.required:
                     entry["required"] = True
             else:
-                achieved, tie = rule.assess(by_key, exam, warm)
+                achieved, tie = rule.assess(by_key, exam, warm, self.z)
                 flaw = rule.benchmark_flaw(by_key, exam)
                 entry |= {
                     "flaw": flaw,

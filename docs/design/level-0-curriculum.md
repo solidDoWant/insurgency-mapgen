@@ -71,7 +71,7 @@ A rule passes for a learner **not significantly worse than the reference** (owne
 - Each rule declares a **resolution**, the smallest difference that matters (0.01 for a reach rate). A rule that cannot tell a difference of that size with the episodes it has is **not measured**. It neither passes nor fails, and a stage with a required rule that is not measured does not pass. For example, with 77 episodes and a reference that scores 1.0, one or two misses give "not measured": the exam cannot separate a real loss from noise.
 - The same rule replaces the tolerance of the retention check. A finished source still passes on the new best checkpoint: its rules hold. There is no separate percentage.
 
-A rule with a reference at 0 or 1 has a standard error of 0 under a plain binomial. The rule uses the declared resolution as a floor for the band, so the band is never 0.
+In code, a shortfall inside the resolution passes. A shortfall above the resolution and inside `z` standard errors is "not measured". When an exam has no paired standard error, the code uses the binomial error of the two rates, moved half an episode toward the middle. A rule with a reference at 0 or 1 has a standard error of 0 under a plain binomial. The rule uses the declared resolution as a floor for the band, so the band is never 0.
 
 A reference that scores below 0.05 or above 0.95 on a rate rule is a flaw in the reference, and the stage page says so.
 

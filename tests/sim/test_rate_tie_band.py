@@ -31,10 +31,13 @@ def _exam(metric: str, policy: float, scripted: float, count: int) -> dict[str, 
     ("metric", "better", "ref", "sign"),
     [("reach_rate_flat", "higher", 1.0, -1), ("fall_rate", "lower", 0.0, 1), ("hit_rate", "higher", 1.0, -1)],
 )
-def test_one_missed_episode_is_a_tie_and_two_fail(count: int, metric: str, better: str, ref: float, sign: int) -> None:
+def test_one_or_two_missed_episodes_are_not_measured_and_ten_fail(
+    count: int, metric: str, better: str, ref: float, sign: int
+) -> None:
     stage = _stage(metric, better)
-    (one,) = stage.rule_results(_exam(metric, ref + sign / count, ref, count), None)
-    assert one["tie"] is True
-    assert one["ok"] is True
-    (two,) = stage.rule_results(_exam(metric, ref + 2 * sign / count, ref, count), None)
-    assert two["ok"] is False
+    for misses in (1, 2):
+        (result,) = stage.rule_results(_exam(metric, ref + misses * sign / count, ref, count), None)
+        assert result["status"] == "not_measured"
+    (many,) = stage.rule_results(_exam(metric, ref + 10 * sign / count, ref, count), None)
+    assert many["status"] == "measured"
+    assert many["ok"] is False
