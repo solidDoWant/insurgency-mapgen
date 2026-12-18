@@ -1843,8 +1843,8 @@ class Level1Env:
         want = now - np.rint(delays / TICK).astype(np.int64)
         index = np.maximum(np.searchsorted(ticks, want, side="right") - 1, 0)
         sees = np.stack([np.asarray(h.sees)[:, players] & np.asarray(h.alive)[:, players] for h in self._history])
-        told = sees[index, np.arange(rounds)[:, None], np.arange(len(players))[None, :]]
-        return np.asarray(told & gate)
+        heard = sees[index, np.arange(rounds)[:, None], np.arange(len(players))[None, :]]
+        return np.asarray(heard & gate)
 
     def _throws_hook(self) -> bool:
         """Whether the stage has the explosives hook, whose sight table, smoke and flash the item sight test uses."""
