@@ -1172,6 +1172,12 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
             continue
         if pr.author not in cfg["pr_authors"]:
             continue
+        closed_owner = pr_issue(pr)
+        if snap.complete and closed_owner and closed_owner not in snap.issues:
+            # The planner closed the issue (not planned, duplicate): more worker runs on its PR only cost money.
+            plan.notes.append(f"PR #{pr.number}: its issue #{closed_owner} is closed")
+            plan.skipped.append((target, f"issue #{closed_owner} is closed; planner decides"))
+            continue
         if pr.draft:
             owner = pr_issue(pr)
             wkey = f"worker:{owner}"
@@ -2695,6 +2701,22 @@ class Scheduler:
             if int(pr_s) not in snap.prs:
                 self.state["infra_reruns"].pop(pr_s)
 
+    def stop_closed_issue_workers(self, snap: Snapshot) -> None:
+        """Stops a running worker or merge-fixer whose issue has closed; `reap` then finishes it as usual."""
+        if not snap.complete or self.dry_run:
+            return
+        for job_id, run in self.state["running"].items():
+            issue = run.get("issue")
+            if (run.get("role") not in ("issue-worker", "merge-fixer") or not issue or issue in snap.issues
+                    or run.get("stopped_closed") or not proc_alive(run.get("pid"), run["marker"])):
+                continue
+            run["stopped_closed"] = True
+            try:
+                os.killpg(run["pid"], signal.SIGTERM)
+            except OSError:
+                continue
+            self.event("stop_closed_issue", job=job_id, key=run["key"], issue=issue, pr=run.get("pr"))
+
     def classify_failures(self, snap: Snapshot) -> None:
         """Mark failed stages of armed PRs whose failure report shows test assertion failures,
         so build_plan skips the automatic re-run for them. Only stages that would
@@ -3032,6 +3054,7 @@ class Scheduler:
         self.clear_stale_ready_failed(snap)
         prev_open = set(self.state["planner"].get("open_issues", [])) or None
         self.planner_triggers(snap, prev_open)
+        self.stop_closed_issue_workers(snap)
         self.cleanup_closed(snap)
         self.classify_failures(snap)
         holds = self.holds()
