@@ -30,6 +30,8 @@ STREAM: Final = 3
 # The random stream of the misses of a blinded shooter.
 BLIND_STREAM: Final = 4
 DEFAULT_AIM: Final = "chest"
+# The most bodies one round is tested against: the target and the bodies nearest to its line.
+MAX_BODIES: Final = 4
 
 
 class BulletHits:
@@ -225,7 +227,15 @@ class BulletHits:
         )
         turn_pitch = pitch[shooter, target][:, None] - pitch
         reach = jnp.where(around[None, :] == target[:, None], distance[:, None], jnp.linalg.norm(line, axis=-1))
-        rows = jnp.repeat(shooter, count)
+        # Only the target and the bodies nearest to its line can be on the line: a round that has to pay for every body
+        # it passes (`mapgen.sim.bullet_pierce`) has no power for more than a few, so the hit test runs on `K` per
+        # shooter, not on every agent.
+        off_line = jnp.where(bodies & (around[None, :] != shooter[:, None]), jnp.abs(turn_yaw), jnp.inf)
+        off_line = jnp.where(around[None, :] == target[:, None], -1.0, off_line)
+        keep = min(MAX_BODIES, count)
+        _, pick = jax.lax.top_k(-off_line, keep)  # A x K agent indices
+        pair = jnp.take_along_axis
+        rows = jnp.repeat(shooter, keep)
         group, health = bullet_hits.jax_round_damage(
             self.cells,
             left=self.left,
@@ -235,27 +245,27 @@ class BulletHits:
             damages=self.damages,
             factors=self.factors,
             shooter=rows,
-            stance=jnp.tile(stance, count),
-            distance=reach.reshape(-1),
-            aim_height=lift.reshape(-1),
-            yaw_error=(yaw_error[:, None] + turn_yaw).reshape(-1),
-            pitch_error=(pitch_error[:, None] + turn_pitch).reshape(-1),
+            stance=stance[pick].reshape(-1),
+            distance=pair(reach, pick, axis=1).reshape(-1),
+            aim_height=pair(lift, pick, axis=1).reshape(-1),
+            yaw_error=(yaw_error[:, None] + pair(turn_yaw, pick, axis=1)).reshape(-1),
+            pitch_error=(pitch_error[:, None] + pair(turn_pitch, pick, axis=1)).reshape(-1),
         )
-        group = group.reshape(count, count)
-        health = health.reshape(count, count)
-        struck = (group != bullet_hits.MISS) & bodies & fired[:, None]
+        group = group.reshape(count, keep)
+        health = health.reshape(count, keep)
+        struck = (group != bullet_hits.MISS) & pair(bodies, pick, axis=1) & fired[:, None]
         factor = bullet_pierce.chain_factors(
             power_x=jnp.asarray(self.pierce.power_x, jnp.float32)[shooter],
             power_y=jnp.asarray(self.pierce.power_y, jnp.float32)[shooter],
             scale_x=jnp.asarray(self.pierce.scale_x, jnp.float32)[shooter],
             scale_y=jnp.asarray(self.pierce.scale_y, jnp.float32)[shooter],
-            distance=reach,
+            distance=pair(reach, pick, axis=1),
             hit=struck,
         )
         taken = health * factor
         if armour is not None:
-            taken = taken * armour[around[None, :], jnp.maximum(group, 0)]
-        return jnp.sum(jnp.where(struck, taken, 0.0), axis=0)
+            taken = taken * armour[pick, jnp.maximum(group, 0)]
+        return jnp.zeros(count, jnp.float32).at[pick.reshape(-1)].add(jnp.where(struck, taken, 0.0).reshape(-1))
 
 
 __all__ = ["DEFAULT_AIM", "STREAM", "BulletHits"]

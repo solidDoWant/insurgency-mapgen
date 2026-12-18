@@ -98,3 +98,23 @@ def test_the_bullet_model_gives_the_factors_of_the_shared_chain_for_two_bodies()
     # Both bodies are the same silhouette cell, so the damage of the second is the first's times its factor.
     assert factors[0] == 1.0
     assert lost[2] == pytest.approx(lost[1] * factors[1], abs=1.0)
+
+
+def test_a_batch_lets_a_round_reach_only_living_opponents() -> None:
+    from mapgen.sim.agentspec import AgentSpec  # noqa: PLC0415
+    from mapgen.sim.guns import GUNS  # noqa: PLC0415
+    from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement  # noqa: PLC0415
+    from tests.sim.jax_support import ATTACK, DEFEND, corridor_map  # noqa: PLC0415
+
+    gun = GUNS["weapon_m4a1"]
+    engagement = JaxEngagement(
+        ["rifle"] * 3, guns=[gun] * 3, bullet_weapons=["weapon_m4a1"] * 3, reactions=[0.1] * 3, rate_scales=[0.0] * 3
+    )
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
+    JaxBatch(corridor_map(), agents, seed=1, rounds=1, time_limit=5.0, hooks=(engagement,))
+    reach = np.asarray(engagement._opponents({"alive": jnp.asarray([True, True, True])}))
+    # A friendly body is skipped, and so is a dead one.
+    assert reach.tolist() == [[False, False, True], [False, False, True], [True, True, False]]
+    dead = np.asarray(engagement._opponents({"alive": jnp.asarray([True, True, False])}))
+    assert not dead[:, 2].any()
+    assert dead[2].tolist() == [True, True, False]

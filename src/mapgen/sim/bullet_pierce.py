@@ -6,8 +6,8 @@ round carries a penetration value ``P`` that starts at 0. At a hit:
 1. The power left is the ammo's ``PenetrationPower`` curve at the distance of the hit, minus ``P``. At 0 or less
    the round stops before it damages the body.
 2. The damage of the hit is scaled by the ammo's ``PenetrationDamage`` curve read at ``P`` (1 for no curve).
-3. The use is the cost of a body (`BODY_COST`) times its thickness (`BODY_THICKNESS`). A use above the power left
-   stops the round after this hit. Otherwise ``P`` grows by the use and the round goes on.
+3. The use is the cost of a body (`BODY_COST`) times its thickness (`BODY_THICKNESS`). ``P`` grows by the use. A use
+   above the power left leaves no power for the bodies further on, so the round stops after this hit.
 
 A body that the round misses changes nothing. The armour loss is 0 in both theaters, so armour adds nothing to
 ``P``. The cost of flesh is the TUG 3.9 value (the stock value is not read) and the thickness of a body is an
@@ -97,8 +97,9 @@ def chain_factors(
         left = interp(at, power_x, power_y) - used
         passes = hits & (left > 0.0)
         factor = jnp.where(passes, interp(used, scale_x, scale_y), 0.0)
-        # A round that cannot pay for a body takes it and stops: `used` then passes every power further on, because
-        # the use is added to it and the curve of power never rises.
+        # A body with power left takes its damage and adds its use to `used`. When the use is above the power left,
+        # `used` ends above the power of every body further on (the power curve never rises), so the round stops
+        # there: the stop needs no test of its own.
         return jnp.where(passes, used + cost * thickness, used), factor
 
     start = jnp.zeros(distance.shape[0], jnp.float32)
