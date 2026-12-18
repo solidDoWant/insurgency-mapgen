@@ -929,7 +929,7 @@ rows:
   - id: w45.throw_flight
     rule: "A thrown grenade flies a ballistic arc and stops at its first contact."
     source: placeholder
-    value: "theater throw speed, roll speeds and fuse, and the map gravity. Bounce and roll after a touch are not measured."
+    value: "theater throw speed, roll speeds and fuse, and the map gravity. Throw speed 1000 (prone 620) and roll speeds 425 and 250 (prone 350 and 200) are read from the owner's theater. Bounce and roll after a touch are not in the files: they come from the grenade models' physics."
     implemented_at: [mapgen.sim.grenadeenv.throw, mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: unguarded
@@ -973,10 +973,10 @@ rows:
     owner: "#50: signed as a model choice"
   - id: w49.smoke_grenade
     rule: "A smoke grenade makes a cloud at eye height above the target area for a fixed time."
-    source: placeholder
-    value: "18 s (the smoke time of the `gg2_bot_smoke_suppress` plugin, not read from the game) and 256 units radius (an estimate). Captures show dense smoke for about 20 s and gone by about 27 s."
+    source: engine
+    value: "60 s life, 270 units radius and a 5 s fade. These are the built-in values of the server library. The game uses them because the theater leaves the smoke keys unset. See `static_reads` in `tests/fixtures/engine_golden.json`."
     implemented_at: [mapgen.sim.explosive_use.DEFAULT_SMOKE_SECONDS]
-    engine_check: none
+    engine_check: tests/sim/test_engine_static_reads.py::test_a_smoke_grenade_blocks_sight_for_the_read_life_and_not_after
     parity_case: none
     used_by: [level1]
     owner: "#4025"
@@ -1037,7 +1037,7 @@ rows:
   - id: w56.cache_by_explosive
     rule: "An attacker's launcher round that stops on the active cache destroys it at once."
     source: placeholder
-    value: "no cache health. Frags, fire and C4 do nothing. The game's `ins_cache_health` is pending a measurement."
+    value: "no cache health. Frags, fire and C4 do nothing. The game's `ins_cache_health` is 200. This is the library default and the measured `cache_health`. The measured `cache.attacker.*` values give the damage of each explosive. The simulator does not play health."
     implemented_at: [mapgen.sim.explosive_use.Explosives]
     engine_check: none
     parity_case: unguarded
@@ -1055,7 +1055,7 @@ rows:
   - id: w57.suppression_from_blasts
     rule: "Explosions, flashbangs and passing rockets raise suppression. Suppression changes bot aim."
     source: not_modelled
-    value: "no such source of suppression."
+    value: "no such source of suppression. The game does add it: a blast raises the suppression of each player it reaches by 100 with a hold time of 0 (static read, `suppression.blast.*` in `static_reads`). The simulator change is not made."
     implemented_at: []
     engine_check: none
     parity_case: none
@@ -1172,7 +1172,7 @@ rows:
   - id: armour.blasts
     rule: "Armour can change damage from a blast."
     source: not_modelled
-    value: "what the game does is not recorded. Armour applies to bullets only."
+    value: "the game applies no armour factor to blasts: the gear hit-group factor is read only on the bullet trace path (static read, `armour.applies_to_blasts`). Armour applies to bullets only, as in the game."
     implemented_at: []
     engine_check: none
     parity_case: none

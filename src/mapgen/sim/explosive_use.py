@@ -47,9 +47,9 @@ Rules, for each command at its tick (ticks count from 1, as `Batch.tick` does):
 
 Parameters the theater does not hold, each with its default and where it comes from:
 
-* `smoke_seconds` (18 s): the smoke time of the `gg2_bot_smoke_suppress` server plugin. It is not a value
-  read from the game; a measurement in the game replaces it.
-* `smoke_radius` (256 units): an estimate of the cloud of a stock smoke grenade, pending a measurement.
+* `smoke_seconds` (60 s) and `smoke_radius` (270 units): the built-in life and radius of the smoke that the server
+  adds to its sight blockers when the theater leaves the smoke keys unset, as the owner's theater does
+  (`static_reads` of `tests/fixtures/engine_golden.json` names the library offsets).
 * `launcher_range` (4096 units): the simulator's sight range (`mapgen.sim.map.MAX_RANGE`). The simulator
   sees no cache further away, so a longer range would change nothing.
 """
@@ -98,8 +98,8 @@ DEFAULT_DEFINITIONS: Final = {
     "fire": "grenade_molotov",
     "incendiary": "grenade_anm14",
 }
-DEFAULT_SMOKE_SECONDS: Final = 18.0
-DEFAULT_SMOKE_RADIUS: Final = 256.0
+DEFAULT_SMOKE_SECONDS: Final = 60.0
+DEFAULT_SMOKE_RADIUS: Final = 270.0
 DEFAULT_LAUNCHER_RANGE: Final = float(MAX_RANGE)
 # Height of a standing player's eye over the surface its sight starts from.
 EYE_HEIGHT: Final = 64.0
