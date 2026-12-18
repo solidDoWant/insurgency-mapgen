@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from mapgen.sim import jaxmotor
+from mapgen.sim import guns, jaxdrops, jaxmotor
 from tests.sim.test_crouch import DT as CROUCH_DT
 from tests.sim.test_crouch import _eye_after
 from tests.sim.test_lean import _leaning
@@ -60,3 +60,18 @@ def test_a_sprint_slides_from_the_measured_least_sprint_and_not_from_a_shorter_o
 
     assert slid(shortest)
     assert not slid(1.2)
+
+
+@pytest.mark.parametrize("weapon", ["weapon_m590", "weapon_m40a1"])
+def test_a_round_by_round_gun_loads_in_the_measured_seconds(weapon: str) -> None:
+    gun = guns.MEASURED[weapon]
+    assert gun.first_round == pytest.approx(float(VALUES[f"round_by_round.{weapon}.first_round_seconds"]), abs=0.05)
+    assert gun.per_round == pytest.approx(float(VALUES[f"round_by_round.{weapon}.round_seconds"]), abs=0.016)
+    assert gun.per_round == pytest.approx(float(VALUES[f"reload_round.{weapon}.seconds"]), abs=0.016)
+
+
+def test_a_pickup_reaches_the_measured_distance_and_takes_the_measured_time() -> None:
+    name = "pickup.weapon_m4a1.weapon_m4a1"
+    assert float(VALUES[f"{name}.longest_picked"]) == jaxdrops.PICKUP_RANGE
+    assert float(VALUES[f"{name}.shortest_missed"]) == jaxdrops.PICKUP_REACH
+    assert pytest.approx(float(VALUES[f"{name}.seconds"]), abs=0.016) == jaxdrops.PICKUP_SECONDS
