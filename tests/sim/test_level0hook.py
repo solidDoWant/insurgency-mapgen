@@ -20,7 +20,15 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.hullfield import GRAVITY, PAD, HullField, build_field
 from mapgen.sim.jaxbullets import BulletHits
-from mapgen.sim.jaxmotor import CROUCH_SECONDS, LEAN_RIGHT, PEEK, IntentArrays, idle_intents
+from mapgen.sim.jaxmotor import (
+    CROUCH_EYE_HEIGHT,
+    CROUCH_SECONDS,
+    LEAN_RIGHT,
+    PEEK,
+    STAND_EYE_HEIGHT,
+    IntentArrays,
+    idle_intents,
+)
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.level0hook import (
     LEARNED_ACTION,
@@ -490,6 +498,28 @@ def test_level0s_stance_goes_into_the_batch_and_back_into_its_input() -> None:
     assert _read_crouched(low)[alive].all()
     standing = _play(Level0Plug(scripted_level0), ticks=2)
     assert not np.asarray(standing.batch.state["crouched"])[:, :learners].any()
+
+
+def test_the_batch_sees_from_the_eye_the_motor_lowered() -> None:
+    low = Level1Env(
+        _region_map(),
+        _config(1, opponents="shooting", bullet_damage=True),
+        3,
+        explosive_tables=_tables(),
+        level0=Level0Plug(_crouches, None, jnp.bool_(False), switches=Level0Switches(crouch=True)),
+        hull_field=_fixture_field(),
+    )
+    for _ in range(math.ceil(CROUCH_SECONDS / TICK) + 1):
+        low.step(no_action_batch(low))
+    learners = low.learners
+    alive = np.asarray(low.batch.alive)[:, :learners]
+    assert alive.any()
+    # The batch's sight looks from where the hook says each eye is: the learners' crouched eyes, the others' standing.
+    offset = np.asarray(low.batch.state["eye_offset"])
+    assert offset[:, :learners, 2][alive] == pytest.approx(CROUCH_EYE_HEIGHT)
+    assert offset[:, learners:, 2] == pytest.approx(STAND_EYE_HEIGHT)
+    standing = _play(Level0Plug(scripted_level0), ticks=2)
+    assert np.asarray(standing.batch.state["eye_offset"])[:, :learners, 2] == pytest.approx(STAND_EYE_HEIGHT)
 
 
 def _turned_off_target(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:

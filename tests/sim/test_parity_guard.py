@@ -225,6 +225,11 @@ def _lean_crouched(level: str) -> float:
     return world.lean_level0(True) if level == "level0" else world.lean_level1(True)
 
 
+def _sight(level: str) -> float:
+    source = _yard("plain")
+    return {"level0": world.sight_level0, "level1": world.sight_level1, "level2": world.sight_level2}[level](source)
+
+
 # Each rule: what is measured in a world, and how far two worlds may differ (in the unit of the measure).
 RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "flat_walk_distance": (_flat_walk, 1.0),
@@ -246,6 +251,7 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "ammo_count_after_reload": (_count_after_reload, 0.0),
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
+    "sight": (_sight, 0.0),
 }
 # Level 2's bots fire and reload by their scripted skills, not on an order to hold the trigger, so the gun rules are
 # played in level 0 and level 1 only.

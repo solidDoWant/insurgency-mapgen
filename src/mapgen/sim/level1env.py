@@ -159,6 +159,7 @@ from mapgen.sim.settings import (
     PositionNoise,
     sample_settings,
 )
+from mapgen.sim.sight import region_table
 from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.skillknobs import DEFAULT_TEAM_SKILLS, TeamSkills
@@ -1174,6 +1175,7 @@ class Level1Env:
         record_blast_damage: bool = False,
         hull_field: HullField | None = None,
         rays: int = 0,
+        region: Region | None = None,
     ) -> None:
         """`level0` plays the learners through the motor (see the module); without it `commands` (by default
         `scripted_commands`) turns their intents into the batch's orders. `play_seed` replaces the seed of what
@@ -1181,7 +1183,8 @@ class Level1Env:
         `seed` still decides the starts. Two envs with the same `seed` and `episode` and different `play_seed` begin
         from the same starts. `record_blast_damage` makes the explosives hook keep the damage of each blast, for the
         exam's blast tally (`mapgen.sim.level1blast`). `rays` is the size of the ray ring a level 0 reads, cast on
-        `hull_field` (the region's; without one the ring reads open space)."""
+        `hull_field` (the region's; without one the ring reads open space). Sight is level 0's
+        (`mapgen.sim.sight`): the coarse table of `region` when given, and the eye line in `hull_field`."""
         features = config.stage.features
         if not sim_map.areas:
             raise Level1EnvError(f"map {sim_map.map_name!r} has no areas")
@@ -1370,6 +1373,8 @@ class Level1Env:
             start_separation=MIN_START_SEPARATION,
             # Maps of other sizes in the same buckets share the compiled ticks and can be stepped together.
             bucket=next_power_of_two,
+            sight_table=None if region is None else region_table(region, [a.id for a in self.sim_map.areas]),
+            hull_field=hull_field,
         )
         if play_seed is not None:
             self.batch.keys = round_keys(play_seed, first_round, config.rounds)
@@ -3305,6 +3310,7 @@ def level1_envs(
                 level0=level0,
                 rays=rays,
                 hull_field=region_hull_field(r, source) if level0 is not None else None,
+                region=r,
             )
         )
     return envs

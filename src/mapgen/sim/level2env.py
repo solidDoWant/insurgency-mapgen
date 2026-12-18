@@ -1115,6 +1115,10 @@ class Level2Env:
             hooks=(self._motor(hull_field), *self._explosive_hooks(explosive_tables, len(agents)), engage, self.rules),
             ends_on_arrival=False,
             pair_sight=config.contract,
+            # Level 2 plays whole maps, which carry no cast grid: with a hull field the eye line in it is the wall
+            # test, and without one the map's ray matrix is.
+            hull_field=hull_field,
+            coarse_sight=hull_field is None,
         )
         self._keys = jax.random.split(jax.random.key(seed), config.rounds)
         self._decisions = 0

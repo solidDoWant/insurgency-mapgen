@@ -69,6 +69,7 @@ from mapgen.sim import (
     target_styles,
     weightmotion,
 )
+from mapgen.sim import sight as sightrule
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT, LEVEL0_STAGE, TACTIC_TERMS, TERRAIN_KINDS
 from mapgen.sim.features import CurriculumStage
@@ -1236,11 +1237,7 @@ def seen_from(state: Level0State, target_area: jax.Array, point: jax.Array) -> j
     The point picks the grid point of its nearest area that is nearest to it, so a player behind cover in a
     large area is not seen as the whole area is."""
     area = area_of(state, point)
-    x0, y0, x1, y1 = state.bounds[state.map_id, area]
-    last = SIGHT_GRID - 1
-    ix = jnp.clip(jnp.round((point[0] - x0) / jnp.maximum(x1 - x0, 1e-3) * last), 0, last).astype(jnp.int32)
-    iy = jnp.clip(jnp.round((point[1] - y0) / jnp.maximum(y1 - y0, 1e-3) * last), 0, last).astype(jnp.int32)
-    return jnp.asarray(state.sight[state.map_id, target_area, area, ix, iy])
+    return sightrule.grid_seen(state.sight[state.map_id], state.bounds[state.map_id], target_area, area, point)
 
 
 def area_of(state: Level0State, point: jax.Array) -> jax.Array:
@@ -1581,7 +1578,7 @@ def eye_height(motor: MotorState) -> jax.Array:
 def sight_clear(grid: tuple[Any, ...], from_eye: jax.Array, to_eye: jax.Array) -> jax.Array:
     """Whether the line between two eyes stays in open space of the hull field `grid`: a bot that crouches
     behind low cover is hidden from an eye that sees over it standing."""
-    return hullfield.hull_sight(grid, from_eye, to_eye)
+    return sightrule.eye_line_clear(grid, from_eye, to_eye)
 
 
 # The peek's line is snapped to this many directions in half a turn. A primitive restarts when its point changes,
@@ -1617,12 +1614,14 @@ def _in_sight(state: Level0State) -> jax.Array:
     by_area = seen_from(state, area_of(state, learner), target)
     # The area table is coarser than the walls: the eye line must also stay in open space of the hull field.
     up = jnp.array([0.0, 0.0, 1.0])
-    clear = sight_clear(
+    seen = sightrule.sees(
+        by_area,
         (state.hull_heights, None, state.hull_origin, state.map_id),
         learner + up * eye_height(mine),
         target + up * EYE_HEIGHT,
+        state.has_hull,
     )
-    result: jax.Array = state.has_target & by_area & (clear | ~state.has_hull)
+    result: jax.Array = state.has_target & seen
     return result
 
 
