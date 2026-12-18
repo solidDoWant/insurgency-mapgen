@@ -935,15 +935,24 @@ rows:
     parity_case: unguarded
     used_by: [level0, level1]
     owner: "#4025, #4030, #3929"
+  - id: w45.impact_explosives
+    rule: "If the theater gives an explosive a fuse, the fuse sets it off. If the theater gives it no fuse, it goes off at its first contact."
+    source: engine
+    value: "the theater fuse is 0 for the molotov and the two launcher grenades, and 1.8 to 4 s for the others. The level-0 throw model reads the fuse and sets off a fuseless explosive where it first touches."
+    implemented_at: [mapgen.sim.grenadeenv.IMPACT]
+    engine_check: tests/sim/test_grenade_impact.py::test_a_molotov_thrown_at_a_wall_goes_off_where_it_hits
+    parity_case: none
+    used_by: [level0]
+    owner: "#4030"
   - id: w45.grenade_bounce
     rule: "A grenade bounces and rolls after it touches something, and a bank throw uses it."
-    source: not_modelled
-    value: "the grenade stops at first contact."
+    source: placeholder
+    value: "the grenade stops at first contact. The physics library has no symbols. A read of its files cannot say how two surfaces combine their elasticity. It cannot say whether the frag and smoke add a bounce, or whether the model damping is a drag in flight. An in-game recording is asked for."
     implemented_at: []
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1]
-    owner: "#4025"
+    owner: "#4025, #4051"
   - id: w46.release_and_fuse
     rule: "A grenade leaves the hand a measured time after the press, and the fuse starts at a measured time. Cooking shortens the flight."
     source: measured
