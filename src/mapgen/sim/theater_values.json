@@ -1251,6 +1251,314 @@
     },
     {
       "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_asphalt",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_asphalt",
+        "state": "set",
+        "value": 18
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_brick",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_brick",
+        "state": "set",
+        "value": 50
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_cardboard",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_cardboard",
+        "state": "set",
+        "value": 5
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_carpet",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_carpet",
+        "state": "set",
+        "value": 15
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_computer",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_computer",
+        "state": "set",
+        "value": 20
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_concrete",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_concrete",
+        "state": "set",
+        "value": 50
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_dirt",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_dirt",
+        "state": "set",
+        "value": 40
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_flesh",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_flesh",
+        "state": "set",
+        "value": 35
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_foliage",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_foliage",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_glass",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_glass",
+        "state": "set",
+        "value": 2
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_grass",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_grass",
+        "state": "set",
+        "value": 60
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_metal",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_metal",
+        "state": "set",
+        "value": 60
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_plaster",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_plaster",
+        "state": "set",
+        "value": 50
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_plastic",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_plastic",
+        "state": "set",
+        "value": 10
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_rock",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_rock",
+        "state": "set",
+        "value": 60
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_rubber",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_rubber",
+        "state": "set",
+        "value": 8
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_sand",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_sand",
+        "state": "set",
+        "value": 60
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_sheetrock",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_sheetrock",
+        "state": "set",
+        "value": 5
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_slosh",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_slosh",
+        "state": "set",
+        "value": 12
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_tile",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_tile",
+        "state": "set",
+        "value": 13
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_vent",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_vent",
+        "state": "set",
+        "value": 8
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/bulletpenetrationpower/char_tex_wood",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/bulletpenetrationpower/char_tex_wood",
+        "state": "set",
+        "value": 30
+      }
+    },
+    {
+      "definition": "player_settings",
       "key": "damage/damagehitgroups/hitgroup_chest",
       "section": "player",
       "stock": {
@@ -1366,6 +1674,34 @@
         "key": "player_settings/damage/damagehitgroups/hitgroup_stomach",
         "state": "set",
         "value": 2.5
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/default_penetration_power",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/default_penetration_power",
+        "state": "set",
+        "value": 10
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/max_penetration_distance",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/max_penetration_distance",
+        "state": "set",
+        "value": 300
       }
     },
     {
@@ -1783,8 +2119,12 @@
     {
       "definition": "ins_heavy_armor",
       "engine_default": {
-        "known": false,
-        "reason": "not looked up in the server library"
+        "known": true,
+        "note": "Clear sets the loss to 0, so armour without the key adds nothing to the penetration value.",
+        "offset": "0x2c735f",
+        "read": true,
+        "symbol": "gearDefinition_t::Clear()",
+        "value": 0
       },
       "key": "penetration_power_loss",
       "section": "player_gear",
@@ -1794,6 +2134,26 @@
       },
       "tug": {
         "key": "player_gear/ins_heavy_armor/penetration_power_loss",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "ins_heavy_armor",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets it to 0. The cost per inch of a body hit is the larger of this and the cost of the surface.",
+        "offset": "0x2c7355",
+        "read": true,
+        "symbol": "gearDefinition_t::Clear()",
+        "value": 0
+      },
+      "key": "penetration_power_required",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_gear/ins_heavy_armor/penetration_power_required",
         "state": "unset"
       }
     },
@@ -1919,8 +2279,12 @@
     {
       "definition": "ins_light_armor",
       "engine_default": {
-        "known": false,
-        "reason": "not looked up in the server library"
+        "known": true,
+        "note": "Clear sets the loss to 0, so armour without the key adds nothing to the penetration value.",
+        "offset": "0x2c735f",
+        "read": true,
+        "symbol": "gearDefinition_t::Clear()",
+        "value": 0
       },
       "key": "penetration_power_loss",
       "section": "player_gear",
@@ -1930,6 +2294,26 @@
       },
       "tug": {
         "key": "player_gear/ins_light_armor/penetration_power_loss",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "ins_light_armor",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets it to 0. The cost per inch of a body hit is the larger of this and the cost of the surface.",
+        "offset": "0x2c7355",
+        "read": true,
+        "symbol": "gearDefinition_t::Clear()",
+        "value": 0
+      },
+      "key": "penetration_power_required",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_gear/ins_light_armor/penetration_power_required",
         "state": "unset"
       }
     },
@@ -2055,8 +2439,12 @@
     {
       "definition": "sec_heavy_armor",
       "engine_default": {
-        "known": false,
-        "reason": "not looked up in the server library"
+        "known": true,
+        "note": "Clear sets the loss to 0, so armour without the key adds nothing to the penetration value.",
+        "offset": "0x2c735f",
+        "read": true,
+        "symbol": "gearDefinition_t::Clear()",
+        "value": 0
       },
       "key": "penetration_power_loss",
       "section": "player_gear",
@@ -2066,6 +2454,26 @@
       },
       "tug": {
         "key": "player_gear/sec_heavy_armor/penetration_power_loss",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "sec_heavy_armor",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets it to 0. The cost per inch of a body hit is the larger of this and the cost of the surface.",
+        "offset": "0x2c7355",
+        "read": true,
+        "symbol": "gearDefinition_t::Clear()",
+        "value": 0
+      },
+      "key": "penetration_power_required",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_gear/sec_heavy_armor/penetration_power_required",
         "state": "unset"
       }
     },
@@ -2191,8 +2599,12 @@
     {
       "definition": "sec_light_armor",
       "engine_default": {
-        "known": false,
-        "reason": "not looked up in the server library"
+        "known": true,
+        "note": "Clear sets the loss to 0, so armour without the key adds nothing to the penetration value.",
+        "offset": "0x2c735f",
+        "read": true,
+        "symbol": "gearDefinition_t::Clear()",
+        "value": 0
       },
       "key": "penetration_power_loss",
       "section": "player_gear",
@@ -2202,6 +2614,26 @@
       },
       "tug": {
         "key": "player_gear/sec_light_armor/penetration_power_loss",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "sec_light_armor",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets it to 0. The cost per inch of a body hit is the larger of this and the cost of the surface.",
+        "offset": "0x2c7355",
+        "read": true,
+        "symbol": "gearDefinition_t::Clear()",
+        "value": 0
+      },
+      "key": "penetration_power_required",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_gear/sec_light_armor/penetration_power_required",
         "state": "unset"
       }
     },
@@ -2306,8 +2738,12 @@
     {
       "definition": "sec_medic_heavy_armor",
       "engine_default": {
-        "known": false,
-        "reason": "not looked up in the server library"
+        "known": true,
+        "note": "Clear sets the loss to 0, so armour without the key adds nothing to the penetration value.",
+        "offset": "0x2c735f",
+        "read": true,
+        "symbol": "gearDefinition_t::Clear()",
+        "value": 0
       },
       "key": "penetration_power_loss",
       "section": "player_gear",
@@ -2316,6 +2752,26 @@
       },
       "tug": {
         "key": "player_gear/sec_medic_heavy_armor/penetration_power_loss",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "sec_medic_heavy_armor",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets it to 0. The cost per inch of a body hit is the larger of this and the cost of the surface.",
+        "offset": "0x2c7355",
+        "read": true,
+        "symbol": "gearDefinition_t::Clear()",
+        "value": 0
+      },
+      "key": "penetration_power_required",
+      "section": "player_gear",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_gear/sec_medic_heavy_armor/penetration_power_required",
         "state": "unset"
       }
     },

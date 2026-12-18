@@ -62,6 +62,7 @@ docs/dev/
   build-gateway.md         The HTTP interface of the build service: requests, answers and limits.
   sim-policy.md            The policy interface that the simulator and the puppet players share.
   puppet-protocol.md       The HTTP protocol between the puppet plugin and the brain.
+  bullet-penetration.md    The engine's bullet penetration rule and its numbers (read from the server library).
   engine-check.md          The engine check: the golden values, the report and how to change a value.
   sim-core.md              The simulator core: rounds, movement, sight and the result JSON.
   sim-dashboard.md         The static training dashboard page written from a run folder.

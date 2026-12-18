@@ -127,6 +127,28 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | explosives | `rocket_rpg7` | `detonatedamageradius` | 1000 | 1000 |  |
 | explosives | `rocket_rpg7` | `detonatepenetrationradius` | 200 | 200 |  |
 | explosives | `rocket_rpg7` | `rocketstartspeed` | 200 | 200 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_asphalt` | not read | 18 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_brick` | not read | 50 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_cardboard` | not read | 5 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_carpet` | not read | 15 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_computer` | not read | 20 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_concrete` | not read | 50 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_dirt` | not read | 40 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_flesh` | not read | 35 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_foliage` | not read | 30 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_glass` | not read | 2 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_grass` | not read | 60 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_metal` | not read | 60 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_plaster` | not read | 50 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_plastic` | not read | 10 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_rock` | not read | 60 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_rubber` | not read | 8 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_sand` | not read | 60 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_sheetrock` | not read | 5 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_slosh` | not read | 12 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_tile` | not read | 13 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_vent` | not read | 8 |  |
+| player | `player_settings` | `damage/bulletpenetrationpower/char_tex_wood` | not read | 30 |  |
 | player | `player_settings` | `damage/damagehitgroups/hitgroup_chest` | 3 | 3 |  |
 | player | `player_settings` | `damage/damagehitgroups/hitgroup_head` | 3 | 3 |  |
 | player | `player_settings` | `damage/damagehitgroups/hitgroup_leftarm` | 1.6 | 1.6 |  |
@@ -134,6 +156,8 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player | `player_settings` | `damage/damagehitgroups/hitgroup_rightarm` | 1.65 | 1.65 |  |
 | player | `player_settings` | `damage/damagehitgroups/hitgroup_rightleg` | 0.75 | 0.75 |  |
 | player | `player_settings` | `damage/damagehitgroups/hitgroup_stomach` | 2.5 | 2.5 |  |
+| player | `player_settings` | `damage/default_penetration_power` | not read | 10 |  |
+| player | `player_settings` | `damage/max_penetration_distance` | not read | 300 |  |
 | player | `player_settings` | `health` | unset | unset | not read (`CINSPlayer::SharedSpawn()` at `0x295af3`) |
 | player | `player_settings` | `speed/frac_back_move` | 0.65 | 0.65 |  |
 | player | `player_settings` | `speed/frac_side_move` | 0.6 | 0.6 |  |
@@ -158,7 +182,8 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | 1 | 1 |  |
 | player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | 1 | 1 |  |
 | player_gear | `ins_heavy_armor` | `damagehitgroups/hitgroup_stomach` | 0.1 | 0.1 |  |
-| player_gear | `ins_heavy_armor` | `penetration_power_loss` | unset | unset | unknown: not looked up in the server library |
+| player_gear | `ins_heavy_armor` | `penetration_power_loss` | unset | unset | 0 (`gearDefinition_t::Clear()` at `0x2c735f`) |
+| player_gear | `ins_heavy_armor` | `penetration_power_required` | not read | unset | 0 (`gearDefinition_t::Clear()` at `0x2c7355`) |
 | player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_chest` | 0.4 | 0.4 |  |
 | player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_head` | 1 | 1 |  |
 | player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_leftarm` | 1 | 1 |  |
@@ -166,7 +191,8 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_rightarm` | 1 | 1 |  |
 | player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_rightleg` | 1 | 1 |  |
 | player_gear | `ins_light_armor` | `damagehitgroups/hitgroup_stomach` | 0.4 | 0.4 |  |
-| player_gear | `ins_light_armor` | `penetration_power_loss` | unset | unset | unknown: not looked up in the server library |
+| player_gear | `ins_light_armor` | `penetration_power_loss` | unset | unset | 0 (`gearDefinition_t::Clear()` at `0x2c735f`) |
+| player_gear | `ins_light_armor` | `penetration_power_required` | not read | unset | 0 (`gearDefinition_t::Clear()` at `0x2c7355`) |
 | player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_chest` | 0.1 | 0.1 |  |
 | player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_head` | 1 | 1 |  |
 | player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | 1 | 1 |  |
@@ -174,7 +200,8 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | 1 | 1 |  |
 | player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | 1 | 1 |  |
 | player_gear | `sec_heavy_armor` | `damagehitgroups/hitgroup_stomach` | 0.1 | 0.1 |  |
-| player_gear | `sec_heavy_armor` | `penetration_power_loss` | unset | unset | unknown: not looked up in the server library |
+| player_gear | `sec_heavy_armor` | `penetration_power_loss` | unset | unset | 0 (`gearDefinition_t::Clear()` at `0x2c735f`) |
+| player_gear | `sec_heavy_armor` | `penetration_power_required` | not read | unset | 0 (`gearDefinition_t::Clear()` at `0x2c7355`) |
 | player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_chest` | 0.4 | 0.4 |  |
 | player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_head` | 1 | 1 |  |
 | player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_leftarm` | 1 | 1 |  |
@@ -182,7 +209,8 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_rightarm` | 1 | 1 |  |
 | player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_rightleg` | 1 | 1 |  |
 | player_gear | `sec_light_armor` | `damagehitgroups/hitgroup_stomach` | 0.4 | 0.4 |  |
-| player_gear | `sec_light_armor` | `penetration_power_loss` | unset | unset | unknown: not looked up in the server library |
+| player_gear | `sec_light_armor` | `penetration_power_loss` | unset | unset | 0 (`gearDefinition_t::Clear()` at `0x2c735f`) |
+| player_gear | `sec_light_armor` | `penetration_power_required` | not read | unset | 0 (`gearDefinition_t::Clear()` at `0x2c7355`) |
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_chest` | no definition | 0.1 |  |
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_head` | no definition | 1 |  |
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_leftarm` | no definition | 1 |  |
@@ -190,7 +218,8 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_rightarm` | no definition | 1 |  |
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_rightleg` | no definition | 1 |  |
 | player_gear | `sec_medic_heavy_armor` | `damagehitgroups/hitgroup_stomach` | no definition | 0.1 |  |
-| player_gear | `sec_medic_heavy_armor` | `penetration_power_loss` | no definition | unset | unknown: not looked up in the server library |
+| player_gear | `sec_medic_heavy_armor` | `penetration_power_loss` | no definition | unset | 0 (`gearDefinition_t::Clear()` at `0x2c735f`) |
+| player_gear | `sec_medic_heavy_armor` | `penetration_power_required` | not read | unset | 0 (`gearDefinition_t::Clear()` at `0x2c7355`) |
 | weapon_ammo | `weapon_acr` | `carry` | no definition | 12 (`556_stanag`) |  |
 | weapon_ammo | `weapon_acr` | `damage/10` | no definition | 110 (`556_stanag`) |  |
 | weapon_ammo | `weapon_acr` | `damage/12000` | no definition | 46 (`556_stanag`) |  |
