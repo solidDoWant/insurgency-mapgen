@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import (
     JaxBatch,
     JaxCheckpointRules,

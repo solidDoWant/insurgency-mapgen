@@ -6,7 +6,8 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, turning
-from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import ExplosiveFeatures, Explosives
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import new_batch

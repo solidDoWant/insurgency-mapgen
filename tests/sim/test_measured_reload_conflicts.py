@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import pytest
 
 from mapgen.sim import level0guns, level0order
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS, Gun
 from mapgen.sim.jaxguns import NONE, gun_tick
 from mapgen.sim.level0hook import Level0Carry, level0_carry, under_order_rules

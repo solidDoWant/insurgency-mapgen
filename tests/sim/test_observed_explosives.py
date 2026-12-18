@@ -10,7 +10,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import KINDS, ExplosiveFeatures
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, JaxTeam
 from mapgen.sim.jaxexplosives import JaxExplosives

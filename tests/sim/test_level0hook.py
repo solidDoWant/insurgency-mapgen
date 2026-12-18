@@ -16,7 +16,7 @@ import pytest
 
 from mapgen.geometry.collision import load_collision_mesh
 from mapgen.sim import level0env
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.hullfield import GRAVITY, PAD, HullField, build_field
 from mapgen.sim.jaxbullets import BulletHits

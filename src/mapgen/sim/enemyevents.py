@@ -23,7 +23,7 @@ from typing import Any, Final
 
 import numpy as np
 
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.teamchannels import CHANNELS
 
 # The first entry of the random stream of every tracker's draws; no other stream of the simulator starts with it.

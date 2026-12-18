@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.jaxbatch import JaxBatch
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map

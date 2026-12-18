@@ -29,9 +29,10 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.aimed_zoom import DEFAULT_FOV, zoom_factor
 from mapgen.sim.armour import HIT_GROUPS, group_factor
-from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.constants import TICK
 from mapgen.sim.engagement import DEFAULT_PARAMS as ENGAGEMENT_DEFAULTS
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, run_together
 from mapgen.sim.jaxresupply import JaxResupply

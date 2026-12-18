@@ -11,7 +11,7 @@ import jax
 import numpy as np
 import pytest
 
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level1env import Level1Env, scripted_commands

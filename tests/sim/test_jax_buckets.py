@@ -9,7 +9,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, next_power_of_two
 from mapgen.sim.jaxstock import FIT_PARAMETERS, fit_inputs, stock_policies
 from mapgen.sim.map import SimMap

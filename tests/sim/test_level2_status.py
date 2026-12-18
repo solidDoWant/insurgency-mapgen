@@ -14,7 +14,7 @@ import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, level2env
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import GONE_OFF, SMOKE, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage

@@ -66,7 +66,7 @@ from mapgen.model.botlog import BotLogError, parse_log, read_log
 from mapgen.sim import kits
 from mapgen.sim.aot import Program, compile_all
 from mapgen.sim.calibration_inputs import inputs_block, summary_inputs
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import (
     clear_loop_cache,
     hold_map_tables,

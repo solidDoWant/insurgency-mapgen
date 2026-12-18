@@ -49,11 +49,12 @@ import numpy as np
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import firesight, kit_values, weapon_stats
 from mapgen.sim import grenadeperception as grenades
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.areafeatures import FEATURES, Situation, area_features
 from mapgen.sim.armour import HIT_GROUPS, group_factor
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.concealment import cover_volumes, depth_through
-from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1_1V1
 from mapgen.sim.enemyevents import EnemyEvents
 from mapgen.sim.explosive_use import (

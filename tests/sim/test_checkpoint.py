@@ -10,8 +10,10 @@ from typing import Any
 import numpy as np
 import pytest
 
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.checkpoint import CheckpointRules, capture_seconds
-from mapgen.sim.core import TICK, AgentSpec, Batch, TickHook
+from mapgen.sim.constants import TICK
+from mapgen.sim.core import Batch, TickHook
 from mapgen.sim.engagement import Engagement
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
 from mapgen.sim.settings import OWNER_SERVER, ROUND_SERVER, GameSettings, SettingsError, profile

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.screen import load_sim_map

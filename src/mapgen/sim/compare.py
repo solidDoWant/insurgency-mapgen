@@ -38,7 +38,7 @@ from mapgen.sim.calibrate import (
     load_inputs,
     unpack,
 )
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.jaxplay import MAX_KILLS, KillLog, SampleLog, play, ray_map
 from mapgen.sim.jaxstock import stock_policies
 from mapgen.stats import quantile

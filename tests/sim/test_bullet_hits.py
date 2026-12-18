@@ -10,7 +10,8 @@ import pytest
 from mapgen.sim import bullet_damage as bd
 from mapgen.sim import bullet_hits as bh
 from mapgen.sim import theater_values as tv
-from mapgen.sim.core import AgentSpec, Batch
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.core import Batch
 from mapgen.sim.engagement import Engagement
 from mapgen.sim.guns import GUNS, TUG_TIMES
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement

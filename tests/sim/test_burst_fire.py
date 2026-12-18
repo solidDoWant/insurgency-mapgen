@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0draw, level0guns, level0loadout, level0weapons, trainer, weapon_stats
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.guns import Gun, table_row
 from mapgen.sim.level0env import Level0Config, reset, scripted_policy, step
 

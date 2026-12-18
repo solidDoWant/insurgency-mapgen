@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
 from mapgen.sim.policy import TeamObservations, TeamOrders

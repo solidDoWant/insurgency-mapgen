@@ -11,7 +11,8 @@ import numpy as np
 import pytest
 
 from mapgen.sim import jaxsuppression as sup
-from mapgen.sim.core import TICK, AgentSpec
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxbullets import BulletHits

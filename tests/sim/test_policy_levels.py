@@ -17,9 +17,10 @@ import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.checkpoint import CheckpointRules
 from mapgen.sim.commander import AttackCommander, DefendCommander, FollowRoute, HoldArea, MoveTo, Order
-from mapgen.sim.core import AgentSpec, Batch
+from mapgen.sim.core import Batch
 from mapgen.sim.drive import PolicyDriver
 from mapgen.sim.engagement import Engagement
 from mapgen.sim.map import SimMap, build_sim_map, visibility_matrix

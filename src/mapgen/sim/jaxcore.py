@@ -30,7 +30,10 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import jaxcache
-from mapgen.sim.core import TICK, AgentSpec, Batch, _Geometry
+from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.areageometry import _Geometry
+from mapgen.sim.constants import TICK
+from mapgen.sim.core import Batch
 from mapgen.sim.map import crouch_only
 from mapgen.sim.movement import GAIT_SPEEDS
 from mapgen.sim.sanity import (

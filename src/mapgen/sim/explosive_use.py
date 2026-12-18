@@ -63,7 +63,8 @@ from typing import TYPE_CHECKING, Any, Final
 import numpy as np
 
 from mapgen.sim import limits, settings, turning
-from mapgen.sim.core import TICK, SimCoreError
+from mapgen.sim.agentspec import SimCoreError
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosives import ExplosiveTables, Fact, explosive_facts
 from mapgen.sim.fire import FireValues, area_damage_facts
 from mapgen.sim.fire import fire_values as fire_values_of
@@ -80,7 +81,8 @@ from mapgen.sim.limits import AIM_ERROR_DEG
 from mapgen.sim.map import MAX_RANGE
 
 if TYPE_CHECKING:
-    from mapgen.sim.core import Batch, Bools
+    from mapgen.sim.areageometry import Bools
+    from mapgen.sim.core import Batch
 
 KINDS: Final = ("frag", "smoke", "launcher", "flash")
 FRAG, SMOKE, LAUNCHER, FLASH = 0, 1, 2, 3

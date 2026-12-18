@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from mapgen.analyze.output import dumps
-from mapgen.sim.core import AgentSpec
+from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, agent_squared_distances
 from mapgen.sim.jaxlayered import layered_policies
 from mapgen.sim.jaxmotor import (
@@ -37,8 +37,8 @@ from mapgen.sim.jaxskills import (
     skill_state,
     skills,
 )
-from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_OFFSET
 from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION, RUN_SPEED
+from mapgen.sim.motorconstants import CORNER_RADIUS, PEEK_OFFSET
 from mapgen.sim.policy import TeamObservations
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import ROUND_SERVER

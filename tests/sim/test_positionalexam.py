@@ -17,10 +17,10 @@ from mapgen.analyze.output import dumps
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import level0env, positionalexam, positionalstage, trainer
 from mapgen.sim.jaxmotor import PEEK, IntentArrays
-from mapgen.sim.kinematics import CORNER_RADIUS, PEEK_HOLD, PEEK_OFFSET
 from mapgen.sim.level0env import Level0Config, Observation, Policy
 from mapgen.sim.level0tables import _maps_fingerprint, map_tables
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
+from mapgen.sim.motorconstants import CORNER_RADIUS, PEEK_HOLD, PEEK_OFFSET
 from mapgen.sim.positionalexam import scripted_positional
 from mapgen.sim.regions import RegionSource
 from mapgen.sim.trainer import TrainConfig

@@ -21,7 +21,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import bullet_damage, bullet_hits, jaxsuppression, settings
-from mapgen.sim.core import TICK
+from mapgen.sim.constants import TICK
 from mapgen.sim.jaxmotor import aim_error, aim_noise, aim_pitch_at, aim_spread_at
 from mapgen.sim.limits import AIM_ERROR_DEG
 
