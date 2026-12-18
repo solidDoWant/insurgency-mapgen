@@ -597,6 +597,19 @@ def test_a_remembered_enemy_in_the_dark_has_more_position_error_and_may_be_misse
     assert not np.asarray(_remembered_in_light(noise(0.0, 1.0), 0.0, 1).enemy_in_sight)[:, 0].any()
 
 
+def test_a_remembered_enemy_with_a_lit_flashlight_is_not_hidden_by_the_dark() -> None:
+    probe = _env(MANY, 1)
+    enemy = int(np.flatnonzero(probe.batch.team != LEARNER_TEAM)[0])
+    dark = Darkness(full_light=100.0, per_dark=0.0, miss_dark=1.0)
+
+    def in_sight(glare: Glare) -> bool:
+        noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, darkness=dark, glare=glare)
+        return bool(np.asarray(_remembered_in_light(noise, 0.0, 1).enemy_in_sight)[:, 0].any())
+
+    assert in_sight(Glare(lit=(enemy,), flashlight_light=1.0))
+    assert not in_sight(Glare(lit=(), flashlight_light=1.0))
+
+
 def _struck(env: Level1Env, victim: int, *, offset: tuple[float, float], view_degrees: float, tick_back: int) -> None:
     """Stand in for the explosives hook: a blast `offset` from the learner `victim` struck it `tick_back` ticks ago,
     while its view pointed `view_degrees` (+x is 0, +y is 90)."""

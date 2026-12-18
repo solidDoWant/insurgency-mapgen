@@ -2478,7 +2478,12 @@ class Level1Env:
                 # extra error, and the enemy may be missed on this look.
                 light = np.array([a.light for a in self.batch.sim_map.areas], np.float32)
                 area = np.asarray(self.batch.area_at(jnp.asarray(where, jnp.float32)))
-                share = np.clip(1.0 - light[area] / dark.full_light, 0.0, 1.0)
+                level = light[area]
+                if noise.glare is not None and noise.glare.lit:
+                    # A lit flashlight shows its bearer, as in the seen path.
+                    bearer = np.isin(np.asarray(enemies)[np.asarray(order)], noise.glare.lit)
+                    level = glare_module.lit_light(noise.glare, level, bearer, dark.full_light)
+                share = np.clip(1.0 - level / dark.full_light, 0.0, 1.0)
                 sd = sd + dark.per_dark * share
                 in_sight = in_sight & ~(rng.random(share.shape) < dark.miss_dark * share)
             relative = np.where(known[..., None], relative + sd[..., None] * rng.standard_normal(relative.shape), 0.0)

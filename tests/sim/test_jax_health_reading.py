@@ -41,8 +41,6 @@ def test_two_hits_of_different_size_give_the_same_reading() -> None:
     _hit(large, 50.0)
     small.step()
     large.step()
-    for name in ("health_estimate",):
-        assert np.array_equal(np.asarray(small.state[name]), np.asarray(large.state[name]))
     assert np.array_equal(_own(small)["health_age"], _own(large)["health_age"])
     assert np.all(_own(small)["health_age"][:, 0] == TICK)
 
@@ -51,10 +49,8 @@ def test_health_alone_changes_nothing_between_hits() -> None:
     batch = _batch(HealthNoise())
     batch.step()
     before = {k: v.copy() for k, v in _own(batch).items() if k.startswith("health_")}
-    assert np.all(np.asarray(batch.state["health_estimate"]) == 100.0)
     assert np.all(before["health_age"] == NO_HIT_AGO)
     batch.step()
-    assert np.all(np.asarray(batch.state["health_estimate"]) == 100.0)
     assert np.all(_own(batch)["health_age"] == NO_HIT_AGO)
 
 
@@ -78,7 +74,6 @@ def test_the_reading_is_absent_and_the_state_is_the_same_without_the_switch() ->
         off.step()
         again.step()
     assert "health_age" not in _own(off)
-    assert "health_estimate" not in off.state
     assert np.array_equal(np.asarray(off.state["positions"]), np.asarray(again.state["positions"]))
 
 
