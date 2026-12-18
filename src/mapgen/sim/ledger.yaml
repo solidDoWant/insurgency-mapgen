@@ -1,7 +1,8 @@
 # The mechanics ledger: one row per game rule the simulator plays. The checker is
 # tests/sim/test_ledger.py; the page is docs/dev/mechanics-ledger.md (made by
 # `python -m mapgen.sim.ledger`). Sources: theater, engine, measured, human_trace, derived,
-# model_choice, placeholder, not_modelled.
+# model_choice, placeholder, not_modelled. `parity_case` is a case of the parity guard, `unguarded` for a rule
+# more than one level plays that the guard does not cover, or `none`.
 rows:
   - id: move.speed.run
     rule: A standing player at the run gait goes at the theater run speed.
@@ -9,6 +10,7 @@ rows:
     value: "170 units/s (player `speed/speed_run`)"
     implemented_at: [mapgen.sim.movement.RUN_SPEED]
     engine_check: none
+    parity_case: none
     used_by: [movement, level0]
     owner: "#50"
   - id: move.speed.sprint
@@ -17,6 +19,7 @@ rows:
     value: "288 units/s (player `speed/speed_sprint`)"
     implemented_at: [mapgen.sim.limits.MAX_SPEED]
     engine_check: none
+    parity_case: none
     used_by: [movement, level0]
     owner: "#50"
   - id: move.speed.walk
@@ -25,6 +28,7 @@ rows:
     value: "80 units/s (player `speed/speed_walk`)"
     implemented_at: [mapgen.sim.movement.WALK_SPEED]
     engine_check: none
+    parity_case: none
     used_by: [movement, level0]
     owner: "#50"
   - id: move.speed.crouch
@@ -33,6 +37,7 @@ rows:
     value: "108 units/s (player `speed/speed_crouch_run`)"
     implemented_at: [mapgen.sim.jaxmotor.limit_speed]
     engine_check: none
+    parity_case: none
     used_by: [movement, level0]
     owner: "#50"
   - id: move.speed.side_back
@@ -41,6 +46,7 @@ rows:
     value: "theater side 0.60 and back 0.65. The engine measured a different pair."
     implemented_at: [mapgen.sim.jaxmotor.limit_speed]
     engine_check: none
+    parity_case: none
     used_by: [movement, level0]
     owner: "#3923"
   - id: move.weight
@@ -49,6 +55,7 @@ rows:
     value: "weight tables of the theater, played only behind the `weight_motion` switch, which is off"
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: stance.eye.stand
@@ -57,6 +64,7 @@ rows:
     value: "64 units"
     implemented_at: [mapgen.sim.jaxmotor.STAND_EYE_HEIGHT]
     engine_check: none
+    parity_case: none
     used_by: [sight, level0]
     owner: "#50"
   - id: stance.eye.crouch
@@ -65,6 +73,7 @@ rows:
     value: "44 units"
     implemented_at: [mapgen.sim.jaxmotor.CROUCH_EYE_HEIGHT]
     engine_check: tests/sim/test_ladder_values.py::test_crouch_eye_height_is_the_measured_one
+    parity_case: none
     used_by: [sight, level0]
     owner: "#50"
   - id: stance.eye.change
@@ -72,7 +81,8 @@ rows:
     source: measured
     value: "ticks from `engine_golden.json` at 64 ticks/s"
     implemented_at: [mapgen.sim.jaxmotor.next_eye]
-    engine_check: none
+    engine_check: tests/sim/test_engine_value_checks.py::test_the_eye_takes_the_measured_ticks_to_lower_and_to_rise
+    parity_case: none
     used_by: [sight, level0]
     owner: "#50"
   - id: stance.lean.offset
@@ -81,6 +91,7 @@ rows:
     value: "shot start 14 left and 27 right standing"
     implemented_at: [mapgen.sim.jaxmotor.lean_shot_offset]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#50"
   - id: stance.lean.time
@@ -88,7 +99,8 @@ rows:
     source: measured
     value: "17 ticks at 64 ticks/s"
     implemented_at: [mapgen.sim.jaxmotor.next_lean]
-    engine_check: none
+    engine_check: tests/sim/test_engine_value_checks.py::test_a_lean_reaches_full_in_the_measured_ticks_and_not_before
+    parity_case: none
     used_by: [level0]
     owner: "#50"
   - id: stance.slide
@@ -96,7 +108,8 @@ rows:
     source: measured
     value: "136.7 units in 0.531 s"
     implemented_at: [mapgen.sim.jaxmotor.slide_distance]
-    engine_check: none
+    engine_check: tests/sim/test_engine_value_checks.py::test_a_slide_covers_the_measured_distance_in_the_measured_seconds
+    parity_case: none
     used_by: [level0]
     owner: "#50"
   - id: fall.damage.speed
@@ -105,6 +118,7 @@ rows:
     value: "safe 560 units/s, fatal 720 units/s, gravity 800 units/s^2"
     implemented_at: [mapgen.sim.hullfield.fall_damage]
     engine_check: tests/sim/test_hullfall.py::test_fall_damage_is_the_engines_share_of_a_full_health_above_the_safe_speed
+    parity_case: none
     used_by: [movement, level0]
     owner: "#50"
   - id: fall.damage.drop
@@ -113,6 +127,7 @@ rows:
     value: "step 18 units, contact speed sqrt(2 * gravity * drop)"
     implemented_at: [mapgen.sim.hullfield.drop_damage]
     engine_check: tests/sim/test_hullfall.py::test_a_drop_of_a_step_is_walked_without_falling
+    parity_case: drop_damage
     used_by: [movement, level0, level1]
     owner: "#50"
   - id: fall.time
@@ -121,6 +136,7 @@ rows:
     value: "gravity 800 units/s^2"
     implemented_at: [mapgen.sim.hullfield.fall_step]
     engine_check: tests/sim/test_hullfall.py::test_a_fall_lands_at_the_speed_of_contact_whatever_the_step
+    parity_case: none
     used_by: [movement, level0]
     owner: "#50"
   - id: ladder.climb_speed
@@ -129,6 +145,7 @@ rows:
     value: "120 units/s (119.95 up, 119.20 down)"
     implemented_at: [mapgen.sim.level0env.ladder_seconds]
     engine_check: tests/sim/test_ladder_values.py::test_ladder_values_are_the_measured_ones
+    parity_case: none
     used_by: [movement, level0]
     owner: "#50"
   - id: ladder.mount_dismount
@@ -137,6 +154,7 @@ rows:
     value: "mount 0.312 s up, 0.718 s down, dismount 0.281 s up, 0 s down"
     implemented_at: [mapgen.sim.level0env.ladder_steps, mapgen.sim.jaxbatch.JaxPolicies._walk]
     engine_check: tests/sim/test_ladder_values.py::test_a_climb_waits_for_the_measured_mount_time
+    parity_case: ladder_climb_steps
     used_by: [movement, level0, level2]
     owner: "#3865"
   - id: ladder.mount_angle
@@ -145,6 +163,7 @@ rows:
     value: "ladder_mountdot 0.5"
     implemented_at: [mapgen.sim.level0env.MOUNT_COSINE]
     engine_check: none
+    parity_case: none
     used_by: [movement, level0]
     owner: "#50"
   - id: ladder.eye_height
@@ -153,6 +172,7 @@ rows:
     value: "69 units, but the simulator reads the stance eye height instead"
     implemented_at: [mapgen.sim.jaxmotor.next_eye]
     engine_check: none
+    parity_case: none
     used_by: [sight, level0]
     owner: "#3922"
   - id: ladder.fire
@@ -161,6 +181,7 @@ rows:
     value: "cannot fire, but the simulator allows it (`CAN_SHOOT` is true)"
     implemented_at: [mapgen.sim.ladders.CAN_SHOOT]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3922"
   - id: view.pitch_clamp
@@ -169,6 +190,7 @@ rows:
     value: "+-89 degrees"
     implemented_at: [mapgen.sim.jaxmotor.clamp_view]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#50"
   - id: view.turn_limit
@@ -177,6 +199,7 @@ rows:
     value: "cap 180 degrees/s times the theater fraction (sprint 0.85, lean 0.95, crawl 0.5)"
     implemented_at: [mapgen.sim.jaxmotor.view_limit]
     engine_check: tests/sim/test_turning.py::test_a_state_with_a_fraction_gets_the_cap_times_the_fraction
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: move.mantle
@@ -185,6 +208,7 @@ rows:
     value: "standing jump apex 49.75 units, highest ledge 48 units"
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: []
     owner: "#3921"
   - id: view.turn_rate.human
@@ -193,6 +217,7 @@ rows:
     value: "580 degrees/s. It is the 99th percentile of 24.3 million samples of 752 rounds (rifle 566, machine gun 560). The 90th percentile is 106. Only `MAPGEN_HUMAN_LIMITS=turn` plays it. The default is 360."
     implemented_at: [mapgen.sim.settings.MEASURED_TURN_RATE]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#2995"
   - id: aim.error.human
@@ -201,6 +226,7 @@ rows:
     value: "Sideways: angle 2.63 degrees, offset 17.5 units. Vertical: angle 0.57 times that, offset 10.75 units. The draw is Student-t with 3.25 degrees of freedom. It is fitted to the miss of all shots of 752 rounds. Rifle sideways p50 is 17.3, 28.7 and 50.1 units at 250, 750 and 1,500 units. The p90 is 44.0, 87.1 and 177 units. Only `MAPGEN_HUMAN_LIMITS=aim` plays it. The default angle is 1.5."
     implemented_at: [mapgen.sim.limits.aim_spread_at]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#2995"
   - id: aim.reaction_time
@@ -209,6 +235,7 @@ rows:
     value: "0.3 s, in the 0.15 to 0.6 s range that training samples. A trace has no map. So the time from an enemy coming into sight cannot be measured."
     implemented_at: [mapgen.sim.limits.MIN_REACTION]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#2995"
   - id: aim.tracking_lag
@@ -217,6 +244,7 @@ rows:
     value: "0.1 s. A hit on a moving enemy cannot separate the lag from the aim error, so it is not measured."
     implemented_at: [mapgen.sim.settings.Level0Knobs]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#2995"
   # Sight, visibility and sound.
@@ -226,6 +254,7 @@ rows:
     value: "chance 1 - max_density * ramp(distance) from the master `env_fog_controller`, 0 from its end. A map without a fog controller has no fog rule."
     implemented_at: [mapgen.sim.fogsight.see_chance]
     engine_check: none
+    parity_case: unguarded
     used_by: [sight, level0, level1]
     owner: "#3921"
   - id: sight.fire_through_smoke
@@ -234,6 +263,7 @@ rows:
     value: "0.9 at 400 units or less, 0.5 at 1,000 units or more, a straight line between. It is from one capture at 720p on a night map."
     implemented_at: [mapgen.sim.level1env.smoked_fire_seen_chance]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: sight.flames_block
@@ -242,6 +272,7 @@ rows:
     value: "volume 72 units tall (`FLAME_HEIGHT`). The height is not measured."
     implemented_at: [mapgen.sim.firesight.FLAME_HEIGHT]
     engine_check: none
+    parity_case: none
     used_by: [sight, level1]
     owner: "#3921"
   - id: sight.concealment
@@ -250,6 +281,7 @@ rows:
     value: "0.25 units of position error per unit of depth, miss rate 0.004 per unit of depth, a moving target hidden by 0.5 of the depth. All interim. Method: a person marks a target behind smoke at several depths."
     implemented_at: [mapgen.sim.settings.Concealment]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: sight.position_noise
@@ -258,6 +290,7 @@ rows:
     value: "Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. Measurement, in an owner session: a person marks a bot at 200, 600, 1,200 and 2,400 units, 5 to 10 marks each. The person also marks seen impacts with a time key. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view."
     implemented_at: [mapgen.sim.settings.PositionNoise]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: sight.enemy_memory
@@ -266,6 +299,7 @@ rows:
     value: "30 s"
     implemented_at: [mapgen.sim.sightings.KNOWN_ENEMY_MAX_AGE]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: sight.enemy_fov
@@ -274,6 +308,7 @@ rows:
     value: "the game's view cone is not played for enemy sight"
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: sight.darkness
@@ -282,6 +317,7 @@ rows:
     value: "no light level and no night vision"
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: sound.landing
@@ -290,6 +326,7 @@ rows:
     value: "90 dB (`LANDING_DB`) for every landing"
     implemented_at: [mapgen.sim.grenadeperception.LANDING_DB]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: sound.footsteps
@@ -298,6 +335,7 @@ rows:
     value: "no footstep sound"
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   # Doors, collision and glass.
@@ -307,6 +345,7 @@ rows:
     value: "found in the game (build `build-01M9EZNBFRP056K3G124SAVE1M`)"
     implemented_at: [mapgen.sim.doors.apply_doors]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1]
     owner: "#3925"
   - id: door.times
@@ -315,6 +354,7 @@ rows:
     value: "the door times are not measured. The level-1 doors and climbs are on. The level-1 curriculum page says they are off."
     implemented_at: [mapgen.sim.doors.player_can_open]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3925"
   - id: collision.breakable
@@ -323,6 +363,7 @@ rows:
     value: "found in the game: they break. The simulator keeps them solid."
     implemented_at: [mapgen.geometry.collision.SOLID_BRUSH_ENTITIES]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: collision.wall_toggle
@@ -331,6 +372,7 @@ rows:
     value: "found in the game"
     implemented_at: [mapgen.geometry.collision.SOLID_BRUSH_ENTITIES]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#50"
   - id: collision.clip
@@ -339,6 +381,7 @@ rows:
     value: "found in the game. The no-hull and player-clip path exists behind `MAPGEN_HONOUR_NO_HULL` and is off by default."
     implemented_at: [mapgen.sim.hullfield.honour_no_hull_setting]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: collision.glass
@@ -347,6 +390,7 @@ rows:
     value: "the game: see-through until broken. The simulator: blocks, and nothing breaks."
     implemented_at: [mapgen.sim.doors.DoorFeatures]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1]
     owner: "#3921"
   - id: collision.team_blockers
@@ -355,6 +399,7 @@ rows:
     value: "no team blocker brush"
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: collision.destructible_cover
@@ -363,6 +408,7 @@ rows:
     value: "cover is solid for the whole round"
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   # Death, objectives and round flow.
@@ -372,6 +418,7 @@ rows:
     value: "5 s"
     implemented_at: [mapgen.sim.settings.GameSettings]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level2]
     owner: "#3921"
   - id: round.counterattack
@@ -380,6 +427,7 @@ rows:
     value: "clock from `counterattack_clock`, capture speedup in `counterattack_capture_speedup`"
     implemented_at: [mapgen.sim.checkpoint.counterattack_clock]
     engine_check: none
+    parity_case: none
     used_by: [level2]
     owner: "#3921"
   - id: round.capture_progress
@@ -388,6 +436,7 @@ rows:
     value: "measured disagreement with the simulator on capture progress"
     implemented_at: [mapgen.sim.checkpoint.capture_seconds]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level2]
     owner: "#3925"
   - id: round.preround
@@ -396,6 +445,7 @@ rows:
     value: "the round starts after the freeze and the freeze is not played"
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level2]
     owner: "#3921"
   - id: round.owner_respawn
@@ -404,6 +454,7 @@ rows:
     value: "details of the plugin are not all played"
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level2]
     owner: "#3921"
   - id: settings.ranges
@@ -412,6 +463,7 @@ rows:
     value: "ends of `SETTING_RANGES` are model choices, except where a stock server value is cited"
     implemented_at: [mapgen.sim.settings.SETTING_RANGES]
     engine_check: none
+    parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3921"
   # Latency and perception.
@@ -421,6 +473,7 @@ rows:
     value: "0.0625 s. It is called the measured live delay, but the source is not cited."
     implemented_at: [mapgen.sim.level1env.Level1Env]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: perception.hit_flash
@@ -429,6 +482,7 @@ rows:
     value: "40 ms start, 0.5 s fade. The level-1 curriculum page still says this line is pending."
     implemented_at: [mapgen.sim.settings.HealthNoise]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3953"
   - id: perception.hit_marks
@@ -437,6 +491,7 @@ rows:
     value: "markers 15 s, attack waypoint 10 s"
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: perception.low_health
@@ -445,6 +500,7 @@ rows:
     value: "no cue. The measurement is in the issue on the low-health cue."
     implemented_at: [mapgen.sim.settings.HealthNoise]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3368"
   - id: perception.team_channels
@@ -453,6 +509,7 @@ rows:
     value: "values in `CHANNELS`. All are interim until the in-game check. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. Method: a server plugin logs `player_hurt` with the hitgroup. A second client tests `mp_friendlyfire`. Audio goes through a PulseAudio null sink. First re-apply the client pod from `spikes/k8s/client-pod.yaml`."
     implemented_at: [mapgen.sim.teamchannels.CHANNELS]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: w1.fire_cycle
@@ -461,6 +518,7 @@ rows:
     value: "Theater: cycle = 60 / rounds per minute. Measured in the game for bolt, pump and round-by-round guns. The theater cycle of `weapon_doi2ins_m1897` is 0.06 s against 0.7794 s measured, so production, which feeds theater values, plays a wrong cycle for it."
     implemented_at: [mapgen.sim.jaxguns.gun_tick]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3703"
   - id: w2.fire_modes
@@ -469,6 +527,7 @@ rows:
     value: "level 0 switch `fire_mode` is off by default. A held trigger fires every cycle for a semi-only weapon today. One round per press is the game's rule."
     implemented_at: [mapgen.sim.level0guns.tick, mapgen.sim.jaxbatch.JaxBatch]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3927"
   - id: w3.burst_fire
@@ -477,6 +536,7 @@ rows:
     value: "2 extra rounds and 0.1 s delay by default. Only level 0 fires bursts. Burst against single-shot impact spread is not measured."
     implemented_at: [mapgen.sim.jaxguns._burst_trigger, mapgen.sim.level0guns.observe_burst]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3927"
   - id: w4.weapon_lowering
@@ -485,6 +545,7 @@ rows:
     value: "raise time 0.2 s. The game also lowers it on a jump, a prone change and a crawl. The simulator does not."
     implemented_at: [mapgen.sim.jaxmotor.motor_step]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: w5.spread_cone
@@ -493,6 +554,7 @@ rows:
     value: "Level 0: a uniform disc with the theater spread of every weapon. Levels 1 and 2: a normal draw, with the default spread unless `weapon_spread` is on, and then only 6 measured weapons."
     implemented_at: [mapgen.sim.level0recoil.spread_offset, mapgen.sim.jaxbullets.BulletHits]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1]
     owner: "#3928"
   - id: w6.spread_factor
@@ -501,6 +563,7 @@ rows:
     value: "1. The stock and TUG 3.9 theaters set none of the spread or spray keys or curves (static read of the game libraries)."
     implemented_at: [mapgen.sim.level0recoil.spread_factor]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3585"
   - id: w6.client_sway
@@ -509,6 +572,7 @@ rows:
     value: "no sway or free-aim term in any bullet. Engine check: the burst-versus-single-shot measurement on #3585 (the checker takes only a test id, so the column says none)."
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3585"
   - id: w7.recoil_view_kick
@@ -517,6 +581,7 @@ rows:
     value: "theater recoil ranges. Level 0 only. Under the level 0 hook the motor gets no recoil punch."
     implemented_at: [mapgen.sim.level0recoil.after_shots]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3928"
   - id: w8.recoil_aim_punch
@@ -525,6 +590,7 @@ rows:
     value: "theater recoil values. Level 0 only."
     implemented_at: [mapgen.sim.level0recoil.after_shots]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3928"
   - id: w9.recoil_scale
@@ -533,6 +599,7 @@ rows:
     value: "theater `Recoil*FracByWeight` curves, played only behind `recoil_by_weight`. The learner has no bipod, sights, prone stance or stamina, so those parts are 1."
     implemented_at: [mapgen.sim.level0recoil.recoil_scale]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3928"
   - id: w10.view_return
@@ -541,6 +608,7 @@ rows:
     value: "the view does not return. Level 0 only."
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: w11.magazines
@@ -549,6 +617,7 @@ rows:
     value: "theater clip size and defaults. The magazine choice is measured."
     implemented_at: [mapgen.sim.jaxguns.gun_state]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3921"
   - id: w12.ammo_count_noise
@@ -557,6 +626,7 @@ rows:
     value: "shot 0.1, under fire 0.2, per burst round 0.01, all interim until calibration fits them. Level 0 sets the under-fire part to 0 and the batch uses 0.2."
     implemented_at: [mapgen.sim.jaxguns._estimate_after, mapgen.sim.level0guns._NOISE]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3927"
   - id: w13.reload_time
@@ -565,6 +635,7 @@ rows:
     value: "measured table of 76 weapons at 1/64 s. A weapon with no measurement takes the values of a stand-in weapon of its class (see `weapon_stats.INTERIM_STAND_INS`). 28 weapons have an empty reload equal to the tactical one."
     implemented_at: [mapgen.sim.jaxguns.GunTables]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3781"
   - id: w14.reload_start
@@ -573,6 +644,7 @@ rows:
     value: "level 0: only the learner's own empty reload. Scripted teams in the batch (so level 2): own empty and own idle tactical reloads. The three settings disagree with each other and with the game."
     implemented_at: [mapgen.sim.level0guns.tick, mapgen.sim.jaxbatch.JaxBatch]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3927"
   - id: w15.round_by_round_reload
@@ -581,6 +653,7 @@ rows:
     value: "measured in the game for the shotguns and bolt rifles. Unmeasured ones are left out of the level 0 draw."
     implemented_at: [mapgen.sim.jaxguns.gun_tick]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3921"
   - id: w16.reload_cancel
@@ -589,6 +662,7 @@ rows:
     value: "35 rows of the level 0 order table. The measurement source of each row is not checked."
     implemented_at: [mapgen.sim.level0order.ROW_RULES]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: w17.racking
@@ -596,7 +670,8 @@ rows:
     source: measured
     value: "measured rack times. Level 0 with the weapon draw (on in the trainer settings) plays it. Levels 1 and 2 never pass `racking`."
     implemented_at: [mapgen.sim.jaxguns.racking_now, mapgen.sim.level0weapons.rack_seconds]
-    engine_check: none
+    engine_check: tests/sim/test_jax_racking.py::test_the_rack_times_of_the_golden_weapons_are_their_measured_ready_times_after_a_give_and_a_resupply
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3927"
   - id: w18.weapon_switch
@@ -605,6 +680,7 @@ rows:
     value: "measured draw and holster tables. A weapon with none takes `DRAW_SECONDS` 0.7187 s, the m4a1 draw, as a stand-in."
     implemented_at: [mapgen.sim.jaxguns.switch_guns]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1]
     owner: "#3703"
   - id: w19.draw_after_throw
@@ -613,6 +689,7 @@ rows:
     value: "`DRAW_SECONDS` 0.7187 s, the m4a1 value, for every weapon."
     implemented_at: [mapgen.sim.level0order.DRAW_SECONDS]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3703"
   - id: w20.reload_in_sprint
@@ -621,6 +698,7 @@ rows:
     value: "`allow_reload_sprint` is off, the engine default. No stock theater has the key. The module docstring says TUG allows it. This is unverified."
     implemented_at: [mapgen.sim.level0order.RELOAD_SPRINT_SPEED]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: w21.order_conflicts
@@ -629,6 +707,7 @@ rows:
     value: "the order conflict table. The delay between the end of a sprint and a throw is not measured."
     implemented_at: [mapgen.sim.level0order.ROW_RULES]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: w22.reload_to_fire_gap
@@ -637,6 +716,7 @@ rows:
     value: "m4a1 1.03 s, ak74 0.92 s, mp5 0.86 s. Any other weapon has no gap and fires as its reload ends."
     implemented_at: [mapgen.sim.jaxguns.GunTables]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3703"
   - id: w23.launcher_switch
@@ -645,6 +725,7 @@ rows:
     value: "launcher table. The launcher mix is off in the committed trainer settings."
     implemented_at: [mapgen.sim.level0guns.launcher_gun]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: w24.aimed_zoom
@@ -653,6 +734,7 @@ rows:
     value: "theater zoom factor. Only the calibration path passes it. Level 0 does not model it."
     implemented_at: [mapgen.sim.aimed_zoom.zoom_factor]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: w25.optics
@@ -661,6 +743,7 @@ rows:
     value: "carried as a name per agent and has no effect on any result."
     implemented_at: [mapgen.sim.jaxbatch.JaxBatch]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: w26.bullet_origin
@@ -669,6 +752,7 @@ rows:
     value: "measured in the engine."
     implemented_at: [mapgen.sim.jaxmotor.lean_shot_offset]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1]
     owner: "#3921"
   - id: w27.hit_silhouette
@@ -677,6 +761,7 @@ rows:
     value: "level 0 only. Level 1 uses the bullet model (normal spread, no recoil punch)."
     implemented_at: [mapgen.sim.jaxmotor.landing_damage, mapgen.sim.jaxbullets.BulletHits]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1]
     owner: "#3928"
   - id: w28.hit_disc
@@ -685,6 +770,7 @@ rows:
     value: "the switch `target_health` is off. The disc size is unverified. It differs from the silhouette by design."
     implemented_at: [mapgen.sim.jaxmotor.hit_box_offset, mapgen.sim.jaxbullets.BulletHits]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1]
     owner: "#3928"
   - id: w29.hit_accounting
@@ -693,6 +779,7 @@ rows:
     value: "level 0 only."
     implemented_at: [mapgen.sim.level0env.step]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: w30.kill_rate
@@ -701,6 +788,7 @@ rows:
     value: "rate = base x stance factors / (1 + (d / half distance)^2). Base rates rifle 0.9, smg 0.8, shotgun 1.2, sniper 0.6. Half distances 1200, 700, 350 and 3000 units. Reaction 0.3 s. All are for calibration to fit."
     implemented_at: [mapgen.sim.settings.EngagementParams, mapgen.sim.jaxmotor.landing_damage]
     engine_check: none
+    parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3928"
   - id: w31.bullet_damage_model
@@ -709,6 +797,7 @@ rows:
     value: "same hit-group map and damage function as level 0. Normal spread, no recoil punch, an optional heavy-tailed human aim error."
     implemented_at: [mapgen.sim.jaxbullets.BulletHits, mapgen.sim.jaxmotor.landing_damage]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3928"
   - id: w32.aim_error
@@ -717,6 +806,7 @@ rows:
     value: "one set of functions shared by level 0 and the bullet model. The source of the curve is unchecked."
     implemented_at: [mapgen.sim.jaxmotor.aim_spread_at]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1]
     owner: "#2995"
   - id: w33.damage_by_hit_group
@@ -725,6 +815,7 @@ rows:
     value: "theater damage curves and hit-group factors from `weapon_stats.json`."
     implemented_at: [mapgen.sim.bullet_hits.round_damage]
     engine_check: none
+    parity_case: shot_damage_no_armour
     used_by: [level0, level1]
     owner: "#3921"
   - id: w34.shotgun_pellets
@@ -733,6 +824,7 @@ rows:
     value: "level 0 uses the theater pellet count. The batch scales by `MEASURED_PELLETS`, which holds one weapon (12 for the m590)."
     implemented_at: [mapgen.sim.level0recoil.pellets_off, mapgen.sim.jaxguns.stray_chances]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1]
     owner: "#3928"
   - id: w35.health
@@ -741,6 +833,7 @@ rows:
     value: "100. Three constants of the same value."
     implemented_at: [mapgen.sim.bullet_damage.FULL_HEALTH]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3921"
   - id: w36.armour
@@ -749,6 +842,7 @@ rows:
     value: "light: chest 0.4, stomach 0.4, other groups 1. Heavy: chest 0.1, stomach 0.1. Level 2 has no armour. The calibration path uses the mean (light 0.8286, heavy 0.7429)."
     implemented_at: [mapgen.sim.jaxmotor.hit_model, mapgen.sim.jaxbullets.BulletHits]
     engine_check: none
+    parity_case: shot_damage_with_armour
     used_by: [level0, level1]
     owner: "#3928"
   - id: w37.penetration
@@ -757,6 +851,7 @@ rows:
     value: "a wall stops every round. Both theaters have no penetration loss."
     implemented_at: []
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1]
     owner: "#3921"
   - id: w38.damage_falloff
@@ -765,6 +860,7 @@ rows:
     value: "level 0 and the bullet model read the damage curve. The kill-rate model uses 1 / (1 + (d / half)^2). `maxrange` is not measured and the cutoff is infinite."
     implemented_at: [mapgen.sim.bullet_damage.curve_damage, mapgen.sim.jaxbatch.JaxBatch]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3928"
   - id: w39.bullet_friendly_fire
@@ -773,6 +869,7 @@ rows:
     value: "the factor is 0 for every gun. Explosives and fire do hurt teammates. What the game does for bullets is unverified."
     implemented_at: [mapgen.sim.jaxguns.stray_chances]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: w40.target_shoots_back
@@ -781,6 +878,7 @@ rows:
     value: "damage capped by the learner's health."
     implemented_at: [mapgen.sim.level0env.step]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: w41.weapon_draw_noise
@@ -789,6 +887,7 @@ rows:
     value: "uniform 0.9 to 1.1."
     implemented_at: [mapgen.sim.level0draw.apply_factors]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: w42.armour_misread
@@ -797,6 +896,7 @@ rows:
     value: "0 up to 300 units, 0.5 at 2,000 units. Interim until measured."
     implemented_at: [mapgen.sim.level0loadout.misread_chance]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: w43.explosive_counts
@@ -805,6 +905,7 @@ rows:
     value: "level 2 kit: frag 1, smoke 1, launcher 1."
     implemented_at: [mapgen.sim.explosive_use.Explosives]
     engine_check: none
+    parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3921"
   - id: w44.throw_area_level
@@ -813,6 +914,7 @@ rows:
     value: "throw reach comes from arcs cast against the map at the theater throw speed. Level 0's grenade stage flies the grenade through the mesh instead."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives, mapgen.sim.grenadeenv.throw]
     engine_check: none
+    parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3929"
   - id: w45.throw_flight
@@ -821,6 +923,7 @@ rows:
     value: "theater throw speed, roll speeds and fuse, and the map gravity. Bounce and roll after a touch are not measured."
     implemented_at: [mapgen.sim.grenadeenv.throw, mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1]
     owner: "#3929"
   - id: w45.grenade_bounce
@@ -829,6 +932,7 @@ rows:
     value: "the grenade stops at first contact."
     implemented_at: []
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1]
     owner: "#3921"
   - id: w46.release_and_fuse
@@ -837,6 +941,7 @@ rows:
     value: "release 1.81 s overhand and 1.48 s underhand. Fuse starts 1.39 s after the press, overhand, or at the release, underhand. Levels 1 and 2 set it off a fuse after the command, with no release or cook time. The molotov release time (2.14 s) is not in the table."
     implemented_at: [mapgen.sim.grenadeenv.RELEASE, mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3929"
   - id: w47.armed_grenade_at_death
@@ -845,6 +950,7 @@ rows:
     value: "measured rules, behind `fuse_timing`."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: w48.blast_damage
@@ -853,6 +959,7 @@ rows:
     value: "m67: damage 160, radius 750 units. The linear falloff shape is the simulator's model. Two code comments disagree whether it is the engine's. A blast is decided per area, not per line."
     implemented_at: [mapgen.sim.explosive_use.Explosives]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3921"
   - id: w49.smoke_grenade
@@ -861,6 +968,7 @@ rows:
     value: "18 s (the smoke time of the `gg2_bot_smoke_suppress` plugin, not read from the game) and 256 units radius (an estimate). Captures show dense smoke for about 20 s and gone by about 27 s."
     implemented_at: [mapgen.sim.explosive_use.DEFAULT_SMOKE_SECONDS]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: w50.flashbang
@@ -869,6 +977,7 @@ rows:
     value: "measured strength and duration. The fade is an assumption: a straight line from the strength to 0 over the duration. The viewer's yaw is a stand-in."
     implemented_at: [mapgen.sim.flash.flash_strength]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: w51.fire_area
@@ -877,6 +986,7 @@ rows:
     value: "theater values and a measured linear rule. The height band of 64 units is an interim estimate. At most 4 fires per throw slot."
     implemented_at: [mapgen.sim.fire.fire_values]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: w52.burning_players
@@ -885,6 +995,7 @@ rows:
     value: "read from the plugin source. The flame tick of 0.5 s is not measured."
     implemented_at: [mapgen.sim.fire.FLAME_TICK_SECONDS]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: w53.grenade_reaction
@@ -893,6 +1004,7 @@ rows:
     value: "700 units, 1.02 s. Level 0 grenade stage only."
     implemented_at: [mapgen.sim.grenadeenv.throw]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: w54.launcher_flight
@@ -901,6 +1013,7 @@ rows:
     value: "13 measured rows for flight and timing. Spread is 0 for stand and move. The aimed spread is not measured and keeps 0. The rocket wobble is not modelled. No level turns launchers on."
     implemented_at: [mapgen.sim.launcher_flight.fly, mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3962"
   - id: w55.launcher_level0
@@ -909,6 +1022,7 @@ rows:
     value: "launcher table. Values a live run has not measured, and the spread, are interim. Off in the committed trainer settings."
     implemented_at: [mapgen.sim.level0guns.launcher_gun, mapgen.sim.launcher_flight.fly]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3962"
   - id: w56.cache_by_explosive
@@ -917,6 +1031,7 @@ rows:
     value: "no cache health. Frags, fire and C4 do nothing. The game's `ins_cache_health` is pending a measurement."
     implemented_at: [mapgen.sim.explosive_use.Explosives]
     engine_check: none
+    parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3921"
   - id: w57.suppression
@@ -924,7 +1039,8 @@ rows:
     source: measured
     value: "within 64 units of the head segment. Hold 1.1093 s and decay measured. Increment and resistance from the theater. Explosions, flashbangs and passing rockets also add suppression in the game, and the simulator does not."
     implemented_at: [mapgen.sim.jaxsuppression.Suppression]
-    engine_check: none
+    engine_check: tests/sim/test_suppression.py::test_the_level_holds_then_falls_at_the_measured_rate
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: w57.suppression_from_blasts
@@ -933,6 +1049,7 @@ rows:
     value: "no such source of suppression."
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: w58.suppression_sway
@@ -940,7 +1057,8 @@ rows:
     source: measured
     value: "standing angle measured, crouch fraction from the theater, prone 0.2 from the design. No round reads the sway. The screen effect is not modelled."
     implemented_at: [mapgen.sim.jaxsuppression.sway_degrees]
-    engine_check: none
+    engine_check: tests/sim/test_suppression.py::test_the_sway_radius_at_a_held_level_matches_the_engine_s_sway_angle
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: w59.drop_on_death
@@ -949,6 +1067,7 @@ rows:
     value: "engine measurements. Items do not move after the drop."
     implemented_at: [mapgen.sim.jaxdrops.drop_on_death]
     engine_check: none
+    parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3921"
   - id: w60.pickup_search
@@ -957,6 +1076,7 @@ rows:
     value: "measured, fits all 54 aim cells. The near range and the box size are fitted, not read."
     implemented_at: [mapgen.sim.jaxdrops.use_pick]
     engine_check: none
+    parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3921"
   - id: w61.pickup_rule
@@ -965,6 +1085,7 @@ rows:
     value: "measured. Ammo boxes and ammo-only pickups are not simulated."
     implemented_at: [mapgen.sim.jaxdrops.pickup_tick]
     engine_check: none
+    parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3921"
   - id: w62.item_limit
@@ -973,6 +1094,7 @@ rows:
     value: "capacity at least 20. The measurement gives only lower bounds: an item stayed over 120 s and 20 drops all stayed."
     implemented_at: [mapgen.sim.jaxdrops.MIN_ITEM_LIMIT]
     engine_check: none
+    parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3921"
   - id: w63.ordered_pickup
@@ -981,6 +1103,7 @@ rows:
     value: "search limit 10 s. Items that move after a drop wait behind `drop_settle`, which is off."
     implemented_at: [mapgen.sim.level0env.step]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: w64.resupply
@@ -989,6 +1112,7 @@ rows:
     value: "server cfg: delay base 15 s, max 15 s, penalty 0. Only the calibration path adds it. Levels 1 and 2 play no resupply."
     implemented_at: [mapgen.sim.jaxresupply.JaxResupply]
     engine_check: none
+    parity_case: none
     used_by: [level1]
     owner: "#3921"
   - id: w65.class_kits
@@ -997,6 +1121,7 @@ rows:
     value: "stock class kits (22 classes, 25 weapons). The live bot supply budget and the kit-change timing are interim."
     implemented_at: [mapgen.sim.kit_values.load]
     engine_check: none
+    parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3921"
   - id: w66.weapon_draw_and_vector
@@ -1005,6 +1130,7 @@ rows:
     value: "110 weapons from the TUG theater. Timings are measured, with interim stand-ins for the weapons that have none. Production feeds theater values, so a vector column that only a measurement fills is a gap. The ammo draw leaves out shotguns and bolt rifles."
     implemented_at: [mapgen.sim.level0draw.draw]
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3703"
   - id: gun.sights_up
@@ -1013,6 +1139,7 @@ rows:
     value: "not an action. Only the zoom factor of the calibration path exists."
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: damage.bot_scale
@@ -1021,6 +1148,7 @@ rows:
     value: "no bot damage scale."
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: damage.wounds_revive
@@ -1029,6 +1157,7 @@ rows:
     value: "no wound, revive or medpack."
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: armour.blasts
@@ -1037,6 +1166,7 @@ rows:
     value: "what the game does is not recorded. Armour applies to bullets only."
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: gun.melee
@@ -1045,6 +1175,7 @@ rows:
     value: "no melee."
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: gun.jams
@@ -1053,6 +1184,7 @@ rows:
     value: "no jam."
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: gun.bipod
@@ -1061,6 +1193,7 @@ rows:
     value: "the learner has no bipod."
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
   - id: resupply.ammo_caches
@@ -1069,5 +1202,6 @@ rows:
     value: "no ammo cache, supply gain or ammo-only pickup."
     implemented_at: []
     engine_check: none
+    parity_case: none
     used_by: [level0]
     owner: "#3921"
