@@ -20,10 +20,11 @@ RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty
 
 # The digests of the same runs before the drops switch was played by any engine path.
 # The contract digest was re-pinned after the contract dropped its ally kit columns and the own kit gained a
-# secondary-weapon block: both change the observation, neither touches the drops-off run.
+# secondary-weapon block, and again when the utility kind row gained the launcher: each changes the observation,
+# none touches the drops-off run.
 ENGINE_DIGEST = "0c9a0d691bef356138564f20a7f53c407019b1b1212dbbf8fcadd38f1f11f915"
 LEVEL1_DIGEST = "99741554d5bf73e9888b0c06b1562ca68d3f8873f598f801244938d4a0962730"
-LEVEL1_CONTRACT_DIGEST = "3787f04b8e2192ff55c240a08d87ac8b30e7630591618c8d7dad1f5a48a09308"
+LEVEL1_CONTRACT_DIGEST = "219de933aab56454e16157585b9fa8ba639cdafbe7818d4f49dbde61374c0af0"
 
 
 def _digest(leaves: list[Any]) -> str:
