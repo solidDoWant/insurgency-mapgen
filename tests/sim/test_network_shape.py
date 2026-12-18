@@ -89,7 +89,7 @@ def test_a_run_of_each_network_choice_trains_one_step_and_its_checkpoint_shows_t
 ) -> None:
     config = _config(**extra)
     (tmp_path / "config.yaml").write_text(config.model_dump_json(), encoding="utf-8")
-    assert trainer.train(tmp_path) == 3
+    assert trainer.train(tmp_path) == 1
     last = sorted((tmp_path / trainer.CHECKPOINT_DIR).glob("step-*.msgpack"))[-1]
     assert checkpoint_shape(last.read_bytes()) == (8, extra.get("depth", 2), extra.get("layer_norm", False))
 
