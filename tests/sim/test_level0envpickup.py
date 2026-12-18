@@ -10,11 +10,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import level0env
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.level0env import Level0Config, Level0State
 from mapgen.sim.level0orderinput import _blank
-from mapgen.sim.map import EYE_HEIGHT
 
 CONFIG = Level0Config(
     batch=2,

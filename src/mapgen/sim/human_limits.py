@@ -40,6 +40,7 @@ from typing import Any, Final
 import numpy as np
 
 from mapgen.build.theater import Theater, resolve_imports
+from mapgen.model.spawnsafety import EYE_HEIGHT as STAND_FLOOR_TO_EYE
 from mapgen.sim.limits import AIM_ERROR_DEG, MIN_REACTION, TURN_RATE
 from mapgen.sim.loadout import ENGAGEMENT_CLASS
 from mapgen.sim.settings import DEFAULT_KNOBS
@@ -63,7 +64,7 @@ SIGHT_RANGE: Final = 2000.0
 # A turn toward the enemy of at least this many degrees is the answer, as is a shot.
 TURN_ANSWER_DEG: Final = 5.0
 # The eye height by stance (stand, crouch, prone, slide, ladder); the chest is this share of it.
-EYE_HEIGHT: Final = (64.0, 46.0, 20.0, 46.0, 64.0)
+EYE_HEIGHT: Final = (STAND_FLOOR_TO_EYE, 46.0, 20.0, 46.0, STAND_FLOOR_TO_EYE)
 CHEST_RATIO: Final = 0.75
 NEAR_RANGE: Final = 500.0
 # Half the field of view, degrees: an enemy farther off the view than this is not in sight.

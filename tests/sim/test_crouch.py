@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT as MODEL_CROUCH_EYE
+from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import hullfield, trainer
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
@@ -21,7 +22,6 @@ from mapgen.sim.jaxmotor import (
     motor_step,
 )
 from mapgen.sim.level0env import Level0Config, eye_height, reset, rollout, scripted_policy, sight_clear, step
-from mapgen.sim.map import EYE_HEIGHT
 from tests.sim.test_hullfield import _field
 
 DT = 1 / 64

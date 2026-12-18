@@ -8,10 +8,12 @@ geometry the rays are cast against (spec boxes or the compiled mesh).
 
 from collections.abc import Iterable, Sequence
 
+from mapgen.model.spawnsafety import EYE_HEIGHT
+
 Point = tuple[int, int, int]
 Ray = tuple[tuple[float, float, float], tuple[float, float, float]]
 
-EYE_STANDING = 64
+EYE_STANDING = int(EYE_HEIGHT)
 EYE_CROUCHED = 46
 # The top of a 128-high zone: a player on a ledge or a tall spawn looks along it.
 EYE_ZONE_TOP = 128

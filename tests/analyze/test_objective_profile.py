@@ -151,7 +151,7 @@ def test_defenders_that_can_see_the_objective_exclude_attacker_side_and_walled_o
     assert view["seeing"] == 1
     open_view = profile(objective, row_mesh(), OPEN)["defender_view"]
     assert open_view["areas"] == [6, 7, 8, 9, 10]
-    assert open_view["nearest"] == np.hypot(100.0, 28.0)
+    assert open_view["nearest"] == np.hypot(100.0, 33.0)
     assert open_view["farthest"] > open_view["nearest"]
 
 
@@ -163,7 +163,7 @@ def test_zone_whose_control_point_is_inside_a_prop_is_still_seen_from_its_other_
     view = profile(objective, row_mesh(), prop)["defender_view"]
     assert view["seeing"] == 5
     assert view["areas"] == [6, 7, 8, 9, 10]
-    assert view["nearest"] == 28.0
+    assert view["nearest"] == 33.0
 
 
 def test_a_stage_without_an_objective_has_only_its_problems() -> None:

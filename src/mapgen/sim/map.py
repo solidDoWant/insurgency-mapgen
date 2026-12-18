@@ -72,6 +72,7 @@ from mapgen.model.navgraph import (
     nav_ladder_edges,
 )
 from mapgen.model.objectives import VERTICAL_TOLERANCE, ObjectiveGraph, SpawnZone, build_objective_graph
+from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import walks
 from mapgen.sim.breaks import bsp_brush_reader, stage_broken_areas
 from mapgen.sim.fog import FogController, FogVolume, area_fog_volume, read_fog
@@ -79,7 +80,7 @@ from mapgen.sim.lighting import LightSource, area_lighting
 from mapgen.sim.movement import RUN_SPEED, area_speed
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 12
+SCHEMA_VERSION: Final = 13
 # Older map files are refused: their edge times are at the old speeds, so they need a
 # rebuild with `mapgen sim map`.
 _READABLE_VERSIONS: Final = (SCHEMA_VERSION,)
@@ -93,7 +94,6 @@ POTENTIALLY_VISIBLE: Final = 1
 
 # Line-of-sight rays: the standing eye height above the floor (in a crouch-only area
 # the crouched one, `CROUCH_EYE_HEIGHT`), and the fixed sample of area pairs.
-EYE_HEIGHT: Final = 64.0
 PAIR_SAMPLE: Final = 2000
 MAX_RANGE: Final = 4096.0  # the sight range of the sight analyzers
 SAMPLE_SEED: Final = 20_141_031

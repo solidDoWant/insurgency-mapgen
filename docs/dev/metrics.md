@@ -95,7 +95,7 @@ A chokepoint is a region or a connection between two regions that lies on at lea
 
 ## Sightlines
 
-The `sightlines` analyzer puts one standing eye position (64 units above the nav surface) at the centre of every nav area, and one per 256-unit cell in areas wider or deeper than that (`grid_spacing`). It casts rays between pairs of positions up to 4096 units apart (`max_range`), once per pair. When a map has more pairs than the budget (1,000,000 short and 1,000,000 long pairs), it casts a random subset chosen with `seed`, and each cast pair counts for the pairs it stands for. The same seed and density give the same bytes.
+The `sightlines` analyzer puts one standing eye position (69 units above the nav surface) at the centre of every nav area, and one per 256-unit cell in areas wider or deeper than that (`grid_spacing`). It casts rays between pairs of positions up to 4096 units apart (`max_range`), once per pair. When a map has more pairs than the budget (1,000,000 short and 1,000,000 long pairs), it casts a random subset chosen with `seed`, and each cast pair counts for the pairs it stands for. The same seed and density give the same bytes.
 
 A position whose eye is inside solid geometry is skipped and counted; the output holds the count and its share (`samples.skipped_share`). Positions are never moved.
 
@@ -107,7 +107,7 @@ The sight metrics use world brushes, terrain (displacements) and solid static pr
 
 The `exposure` analyzer walks each `approaches` polyline in steps of 64 units and checks each step against the defender positions of its stage.
 
-**Defender positions** are standing eye positions (64 units above the area centre). They sit over every nav area within 1000 units of walking distance from the objective, and over every area on the defender spawn's route (the `routes` output) within 2000 units of walking distance from the objective. At most 48 are kept, spread evenly over the area ids.
+**Defender positions** are standing eye positions (69 units above the area centre). They sit over every nav area within 1000 units of walking distance from the objective, and over every area on the defender spawn's route (the `routes` output) within 2000 units of walking distance from the objective. At most 48 are kept, spread evenly over the area ids.
 
 **Exposed.** A step is exposed when a standing eye at the step is seen by at least one defender position. `exposed_share` is the exposed steps divided by all steps.
 

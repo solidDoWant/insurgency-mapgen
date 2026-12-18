@@ -11,9 +11,10 @@ import pytest
 
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.nav import AreaAttribute
+from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.core import AgentSpec
 from mapgen.sim.doors import DoorFeatures, DoorRulesError, apply_doors
-from mapgen.sim.map import EYE_HEIGHT, SimArea, SimDoor, SimEdge, SimMap, read_sim_map, visibility_matrix, write_sim_map
+from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, read_sim_map, visibility_matrix, write_sim_map
 from tests.sim.support import BACKENDS, batch_bytes, with_rays_like_nav
 
 SPRINT = 220.0

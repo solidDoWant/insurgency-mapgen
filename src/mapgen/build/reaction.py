@@ -27,7 +27,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.build.telemetry import PlayerEvent, Sample
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim.map import EYE_HEIGHT
+from mapgen.model.spawnsafety import EYE_HEIGHT
 
 SCHEMA_VERSION: Final = 1
 SECURITY: Final = 2

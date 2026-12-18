@@ -18,6 +18,7 @@ from mapgen.analyze import MapFiles, register
 from mapgen.geometry.collision import CollisionMesh, load_collision_mesh
 from mapgen.model.nav import NavMesh, load_nav
 from mapgen.model.navgraph import build_nav_graph
+from mapgen.model.spawnsafety import EYE_HEIGHT
 
 # The cache prop's size is in a model file that the corpus does not hold, so
 # its bounds are a box of this half-extent around the cache origin.
@@ -27,7 +28,6 @@ CACHE_HALF_EXTENT: Final = 16.0
 CACHE_ROOM_RADIUS: Final = 400.0
 # A defender's eye above the nav surface (standing), and the height above a
 # cache's origin that attackers have to see.
-EYE_HEIGHT: Final = 64.0
 CACHE_TARGET_HEIGHT: Final = 36.0
 # Besides the objective point, defenders also aim at the centres of the
 # objective's own nav areas (this high above them), at most this many, nearest
