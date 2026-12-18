@@ -301,6 +301,7 @@ STEP_NAMES = (
     "launcher_fire",
     KIT_CHANGE_KIND,
     "drop_settle",
+    "headon",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.

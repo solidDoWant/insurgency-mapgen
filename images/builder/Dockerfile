@@ -59,7 +59,8 @@ COPY images/builder/sourcemod/SHA256SUMS images/builder/sourcemod/mapgen_telemet
      images/builder/sourcemod/mapgen_director.sp images/builder/sourcemod/mapgen_director.games.txt \
      images/builder/sourcemod/mapgen_cache.inc images/builder/sourcemod/mapgen_puppet.sp \
      images/builder/sourcemod/mapgen_measure.inc images/builder/sourcemod/mapgen_bullet.inc \
-     images/builder/sourcemod/mapgen_fire_control.inc images/builder/sourcemod/mapgen_seating.inc \
+     images/builder/sourcemod/mapgen_fire_control.inc images/builder/sourcemod/mapgen_headon.inc \
+     images/builder/sourcemod/mapgen_seating.inc \
      images/builder/sourcemod/mapgen_drive.inc images/builder/sourcemod/mapgen_grenade.inc \
      images/builder/sourcemod/mapgen_flash.inc images/builder/sourcemod/mapgen_light.inc \
      images/builder/sourcemod/mapgen_measure_cache.inc images/builder/sourcemod/mapgen_measure_suppression.inc \

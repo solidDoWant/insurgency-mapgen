@@ -323,6 +323,8 @@ class EngineCheckOptions(pydantic.BaseModel):
     light_rounds: int | None = pydantic.Field(default=None, ge=1, le=ec.MAX_LIGHT_ROUNDS)
     # Add the cache runs: the damage a weapon cache takes from each team's explosives, fire and bullets.
     cache: bool = False
+    # Add the head-on run: one Security and one Insurgent puppet walk at each other on one straight lane.
+    headon: bool = False
 
     @pydantic.field_validator("damage_armour")
     @classmethod
@@ -753,6 +755,8 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         stored["light_rounds"] = options.light_rounds
     if options.cache:
         stored["cache"] = True
+    if options.headon:
+        stored["headon"] = True
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
     check = EngineCheckInput(
         build_id=build_id,
@@ -766,6 +770,7 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         magazine_pattern=[] if options.magazine_sequence is None else options.magazine_sequence.pattern,
         light_rounds=options.light_rounds,
         cache=options.cache,
+        headon=options.headon,
         option_keys=sorted(options.model_fields_set),
         gateway_builder_tag=builder_tag(os.environ),
     )

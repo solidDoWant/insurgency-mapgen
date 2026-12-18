@@ -1871,7 +1871,7 @@ def test_the_last_try_of_each_step_logs_the_step_with_its_status_and_reason() ->
         ' "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup",'
         ' "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim",'
         ' "reload_fire", "reload_throw", "sprint_throw", "sprint_reload", "launcher_fire", "kit_change_at",'
-        ' "drop_settle"};' in measure
+        ' "drop_settle", "headon"};' in measure
     )
     of = _function_body(measure, "int MeasureStepOf(int kind, int input)")
     assert "return MEASURE_STEP_RELOAD + input;" in of

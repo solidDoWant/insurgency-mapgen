@@ -1724,7 +1724,9 @@ class BuildActivities:
             magazine.check_theater(
                 [record.name for record in sections["weapons"]], [record.name for record in sections["weapon_upgrades"]]
             )
-        lanes = ec.plan(request.weapons, slots, work, magazine, request.light_rounds, cache=request.cache)
+        lanes = ec.plan(
+            request.weapons, slots, work, magazine, request.light_rounds, cache=request.cache, headon=request.headon
+        )
         nav = self._engine_nav(request.map_name, folder) if any(run.bots for lane in lanes for run in lane) else None
         return lanes, found, nav
 

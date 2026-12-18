@@ -1,0 +1,4 @@
+L 12/03/2026 - 10:00:00: mapgen_puppet headon_tick uid=2 other=3 t=0.000 ax=-1000.0 ay=5200.0 bx=0.0 by=5200.0 distance=1000.0
+L 12/03/2026 - 10:00:03: mapgen_puppet headon_tick uid=2 other=3 t=3.000 ax=-520.0 ay=5200.0 bx=-480.0 by=5200.0 distance=40.0
+L 12/03/2026 - 10:00:09: mapgen_puppet headon_tick uid=2 other=3 t=15.000 ax=-516.0 ay=5200.0 bx=-484.0 by=5200.0 distance=32.0
+L 12/03/2026 - 10:00:09: mapgen_puppet measure step map=fixture_measure uid=2 name=headon weapon=none status=ok reason=none tries=1 failed=0

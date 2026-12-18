@@ -1,0 +1,2 @@
+L 12/03/2026 - 10:00:00: mapgen_puppet measure_failed uid=2 reason=no_collision
+L 12/03/2026 - 10:00:00: mapgen_puppet measure step map=fixture_measure uid=2 name=headon weapon=none status=failed reason=no_collision tries=1 failed=1

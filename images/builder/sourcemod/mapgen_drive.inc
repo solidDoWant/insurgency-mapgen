@@ -79,6 +79,7 @@ public void OnPlayerRunCmdPost(int client, int buttons)
     {
         MeasureRunCmdPost(client);
         FireControlRunCmdPost(client);
+        HeadonRunCmdPost(client);
     }
     else if (g_roundLive)
     {
@@ -1243,7 +1244,8 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     g_costProfiler[COST_RUN_CMD].Start();
     // The shooter of the fire-control test runs the normal command path, so the real fire gate decides.
     bool fireControl = FireControlShooting(client);
-    if (Measuring() && !fireControl)
+    bool headon = HeadonWalking(client);
+    if (Measuring() && !fireControl && !headon)
     {
         Action measured = MeasureRunCmd(client, buttons, vel, angles);
         StopCost(COST_RUN_CMD);

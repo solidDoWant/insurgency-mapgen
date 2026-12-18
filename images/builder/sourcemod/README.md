@@ -178,6 +178,7 @@ The operator also takes the list of stock weapon upgrades that change magazines 
 - `mapgen_puppet_measure_kit_change_waits`: the seconds that a `kit_change_at` try waits after its resupply before it changes the kit, separated by commas, 16 at most. The default is `1,5,10,15,16,20`.
 - `mapgen_puppet_measure_kit_change_tries`: the tries for each wait, 1 to 10. The default is 3.
 - `mapgen_puppet_measure_kit_change_delay`: the resupply delay in seconds that the `kit_change_at` tries run with, 0 to 60. The default is 15, the flat delay of the checkpoint config.
+- `mapgen_puppet_measure_steps headon`: the head-on step (`mapgen_headon.inc`). It needs `mapgen_puppet_insurgent_count 1`, and no other step in the list. One Security and one Insurgent puppet walk at each other on the drop lane of `fixture_measure`, and the plugin logs their distance each tick. See `docs/dev/puppet-protocol.md`.
 - `mapgen_puppet_measure_fire_control`: 1 runs only the fire-control test. The default is 0. The test needs `mapgen_puppet_count 2`.
 - `mapgen_puppet_fire_angles`: where the plugin also writes the view of a puppet, so that its weapon fires along the view. See [Fire direction](../../../docs/dev/puppet-protocol.md#fire-direction). The default is 3.
 

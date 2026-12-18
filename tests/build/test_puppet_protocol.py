@@ -1725,7 +1725,7 @@ def test_the_fire_control_shooter_runs_the_real_fire_gate_from_its_station() -> 
     run = _function(source, "OnPlayerRunCmd")
     # The shooter skips the measurement command and takes the normal path, the brain's, gate included.
     shooting = run.index("bool fireControl = FireControlShooting(client);")
-    assert shooting < run.index("if (Measuring() && !fireControl)")
+    assert shooting < run.index("if (Measuring() && !fireControl && !headon)")
     gate = run.index("CheckLineOfFire(client, eye, view, fire, dx, dy, scale);")
     held = run.index("if (fireControl)", gate)
     assert gate < held < run.index("dx = 0.0;", held) < run.index("dy = 0.0;", held) < run.index("GuardStuck(")

@@ -393,6 +393,21 @@ def test_the_only_cache_run_damages_a_cache_with_a_security_puppet_s_explosives_
     assert "mapgen_puppet_measure_cache_bullet" not in convars
 
 
+def test_a_check_plans_the_headon_run_only_when_asked() -> None:
+    assert "headon" not in _runs(plan(WEAPONS))
+    run = _runs(plan(WEAPONS, headon=True))["headon"]
+    convars = _convars(run)
+    assert convars["mapgen_puppet_measure_steps"] == "headon"
+    assert convars["mapgen_puppet_insurgent_count"] == "1"
+    assert run.puppets == 1
+    lane = next(lane for lane in plan(WEAPONS, headon=True) if any(r.name == "headon" for r in lane))
+    others = [r for r in lane if r.name != "headon"]
+    assert (
+        planned_seconds(lane, WEAPONS)
+        == planned_seconds(others, WEAPONS) + RUN_START_SECONDS + STEP_COST_SECONDS["headon"]
+    )
+
+
 def test_the_two_measure_lanes_differ_by_at_most_their_largest_step() -> None:
     lanes = plan(WEAPONS)
     costs = {lane[0].name: planned_seconds(lane, WEAPONS) for lane in lanes if lane[0].name.startswith("measure")}

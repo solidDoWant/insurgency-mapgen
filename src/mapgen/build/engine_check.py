@@ -37,6 +37,9 @@ play at the same time (a lane plays its runs one after the other):
   rise of the target's suppression level and its fall; then it fires at the aim wall with its own level
   held at 0, 50 and 100 and logs the spread. The run goes on the lane with the least planned time, after the
   light runs.
+- ``headon``: only when the check asks for it (``headon``). One Security and one Insurgent puppet walk at each
+  other on one straight lane and the plugin logs their distance every tick (``mapgen.build.measure_headon``).
+  The run goes on the lane with the least planned time, after the light runs.
 - ``cache-attacker``: only when the check asks for it (``cache``). The cache step: each try makes a new
   weapon cache in the fixture's flashbang lane and damages it once with one source of ``CACHE_BLAST`` or
   ``CACHE_FIRE``, from the run's one puppet, on Security. Only the defending side has caches, and only
@@ -164,6 +167,10 @@ SUPPRESSION_RUN = "suppression"
 SUPPRESSION_STEPS = ("suppression",)
 SUPPRESSION_WEAPON = "weapon_m4a1"
 SUPPRESSION_PUPPETS = 2
+# The head-on run: one Security and one Insurgent puppet walk at each other on one straight lane.
+HEADON_RUN = "headon"
+HEADON_STEPS = ("headon",)
+HEADON_PUPPETS = 1
 # The rounds of light tries the plugin plays without ``mapgen_puppet_measure_light_rounds`` (what
 # ``LIGHT_SECONDS`` plans for, and what the gate runs), and the most it plays.
 LIGHT_DEFAULT_ROUNDS = 3
@@ -211,6 +218,7 @@ RUN_NAMES = (
     *(f"{LIGHT_RUN}-{number}" for number in range(2, MAX_LIGHT_RUNS + 1)),
     CACHE_ATTACKER_RUN,
     SUPPRESSION_RUN,
+    HEADON_RUN,
 )
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
@@ -293,6 +301,9 @@ STEP_COST_SECONDS = {
     # Not yet measured: 5 tries, each a give, a settle of 2 game seconds, half a second standing and a
     # crouch and a stand of at most 3 game seconds each (about 1.5 when the eye settles at once).
     "stance": 6,
+    # An estimate, not measured: a wait for the round, the walk of at most 15 game seconds and the end of the
+    # step, over the timescale.
+    "headon": 5,
 }
 # The reloads and the slide of a sniper or a shotgun take longer: they reload one round at a time.
 CLASS_SCALE = {"sniper": 1.4, "shotgun": 1.4}
@@ -627,6 +638,7 @@ def plan(
     light_rounds: int | None = None,
     *,
     cache: bool = False,
+    headon: bool = False,
 ) -> list[list[EngineRun]]:
     """The lanes of one check; each lane is a list of runs played one after the other.
 
@@ -702,7 +714,7 @@ def plan(
     lanes.append([grenade, ladder])
     lanes.append([fire_control, pickup])
     # The light runs are fixed work too, so they go on their lanes before the optional runs.
-    for run in [*light, _suppression_run(), *(_cache_runs() if cache else [])]:
+    for run in [*light, _suppression_run(), *(_cache_runs() if cache else []), *([_headon_run()] if headon else [])]:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(run)
     for run in _damage_runs(damage) if damage is not None else []:
@@ -744,6 +756,16 @@ def _suppression_run() -> EngineRun:
     return EngineRun(name=SUPPRESSION_RUN, puppets=SUPPRESSION_PUPPETS, convars=convars)
 
 
+def _headon_run() -> EngineRun:
+    """The head-on run: one Security puppet that starts the walk and one Insurgent puppet."""
+    convars = (
+        ("mapgen_puppet_measure", "1"),
+        ("mapgen_puppet_measure_steps", ",".join(HEADON_STEPS)),
+        ("mapgen_puppet_insurgent_count", "1"),
+    )
+    return EngineRun(name=HEADON_RUN, puppets=HEADON_PUPPETS, convars=convars)
+
+
 def _cache_runs() -> list[EngineRun]:
     """The cache run: one puppet on Security."""
     convars = (
@@ -765,6 +787,7 @@ FIXED_RUN_SECONDS = {
     LIGHT_RUN: LIGHT_SECONDS,
     CACHE_ATTACKER_RUN: CACHE_SECONDS,
     SUPPRESSION_RUN: SUPPRESSION_SECONDS,
+    HEADON_RUN: STEP_COST_SECONDS["headon"],
 }
 
 

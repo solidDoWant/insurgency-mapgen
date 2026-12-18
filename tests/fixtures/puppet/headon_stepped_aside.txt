@@ -1,0 +1,9 @@
+L 12/03/2026 - 10:00:00: mapgen_puppet headon_tick uid=2 other=3 t=0.000 ax=-1000.0 ay=5200.0 bx=0.0 by=5200.0 distance=1000.0
+L 12/03/2026 - 10:00:03: mapgen_puppet headon_tick uid=2 other=3 t=3.000 ax=-520.0 ay=5200.0 bx=-480.0 by=5200.0 distance=40.0
+L 12/03/2026 - 10:00:04: mapgen_puppet headon_tick uid=2 other=3 t=4.000 ax=-516.0 ay=5200.0 bx=-484.0 by=5200.0 distance=32.0
+L 12/03/2026 - 10:00:05: mapgen_puppet stuck uid=2 side=-1 x=-516.0 y=5200.0 z=8.0 t=5.00
+L 12/03/2026 - 10:00:05: mapgen_puppet stuck uid=3 side=-1 x=-484.0 y=5200.0 z=8.0 t=5.00
+L 12/03/2026 - 10:00:05: mapgen_puppet stuck uid=9 side=1 x=1.0 y=2.0 z=8.0 t=5.00
+L 12/03/2026 - 10:00:06: mapgen_puppet headon_tick uid=2 other=3 t=5.500 ax=-480.0 ay=5170.0 bx=-520.0 by=5230.0 distance=72.1
+L 12/03/2026 - 10:00:07: mapgen_puppet headon_tick uid=2 other=3 t=6.500 ax=-450.0 ay=5150.0 bx=-550.0 by=5250.0 distance=141.4
+L 12/03/2026 - 10:00:09: mapgen_puppet measure step map=fixture_measure uid=2 name=headon weapon=none status=ok reason=none tries=1 failed=0
