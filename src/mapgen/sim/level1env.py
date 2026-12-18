@@ -2472,6 +2472,15 @@ class Level1Env:
             if noise.glare is not None:
                 dazzled = rng.random(in_sight.shape) < self._glare_miss(players, where, order, enemies, noise.glare)
                 in_sight = in_sight & ~dazzled
+            dark = noise.darkness
+            if dark is not None:
+                # A remembered place in a dark area is as hard to place as a seen one: the area's light sets the
+                # extra error, and the enemy may be missed on this look.
+                light = np.array([a.light for a in self.batch.sim_map.areas], np.float32)
+                area = np.asarray(self.batch.area_at(jnp.asarray(where, jnp.float32)))
+                share = np.clip(1.0 - light[area] / dark.full_light, 0.0, 1.0)
+                sd = sd + dark.per_dark * share
+                in_sight = in_sight & ~(rng.random(share.shape) < dark.miss_dark * share)
             relative = np.where(known[..., None], relative + sd[..., None] * rng.standard_normal(relative.shape), 0.0)
         uncertainty = {}
         if noise is not None:
