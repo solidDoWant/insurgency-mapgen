@@ -2254,6 +2254,7 @@ class JaxEngagement:
         count_rounds: bool = False,
         drops: bool = False,
         armour_rounds: np.ndarray[Any, Any] | None = None,
+        bullet_penetration: bool = False,
     ) -> None:
         known = {name for name, _ in params.base_rate}
         for weapon in weapons:
@@ -2322,9 +2323,10 @@ class JaxEngagement:
                 [float(g.cycle or 0.0) for g in guns],
                 theater=theater,
                 suppression=suppression,
+                penetration=bullet_penetration,
             )
-        elif suppression:
-            raise ValueError("suppression needs bullet damage")
+        elif suppression or bullet_penetration:
+            raise ValueError("suppression and bullet penetration need bullet damage")
         self.suppression = suppression
 
     def setup(self, batch: JaxBatch) -> State:
@@ -2701,6 +2703,8 @@ class JaxEngagement:
             blind=blind,
             view_error=self._view_error(core, target),
             armour=own.get("armour_groups"),
+            positions=core["positions"] if self._bullets.pierce is not None else None,
+            bodies=self._opponents(core) if self._bullets.pierce is not None else None,
         )
         health = jnp.maximum(core["health"] - lost, 0.0)
         if self.suppression:
@@ -2708,6 +2712,10 @@ class JaxEngagement:
         died = core["alive"] & (health <= 0.0)
         direct = (fired & (landed > 0))[:, None] & (jnp.arange(count)[None, :] == target[:, None])
         return {**core, "health": health}, died, direct, gained, landed
+
+    def _opponents(self, core: State) -> Any:
+        """A x A: whether agent j is a living opponent of agent i, so a round of i can hit it."""
+        return (self._team[:, None] != self._team[None, :]) & core["alive"][None, :]
 
     @staticmethod
     def _aim_group(core: State, own: State) -> Any:

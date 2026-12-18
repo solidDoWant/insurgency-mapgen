@@ -20,7 +20,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import bullet_damage, bullet_hits, jaxsuppression, settings
+from mapgen.sim import bullet_damage, bullet_hits, bullet_pierce, jaxsuppression, settings
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxmotor import aim_error, aim_noise, aim_pitch_at, aim_spread_at
 from mapgen.sim.limits import AIM_ERROR_DEG
@@ -46,6 +46,7 @@ class BulletHits:
         theater: str = "stock",
         aim_spread: Sequence[float] | None = None,
         suppression: bool = False,
+        penetration: bool = False,
     ) -> None:
         hit_map = bullet_hits.committed_map(theater)
         table = bullet_hits.damage_table(weapons, theater)
@@ -67,6 +68,10 @@ class BulletHits:
         if suppression:
             self.suppression = jaxsuppression.Suppression(weapons, theater)
             self.eyes = jnp.asarray([hit_map.middle(stance, "head") for stance in bullet_hits.STANCES], f)
+        # The penetration switch: a round goes on through the bodies it hits (`mapgen.sim.bullet_pierce`).
+        self.pierce: bullet_pierce.PierceTable | None = None
+        if penetration:
+            self.pierce = bullet_pierce.pierce_table(weapons, theater)
         spreads = [AIM_ERROR_DEG] * len(weapons) if aim_spread is None else list(aim_spread)
         self.aim_spread = jnp.asarray(spreads, f)
         # A gun fires at most every cycle that starts inside a tick.
@@ -89,12 +94,20 @@ class BulletHits:
         blocked: Any = None,
         view_error: Any = None,
         armour: Any = None,
+        positions: Any = None,
+        bodies: Any = None,
     ) -> tuple[Any, Any, Any]:
         """The health each agent loses this tick (A), how many of each shooter's rounds hit (A), and the
         suppression each agent gains (A; None with the switch off). `armour` (A x G, or None for none) is the damage
         factor each agent's armour has for each hit group: a round takes the factor of the group it hits, as level 0's
         `mapgen.sim.jaxmotor.landing_damage` does. `blocked` (A, bool) marks the shooters
         whose rounds a wall stops: they add no suppression.
+
+        With the penetration switch, `positions` (A x 3) and `bodies` (A x A, bool: row i marks the agents a round of
+        shooter i can hit: the living opponents) are needed. A round then goes along its line through every body of
+        `bodies` that the line hits, nearest first, with the power left after each (`mapgen.sim.bullet_pierce`), and
+        each body takes its own hit group's damage times the factor of the round at that body. A round counts as
+        landed (the second output) when it hits `target`, as without the switch.
 
         `shots` (A) is the rounds each shooter fired at `target` (A, agent index) `distance` (A) away;
         `stance` (A) is each agent's stance index in `bullet_hits.STANCES`. `blind` (A) is each shooter's flash
@@ -150,9 +163,23 @@ class BulletHits:
             fired = k < shots
             if blind is not None:
                 fired = fired & ~misses[k]
-            if armour is not None:
+            if armour is not None and self.pierce is None:
                 health = health * armour[target, jnp.maximum(group, 0)]
-            lost = lost.at[target].add(jnp.where(fired, health, 0.0))
+            if self.pierce is None:
+                lost = lost.at[target].add(jnp.where(fired, health, 0.0))
+            else:
+                lost = lost + self._through_bodies(
+                    fired=fired,
+                    target=target,
+                    distance=distance,
+                    stance=stance,
+                    aim_group=aim_group,
+                    yaw_error=yaw_error,
+                    pitch_error=pitch_error,
+                    positions=positions,
+                    bodies=bodies,
+                    armour=armour,
+                )
             landed = landed + (fired & (group != bullet_hits.MISS)).astype(jnp.int32)
             if self.suppression is not None and gained is not None:
                 up = aim + distance * jnp.tan(pitch_error)
@@ -163,6 +190,76 @@ class BulletHits:
         if gained is not None:
             gained = jnp.minimum(gained, jaxsuppression.MAX_LEVEL)
         return lost, landed, gained
+
+    def _through_bodies(
+        self,
+        *,
+        fired: Any,
+        target: Any,
+        distance: Any,
+        stance: Any,
+        aim_group: Any,
+        yaw_error: Any,
+        pitch_error: Any,
+        positions: Any,
+        bodies: Any,
+        armour: Any,
+    ) -> Any:
+        """The health each agent loses (A) to one round of every shooter, when the round goes through bodies.
+
+        The round's line is the one that reaches the aim point of `target` with the errors given. For each other
+        agent, the line is turned by the angles between the two bearings from the shooter, and the same hit test
+        reads that agent's silhouette at its own distance, at the height of the group
+        the shooter aims at."""
+        assert self.pierce is not None
+        assert positions is not None
+        assert bodies is not None
+        count = fired.shape[0]
+        shooter = jnp.arange(count)
+        lift = self.middles[stance, aim_group[:, None]]  # A x A: the aim height of shooter i on agent j
+        # The round flies level with the aim point of its target, so the bearings are those of the origins: a
+        # body at another height is on the line when the origins' slope differs, not by its aim height.
+        line = positions[None, :, :] - positions[:, None, :]  # A x A x 3, from shooter i to agent j
+        flat = jnp.hypot(line[..., 0], line[..., 1])
+        yaw = jnp.arctan2(line[..., 1], line[..., 0])
+        pitch = jnp.arctan2(line[..., 2], flat)
+        around = jnp.arange(count)
+        turn_yaw = jnp.arctan2(
+            jnp.sin(yaw[shooter, target][:, None] - yaw), jnp.cos(yaw[shooter, target][:, None] - yaw)
+        )
+        turn_pitch = pitch[shooter, target][:, None] - pitch
+        reach = jnp.where(around[None, :] == target[:, None], distance[:, None], jnp.linalg.norm(line, axis=-1))
+        rows = jnp.repeat(shooter, count)
+        group, health = bullet_hits.jax_round_damage(
+            self.cells,
+            left=self.left,
+            bottom=self.bottom,
+            step=self.step,
+            distances=self.distances,
+            damages=self.damages,
+            factors=self.factors,
+            shooter=rows,
+            stance=jnp.tile(stance, count),
+            distance=reach.reshape(-1),
+            aim_height=lift.reshape(-1),
+            yaw_error=(yaw_error[:, None] + turn_yaw).reshape(-1),
+            pitch_error=(pitch_error[:, None] + turn_pitch).reshape(-1),
+        )
+        group = group.reshape(count, count)
+        health = health.reshape(count, count)
+        struck = (group != bullet_hits.MISS) & bodies & fired[:, None]
+        factor = bullet_pierce.chain_factors(
+            power_x=jnp.asarray(self.pierce.power_x, jnp.float32)[shooter],
+            power_y=jnp.asarray(self.pierce.power_y, jnp.float32)[shooter],
+            scale_x=jnp.asarray(self.pierce.scale_x, jnp.float32)[shooter],
+            scale_y=jnp.asarray(self.pierce.scale_y, jnp.float32)[shooter],
+            distance=reach,
+            hit=struck,
+        )
+        taken = health * factor
+        if armour is not None:
+            taken = taken * armour[around[None, :], jnp.maximum(group, 0)]
+        return jnp.sum(jnp.where(struck, taken, 0.0), axis=0)
 
 
 __all__ = ["DEFAULT_AIM", "STREAM", "BulletHits"]
