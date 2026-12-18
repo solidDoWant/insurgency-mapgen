@@ -356,8 +356,9 @@ def pitch_level1(ticks: int = 40) -> float:
 
 
 def run_level1_opponent(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
-    """The opponent of level 1's world, a scripted bot, walking from `start` to the area of `goal` on a route the host
-    sets (`JaxBatch.set_route`), the learner standing in the far corner."""
+    """The opponent of level 1's world, a scripted bot, walking from `start` to the centre of the area of `goal` on a
+    walk of the policies' next-hop table (the way a scripted team's policy sends it), the learner standing in the far
+    corner. A route the host sets ends on entering the area, and a bot with no walk stays where it stands."""
     env = level1_env(source, start)
     batch = env.batch
     places = np.asarray(batch.state["positions"]).copy()
@@ -368,7 +369,8 @@ def run_level1_opponent(source: RegionSource, start: Point, goal: Point, steps: 
     area = nearest_area(source, goal)
     positions, lost = [], []
     for _ in range(steps):
-        assert batch.set_route(0, 1, area)
+        batch.state["walk"][0, 1] = batch.geometry.index[area]
+        batch.state["goal"][0, 1] = batch.geometry.index[area]
         env.step(move_to_area(env, nearest_area(source, (SIDE * SPACING, SIDE * SPACING, 0.0))))
         positions.append(np.asarray(batch.positions)[0, 1].copy())
         lost.append(100.0 - float(np.asarray(batch.state["health"])[0, 1]))
