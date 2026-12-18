@@ -11,7 +11,7 @@ Level 0 carries out an order from level 1. It sees its own state and the order, 
 Three rules follow from that.
 
 1. **A stage is rewarded on what its exam gates.** Reward and exam grade the same outcome. A stage does not pay a term that its exam ignores. Its exam does not gate an outcome that the stage does not pay. The old setting paid hits alone to stages that gated reach. It is removed.
-2. **Rewards are outcomes only.** The terms are the ones in `curriculum.OUTCOME_TERMS`. No stage pays a process term (path error, shots, exposure, dwell time).
+2. **Rewards are outcomes only.** The terms are the ones in the `OUTCOME_TERMS` tuple of `mapgen.sim.curriculum`. No stage pays a process term (path error, shots, exposure, dwell time).
 3. **Carrying out an order can be rewarded.** An order can end with no hit and no arrival. A turn onto a point, a peek that was held and ended in cover, and a reload that finished are outcomes of an order. The reward pays each one once, at the step it happens.
 
 ## Skills, sources and aggregates
