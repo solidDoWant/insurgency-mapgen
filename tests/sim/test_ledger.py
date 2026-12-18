@@ -30,7 +30,8 @@ def test_the_seeded_rows_pass_every_check() -> None:
 
 def test_a_known_duplicate_whose_copy_is_gone_is_reported() -> None:
     assert ledger.stale_duplicates(ledger.load()) == []
-    assert ledger.stale_duplicates([_row(id="ladder.mount_dismount")]) == ["ladder.mount_dismount"]
+    stale = ledger.stale_duplicates([_row(id="ladder.mount_dismount")])
+    assert set(stale) == set(ledger.KNOWN_DUPLICATES)
 
 
 def test_the_page_matches_the_data_file() -> None:
@@ -60,3 +61,14 @@ def test_a_row_with_a_missing_column_is_reported() -> None:
     row = _row()
     del row["source"]
     assert "missing columns" in ledger.problems([row], ROOT)[0]
+
+
+def test_every_weapon_rule_of_the_inventory_has_a_row() -> None:
+    ids = {str(r["id"]).split(".")[0] for r in ledger.load()}
+    assert {f"w{n}" for n in range(1, 67)} <= ids
+
+
+def test_the_spread_factor_is_an_engine_value_of_one() -> None:
+    row = next(r for r in ledger.load() if r["id"] == "w6.spread_factor")
+    assert row["source"] == "engine"
+    assert row["value"].startswith("1.")

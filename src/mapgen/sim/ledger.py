@@ -33,6 +33,24 @@ _OWNER = re.compile(r"#\d+")
 # A rule played in two places is allowed only here, each with the issue that removes the copy.
 KNOWN_DUPLICATES: Final[dict[str, str]] = {
     "ladder.mount_dismount": "#3865",
+    "w2.fire_modes": "#3927",
+    "w3.burst_fire": "#3927",
+    "w5.spread_cone": "#3928",
+    "w12.ammo_count_noise": "#3927",
+    "w14.reload_start": "#3927",
+    "w17.racking": "#3927",
+    "w27.hit_silhouette": "#3928",
+    "w28.hit_disc": "#3928",
+    "w30.kill_rate": "#3928",
+    "w31.bullet_damage_model": "#3928",
+    "w34.shotgun_pellets": "#3928",
+    "w36.armour": "#3928",
+    "w38.damage_falloff": "#3928",
+    "w44.throw_area_level": "#3929",
+    "w45.throw_flight": "#3929",
+    "w46.release_and_fuse": "#3929",
+    "w54.launcher_flight": "#3962",
+    "w55.launcher_level0": "#3962",
 }
 
 

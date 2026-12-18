@@ -455,3 +455,619 @@ rows:
     engine_check: none
     used_by: [level1]
     owner: "#3921"
+  - id: w1.fire_cycle
+    rule: "A living agent with a round in its clip and no reload under way fires while it holds the trigger. Rounds follow one fire cycle apart, and several can leave in one 0.1 s tick."
+    source: placeholder
+    value: "Theater: cycle = 60 / rounds per minute. Measured in the game for bolt, pump and round-by-round guns. The theater cycle of `weapon_doi2ins_m1897` is 0.06 s against 0.7794 s measured, so production, which feeds theater values, plays a wrong cycle for it."
+    implemented_at: [mapgen.sim.jaxguns.gun_tick]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3703"
+  - id: w2.fire_modes
+    rule: "A weapon fires semi, full or burst. With the fire-mode switch on, level 0 lets the learner choose burst on a weapon that has it. Levels 1 and 2 have no fire mode. The game fires one round per press for a semi-only weapon."
+    source: model_choice
+    value: "level 0 switch `fire_mode` is off by default. A held trigger fires every cycle for a semi-only weapon today. One round per press is the game's rule."
+    implemented_at: [mapgen.sim.level0guns.tick, mapgen.sim.jaxbatch.JaxBatch]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3927"
+  - id: w3.burst_fire
+    rule: "A trigger pull starts a burst of rounds one cycle apart, then a wait before the next burst."
+    source: engine
+    value: "2 extra rounds and 0.1 s delay by default. Only level 0 fires bursts. Burst against single-shot impact spread is not measured."
+    implemented_at: [mapgen.sim.jaxguns._burst_trigger, mapgen.sim.level0guns.observe_burst]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3927"
+  - id: w4.weapon_lowering
+    rule: "The weapon is lowered while sprinting, sliding or with a wall within reach, and it cannot fire until it is raised."
+    source: measured
+    value: "raise time 0.2 s. The game also lowers it on a jump, a prone change and a crawl. The simulator does not."
+    implemented_at: [mapgen.sim.jaxmotor.motor_step]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: w5.spread_cone
+    rule: "Each round leaves the view by a random angle inside the weapon's spread cone."
+    source: theater
+    value: "Level 0: a uniform disc with the theater spread of every weapon. Levels 1 and 2: a normal draw, with the default spread unless `weapon_spread` is on, and then only 6 measured weapons."
+    implemented_at: [mapgen.sim.level0recoil.spread_offset, mapgen.sim.jaxbullets.BulletHits]
+    engine_check: none
+    used_by: [level0, level1]
+    owner: "#3928"
+  - id: w6.spread_factor
+    rule: "The spread factor, which the game scales by stance, speed, spray and sights, is 1."
+    source: engine
+    value: "1. The stock and TUG 3.9 theaters set none of the spread or spray keys or curves (static read of the game libraries)."
+    implemented_at: [mapgen.sim.level0recoil.spread_factor]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3585"
+  - id: w6.client_sway
+    rule: "Client-side sway and free aim widen a person's shots. Puppets have neither."
+    source: not_modelled
+    value: "no sway or free-aim term in any bullet. Engine check: the burst-versus-single-shot measurement on #3585 (the checker takes only a test id, so the column says none)."
+    implemented_at: []
+    engine_check: none
+    used_by: [level0]
+    owner: "#3585"
+  - id: w7.recoil_view_kick
+    rule: "Each round kicks the view up and sideways by a random draw from the weapon's ranges."
+    source: theater
+    value: "theater recoil ranges. Level 0 only. Under the level 0 hook the motor gets no recoil punch."
+    implemented_at: [mapgen.sim.level0recoil.after_shots]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3928"
+  - id: w8.recoil_aim_punch
+    rule: "Part of the vertical kick becomes an aim punch that moves the next bullets, not the view. It decays over time."
+    source: theater
+    value: "theater recoil values. Level 0 only."
+    implemented_at: [mapgen.sim.level0recoil.after_shots]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3928"
+  - id: w9.recoil_scale
+    rule: "Carried weight, stance, movement and lean scale each round's kick."
+    source: theater
+    value: "theater `Recoil*FracByWeight` curves, played only behind `recoil_by_weight`. The learner has no bipod, sights, prone stance or stamina, so those parts are 1."
+    implemented_at: [mapgen.sim.level0recoil.recoil_scale]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3928"
+  - id: w10.view_return
+    rule: "The view returns toward its start after the kick."
+    source: not_modelled
+    value: "the view does not return. Level 0 only."
+    implemented_at: []
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: w11.magazines
+    rule: "A gun has a clip with a chambered round and a list of carried magazines with the rounds in each."
+    source: theater
+    value: "theater clip size and defaults. The magazine choice is measured."
+    implemented_at: [mapgen.sim.jaxguns.gun_state]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3921"
+  - id: w12.ammo_count_noise
+    rule: "A player sees an estimate of its round count, not the true clip. Each round fired adds a random error, and a reload gives the true count."
+    source: placeholder
+    value: "shot 0.1, under fire 0.2, per burst round 0.01, all interim until calibration fits them. Level 0 sets the under-fire part to 0 and the batch uses 0.2."
+    implemented_at: [mapgen.sim.jaxguns._estimate_after, mapgen.sim.level0guns._NOISE]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3927"
+  - id: w13.reload_time
+    rule: "A reload is empty or tactical, each with its own measured time, and the magazine swaps at its end."
+    source: placeholder
+    value: "measured table of 76 weapons at 1/64 s. A weapon with no measurement takes the values of a stand-in weapon of its class (see `weapon_stats.INTERIM_STAND_INS`). 28 weapons have an empty reload equal to the tactical one."
+    implemented_at: [mapgen.sim.jaxguns.GunTables]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3781"
+  - id: w14.reload_start
+    rule: "An agent starts a reload by asking for it. In the game, a player with an empty magazine presses reload. Nothing reloads by itself."
+    source: model_choice
+    value: "level 0: only the learner's own empty reload. Scripted teams in the batch (so level 2): own empty and own idle tactical reloads. The three settings disagree with each other and with the game."
+    implemented_at: [mapgen.sim.level0guns.tick, mapgen.sim.jaxbatch.JaxBatch]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3927"
+  - id: w15.round_by_round_reload
+    rule: "A tube or bolt gun loads a first round, then one round per interval, then a chamber time. A fire press ends the load after an interrupt time."
+    source: measured
+    value: "measured in the game for the shotguns and bolt rifles. Unmeasured ones are left out of the level 0 draw."
+    implemented_at: [mapgen.sim.jaxguns.gun_tick]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3921"
+  - id: w16.reload_cancel
+    rule: "A weapon switch, a throw or a pickup stops a reload. A throw loads no rounds."
+    source: model_choice
+    value: "35 rows of the level 0 order table. The measurement source of each row is not checked."
+    implemented_at: [mapgen.sim.level0order.ROW_RULES]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: w17.racking
+    rule: "A gun waits its rack time before its first shot after a spawn, a respawn or a resupply. A switch to an unracked gun waits it too."
+    source: measured
+    value: "measured rack times. Level 0 with the weapon draw (on in the trainer settings) plays it. Levels 1 and 2 never pass `racking`."
+    implemented_at: [mapgen.sim.jaxguns.racking_now, mapgen.sim.level0weapons.rack_seconds]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3927"
+  - id: w18.weapon_switch
+    rule: "A weapon switch waits the holster time of the old gun and the draw time of the new one, and stops a reload."
+    source: placeholder
+    value: "measured draw and holster tables. A weapon with none takes `DRAW_SECONDS` 0.7187 s, the m4a1 draw, as a stand-in."
+    implemented_at: [mapgen.sim.jaxguns.switch_guns]
+    engine_check: none
+    used_by: [level0, level1]
+    owner: "#3703"
+  - id: w19.draw_after_throw
+    rule: "After a throw the gun can fire again only once it is drawn."
+    source: placeholder
+    value: "`DRAW_SECONDS` 0.7187 s, the m4a1 value, for every weapon."
+    implemented_at: [mapgen.sim.level0order.DRAW_SECONDS]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3703"
+  - id: w20.reload_in_sprint
+    rule: "A reload pressed in a sprint is dropped and the sprint goes on, unless the game setting allows reload in a sprint."
+    source: engine
+    value: "`allow_reload_sprint` is off, the engine default. No stock theater has the key. The module docstring says TUG allows it. This is unverified."
+    implemented_at: [mapgen.sim.level0order.RELOAD_SPRINT_SPEED]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: w21.order_conflicts
+    rule: "Fire and throw: the throw wins. Sprint and throw: refused. Pickup and fire: the pickup wins within reach. Pickup and throw: the throw wins."
+    source: placeholder
+    value: "the order conflict table. The delay between the end of a sprint and a throw is not measured."
+    implemented_at: [mapgen.sim.level0order.ROW_RULES]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: w22.reload_to_fire_gap
+    rule: "After a magazine reload ends, the first shot follows a measured gap later."
+    source: placeholder
+    value: "m4a1 1.03 s, ak74 0.92 s, mp5 0.86 s. Any other weapon has no gap and fires as its reload ends."
+    implemented_at: [mapgen.sim.jaxguns.GunTables]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3703"
+  - id: w23.launcher_switch
+    rule: "A launcher takes a measured time to take out and to put away."
+    source: measured
+    value: "launcher table. The launcher mix is off in the committed trainer settings."
+    implemented_at: [mapgen.sim.level0guns.launcher_gun]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: w24.aimed_zoom
+    rule: "A player with sights up sees farther, so its kill-rate half distance is larger."
+    source: theater
+    value: "theater zoom factor. Only the calibration path passes it. Level 0 does not model it."
+    implemented_at: [mapgen.sim.aimed_zoom.zoom_factor]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: w25.optics
+    rule: "An optic changes how well a player sees at range."
+    source: placeholder
+    value: "carried as a name per agent and has no effect on any result."
+    implemented_at: [mapgen.sim.jaxbatch.JaxBatch]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: w26.bullet_origin
+    rule: "A round leaves from the eye at the stance height, or from the lean offset for a leaning shooter."
+    source: measured
+    value: "measured in the engine."
+    implemented_at: [mapgen.sim.jaxmotor.lean_shot_offset]
+    engine_check: none
+    used_by: [level0, level1]
+    owner: "#3921"
+  - id: w27.hit_silhouette
+    rule: "With a hit model, view, aim error, recoil punch and spread must land on a cell of the target's hit-group silhouette for a hit. The same cell sets the damage."
+    source: model_choice
+    value: "level 0 only. Level 1 uses the bullet model (normal spread, no recoil punch)."
+    implemented_at: [mapgen.sim.jaxmotor.landing_damage, mapgen.sim.jaxbullets.BulletHits]
+    engine_check: none
+    used_by: [level0, level1]
+    owner: "#3928"
+  - id: w28.hit_disc
+    rule: "Without a hit model, a round hits with an aim offset inside a disc at the target's distance."
+    source: model_choice
+    value: "the switch `target_health` is off. The disc size is unverified. It differs from the silhouette by design."
+    implemented_at: [mapgen.sim.jaxmotor.hit_box_offset, mapgen.sim.jaxbullets.BulletHits]
+    engine_check: none
+    used_by: [level0, level1]
+    owner: "#3928"
+  - id: w29.hit_accounting
+    rule: "A hit is a round fired with the target in sight. The target's health falls by the damage of the landing cell, and the reward pays health removed over 100."
+    source: model_choice
+    value: "level 0 only."
+    implemented_at: [mapgen.sim.level0env.step]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: w30.kill_rate
+    rule: "Level 2 kills by a chance per round. So does level 1 without a level 0 hook. The chance depends on distance, stance and weapon class. There is no hitbox and no health taken by a shot."
+    source: placeholder
+    value: "rate = base x stance factors / (1 + (d / half distance)^2). Base rates rifle 0.9, smg 0.8, shotgun 1.2, sniper 0.6. Half distances 1200, 700, 350 and 3000 units. Reaction 0.3 s. All are for calibration to fit."
+    implemented_at: [mapgen.sim.settings.EngagementParams, mapgen.sim.jaxmotor.landing_damage]
+    engine_check: none
+    used_by: [level1, level2]
+    owner: "#3928"
+  - id: w31.bullet_damage_model
+    rule: "With `bullet_damage` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group."
+    source: model_choice
+    value: "same hit-group map and damage function as level 0. Normal spread, no recoil punch, an optional heavy-tailed human aim error."
+    implemented_at: [mapgen.sim.jaxbullets.BulletHits, mapgen.sim.jaxmotor.landing_damage]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3928"
+  - id: w32.aim_error
+    rule: "A shot has an aim error whose size grows with distance, in yaw and pitch."
+    source: model_choice
+    value: "one set of functions shared by level 0 and the bullet model. The source of the curve is unchecked."
+    implemented_at: [mapgen.sim.jaxmotor.aim_spread_at]
+    engine_check: none
+    used_by: [level0, level1]
+    owner: "#2995"
+  - id: w33.damage_by_hit_group
+    rule: "A round's damage is the weapon's damage curve at the distance times the factor of the hit group. Level 0 rounds it."
+    source: theater
+    value: "theater damage curves and hit-group factors from `weapon_stats.json`."
+    implemented_at: [mapgen.sim.bullet_hits.round_damage]
+    engine_check: none
+    used_by: [level0, level1]
+    owner: "#3921"
+  - id: w34.shotgun_pellets
+    rule: "A shotgun shot is several pellets, each with its own spread. The damage is the sum of the pellets that land."
+    source: theater
+    value: "level 0 uses the theater pellet count. The batch scales by `MEASURED_PELLETS`, which holds one weapon (12 for the m590)."
+    implemented_at: [mapgen.sim.level0recoil.pellets_off, mapgen.sim.jaxguns.stray_chances]
+    engine_check: none
+    used_by: [level0, level1]
+    owner: "#3928"
+  - id: w35.health
+    rule: "A player has 100 health at spawn. Damage lowers it. At 0 it dies. It never regenerates, and a resupply restores it."
+    source: engine
+    value: "100. Three constants of the same value."
+    implemented_at: [mapgen.sim.bullet_damage.FULL_HEALTH]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3921"
+  - id: w36.armour
+    rule: "A hit does the damage times the armour factor of the hit group."
+    source: theater
+    value: "light: chest 0.4, stomach 0.4, other groups 1. Heavy: chest 0.1, stomach 0.1. Level 2 has no armour. The calibration path uses the mean (light 0.8286, heavy 0.7429)."
+    implemented_at: [mapgen.sim.jaxmotor.hit_model, mapgen.sim.jaxbullets.BulletHits]
+    engine_check: none
+    used_by: [level0, level1]
+    owner: "#3928"
+  - id: w37.penetration
+    rule: "A round goes through thin walls and bodies and loses damage."
+    source: not_modelled
+    value: "a wall stops every round. Both theaters have no penetration loss."
+    implemented_at: []
+    engine_check: none
+    used_by: [level0, level1]
+    owner: "#3921"
+  - id: w38.damage_falloff
+    rule: "Damage falls with distance. The `maxrange` key can stop a bullet."
+    source: placeholder
+    value: "level 0 and the bullet model read the damage curve. The kill-rate model uses 1 / (1 + (d / half)^2). `maxrange` is not measured and the cutoff is infinite."
+    implemented_at: [mapgen.sim.bullet_damage.curve_damage, mapgen.sim.jaxbatch.JaxBatch]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3928"
+  - id: w39.bullet_friendly_fire
+    rule: "A round that hits a teammate hurts it."
+    source: not_modelled
+    value: "the factor is 0 for every gun. Explosives and fire do hurt teammates. What the game does for bullets is unverified."
+    implemented_at: [mapgen.sim.jaxguns.stray_chances]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: w40.target_shoots_back
+    rule: "In the level 0 aim stage the target has an unlimited gun that never reloads. Its round lands on an exposed learner."
+    source: model_choice
+    value: "damage capped by the learner's health."
+    implemented_at: [mapgen.sim.level0env.step]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: w41.weapon_draw_noise
+    rule: "Each drawn weapon's damage curve and continuous values scale by a factor between 0.9 and 1.1. This is training noise, not a game rule."
+    source: model_choice
+    value: "uniform 0.9 to 1.1."
+    implemented_at: [mapgen.sim.level0draw.apply_factors]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: w42.armour_misread
+    rule: "A player reads an enemy's armour class wrongly with a chance that grows with range."
+    source: placeholder
+    value: "0 up to 300 units, 0.5 at 2,000 units. Interim until measured."
+    implemented_at: [mapgen.sim.level0loadout.misread_chance]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: w43.explosive_counts
+    rule: "Each agent carries a count per kind of explosive. A use takes one. With none it cannot use one."
+    source: model_choice
+    value: "level 2 kit: frag 1, smoke 1, launcher 1."
+    implemented_at: [mapgen.sim.explosive_use.Explosives]
+    engine_check: none
+    used_by: [level1, level2]
+    owner: "#3921"
+  - id: w44.throw_area_level
+    rule: "A throw needs the throw table to reach the target area. The grenade goes off at the centre of that area after the fuse."
+    source: model_choice
+    value: "throw reach comes from arcs cast against the map at the theater throw speed. Level 0's grenade stage flies the grenade through the mesh instead."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives, mapgen.sim.grenadeenv.throw]
+    engine_check: none
+    used_by: [level1, level2]
+    owner: "#3929"
+  - id: w45.throw_flight
+    rule: "A thrown grenade flies a ballistic arc and stops at its first contact."
+    source: placeholder
+    value: "theater throw speed, roll speeds and fuse, and the map gravity. Bounce and roll after a touch are not measured."
+    implemented_at: [mapgen.sim.grenadeenv.throw, mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: none
+    used_by: [level0, level1]
+    owner: "#3929"
+  - id: w45.grenade_bounce
+    rule: "A grenade bounces and rolls after it touches something, and a bank throw uses it."
+    source: not_modelled
+    value: "the grenade stops at first contact."
+    implemented_at: []
+    engine_check: none
+    used_by: [level0, level1]
+    owner: "#3921"
+  - id: w46.release_and_fuse
+    rule: "A grenade leaves the hand a measured time after the press, and the fuse starts at a measured time. Cooking shortens the flight."
+    source: measured
+    value: "release 1.81 s overhand and 1.48 s underhand. Fuse starts 1.39 s after the press, overhand, or at the release, underhand. Levels 1 and 2 set it off a fuse after the command, with no release or cook time. The molotov release time (2.14 s) is not in the table."
+    implemented_at: [mapgen.sim.grenadeenv.RELEASE, mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3929"
+  - id: w47.armed_grenade_at_death
+    rule: "A player who dies with an armed grenade drops it, and it goes off on the rest of its fuse. A cancelled cookable grenade stays in the hand."
+    source: measured
+    value: "measured rules, behind `fuse_timing`."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: w48.blast_damage
+    rule: "A blast does its damage times one minus distance over radius, to living agents in areas the blast table reaches."
+    source: model_choice
+    value: "m67: damage 160, radius 750 units. The linear falloff shape is the simulator's model. Two code comments disagree whether it is the engine's. A blast is decided per area, not per line."
+    implemented_at: [mapgen.sim.explosive_use.Explosives]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3921"
+  - id: w49.smoke_grenade
+    rule: "A smoke grenade makes a cloud at eye height above the target area for a fixed time."
+    source: placeholder
+    value: "18 s (the smoke time of the `gg2_bot_smoke_suppress` plugin, not read from the game) and 256 units radius (an estimate). Captures show dense smoke for about 20 s and gone by about 27 s."
+    implemented_at: [mapgen.sim.explosive_use.DEFAULT_SMOKE_SECONDS]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: w50.flashbang
+    rule: "A flashbang blinds each living agent that sees the blast, by distance and angle. Its blast damages like a frag."
+    source: placeholder
+    value: "measured strength and duration. The fade is an assumption: a straight line from the strength to 0 over the duration. The viewer's yaw is a stand-in."
+    implemented_at: [mapgen.sim.flash.flash_strength]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: w51.fire_area
+    rule: "A molotov or incendiary fire burns for its lifetime. Its radius grows to a full radius, and each tick takes damage times one minus distance over radius."
+    source: placeholder
+    value: "theater values and a measured linear rule. The height band of 64 units is an interim estimate. At most 4 fires per throw slot."
+    implemented_at: [mapgen.sim.fire.fire_values]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: w52.burning_players
+    rule: "A fire hit adds a flame of 7 s to a player. Each flame takes 0.5 health per flame tick, also after leaving the fire. Going prone puts it out."
+    source: placeholder
+    value: "read from the plugin source. The flame tick of 0.5 s is not measured."
+    implemented_at: [mapgen.sim.fire.FLAME_TICK_SECONDS]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: w53.grenade_reaction
+    rule: "A target runs straight away from a grenade that has lain for the reaction time."
+    source: measured
+    value: "700 units, 1.02 s. Level 0 grenade stage only."
+    implemented_at: [mapgen.sim.grenadeenv.throw]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: w54.launcher_flight
+    rule: "A launcher round leaves the eye toward the aim point with an aim error and spread. A rocket accelerates with no gravity. A grenade round falls."
+    source: placeholder
+    value: "13 measured rows for flight and timing. Spread is 0 for stand and move. The aimed spread is not measured and keeps 0. The rocket wobble is not modelled. No level turns launchers on."
+    implemented_at: [mapgen.sim.launcher_flight.fly, mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3962"
+  - id: w55.launcher_level0
+    rule: "In level 0 a launcher is a one-round gun with a cycle of its reload or 1 s and spread from the table. A shot is scored by the hit test."
+    source: placeholder
+    value: "launcher table. Values a live run has not measured, and the spread, are interim. Off in the committed trainer settings."
+    implemented_at: [mapgen.sim.level0guns.launcher_gun, mapgen.sim.launcher_flight.fly]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3962"
+  - id: w56.cache_by_explosive
+    rule: "An attacker's launcher round that stops on the active cache destroys it at once."
+    source: placeholder
+    value: "no cache health. Frags, fire and C4 do nothing. The game's `ins_cache_health` is pending a measurement."
+    implemented_at: [mapgen.sim.explosive_use.Explosives]
+    engine_check: none
+    used_by: [level1, level2]
+    owner: "#3921"
+  - id: w57.suppression
+    rule: "A round that passes close to a head raises its suppression, which holds and then decays."
+    source: measured
+    value: "within 64 units of the head segment. Hold 1.1093 s and decay measured. Increment and resistance from the theater. Explosions, flashbangs and passing rockets also add suppression in the game, and the simulator does not."
+    implemented_at: [mapgen.sim.jaxsuppression.Suppression]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: w57.suppression_from_blasts
+    rule: "Explosions, flashbangs and passing rockets raise suppression. Suppression changes bot aim."
+    source: not_modelled
+    value: "no such source of suppression."
+    implemented_at: []
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: w58.suppression_sway
+    rule: "Suppression widens a player's sway by its stance."
+    source: measured
+    value: "standing angle measured, crouch fraction from the theater, prone 0.2 from the design. No round reads the sway. The screen effect is not modelled."
+    implemented_at: [mapgen.sim.jaxsuppression.sway_degrees]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: w59.drop_on_death
+    rule: "A dead player's held gun, with its loaded clip, and its grenades become items at its death position."
+    source: measured
+    value: "engine measurements. Items do not move after the drop."
+    implemented_at: [mapgen.sim.jaxdrops.drop_on_death]
+    engine_check: none
+    used_by: [level1, level2]
+    owner: "#3921"
+  - id: w60.pickup_search
+    rule: "A pickup finds an item by the game's use search: the view ray (96 units) hits its box, or it is within 74 units and 0.82 of the view."
+    source: placeholder
+    value: "measured, fits all 54 aim cells. The near range and the box size are fitted, not read."
+    implemented_at: [mapgen.sim.jaxdrops.use_pick]
+    engine_check: none
+    used_by: [level0, level1, level2]
+    owner: "#3921"
+  - id: w61.pickup_rule
+    rule: "A firearm pickup puts the item's gun in hand and drops the held one. The agent has only the rounds in the item. It takes 0.0312 s, stops a reload and blocks fire. A grenade pickup adds one grenade."
+    source: measured
+    value: "measured. Ammo boxes and ammo-only pickups are not simulated."
+    implemented_at: [mapgen.sim.jaxdrops.pickup_tick]
+    engine_check: none
+    used_by: [level1, level2]
+    owner: "#3921"
+  - id: w62.item_limit
+    rule: "Items never leave the world. A drop with no free slot is lost."
+    source: placeholder
+    value: "capacity at least 20. The measurement gives only lower bounds: an item stayed over 120 s and 20 drops all stayed."
+    implemented_at: [mapgen.sim.jaxdrops.MIN_ITEM_LIMIT]
+    engine_check: none
+    used_by: [level1, level2]
+    owner: "#3921"
+  - id: w63.ordered_pickup
+    rule: "In level 0 a bot picks up an item once its order asks for it. The item must be free, the time inside the search limit and the use search must find it. Nothing enters its inventory."
+    source: model_choice
+    value: "search limit 10 s. Items that move after a drop wait behind `drop_settle`, which is off."
+    implemented_at: [mapgen.sim.level0env.step]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: w64.resupply
+    rule: "An agent in its team's spawn zone gets health and ammunition back once per 15 s. Its grenade counts reset and a pending kit change applies."
+    source: engine
+    value: "server cfg: delay base 15 s, max 15 s, penalty 0. Only the calibration path adds it. Levels 1 and 2 play no resupply."
+    implemented_at: [mapgen.sim.jaxresupply.JaxResupply]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: w65.class_kits
+    rule: "A player carries a class kit. A new gun asked for is held until the next respawn or resupply, then replaces the old one with a full kit."
+    source: placeholder
+    value: "stock class kits (22 classes, 25 weapons). The live bot supply budget and the kit-change timing are interim."
+    implemented_at: [mapgen.sim.kit_values.load]
+    engine_check: none
+    used_by: [level1, level2]
+    owner: "#3921"
+  - id: w66.weapon_draw_and_vector
+    rule: "Each level 0 episode draws a weapon and an armour class, and the network sees the gun as a stat vector."
+    source: placeholder
+    value: "110 weapons from the TUG theater. Timings are measured, with interim stand-ins for the weapons that have none. Production feeds theater values, so a vector column that only a measurement fills is a gap. The ammo draw leaves out shotguns and bolt rifles."
+    implemented_at: [mapgen.sim.level0draw.draw]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3703"
+  - id: gun.sights_up
+    rule: "Sights up is an action: it takes time to raise, slows movement and changes spread and recoil."
+    source: not_modelled
+    value: "not an action. Only the zoom factor of the calibration path exists."
+    implemented_at: []
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: damage.bot_scale
+    rule: "The game scales damage taken by bots by 0.25."
+    source: not_modelled
+    value: "no bot damage scale."
+    implemented_at: []
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: damage.wounds_revive
+    rule: "A player can be wounded, can die at once by a fatal chance, and a medic can revive it."
+    source: not_modelled
+    value: "no wound, revive or medpack."
+    implemented_at: []
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: armour.blasts
+    rule: "Armour can change damage from a blast."
+    source: not_modelled
+    value: "what the game does is not recorded. Armour applies to bullets only."
+    implemented_at: []
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: gun.melee
+    rule: "A player can attack with a knife or a bayonet."
+    source: not_modelled
+    value: "no melee."
+    implemented_at: []
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: gun.jams
+    rule: "A gun can jam."
+    source: not_modelled
+    value: "no jam."
+    implemented_at: []
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: gun.bipod
+    rule: "A bipod changes recoil and spread."
+    source: not_modelled
+    value: "the learner has no bipod."
+    implemented_at: []
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: resupply.ammo_caches
+    rule: "An ammo cache and a supply gain give ammunition near the cache. An ammo pickup also gives it."
+    source: not_modelled
+    value: "no ammo cache, supply gain or ammo-only pickup."
+    implemented_at: []
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
