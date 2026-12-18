@@ -90,6 +90,7 @@ docs/design/
   phase-3.md               The design for phase 3: the LLM generation loop, solvers, critics and bot telemetry.
   phase-4.md               The design for phase 4.
   hyperparameter-tuning.md The design for tuning training settings per stage.
+  level-0-curriculum.md    The level-0 curriculum: skills, aggregates, exams, references and the pass rule.
   level-1-curriculum.md    The level-1 (skills) curriculum stages: policy, rewards, exams and dashboard fields.
   level-contract.md        The fields that pass between level 2 and level 1, and the loadout and dropped-item fields of level 1.
   level-2-curriculum.md    The level-2 (team commander) curriculum: stages, orders, rewards and exams.
