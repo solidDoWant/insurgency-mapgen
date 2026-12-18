@@ -3004,6 +3004,7 @@ class JaxPolicies:
         index = np.array([g.index[t] for t in self.targets] or [0], dtype=np.int32)
         self._target_index = jnp.asarray(batch.padded(index, 0, (0,)))
         self._ids = jnp.asarray(batch.padded(g.ids.astype(np.int32), -1, (0,)))
+        self._light = jnp.asarray(batch.padded(np.array([a.light for a in self.sim_map.areas], np.float32), 0.0, (0,)))
         if batch.bucket is not None:
             self._team_inputs = {
                 team: (tuple(_padded_bound(batch, arg) for arg in self._fns[team][1]), params)
@@ -3134,6 +3135,13 @@ class JaxPolicies:
             sd = sd + noise.concealment.per_depth * depth[nearest, jnp.arange(depth.shape[1])]
             missed = jax.random.uniform(jax.random.fold_in(key, 11), depth.shape) < 1.0 - jnp.exp(
                 -noise.concealment.miss_per_depth * depth
+            )
+        if noise.darkness is not None:
+            dark = noise.darkness
+            share = jnp.clip(1.0 - self._light[core["area_index"]] / dark.full_light, 0.0, 1.0)
+            sd = sd + jnp.where(jnp.isfinite(away), dark.per_dark * share, 0.0)
+            missed = missed | (
+                jax.random.uniform(jax.random.fold_in(key, 12), seen_by.shape) < dark.miss_dark * share[None, :]
             )
         noisy = positions + sd[:, None] * jax.random.normal(key, positions.shape, jnp.float32)
         mine = jnp.zeros(positions.shape[0], jnp.bool_).at[players].set(True)

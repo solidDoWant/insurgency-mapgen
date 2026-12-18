@@ -3034,9 +3034,10 @@ Lighting is **in** for the simulator:
 - Detection and aim by a stock bot (an engine opponent) get a light multiplier of **1.0 at every light level**. The engine measured no effect of the light level on a stock bot's time to its first shot (see the measurement in the table below).
 - Dark, medium and bright rooms differ in the time to the first shot, but the difference comes from the room, not from the light. The two 30-round runs (the first run, and the run that swapped the nav light values of the dark and the bright room) gave the same order of the rooms. The table below has the numbers.
 - Glare is the exception that stays open: a strong light near the line of sight, or an enemy's lit flashlight pointed at the viewer, is not measured by the room runs and is not changed here.
+- **Darkness for trained bots is a placeholder in the observation noise** (`mapgen.sim.settings.Darkness`). See the level-1 design page.
 - **The trained bots' perception is a separate question, and it stays open.** Darkness as a source of observation noise belongs with the perception-noise work (issue #2064, with the owner's smoke and foliage note). It does not use the stock-bot multiplier. Do not delete the idea.
 - A target's own lit light or laser makes the target easier to see in the dark.
-- The simulator code applies no light multiplier today (`SimArea.light` is stored and written only), so this text needs no code change.
+- The simulator code applies no light multiplier to a stock bot. Only the observation noise of other players reads `SimArea.light`.
 
 | Mechanic | What it does | Source | Map evaluation | Decision |
 |---|---|---|---|---|

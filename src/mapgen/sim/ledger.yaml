@@ -321,14 +321,14 @@ rows:
     used_by: [level1]
     owner: "#4026"
   - id: sight.darkness
-    rule: Darkness and night vision do not change what a bot sees.
-    source: not_modelled
-    value: "no light level and no night vision"
-    implemented_at: []
+    rule: A target in a dark area is missed more often and seen with a larger position error. The effect is zero at full light. Stock bots do not change.
+    source: placeholder
+    value: "full light at level 300, 20 units of position error and a 0.5 miss chance per look in total darkness. All interim. No trace or measurement gives them yet. Method: a person marks a target in dark and lit rooms."
+    implemented_at: [mapgen.sim.settings.Darkness]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#50: signed as out"
+    owner: "#4060"
   - id: sound.landing
     rule: A grenade landing is heard inside a hearing range that depends on its sound level.
     source: model_choice
