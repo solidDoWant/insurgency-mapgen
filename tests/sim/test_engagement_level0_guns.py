@@ -127,3 +127,17 @@ def test_a_weapon_switch_ends_a_burst_under_way() -> None:
     after = switch_guns(catalogue, state, jnp.asarray([True]), racking=True)
     assert int(after["queue"][0]) == 0
     assert not bool(after["held"][0])
+
+
+def _fired_with(gun: Gun, **asks: bool) -> int:
+    batch = _duel(gun, level0=True)
+    for name, on in asks.items():
+        batch.state[name] = np.array([[on, False]])
+    return sum(int(s["shots"][0]) for s in _steps(batch, 40))
+
+
+def test_the_fire_mode_asks_of_the_batch_state_make_a_burst_gun_fire_a_burst_and_a_semi_gun_one_round() -> None:
+    switchable = replace(RIFLE, rack=0.0, magazine=30, burst_rounds=3, burst_delay=2.0, has_semi=True)
+    assert _fired_with(switchable) > 3
+    assert _fired_with(switchable, fire_burst=True) == 3
+    assert _fired_with(switchable, fire_semi=True) == 1

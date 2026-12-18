@@ -93,6 +93,7 @@ from mapgen.sim.level0order import (
     PICKUP_NOT_FOUND,
     PICKUP_UNDER_WAY,
     Order,
+    fire_flags,
     order_context,
     order_from_intents,
     resolve,
@@ -539,6 +540,9 @@ class Level0Hook:
         batch.state["fire_hold"] = np.zeros(batch.alive.shape, bool)
         # A throw cancels the reload under way (`mapgen.sim.jaxguns.gun_tick`).
         batch.state["reload_cancel"] = np.zeros(batch.alive.shape, bool)
+        # The order's fire mode, which the engagement's gun reads (`mapgen.sim.jaxguns.gun_tick`).
+        batch.state["fire_burst"] = np.zeros(batch.alive.shape, bool)
+        batch.state["fire_semi"] = np.zeros(batch.alive.shape, bool)
         batch.state["view"] = np.full((*batch.alive.shape, 2), np.nan, np.float32)
         # The stance level 0 carries out, which the bullets read for the learners.
         batch.state["crouched"] = np.zeros(batch.alive.shape, bool)
@@ -1087,8 +1091,11 @@ class Level0Hook:
         reload = orders.reload & live
         kind = jnp.where(live, orders.throw_kind, -1).astype(jnp.int32)
         area = jnp.where(live, orders.throw_area, -1).astype(jnp.int32)
+        burst, semi = fire_flags(intents.fire_mode)
         core = {
             **core,
+            "fire_burst": core["fire_burst"].at[p].set(burst & live),
+            "fire_semi": core["fire_semi"].at[p].set(semi & live),
             "reload_request": core["reload_request"].at[p].set(decide & reload),
             "reload_cancel": core["reload_cancel"].at[p].set(decide & (kind >= 0)),
             "auto_reload": core["auto_reload"].at[p].set(False),
