@@ -236,10 +236,37 @@ def _progress(
         "best_checkpoint": result.best,
         "margin": None if margin is None else round(margin, 6),
         "learning": _learning(decl, exams, best),
-        "not_measured": [] if best is None else decl.not_measured(best),
+        "not_measured": [] if best is None else decl.not_measured(best, exams[0]),
         "not_used": decl.not_used(),
         "checkpoints": [int(e["step"]) for e in exams],
     }
+
+
+EXAM_SEED_STRIDE: Final = 1000  # exams alternate between the configured exam seed and one this far from it
+
+
+def _seed_of(env: StageEnvironment, index: int) -> int | None:
+    """The seed exam number `index` of a stage plays with: the configured one on even exams, else shifted."""
+    base = getattr(getattr(env, "config", None), "exam_seed", None)
+    return None if not isinstance(base, int) else base + EXAM_SEED_STRIDE * (index % 2)
+
+
+@contextmanager
+def _exam_seed(env: StageEnvironment, seed: int | None) -> Iterator[None]:
+    """Play the exam with `seed` (from `_seed_of`) and put the configured config back after."""
+    config = getattr(env, "config", None)
+    if config is None or seed is None or seed == config.exam_seed:
+        yield
+        return
+    try:
+        env.config = config.model_copy(update={"exam_seed": seed})  # type: ignore[attr-defined]
+    except AttributeError:  # an environment that does not take a new config plays with its own seed
+        yield
+        return
+    try:
+        yield
+    finally:
+        env.config = config  # type: ignore[attr-defined]
 
 
 @contextmanager
@@ -308,6 +335,21 @@ def _stalled(
     if best is None or decl.passes(best, exams[0]):
         return False
     return not _improved(decl, exams, window, forgotten)
+
+
+def _two_passes(decl: StageDeclaration, exams: list[dict[str, Any]]) -> tuple[int, int] | None:
+    """The steps of the last two exams when every rule passes on both and they used different seeds, else None.
+
+    A stage advances on two such exams in a row: one pass can be luck. An exam that records no seed counts as
+    having its own (the trainer gives each exam its own seed)."""
+    if len(exams) < 2 or not decl.metrics:
+        return None
+    first, second = exams[-2], exams[-1]
+    if first.get("exam_seed") is not None and first.get("exam_seed") == second.get("exam_seed"):
+        return None
+    if not (decl.passes(first, exams[0]) and decl.passes(second, exams[0])):
+        return None
+    return int(first["step"]), int(second["step"])
 
 
 def _plateau_state(
@@ -420,7 +462,6 @@ def _collapsed(decl: StageDeclaration, exams: list[dict[str, Any]], best: dict[s
 
 
 # How far a retained rule's value may fall from the stage's own best, as a share of that value.
-RETENTION_TOLERANCE: Final = 0.10
 RETENTION_SKIPPED_SPLIT: Final = "training"  # rules on this split are not part of retention
 
 
@@ -428,26 +469,22 @@ def retention_entry(decl: StageDeclaration, exam: dict[str, Any], exams: list[di
     """How an earlier stage's exam of a later checkpoint compares with the stage's own result, rule by rule.
 
     `exams` are the earlier stage's own exams: the first is its warm start, the best is its own passing result.
-    Every measured gating rule of the stage is re-judged on the checkpoint. A rule is retained when it still meets
-    its line or its value sits within `RETENTION_TOLERANCE` of the stage's own best value (a share of that value, so a
-    missing or zero exam spread cannot widen or collapse it). Rules on the training split (the return, which moves
-    between stages for reasons other than forgetting) are not re-judged.
+    Every measured gating rule of the stage is re-judged on the checkpoint with the stage's pass rule (not
+    significantly worse than the reference); there is no separate tolerance. Rules on the training split (the return,
+    which moves between stages for reasons other than forgetting) are not re-judged.
     The stage is retained only when every such rule is, so one metric cannot hide a loss on another."""
     own = best_exam(decl, exams)
     passes = decl.passes(exam, exams[0])
-    by_key = {m.key: m for m in decl.metrics}
     checked = {(r["metric"], r["split"]): r for r in decl.rule_results(exam, exams[0])}
     rules: list[dict[str, Any]] = []
     for rule in decl.rules:
         result = checked[(rule.metric, rule.split)]
         if not rule.gate or result["status"] != "measured" or rule.split == RETENTION_SKIPPED_SPLIT:
             continue
-        kind = by_key[rule.metric]
         value = exam_score(exam, rule.split, "policy", rule.metric)
         reference = exam_score(own, rule.split, "policy", rule.metric)
-        band = None if reference is None else RETENTION_TOLERANCE * abs(reference)
-        sign = 1.0 if kind.better == "higher" else -1.0
-        within = value is not None and reference is not None and band is not None and sign * (reference - value) <= band
+        band = None
+        within = False
         rules.append(
             {
                 "metric": rule.metric,
@@ -457,7 +494,7 @@ def retention_entry(decl: StageDeclaration, exam: dict[str, Any], exams: list[di
                 "band": band,
                 "ok": bool(result["ok"]),
                 "within_noise_band": within,
-                "retained": bool(result["ok"]) or within,
+                "retained": bool(result["ok"]),
             }
         )
     metric, value, reference, band = decl.main_metric, None, None, None
@@ -467,8 +504,6 @@ def retention_entry(decl: StageDeclaration, exam: dict[str, Any], exams: list[di
         if mm is not None and own is not None:
             value = exam_score(exam, "holdout", "policy", mm.key)
             reference = exam_score(own, "holdout", "policy", mm.key)
-            if reference is not None:
-                band = RETENTION_TOLERANCE * abs(reference)
     else:
         value, reference, band = main["value"], main["own_best"], main["band"]
     retained = all(r["retained"] for r in rules) if rules else passes
@@ -571,6 +606,7 @@ class CurriculumTrainer:
         self._since = time.monotonic()
         self.exams: list[dict[str, Any]] = []
         # The retention exams: an earlier stage's exam of a checkpoint, with the stage being trained (`during`).
+        self._requested = False
         self.retention: list[dict[str, Any]] = []
         self.status: dict[str, dict[str, Any]] = {}
 
@@ -957,6 +993,7 @@ class CurriculumTrainer:
 
     def _at_cap(self, decl: StageDeclaration, entry: dict[str, Any], local: int) -> bool:
         """Whether the stage is at its cap, or a request to end it is waiting and this step is a checkpoint."""
+        self._requested = False
         return local >= decl.step_cap or (local % self.checkpoint_every == 0 and self._take_end_request(decl, entry))
 
     def _take_end_request(self, decl: StageDeclaration, entry: dict[str, Any]) -> bool:
@@ -972,6 +1009,7 @@ class CurriculumTrainer:
             return False
         path.unlink(missing_ok=True)
         entry["ended_by_request"] = True
+        self._requested = True
         return True
 
     @staticmethod
@@ -1040,8 +1078,11 @@ class CurriculumTrainer:
     ) -> tuple[StageResult, bool]:
         """The stage's result with `best` as its best exam, and whether the stage is done."""
         passed = best is not None and (self.force_pass or decl.passes(best, exams[0]))
-        window, stalled = _plateau_state(decl, exams, self._forgotten(decl))
+        window = _two_passes(decl, exams)
         collapsed = _collapsed(decl, exams, best, local)
+        if capped and window is None and not (self.run_to_cap or self.force_pass or collapsed or self._requested):
+            # A stage that reaches its cap without two passing exams in a row failed, whatever its best exam did.
+            passed = False
         result = StageResult(
             decl.name,
             passed,
@@ -1051,7 +1092,7 @@ class CurriculumTrainer:
             window,
             collapsed,
         )
-        return result, capped or (not self.run_to_cap and (result.advances or collapsed or stalled))
+        return result, capped or (not self.run_to_cap and (result.advances or collapsed))
 
     def _forgotten(self, decl: StageDeclaration) -> set[int]:
         """The steps of this stage's checkpoints that a retention exam found to have forgotten an earlier stage."""
@@ -1083,13 +1124,16 @@ class CurriculumTrainer:
         rate = self._rate()
         with _timed(parts, "save_seconds"):
             self._save(env, state, step)
-        with _timed(parts, "exam_seconds"):
+        index = sum(1 for e in self.exams if e["stage"] == decl.name)
+        seed = _seed_of(env, index)
+        with _timed(parts, "exam_seconds"), _exam_seed(env, seed):
             exam = {
                 **exam_at_urgencies(env, env.exam, state),
                 **exam_on_weapons(env, env.exam, state),
                 **exam_on_classes(env, env.exam, state),
                 "stage": decl.name,
                 "step": step,
+                "exam_seed": seed,
             }
             exam["benchmark_flaws"] = decl.benchmark_flaws(exam)
             self._alert_fire_rate(decl, exam, step)

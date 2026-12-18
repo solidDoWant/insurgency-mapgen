@@ -219,3 +219,239 @@ rows:
     engine_check: none
     used_by: [level0]
     owner: "#2995"
+  # Sight, visibility and sound.
+  - id: sight.fog
+    rule: The chance to see a target falls with the fog on the line of sight, and a target at the fog end is never seen. The game's own bots ignore fog.
+    source: model_choice
+    value: "chance 1 - max_density * ramp(distance) from the master `env_fog_controller`, 0 from its end. A map without a fog controller has no fog rule."
+    implemented_at: [mapgen.sim.fogsight.see_chance]
+    engine_check: none
+    used_by: [sight, level0, level1]
+    owner: "#3921"
+  - id: sight.fire_through_smoke
+    rule: A fire seen through a smoke cloud on the sight line is seen with a chance that falls with distance.
+    source: placeholder
+    value: "0.9 at 400 units or less, 0.5 at 1,000 units or more, a straight line between. It is from one capture at 720p on a night map."
+    implemented_at: [mapgen.sim.level1env.smoked_fire_seen_chance]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: sight.flames_block
+    rule: Flames between the viewer and a target block the line, as an opaque volume over the burn radius.
+    source: placeholder
+    value: "volume 72 units tall (`FLAME_HEIGHT`). The height is not measured."
+    implemented_at: [mapgen.sim.firesight.FLAME_HEIGHT]
+    engine_check: none
+    used_by: [sight, level1]
+    owner: "#3921"
+  - id: sight.concealment
+    rule: Smoke and foliage hide a target without blocking sight. They widen the position error and make a miss more likely, by the depth of the line inside them.
+    source: placeholder
+    value: "0.25 units of position error per unit of depth, miss rate 0.004 per unit of depth, a moving target hidden by 0.5 of the depth. All interim. Method: a person marks a target behind smoke at several depths."
+    implemented_at: [mapgen.sim.settings.Concealment]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: sight.position_noise
+    rule: A player's idea of where a seen enemy or a seen shot is has an error that grows with the range. A seen shot's time is also off a little.
+    source: placeholder
+    value: "Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. Measurement, in an owner session: a person marks a bot at 200, 600, 1,200 and 2,400 units, 5 to 10 marks each. The person also marks seen impacts with a time key. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view."
+    implemented_at: [mapgen.sim.settings.PositionNoise]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: sight.enemy_memory
+    rule: A bot remembers where it last saw an enemy for a limited time, then forgets it.
+    source: placeholder
+    value: "30 s"
+    implemented_at: [mapgen.sim.sightings.KNOWN_ENEMY_MAX_AGE]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: sight.enemy_fov
+    rule: Sight of an enemy has no field of view. If the line is clear, a bot sees an enemy behind it.
+    source: not_modelled
+    value: "the game's view cone is not played for enemy sight"
+    implemented_at: []
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: sight.darkness
+    rule: Darkness and night vision do not change what a bot sees.
+    source: not_modelled
+    value: "no light level and no night vision"
+    implemented_at: []
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: sound.landing
+    rule: A grenade landing is heard inside a hearing range that depends on its sound level.
+    source: placeholder
+    value: "90 dB (`LANDING_DB`) for every landing"
+    implemented_at: [mapgen.sim.grenadeperception.LANDING_DB]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: sound.footsteps
+    rule: A bot does not hear footsteps.
+    source: not_modelled
+    value: "no footstep sound"
+    implemented_at: []
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  # Doors, collision and glass.
+  - id: door.blocks
+    rule: A closed `func_door` and `prop_door_rotating` block players. A Starts-Open `func_door` stands moved along `movedir` by its size.
+    source: measured
+    value: "found in the game (build `build-01M9EZNBFRP056K3G124SAVE1M`)"
+    implemented_at: [mapgen.sim.doors.apply_doors]
+    engine_check: none
+    used_by: [level0, level1]
+    owner: "#3925"
+  - id: door.times
+    rule: A door opens and closes in a time, and a player opens it by touch or by use.
+    source: placeholder
+    value: "the door times are not measured. The level-1 doors and climbs are on. The level-1 curriculum page says they are off."
+    implemented_at: [mapgen.sim.doors.player_can_open]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3925"
+  - id: collision.breakable
+    rule: A `func_breakable` and `func_breakable_surf` block players until shots break them. Nothing breaks in the simulator, so they stay solid.
+    source: measured
+    value: "found in the game: they break. The simulator keeps them solid."
+    implemented_at: [mapgen.geometry.collision.SOLID_BRUSH_ENTITIES]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: collision.wall_toggle
+    rule: A `func_wall_toggle` stays where it was compiled.
+    source: measured
+    value: "found in the game"
+    implemented_at: [mapgen.geometry.collision.SOLID_BRUSH_ENTITIES]
+    engine_check: none
+    used_by: [level0]
+    owner: "#50"
+  - id: collision.clip
+    rule: A `func_clip_vphysics` lets players and bullets through. A player clip blocks players and lets bullets through.
+    source: measured
+    value: "found in the game. The no-hull and player-clip path exists behind `MAPGEN_HONOUR_NO_HULL` and is off by default."
+    implemented_at: [mapgen.sim.hullfield.honour_no_hull_setting]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: collision.glass
+    rule: Intact glass is see-through in the game, and breaking it is loud. The simulator blocks sight, movement and shots with intact glass at level 0. At level 1 it does so with `glass_blocks`.
+    source: measured
+    value: "the game: see-through until broken. The simulator: blocks, and nothing breaks."
+    implemented_at: [mapgen.sim.doors.DoorFeatures]
+    engine_check: none
+    used_by: [level0, level1]
+    owner: "#3921"
+  - id: collision.team_blockers
+    rule: Team blocker brushes do not stop a player of the other team.
+    source: not_modelled
+    value: "no team blocker brush"
+    implemented_at: []
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: collision.destructible_cover
+    rule: Destructible cover does not break.
+    source: not_modelled
+    value: "cover is solid for the whole round"
+    implemented_at: []
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  # Death, objectives and round flow.
+  - id: round.cache_destroy
+    rule: An attacker must stay at a cache for a fixed time to destroy it. With no attacker there, the time restarts.
+    source: model_choice
+    value: "5 s"
+    implemented_at: [mapgen.sim.settings.GameSettings]
+    engine_check: none
+    used_by: [level0, level2]
+    owner: "#3921"
+  - id: round.counterattack
+    rule: A counterattack gives the defenders a clock after the point is taken, with its own capture speed.
+    source: model_choice
+    value: "clock from `counterattack_clock`, capture speedup in `counterattack_capture_speedup`"
+    implemented_at: [mapgen.sim.checkpoint.counterattack_clock]
+    engine_check: none
+    used_by: [level2]
+    owner: "#3921"
+  - id: round.capture_progress
+    rule: A point is captured by the attackers on it, at a speed that rises with their number.
+    source: measured
+    value: "measured disagreement with the simulator on capture progress"
+    implemented_at: [mapgen.sim.checkpoint.capture_seconds]
+    engine_check: none
+    used_by: [level0, level2]
+    owner: "#3925"
+  - id: round.preround
+    rule: The game freezes players for a time before the round starts.
+    source: not_modelled
+    value: "the round starts after the freeze and the freeze is not played"
+    implemented_at: []
+    engine_check: none
+    used_by: [level2]
+    owner: "#3921"
+  - id: round.owner_respawn
+    rule: The owner plugin respawns defenders from a shared pool of lives, with its own placement retries.
+    source: not_modelled
+    value: "details of the plugin are not all played"
+    implemented_at: []
+    engine_check: none
+    used_by: [level2]
+    owner: "#3921"
+  - id: settings.ranges
+    rule: Each game setting has a low, a centre and a high value, and the ends of the range are not all tied to a source.
+    source: placeholder
+    value: "ends of `SETTING_RANGES` are model choices, except where a stock server value is cited"
+    implemented_at: [mapgen.sim.settings.SETTING_RANGES]
+    engine_check: none
+    used_by: [level1, level2]
+    owner: "#3921"
+  # Latency and perception.
+  - id: latency.order
+    rule: An order of level 1 reaches level 0 after a delay.
+    source: placeholder
+    value: "0.0625 s. It is called the measured live delay, but the source is not cited."
+    implemented_at: [mapgen.sim.level1env.Level1Env]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: perception.hit_flash
+    rule: A player that is hit sees a full-screen colour flash. It starts within 40 ms, fades in about 0.5 s and is the same size for 5 to 50 damage.
+    source: measured
+    value: "40 ms start, 0.5 s fade. The level-1 curriculum page still says this line is pending."
+    implemented_at: [mapgen.sim.settings.HealthNoise]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3953"
+  - id: perception.hit_marks
+    rule: Radial damage markers last a time, and the attack waypoint lasts longer.
+    source: measured
+    value: "markers 15 s, attack waypoint 10 s"
+    implemented_at: []
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"
+  - id: perception.low_health
+    rule: A low-health cue is not shown, because none is measured.
+    source: not_modelled
+    value: "no cue. The measurement is in the issue on the low-health cue."
+    implemented_at: [mapgen.sim.settings.HealthNoise]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3368"
+  - id: perception.team_channels
+    rule: A player learns of teammates only through channels, each with its own refresh, delay and noise.
+    source: placeholder
+    value: "values in `CHANNELS`. All are interim until the in-game check. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. Method: a server plugin logs `player_hurt` with the hitgroup. A second client tests `mp_friendlyfire`. Audio goes through a PulseAudio null sink. First re-apply the client pod from `spikes/k8s/client-pod.yaml`."
+    implemented_at: [mapgen.sim.teamchannels.CHANNELS]
+    engine_check: none
+    used_by: [level1]
+    owner: "#3921"

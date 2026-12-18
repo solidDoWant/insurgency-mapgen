@@ -111,3 +111,21 @@ def test_precheck_runs_the_ci_tests_only_for_ci_config_or_a_new_test_file(
     changed: list[str], added: list[str], expected: bool
 ) -> None:
     assert precheck.needs_ci_tests(changed, added) is expected
+
+
+def test_precheck_skips_paused_test_files_and_names_them() -> None:
+    paused = frozenset({"tests/sim/test_paused.py"})
+    run, skipped = precheck.split_paused(["tests/sim/test_paused.py", "tests/ci/test_other.py"], paused)
+    assert run == ["tests/ci/test_other.py"]
+    assert skipped == ["tests/sim/test_paused.py"]
+
+
+def test_precheck_runs_every_file_when_none_is_paused() -> None:
+    files = ["tests/ci/test_a.py", "tests/sim/test_b.py"]
+    assert precheck.split_paused(files, frozenset()) == (files, [])
+
+
+def test_precheck_reads_the_paused_list_from_the_shared_file() -> None:
+    listed = precheck.sim_groups.paused(precheck.ROOT)
+    assert listed
+    assert precheck.split_paused(sorted(listed), listed) == ([], sorted(listed))
