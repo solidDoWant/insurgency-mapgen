@@ -17,9 +17,13 @@ per-tick code does not know about doors.
   removed, as an intact window would. Breaking them is not simulated yet, so
   they stay intact for the whole round.
 
-Both switches are curriculum feature flags and are off by default. The opening
-times have no built-in values: they come from a measurement in the game, and
-until then the caller passes them.
+Both switches are curriculum feature flags and are off by default. A door closes
+again by itself 3.6 to 3.9 seconds after it opens, so every crossing finds it
+closed and pays the full cost again: the cost on an edge is the same for each
+crossing, and the door never stays open for the rest of the round.
+
+The times are the medians measured in the game (`DOOR_TIMES`). A caller can
+pass its own `opening_seconds`.
 """
 
 from __future__ import annotations
@@ -36,6 +40,33 @@ from mapgen.sim.map import SimDoor, SimMap
 PLAYER_MODES = ("touch", "use")
 
 
+@dataclass(frozen=True)
+class DoorTimes:
+    """Measured seconds of one door kind: from the input to fully open, from fully open until the player
+    is through, and from fully open until the door closes again by itself."""
+
+    open: float
+    pass_through: float
+    close_after: float
+
+    @property
+    def crossing(self) -> float:
+        """The wait a crossing adds to an edge: the door opens, then the player passes."""
+        return self.open + self.pass_through
+
+
+# Medians of the engine check, by opening mode. `touch` is the sliding door that opens on touch (the only kind
+# in the official maps); `use` is the rotating door that opens on use, the only one measured for that mode.
+DOOR_TIMES: Mapping[str, DoorTimes] = {
+    "touch": DoorTimes(open=1.20, pass_through=1.46, close_after=3.63),
+    "use": DoorTimes(open=0.92, pass_through=1.31, close_after=3.91),
+}
+
+
+def measured_opening_seconds() -> dict[str, float]:
+    return {mode: times.crossing for mode, times in DOOR_TIMES.items()}
+
+
 class DoorRulesError(ValueError):
     """The door features miss a value the map needs."""
 
@@ -46,7 +77,7 @@ class DoorFeatures:
 
     doors: bool = False
     glass_blocks: bool = False
-    opening_seconds: Mapping[str, float] = field(default_factory=dict)
+    opening_seconds: Mapping[str, float] = field(default_factory=measured_opening_seconds)
 
 
 def _blocks(door: SimDoor, features: DoorFeatures) -> bool:

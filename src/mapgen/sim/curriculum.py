@@ -1098,7 +1098,7 @@ LEVEL0: Final[tuple[StageDeclaration, ...]] = (
 
 # Level 1 teaches engaging, taking cover, clearing a room and holding an angle on regions of the stock maps, so
 # every level-1 stage has doors, glass, ladders, surfaces, frags, smoke and flash. Objectives and counterattacks
-# belong to level 2, so they stay off. Opening times of doors are given by the caller (they have no built-in value).
+# belong to level 2, so they stay off. Doors use the measured opening times.
 _LEVEL1_FEATURES: Final = Features(
     respawns=False,
     counterattacks=False,
