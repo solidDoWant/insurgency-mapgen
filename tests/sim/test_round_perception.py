@@ -14,6 +14,7 @@ from mapgen.sim.explosive_use import GONE_OFF, KINDS, PENDING
 from mapgen.sim.fireperception import hearing_range
 from mapgen.sim.grenadeperception import DUD_DB, IMPACT_DB, LAUNCHER_DB, round_events
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT
 from mapgen.sim.launcher_flight import round_values
 from mapgen.sim.level1env import Level1Env
 from tests.sim.support import BACKENDS
@@ -85,7 +86,7 @@ def test_both_cores_keep_the_same_round_state(backend: str) -> None:
     assert int(own["blast_tick"][0]) > 2
     origin, point = np.asarray(own["launch_origin"][0]), np.asarray(own["launch_point"][0])
     # The muzzle is the shooter's eye over its feet, and the round stops further down the corridor.
-    assert origin[2] == pytest.approx(np.asarray(batch.positions)[0, 0, 2] + 64.0, abs=1e-3)
+    assert origin[2] == pytest.approx(np.asarray(batch.positions)[0, 0, 2] + STAND_EYE_HEIGHT, abs=1e-3)
     assert point[0] > origin[0] + 300.0
 
 
