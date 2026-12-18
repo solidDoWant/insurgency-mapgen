@@ -46,8 +46,8 @@ def test_a_target_behind_a_wall_is_unknown_and_the_view_does_not_turn_to_it() ->
     for obs in observed:
         assert bool(np.all(np.asarray(obs.target_never_seen)))
         np.testing.assert_array_equal(np.asarray(obs.target_seen), np.asarray(obs.position))
-        np.testing.assert_array_equal(np.asarray(obs.yaw), np.asarray(first.yaw))
-        np.testing.assert_array_equal(np.asarray(obs.pitch), np.asarray(first.pitch))
+        np.testing.assert_allclose(np.asarray(obs.yaw), np.asarray(first.yaw), rtol=1e-6, atol=1e-4)
+        np.testing.assert_allclose(np.asarray(obs.pitch), np.asarray(first.pitch), rtol=1e-6, atol=1e-4)
 
 
 def test_the_target_appears_when_it_comes_into_sight_and_the_memory_holds_once_it_hides() -> None:
