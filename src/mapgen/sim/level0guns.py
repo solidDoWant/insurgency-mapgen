@@ -20,7 +20,6 @@ Recoil and the weapon's spread are in `mapgen.sim.level0recoil`; the motor turns
 from __future__ import annotations
 
 import math
-from dataclasses import replace
 from typing import Any, Final
 
 import jax
@@ -31,7 +30,7 @@ from mapgen.sim.guns import GUNS, Gun
 from mapgen.sim.jaxguns import GunTables, gun_state, gun_tables, gun_tick, magazines_carried
 from mapgen.sim.launchers import load_table
 from mapgen.sim.level0order import DRAW_SECONDS
-from mapgen.sim.settings import DEFAULT_AMMO_NOISE
+from mapgen.sim.settings import LEVEL0_AMMO_NOISE
 
 GUN_MODES: Final = ("off", "aim", "full")
 DEFAULT_WEAPON: Final = "weapon_m4a1"
@@ -40,7 +39,7 @@ DEFAULT_DRAW: Final = DRAW_SECONDS
 # The fire cycle of a launcher that has no reload (single use), so the shot count stays finite.
 SINGLE_USE_CYCLE: Final = 1.0
 # Nobody shoots the learner in this environment, so the estimate's under-fire error never applies.
-_NOISE: Final = replace(DEFAULT_AMMO_NOISE, under_fire=0.0)
+_NOISE: Final = LEVEL0_AMMO_NOISE
 
 
 def launcher_values(row: str) -> dict[str, float]:

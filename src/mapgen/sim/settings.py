@@ -178,6 +178,8 @@ class AmmoNoise:
 
 
 DEFAULT_AMMO_NOISE: Final = AmmoNoise()
+# The count error level 0 plays: nobody shoots the learner there, so the under-fire term never applies.
+LEVEL0_AMMO_NOISE: Final = replace(DEFAULT_AMMO_NOISE, under_fire=0.0)
 
 
 @dataclass(frozen=True)

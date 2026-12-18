@@ -134,6 +134,7 @@ from mapgen.sim.policy import (
 )
 from mapgen.sim.settings import (
     DEFAULT_AMMO_NOISE,
+    LEVEL0_AMMO_NOISE,
     ROUND_SERVER,
     SETTING_RANGES,
     AmmoNoise,
@@ -2244,6 +2245,7 @@ class JaxEngagement:
         health_noise: HealthNoise | None = None,
         optics: Sequence[str] | None = None,
         racking: bool = False,
+        level0_guns: bool = False,
         aimed_zoom: Sequence[float] | None = None,
         bullet_weapons: Sequence[str] | None = None,
         theater: str = "stock",
@@ -2288,6 +2290,8 @@ class JaxEngagement:
         if kits and guns is None:
             raise ValueError("kits to change to need guns")
         self.kits = tuple(kits)
+        racking, ammo_noise = _level0_gun_rules(level0_guns, guns, racking, ammo_noise)
+        self.level0_guns = level0_guns
         if racking and (guns is None or any(g.rack is None for g in (*guns, *kits))):
             raise ValueError("racking needs guns with a measured rack time")
         self.racking = racking
@@ -2361,7 +2365,14 @@ class JaxEngagement:
             own["rounds_fired"] = np.zeros((rounds, count), dtype=np.int32)
             own["rounds_hit"] = np.zeros((rounds, count), dtype=np.int32)
         if self.guns is not None and self._guns is not None:
-            own.update({_GUN + k: v for k, v in gun_state(self.guns, self._guns, rounds, racking=self.racking).items()})
+            own.update(
+                {
+                    _GUN + k: v
+                    for k, v in gun_state(
+                        self.guns, self._guns, rounds, racking=self.racking, bursting=self.level0_guns
+                    ).items()
+                }
+            )
             own.update(self._stash_state(rounds))
         if self._bullets is not None:
             # The hit group each shooter aims at (`mapgen.sim.bullet_damage.HIT_GROUPS`); a policy may write it.
@@ -2543,7 +2554,8 @@ class JaxEngagement:
                 key=jax.random.fold_in(key, 2),
                 noise=self.ammo_noise,
                 reload_request=core.get("reload_request", False),
-                auto_reload=core.get("auto_reload", True),
+                auto_reload=False if self.level0_guns else core.get("auto_reload", True),
+                dry_reload=not self.level0_guns,
                 racking=self.racking,
                 cancel_reload=core.get("reload_cancel", False),
             )
@@ -2799,6 +2811,7 @@ class JaxEngagement:
             self._guns is not None,
             self.ammo_noise,
             self.racking,
+            self.level0_guns,
             self.aimed_zoom,
             self.suppression,
             self.team_kill_credit,
@@ -2815,6 +2828,18 @@ def agent_squared_distances(positions: Any) -> Any:
     Both only compare these values, and a square root keeps their order."""
     delta = positions[:, None, :] - positions[None, :, :]
     return (delta**2).sum(axis=2)
+
+
+def _level0_gun_rules(
+    level0_guns: bool, guns: Sequence[Gun] | None, racking: bool, noise: AmmoNoise
+) -> tuple[bool, AmmoNoise]:
+    """The racking switch and the count error the engagement plays. With `level0_guns` (every bot holds level 0's
+    gun, `mapgen.sim.level0guns`): racking on, and the count error with no under-fire term."""
+    if not level0_guns:
+        return racking, noise
+    if guns is None:
+        raise ValueError("level 0's guns need guns")
+    return True, LEVEL0_AMMO_NOISE
 
 
 def _padded_bound(batch: JaxBatch, arg: Any) -> Any:

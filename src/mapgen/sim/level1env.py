@@ -1305,6 +1305,7 @@ class Level1Env:
             ["rifle"] * len(agents),
             reactions=reactions,
             guns=guns,
+            level0_guns=guns is not None,
             secondaries=secondary_guns(weapons) if config.secondary_gun else None,
             health_noise=config.health_noise,
             bullet_weapons=weapons if config.bullet_damage else None,
