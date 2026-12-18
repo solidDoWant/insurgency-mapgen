@@ -563,7 +563,7 @@ rows:
     value: "Theater: cycle = 60 / rounds per minute. Measured in the game for bolt, pump and round-by-round guns. The theater cycle of `weapon_doi2ins_m1897` is 0.06 s against 0.7794 s measured, so production, which feeds theater values, plays a wrong cycle for it."
     implemented_at: [mapgen.sim.jaxguns.gun_tick]
     engine_check: none
-    parity_case: unguarded
+    parity_case: fire_cycle
     used_by: [level0, level1, level2]
     owner: "#4024, #3703"
   - id: w2.fire_modes
@@ -581,7 +581,7 @@ rows:
     value: "2 extra rounds and 0.1 s delay by default. Only level 0 fires bursts. Burst against single-shot impact spread is not measured."
     implemented_at: [mapgen.sim.jaxguns._burst_trigger, mapgen.sim.level0guns.observe_burst]
     engine_check: none
-    parity_case: unguarded
+    parity_case: burst_fire
     used_by: [level0, level1, level2]
     owner: "#3927"
   - id: w4.weapon_lowering
@@ -662,7 +662,7 @@ rows:
     value: "theater clip size and defaults. The magazine choice is measured."
     implemented_at: [mapgen.sim.jaxguns.gun_state]
     engine_check: none
-    parity_case: unguarded
+    parity_case: magazines
     used_by: [level0, level1, level2]
     owner: "#3921"
   - id: w12.ammo_count_noise
@@ -671,7 +671,7 @@ rows:
     value: "shot 0.1, under fire 0.2, per burst round 0.01, all interim until calibration fits them. No measured source exists. The knobs are `w12.ammo_count_noise.shot`, `.under_fire` and `.per_burst_round`. Level 0 sets the under-fire part to 0 and the batch uses 0.2."
     implemented_at: [mapgen.sim.jaxguns._estimate_after, mapgen.sim.level0guns._NOISE]
     engine_check: none
-    parity_case: unguarded
+    parity_case: ammo_count_after_reload
     used_by: [level0, level1, level2]
     owner: "#4029, #3927"
   - id: w13.reload_time
@@ -680,7 +680,7 @@ rows:
     value: "measured table of 76 weapons at 1/64 s. A weapon with no measurement takes the values of a stand-in weapon of its class (see `weapon_stats.INTERIM_STAND_INS`). 28 weapons have an empty reload equal to the tactical one."
     implemented_at: [mapgen.sim.jaxguns.GunTables]
     engine_check: none
-    parity_case: unguarded
+    parity_case: reload_time
     used_by: [level0, level1, level2]
     owner: "#4024, #3781"
   - id: w14.reload_start
@@ -689,7 +689,7 @@ rows:
     value: "level 0: only the learner's own empty reload. Scripted teams in the batch (so level 2): own empty and own idle tactical reloads. The three settings disagree with each other and with the game."
     implemented_at: [mapgen.sim.level0guns.tick, mapgen.sim.jaxbatch.JaxBatch]
     engine_check: none
-    parity_case: unguarded
+    parity_case: reload_start
     used_by: [level0, level1, level2]
     owner: "#3927"
   - id: w15.round_by_round_reload
@@ -698,7 +698,7 @@ rows:
     value: "measured in the game for the shotguns and bolt rifles. Unmeasured ones are left out of the level 0 draw."
     implemented_at: [mapgen.sim.jaxguns.gun_tick]
     engine_check: tests/sim/test_engine_value_checks.py::test_a_round_by_round_gun_loads_its_rounds_at_the_measured_times
-    parity_case: unguarded
+    parity_case: round_by_round_reload
     used_by: [level0, level1, level2]
     owner: "#3921"
   - id: w16.reload_cancel
@@ -761,7 +761,7 @@ rows:
     value: "m4a1 1.03 s, ak74 0.92 s, mp5 0.86 s. Any other weapon has no gap and fires as its reload ends."
     implemented_at: [mapgen.sim.jaxguns.GunTables]
     engine_check: none
-    parity_case: unguarded
+    parity_case: reload_to_fire_gap
     used_by: [level0, level1, level2]
     owner: "#4024, #3703"
   - id: w23.launcher_switch

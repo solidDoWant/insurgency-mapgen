@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -17,7 +17,9 @@ import numpy as np
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, level0env
 from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import PAD, HullField, build_field
+from mapgen.sim.jaxguns import gun_state, gun_tables
 from mapgen.sim.level0hook import scripted_level0
 from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, no_action
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
@@ -52,7 +54,7 @@ class Trace:
         return float(self.positions[-1, 2])
 
 
-def yard(top: float = PLATEAU, *, ladder: bool = False, stairs: bool = False) -> RegionSource:
+def yard(top: float = PLATEAU, *, ladder: bool = False, stairs: bool = False, sees: bool = False) -> RegionSource:
     """A `SIDE` x `SIDE` yard whose first two columns stand on a plateau `top` high. The plateau meets the ground
     with a drop; with `stairs` a flight of steps joins them instead; with `ladder` a ladder link joins them and the
     plateau ends short of it."""
@@ -73,8 +75,8 @@ def yard(top: float = PLATEAU, *, ladder: bool = False, stairs: bool = False) ->
                 a, b = x * SIDE + y, (x + dx) * SIDE + y + dy
                 kind = "ladder" if ladder and (x, y) == (1, 0) and dx == 1 else "walk"
                 edges += [SimEdge(a, b, SPACING, 1.0, kind), SimEdge(b, a, SPACING, 1.0, kind)]
-    # No area sees another: the opponent never sees, and so never shoots, the learner.
-    everyone = {a.id: [a.id] for a in areas}
+    # No area sees another, unless asked: the opponent never sees, and so never shoots, the learner.
+    everyone = {a.id: [b.id for b in areas] if sees else [a.id] for a in areas}
     nav = SimMap(
         "parity_coop", None, tuple(areas), tuple(edges), visibility_matrix([a.id for a in areas], everyone), ()
     )
@@ -142,7 +144,9 @@ def run_level0(source: RegionSource, start: Point, goal: Point, steps: int, *, l
     return Trace(np.asarray(positions), np.asarray(lost))
 
 
-def level1_env(source: RegionSource, start: Point, level0: Any = scripted_level0) -> Level1Env:
+def level1_env(
+    source: RegionSource, start: Point, level0: Any = scripted_level0, *, bullet_damage: bool = True
+) -> Level1Env:
     """A level-1 world of one learner and one standing opponent on `source`, the learner moved to `start`."""
     nav = source.sim
     ids = tuple(a.id for a in nav.areas)
@@ -152,7 +156,12 @@ def level1_env(source: RegionSource, start: Point, level0: Any = scripted_level0
     sim_map = region_sim_map(nav, region)
     tables = explosives.build_tables(sim_map, CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
     config = Level1Config(
-        stage=LEVEL1[0].stage, learners=1, opponents_count=1, rounds=1, episode_seconds=60.0, bullet_damage=True
+        stage=LEVEL1[0].stage,
+        learners=1,
+        opponents_count=1,
+        rounds=1,
+        episode_seconds=60.0,
+        bullet_damage=bullet_damage,
     )
     env = Level1Env(sim_map, config, 3, explosive_tables=tables, level0=Level0Plug(level0), hull_field=field_of(source))
     far = np.asarray(env.batch.state["positions"]).copy()
@@ -381,3 +390,83 @@ def run_level1_opponent(source: RegionSource, start: Point, goal: Point, steps: 
         positions.append(np.asarray(batch.positions)[0, 1].copy())
         lost.append(100.0 - float(np.asarray(batch.state["health"])[0, 1]))
     return Trace(np.asarray(positions), np.asarray(lost))
+
+
+class GunTrace(NamedTuple):
+    """The learner's gun after each step: the rounds in the clip, the reload under way (`jaxguns.NONE` for none), the
+    bot's estimate of its clip and the rounds in the spare magazines."""
+
+    clip: np.ndarray[Any, Any]
+    kind: np.ndarray[Any, Any]
+    estimate: np.ndarray[Any, Any]
+    spares: np.ndarray[Any, Any]
+
+
+GUN_NO_ERROR = {
+    "reaction_time": (0.0, 0.0),
+    "aim_spread": (0.0, 0.0),
+    "tracking_lag": (0.0, 0.0),
+    "decision_noise": (0.0, 0.0),
+}
+
+
+def _gun_trace(rows: list[tuple[Any, Any, Any, Any]]) -> GunTrace:
+    return GunTrace(*(np.asarray(column, np.float64) for column in zip(*rows, strict=True)))
+
+
+def run_gun_level0(gun: Gun, steps: int, *, reload_when_dry: bool = True) -> GunTrace:
+    """Level 0's learner holding the trigger with `gun`. It asks for a reload when its own count says the gun is
+    empty, or never."""
+    config = level0env.Level0Config(
+        batch=2, episode_seconds=steps * TICK + 2.0, knob_ranges=GUN_NO_ERROR, guns="full", gun=gun, map_seeds=1
+    )
+    state, obs = level0env.reset(jax.random.key(3), config)
+    stepper = jax.jit(level0env.step)
+    rows = []
+    for k in range(steps):
+        action = level0env.scripted_policy(obs, jax.random.key(k))
+        dry = (obs.ammo_estimate < 0.5) & ~jnp.asarray(obs.reloading, jnp.bool_) if reload_when_dry else False
+        action = action._replace(fire=jnp.ones_like(action.fire), reload=jnp.zeros_like(action.reload) | dry)
+        result = stepper(state, action)
+        state, obs = result.state, result.observation
+        g = state.gun
+        rows.append((g["clip"][0, 0], g["kind"][0, 0], g["estimate"][0, 0], g["mags"][0, 0].sum()))
+    return _gun_trace(rows)
+
+
+def _held_guns(env: Level1Env) -> dict[str, Any]:
+    return next(s for s in env.batch.hook_state if "gun_clip" in s)
+
+
+def run_gun_level1(gun: Gun, steps: int, *, reload_when_dry: bool = True) -> GunTrace:
+    """The learner of level 1's world, holding the trigger with `gun` at an enemy it sees (made unkillable, so the
+    round goes on), asking for a reload as level 0's learner does."""
+    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
+
+    def hold_trigger(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+        del params
+        dry = (own.ammo_estimate < 0.5) & ~own.reloading if reload_when_dry else jnp.bool_(False)
+        return to_intents(order)._replace(fire=jnp.bool_(True), reload=dry), carry
+
+    source = yard(sees=True)
+    env = level1_env(source, FLOOR_START, hold_trigger)
+    engagement = level1_engagement(env)
+    tables = gun_tables([gun, gun])
+    engagement._guns = tables
+    held = _held_guns(env)
+    # The engagement keeps the burst fields only for a catalogue with a burst gun; this one has the gun asked for.
+    for name, value in gun_state([gun, gun], tables, 1, bursting=True).items():
+        if "gun_" + name in held or name in ("queue", "held"):
+            held["gun_" + name] = jnp.asarray(value)
+    stay = move_to_area(env, nearest_area(source, FLOOR_START))
+    rows = []
+    for _ in range(steps):
+        health = np.asarray(env.batch.state["health"]).copy()
+        health[:, 1] = 1e6
+        env.batch.state["health"] = health
+        env.step(stay)
+        held = _held_guns(env)
+        rows.append(
+            (held["gun_clip"][0, 0], held["gun_kind"][0, 0], held["gun_estimate"][0, 0], held["gun_mags"][0, 0].sum())
+        )
+    return _gun_trace(rows)
