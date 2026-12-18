@@ -301,6 +301,7 @@ STEP_NAMES = (
     "launcher_fire",
     KIT_CHANGE_KIND,
     "drop_settle",
+    "grenade_bounce",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
@@ -1037,6 +1038,8 @@ _UNCLASSED_STEPS = (
     PICKUP_AIM_KIND,
     # A drop_settle step names no weapon of the class table: its lines name a dropped or thrown item.
     DROP_SETTLE_KIND,
+    # A grenade_bounce step names a throwable, which the class table of the firearms does not list.
+    "grenade_bounce",
     # The weapon of a sprint_throw step is a throwable.
     "sprint_throw",
     # Launchers fire rounds, not bullets: the class table of the firearms does not list them.
