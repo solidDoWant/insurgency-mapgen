@@ -2494,8 +2494,7 @@ class JaxEngagement:
         return core, {**after, **items, **{_GUN + k: v for k, v in g.items()}}
 
     def _health_reading(self, core: State, own: State, key: Any) -> tuple[State, State]:
-        """What each player knows of its health, published as ``health_estimate`` for the observation: full
-        health (the game shows no health), and in ``health_age`` the seconds since its last hit, which the
+        """What each player knows of its health: in ``health_age`` the seconds since its last hit, which the
         observation shows only while the hit flash lasts. The flash does not depend on the size of the hit."""
         del key
         true, alive = core["health"], core["alive"]
@@ -2504,7 +2503,7 @@ class JaxEngagement:
         age = jnp.where(hit, TICK, jnp.minimum(own["health_age"] + TICK, NO_HIT_AGO))
         age = jnp.where(fresh & ~hit, NO_HIT_AGO, age)
         reading = {"health_prev": true, "health_age": age}
-        return {**core, "health_estimate": health_bit(jnp, true, alive)}, reading
+        return core, reading
 
     def _fight(  # noqa: PLR0915
         self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any

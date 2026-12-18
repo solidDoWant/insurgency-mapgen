@@ -151,6 +151,7 @@ from mapgen.sim.settings import (
     HUMAN_TURN,
     ROUND_SERVER,
     Concealment,
+    Darkness,
     GameSettings,
     Glare,
     HealthNoise,
@@ -2472,6 +2473,13 @@ class Level1Env:
             if noise.glare is not None:
                 dazzled = rng.random(in_sight.shape) < self._glare_miss(players, where, order, enemies, noise.glare)
                 in_sight = in_sight & ~dazzled
+            dark = noise.darkness
+            if dark is not None:
+                # A remembered place in a dark area is as hard to place as a seen one: the area's light sets the
+                # extra error, and the enemy may be missed on this look.
+                share = self._dark_share(where, order, enemies, noise.glare, dark)
+                sd = sd + dark.per_dark * share
+                in_sight = in_sight & ~(rng.random(share.shape) < dark.miss_dark * share)
             relative = np.where(known[..., None], relative + sd[..., None] * rng.standard_normal(relative.shape), 0.0)
         uncertainty = {}
         if noise is not None:
@@ -2487,6 +2495,16 @@ class Level1Env:
             "enemy_known": jnp.asarray(known),
             "enemy_in_sight": jnp.asarray(in_sight & known),
         }
+
+    def _dark_share(self, where: Any, order: Any, enemies: Any, glare: Glare | None, dark: Darkness) -> Any:
+        """R x P x E: the share (0..1) of missing light at each enemy slot's place; a lit flashlight on the slot's
+        agent adds its light."""
+        light = np.array([a.light for a in self.batch.sim_map.areas], np.float32)
+        level = light[np.asarray(self.batch.area_at(jnp.asarray(where, jnp.float32)))]
+        if glare is not None and glare.lit:
+            bearer = np.isin(np.asarray(enemies)[np.asarray(order)], glare.lit)
+            level = glare_module.lit_light(glare, level, bearer, dark.full_light)
+        return np.clip(1.0 - level / dark.full_light, 0.0, 1.0)
 
     def _own_kit(self, players: np.ndarray[Any, Any], rounds: int) -> dict[str, Any]:
         """R x L x `weapon_stats.KIT_WIDTH`: the kit block of each of `players`; nothing without `kit_stats`."""

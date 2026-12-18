@@ -35,7 +35,7 @@ from mapgen.sim.level1env import (
 )
 from mapgen.sim.level1exam import Outcome, Task
 from mapgen.sim.limits import SHARE_DELAY
-from mapgen.sim.settings import ROUND_SERVER, Concealment, Glare, HealthNoise, PositionNoise
+from mapgen.sim.settings import ROUND_SERVER, Concealment, Darkness, Glare, HealthNoise, PositionNoise
 from mapgen.sim.teamchannels import CHANNELS
 from tests.sim.test_level1env import _region_map, _tables
 
@@ -560,6 +560,54 @@ def test_smoke_over_a_seen_enemy_adds_error_to_its_remembered_position_and_may_h
     assert spread(cover, smoke=True) > 5.0  # the cloud adds half a unit for each unit of depth
     assert np.asarray(_seen_now(hidden, smoke=False, seed=1).enemy_in_sight)[:, 0].any()
     assert not np.asarray(_seen_now(hidden, smoke=True, seed=1).enemy_in_sight)[:, 0].any()
+
+
+def _remembered_in_light(noise: PositionNoise, light: float, seed: int) -> Any:
+    """The observation of a learner that saw an enemy this tick, in a map lit to `light` everywhere."""
+    env = _env(MANY, seed, position_noise=noise)
+    enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
+    env.play(None, seconds=2.0)
+    _forget(env)
+    env.batch.sim_map = replace(
+        env.batch.sim_map, areas=tuple(replace(a, light=light) for a in env.batch.sim_map.areas)
+    )
+    _look(env, 0, enemy, (10.0, 20.0, 30.0), tick=env.batch.tick)
+    return env.observation()
+
+
+def test_a_remembered_enemy_in_the_dark_has_more_position_error_and_may_be_missed() -> None:
+    def noise(per_dark: float, miss_dark: float) -> PositionNoise:
+        dark = Darkness(full_light=100.0, per_dark=per_dark, miss_dark=miss_dark)
+        return PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, darkness=dark)
+
+    def spread(light: float) -> float:
+        errors = []
+        for run in range(6):
+            obs = _remembered_in_light(noise(10.0, 0.0), light, run)
+            slot = int(np.flatnonzero(np.asarray(obs.enemy_known)[0, 0])[0])
+            errors.append(
+                np.asarray(obs.enemy_position)[:, 0, slot]
+                - (np.array([10.0, 20.0, 30.0]) - np.asarray(obs.position)[:, 0])
+            )
+        return float(np.std(np.asarray(errors)))
+
+    assert spread(100.0) < 1.5  # full light: only the 1-unit error
+    assert spread(0.0) > 5.0
+    assert np.asarray(_remembered_in_light(noise(0.0, 1.0), 100.0, 1).enemy_in_sight)[:, 0].any()
+    assert not np.asarray(_remembered_in_light(noise(0.0, 1.0), 0.0, 1).enemy_in_sight)[:, 0].any()
+
+
+def test_a_remembered_enemy_with_a_lit_flashlight_is_not_hidden_by_the_dark() -> None:
+    probe = _env(MANY, 1)
+    enemy = int(np.flatnonzero(probe.batch.team != LEARNER_TEAM)[0])
+    dark = Darkness(full_light=100.0, per_dark=0.0, miss_dark=1.0)
+
+    def in_sight(glare: Glare) -> bool:
+        noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, darkness=dark, glare=glare)
+        return bool(np.asarray(_remembered_in_light(noise, 0.0, 1).enemy_in_sight)[:, 0].any())
+
+    assert in_sight(Glare(lit=(enemy,), flashlight_light=1.0))
+    assert not in_sight(Glare(lit=(), flashlight_light=1.0))
 
 
 def _struck(env: Level1Env, victim: int, *, offset: tuple[float, float], view_degrees: float, tick_back: int) -> None:
