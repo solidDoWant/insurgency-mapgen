@@ -283,8 +283,8 @@ def _digest(config: Level2Config) -> str:
     return sha.hexdigest()
 
 
-# The digest of the same run before the contract existed.
-SWITCH_OFF_DIGEST = "6d28c730ba569cb70f5c083bbc2cc947f8f8224269c59b1be25e0e93c2064d5c"
+# The digest of the same run before the contract existed, worked out again once every bot moved through the motor.
+SWITCH_OFF_DIGEST = "4df3a41e69d694764af1a3b6174dc6615f8936f7fe5e653ec8113f8a7dbfc946"
 
 
 def test_with_the_contract_off_orders_goals_and_rewards_are_those_from_before_the_contract() -> None:

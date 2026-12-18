@@ -15,7 +15,8 @@ import networkx as nx
 import numpy as np
 import pytest
 
-from mapgen.sim import fingerprint, weapon_stats
+from mapgen.sim import bullet_damage, fingerprint, theater_values, weapon_stats
+from mapgen.sim.armour import HIT_GROUPS
 from mapgen.sim.features import FeaturesError
 from mapgen.sim.jaxbatch import JaxEngagement, clear_loop_cache, step_traces
 from mapgen.sim.jaxskills import CLEAR_ROOM, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO, NO_GOAL, Goals
@@ -70,6 +71,16 @@ def test_a_short_run_of_a_stage_is_the_same_bytes_for_a_seed() -> None:
 
     assert run(5) == run(5)
     assert run(5) != run(6)
+
+
+def test_every_bot_of_both_teams_moves_through_the_motor() -> None:
+    env = Level2Env(_sim(), CONFIG, 5)
+    start = env.batch.positions.copy()
+    env.play(scripted_commander(env.sim_map), seconds=3.0)
+    assert np.asarray(env.batch.state["motor_driven"]).all()
+    # The motor moved the bots: the attackers walk their route from the first decision on.
+    attackers = env.batch.team == env.attack_team
+    assert (np.linalg.norm(env.batch.positions - start, axis=-1)[:, attackers] > 1.0).any()
 
 
 def test_the_stage_names_are_unique_and_each_stage_has_its_own_flags() -> None:
@@ -561,6 +572,80 @@ def test_each_bot_fires_its_own_guns_cycle_and_magazine() -> None:
     assert (fired <= clip).all()
 
 
+def test_with_guns_a_round_takes_health_by_hit_group_so_a_hit_bot_can_live_on_wounded() -> None:
+    # Without armour a chest round kills, so enough rounds that some first land on a limb.
+    env = Level2Env(_sim(), replace(GUNS, rounds=32), 3)
+    wounded = np.zeros(np.shape(env.batch.state["health"]), bool)
+    for _ in range(300):
+        env.tick()
+        health = np.asarray(env.batch.state["health"])
+        wounded |= np.asarray(env.batch.state["alive"]) & (health > 0.0) & (health < 100.0)
+    # A kill by a chance per round takes no health: a bot is either whole or dead.
+    assert wounded.any()
+
+
+# The armour classes (none, light, heavy) that the stock classes of each weapon wear, read off the theater by hand.
+WEAPON_ARMOUR = {
+    "weapon_m16a4": {1, 2},
+    "weapon_m590": {1, 2},
+    "weapon_m4a1": {1},
+    "weapon_sterling": {0},
+    "weapon_mp5": {0},
+    "weapon_rpk": {2},
+}
+
+
+def _armour_env(seed: int = 3, **changes: Any) -> Level2Env:
+    config = replace(GUNS, rounds=12, attackers=6, defenders=6, armour_classes=True, **changes)
+    return Level2Env(_sim(), config, seed)
+
+
+def test_a_bots_drawn_armour_is_one_of_the_classes_of_its_weapon() -> None:
+    env = _armour_env()
+    drawn = env.armour_class
+    assert drawn is not None
+    checked = 0
+    for a, weapon in enumerate(env.weapons):
+        if weapon in WEAPON_ARMOUR:
+            checked += 1
+            assert set(drawn[:, a].tolist()) <= WEAPON_ARMOUR[weapon]
+    assert checked >= 2
+    # A weapon with two classes of different armour wears both over the episodes.
+    both = [a for a, w in enumerate(env.weapons) if len(WEAPON_ARMOUR.get(w, ())) == 2]
+    assert both
+    assert any(len(set(drawn[:, a].tolist())) == 2 for a in both)
+
+
+def test_the_armour_draw_follows_the_seed_and_the_switch() -> None:
+    first, again = _armour_env(5).armour_class, _armour_env(5).armour_class
+    assert first is not None
+    assert again is not None
+    assert first.tobytes() == again.tobytes()
+    off = Level2Env(_sim(), replace(GUNS, rounds=12, attackers=6, defenders=6), 5)
+    assert off.armour_class is None
+    assert off._armour == [0] * len(off.weapons)
+
+
+def test_armour_classes_need_the_guns_they_scale() -> None:
+    with pytest.raises(Level2EnvError, match="armour_classes needs guns"):
+        replace(CONFIG, armour_classes=True)
+
+
+def test_the_armour_the_engagement_plays_follows_the_drawn_class() -> None:
+    env = _armour_env()
+    engagement = env.batch.hooks[env._engage]
+    assert isinstance(engagement, JaxEngagement)
+    factors = np.asarray(engagement.armour_rounds)
+    # A heavier class takes less from a chest round than none does.
+    chest = HIT_GROUPS.index("chest")
+    assert env.armour_class is not None
+    none = factors[env.armour_class == 0][:, chest]
+    heavy = factors[env.armour_class == 2][:, chest]
+    assert heavy.size
+    assert (heavy < 1.0).all()
+    assert none.size == 0 or (none == 1.0).all()
+
+
 def test_without_the_guns_switch_every_bot_plays_the_generic_rifle_as_before() -> None:
     env = Level2Env(_sim(), CONFIG, 3)
     engagement = env.batch.hooks[env._engage]
@@ -570,8 +655,8 @@ def test_without_the_guns_switch_every_bot_plays_the_generic_rifle_as_before() -
     for _ in range(120):
         env.tick()
     digest = hashlib.sha256(np.round(env.batch.positions, 3).tobytes() + repr(env.outcomes()).encode()).hexdigest()
-    # Worked out with the environment as it was before guns existed.
-    assert digest == "3e4902459ae4b0d8dfea37007393b15c9cb8fcb24f0a628f1d7426d71cd81662"
+    # Worked out with every bot moving through the motor, and the environment otherwise as before guns existed.
+    assert digest == "ecf2811f635e246c60ca24da69826fc26ba98c857b4580099ae51ea3da832efe"
 
 
 def test_the_kit_blocks_need_the_guns_they_describe() -> None:
@@ -606,10 +691,17 @@ def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_e
     kit = np.asarray(env.observation(side).kit)  # type: ignore[arg-type]
     assert kit.shape == (CONFIG.rounds, 3, weapon_stats.KIT_WIDTH)
     weapons = attacker_weapons(3) if side == "attack" else defender_weapons(3)
-    played = set(weapon_stats.played_columns(bullet_damage=False, weapon_spread=False))
+    played = set(weapon_stats.played_columns(bullet_damage=True, weapon_spread=False))
     width = len(weapon_stats.LAYOUT)
-    for bot, gun in enumerate(kit_guns(weapons)):
+    theater = theater_values.load()
+    for bot, (weapon, gun) in enumerate(zip(weapons, kit_guns(weapons), strict=True)):
         want = _expected_host(table, gun)
+        # The rounds hit by hit group, so the damage columns are played: the health lost, scaled to -1 to 1.
+        shotgun = weapon == "weapon_m590"
+        for name in weapon_stats.PLAYED_DAMAGE:
+            group, distance = name.split("_")[1], int(name.rsplit("_", 1)[1])
+            lost = bullet_damage.health_lost(theater, weapon, group, distance, "stock")
+            want[name] = 0.0 if shotgun else lost / 50 - 1
         assert set(want) == played
         for block in kit[:, bot]:
             assert block[0] == 1.0
@@ -647,3 +739,10 @@ def test_a_new_gun_model_re_examines_a_checkpoint_only_with_guns_on(monkeypatch:
     monkeypatch.setattr(model_versions, "GUN_VERSION", model_versions.GUN_VERSION + 1)
     assert fingerprint.compare(guns, fingerprint.level2_fingerprint(GUNS)) == fingerprint.Verdict("reexamine", ("gun",))
     assert fingerprint.compare(plain, fingerprint.level2_fingerprint(CONFIG)) == fingerprint.Verdict("ok")
+
+
+def test_a_checkpoint_trained_with_armour_reads_retrain_without_it() -> None:
+    plain = fingerprint.level2_fingerprint(GUNS)
+    worn = fingerprint.level2_fingerprint(replace(GUNS, armour_classes=True))
+    assert plain != worn
+    assert fingerprint.level2_fingerprint(GUNS) == plain

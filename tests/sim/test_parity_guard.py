@@ -48,6 +48,8 @@ def _trace(kind: str, level: str, start: Point, goal: Point, steps: int) -> Trac
         return world.run_level1(source, start, target, steps)
     if level == "level1_opponent":
         return world.run_level1_opponent(source, start, target, steps)
+    if level == "level2_defender":
+        return world.run_level2(source, start, target, steps, side="defend")
     return world.run_level2(source, start, target, steps)
 
 
@@ -130,19 +132,8 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
 }
 
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
-WALK_BY_EDGES = "level 2 walks the nav edges at fixed timings: no hull, no motor, no stairs"
-FALL_AT_ONCE = "the fall lands in one tick instead of falling for the time the height takes"
 NO_HITBOX_DAMAGE = "level 2 kills by a chance per round: no hitbox, no health taken by a shot"
 DISAGREE: dict[tuple[str, Level], str] = {
-    ("flat_walk_distance", "level2"): WALK_BY_EDGES,
-    ("stair_up_steps", "level2"): WALK_BY_EDGES,
-    ("stair_down_steps", "level2"): WALK_BY_EDGES,
-    ("drop_damage", "level2"): "level 2 charges no fall damage on a drop edge",
-    ("drop_landing_steps", "level2"): FALL_AT_ONCE,
-    (
-        "ladder_climb_steps",
-        "level2",
-    ): "level 2 climbs on the edge's timing, not level 0's mount, climb and dismount times",
     ("shot_damage_no_armour", "level2"): NO_HITBOX_DAMAGE,
     ("shot_damage_with_armour", "level2"): NO_HITBOX_DAMAGE,
 }
@@ -165,7 +156,7 @@ def test_a_level_gives_the_outcome_level_0_gives_for_the_same_situation(rule: st
     assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, {level} {other}"
 
 
-# The rules of how a bot moves, which level 1's scripted team obeys too.
+# The rules of how a bot moves, which level 1's scripted team and level 2's scripted defenders obey too.
 MOVEMENT_RULES = (
     "flat_walk_distance",
     "stair_up_steps",
@@ -182,6 +173,13 @@ def test_level_1s_scripted_team_moves_as_level_0_does(rule: str) -> None:
     measure, tolerance = RULES[rule]
     reference, other = measure("level0"), measure("level1_opponent")
     assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, opponent {other}"
+
+
+@pytest.mark.parametrize("rule", MOVEMENT_RULES)
+def test_level_2s_defender_moves_as_level_0_does(rule: str) -> None:
+    measure, tolerance = RULES[rule]
+    reference, other = measure("level0"), measure("level2_defender")
+    assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, defender {other}"
 
 
 PITCH_LIMIT = 89.0

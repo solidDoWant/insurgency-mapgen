@@ -188,9 +188,9 @@ def run_level1(source: RegionSource, start: Point, goal: Point, steps: int) -> T
     return Trace(np.asarray(positions), np.asarray(lost))
 
 
-def level2_env(source: RegionSource, start: Point, goal: Point) -> Any:
-    """Level 2's world with one attacker spawned in the area of `start`, ordered aggressively to the area of `goal`. Its
-    defender stands in the far corner."""
+def level2_env(source: RegionSource, start: Point, goal: Point, side: str = "attack") -> Any:
+    """Level 2's world with one bot of `side` spawned in the area of `start`, ordered aggressively to the area of `goal`
+    by its commander. The enemy stands in the far corner."""
     from mapgen.sim.level2env import (  # noqa: PLC0415
         POSTURE_AGGRESSIVE,
         UTILITY_NONE,
@@ -203,6 +203,7 @@ def level2_env(source: RegionSource, start: Point, goal: Point) -> Any:
 
     nav = source.sim
     origin, target, other = nearest_area(source, start), nearest_area(source, goal), SIDE * SIDE - 1
+    attack, defend = (origin, other) if side == "attack" else (other, origin)
 
     def centre(area: int) -> Point:
         return tuple(float(x) for x in nav.areas[area].center)  # type: ignore[return-value]
@@ -210,11 +211,14 @@ def level2_env(source: RegionSource, start: Point, goal: Point) -> Any:
     stage = SimStage(
         0,
         SimObjective("capture_zone", centre(target), (target,)),
-        SimZone("attack", 2, (centre(origin),), (origin,)),
-        SimZone("defend", 3, (centre(other),), (other,)),
+        SimZone("attack", 2, (centre(attack),), (attack,)),
+        SimZone("defend", 3, (centre(defend),), (defend,)),
     )
     env = Level2Env(
-        replace(nav, attacking_team=2, stages=(stage,)), Level2Config(stage=ONE, attackers=1, defenders=1, rounds=1), 3
+        replace(nav, attacking_team=2, stages=(stage,)),
+        Level2Config(stage=ONE, attackers=1, defenders=1, rounds=1, learner=side),  # type: ignore[arg-type]
+        3,
+        hull_field=field_of(source),
     )
 
     def one(value: float, dtype: Any) -> Any:
@@ -230,19 +234,21 @@ def level2_env(source: RegionSource, start: Point, goal: Point) -> Any:
             one(-1, jnp.int32),
             one(UTILITY_NONE, jnp.int32),
             one(-1, jnp.int32),
-        )
+        ),
+        side=side,  # type: ignore[arg-type]
     )
     return env
 
 
-def run_level2(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
-    """The attacker of level 2's world walking from the area of `start` to the area of `goal`."""
-    env = level2_env(source, start, goal)
+def run_level2(source: RegionSource, start: Point, goal: Point, steps: int, side: str = "attack") -> Trace:
+    """The bot of `side` in level 2's world walking from the area of `start` to the area of `goal`."""
+    env = level2_env(source, start, goal, side)
+    bot = 0 if side == "attack" else 1
     positions, lost = [], []
     for _ in range(steps):
         env.tick()
-        positions.append(np.asarray(env.batch.positions)[0, 0].copy())
-        lost.append(100.0 - float(np.asarray(env.batch.state["health"])[0, 0]))
+        positions.append(np.asarray(env.batch.positions)[0, bot].copy())
+        lost.append(100.0 - float(np.asarray(env.batch.state["health"])[0, bot]))
     return Trace(np.asarray(positions), np.asarray(lost))
 
 

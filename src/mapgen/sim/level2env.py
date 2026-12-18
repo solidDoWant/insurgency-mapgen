@@ -40,7 +40,7 @@ from __future__ import annotations
 import functools
 import json
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final, Literal, NamedTuple
 
@@ -50,12 +50,13 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
-from mapgen.sim import weapon_stats
+from mapgen.sim import kit_values, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
+from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxlayered import (
@@ -89,7 +90,9 @@ from mapgen.sim.jaxstock import stock_defenders, stock_params, stock_state, stoc
 from mapgen.sim.kitreport import COMMANDER, KitReports, kit_stats, reported_counts
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
-from mapgen.sim.level0loadout import ARMOUR_CLASSES
+from mapgen.sim.level0hook import ORDER_LATENCY, Level0Hook, latency_steps
+from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS
+from mapgen.sim.level1env import ARMOUR_FACTORS
 from mapgen.sim.loadout import ENGAGEMENT_CLASS
 from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import (
@@ -247,6 +250,32 @@ class MemberCredit(NamedTuple):
     objectives: Any
 
 
+def weapon_armour_classes(weapon: str, doc: Mapping[str, object] | None = None) -> list[int]:
+    """The armour class (an index into `ARMOUR_CLASSES`) of each stock class, by template name, whose primary is
+    `weapon`. A weapon that no class has as its primary has no armour: ``[none]``."""
+    doc = kit_values.load() if doc is None else doc
+    classes = doc["classes"]
+    assert isinstance(classes, Mapping)
+    found: list[int] = []
+    for name in sorted(classes):
+        if classes[name]["primary"] != weapon:
+            continue
+        # The theater names the gear per team (`sec_light_armor`, `ins_heavy_armor`); the class is the suffix.
+        gear = {str(e["name"]).split("_", 1)[-1] for e in classes[name]["buy_order"] if e["kind"] == "gear"}
+        worn = [i for i, item in enumerate(ARMOUR_ITEMS) if item.split("_", 1)[-1] in gear and item != "none"]
+        found.append(worn[0] if worn else ARMOUR_CLASSES.index("none"))
+    return found or [ARMOUR_CLASSES.index("none")]
+
+
+def draw_armour_classes(weapons: Sequence[str], seed: int, rounds: int) -> np.ndarray[Any, Any]:
+    """R x A: for each episode, each bot's armour class, drawn from the seed among the classes of its weapon."""
+    doc = kit_values.load()
+    options = [weapon_armour_classes(w, doc) for w in weapons]
+    rng = np.random.default_rng(np.random.SeedSequence([seed, 6]))
+    pick = rng.integers(0, np.iinfo(np.int32).max, (rounds, len(weapons)))
+    return np.asarray([[options[a][pick[r, a] % len(options[a])] for a in range(len(weapons))] for r in range(rounds)])
+
+
 @dataclass(frozen=True)
 class Level2Config:
     """The configuration of a level-2 environment."""
@@ -273,12 +302,16 @@ class Level2Config:
     # leaves the observation and every output as they were.
     recent_fire: bool = False
     # Each bot plays a gun of its own (the attackers' slot weapons, the defenders' by their share of kills) with
-    # that gun's cycle, magazine and reloads, and a shot can hit a teammate. Off, every bot plays the same generic
-    # rifle.
+    # that gun's cycle, magazine and reloads, and its rounds hit by hit group and take health as level 0's do; a
+    # shot can hit a teammate. Off, every bot plays the same generic rifle.
     guns: bool = False
     # The commander also reads the kit block of each of its bots (`CommanderObs.kit`, `mapgen.sim.weapon_stats`),
     # with only the columns the simulator plays filled. Needs `guns`: a block must describe the gun that is played.
     kit_stats: bool = False
+    # The armour switch (needs `guns`): each bot wears an armour class drawn for each episode from the seed, among the
+    # stock classes whose primary is the bot's weapon (`weapon_armour_classes`). The class scales the damage the bot
+    # takes and fills the armour of its `kit` report. Off, no bot wears armour.
+    armour_classes: bool = False
     # Orders follow the level contract (`docs/design/level-contract.md`): a goal kind, an urgency and an optional
     # watch replace the posture, and the scripted level-1 stand-in plays them. Off leaves every output as it was.
     # A stage with drops on plays them only with the contract and `guns`: a dropped item is a gun of the catalogue.
@@ -289,6 +322,8 @@ class Level2Config:
             raise Level2EnvError(f"learner must be one of {list(SIDES)}")
         if self.kit_stats and not self.guns:
             raise Level2EnvError("kit_stats needs guns: a kit block must describe a gun the simulator plays")
+        if self.armour_classes and not self.guns:
+            raise Level2EnvError("armour_classes needs guns: without them no bot takes damage by hit group")
         if self.stock_defenders and (self.learner != "attack" or self.opponent_commanded):
             raise Level2EnvError("stock defenders are an uncommanded opponent of the attack learner")
         if self.attackers < 1 or self.defenders < 1 or self.rounds < 1:
@@ -1002,7 +1037,12 @@ def _map_tables(sim_map: SimMap, config: Level2Config) -> _MapTables:
 
 @on_sim_device
 class Level2Env:
-    """A batch of level-2 episodes: build one to reset, then `step` it with a commander policy."""
+    """A batch of level-2 episodes: build one to reset, then `step` it with a commander policy.
+
+    Every bot of both teams moves through the motor (`Level0Hook` with the scripted level 0) along the walk its
+    policy chose, its intents reaching the motor `ORDER_LATENCY` late, and enemies block each other as level 0's do.
+    `hull_field` is the map's hull field the motor moves against; without one a bot moves inside the box of its own
+    area and the next one on its walk."""
 
     def __init__(
         self,
@@ -1013,6 +1053,7 @@ class Level2Env:
         first_round: int = 0,
         explosive_tables: ExplosiveTables | None = None,
         episode: Episode | None = None,
+        hull_field: HullField | None = None,
     ) -> None:
         features = config.stage.features
         if sim_map.attacking_team is None:
@@ -1037,26 +1078,31 @@ class Level2Env:
         self.rules = JaxCheckpointRules(self.sim_map, self.settings)
         self.tables = shared.tables
         self.explosives = replace(features.explosives, flash=features.flash)
-        self._throws = any(self.explosives.enabled())
-        if self._throws and explosive_tables is None:
-            raise Level2EnvError("a stage with explosives on needs the explosive tables of the map")
+        self._throws = self._throws_need(explosive_tables)
         self.policies = self._policies(len(agents))
         # With `guns`, each bot plays its own: the attackers' slot weapons, the defenders' by their share of kills.
         self.weapons = [*attacker_weapons(config.attackers), *defender_weapons(config.defenders)]
         guns = kit_guns(self.weapons) if config.guns else None
         self._kits = (
             weapon_stats.played_kit_vectors(
-                weapon_stats.load(), self.weapons, guns, bullet_damage=False, weapon_spread=False
+                weapon_stats.load(), self.weapons, guns, bullet_damage=True, weapon_spread=False
             )
             if config.kit_stats and guns is not None
             else None
+        )
+        # R x A: the armour class (an index into `ARMOUR_CLASSES`) each bot wears in each episode.
+        self.armour_class: np.ndarray[Any, Any] | None = (
+            draw_armour_classes(self.weapons, seed, config.rounds) if config.armour_classes else None
         )
         engage = JaxEngagement(
             ["rifle"] * len(agents),
             reactions=[reaction_of(s) for s in self.episode.skill],
             guns=guns,
+            # With guns, a round hits by hit group and takes health as level 0's do (`mapgen.sim.jaxbullets`).
+            bullet_weapons=self.weapons if config.guns else None,
             team_kill_credit=config.guns,
             drops=features.drops and config.contract and config.guns,
+            armour_rounds=None if self.armour_class is None else np.asarray(ARMOUR_FACTORS)[self.armour_class],
         )
         self.batch = JaxBatch(
             self.sim_map,
@@ -1065,7 +1111,7 @@ class Level2Env:
             rounds=config.rounds,
             first_round=first_round,
             time_limit=self.rules.time_limit if config.time_limit is None else config.time_limit,
-            hooks=(self.policies, *self._explosive_hooks(explosive_tables, len(agents)), engage, self.rules),
+            hooks=(self._motor(hull_field), *self._explosive_hooks(explosive_tables, len(agents)), engage, self.rules),
             ends_on_arrival=False,
             pair_sight=config.contract,
         )
@@ -1141,15 +1187,24 @@ class Level2Env:
         if self.config.contract:
             self._send_kit_reports()
 
+    def _throws_need(self, explosive_tables: Any) -> bool:
+        """Whether this stage plays explosives; they need the explosive tables of the map."""
+        throws = any(self.explosives.enabled())
+        if throws and explosive_tables is None:
+            raise Level2EnvError("a stage with explosives on needs the explosive tables of the map")
+        return throws
+
     def _start_kit_reports(self) -> None:
         """With the level contract, each commanded side's `kit` reports, and each bot's engagement and armour class
-        for them. The environment plays no armour."""
+        for them."""
         config = self.config
         for name, side in self._sides.items():
             if config.contract and side.commanded:
                 side.kit_reports = KitReports(self.seed, int(name == "defend"), config.rounds, len(side.players))
         self._engagement = [ENGAGEMENT_CLASSES.index(ENGAGEMENT_CLASS[w]) for w in self.weapons]
-        self._armour = [ARMOUR_CLASSES.index("none")] * len(self.weapons)
+        self._armour: Any = (
+            [ARMOUR_CLASSES.index("none")] * len(self.weapons) if self.armour_class is None else self.armour_class
+        )
         self._kit_respawns = np.asarray(self.batch.state["respawns"]).copy()
 
     def _send_kit_reports(self) -> None:
@@ -1168,7 +1223,8 @@ class Level2Env:
             if side.kit_reports is None:
                 continue
             p = side.players
-            stats = kit_stats(counts[:, p], [self._engagement[i] for i in p], [self._armour[i] for i in p])
+            armour = [self._armour[i] for i in p] if self.armour_class is None else self.armour_class[:, p]
+            stats = kit_stats(counts[:, p], [self._engagement[i] for i in p], armour)
             side.kit_reports.send(self.time, stats, spawned[:, p], resupplied[:, p], self.episode.knobs.report_drop)
 
     def _kit_view(self, side: Side) -> Any:
@@ -1274,6 +1330,19 @@ class Level2Env:
                 policy_throws=True,
                 launcher_spread=INTERIM_LAUNCHER_SPREAD if self.explosives.launcher else None,
             ),
+        )
+
+    def _motor(self, hull_field: HullField | None) -> Level0Hook:
+        """The policies of both teams, with every bot moved by the motor under the scripted level 0."""
+        return Level0Hook(
+            self.policies,
+            self.attack_team,
+            None,
+            (),
+            scripted_teams=(self.attack_team, self.defend_team),
+            # The bots' intents reach their motor as late as level 1's orders reach level 0.
+            latency=latency_steps(ORDER_LATENCY, TICK),
+            field=hull_field,
         )
 
     def _policies(self, agents: int) -> JaxPolicies:
