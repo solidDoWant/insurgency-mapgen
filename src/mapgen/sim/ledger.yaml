@@ -652,7 +652,7 @@ rows:
     source: measured
     value: "measured in the game for the shotguns and bolt rifles. Unmeasured ones are left out of the level 0 draw."
     implemented_at: [mapgen.sim.jaxguns.gun_tick]
-    engine_check: tests/sim/test_engine_value_checks.py::test_a_round_by_round_gun_loads_in_the_measured_seconds
+    engine_check: tests/sim/test_engine_value_checks.py::test_a_round_by_round_gun_loads_its_rounds_at_the_measured_times
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3921"
@@ -1084,7 +1084,7 @@ rows:
     source: measured
     value: "measured. Ammo boxes and ammo-only pickups are not simulated."
     implemented_at: [mapgen.sim.jaxdrops.pickup_tick]
-    engine_check: tests/sim/test_engine_value_checks.py::test_a_pickup_reaches_the_measured_distance_and_takes_the_measured_time
+    engine_check: tests/sim/test_engine_value_checks.py::test_a_firearm_pickup_swaps_the_guns_and_keeps_the_clips
     parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3921"
