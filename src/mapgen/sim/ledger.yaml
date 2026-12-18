@@ -12,7 +12,7 @@ rows:
     used_by: [movement, level0]
     owner: "#50"
   - id: move.speed.sprint
-    rule: A sprinting player goes at the theater sprint speed, the fastest speed a bot may ask for.
+    rule: A sprinting player goes at the theater sprint speed. It is the fastest speed a bot can ask for.
     source: theater
     value: "288 units/s (player `speed/speed_sprint`)"
     implemented_at: [mapgen.sim.limits.MAX_SPEED]
@@ -28,7 +28,7 @@ rows:
     used_by: [movement, level0]
     owner: "#50"
   - id: move.speed.crouch
-    rule: A crouched player runs at the theater crouch run speed and may not go faster.
+    rule: A crouched player runs at the theater crouch run speed. It cannot go faster.
     source: theater
     value: "108 units/s (player `speed/speed_crouch_run`)"
     implemented_at: [mapgen.sim.jaxmotor.limit_speed]
@@ -38,7 +38,7 @@ rows:
   - id: move.speed.side_back
     rule: A step to the side or backward is slower than a step forward, by a fraction of the speed.
     source: measured
-    value: "theater side 0.60 and back 0.65; the engine measured a different pair"
+    value: "theater side 0.60 and back 0.65. The engine measured a different pair."
     implemented_at: [mapgen.sim.jaxmotor.limit_speed]
     engine_check: none
     used_by: [movement, level0]
@@ -46,7 +46,7 @@ rows:
   - id: move.weight
     rule: Kit weight changes acceleration and friction a little.
     source: placeholder
-    value: "weight tables of the theater; played only behind the `weight_motion` switch (off)"
+    value: "weight tables of the theater, played only behind the `weight_motion` switch, which is off"
     implemented_at: []
     engine_check: none
     used_by: [level0]
@@ -100,7 +100,7 @@ rows:
     used_by: [level0]
     owner: "#50"
   - id: fall.damage.speed
-    rule: A player that lands faster than the safe speed loses health in proportion; the fatal speed takes all of it.
+    rule: A player that lands faster than the safe speed loses health in proportion. The fatal speed takes all of it.
     source: engine
     value: "safe 560 units/s, fatal 720 units/s, gravity 800 units/s^2"
     implemented_at: [mapgen.sim.hullfield.fall_damage]
@@ -108,9 +108,9 @@ rows:
     used_by: [movement, level0]
     owner: "#50"
   - id: fall.damage.drop
-    rule: A drop of a stair step or less costs nothing; a higher drop costs the damage of its contact speed.
+    rule: A drop of a stair step or less costs nothing. A higher drop costs the damage of its contact speed.
     source: derived
-    value: "step 18 units; contact speed sqrt(2 * gravity * drop)"
+    value: "step 18 units, contact speed sqrt(2 * gravity * drop)"
     implemented_at: [mapgen.sim.hullfield.drop_damage]
     engine_check: tests/sim/test_hullfall.py::test_a_drop_of_a_step_is_walked_without_falling
     used_by: [movement, level0, level1]
@@ -134,13 +134,13 @@ rows:
   - id: ladder.mount_dismount
     rule: Getting on and off a ladder takes the measured time, by direction.
     source: measured
-    value: "mount 0.312 s up, 0.718 s down; dismount 0.281 s up, 0 s down"
+    value: "mount 0.312 s up, 0.718 s down, dismount 0.281 s up, 0 s down"
     implemented_at: [mapgen.sim.level0env.ladder_steps, mapgen.sim.jaxbatch.JaxPolicies._walk]
     engine_check: tests/sim/test_ladder_values.py::test_a_climb_waits_for_the_measured_mount_time
     used_by: [movement, level0, level2]
     owner: "#3865"
   - id: ladder.mount_angle
-    rule: A standing player on the ground mounts a ladder only when it faces the ladder within 60 degrees.
+    rule: If a standing player on the ground faces the ladder within 60 degrees, it can mount the ladder. Otherwise it cannot.
     source: engine
     value: "ladder_mountdot 0.5"
     implemented_at: [mapgen.sim.level0env.MOUNT_COSINE]
@@ -150,7 +150,7 @@ rows:
   - id: ladder.eye_height
     rule: The eye of a player on a ladder is 69 units above the feet for the whole climb.
     source: measured
-    value: "69 units; the simulator reads the stance eye height instead"
+    value: "69 units, but the simulator reads the stance eye height instead"
     implemented_at: [mapgen.sim.jaxmotor.next_eye]
     engine_check: none
     used_by: [sight, level0]
@@ -158,7 +158,7 @@ rows:
   - id: ladder.fire
     rule: A player on a ladder cannot fire.
     source: measured
-    value: "cannot fire; the simulator allows it (`CAN_SHOOT` is true)"
+    value: "cannot fire, but the simulator allows it (`CAN_SHOOT` is true)"
     implemented_at: [mapgen.sim.ladders.CAN_SHOOT]
     engine_check: none
     used_by: [level0]
@@ -180,9 +180,9 @@ rows:
     used_by: [level0]
     owner: "#3921"
   - id: move.mantle
-    rule: The game has no mantle or vault; a jump clears a ledge of at most 48 units.
+    rule: The game has no mantle or vault. A jump clears a ledge of at most 48 units.
     source: not_modelled
-    value: "standing jump apex 49.75 units; highest ledge 48 units"
+    value: "standing jump apex 49.75 units, highest ledge 48 units"
     implemented_at: []
     engine_check: none
     used_by: []
