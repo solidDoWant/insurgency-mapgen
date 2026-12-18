@@ -892,9 +892,9 @@ rows:
     owner: "#3928"
   - id: w37.penetration
     rule: "A round goes through thin walls and bodies and loses damage."
-    source: not_modelled
-    value: "a wall stops every round. The engine rule is read in `docs/dev/bullet-penetration.md`. A hit adds the armour loss and then the cost of the surface to a penetration value. If the cost is more than the ammo penetration power left, the round stops. The unset armour loss means no loss. It does not mean no penetration."
-    implemented_at: []
+    source: engine
+    value: "`mapgen.sim.wall_penetration` plays the wall rule for a list of surfaces (material, distance, thickness). Level 0 and level 1 do not call it yet: they have no material or thickness for a wall, so a wall still stops every round there, and a round still hits one body. The engine rule is read in `docs/dev/bullet-penetration.md`. A hit adds the armour loss and then the cost of the surface to a penetration value. If the cost is more than the ammo penetration power left, the round stops. The unset armour loss means no loss. It does not mean no penetration."
+    implemented_at: [mapgen.sim.wall_penetration.pass_through]
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1]
