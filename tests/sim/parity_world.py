@@ -20,6 +20,7 @@ from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import PAD, HullField, build_field
 from mapgen.sim.jaxguns import gun_state, gun_tables
+from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.level0hook import Level0Switches, scripted_level0
 from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, no_action
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
@@ -529,3 +530,87 @@ def lean_level1(crouched: bool, lean: int = 1, ticks: int = LEAN_TICKS) -> float
     for _ in range(ticks):
         env.step(stay)
     return _leaned_start(np.asarray(env.batch.positions)[0, 0], np.asarray(env.batch.state["shot_from"])[0, 0])
+
+
+# Where the ordered item lies from the bot, view along +x: on the view's line, behind, out of reach, near and
+# a little to the side, at the end of the view's reach, too far to the side, and under the bot.
+PICKUP_OFFSETS: tuple[Point, ...] = (
+    (40.0, 0.0, 0.0),
+    (-40.0, 0.0, 0.0),
+    (200.0, 0.0, 0.0),
+    (20.0, 10.0, 0.0),
+    (75.0, 0.0, 0.0),
+    (60.0, 60.0, 0.0),
+    (0.0, 10.0, 0.0),
+)
+
+
+def _pickup_pitch(offset: Point) -> float:
+    """The pitch (degrees) that tips a standing bot's view from its eye down to an item on the floor ahead."""
+    from mapgen.model.spawnsafety import EYE_HEIGHT as STAND_EYE  # noqa: PLC0415
+
+    return float(np.degrees(np.arctan2(-(STAND_EYE - 2.0), offset[0]))) if offset[0] > 0 else 0.0
+
+
+def pickup_level0(offset: Point) -> float:
+    """1.0 when level 0's bot, ordered to pick up an item `offset` from it and looking along +x, takes it
+    in one step."""
+    from mapgen.sim.level0env import LEARNER, Level0Config  # noqa: PLC0415
+    from mapgen.sim.level0orderinput import _blank  # noqa: PLC0415
+
+    config = Level0Config(
+        batch=1,
+        episode_seconds=1.0,
+        map_seeds=2,
+        orders=True,
+        guns="full",
+        reward_weights={"path_error": 0.0, "hit": 0.0},
+    )
+    state = level0env.reset(jax.random.key(3), config)[0]
+    motors = state.motors
+    point = jax.tree.map(lambda a: a[:, LEARNER], motors).position + jnp.asarray(offset, jnp.float32)
+    blank: Any = _blank(jnp.zeros(3, jnp.float32), None)._replace(has_pickup=jnp.bool_(True))
+    order = jax.tree.map(lambda leaf: jnp.stack([jnp.asarray(leaf)]), blank)._replace(pickup_point=point)
+    motors = motors._replace(
+        yaw=motors.yaw.at[:, LEARNER].set(0.0), pitch=motors.pitch.at[:, LEARNER].set(_pickup_pitch(offset))
+    )
+    state = state._replace(order=order, motors=motors, pickup_search=jnp.full(1, 10.0, jnp.float32))
+    return float(np.asarray(level0env.step(state, idle_intents(1)).state.picked)[0])
+
+
+def pickup_level1(offset: Point) -> float:
+    """1.0 when the drops of levels 1 and 2 (`jaxdrops.play_tick`) let a bot that wants an item `offset` from it,
+    looking along +x, take it. The bot stands at the origin and its eye is at the standing height."""
+    from mapgen.model.spawnsafety import EYE_HEIGHT as STAND_EYE  # noqa: PLC0415
+    from mapgen.sim import jaxdrops  # noqa: PLC0415
+
+    state = jaxdrops.initial_items(np.ones((1, 1), bool))
+    own = {k: jnp.asarray(v[0]) for k, v in state.items()}
+    item = jnp.asarray([offset], jnp.float32)
+    own[jaxdrops.ITEM + "kind"] = own[jaxdrops.ITEM + "kind"].at[0].set(jaxdrops.GRENADE)
+    own[jaxdrops.ITEM + "pos"] = own[jaxdrops.ITEM + "pos"].at[0].set(item[0])
+    own[jaxdrops.ITEM + "count"] = own[jaxdrops.ITEM + "count"].at[0].set(1)
+    guns = {
+        "kit": jnp.zeros(1, jnp.int32),
+        "clip": jnp.zeros(1, jnp.int32),
+        "mags": jnp.zeros((1, 1), jnp.int32),
+        "estimate": jnp.zeros(1, jnp.float32),
+        "burst": jnp.zeros(1, jnp.int32),
+        "kind": jnp.zeros(1, jnp.int32),
+        "reload": jnp.zeros(1, jnp.float32),
+        "wait": jnp.zeros(1, jnp.float32),
+    }
+    *_, taken = jaxdrops.play_tick(
+        own,
+        guns,
+        jnp.zeros((1, 1), jnp.int32),
+        positions=jnp.zeros((1, 3), jnp.float32),
+        eyes=jnp.asarray([[0.0, 0.0, STAND_EYE]], jnp.float32),
+        view=jnp.asarray([[0.0, _pickup_pitch(offset)]], jnp.float32),
+        alive=jnp.ones(1, bool),
+        live=jnp.ones(1, bool),
+        area=jnp.zeros(1, jnp.int32),
+        want=jnp.ones(1, bool),
+        sees_area=jnp.ones((1, 1), bool),
+    )
+    return float(np.asarray(taken)[0] == jaxdrops.GRENADE)

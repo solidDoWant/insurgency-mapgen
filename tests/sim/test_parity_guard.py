@@ -225,6 +225,12 @@ def _lean_crouched(level: str) -> float:
     return world.lean_level0(True) if level == "level0" else world.lean_level1(True)
 
 
+def _pickup_search(level: str) -> float:
+    """Which of the items around a bot that looks along +x its use takes, one bit for each place."""
+    found = world.pickup_level0 if level == "level0" else world.pickup_level1
+    return float(sum(int(found(offset)) << i for i, offset in enumerate(world.PICKUP_OFFSETS)))
+
+
 # Each rule: what is measured in a world, and how far two worlds may differ (in the unit of the measure).
 RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "flat_walk_distance": (_flat_walk, 1.0),
@@ -244,6 +250,7 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "round_by_round_reload": (_round_by_round_reload, 0.0),
     "reload_to_fire_gap": (_reload_to_fire_gap, 0.0),
     "ammo_count_after_reload": (_count_after_reload, 0.0),
+    "pickup_search": (_pickup_search, 0.0),
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
 }
