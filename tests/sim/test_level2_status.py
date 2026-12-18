@@ -155,9 +155,10 @@ def test_a_take_is_done_only_in_the_area_with_no_enemy_the_bot_knows_of() -> Non
     # Where bot 0 of each round last saw each defender alive, -1 for one it never saw or saw die.
     known = np.full((2, 3), -1)
     contested = cleared = 0
-    for step in range(300):
+    for _ in range(300):
         env.tick()
         status = _goal_status(env)
+        alive_now = np.asarray(env.batch.state["alive"])
         seen = np.asarray(env.batch.sight)[:, 0, 3:]
         alive = np.asarray(env.batch.state["alive"])[:, 3:]
         areas = env.batch.area_ids
@@ -174,12 +175,11 @@ def test_a_take_is_done_only_in_the_area_with_no_enemy_the_bot_knows_of() -> Non
                 assert status[r, 0] == GOAL_STATUS_DONE
             else:
                 assert status[r, 0] == GOAL_STATUS_IN_PROGRESS
-        if step == 0:
-            # Enemies block each other, so bot 0 would not get into the defenders' area while they stand in it. It
-            # sees them from its spawn; it then steps into that area, with them known there.
-            into = np.zeros((2, 6), bool)
-            into[:, 0] = True
-            env.batch.place(into, np.full((2, 6), enemy_area))
+        # Enemies block each other, so bot 0 would not walk into the defenders' area while they stand in it. It sees
+        # them from its spawn; the test then keeps it in that area, with them known there, until they walk out of it.
+        into = np.zeros((2, 6), bool)
+        into[:, 0] = alive_now[:, 0]
+        env.batch.place(into, np.full((2, 6), enemy_area))
     # The walk saw both cases: the take in the area while the bot knew of a defender there, and after.
     assert contested > 0
     assert cleared > 0
@@ -244,8 +244,9 @@ def test_an_order_to_an_area_with_no_nav_path_reports_blocked_until_another_orde
     env = _env()
     here = int(env.batch.area_ids[0, 0])
     env.set_orders(_orders([[GOAL_MOVE] * 3, [GOAL_MOVE] * 3], [[NOWHERE] * 3, [here] * 3]))
-    # The mark stays on every tick until another order.
-    for _ in range(20):
+    # The mark stays on every tick until another order. The bots keep to the area for these ticks: after that the
+    # motor walks them on past the centre of a one-area order.
+    for _ in range(10):
         env.tick()
         status = _goal_status(env)
         assert (status[0] == GOAL_STATUS_BLOCKED).all()

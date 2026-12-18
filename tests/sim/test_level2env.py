@@ -574,7 +574,7 @@ def test_each_bot_fires_its_own_guns_cycle_and_magazine() -> None:
 
 def test_with_guns_a_round_takes_health_by_hit_group_so_a_hit_bot_can_live_on_wounded() -> None:
     # Without armour a chest round kills, so enough rounds that some first land on a limb.
-    env = Level2Env(_sim(), replace(GUNS, rounds=8), 3)
+    env = Level2Env(_sim(), replace(GUNS, rounds=32), 3)
     wounded = np.zeros(np.shape(env.batch.state["health"]), bool)
     for _ in range(300):
         env.tick()
