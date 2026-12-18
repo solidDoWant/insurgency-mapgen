@@ -13,7 +13,9 @@ from dataclasses import dataclass
 from typing import Final
 
 from mapgen.sim.level0loadout import MISREAD_CURVE
-from mapgen.sim.settings import DEFAULT_AMMO_NOISE, DEFAULT_KNOBS, SettingsError
+from mapgen.sim.settings import DEFAULT_AMMO_NOISE, DEFAULT_KNOBS, Concealment, SettingsError
+
+DEFAULT_CONCEALMENT = Concealment()
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,12 @@ SKILL_KNOBS: Final[tuple[SkillKnob, ...]] = (
         "w12.ammo_count_noise.per_burst_round", DEFAULT_AMMO_NOISE.per_burst_round, "rounds", "w12.ammo_count_noise"
     ),
     SkillKnob("w42.armour_misread", MISREAD_CURVE[2], "chance at the far range", "w42.armour_misread"),
+    SkillKnob(
+        "smoke.concealment",
+        DEFAULT_CONCEALMENT.smoke_density,
+        "density per unit of depth",
+        "perception.smoke_concealment",
+    ),
     SkillKnob("damage.bot_scale", 1.0, "factor", "damage.bot_scale"),
 )
 KNOB_BY_NAME: Final = {k.name: k for k in SKILL_KNOBS}

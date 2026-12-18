@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import ledger, level0loadout
+from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.settings import DEFAULT_AMMO_NOISE, DEFAULT_KNOBS, SettingsError
 from mapgen.sim.skillknobs import KNOB_BY_NAME, SKILL_KNOBS, SkillOverrides
 from tests.sim.test_level0env_target_fire import CONFIG, _idle_play
@@ -72,3 +73,22 @@ def test_the_bot_damage_scale_scales_what_the_learner_takes() -> None:
     assert base == 400.0  # the total before the knob existed
     assert off == 0.0
     assert 0.0 < small < base
+
+
+def test_the_smoke_concealment_knob_scales_the_depth_through_a_cloud_that_has_grown() -> None:
+
+    assert KNOB_BY_NAME["smoke.concealment"].default == 1.0
+    until, centers = np.array([700]), np.zeros((1, 3))
+    eyes, targets = np.array([[-500.0, 0.0, 0.0]]), np.array([[500.0, 0.0, 0.0]])
+
+    def depth(tick: int, density: float) -> float:
+        volumes = cover_volumes(
+            np, (), smoke_center=centers, smoke_until=until, smoke_radius=270.0, tick=tick, smoke_density=density
+        )
+        return float(depth_through(np, eyes, targets, **volumes)[0, 0])
+
+    assert depth(200, 1.0) == pytest.approx(540.0)  # full radius: a chord of 2 x 270
+    assert depth(200, 0.25) == pytest.approx(135.0)
+    assert depth(200, 0.0) == 0.0
+    assert depth(99, 1.0) == pytest.approx(135.0)  # a new cloud: a chord of 2 x 67.5
+    assert depth(700, 1.0) == 0.0  # the life is over

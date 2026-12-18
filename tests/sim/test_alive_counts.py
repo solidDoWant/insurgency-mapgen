@@ -39,18 +39,18 @@ def test_the_own_count_follows_the_scoreboard_at_once() -> None:
     assert _counts(env)[0] == own - 1
 
 
-def test_the_enemy_count_drops_only_after_the_kill_feed_delay() -> None:
+def test_the_enemy_count_drops_in_the_step_of_the_death_with_no_kill_feed_delay() -> None:
     env = _env(1, team_counts=True, combat=False)
     env.step(None)
     assert _counts(env)[1] == 2.0
     _kill(env, 3)
-    steps = round(CHANNELS.kill_feed_delay / 0.1)
+    assert CHANNELS.kill_feed_delay == 0.0
+    assert CHANNELS.kill_feed_show == 6.0
     seen = []
-    for _ in range(steps + 3):
+    for _ in range(3):
         env.step(None)
         seen.append(_counts(env)[1])
-    first = next(i for i, n in enumerate(seen) if n < 2.0)
-    assert first == steps  # one step to show the kill after the delay has passed, not before
+    assert seen == [1.0, 1.0, 1.0]  # shown in the first step after the death, not later
 
 
 def test_an_enemy_death_changes_no_observed_field_before_the_kill_feed_shows_it() -> None:
