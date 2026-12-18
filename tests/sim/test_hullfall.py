@@ -141,6 +141,12 @@ class _Walk(NamedTuple):
     ys: np.ndarray
 
 
+def _center_near(centers: np.ndarray, xy: tuple[float, float]) -> np.ndarray:
+    """The centre of the area whose centre is nearest `xy` in x and y."""
+    nearest = int(np.argmin(np.linalg.norm(centers[:, :2] - np.asarray(xy), axis=-1)))
+    return np.asarray(centers[nearest])
+
+
 def _walk(
     falling: bool,
     *,
@@ -169,6 +175,13 @@ def _walk(
     if enemy is not None:
         position = position.at[:, 1].set(jnp.array(enemy, jnp.float32))
     state = state._replace(motors=state.motors._replace(position=position))
+    if ladder:
+        # A bot mounts a ladder only when its route takes it: send the learner's route over the ladder.
+        centers = np.asarray(state.centers[int(state.map_id[0])])
+        route = np.asarray(state.route).copy()
+        route[:, 0] = _center_near(centers, (SPACING, 0.0))
+        route[:, 1:] = _center_near(centers, (2 * SPACING, 0.0))
+        state = state._replace(route=jnp.asarray(route, jnp.float32), route_at=jnp.zeros_like(state.route_at))
     stepper = jax.jit(level0env.step)
     heights, speeds, lost, links, xs, enemies, ys = [], [], [], [], [], [], []
     for k in range(steps):
