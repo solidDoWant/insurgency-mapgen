@@ -28,7 +28,7 @@ import numpy as np
 
 from mapgen.sim.jaxskills import FALL_BACK, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO
 from mapgen.sim.level1env import ROUTE_WIDTH, SCRIPTED_URGENCY, Action, Level1Env, Level1EnvError, Observation
-from mapgen.sim.level1heads import THROW_KINDS, orders_from_choices, scripted_choices
+from mapgen.sim.level1heads import orders_from_choices, scripted_choices
 from mapgen.sim.level1order import GOALS
 from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_LEAVE, GOAL_MOVE, GOAL_NAMES, GOAL_TAKE
 
@@ -119,7 +119,7 @@ class ScriptedLevel1Policy:
         kind = np.full(shape, -1, np.int32)
         where = np.full(shape, -1, np.int32)
         for r, i in zip(*np.nonzero(fire), strict=True):
-            kind[r, i] = THROW_KINDS[int(utility[r, i].argmax())]
+            kind[r, i] = int(utility[r, i].argmax())  # the one-hot follows `explosive_use.KINDS` (UTILITY_* - 1)
             where[r, i] = self._area_at(here[r, i] + centers[r, i])
         return orders._replace(
             throw_kind=jnp.asarray(kind),
