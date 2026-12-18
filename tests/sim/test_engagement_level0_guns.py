@@ -101,3 +101,29 @@ def test_level2_bots_play_level0_guns() -> None:
     engagement = next(h for h in env.batch.hooks if isinstance(h, JaxEngagement))
     assert engagement.level0_guns
     assert engagement.racking
+
+
+def test_a_weapon_switch_ends_a_burst_under_way() -> None:
+    import jax.numpy as jnp  # noqa: PLC0415
+
+    from mapgen.sim.jaxguns import gun_state, gun_tables, switch_guns  # noqa: PLC0415
+
+    guns = [BURSTER, RIFLE]
+    catalogue = gun_tables(guns)
+    state = {k: jnp.asarray(v)[0, :1] for k, v in gun_state(guns, catalogue, 1, bursting=True).items()}
+    state = {
+        **state,
+        "queue": jnp.asarray([2], jnp.int32),
+        "held": jnp.asarray([True]),
+        "stash_kit": jnp.asarray([1], jnp.int32),
+        "stash_clip": state["clip"],
+        "stash_mags": state["mags"],
+        "stash_estimate": state["estimate"],
+        "stash_racked": jnp.asarray([True]),
+    }
+    kept = switch_guns(catalogue, state, jnp.asarray([False]), racking=True)
+    assert int(kept["queue"][0]) == 2
+    assert bool(kept["held"][0])
+    after = switch_guns(catalogue, state, jnp.asarray([True]), racking=True)
+    assert int(after["queue"][0]) == 0
+    assert not bool(after["held"][0])
