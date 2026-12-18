@@ -344,7 +344,7 @@ class Recorder:
         state = batch.hook_state[batch.hooks.index(hook)]
         tree = jax.tree_util.tree_unflatten(hook._tree, [state[n] for n in hook._names])
         order = tree["carry"].last_order
-        players = np.asarray(hook._players)
+        players = np.asarray(hook._players)[: hook._learners]
         rounds, agents = np.asarray(batch.state["alive"]).shape
         centers = np.asarray(batch._centers)
         ids = np.asarray(hook.policies._ids)
