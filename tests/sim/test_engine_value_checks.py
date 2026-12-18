@@ -120,6 +120,8 @@ def test_a_firearm_pickup_swaps_the_guns_and_keeps_the_clips() -> None:
     assert VALUES[f"{name}.clip_kept"] == "yes"
     assert int(VALUES[f"{name}.gained"]) == 1
     batch, in_item, held = _pickup_at(float(VALUES[f"{name}.longest_picked"]))
+    # The firearm goes to slot 0 of the kit, which `_held_gun` reads.
+    assert int(VALUES[f"{name}.slot"]) == 0
     assert _held_gun(batch) == 1
     # The agent has only the rounds of the item; its own gun lies where it stands, with its clip.
     assert int(np.asarray(batch.hook_state[0]["gun_clip"])[0, 0]) == in_item
