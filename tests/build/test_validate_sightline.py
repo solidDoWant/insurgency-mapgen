@@ -53,7 +53,7 @@ def test_doorway_between_the_spawn_zones_names_the_zones_and_a_ray() -> None:
     assert found[0].stage == "cp1"
     assert "attackers spawn zone att0" in found[0].message
     assert "defenders spawn zone def0" in found[0].message
-    assert "ray from -300 0 64 to 300 0 64" in found[0].message
+    assert "ray from -300 0 69 to 300 0 69" in found[0].message
 
 
 def test_solid_wall_between_the_zones_gives_no_finding() -> None:

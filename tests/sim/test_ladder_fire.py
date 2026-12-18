@@ -16,12 +16,11 @@ from mapgen.sim import explosive_use, jaxbatch, level0env, level1env
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT, idle_intents, motor_state, motor_step
 from mapgen.sim.level0env import scripted_policy
-from mapgen.sim.map import SimArea
+from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.map import eye_height as area_eye_height
 from mapgen.sim.settings import Level0Knobs
 from mapgen.spec import rays
-from tests.sim.support import BACKENDS, engagement, new_batch
-from tests.sim.test_core import _map
+from tests.sim.support import BACKENDS, engagement, new_batch, with_rays_like_nav
 from tests.sim.test_hullfield import _field
 from tests.sim.test_level0_ladders import _config, _reset
 
@@ -68,6 +67,19 @@ def test_a_standing_eye_is_69_above_the_feet_in_every_model() -> None:
     area = SimArea(0, (0.0, 0.0, 0.0), 0, ((0, 1, 0), (1, 1, 0), (1, 0, 0), (0, 0, 0)), None)
     assert area_eye_height(area) == 69.0
     assert float(level0env.eye_height(motor_state([0.0, 0.0, 0.0]))) == 69.0
+
+
+def _map() -> SimMap:
+    """A wide ramp (area 5) and a roof above it (area 7), joined by a ladder, the two in sight of each other."""
+    ramp_corners = ((100, 100, 0), (300, 100, 0), (300, 260, 40), (100, 260, 40))
+    roof_corners = ((150, 300, 200), (250, 300, 200), (250, 400, 200), (150, 400, 200))
+    areas = (
+        SimArea(5, (200.0, 180.0, 20.0), 0, ramp_corners, None),
+        SimArea(7, (200.0, 350.0, 200.0), 0, roof_corners, None),
+    )
+    edges = (SimEdge(5, 7, 200.0, 2.0, "ladder"), SimEdge(7, 5, 200.0, 2.0, "ladder"))
+    sees = {5: [7], 7: [5]}
+    return with_rays_like_nav(SimMap("ladder_map", 2, areas, edges, visibility_matrix([5, 7], sees), ()))
 
 
 def _deaths(backend: str) -> tuple[int, int]:
