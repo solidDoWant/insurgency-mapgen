@@ -1,6 +1,6 @@
 # Bullet penetration
 
-This page states how the game server lets a bullet go through a body or a wall, and the numbers that rule uses. The simulator does not play this rule yet: a wall stops every round, and a round hits one target. I read the rule from the dedicated server library by static analysis. The file is (`server/insurgency/bin/server_srv.so`, sha256 `5d7fa541…d67b483`), the same file as the engine defaults in `theater_values.json`. All offsets below are in that file. The theater values are in the table of `docs/design/game-mechanics.md`.
+This page states how the game server lets a bullet go through a body or a wall, and the numbers that rule uses. `mapgen.sim.wall_penetration` plays the wall part of this rule for a list of surfaces (material, distance, thickness). Level 0 and level 1 do not call it yet, because they have no material or thickness for a wall: a wall still stops every round there. A round still hits one target. I read the rule from the dedicated server library by static analysis. The file is (`server/insurgency/bin/server_srv.so`, sha256 `5d7fa541…d67b483`), the same file as the engine defaults in `theater_values.json`. All offsets below are in that file. The theater values are in the table of `docs/design/game-mechanics.md`.
 
 ## The rule
 
