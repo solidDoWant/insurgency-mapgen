@@ -19,7 +19,7 @@ from mapgen.sim import curriculum_run, level0env
 from mapgen.sim.aimstage import AimEnvironment
 from mapgen.sim.curriculum import LEVEL0_AIM, LEVEL0_MOVEMENT
 from mapgen.sim.movementstage import MovementEnvironment
-from mapgen.sim.trainer import TrainConfig, Trainer, with_term_values
+from mapgen.sim.trainer import TrainConfig, Trainer, features, with_term_values
 
 # The movement stage reads the critic inputs and the later stages do not: the hand-over resizes them.
 CONFIG = TrainConfig(hidden=16, rollout_episodes=16, exam_episodes=4, episode_seconds=1.0, ppo_epochs=2, seed=1)
@@ -150,3 +150,19 @@ def test_the_curriculum_stages_hand_over_in_order_and_carry_the_critic(tmp_path:
         for key in ("kernel", "bias"):
             assert np.array_equal(np.asarray(layer[key]), carried[key]), name
         checkpoint = env.save(state)
+
+
+def test_the_policy_value_of_a_critic_without_context_reads_the_stage_reward_weights() -> None:
+    trainer = AimEnvironment(CONFIG).trainer
+    assert not trainer.config.critic_context
+    params = trainer._initial().params
+    name = _value_layer(params)
+    kernel = np.asarray(jax.random.normal(jax.random.key(5), np.shape(params["params"][name]["kernel"])))
+    params = {**params, "params": {**params["params"], name: {**params["params"][name], "kernel": kernel}}}
+    _, obs = level0env.reset(jax.random.key(0), replace(trainer.env, batch=1))
+    own = trainer.env.reward_weights
+    weights = jnp.asarray([[own.get(t, 0.0) for t in level0env.REWARD_TERMS]], jnp.float32)
+    x = jnp.concatenate([features(obs, trainer.config.senses), weights], axis=-1)
+    expected = float(trainer._apply(params, x)[3][0]) / trainer.config.return_scale
+    assert expected != 0.0
+    assert trainer.policy_outputs(params, obs)["value"] == pytest.approx(expected, abs=1e-5)
