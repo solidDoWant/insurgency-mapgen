@@ -7,3 +7,4 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 uv run --locked python -m mapgen.analyze.reference docs/dev/metrics.md
 uv run --locked python -m mapgen.sim.theater_values docs/design/game-mechanics.md
+uv run --locked python -m mapgen.sim.ledger docs/dev/mechanics-ledger.md

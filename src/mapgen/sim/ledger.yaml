@@ -1,0 +1,189 @@
+# The mechanics ledger: one row per game rule the simulator plays. The checker is
+# tests/sim/test_ledger.py; the page is docs/dev/mechanics-ledger.md (made by
+# `python -m mapgen.sim.ledger`). Sources: theater, engine, measured, human_trace, derived,
+# model_choice, placeholder, not_modelled.
+rows:
+  - id: move.speed.run
+    rule: A standing player at the run gait goes at the theater run speed.
+    source: theater
+    value: "170 units/s (player `speed/speed_run`)"
+    implemented_at: [mapgen.sim.movement.RUN_SPEED]
+    engine_check: none
+    used_by: [movement, level0]
+    owner: "#50"
+  - id: move.speed.sprint
+    rule: A sprinting player goes at the theater sprint speed, the fastest speed a bot may ask for.
+    source: theater
+    value: "288 units/s (player `speed/speed_sprint`)"
+    implemented_at: [mapgen.sim.limits.MAX_SPEED]
+    engine_check: none
+    used_by: [movement, level0]
+    owner: "#50"
+  - id: move.speed.walk
+    rule: A player at the walk gait goes at the theater walk speed.
+    source: theater
+    value: "80 units/s (player `speed/speed_walk`)"
+    implemented_at: [mapgen.sim.movement.WALK_SPEED]
+    engine_check: none
+    used_by: [movement, level0]
+    owner: "#50"
+  - id: move.speed.crouch
+    rule: A crouched player runs at the theater crouch run speed and may not go faster.
+    source: theater
+    value: "108 units/s (player `speed/speed_crouch_run`)"
+    implemented_at: [mapgen.sim.jaxmotor.limit_speed]
+    engine_check: none
+    used_by: [movement, level0]
+    owner: "#50"
+  - id: move.speed.side_back
+    rule: A step to the side or backward is slower than a step forward, by a fraction of the speed.
+    source: measured
+    value: "theater side 0.60 and back 0.65; the engine measured a different pair"
+    implemented_at: [mapgen.sim.jaxmotor.limit_speed]
+    engine_check: none
+    used_by: [movement, level0]
+    owner: "#3923"
+  - id: move.weight
+    rule: Kit weight changes acceleration and friction a little.
+    source: placeholder
+    value: "weight tables of the theater; played only behind the `weight_motion` switch (off)"
+    implemented_at: []
+    engine_check: none
+    used_by: [level0]
+    owner: "#3921"
+  - id: stance.eye.stand
+    rule: The eye of a standing player is at a fixed height above the feet.
+    source: theater
+    value: "64 units"
+    implemented_at: [mapgen.sim.jaxmotor.STAND_EYE_HEIGHT]
+    engine_check: none
+    used_by: [sight, level0]
+    owner: "#50"
+  - id: stance.eye.crouch
+    rule: The eye of a crouched player, and of a player in a slide, is at the measured crouch height.
+    source: measured
+    value: "44 units"
+    implemented_at: [mapgen.sim.jaxmotor.CROUCH_EYE_HEIGHT]
+    engine_check: tests/sim/test_ladder_values.py::test_crouch_eye_height_is_the_measured_one
+    used_by: [sight, level0]
+    owner: "#50"
+  - id: stance.eye.change
+    rule: The eye moves between the standing and the crouched height in the measured number of ticks.
+    source: measured
+    value: "ticks from `engine_golden.json` at 64 ticks/s"
+    implemented_at: [mapgen.sim.jaxmotor.next_eye]
+    engine_check: none
+    used_by: [sight, level0]
+    owner: "#50"
+  - id: stance.lean.offset
+    rule: A lean moves the shot start and the head box by the measured offsets, by stance.
+    source: measured
+    value: "shot start 14 left and 27 right standing"
+    implemented_at: [mapgen.sim.jaxmotor.lean_shot_offset]
+    engine_check: none
+    used_by: [level0]
+    owner: "#50"
+  - id: stance.lean.time
+    rule: A full lean takes the measured number of ticks.
+    source: measured
+    value: "17 ticks at 64 ticks/s"
+    implemented_at: [mapgen.sim.jaxmotor.next_lean]
+    engine_check: none
+    used_by: [level0]
+    owner: "#50"
+  - id: stance.slide
+    rule: A sprint followed by crouch slides a measured distance and cannot fire.
+    source: measured
+    value: "136.7 units in 0.531 s"
+    implemented_at: [mapgen.sim.jaxmotor.slide_distance]
+    engine_check: none
+    used_by: [level0]
+    owner: "#50"
+  - id: fall.damage.speed
+    rule: A player that lands faster than the safe speed loses health in proportion; the fatal speed takes all of it.
+    source: engine
+    value: "safe 560 units/s, fatal 720 units/s, gravity 800 units/s^2"
+    implemented_at: [mapgen.sim.hullfield.fall_damage]
+    engine_check: tests/sim/test_hullfall.py::test_fall_damage_is_the_engines_share_of_a_full_health_above_the_safe_speed
+    used_by: [movement, level0]
+    owner: "#50"
+  - id: fall.damage.drop
+    rule: A drop of a stair step or less costs nothing; a higher drop costs the damage of its contact speed.
+    source: derived
+    value: "step 18 units; contact speed sqrt(2 * gravity * drop)"
+    implemented_at: [mapgen.sim.hullfield.drop_damage]
+    engine_check: tests/sim/test_hullfall.py::test_a_drop_of_a_step_is_walked_without_falling
+    used_by: [movement, level0, level1]
+    owner: "#50"
+  - id: fall.time
+    rule: A fall takes the time its height takes under gravity, and the player lands at the contact speed.
+    source: derived
+    value: "gravity 800 units/s^2"
+    implemented_at: [mapgen.sim.hullfield.fall_step]
+    engine_check: tests/sim/test_hullfall.py::test_a_fall_lands_at_the_speed_of_contact_whatever_the_step
+    used_by: [movement, level0]
+    owner: "#50"
+  - id: ladder.climb_speed
+    rule: A player climbs a ladder at the engine climb speed, up and down.
+    source: measured
+    value: "120 units/s (119.95 up, 119.20 down)"
+    implemented_at: [mapgen.sim.level0env.ladder_seconds]
+    engine_check: tests/sim/test_ladder_values.py::test_ladder_values_are_the_measured_ones
+    used_by: [movement, level0]
+    owner: "#50"
+  - id: ladder.mount_dismount
+    rule: Getting on and off a ladder takes the measured time, by direction.
+    source: measured
+    value: "mount 0.312 s up, 0.718 s down; dismount 0.281 s up, 0 s down"
+    implemented_at: [mapgen.sim.level0env.ladder_steps, mapgen.sim.jaxbatch.JaxPolicies._walk]
+    engine_check: tests/sim/test_ladder_values.py::test_a_climb_waits_for_the_measured_mount_time
+    used_by: [movement, level0, level2]
+    owner: "#3865"
+  - id: ladder.mount_angle
+    rule: A standing player on the ground mounts a ladder only when it faces the ladder within 60 degrees.
+    source: engine
+    value: "ladder_mountdot 0.5"
+    implemented_at: [mapgen.sim.level0env.MOUNT_COSINE]
+    engine_check: none
+    used_by: [movement, level0]
+    owner: "#50"
+  - id: ladder.eye_height
+    rule: The eye of a player on a ladder is 69 units above the feet for the whole climb.
+    source: measured
+    value: "69 units; the simulator reads the stance eye height instead"
+    implemented_at: [mapgen.sim.jaxmotor.next_eye]
+    engine_check: none
+    used_by: [sight, level0]
+    owner: "#3922"
+  - id: ladder.fire
+    rule: A player on a ladder cannot fire.
+    source: measured
+    value: "cannot fire; the simulator allows it (`CAN_SHOOT` is true)"
+    implemented_at: [mapgen.sim.ladders.CAN_SHOOT]
+    engine_check: none
+    used_by: [level0]
+    owner: "#3922"
+  - id: view.pitch_clamp
+    rule: The game keeps the view pitch within 89 degrees up or down and wraps the yaw.
+    source: engine
+    value: "+-89 degrees"
+    implemented_at: [mapgen.sim.jaxmotor.clamp_view]
+    engine_check: none
+    used_by: [level0]
+    owner: "#50"
+  - id: view.turn_limit
+    rule: The view turns at most a cap times a theater fraction per second, by state (sprint, lean, crawl).
+    source: model_choice
+    value: "cap 180 degrees/s times the theater fraction (sprint 0.85, lean 0.95, crawl 0.5)"
+    implemented_at: [mapgen.sim.jaxmotor.view_limit]
+    engine_check: tests/sim/test_turning.py::test_a_state_with_a_fraction_gets_the_cap_times_the_fraction
+    used_by: [level0]
+    owner: "#3921"
+  - id: move.mantle
+    rule: The game has no mantle or vault; a jump clears a ledge of at most 48 units.
+    source: not_modelled
+    value: "standing jump apex 49.75 units; highest ledge 48 units"
+    implemented_at: []
+    engine_check: none
+    used_by: []
+    owner: "#3921"
