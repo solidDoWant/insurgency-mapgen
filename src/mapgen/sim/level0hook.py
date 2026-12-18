@@ -104,6 +104,7 @@ from mapgen.sim.level0order import (
 from mapgen.sim.level0orderinput import with_area_move_point
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
+from mapgen.sim.stuckguard import guard_state, guard_step, recovery_direction
 
 # The outputs of a learned level 0: the level-0 trainer's action without the lean and crouch choices
 # (`mapgen.sim.level0io.ACTION`; a network trained with them gives those columns too).
@@ -114,6 +115,9 @@ LEARNED_ACTION: Final = ACTION
 # The radius is `PICKUP_RANGE` until the settle distance of dropped items is measured; the seconds are a first value.
 SEARCH_SECONDS: Final = 2.0
 SEARCH_RADIUS: Final = PICKUP_RANGE
+
+# How far ahead of a recovering scripted bot its move point is: past a step of the fastest walk.
+RECOVERY_REACH: Final = 100.0
 
 
 class Level0Carry(NamedTuple):
@@ -582,6 +586,8 @@ class Level0Hook:
             # The scripted bots' intents on their way: they wait the learners' order latency too.
             "script_queue": _stack(self._script_queue(), rounds, len(players) - learned),
             "velocity": np.zeros((rounds, len(players), 3), np.float32),
+            # The scripted bots' stuck guards (`mapgen.sim.stuckguard`).
+            "guard": jax.tree.map(np.asarray, guard_state(rounds, len(players) - learned)),
             # The ladder each bot is on (an index into the ladder tables' slots, -1 for none) and its steps on it.
             "climb_link": np.full((rounds, len(players)), -1, np.int32),
             "climb_time": np.zeros((rounds, len(players)), np.int32),
@@ -708,6 +714,7 @@ class Level0Hook:
         where = jnp.argmax(match, axis=-1)
         has_walk = match.any(axis=-1)
         walk_to = centers[where]
+        guard, intents = self._unstuck(mine, intents, positions[p], walk_to, has_walk, tick)
         present = core["alive"] & ~core["round_over"]
         keys = jax.random.split(key, p.shape[0])
         wall = self._wall_ahead(motors)
@@ -768,6 +775,7 @@ class Level0Hook:
             "queue": queue,
             "script_queue": script_queue,
             "velocity": velocity,
+            "guard": guard,
             "climb_link": climb_link,
             "climb_time": climb_time,
             "fall_speed": fall_speed,
@@ -776,6 +784,30 @@ class Level0Hook:
         leaves = jax.tree_util.tree_leaves(tree)
         out = {**rest, **dict(zip(names, leaves, strict=True))}
         return core, {**out, **{k: own[k] for k in PICKUP_LEAVES if k in own}}
+
+    def _unstuck(  # noqa: PLR0917 - the pieces of one bot's step
+        self, mine: dict[str, Any], intents: IntentArrays, positions: Any, walk_to: Any, has_walk: Any, tick: Any
+    ) -> tuple[Any, IntentArrays]:
+        """The scripted bots' stuck recovery (`mapgen.sim.stuckguard`), as the plugin's scripted level 0 has it: a bot
+        whose wished move reads under the stuck speed for the stuck time walks half ahead and half aside for the
+        recovery time. Learners get none. Returns the guards and the intents with the recovery's move point."""
+        count = self._learners
+        goal = jnp.where(intents.has_move_point[:, None], intents.move_point, walk_to)
+        has_goal = intents.has_move_point | ((intents.move_to >= 0) & has_walk)
+        ahead = (goal - positions)[count:, :2]
+        wished = jnp.where(has_goal[count:] & (jnp.hypot(ahead[:, 0], ahead[:, 1]) > 1.0), 1.0, 0.0)
+        speed = jnp.hypot(mine["velocity"][count:, 0], mine["velocity"][count:, 1])
+        guard, _, side = guard_step(mine["guard"], tick, wished, speed)
+        length = jnp.maximum(jnp.hypot(ahead[:, 0], ahead[:, 1]), 1e-6)
+        way = recovery_direction(ahead[:, 0] / length, ahead[:, 1] / length, side)
+        point = positions[count:] + jnp.concatenate([way, jnp.zeros((way.shape[0], 1))], axis=-1) * RECOVERY_REACH
+        recovering = side != 0
+        scripted = intents.move_point[count:]
+        script_has = intents.has_move_point[count:]
+        return guard, intents._replace(
+            move_point=intents.move_point.at[count:].set(jnp.where(recovering[:, None], point, scripted)),
+            has_move_point=intents.has_move_point.at[count:].set(script_has | recovering),
+        )
 
     def _climb(  # noqa: PLR0917 - the pieces of one bot's step
         self,
@@ -1034,6 +1066,11 @@ class Level0Hook:
             "climb_link": jnp.where(back, -1, mine["climb_link"]),
             "climb_time": jnp.where(back, 0, mine["climb_time"]),
             "fall_speed": jnp.where(back, 0.0, mine["fall_speed"]),
+            "guard": jax.tree.map(
+                lambda fresh, old: jnp.where(back[self._learners :], fresh, old),
+                guard_state(back.shape[0] - self._learners),
+                mine["guard"],
+            ),
             "motor": jax.tree.map(renew, motor0, mine["motor"]),
             "carry": jax.tree.map(renew_learner, carry0, mine["carry"]),
             "queue": jax.tree.map(renew_learner, queue0, mine["queue"]),
