@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "values": [
+    {
+      "name": "bot_vis_fov_attack_base",
+      "expected": 90.0,
+      "unit": "degrees",
+      "source": "game library server_srv.so (sha256 5d7fa541...b483), ConVar registered with default \"90.0\", range 45 to 100; the owner's betterbots.cfg does not set it"
+    },
+    {
+      "name": "bot_vis_fov_idle_base",
+      "expected": 150.0,
+      "unit": "degrees",
+      "source": "game library server_srv.so (sha256 5d7fa541...b483), ConVar registered with default \"150.0\", range 90 to 200; the owner's betterbots.cfg does not set it"
+    },
+    {
+      "name": "server_tickrate",
+      "expected": 64,
+      "unit": "Hz",
+      "source": "server image Dockerfile start line, -tickrate 64"
+    },
+    {
+      "name": "sv_mincmdrate",
+      "expected": 33,
+      "unit": "Hz",
+      "source": "server config base cfg/autoexec.cfg, key sv_mincmdrate"
+    },
+    {
+      "name": "sv_maxcmdrate",
+      "expected": 67,
+      "unit": "Hz",
+      "source": "server config base cfg/autoexec.cfg, key sv_maxcmdrate"
+    }
+  ]
+}
