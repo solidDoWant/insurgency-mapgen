@@ -197,11 +197,14 @@ class Concealment:
     miss_per_depth: float = 0.004
     # The share of the depth that hides a moving target.
     moving_scale: float = 0.5
+    # The density of a smoke cloud, as the depth sums it: how much of a line through the cloud hides a target
+    # (the skill knob `smoke.concealment`). The engine's blocker is separate and always hard.
+    smoke_density: float = 1.0
     # Foliage volumes from the map: (x, y, z, radius, density). The map export gives none yet.
     foliage: tuple[tuple[float, float, float, float, float], ...] = ()
 
     def __post_init__(self) -> None:
-        for name in ("per_depth", "miss_per_depth", "moving_scale"):
+        for name in ("per_depth", "miss_per_depth", "moving_scale", "smoke_density"):
             value = getattr(self, name)
             if not (math.isfinite(value) and value >= 0.0):
                 raise SettingsError(f"{name} must be a finite number of at least 0, not {value!r}")

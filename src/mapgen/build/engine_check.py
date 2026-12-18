@@ -19,6 +19,8 @@ play at the same time (a lane plays its runs one after the other):
   flash step: one ``FLASHBANG`` set off at the fixture's flashbang point for each flash station and view
   angle, which logs the flash the game set on the puppet. It rides in this run because its lane is the
   shortest of the fixed lanes; after the grenade run, that lane would become the longest of the check.
+  Then the grenade_bounce step: each of ``BOUNCE_THROWABLES`` thrown onto each floor pad of the fixture
+  and against its wall, with the grenade's position logged on every tick (``mapgen_puppet bounce`` lines).
 - ``damage-1``, ``damage-2``, ...: only when the check asks for the damage lane (``DamageWork``). The
   weapon=ammo pairs go, longest first, into the fewest runs of at most ``DAMAGE_PAIRS_PER_RUN`` pairs whose
   planned time stays within ``DAMAGE_RUN_SECONDS``, each run on the lane with the least planned time so far;
@@ -133,7 +135,10 @@ FLASHBANG = "grenade_m84"
 # The death tries need a teammate puppet next to the body.
 GRENADE_PUPPETS = 2
 PICKUP_RUN = "pickup"
-PICKUP_STEPS = ("pickup", "pickup_load", "drop_life", "drop_limit", "flash")
+PICKUP_STEPS = ("pickup", "pickup_load", "drop_life", "drop_limit", "flash", "grenade_bounce")
+# The throwables the grenade_bounce step throws onto each floor pad and against the wall: a frag, a smoke
+# and a fire grenade, which differ in mass and in what they do when they stop.
+BOUNCE_THROWABLES = ("weapon_m67", "weapon_m18", "weapon_molotov")
 # The items a teammate drops on death for the puppet to pick up (a firearm of the held weapon's slot, one
 # of the same class and a throwable), the weapon the puppet holds, and the firearms whose magazines a load
 # try carries into the held weapon: the same firearm, another with the same ammo, and one with other ammo.
@@ -307,6 +312,9 @@ GRENADE_SECONDS = 241
 # Not yet measured: the flash step of the pickup run, 24 tries of a settle of 2 game seconds and the
 # flashbang's fuse of 1.8 (the theater's FuseTime), about 94 game seconds at TIMESCALE.
 FLASH_SECONDS = 24
+# Not yet measured: the grenade_bounce step, 30 tries (3 throwables, 4 floor pads and the wall, 2 tries each)
+# of a settle of 2 game seconds, a throw and a watch of at most 10, about 240 game seconds at TIMESCALE.
+BOUNCE_SECONDS = 60
 # Not yet measured: the light run of LIGHT_DEFAULT_ROUNDS rounds, 18 tries (3 rooms, 2 bot stations) of a
 # settle of 2 game seconds and a watch that ends at the bot's first shot, at most 20 (well above the stock
 # bot_silhouette_readtime_dark of 7). A watch that runs to its end makes the run longer than planned.
@@ -691,6 +699,7 @@ def plan(
             ("mapgen_puppet_measure_pickup_life", ",".join(PICKUP_LIFE)),
             ("mapgen_puppet_measure_pickup_carried", ",".join(PICKUP_CARRIED)),
             ("mapgen_puppet_measure_flash", FLASHBANG),
+            ("mapgen_puppet_measure_bounce", ",".join(BOUNCE_THROWABLES)),
         ),
     )
     # The three fixed lanes carry the measured play times (aim 141 s and aim-distance 118 s, grenade 249 s,
@@ -761,7 +770,7 @@ FIXED_RUN_SECONDS = {
     AIM_RANGE_RUN: AIM_RANGE_SECONDS,
     FIRE_CONTROL_RUN: FIRE_CONTROL_SECONDS,
     GRENADE_RUN: GRENADE_SECONDS,
-    PICKUP_RUN: PICKUP_SECONDS + FLASH_SECONDS,
+    PICKUP_RUN: PICKUP_SECONDS + FLASH_SECONDS + BOUNCE_SECONDS,
     LIGHT_RUN: LIGHT_SECONDS,
     CACHE_ATTACKER_RUN: CACHE_SECONDS,
     SUPPRESSION_RUN: SUPPRESSION_SECONDS,

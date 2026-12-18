@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS, smoke_radii
+
 
 def depth_through(xp: Any, eyes: Any, targets: Any, *, centers: Any, radii: Any, density: Any) -> Any:
     """P x A: for each eye and target, the length of the line between them inside each ball times the ball's
@@ -29,18 +31,27 @@ def depth_through(xp: Any, eyes: Any, targets: Any, *, centers: Any, radii: Any,
 
 
 def cover_volumes(
-    xp: Any, foliage: Any, *, smoke_center: Any, smoke_until: Any, smoke_radius: float | None, tick: Any
+    xp: Any,
+    foliage: Any,
+    *,
+    smoke_center: Any,
+    smoke_until: Any,
+    smoke_radius: float | None,
+    tick: Any,
+    smoke_life: int = DEFAULT_SMOKE_LIFE_TICKS,
+    smoke_density: float = 1.0,
 ) -> dict[str, Any]:
     """The balls of cover as `depth_through` takes them (`centers`, `radii`, `density`): the foliage volumes
-    (x, y, z, radius, density), then the smoke clouds, each with density 1 while it is up (`tick < until`).
+    (x, y, z, radius, density), then the smoke clouds while they are up (`tick < until`), each the growing sphere
+    of `smoke_radii` with density `smoke_density` (the skill knob `smoke.concealment`).
     `smoke_center` (C x 3) and `smoke_until` (C) are None with no smoke."""
     centers = [xp.asarray([v[:3] for v in foliage], xp.float32).reshape(-1, 3)]
     radii = [xp.asarray([v[3] for v in foliage], xp.float32)]
     density = [xp.asarray([v[4] for v in foliage], xp.float32)]
     if smoke_radius is not None and smoke_center is not None and smoke_until is not None:
         centers.append(xp.asarray(smoke_center, xp.float32))
-        radii.append(xp.full(smoke_until.shape, smoke_radius, xp.float32))
-        density.append((tick < smoke_until).astype(xp.float32))
+        radii.append(smoke_radii(xp, smoke_until, peak=smoke_radius, tick=tick, life=smoke_life).astype(xp.float32))
+        density.append((tick < smoke_until).astype(xp.float32) * smoke_density)
     return {
         "centers": xp.concatenate(centers),
         "radii": xp.concatenate(radii),

@@ -135,9 +135,10 @@ class Batch:
         self.generators = [np.random.default_rng(s) for s in _round_seeds(seed, first_round, rounds)]
         self.tick = 0
         # Set by the explosives hook (`mapgen.sim.explosive_use`) when it is switched on: the smoke clouds (R x C
-        # centres, R x C ticks they last until, and their radius), which `_sight` lets no line through; and
-        # the area each launcher hit this tick (R, -1 for none), which the checkpoint rules read.
-        self.smoke: tuple[Floats, Ints, float] | None = None
+        # centres, R x C ticks they last until, their peak radius and their life in
+        # ticks), which `_sight` lets no line through; and the area each launcher hit this tick (R, -1 for none),
+        # which the checkpoint rules read.
+        self.smoke: tuple[Floats, Ints, float, int] | None = None
         self.cache_hit: Ints | None = None
         # Set by the explosives hook when flashbangs are on: each agent's blind state (`blind_peak`, `blind_from`,
         # `blind_ticks`, each R x A). A blinded agent detects an enemy with the chance `1 - strength`.
@@ -355,10 +356,12 @@ class Batch:
         if self.smoke is not None:
             from mapgen.sim.explosive_use import EYE_HEIGHT, smoke_blocks  # noqa: PLC0415 (it imports this module)
 
-            centers, until, radius = self.smoke
+            centers, until, radius, life = self.smoke
             eyes = self.sight_positions + np.array([0.0, 0.0, EYE_HEIGHT])
             for r in range(len(candidates)):
-                candidates[r] &= ~smoke_blocks(np, eyes[r], centers[r], until[r], radius=radius, tick=self.tick)
+                candidates[r] &= ~smoke_blocks(
+                    np, eyes[r], centers[r], until[r], radius=radius, tick=self.tick, life=life
+                )
         if self.blind is not None:
             from mapgen.sim.explosive_use import blind_strength  # noqa: PLC0415 (it imports this module)
 
