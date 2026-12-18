@@ -151,6 +151,7 @@ class JaxExplosives(ExplosiveSettings):
             batch.state["smoke_center"] = np.zeros((rounds, width, 3), dtype=np.float32)
             batch.state["smoke_until"] = np.full((rounds, width), -1, dtype=np.int32)
             batch.smoke_radius = self.smoke_radius
+            batch.smoke_life_ticks = ticks(self.smoke_seconds)
         if self.features.fire:
             self._flame_places = max(flame_places(v.tick_seconds) for v in self.fire_values.values())
             # Each value as a table indexed by explosive kind; only the two fire kinds hold a fire.

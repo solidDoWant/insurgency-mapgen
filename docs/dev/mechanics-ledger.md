@@ -118,7 +118,9 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `w46.release_and_fuse` | A grenade leaves the hand a measured time after the press, and the fuse starts at a measured time. Cooking shortens the flight. | measured | release 1.81 s overhand and 1.48 s underhand. Fuse starts 1.39 s after the press, overhand, or at the release, underhand. Levels 1 and 2 set it off a fuse after the command, with no release or cook time. The molotov release time (2.14 s) is not in the table. | `mapgen.sim.grenadeenv.RELEASE`, `mapgen.sim.jaxexplosives.JaxExplosives` | none | unguarded | `level0`, `level1`, `level2` | #3929 |
 | `w47.armed_grenade_at_death` | A player who dies with an armed grenade drops it, and it goes off on the rest of its fuse. A cancelled cookable grenade stays in the hand. | measured | measured rules, behind `fuse_timing`. | `mapgen.sim.jaxexplosives.JaxExplosives` | none | none | `level1` | #3921 |
 | `w48.blast_damage` | A blast does its damage times one minus distance over radius, to living agents in areas the blast table reaches. | model_choice | m67: damage 160, radius 750 units. The linear falloff shape is the simulator's model. Two code comments disagree whether it is the engine's. A blast is decided per area, not per line. | `mapgen.sim.explosive_use.Explosives` | none | unguarded | `level0`, `level1`, `level2` | #50: signed as a model choice |
-| `w49.smoke_grenade` | A smoke grenade makes a cloud at eye height above the target area for a fixed time. | engine | 60 s life, 270 units radius and a 5 s fade. These are the built-in values of the server library. The game uses them because the theater leaves the smoke keys unset. See `static_reads` in `tests/fixtures/engine_golden.json`. | `mapgen.sim.explosive_use.DEFAULT_SMOKE_SECONDS` | tests/sim/test_engine_static_reads.py::test_a_smoke_grenade_blocks_sight_for_the_read_life_and_not_after | none | `level1` | #4025 |
+| `w49.smoke_grenade` | A smoke grenade makes a cloud at eye height above the target area for a fixed time. | engine | The blocker is a hard sphere on the line, centred on the detonation point. Its radius grows in a straight line from 67.5 units to 270 units over the first 5 s. It holds 270. It shrinks back to 67.5 over the last 5 s. Life is 60 s. The sight check and the line-of-fire check of bots both use it. These are the built-in values of the server library. The game uses them because the theater leaves the smoke keys unset. See `static_reads` in `tests/fixtures/engine_golden.json`. | `mapgen.sim.explosive_use.smoke_radii` | tests/sim/test_engine_static_reads.py::test_a_smoke_grenade_blocks_sight_for_the_read_life_and_not_after | none | `level1` | #4025 |
+| `perception.smoke_concealment` | Our bots perceive smoke by depth, as players do: they partly see into and out of it. The engine blocker is separate and always hard. | placeholder | skill knob `smoke.concealment`, default 1: the density of the cloud in the depth of a line (`Concealment.smoke_density`). The cloud is the growing sphere, with the 60 s life. People see the cloud for about 27 s at most while the engine blocker lasts 60 s. The opacity is open for the owner session. | `mapgen.sim.concealment.cover_volumes` | none | none | `level1` | #4054: the opacity is open for the owner session |
+| `perception.kill_feed` | A kill shows on the kill feed in the tick of the death, for 6 s. | engine | No extra delay beyond the tick of the death plus the network, about 15 to 30 ms plus the network. Show time 6 s (`CHANNELS.kill_feed_delay` is 0, `CHANNELS.kill_feed_show` is 6). | `mapgen.sim.teamchannels.CHANNELS` | none | none | `level1` | #4054 |
 | `w50.flashbang` | A flashbang blinds each living agent that sees the blast, by distance and angle. Its blast damages like a frag. | placeholder | measured strength and duration. The fade is an assumption: a straight line from the strength to 0 over the duration. The viewer's yaw is a stand-in. | `mapgen.sim.flash.flash_strength` | none | none | `level1` | #50: signed as later |
 | `w51.fire_area` | A molotov or incendiary fire burns for its lifetime. Its radius grows to a full radius, and each tick takes damage times one minus distance over radius. | placeholder | theater values and a measured linear rule. The height band of 64 units is an interim estimate. At most 4 fires per throw slot. | `mapgen.sim.fire.fire_values` | none | none | `level1` | #50: signed as later |
 | `w52.burning_players` | A fire hit adds a flame of 7 s to a player. Each flame takes 0.5 health per flame tick, also after leaving the fire. Going prone puts it out. | placeholder | read from the plugin source. The flame tick of 0.5 s is not measured. | `mapgen.sim.fire.FLAME_TICK_SECONDS` | none | none | `level1` | #50: signed as later |
@@ -148,7 +150,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Measured, not checked
 
-26 rows come from the engine or a measurement and have no engine check:
+27 rows come from the engine or a measurement and have no engine check:
 
 - `move.speed.side_back`
 - `stance.lean.offset`
@@ -173,6 +175,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 - `w35.health`
 - `w46.release_and_fuse`
 - `w47.armed_grenade_at_death`
+- `perception.kill_feed`
 - `w53.grenade_reaction`
 - `w59.drop_on_death`
 - `w64.resupply`

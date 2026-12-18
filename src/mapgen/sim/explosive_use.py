@@ -101,6 +101,10 @@ DEFAULT_DEFINITIONS: Final = {
 }
 DEFAULT_SMOKE_SECONDS: Final = 60.0
 DEFAULT_SMOKE_RADIUS: Final = 270.0
+# The engine's blocker is a sphere that grows from this radius to the peak, and shrinks back, over this long.
+SMOKE_START_RADIUS: Final = 67.5
+SMOKE_GROW_SECONDS: Final = 5.0
+DEFAULT_SMOKE_LIFE_TICKS: Final = round(DEFAULT_SMOKE_SECONDS / TICK)
 DEFAULT_LAUNCHER_RANGE: Final = float(MAX_RANGE)
 # Height of a standing player's eye over the surface its sight starts from.
 # A command's state: not yet due; refused, or spent with no effect; used and waiting for its fuse; gone off.
@@ -158,15 +162,31 @@ def ticks(seconds: float) -> int:
     return round(seconds / TICK)
 
 
-def smoke_blocks(xp: Any, eyes: Any, centers: Any, until: Any, *, radius: float, tick: Any) -> Any:
-    """A x A: whether the line between two agents' eyes passes within `radius` of a cloud still up at `tick`
-    (`tick < until`). `xp` is `numpy` or `jax.numpy`; `eyes` is A x 3, `centers` C x 3 and `until` C."""
+def smoke_radii(xp: Any, until: Any, *, peak: float, tick: Any, life: int = DEFAULT_SMOKE_LIFE_TICKS) -> Any:
+    """C: the radius of each cloud at `tick`. A cloud grows in a straight line from `SMOKE_START_RADIUS` to `peak`
+    over the first `SMOKE_GROW_SECONDS`, holds `peak`, and shrinks back over the last `SMOKE_GROW_SECONDS` of its
+    `life` ticks. `until` is the tick the cloud ends at (the detonation tick plus `life` plus 1), so it started
+    `life + 1` ticks before it."""
+    ramp = max(ticks(SMOKE_GROW_SECONDS), 1)
+    age = tick - (until - life - 1)
+    left = until - tick
+    share = xp.clip(xp.minimum(age, left) / ramp, 0.0, 1.0)
+    return SMOKE_START_RADIUS + (peak - SMOKE_START_RADIUS) * share
+
+
+def smoke_blocks(
+    xp: Any, eyes: Any, centers: Any, until: Any, *, radius: float, tick: Any, life: int = DEFAULT_SMOKE_LIFE_TICKS
+) -> Any:
+    """A x A: whether the line between two agents' eyes passes within a cloud still up at `tick`
+    (`tick < until`), the cloud being the sphere of `smoke_radii` with `radius` as its peak. `xp` is `numpy` or
+    `jax.numpy`; `eyes` is A x 3, `centers` C x 3 and `until` C."""
     start = eyes[:, None, None, :]
     line = eyes[None, :, None, :] - start
     length = xp.maximum((line**2).sum(-1), 1e-6)
     t = xp.clip(((centers[None, None, :, :] - start) * line).sum(-1) / length, 0.0, 1.0)
     nearest = start + t[..., None] * line
-    inside = ((nearest - centers[None, None, :, :]) ** 2).sum(-1) <= radius**2
+    now = smoke_radii(xp, until, peak=radius, tick=tick, life=life)
+    inside = ((nearest - centers[None, None, :, :]) ** 2).sum(-1) <= (now**2)[None, None, :]
     return (inside & (tick < until)[None, None, :]).any(-1)
 
 
@@ -511,6 +531,7 @@ class Explosives(ExplosiveSettings):
                 np.zeros((rounds, width, 3)),
                 np.full((rounds, width), -1, dtype=np.int64),
                 self.smoke_radius,
+                ticks(self.smoke_seconds),
             )
         if self.features.flash:
             self.state["view_yaw"] = np.zeros((rounds, agents), dtype=np.float32)
@@ -659,13 +680,17 @@ class Explosives(ExplosiveSettings):
 
 __all__ = [
     "DEFAULT_LAUNCHER_RANGE",
+    "DEFAULT_SMOKE_LIFE_TICKS",
     "DEFAULT_SMOKE_RADIUS",
     "DEFAULT_SMOKE_SECONDS",
     "EYE_HEIGHT",
     "KINDS",
+    "SMOKE_GROW_SECONDS",
+    "SMOKE_START_RADIUS",
     "ExplosiveCommand",
     "ExplosiveFeatures",
     "ExplosiveSettings",
     "Explosives",
     "smoke_blocks",
+    "smoke_radii",
 ]

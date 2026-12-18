@@ -1,7 +1,7 @@
 """Write the fixture maps (VMFs and map scripts) that CI tests use.
 
-Every map is this project's own content. It uses only stock tool and dev
-textures and stock entities, and every map is a sealed hull: the floor,
+Every map is this project's own content. It uses only stock tool, dev and
+floor textures and stock entities, and every map is a sealed hull: the floor,
 ceiling and outer walls are solid slabs that overlap at the corners, so
 vbsp cannot find a leak. Run it from anywhere:
 
@@ -630,6 +630,50 @@ def drop_lanes(vmf: VMF) -> None:
         vmf.create_ent("info_target", origin=down, angles="0 180 0", targetname=f"measure_drop_{angle}_down")
 
 
+# The bounce lanes, in the south strip of the hall below the ledges, all along +x. Each floor lane is a pad
+# 8 units high of its own floor material (the surface the grenade lands on); the wall lane has the plain
+# floor and a wall BOUNCE_WALL_DISTANCE units ahead of its station. A station, `measure_bounce_<surface>`,
+# stands at the west end of its lane facing east, on the pad, with room for a grenade to roll to the east end.
+# The material names are the stock game's; each is the floor of one surface type.
+BOUNCE_Y_MIN = -2400
+BOUNCE_X0 = -1900
+BOUNCE_X1 = 700
+BOUNCE_PAD_HALF_WIDTH = 80
+BOUNCE_PAD_HEIGHT = 8
+BOUNCE_WALL_DISTANCE = 260
+BOUNCE_WALL_HALF_WIDTH = 80
+BOUNCE_LANES = (
+    ("concrete", -1500, "concrete/concretefloor001a"),
+    ("dirt", -1700, "nature/dirtfloor001a"),
+    ("wood", -1900, "wood/woodfloor001a"),
+    ("metal", -2100, "metal/metalfloor001a"),
+    ("wall", -2300, ""),
+)
+
+
+def bounce_lanes(vmf: VMF) -> None:
+    """The floor pads and the wall of the bounce lanes, and the station of each."""
+    for surface, y, material in BOUNCE_LANES:
+        height = 0
+        if material:
+            height = BOUNCE_PAD_HEIGHT
+            box(
+                vmf,
+                (BOUNCE_X0 - 64, y - BOUNCE_PAD_HALF_WIDTH, 0),
+                (BOUNCE_X1, y + BOUNCE_PAD_HALF_WIDTH, height),
+                material,
+            )
+        else:
+            wall_x = BOUNCE_X0 + BOUNCE_WALL_DISTANCE
+            box(
+                vmf,
+                (wall_x, y - BOUNCE_WALL_HALF_WIDTH, 0),
+                (wall_x + THICK, y + BOUNCE_WALL_HALF_WIDTH, MEASURE_CEILING),
+            )
+        origin = f"{BOUNCE_X0} {y} {height + 8}"
+        vmf.create_ent("info_target", origin=origin, angles="0 0 0", targetname=f"measure_bounce_{surface}")
+
+
 def breakables(vmf: VMF) -> None:
     """The copies of the wooden crate (`func_breakable`) and of the glass window (`func_breakable_surf`),
     and the station `measure_<name>_<n>` of each copy."""
@@ -675,8 +719,9 @@ def measure_room() -> tuple[VMF, str]:
     The ladder (`ladder`) and the low gaps (`low_gaps`) stand in the north-west corner of the hall.
     The light rooms (`light_rooms`) and the flashbang lane (`flash_lane`) stand in the east strip of the hall.
     The drop lanes (`drop_lanes`) stand in the north-west part of the hall, beyond the damage line.
+    The bounce lanes (`bounce_lanes`) stand in the south strip of the hall, below the ledges.
     """
-    vmf = new_map((-2048, -1248, 0), (MEASURE_EAST_X1, LIGHT_ROOMS_END, MEASURE_CEILING))
+    vmf = new_map((-2048, BOUNCE_Y_MIN, 0), (MEASURE_EAST_X1, LIGHT_ROOMS_END, MEASURE_CEILING))
     vmf.create_ent("info_target", origin="-448 0 8", angles="0 0 0", targetname="measure_jump")
     x, y, z = AIM_STATION
     vmf.create_ent("info_target", origin=f"{x} {y} {z}", angles="0 0 0", targetname="measure_reload")
@@ -702,6 +747,7 @@ def measure_room() -> tuple[VMF, str]:
     light_rooms(vmf)
     flash_lane(vmf)
     drop_lanes(vmf)
+    bounce_lanes(vmf)
     for i, height in enumerate(MEASURE_LEDGES):
         y = -1200 + 96 * i
         box(vmf, (-128, y - 32, 0), (0, y + 32, height))

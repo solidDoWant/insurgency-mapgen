@@ -1001,12 +1001,30 @@ rows:
   - id: w49.smoke_grenade
     rule: "A smoke grenade makes a cloud at eye height above the target area for a fixed time."
     source: engine
-    value: "60 s life, 270 units radius and a 5 s fade. These are the built-in values of the server library. The game uses them because the theater leaves the smoke keys unset. See `static_reads` in `tests/fixtures/engine_golden.json`."
-    implemented_at: [mapgen.sim.explosive_use.DEFAULT_SMOKE_SECONDS]
+    value: "The blocker is a hard sphere on the line, centred on the detonation point. Its radius grows in a straight line from 67.5 units to 270 units over the first 5 s. It holds 270. It shrinks back to 67.5 over the last 5 s. Life is 60 s. The sight check and the line-of-fire check of bots both use it. These are the built-in values of the server library. The game uses them because the theater leaves the smoke keys unset. See `static_reads` in `tests/fixtures/engine_golden.json`."
+    implemented_at: [mapgen.sim.explosive_use.smoke_radii]
     engine_check: tests/sim/test_engine_static_reads.py::test_a_smoke_grenade_blocks_sight_for_the_read_life_and_not_after
     parity_case: none
     used_by: [level1]
     owner: "#4025"
+  - id: perception.smoke_concealment
+    rule: "Our bots perceive smoke by depth, as players do: they partly see into and out of it. The engine blocker is separate and always hard."
+    source: placeholder
+    value: "skill knob `smoke.concealment`, default 1: the density of the cloud in the depth of a line (`Concealment.smoke_density`). The cloud is the growing sphere, with the 60 s life. People see the cloud for about 27 s at most while the engine blocker lasts 60 s. The opacity is open for the owner session."
+    implemented_at: [mapgen.sim.concealment.cover_volumes]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4054: the opacity is open for the owner session"
+  - id: perception.kill_feed
+    rule: "A kill shows on the kill feed in the tick of the death, for 6 s."
+    source: engine
+    value: "No extra delay beyond the tick of the death plus the network, about 15 to 30 ms plus the network. Show time 6 s (`CHANNELS.kill_feed_delay` is 0, `CHANNELS.kill_feed_show` is 6)."
+    implemented_at: [mapgen.sim.teamchannels.CHANNELS]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4054"
   - id: w50.flashbang
     rule: "A flashbang blinds each living agent that sees the blast, by distance and angle. Its blast damages like a frag."
     source: placeholder

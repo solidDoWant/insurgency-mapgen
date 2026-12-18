@@ -213,6 +213,8 @@
 #define MEASURE_KIT_CHANGE 33
 // The drop_settle tries are in mapgen_pickup.inc, after the kit-change tries.
 #define MEASURE_DROP_SETTLE 34
+// The grenade_bounce tries are in mapgen_bounce.inc.
+#define MEASURE_BOUNCE 35
 // The variants of a reload-press try, each its own step.
 #define RELOAD_PRESS_FIRE 0
 #define RELOAD_PRESS_THROW 1
@@ -398,7 +400,8 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_LAUNCHER_FIRE 37
 #define MEASURE_STEP_KIT_CHANGE 38
 #define MEASURE_STEP_DROP_SETTLE 39
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim", "reload_fire", "reload_throw", "sprint_throw", "sprint_reload", "launcher_fire", "kit_change_at", "drop_settle"};
+#define MEASURE_STEP_BOUNCE 40
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim", "reload_fire", "reload_throw", "sprint_throw", "sprint_reload", "launcher_fire", "kit_change_at", "drop_settle", "grenade_bounce"};
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -684,6 +687,7 @@ void MeasureCreateConVars()
     MagazineCreateConVars();
     LauncherCreateConVars();
     DropCreateConVars();
+    BounceCreateConVars();
 }
 
 // Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
@@ -957,6 +961,10 @@ int MeasureStepOf(int kind, int input)
     if (kind == MEASURE_DROP_SETTLE)
     {
         return MEASURE_STEP_DROP_SETTLE;
+    }
+    if (kind == MEASURE_BOUNCE)
+    {
+        return MEASURE_STEP_BOUNCE;
     }
     return MEASURE_STEP_WALL;
 }
@@ -1304,6 +1312,7 @@ void MeasureBegin(int client)
         SuppressionAddTries();
         ReloadPressAddThrows();
         DropAddTries();
+        BounceAddTries();
         DamageAddTries();
         LadderAddTries();
         LeanAddTries();

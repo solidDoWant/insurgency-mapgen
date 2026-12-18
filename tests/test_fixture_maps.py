@@ -23,8 +23,15 @@ STOCK_ENTITIES = {
     "func_breakable", "func_breakable_surf", "func_door", "func_door_rotating", "trigger_multiple",
     "point_template",
 }  # fmt: skip
-# The glass of the official maps' func_breakable_surf windows, a material that the game ships.
-STOCK_MATERIALS = {"glass/ins_glass_02"}
+# The glass of the official maps' func_breakable_surf windows, and the floor materials of the bounce pads,
+# materials that the game ships.
+STOCK_MATERIALS = {
+    "glass/ins_glass_02",
+    "concrete/concretefloor001a",
+    "nature/dirtfloor001a",
+    "wood/woodfloor001a",
+    "metal/metalfloor001a",
+}
 
 
 def load_vmf(name: str) -> VMF:
@@ -153,6 +160,7 @@ def test_measure_fixture_has_one_station_for_each_ledge_height_in_front_of_a_led
             *(f"measure_flash_{d}{end}" for d in (200, 600, 1200) for end in ("", "_blocked")),
             "measure_drop_flat",
             *(f"measure_drop_{angle}_{way}" for angle in (30, 40) for way in ("up", "down")),
+            *(f"measure_bounce_{surface}" for surface in ("concrete", "dirt", "wood", "metal", "wall")),
         ]
     )
     boxes = [b.get_bbox() for b in vmf.brushes]
