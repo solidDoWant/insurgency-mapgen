@@ -339,7 +339,11 @@ def test_a_gear_item_gives_one_row_for_each_armour_hit_group_either_theater_hold
     assert isinstance(rows, list)
     armour = [r for r in rows if r["section"] == "player_gear" and r["definition"] == "sec_heavy_armor"]
     armour.sort(key=lambda r: r["key"])
-    assert [r["key"] for r in armour] == ["damagehitgroups/hitgroup_chest", "penetration_power_loss"]
+    assert [r["key"] for r in armour] == [
+        "damagehitgroups/hitgroup_chest",
+        "penetration_power_loss",
+        "penetration_power_required",
+    ]
     assert armour[0]["stock"] == {
         "state": "set",
         "value": 0.1,
@@ -369,3 +373,41 @@ def test_the_lean_spread_factor_is_a_weapon_key_the_records_read_with_its_engine
     assert "ballistics/spread_frac_lean" in WEAPON_FIELDS
     # weaponDefinition_t::Clear stores 1.0f in the factor, which InitFromKV keeps when the key is unset.
     assert tv.engine_default("weapons", "ballistics/spread_frac_lean")["value"] == 1
+
+
+def _row(section: str, definition: str, key: str) -> dict[str, object]:
+    rows = json.loads(tv.VALUES_FILE.read_text(encoding="utf-8"))["rows"]
+    return next(r for r in rows if (r["section"], r["definition"], r["key"]) == (section, definition, key))
+
+
+@pytest.mark.parametrize(
+    ("key", "tug_value"),
+    [
+        ("damage/default_penetration_power", 10),
+        ("damage/max_penetration_distance", 300),
+        ("damage/bulletpenetrationpower/char_tex_wood", 30),
+        ("damage/bulletpenetrationpower/char_tex_concrete", 50),
+        ("damage/bulletpenetrationpower/char_tex_flesh", 35),
+        ("damage/bulletpenetrationpower/char_tex_glass", 2),
+    ],
+)
+def test_the_player_penetration_values_are_the_tug_theater_numbers(key: str, tug_value: int) -> None:
+    cell = _row("player", "player_settings", key)["tug"]
+    assert isinstance(cell, dict)
+    assert (cell["state"], cell["value"]) == ("set", tug_value)
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value", "offset"),
+    [
+        ("player", "damage/default_penetration_power", 10, "0x2c8f4a"),
+        ("player", "damage/max_penetration_distance", 300, "0x2c8f54"),
+        ("player_gear", "penetration_power_loss", 0, "0x2c735f"),
+        ("player_gear", "penetration_power_required", 0, "0x2c7355"),
+    ],
+)
+def test_an_unset_penetration_key_has_the_engine_default_that_the_server_sets(
+    section: str, key: str, value: int, offset: str
+) -> None:
+    default = tv.engine_default(section, key)
+    assert (default["known"], default["value"], default["offset"]) == (True, value, offset)

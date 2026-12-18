@@ -341,10 +341,25 @@ UPGRADE_FIELDS: Final = (
 TEMPLATE_FIELDS: Final = ("team", "buy_order/*", "allowed_items/*")
 # Gear items (``theater/player_gear``): the armour's hit group factors scale the damage the wearer takes, and
 # its penetration loss adds to a bullet's penetration value, which the ammo's penetration damage curve reads.
-GEAR_FIELDS: Final = ("gear_weight", "gear_cost", "penetration_power_loss", "damagehitgroups/*")
+GEAR_FIELDS: Final = (
+    "gear_weight",
+    "gear_cost",
+    "penetration_power_loss",
+    "penetration_power_required",
+    "damagehitgroups/*",
+)
 # The player block (``theater/player_settings``) is one definition, not a section of them.
 PLAYER_SECTION: Final = "player_settings"
-PLAYER_FIELDS: Final = ("health", "speed/*", "turning/*", "suppression/*", "damage/damagehitgroups/*")
+PLAYER_FIELDS: Final = (
+    "health",
+    "speed/*",
+    "turning/*",
+    "suppression/*",
+    "damage/damagehitgroups/*",
+    "damage/default_penetration_power",
+    "damage/max_penetration_distance",
+    "damage/bulletpenetrationpower/*",
+)
 # A flashlight, laser or night-vision item keeps whatever numbers its definition holds (the bare "*": every
 # number written directly in the definition), plus the weapons an attachment fits.
 LIGHT_ITEM_FIELDS: Final = ("*", "allowed_weapons/*")

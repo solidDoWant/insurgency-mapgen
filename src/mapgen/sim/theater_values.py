@@ -259,7 +259,7 @@ KEYS: Final = (
     KeySet("explosives", AREA_DAMAGE_DEFINITIONS, AREA_DAMAGE_KEYS),
     KeySet("explosives", ("grenade_m84",), ("detonatedamage", "detonatedamageradius", "fusetime")),
     KeySet("explosives", ("grenade_m18",), ("fusetime", "rocketstartspeed")),
-    KeySet("player_gear", ARMOUR_ITEMS, ("penetration_power_loss", "damagehitgroups/*")),
+    KeySet("player_gear", ARMOUR_ITEMS, ("penetration_power_loss", "penetration_power_required", "damagehitgroups/*")),
     KeySet(
         "player",
         ("player_settings",),
@@ -277,6 +277,9 @@ KEYS: Final = (
             "suppression/suppression_resistance",
             "suppression/suppression_recovery_rate",
             "damage/damagehitgroups/*",
+            "damage/default_penetration_power",
+            "damage/max_penetration_distance",
+            "damage/bulletpenetrationpower/*",
         ),
     ),
 )
@@ -318,6 +321,36 @@ ENGINE_DEFAULTS: Final[Mapping[tuple[str, str], EngineDefault]] = {
         "gearDefinition_t::ComputeDamageModification(int, float&) const",
         0x2C7156,
         "A hit group that the gear does not list is not found in its map, so the damage is left as it is (factor 1).",
+    ),
+    ("player_gear", "penetration_power_loss"): EngineDefault(
+        0,
+        "gearDefinition_t::Clear()",
+        0x2C735F,
+        "Clear sets the loss to 0, so armour without the key adds nothing to the penetration value.",
+    ),
+    ("player_gear", "penetration_power_required"): EngineDefault(
+        0,
+        "gearDefinition_t::Clear()",
+        0x2C7355,
+        "Clear sets it to 0. The cost per inch of a body hit is the larger of this and the cost of the surface.",
+    ),
+    ("player", "damage/default_penetration_power"): EngineDefault(
+        10,
+        "CTheaterPlayerSettings::Clear()",
+        0x2C8F4A,
+        "The cost per inch of a surface that the material table does not list.",
+    ),
+    ("player", "damage/max_penetration_distance"): EngineDefault(
+        300,
+        "CTheaterPlayerSettings::Clear()",
+        0x2C8F54,
+        "Clear sets 300. TraceBullet compares it with a 6.0 step when it looks for the exit of a surface.",
+    ),
+    ("player", "damage/bulletpenetrationpower/*"): EngineDefault(
+        None,
+        "CTheaterPlayerSettings::GetRequiredPenetrationPowerPerInch(int, float&) const",
+        0x2C8AC2,
+        "A material that the table does not list gets default_penetration_power.",
     ),
     ("player", "health"): EngineDefault(
         None,

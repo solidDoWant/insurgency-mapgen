@@ -360,7 +360,13 @@ def test_the_player_block_gives_its_speed_and_suppression_numbers_and_an_empty_h
         "turning/prone_yaw": 40,
         "turning/stand_pitch": 180.5,
     }
-    assert player.missing == ["health", "damage/damagehitgroups/*"]
+    assert player.missing == [
+        "health",
+        "damage/damagehitgroups/*",
+        "damage/default_penetration_power",
+        "damage/max_penetration_distance",
+        "damage/bulletpenetrationpower/*",
+    ]
     report = th.report(player_and_vectors())
     assert report["player_fields"] == list(th.PLAYER_FIELDS)
     assert th.report(loaded())["player"] is None
@@ -422,6 +428,7 @@ def test_a_gear_item_gives_its_hit_group_factors_and_a_gear_item_without_them_li
         "gear_weight",
         "gear_cost",
         "penetration_power_loss",
+        "penetration_power_required",
         "damagehitgroups/*",
     ]
     document = th.report(th.load(reader({"t.theater": GEAR}), "t.theater"))
@@ -726,3 +733,37 @@ def test_the_area_damage_keys_are_read_in_any_case_through_a_base_with_their_sou
         "areadamageamount": (18, "fire.theater"),
     }
     assert fire.values["areadamageamount"].key == "theater/explosives/grenade_fire/areadamageamount"
+
+
+PENETRATION = """
+"theater"
+{
+    "player_settings"
+    {
+        "damage"
+        {
+            "default_penetration_power" "10"
+            "max_penetration_distance" "300"
+            "BulletPenetrationPower" { "CHAR_TEX_WOOD" "30" "CHAR_TEX_CONCRETE" "50" }
+        }
+    }
+    "player_gear"
+    {
+        "sec_heavy_armor" { "penetration_power_loss" "185" "penetration_power_required" "7" }
+    }
+}
+"""
+
+
+def test_the_player_block_and_the_armour_give_the_penetration_numbers() -> None:
+    theater = th.load(reader({"t.theater": PENETRATION}), "t.theater")
+    player = th.player_record(theater)
+    assert player is not None
+    assert {k: v.value for k, v in player.values.items()} == {
+        "damage/default_penetration_power": 10,
+        "damage/max_penetration_distance": 300,
+        "damage/bulletpenetrationpower/char_tex_wood": 30,
+        "damage/bulletpenetrationpower/char_tex_concrete": 50,
+    }
+    armour = {r.name: r for r in th.records(theater)["player_gear"]}["sec_heavy_armor"]
+    assert armour.values["penetration_power_required"].value == 7
