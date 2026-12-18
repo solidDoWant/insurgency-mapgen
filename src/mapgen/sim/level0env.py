@@ -101,6 +101,7 @@ from mapgen.sim.movement import WALK_SPEED
 from mapgen.sim.ranges import RANGE_BUCKETS, RANGE_NAMES
 from mapgen.sim.regions import MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSource, sample_regions
 from mapgen.sim.settings import DEFAULT_KNOBS
+from mapgen.sim.skillknobs import DEFAULT_SKILLS, SkillOverrides
 
 logger = logging.getLogger(__name__)
 
@@ -406,6 +407,8 @@ class Level0Config:
     # armour class (`armour_seen`), which misreads more often with range. Off: no glance is drawn and the
     # observation holds no armour.
     armour_seen: bool = False
+    # The skill knobs of the episode that the aim knobs do not carry (`mapgen.sim.skillknobs`).
+    skills: SkillOverrides = DEFAULT_SKILLS
     # Each episode's learner wears an armour class (none, light or heavy: `level0loadout.draw` from the episode's
     # key). The observation holds the class as a one-hot (`own_armour`), and with `target_fires` the class scales the
     # damage of every round the target lands on the learner by the theater's hit-group factor. Off: the learner
@@ -897,6 +900,10 @@ class Level0State(NamedTuple):
     # the health its falls have cost it so far.
     fall_speed: Any = None
     fall_lost: Any = None
+    # The skill knobs `w42.armour_misread` (with `armour_seen`) and `damage.bot_scale` (with `falling`), one per
+    # episode (`mapgen.sim.skillknobs`).
+    misread_most: Any = None
+    bot_scale: Any = None
     # With `orders` (else None): whether the bot has picked up the ordered item, and the seconds from the start of
     # the episode within which a pickup is paid (`Level0Config.pickup_search`), one per episode.
     picked: Any = None
@@ -1640,7 +1647,7 @@ def _armour_read(state: Level0State, seen: jax.Array) -> jax.Array:
     learner reads nothing (`level0loadout.NOT_SEEN`) while it is out of sight."""
     distance = jnp.linalg.norm(state.motors.position[TARGET] - state.motors.position[LEARNER])
     key = jax.random.fold_in(jax.random.fold_in(state.key, 11), state.step)
-    fresh = level0loadout.glance(key, state.loadout_armour, distance, seen)
+    fresh = level0loadout.glance(key, state.loadout_armour, distance, seen, state.misread_most)
     kept = jnp.where(state.armour_read != level0loadout.NOT_SEEN, state.armour_read, fresh)
     return jnp.where(seen, kept, level0loadout.NOT_SEEN).astype(jnp.int32)
 
@@ -2240,6 +2247,9 @@ def _health_fields(
             level0loadout.weapon_vectors(config.weapon, config.gun, config.guns, config.plays_bursts)
         )[ammo],
         "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32) if config.armour_seen else None,
+        "misread_most": jnp.full(config.batch, config.skills.armour_misread, jnp.float32)
+        if config.armour_seen
+        else None,
     }
 
 
@@ -2300,6 +2310,9 @@ def _drawn_health_fields(config: Level0Config, key: jax.Array, drawn: Any, launc
         "loadout_armour": armour,
         "loadout_weapon": vectors,
         "armour_read": jnp.full(config.batch, level0loadout.NOT_SEEN, jnp.int32) if config.armour_seen else None,
+        "misread_most": jnp.full(config.batch, config.skills.armour_misread, jnp.float32)
+        if config.armour_seen
+        else None,
         "target_weapon": target.astype(jnp.int32),
         "target_factors": target_factors,
     }
@@ -2910,7 +2923,7 @@ def _target_round(state: Level0State, target: MotorState, key: jax.Array, expose
     )
     left = jnp.maximum(hullfield.FALL_FULL_HEALTH - state.fall_lost[LEARNER], 0.0)
     landed = target.fired & (shots > 0) & exposed
-    return gun, jnp.minimum(jnp.where(landed, target.landing[1], 0.0), left)
+    return gun, jnp.minimum(jnp.where(landed, target.landing[1] * state.bot_scale, 0.0), left)
 
 
 def _play_step(  # noqa: PLR0915
@@ -3777,6 +3790,7 @@ def _draw(
         bot_collision=jnp.ones(batch, jnp.bool_) if config.bot_collision else None,
         fall_speed=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
         fall_lost=jnp.zeros((batch, 2), jnp.float32) if config.falling else None,
+        bot_scale=jnp.full(batch, config.skills.bot_scale, jnp.float32) if config.falling else None,
         picked=jnp.zeros(batch, jnp.bool_) if config.orders else None,
         pickup_search=jnp.full(batch, config.pickup_search, jnp.float32) if config.orders else None,
         path_paid=jnp.zeros(batch, jnp.float32),
