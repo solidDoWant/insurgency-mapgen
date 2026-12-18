@@ -305,7 +305,7 @@ rows:
   - id: sight.enemy_fov
     rule: Sight of an enemy has no field of view. If the line is clear, a bot sees an enemy behind it.
     source: not_modelled
-    value: "the game's bots have a view cone: 90 degrees when attacking and 150 degrees when idle (cvars `bot_vis_fov_attack_base`, `bot_vis_fov_idle_base`, read from the game library; the values are in `tests/fixtures/perception_reads.json`). The simulator does not play the cone yet: an enemy behind a bot is seen if the line is clear"
+    value: "the game's bots have a view cone: 90 degrees in an attack and 150 degrees at rest. Source: the cvars `bot_vis_fov_attack_base` and `bot_vis_fov_idle_base` in the game library. The simulator does not play the cone."
     implemented_at: []
     engine_check: none
     parity_case: none
@@ -479,7 +479,7 @@ rows:
   - id: latency.order
     rule: An order of level 1 reaches level 0 after a delay.
     source: placeholder
-    value: "0.0625 s, four ticks of the 64 Hz server (`-tickrate 64`), above the longest client command gap of 1/33 s (`sv_mincmdrate 33`). The files give the tick and command rates, not the delay itself, so the value stays a placeholder until the in-game check."
+    value: "0.0625 s, which is four ticks of the 64 Hz server. The files give the tick and command rates, not the delay. It stays a placeholder."
     implemented_at: [mapgen.sim.level1env.Level1Env]
     engine_check: none
     parity_case: none
@@ -515,7 +515,7 @@ rows:
   - id: perception.team_channels
     rule: A player learns of teammates only through channels, each with its own refresh, delay and noise.
     source: placeholder
-    value: "values in `CHANNELS`. The game files give no refresh or delay for the HUD channels (they are in the client library and its resource files, which a static read did not settle), so all are interim until the in-game check. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. Method: a server plugin logs `player_hurt` with the hitgroup. A second client tests `mp_friendlyfire`. Audio goes through a PulseAudio null sink. First re-apply the client pod from `spikes/k8s/client-pod.yaml`."
+    value: "values in `CHANNELS`. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. Method: a server plugin logs `player_hurt` with the hitgroup. A second client tests `mp_friendlyfire`. Audio goes through a PulseAudio null sink. First re-apply the client pod from `spikes/k8s/client-pod.yaml`."
     implemented_at: [mapgen.sim.teamchannels.CHANNELS]
     engine_check: none
     parity_case: none
