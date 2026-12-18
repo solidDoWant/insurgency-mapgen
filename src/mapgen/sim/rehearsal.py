@@ -115,7 +115,15 @@ class _PPOTrainer(Protocol):
 
 
 def ppo_on_mix(
-    stage: Any, trainer: _PPOTrainer, params: Any, opt_state: Any, key: jax.Array, *, iteration: int, skill: Any = None
+    stage: Any,
+    trainer: _PPOTrainer,
+    params: Any,
+    opt_state: Any,
+    key: jax.Array,
+    *,
+    iteration: int,
+    skill: Any = None,
+    critic_only: bool = False,
 ) -> tuple[Any, Any, Any]:
     """One PPO iteration of `trainer` on a batch that `mix_episodes` draws for `stage` (a `Rehearsing`
     `EpisodeSource`) with its rehearsal: the new parameters, optimiser state and logged values. `key` is the
@@ -141,8 +149,39 @@ def ppo_on_mix(
         sources=(own, *counts),
         # Only the aim stage passes its estimate; the other stages call as before.
         **({} if skill is None else {"skill": skill}),
+        **({"critic_only": True} if critic_only else {}),
     )
     return result
+
+
+def warm_critic_on_mix(stage: Any, trainer: Any, params: Any, key: jax.Array) -> tuple[Any, list[float]]:
+    """`params` with the critic trained alone on rollouts of the actor in `params`, on the batches `stage` draws
+    (its own episodes and its rehearsal): the new parameters and the explained variance of each iteration. The
+    actor does not move. It stops when an iteration raises the explained variance by less than
+    `critic_warmup_min_gain`, or after `critic_warmup_iterations`."""
+    c = trainer.config
+    opt_state = trainer.ppo_optimizer.init(params)
+    history: list[float] = []
+    for iteration in range(c.critic_warmup_iterations):
+        params, opt_state, logged = ppo_on_mix(
+            stage, trainer, params, opt_state, jax.random.fold_in(key, iteration), iteration=0, critic_only=True
+        )
+        history.append(float(logged["explained_variance"]))
+        if len(history) > 1 and history[-1] - history[-2] < c.critic_warmup_min_gain:
+            break
+    return params, history
+
+
+def warm_pending_critic(stage: Any, state: Any, key: jax.Array) -> Any:
+    """`state` after the critic warm-up, when `stage` started from a carried checkpoint and has not warmed yet (the
+    stage's `start` sets `carried`); the same state otherwise. The optimiser state is new."""
+    if not getattr(stage, "carried", False) or state.step != 0:
+        return state
+    stage.carried = False
+    params, stage.warm_history = warm_critic_on_mix(
+        stage, stage.trainer, state.params, jax.random.fold_in(key, 1 << 20)
+    )
+    return replace(state, params=params, opt_state=stage.trainer.ppo_optimizer.init(params))
 
 
 def _stack(parts: Sequence[Any]) -> Any:

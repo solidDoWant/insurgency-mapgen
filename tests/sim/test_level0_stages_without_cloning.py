@@ -13,7 +13,7 @@ from mapgen.sim.aimstage import AimEnvironment
 from mapgen.sim.grenadestage import GrenadeEnvironment
 from mapgen.sim.positionalstage import PositionalEnvironment
 from mapgen.sim.shootstage import MoveAndShootEnvironment
-from mapgen.sim.trainer import Trainer, TrainerError, read_config
+from mapgen.sim.trainer import Trainer, TrainerError, read_config, reset_log_std
 
 SMALL: dict[str, Any] = {
     "hidden": 8,
@@ -74,7 +74,7 @@ def test_the_aim_stage_hands_ppo_the_initial_noise_not_the_movement_stage_noise(
     env = AimEnvironment(_config())
     initial = env.trainer._initial().params
     noisy = {"params": {**initial["params"], "log_std": initial["params"]["log_std"] + 1.5}}
-    start = env._with_initial_noise(noisy)
+    start = reset_log_std(noisy, env.config.initial_log_std)
     expected = np.full(5, env.config.initial_log_std, np.float32)
     assert np.allclose(np.asarray(start["params"]["log_std"]), expected)
 

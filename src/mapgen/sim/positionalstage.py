@@ -29,7 +29,7 @@ from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config, Level0State, Observation
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.positionalexam import scripted_positional
-from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix
+from mapgen.sim.rehearsal import Rehearsing, ppo_on_mix, warm_pending_critic
 from mapgen.sim.trainer import (
     TrainConfig,
     Trainer,
@@ -127,10 +127,13 @@ class PositionalEnvironment(Rehearsing):
         return jnp.arange(self.train_config.batch) % len(positionalexam.kinds_for(self.train_config))
 
     def start(self, checkpoint: bytes | None) -> _State:
-        return stage_start(self.trainer, "positional", checkpoint)
+        state = stage_start(self.trainer, "positional", checkpoint)
+        self.carried = checkpoint is not None and state.step == 0
+        return state
 
     def step(self, state: _State, step: int) -> _State:
         key = jax.random.fold_in(self.base, step)
+        state = warm_pending_critic(self, state, key)
         params, opt_state, self.logged = ppo_on_mix(
             self, self.trainer, state.params, state.opt_state, key, iteration=state.step
         )
