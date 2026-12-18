@@ -9,10 +9,11 @@ import numpy as np
 import pytest
 
 from mapgen.sim import explosive_use
+from mapgen.sim.jaxscripted import AttackTables
 from mapgen.sim.level1env import Level1Env
 from mapgen.sim.level1order import GOALS, UTILITY_KINDS, GoalOrder, OrderError
 from mapgen.sim.level2env import POSTURE_NONE, AreaCenters, Orders, area_centers
-from mapgen.sim.orderbridge import goal_orders_of
+from mapgen.sim.orderbridge import goal_orders_of, stage_routes
 from mapgen.sim.ordercontract import (
     GOAL_HOLD,
     GOAL_MOVE,
@@ -117,3 +118,16 @@ def test_orders_that_fit_no_shape_are_refused() -> None:
     env, _ = _env_and_centres()
     with pytest.raises(OrderError, match="orders must be"):
         env.set_order([GoalOrder(None)] * (env.learners + 1))
+
+
+def test_a_stage_route_table_gives_each_route_without_its_padding() -> None:
+    tables = AttackTables(
+        waypoints=np.asarray(
+            [[[5, 6, 7, -1], [8, -1, -1, -1], [-1, -1, -1, -1]], [[1, 2, -1, -1], [3, 4, 9, -1], [-1] * 4]]
+        ),
+        lengths=np.asarray([[3, 1, 0], [2, 3, 0]]),
+        zone=np.zeros((2, 1), np.int32),
+        zone_counts=np.zeros(2, np.int32),
+    )
+    assert stage_routes(tables, 0) == [(5, 6, 7), (8,), ()]
+    assert stage_routes(tables, 1) == [(1, 2), (3, 4, 9), ()]

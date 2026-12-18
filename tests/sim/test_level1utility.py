@@ -26,7 +26,7 @@ from mapgen.sim.level1env import (
     Observation,
 )
 from mapgen.sim.level1exam import UTILITY_KEY, Task, scripted_benchmark, skill_knobs
-from mapgen.sim.level1order import GoalOrder
+from mapgen.sim.level1order import GoalOrder, OrderError
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.level1trainer import Demonstrator, Rewards, play_recorded
 from mapgen.sim.level1utility import NO_UTILITY, utility_orders
@@ -315,3 +315,68 @@ def test_the_exam_counts_failed_orders_by_why() -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(level1env, "UTILITY_DEADLINE", 2.0)
         assert _report(policy=never)["failed"] == {"no_kit": 0, "late": 4}
+
+
+def _two_bot_env(seconds: float = 6.0) -> tuple[Level1Env, int, int]:
+    base = _config(0, contract=True, heads=True, area_rows=6)
+    features = replace(base.stage.features, teammates=True)
+    config = replace(base, stage=replace(base.stage, features=features), episode_seconds=seconds)
+    env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
+    start = int(np.asarray(env.observation().area)[0, 0])
+    return env, start, _two_away(env, start)
+
+
+def test_only_the_bot_with_a_utility_order_is_done() -> None:
+    env, start, y = _two_bot_env()
+    env.set_order([GoalOrder("hold", start, utility_kind="smoke", utility_area=y), GoalOrder("hold", start)])
+    env.play(ScriptedLevel1Policy(env), seconds=6.0)
+    assert env.has_utility_order().tolist() == [[True, False], [True, False]]
+    done = env.utility_done_seconds()
+    assert np.isfinite(done[:, 0]).all()
+    assert np.isnan(done[:, 1]).all()
+    assert (env.utility_failed() == UTILITY_NOT_FAILED).all()
+
+
+def test_a_bot_without_the_item_fails_alone_and_a_bot_without_an_order_never_fails() -> None:
+    env, start, y = _two_bot_env()
+    counts = np.asarray(env.batch.state["explosive_count"]).copy()
+    counts[:, int(env._players[1]), SMOKE] = 0
+    env.batch.state["explosive_count"] = counts
+    order = GoalOrder("hold", start, utility_kind="smoke", utility_area=y)
+    env.set_order([order, order])
+    assert (env.utility_failed() == [[UTILITY_NOT_FAILED, UTILITY_NO_KIT]] * 2).all()
+    env.set_order([GoalOrder("hold", start), order])
+    assert (env.utility_failed() == [[UTILITY_NOT_FAILED, UTILITY_NO_KIT]] * 2).all()
+    env.set_order([order, GoalOrder("hold", start)])
+    assert (env.utility_failed() == UTILITY_NOT_FAILED).all()
+
+
+def test_only_the_bot_with_an_unfinished_utility_order_is_late(monkeypatch: pytest.MonkeyPatch) -> None:
+    def play(steps: int) -> Level1Env:
+        env, start, y = _two_bot_env()
+        env.set_order([GoalOrder("hold", start, utility_kind="smoke", utility_area=y), GoalOrder("hold", start)])
+        other = next(n for n in sorted(env.sim_map.graph().successors(start)) if n not in (start, y))
+        thrower = _thrower(env, SMOKE, other)
+        for _ in range(steps):
+            env.step(thrower(env.observation()))
+        return env
+
+    reached = int(play(3).batch.tick)
+    monkeypatch.setattr(level1env, "UTILITY_DEADLINE", (reached - 1) * 0.1)
+    assert (play(3).utility_failed() == [[UTILITY_LATE, UTILITY_NOT_FAILED]] * 2).all()
+
+
+def test_orders_can_differ_by_round_and_by_bot() -> None:
+    env, start, y = _two_bot_env()
+    move, hold, none = GoalOrder("move", y), GoalOrder("hold", start), GoalOrder(None)
+    env.set_order([[move, hold], [none, move]])
+    kind = np.asarray(env.observation().order_kind).argmax(-1) + np.asarray(env.observation().order_kind).any(-1)
+    assert kind.tolist() == [[1, 3], [0, 1]]
+
+
+def test_orders_that_mix_single_orders_and_rows_are_refused() -> None:
+    env, start, _ = _two_bot_env()
+    one = GoalOrder("hold", start)
+    for bad in ([one, [one, one]], [[one, one]], [[one], [one]], [[one, one]] * 3):
+        with pytest.raises(OrderError, match="orders must be"):
+            env.set_order(bad)  # type: ignore[arg-type]
