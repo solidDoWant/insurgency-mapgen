@@ -327,3 +327,22 @@ def test_a_start_beside_a_ledge_is_drawn_again_so_no_start_falls_on_the_first_st
     before = np.asarray(state.motors.position)[:, 0, 2]
     after = np.asarray(stepped.state.motors.position)[:, 0, 2]
     assert np.abs(after - before).max() <= 18.0
+
+
+def test_a_scenario_state_keeps_the_area_of_each_route_point_for_the_fall_rule() -> None:
+    config = positionalexam.positional_config(_training(batch=32, holdout=True, urgency=True))
+    kinds = jnp.arange(32, dtype=jnp.int32) % len(positionalexam.kinds_for(config))
+    state, _ = positionalexam.reset_kinds(jax.random.key(5), config, kinds)
+    centers = np.asarray(state.centers)[np.asarray(state.map_id)]
+    route = np.asarray(state.route)
+    count = np.asarray(state.area_count)
+    expected = np.array(
+        [
+            [np.linalg.norm(centers[i, : count[i]] - point, axis=-1).argmin() for point in route[i]]
+            for i in range(route.shape[0])
+        ]
+    )
+    assert np.array_equal(np.asarray(state.route_areas), expected)
+    # The route is one point, so the learner's place on it is its start whatever area the learner stands in.
+    started = state._replace(route_at=jnp.zeros(32, jnp.int32))
+    assert not np.asarray(level0env.map_episodes(level0env.fall_place, started)).any()
