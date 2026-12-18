@@ -1,4 +1,4 @@
-"""The movement exam of the first level-0 stage: can the policy follow a route over every kind of terrain?
+"""The movement exam of the first level-0 sub-stage: can the policy follow a route over every kind of terrain?
 
 Episodes are those of `mapgen.sim.level0env` on regions of the held-out stock maps (or on maps the caller
 gives). Each episode has a goal: the point of the route the scripted mover would reach after

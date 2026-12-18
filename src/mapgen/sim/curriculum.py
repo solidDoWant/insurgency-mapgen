@@ -14,8 +14,8 @@ the number of last checkpoints over which its hold-out exam must stay inside the
 plateaued, and only after `min_exams` exams; `main_metric`, the metric that must beat the stage's own warm
 start for the stage to pass; and `step_cap`, the most training steps it may take.
 
-Level 0 is ordered stages (`docs/design/level-0-curriculum.md` names them). A
-stage is declared here before its environment exists; the trainer stops before a stage that has none.
+Level 0 is five ordered sub-stages: movement, aim, move-and-shoot, positional primitives and grenades. A
+sub-stage is declared here before its environment exists; the trainer stops before a stage that has none.
 
 Level 1 is three stages: one against one, many against many, and many against many with respawns. Their metrics
 and rules come with the level-1 exam, so they declare none yet.
@@ -718,7 +718,7 @@ class StageDeclaration:
         }
 
 
-# The switches every level-0 stage trains and examines with: one bot, nothing to capture, no waves.
+# The switches every level-0 sub-stage trains and examines with: one bot, nothing to capture, no waves.
 # The fewest episodes a rate rule needs: a rate over fewer moves by whole episodes inside its own noise, so such a
 # rule is reported as not measured and never passes or fails.
 MIN_RATE_EPISODES: Final = 50
@@ -852,7 +852,7 @@ def movement_stage(ladder_training: bool = False, falling: bool = False) -> Stag
 
 
 LEVEL0_MOVEMENT: Final = movement_stage()
-# The aim stage is examined by target kind (`mapgen.sim.aimexam`). Its pass rule: on the hold-out maps the hit
+# The aim sub-stage is examined by target kind (`mapgen.sim.aimexam`). Its pass rule: on the hold-out maps the hit
 # rate of each kind (static, moving, above, below) is at least the better of the stop-and-aim benchmark's and the
 # walker's (a shortfall inside the exam's spread is a tie), the moving-target hit rate is better than the warm
 # start's, and the training return is at least the stop-and-aim benchmark's (the aim exam's scripted entry takes
@@ -930,7 +930,7 @@ LEVEL0_MOVE_AND_SHOOT: Final = _level0(
     ("position", "aim", "target"),
     main_metric="hit_rate_in_sight",
 )
-# The positional stage is examined by scenario (`mapgen.sim.positionalexam`): the bot starts in cover, the
+# The positional sub-stage is examined by scenario (`mapgen.sim.positionalexam`): the bot starts in cover, the
 # target cannot see it, and the bot may peek, slice the corner or do neither. Its pass rule: on the hold-out maps the
 # hit rate of each kind is at least the scripted controller's and the seconds the bot spends in the target's
 # sight (the stand-in for damage taken) are at most its, and the training return is at least the scripted controller's.
@@ -1015,7 +1015,7 @@ OUTCOME_TERMS: Final = (
     "life",
     "kept",
 )
-# The reward terms each level-0 stage trains with, by stage name: outcomes only (`OUTCOME_TERMS`). The weights
+# The reward terms each level-0 sub-stage trains with, by stage name: outcomes only (`OUTCOME_TERMS`). The weights
 # are config keys (`mapgen.sim.trainer.TrainConfig`, `reward_<term>`).
 STAGE_REWARD_TERMS: Final = {
     LEVEL0_MOVEMENT.name: ("goal", "time", "fall"),
@@ -1030,7 +1030,7 @@ TACTIC_TERMS: Final = ("exposed", "bad_reload", "miss_extra")
 
 
 def stage_reward_terms(stage: str, orders: bool) -> tuple[str, ...]:
-    """The reward terms of the level-0 stage `stage`; with `orders` none grades a tactic
+    """The reward terms of the level-0 sub-stage `stage`; with `orders` none grades a tactic
     (`level0env.TACTIC_TERMS`)."""
     terms = STAGE_REWARD_TERMS[stage]
     return tuple(t for t in terms if t not in TACTIC_TERMS) if orders else terms
@@ -1042,7 +1042,7 @@ AIM_SKILL_SMOOTHING: Final = 0.1
 # The positional stage's time cost per second with the urgency switch on, multiplied by each episode's urgency: the
 # same base weight as the movement stage's time term.
 POSITIONAL_TIME_COST: Final = MOVEMENT_REWARD["time"]
-# The grenade stage is examined by the geometry of the throw (`mapgen.sim.grenadeexam`). Its pass rule: on the
+# The grenade sub-stage is examined by the geometry of the throw (`mapgen.sim.grenadeexam`). Its pass rule: on the
 # hold-out maps, for each thrown kind (frag, smoke) and each geometry (open: the low arc is clear, over: only the high
 # arc is clear; both found with the map's collision mesh) the share of throws that go off within
 # `grenadeenv.SUCCESS_RADIUS` of the
