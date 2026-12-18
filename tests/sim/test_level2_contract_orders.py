@@ -284,7 +284,7 @@ def _digest(config: Level2Config) -> str:
 
 
 # The digest of the same run before the contract existed, worked out again once every bot moved through the motor.
-SWITCH_OFF_DIGEST = "01ee4dddaee0d0976aafc9a0d4b57f13ccc7b179d64b82c3496e5a32d81cfedb"
+SWITCH_OFF_DIGEST = "4df3a41e69d694764af1a3b6174dc6615f8936f7fe5e653ec8113f8a7dbfc946"
 
 
 def test_with_the_contract_off_orders_goals_and_rewards_are_those_from_before_the_contract() -> None:

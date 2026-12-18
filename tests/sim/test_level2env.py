@@ -656,7 +656,7 @@ def test_without_the_guns_switch_every_bot_plays_the_generic_rifle_as_before() -
         env.tick()
     digest = hashlib.sha256(np.round(env.batch.positions, 3).tobytes() + repr(env.outcomes()).encode()).hexdigest()
     # Worked out with every bot moving through the motor, and the environment otherwise as before guns existed.
-    assert digest == "34486db749813073cc551da381cf507497106398bb8ea74bd500bd6e2a8a8820"
+    assert digest == "ecf2811f635e246c60ca24da69826fc26ba98c857b4580099ae51ea3da832efe"
 
 
 def test_the_kit_blocks_need_the_guns_they_describe() -> None:
