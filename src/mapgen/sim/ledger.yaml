@@ -49,6 +49,15 @@ rows:
     parity_case: none
     used_by: [movement, level0]
     owner: "#3923"
+  - id: move.stuck_recovery
+    rule: A scripted bot that is stuck jumps and steps half aside. Each recovery goes to the other side. A learned level 0 has no such rule.
+    source: engine
+    value: "Stuck is under 20 units/s for 1.0 s. Recovery lasts 0.5 s. The values are `STUCK_SPEED`, `STUCK_SECONDS` and `RECOVER_SECONDS` of `mapgen.build.puppet_level0`, from `GuardStuck` and `Sidestep` of the plugin's `mapgen_drive.inc`. The simulator has no jump, so it plays the step aside only."
+    implemented_at: [mapgen.sim.stuckguard.guard_step]
+    engine_check: tests/sim/test_stuckguard.py::test_the_stuck_start_jump_side_and_end_follow_the_plugins_guard
+    parity_case: none
+    used_by: [level0]
+    owner: "#3993"
   - id: move.weight
     rule: Kit weight changes acceleration and friction a little.
     source: placeholder
