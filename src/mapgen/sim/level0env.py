@@ -875,6 +875,9 @@ class Level0State(NamedTuple):
     # read the route from there: the learner's waypoint (`progress`) moves on only when it walks within `REACHED` of
     # an area centre, which its move points do not aim at.
     route_at: Any = None
+    # R: the area each point of `route` lies in, computed when the route is set (the route and the area centres are
+    # fixed for the episode), so the fall rule only compares it with the area the learner stands in.
+    route_areas: Any = None
     # With `ladder_training` (else None): the lowest height a bot can be at without having fallen on a route that
     # takes a ladder: the lower of the start and the ends of the ladders it takes (infinite on a route with none).
     # The fall term charges a bot only below it, as the exam counts falls (`movementexam.ladder_floors`).
@@ -959,7 +962,7 @@ def fall_place(state: Level0State) -> Any:
     """The route index (one episode) the fall rule measures the learner against after a step: the later of its
     waypoint and the first route point at or after its route place in the area it stands in (`route_place_anywhere`)."""
     here = state.motors.position[LEARNER]
-    place = route_place_anywhere(episode_centers(state), state.area_count, state.route, state.route_at, here)
+    place = route_place_anywhere(episode_centers(state), state.area_count, state.route_areas, state.route_at, here)
     return jnp.maximum(state.progress, place)
 
 
@@ -1289,15 +1292,20 @@ def route_index(centers: jax.Array, count: jax.Array, route: jax.Array, index: j
     return jnp.where(jnp.any(inside), order[jnp.argmax(inside)], index).astype(jnp.int32)
 
 
+def route_areas_of(centers: jax.Array, count: jax.Array, route: jax.Array) -> Any:
+    """R: the area of each point of `route` (one episode), for `Level0State.route_areas`."""
+    return jax.vmap(lambda point: _area_of(centers, count, point))(route).astype(jnp.int32)
+
+
 def route_place_anywhere(
-    centers: jax.Array, count: jax.Array, route: jax.Array, index: jax.Array, position: jax.Array
+    centers: jax.Array, count: jax.Array, route_areas: jax.Array, index: jax.Array, position: jax.Array
 ) -> Any:
-    """The index of the first point of `route` from `index` on that lies in the area of the bot at `position`, over
-    the whole route; `index` when none does. A learner that cut across a drop to an area further along than the
-    next one has no waypoint in `route_index`'s window; the fall rule measures it against this point instead."""
+    """The index of the first point of the route from `index` on that lies in the area of the bot at `position`, over
+    the whole route (`route_areas` holds each point's area); `index` when none does. A learner that cut across a
+    drop to an area further along than the next one has no waypoint in `route_index`'s window; the fall rule
+    measures it against this point instead."""
     here = _area_of(centers, count, position)
-    areas = jax.vmap(lambda point: _area_of(centers, count, point))(route)
-    inside = (jnp.arange(route.shape[0]) >= index) & (areas == here)
+    inside = (jnp.arange(route_areas.shape[0]) >= index) & (route_areas == here)
     return jnp.where(jnp.any(inside), jnp.argmax(inside), index).astype(jnp.int32)
 
 
@@ -2983,7 +2991,9 @@ def _play_step(  # noqa: PLR0915
         route_at = route_index(episode_centers(state), state.area_count, state.route, state.route_at, learner.position)
         heads_for = jnp.maximum(
             progress,
-            route_place_anywhere(episode_centers(state), state.area_count, state.route, route_at, learner.position),
+            route_place_anywhere(
+                episode_centers(state), state.area_count, state.route_areas, route_at, learner.position
+            ),
         )
     # Arrival is outcome only: the bot is within reach of the goal, by whatever path it took.
     near = within_reach(learner.position, state.goal)
@@ -3715,6 +3725,7 @@ def _draw(
         ),
         route=route,
         route_arc=arc,
+        route_areas=jax.vmap(route_areas_of)(jnp.asarray(centers)[map_id], episode_count, route),
         progress=jnp.zeros(batch, jnp.int32),
         target_route=target_route,
         target_next=jnp.zeros(batch, jnp.int32),
