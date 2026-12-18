@@ -46,6 +46,8 @@ def _trace(kind: str, level: str, start: Point, goal: Point, steps: int) -> Trac
         return world.run_level0(source, start, target, steps, ladder=kind == "ladder")
     if level == "level1":
         return world.run_level1(source, start, target, steps)
+    if level == "level1_opponent":
+        return world.run_level1_opponent(source, start, target, steps)
     return world.run_level2(source, start, target, steps)
 
 
@@ -161,6 +163,25 @@ def test_a_level_gives_the_outcome_level_0_gives_for_the_same_situation(rule: st
     measure, tolerance = RULES[rule]
     reference, other = measure("level0"), measure(level)
     assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, {level} {other}"
+
+
+# The rules of how a bot moves, which level 1's scripted team obeys too.
+MOVEMENT_RULES = (
+    "flat_walk_distance",
+    "stair_up_steps",
+    "stair_down_steps",
+    "drop_damage",
+    "drop_landing_steps",
+    "ladder_height",
+    "ladder_climb_steps",
+)
+
+
+@pytest.mark.parametrize("rule", MOVEMENT_RULES)
+def test_level_1s_scripted_team_moves_as_level_0_does(rule: str) -> None:
+    measure, tolerance = RULES[rule]
+    reference, other = measure("level0"), measure("level1_opponent")
+    assert other == pytest.approx(reference, abs=tolerance), f"{rule}: level 0 {reference}, opponent {other}"
 
 
 PITCH_LIMIT = 89.0
