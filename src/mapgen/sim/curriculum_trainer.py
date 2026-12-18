@@ -96,6 +96,7 @@ from mapgen.sim.jaxcache import compiles_so_far
 from mapgen.sim.level0draw import GROUPS, DrawConfig, adapted_shares
 from mapgen.sim.rehearsal import Rehearsing
 from mapgen.sim.settings import HUMAN_LIMITS_VERSION_OFFSET
+from mapgen.sim.skillsources import LEVEL0_SOURCES, SkillSource, rehearsed_sources, source_of_stage
 from mapgen.sim.trainer import (
     TIMING_NAME,
     Trainer,
@@ -518,6 +519,7 @@ class CurriculumTrainer:
         retest_every: int = 4,
         fire_rate_alert_share: float = FIRE_RATE_ALERT_SHARE,
         adapt_draw_shares: bool = False,
+        skill_sources: tuple[SkillSource, ...] = LEVEL0_SOURCES,
     ) -> None:
         if checkpoint_every < 1:
             raise CurriculumError("checkpoint_every must be at least 1")
@@ -557,6 +559,8 @@ class CurriculumTrainer:
         if not 0.0 <= rehearsal_share < 1.0:
             raise CurriculumError("rehearsal_share must be at least 0 and below 1")
         self.rehearsal_share = rehearsal_share
+        # The skill sources the stages train, which decide what a stage rehearses (`_rehearse`).
+        self.skill_sources = skill_sources
         # A smoke run: every stage counts as passed, so the hand-over (and the rehearsal that follows a pass) runs.
         self.force_pass = force_pass
         self._saved = 0
@@ -775,7 +779,9 @@ class CurriculumTrainer:
     def _rehearse(self, decl: StageDeclaration, env: StageEnvironment, entry: dict[str, Any]) -> None:
         """Make the stage's batches a mix: `rehearsal_share` of each batch comes from the earlier stages that
         passed (or failed and were advanced past with `advance_on_fail`), split evenly. Only stages whose
-        environment draws episodes (`draw_episodes`) can be rehearsed.
+        environment draws episodes (`draw_episodes`) can be rehearsed. A stage that trains a skill source
+        rehearses only the stages of the sources it draws (`skillsources.rehearsed_sources`): the finished
+        aggregates and single stages, and the finished skills of its own group.
         The stage's status entry names the share, the stages and their episodes per batch (nothing when none)."""
         setter = getattr(env, "rehearse_with", None)
         if setter is None:
@@ -788,6 +794,15 @@ class CurriculumTrainer:
             and self._rehearsable(s.name)
             and hasattr(self.environments[s.name], "draw_episodes")
         ]
+        current = source_of_stage(decl.name, self.skill_sources)
+        if current is not None:
+            finished = {
+                source.name: name
+                for name, _ in earlier
+                if (source := source_of_stage(name, self.skill_sources)) is not None
+            }
+            drawn = {finished[n] for n in rehearsed_sources(current.name, finished, self.skill_sources)}
+            earlier = [(n, e) for n, e in earlier if n in drawn]
         setter(self.rehearsal_share, [e for _, e in earlier])
         counts = env.episode_counts(env.episode_config().batch) if earlier else []  # type: ignore[attr-defined]
         entry.pop("rehearsal", None)
