@@ -27,7 +27,7 @@ RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty
 # the opponents move differently, the drops-off rules do not.
 # Both were re-pinned again when a bot that owns its view began to walk at the side and back speed fractions:
 # the bots aiming at an enemy move less, the drops-off rules do not.
-# The engine digest was re-pinned when the engagement began to write recoil punch back to the view (#4147):
+# The engine digest was re-pinned when the engagement began to write recoil punch back to the view:
 # the shooters aim differently, the drops-off rules do not.
 ENGINE_DIGEST = "8001268d1c4152a55cecde0423d4418152db6ace5c685280d87e2d2e40e18518"
 LEVEL1_DIGEST = "61a1cc682477cc68664407d8e2c992a6d4d3e8946b257509e26bf50aa3adcf80"
