@@ -45,6 +45,15 @@ def _straight_to_the_order(obs: level0env.Observation, key: jax.Array) -> Intent
     return intent._replace(view_change=jnp.stack([turn, jnp.zeros_like(turn)], axis=-1))
 
 
+def _facing_the_order(state: level0env.State, obs: level0env.Observation) -> level0env.State:
+    """The learner looks along its walk: the motor walks across the view slower, and a bot that walks straight does not."""
+    assert obs.order is not None
+    walk = obs.order.move_point - obs.position
+    heading = jnp.degrees(jnp.arctan2(walk[:, 1], walk[:, 0]))
+    motors = state.motors
+    return state._replace(motors=motors._replace(yaw=motors.yaw.at[:, level0env.LEARNER].set(heading)))
+
+
 def test_a_bot_that_walks_straight_to_the_movement_order_reaches_every_goal_round_a_corner() -> None:
     episodes = movementexam.play(_straight_to_the_order, _config(), 0)
     assert len(episodes) == 32
@@ -91,7 +100,10 @@ def test_a_bot_that_walks_straight_to_the_movement_order_keeps_its_speed_through
     assert runs.sum() > 0
     speeds, arrived = [], []
     for index in range(int(config.episode_seconds / config.dt)):
-        result = level0env.step(state, _straight_to_the_order(obs, jax.random.key(index)))
+        state = _facing_the_order(state, obs)
+        obs = obs._replace(yaw=state.motors.yaw[:, level0env.LEARNER])
+        intent = _straight_to_the_order(obs, jax.random.key(index))
+        result = level0env.step(state, intent._replace(view_change=jnp.zeros_like(intent.view_change)))
         speeds.append(np.linalg.norm(np.asarray(result.state.velocity)[:, :2], axis=-1))
         arrived.append(np.asarray(state.reached))
         state, obs = result.state, result.observation
