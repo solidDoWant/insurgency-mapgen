@@ -20,7 +20,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import bullet_damage, bullet_hits, jaxsuppression, settings
+from mapgen.sim import bullet_damage, bullet_hits, bullet_pierce, jaxsuppression, settings
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxmotor import aim_error, aim_noise, aim_pitch_at, aim_spread_at
 from mapgen.sim.limits import AIM_ERROR_DEG
@@ -30,6 +30,8 @@ STREAM: Final = 3
 # The random stream of the misses of a blinded shooter.
 BLIND_STREAM: Final = 4
 DEFAULT_AIM: Final = "chest"
+# The most bodies one round is tested against: the target and the bodies nearest to its line.
+MAX_BODIES: Final = 4
 
 
 class BulletHits:
@@ -67,6 +69,8 @@ class BulletHits:
         if suppression:
             self.suppression = jaxsuppression.Suppression(weapons, theater)
             self.eyes = jnp.asarray([hit_map.middle(stance, "head") for stance in bullet_hits.STANCES], f)
+        # A round goes on through the bodies it hits (`mapgen.sim.bullet_pierce`).
+        self.pierce = bullet_pierce.pierce_table(weapons, theater)
         spreads = [AIM_ERROR_DEG] * len(weapons) if aim_spread is None else list(aim_spread)
         self.aim_spread = jnp.asarray(spreads, f)
         # A gun fires at most every cycle that starts inside a tick.
@@ -89,12 +93,20 @@ class BulletHits:
         blocked: Any = None,
         view_error: Any = None,
         armour: Any = None,
+        positions: Any = None,
+        bodies: Any = None,
     ) -> tuple[Any, Any, Any]:
         """The health each agent loses this tick (A), how many of each shooter's rounds hit (A), and the
         suppression each agent gains (A; None with the switch off). `armour` (A x G, or None for none) is the damage
         factor each agent's armour has for each hit group: a round takes the factor of the group it hits, as level 0's
         `mapgen.sim.jaxmotor.landing_damage` does. `blocked` (A, bool) marks the shooters
         whose rounds a wall stops: they add no suppression.
+
+        `positions` (A x 3) and `bodies` (A x A, bool: row i marks the agents a round of shooter i can hit, the
+        living opponents) are optional. Without them, a round hits only its target. With them, a round goes along
+        its line through every body of `bodies` that the line hits, nearest first, with the power left after each
+        (`mapgen.sim.bullet_pierce`). Each body takes its own hit group's damage times the factor of the round at
+        that body. A round counts as landed (the second output) when it hits `target`.
 
         `shots` (A) is the rounds each shooter fired at `target` (A, agent index) `distance` (A) away;
         `stance` (A) is each agent's stance index in `bullet_hits.STANCES`. `blind` (A) is each shooter's flash
@@ -150,9 +162,23 @@ class BulletHits:
             fired = k < shots
             if blind is not None:
                 fired = fired & ~misses[k]
-            if armour is not None:
+            if armour is not None and positions is None:
                 health = health * armour[target, jnp.maximum(group, 0)]
-            lost = lost.at[target].add(jnp.where(fired, health, 0.0))
+            if positions is None:
+                lost = lost.at[target].add(jnp.where(fired, health, 0.0))
+            else:
+                lost = lost + self._through_bodies(
+                    fired=fired,
+                    target=target,
+                    distance=distance,
+                    stance=stance,
+                    aim_group=aim_group,
+                    yaw_error=yaw_error,
+                    pitch_error=pitch_error,
+                    positions=positions,
+                    bodies=bodies,
+                    armour=armour,
+                )
             landed = landed + (fired & (group != bullet_hits.MISS)).astype(jnp.int32)
             if self.suppression is not None and gained is not None:
                 up = aim + distance * jnp.tan(pitch_error)
@@ -163,6 +189,83 @@ class BulletHits:
         if gained is not None:
             gained = jnp.minimum(gained, jaxsuppression.MAX_LEVEL)
         return lost, landed, gained
+
+    def _through_bodies(
+        self,
+        *,
+        fired: Any,
+        target: Any,
+        distance: Any,
+        stance: Any,
+        aim_group: Any,
+        yaw_error: Any,
+        pitch_error: Any,
+        positions: Any,
+        bodies: Any,
+        armour: Any,
+    ) -> Any:
+        """The health each agent loses (A) to one round of every shooter, when the round goes through bodies.
+
+        The round's line is the one that reaches the aim point of `target` with the errors given. For each other
+        agent, the line is turned by the angles between the two bearings from the shooter, and the same hit test
+        reads that agent's silhouette at its own distance, at the height of the group
+        the shooter aims at."""
+        assert positions is not None
+        assert bodies is not None
+        count = fired.shape[0]
+        shooter = jnp.arange(count)
+        lift = self.middles[stance, aim_group[:, None]]  # A x A: the aim height of shooter i on agent j
+        # The round flies level with the aim point of its target, so the bearings are those of the origins: a
+        # body at another height is on the line when the origins' slope differs, not by its aim height.
+        line = positions[None, :, :] - positions[:, None, :]  # A x A x 3, from shooter i to agent j
+        flat = jnp.hypot(line[..., 0], line[..., 1])
+        yaw = jnp.arctan2(line[..., 1], line[..., 0])
+        pitch = jnp.arctan2(line[..., 2], flat)
+        around = jnp.arange(count)
+        turn_yaw = jnp.arctan2(
+            jnp.sin(yaw[shooter, target][:, None] - yaw), jnp.cos(yaw[shooter, target][:, None] - yaw)
+        )
+        turn_pitch = pitch[shooter, target][:, None] - pitch
+        reach = jnp.where(around[None, :] == target[:, None], distance[:, None], jnp.linalg.norm(line, axis=-1))
+        # Only the target and the bodies nearest to its line can be on the line: a round that has to pay for every body
+        # it passes (`mapgen.sim.bullet_pierce`) has no power for more than a few, so the hit test runs on `K` per
+        # shooter, not on every agent.
+        off_line = jnp.where(bodies & (around[None, :] != shooter[:, None]), jnp.abs(turn_yaw), jnp.inf)
+        off_line = jnp.where(around[None, :] == target[:, None], -1.0, off_line)
+        keep = min(MAX_BODIES, count)
+        _, pick = jax.lax.top_k(-off_line, keep)  # A x K agent indices
+        pair = jnp.take_along_axis
+        rows = jnp.repeat(shooter, keep)
+        group, health = bullet_hits.jax_round_damage(
+            self.cells,
+            left=self.left,
+            bottom=self.bottom,
+            step=self.step,
+            distances=self.distances,
+            damages=self.damages,
+            factors=self.factors,
+            shooter=rows,
+            stance=stance[pick].reshape(-1),
+            distance=pair(reach, pick, axis=1).reshape(-1),
+            aim_height=pair(lift, pick, axis=1).reshape(-1),
+            yaw_error=(yaw_error[:, None] + pair(turn_yaw, pick, axis=1)).reshape(-1),
+            pitch_error=(pitch_error[:, None] + pair(turn_pitch, pick, axis=1)).reshape(-1),
+        )
+        group = group.reshape(count, keep)
+        health = health.reshape(count, keep)
+        struck = (group != bullet_hits.MISS) & pair(bodies, pick, axis=1) & fired[:, None]
+        factor = bullet_pierce.chain_factors(
+            power_x=jnp.asarray(self.pierce.power_x, jnp.float32)[shooter],
+            power_y=jnp.asarray(self.pierce.power_y, jnp.float32)[shooter],
+            scale_x=jnp.asarray(self.pierce.scale_x, jnp.float32)[shooter],
+            scale_y=jnp.asarray(self.pierce.scale_y, jnp.float32)[shooter],
+            distance=pair(reach, pick, axis=1),
+            hit=struck,
+        )
+        taken = health * factor
+        if armour is not None:
+            taken = taken * armour[pick, jnp.maximum(group, 0)]
+        return jnp.zeros(count, jnp.float32).at[pick.reshape(-1)].add(jnp.where(struck, taken, 0.0).reshape(-1))
 
 
 __all__ = ["DEFAULT_AIM", "STREAM", "BulletHits"]
