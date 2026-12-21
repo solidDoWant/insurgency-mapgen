@@ -1,7 +1,7 @@
-"""The reload-press lines of a measurement run: another input during a reload, a throw or a reload in a sprint.
+"""The reload-press lines of a measurement run: inputs during a reload or a sprint, and underbarrel reloads.
 
 The plugin's reload-press tries (``docs/dev/puppet-protocol.md``, "Measurement lines") each log one
-``mapgen_puppet measure`` line of one of four kinds (``KINDS``). A time is in game seconds and is -1 when
+``mapgen_puppet measure`` line of one kind of ``KINDS``. A time is in game seconds and is -1 when
 the thing did not happen within the try's watch; a speed is the horizontal speed in units per second.
 
 - ``reload_fire``: the puppet pressed reload with a magazine short of full, then ``planned`` seconds
@@ -20,6 +20,15 @@ the thing did not happen within the try's watch; a speed is the horizontal speed
 - ``sprint_reload``: the puppet sprinted with a magazine short of full and pressed reload while still
   sprinting. ``start`` and ``reload`` are the seconds from the press to the start and to the end of the
   reload; ``speed_press``, ``speed_low`` (the lowest until the reload ended) and ``speed_end``.
+- ``sprint_release_throw``: the puppet sprinted with the throwable ``weapon`` in hand, let go of sprint and,
+  ``planned`` seconds later (``delay``, as run), pressed fire once. ``thrown`` is the seconds from the press to
+  the throw, ``taken`` 1 when that one press gave a throw, and ``speed_press`` the speed at the press.
+- ``underbarrel_reload``: the puppet left the rifle ``weapon`` one round short, installed ``upgrade``, fired the
+  ``launcher`` and reloaded it. ``press`` is the seconds from that shot to the reload press that started the
+  reload (-1 when it started without one) and ``start`` from the shot to the reload's start. ``loaded`` and
+  ``refire`` are the seconds from the reload press (without one, from the start) to the launcher's magazine
+  filling and to its next shot. ``rifle_clip`` and ``rifle_clip_after`` are the rifle's magazine before the
+  launcher was drawn and after the try: a rise shows that the rifle reloaded.
 
 ``rows`` gives one list of rows per kind, sorted by the row's key, so the same lines give the same bytes.
 A ``reload_throw`` row names the ``outcome`` of each try: ``not_in_reload`` (the weapon was no longer
@@ -38,7 +47,14 @@ from dataclasses import dataclass, field
 
 from mapgen.stats import median
 
-KINDS = ("reload_fire", "reload_throw", "sprint_throw", "sprint_reload")
+KINDS = (
+    "reload_fire",
+    "reload_throw",
+    "sprint_throw",
+    "sprint_reload",
+    "sprint_release_throw",
+    "underbarrel_reload",
+)
 _COMMON = ("map", "uid", "weapon")
 FIELDS: dict[str, frozenset[str]] = {
     "reload_fire": frozenset({*_COMMON, "planned", "delay", "in_reload", "shot", "ended", "reload", "clip_after"}),
@@ -47,6 +63,10 @@ FIELDS: dict[str, frozenset[str]] = {
     ),
     "sprint_throw": frozenset({*_COMMON, "speed_press", "thrown", "speed_low", "speed_throw", "speed_after"}),
     "sprint_reload": frozenset({*_COMMON, "speed_press", "start", "reload", "speed_low", "speed_end"}),
+    "sprint_release_throw": frozenset({*_COMMON, "planned", "delay", "thrown", "taken", "speed_press"}),
+    "underbarrel_reload": frozenset(
+        {*_COMMON, "launcher", "upgrade", "press", "start", "loaded", "refire", "rifle_clip", "rifle_clip_after"}
+    ),
 }
 OUTCOMES = ("cancelled", "not_in_reload", "refused", "waited")
 # The longest time a line may give: the plugin watches a try for a few seconds.
@@ -80,10 +100,10 @@ def _flag(fields: Mapping[str, str], key: str) -> bool:
     return fields[key] == "1"
 
 
-def _clip(fields: Mapping[str, str]) -> int:
-    text = fields["clip_after"]
+def _clip(fields: Mapping[str, str], key: str = "clip_after") -> int:
+    text = fields[key]
     if not text.lstrip("-").isdigit() or not -1 <= int(text) <= MAX_CLIP:
-        raise ReloadPressError(f"clip_after must be a whole number from -1 to {MAX_CLIP}: {text!r}")
+        raise ReloadPressError(f"{key} must be a whole number from -1 to {MAX_CLIP}: {text!r}")
     return int(text)
 
 
@@ -140,6 +160,23 @@ class ReloadPress:
                 values["thrown"] = _number(fields, "thrown", MAX_SECONDS, unset=True)
                 if values["active"] < 0.0 <= values["thrown"]:
                     raise ReloadPressError("a reload_throw try threw a throwable that never came to hand")
+        elif kind == "sprint_release_throw":
+            key = (weapon, _number(fields, "planned", MAX_SECONDS))
+            values = {
+                "delay": _number(fields, "delay", MAX_SECONDS),
+                "thrown": _number(fields, "thrown", MAX_SECONDS, unset=True),
+                "taken": float(_flag(fields, "taken")),
+                "speed_press": _number(fields, "speed_press", MAX_SPEED),
+            }
+            if (values["taken"] == 1.0) != (values["thrown"] >= 0.0):
+                raise ReloadPressError("a sprint_release_throw press is taken exactly when it gave a throw")
+        elif kind == "underbarrel_reload":
+            key = (weapon, _name(fields, "launcher"), _name(fields, "upgrade"))
+            values = {
+                name: _number(fields, name, MAX_SECONDS, unset=True) for name in ("press", "start", "loaded", "refire")
+            }
+            values["rifle_clip"] = float(_clip(fields, "rifle_clip"))
+            values["rifle_clip_after"] = float(_clip(fields, "rifle_clip_after"))
         elif kind == "sprint_throw":
             key = (weapon,)
             values = {
@@ -193,6 +230,22 @@ class ReloadPress:
                     "clip_after": _median(column["clip_after"]),
                     "outcome": outcomes[0] if len(set(outcomes)) == 1 else "mixed",
                     **{name: outcomes.count(name) for name in OUTCOMES},
+                }
+            elif kind == "sprint_release_throw":
+                row |= {
+                    "planned": key[1],
+                    "delay": _median(column["delay"]),
+                    "taken": int(sum(column["taken"])),
+                    "thrown": _median(column["thrown"]),
+                    "speed_press": _median(column["speed_press"]),
+                }
+            elif kind == "underbarrel_reload":
+                row |= {
+                    "launcher": key[1],
+                    "upgrade": key[2],
+                    **{name: _median(column[name]) for name in ("press", "start", "loaded", "refire")},
+                    "not_refired": sum(1 for v in column["refire"] if v < 0.0),
+                    "rifle_reloaded": sum(1 for t in tries if t["rifle_clip_after"] > t["rifle_clip"]),
                 }
             elif kind == "sprint_throw":
                 row |= {

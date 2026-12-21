@@ -204,8 +204,8 @@
 #define MEASURE_STANCE 29
 // The off-aim pickup tries are in mapgen_pickup.inc.
 #define MEASURE_PICKUP_AIM 30
-// The reload-press tries (fire or a throw during a reload, a throw or a reload while sprinting) are in
-// mapgen_magazine.inc.
+// The reload-press tries (fire or a throw during a reload, a throw or a reload while sprinting, a throw after
+// the sprint ends, an underbarrel reload) are in mapgen_magazine.inc.
 #define MEASURE_RELOAD_PRESS 31
 // The launcher tries are in mapgen_pickup.inc, after the pickup tries.
 #define MEASURE_LAUNCHER 32
@@ -220,6 +220,8 @@
 #define RELOAD_PRESS_THROW 1
 #define RELOAD_PRESS_SPRINT_THROW 2
 #define RELOAD_PRESS_SPRINT_RELOAD 3
+#define RELOAD_PRESS_RELEASE_THROW 4
+#define RELOAD_PRESS_UNDERBARREL 5
 // The most rounds of the light tries (mapgen_light.inc) that mapgen_puppet_measure_light_rounds can ask for.
 #define MEASURE_LIGHT_MAX_ROUNDS 30
 #define MEASURE_VARIANT_HOLD 0
@@ -404,12 +406,12 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_PICKUP_AIM 32
 // The reload-press steps, in the order of their variants (RELOAD_PRESS_FIRE and on, mapgen_magazine.inc).
 #define MEASURE_STEP_RELOAD_FIRE 33
-// After the four reload-press steps.
-#define MEASURE_STEP_LAUNCHER_FIRE 37
-#define MEASURE_STEP_KIT_CHANGE 38
-#define MEASURE_STEP_DROP_SETTLE 39
-#define MEASURE_STEP_BOUNCE 40
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim", "reload_fire", "reload_throw", "sprint_throw", "sprint_reload", "launcher_fire", "kit_change_at", "drop_settle", "grenade_bounce"};
+// After the six reload-press steps.
+#define MEASURE_STEP_LAUNCHER_FIRE 39
+#define MEASURE_STEP_KIT_CHANGE 40
+#define MEASURE_STEP_DROP_SETTLE 41
+#define MEASURE_STEP_BOUNCE 42
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim", "reload_fire", "reload_throw", "sprint_throw", "sprint_reload", "sprint_release_throw", "underbarrel_reload", "launcher_fire", "kit_change_at", "drop_settle", "grenade_bounce"};
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -688,7 +690,7 @@ void MeasureCreateConVars()
     g_measureAimLevels = CreateConVar("mapgen_puppet_measure_aim_range_levels", "", "The suppression levels the aim-distance test holds, separated by commas: 0, 50, 100; empty holds none");
     g_measureBurst = CreateConVar("mapgen_puppet_measure_burst", "0", "1: the measurement runs only the burst test: one try per weapon and measure_aim_range_<distance> wall that holds the trigger for 10 rounds, each command with its own seed; the walls are the distances of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
-    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light, cache, suppression, stance, pickup_aim, reload_fire, reload_throw, sprint_throw, sprint_reload, launcher_fire, kit_change_at, drop_settle); empty runs every step");
+    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light, cache, suppression, stance, pickup_aim, reload_fire, reload_throw, sprint_throw, sprint_reload, sprint_release_throw, underbarrel_reload, launcher_fire, kit_change_at, drop_settle); empty runs every step");
     GrenadeCreateConVars();
     FlashCreateConVars();
     CacheCreateConVars();
@@ -2176,7 +2178,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
                 }
                 MeasureLogStep(client, g_tryWeapon[t], "reserve", weapon);
             }
-            // A sprint_throw try holds a throwable, which needs its reserve as a grenade try's does.
+            // A sprint throw try of either kind holds a throwable, which needs its reserve as a grenade try's does.
             if ((ReloadPressThrowable(t) || DropThrowable(t)) && !GrenadeFillReserve(client, weapon))
             {
                 MeasureFail(client, "no_ammo_type");

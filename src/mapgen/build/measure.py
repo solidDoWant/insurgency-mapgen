@@ -179,11 +179,12 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   floor pad of concrete, dirt, wood or metal, or the wall), the tick of the first touch, the travel along x,
   the rebound height (pads) or the share of sideways speed the wall leaves (wall), and whether the grenade
   came to rest; see ``mapgen.build.measure_bounce``.
-- ``reload_fire``, ``reload_throw``, ``sprint_throw`` and ``sprint_reload``: present only when the run
-  logged lines of that kind. Fire or a throw pressed partway through a magazine reload (when the shot
-  came, whether the reload finished, and whether a throw was refused, waited for the reload or cancelled
-  it), and a throw or a reload pressed while sprinting (the speeds and times); see
-  ``mapgen.build.measure_reload_press``.
+- ``reload_fire``, ``reload_throw``, ``sprint_throw``, ``sprint_reload``, ``sprint_release_throw`` and
+  ``underbarrel_reload``: present only when the run logged lines of that kind. Fire or a throw pressed
+  partway through a magazine reload (when the shot came, whether the reload finished, and whether a throw was
+  refused, waited for the reload or cancelled it), a throw or a reload pressed while sprinting (the speeds and
+  times), one throw press after the sprint ends (whether it was taken) and the reload of an underbarrel
+  launcher (the times until it is loaded and fires again); see ``mapgen.build.measure_reload_press``.
 - ``suppression``: for each weapon, path (``open``, or ``wall`` when the bullet went through a wall first) and
   miss distance of a bullet that passed a target puppet, the median rise of the target's suppression level;
   ``suppression_decay``: the median seconds before the level starts to fall and its fall per second, null
@@ -1054,6 +1055,7 @@ _UNCLASSED_STEPS = (
     "grenade_bounce",
     # The weapon of a sprint_throw step is a throwable.
     "sprint_throw",
+    "sprint_release_throw",
     # Launchers fire rounds, not bullets: the class table of the firearms does not list them.
     "launcher_fire",
     # A kit_change_at step names the old primary of mapgen_puppet_measure_kit_change_weapons, any primary.
