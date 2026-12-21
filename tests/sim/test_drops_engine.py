@@ -53,14 +53,20 @@ def _micro_map(*, wall: bool) -> SimMap:
     )
 
 
-def _batch(*, wall: bool = False) -> JaxBatch:
+def _batch(*, wall: bool = False, time_limit: float = 40.0) -> JaxBatch:
     """Agent 0 (a rifle) at the centre of area 1 and agent 1 (a pistol) at the centre of area 2; nobody shoots."""
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((2,),))]
     engagement = JaxEngagement(
         ["rifle", "rifle"], reactions=[0.1, 0.1], rate_scales=[0.0, 0.0], guns=[RIFLE, PISTOL], drops=True
     )
     batch = JaxBatch(
-        _micro_map(wall=wall), agents, seed=3, rounds=1, time_limit=40.0, hooks=(engagement,), ends_on_arrival=False
+        _micro_map(wall=wall),
+        agents,
+        seed=3,
+        rounds=1,
+        time_limit=time_limit,
+        hooks=(engagement,),
+        ends_on_arrival=False,
     )
     # The view of each agent after the turn limits, as level 0 publishes it; NaN: no view yet.
     batch.state["view"] = np.full((1, 2, 2), np.nan, np.float32)

@@ -199,11 +199,13 @@ def test_a_dropped_gun_is_never_removed_or_moved_and_the_measured_twenty_drops_a
     assert VALUES["drop_life.weapon_m4a1.removed"] == "no"
     items = _dead_agents_drop(remaining)
     assert int((np.asarray(items.kind) == FIREARM).sum()) == remaining
-    batch = _batch()
+    # The watch outlasts the measured life, and the round must still be running at its end.
+    batch = _batch(time_limit=2 * jaxdrops.MIN_ITEM_LIFE)
     where = _kill_agent_1(batch)
     slot = int(np.flatnonzero(_items(batch)["kind"] == FIREARM)[0])
     for _ in range(int(jaxdrops.MIN_ITEM_LIFE / TICK) + 20):
         batch.step()
+    assert not bool(np.asarray(batch.round_over)[0])
     after = _items(batch)
     assert int(after["kind"][slot]) == FIREARM
     np.testing.assert_allclose(after["pos"][slot], where)
