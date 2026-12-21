@@ -222,3 +222,7 @@ def test_a_level0_environment_with_the_crouch_switch_gives_the_motor_a_stance_st
     state, _ = reset(jax.random.key(0), config)
     assert state.motors.stance is not None
     assert bool(jnp.all(state.motors.stance == 0))
+    # Without these two the motor skips the change hold and the stand-up wait.
+    for held_until in (state.motors.stance_until, state.motors.prone_ready_at):
+        assert held_until is not None
+        assert bool(jnp.all(held_until == NEVER))
