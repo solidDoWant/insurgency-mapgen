@@ -353,6 +353,8 @@ PLAYER_SECTION: Final = "player_settings"
 PLAYER_FIELDS: Final = (
     "health",
     "speed/*",
+    "stamina/*",
+    "stamina/staminamaxbyweight/*",
     "turning/*",
     "suppression/*",
     "damage/damagehitgroups/*",

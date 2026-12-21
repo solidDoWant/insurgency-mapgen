@@ -167,6 +167,19 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player | `player_settings` | `speed/speed_run` | 170 | 170 |  |
 | player | `player_settings` | `speed/speed_sprint` | 288 | 288 |  |
 | player | `player_settings` | `speed/speed_walk` | 80 | 80 |  |
+| player | `player_settings` | `stamina/land_viewpunch_basepitch` | not read | 0.75 |  |
+| player | `player_settings` | `stamina/land_viewpunch_freeaim` | not read | 1 |  |
+| player | `player_settings` | `stamina/land_viewpunch_jumppitch` | not read | 0.05 |  |
+| player | `player_settings` | `stamina/land_viewpunch_landpitch` | not read | 0.01 |  |
+| player | `player_settings` | `stamina/land_viewpunch_maxangle` | not read | 50 |  |
+| player | `player_settings` | `stamina/land_viewpunch_minvel` | not read | 150 |  |
+| player | `player_settings` | `stamina/land_viewpunch_viewkick` | not read | 1 |  |
+| player | `player_settings` | `stamina/stamina_dmg_take` | not read | 0.25 |  |
+| player | `player_settings` | `stamina/stamina_jump_take` | not read | 15 |  |
+| player | `player_settings` | `stamina/stamina_regain` | not read | 2.5 |  |
+| player | `player_settings` | `stamina/stamina_sprint_take` | not read | 2.5 |  |
+| player | `player_settings` | `stamina/staminamaxbyweight/60` | not read | 120 |  |
+| player | `player_settings` | `stamina/staminamaxbyweight/640` | not read | 40 |  |
 | player | `player_settings` | `suppression/suppression_recovery_rate` | 25 | 25 |  |
 | player | `player_settings` | `suppression/suppression_resistance` | 0.15 | 0.15 |  |
 | player | `player_settings` | `turning/frac_turn_crawl` | 0.5 | 0.5 |  |
