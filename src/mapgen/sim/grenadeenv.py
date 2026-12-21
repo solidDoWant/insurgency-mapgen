@@ -243,14 +243,21 @@ def find_geometry(
     in_range = (distance >= MIN_DISTANCE) & (distance <= MAX_DISTANCE)
     low = arc_pitch(distance, rise, THROW_SPEED, False)
     high = arc_pitch(distance, rise, THROW_SPEED, True)
-    low_clear = (
-        in_range & np.isfinite(low) & _clear(meshes, map_id, _arc_points(origin, bearing, distance, np.nan_to_num(low)))
-    )
-    high_clear = (
-        in_range
-        & np.isfinite(high)
-        & _clear(meshes, map_id, _arc_points(origin, bearing, distance, np.nan_to_num(high)))
-    )
+    map_id = np.asarray(map_id)
+
+    def clear_arc(pitch: Floats, wanted: npt.NDArray[np.bool_]) -> npt.NDArray[np.bool_]:
+        """Whether each wanted throw's arc is clear. Only the wanted rows are cast: a pair out of range or with no
+        pitch that reaches it costs nothing."""
+        out = np.zeros(len(pitch), np.bool_)
+        rows = np.flatnonzero(wanted & np.isfinite(pitch))
+        if len(rows):
+            points = _arc_points(origin[rows], bearing[rows], distance[rows], pitch[rows])
+            out[rows] = _clear(meshes, map_id[rows], points)
+        return out
+
+    low_clear = clear_arc(low, in_range)
+    # The high arc matters only where the low arc is blocked.
+    high_clear = clear_arc(high, in_range & ~low_clear)
     return np.where(low_clear, OPEN, np.where(high_clear, OVER, -1)).astype(np.int64)
 
 

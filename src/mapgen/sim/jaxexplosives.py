@@ -105,8 +105,8 @@ class JaxExplosives(ExplosiveSettings):
         if landing is None:
             raise SimCoreError("policy throws need the tables' landing table (`explosives.build_tables`)")
         press = np.maximum(RELEASE[0], landing.cook)
-        release = np.vectorize(ticks)(press).astype(np.int32)
-        blast = np.vectorize(ticks)(press + landing.flight).astype(np.int32)
+        release = np.round(press / TICK).astype(np.int32)
+        blast = np.round((press + landing.flight) / TICK).astype(np.int32)
         self._land_valid = jnp.asarray(batch.padded(landing.valid, False, (0, 1)))
         self._land_point = jnp.asarray(batch.padded(landing.landing, 0.0, (0, 1)), jnp.float32)
         self._land_release = jnp.asarray(batch.padded(release, 0, (0, 1)))

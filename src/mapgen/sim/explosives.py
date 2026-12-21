@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Final
 
 import numpy as np
 import numpy.typing as npt
@@ -32,6 +32,9 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.navgraph import GRAVITY
 from mapgen.sim import theater_values
 from mapgen.sim.map import SimMap, SimMapError, eye_height
+
+if TYPE_CHECKING:
+    from mapgen.sim.grenadetable import LandingTable
 
 SCHEMA_VERSION: Final = 2
 EXPLOSIVE_DEFINITIONS: Final = (
@@ -199,7 +202,7 @@ class ExplosiveTables:
     blast: tuple[npt.NDArray[np.uint8], ...]
     throw: npt.NDArray[np.uint8]
     # Where a player's scripted throw lands (`mapgen.sim.grenadetable`); None for tables read from a file.
-    landing: Any = None
+    landing: LandingTable | None = None
 
     def blast_reaches(self, radius: float, source_index: int, target_index: int) -> bool:
         """Whether a blast of `radius` (one of `radii`) in the area at `source_index` reaches `target_index`."""
