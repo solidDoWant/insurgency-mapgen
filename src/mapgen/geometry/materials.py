@@ -20,8 +20,9 @@ from srctools.vmt import Material
 
 UNKNOWN: Final = 0
 
-# The engine's name table (``s_TextureType`` of ``server_srv.so``, sha256 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d
-# 77d7d851fde1f67b483). The letters are the Source SDK's; Insurgency's own materials use small numbers.
+# The engine's name table (``s_TextureType`` of ``server_srv.so``). The letters are the Source SDK's; Insurgency's own
+# materials use small numbers. The sha256 of the library read is
+# 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483.
 _LETTERS: Final = {
     "antlion": "A", "bloodyflesh": "B", "concrete": "C", "dirt": "D", "eggshell": "E", "flesh": "F", "grate": "G",
     "alienflesh": "H", "clip": "I", "grass": "J", "snow": "K", "plastic": "L", "metal": "M", "sand": "N",
