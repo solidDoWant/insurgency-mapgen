@@ -81,6 +81,68 @@
       }
     }
   },
+  "gear_weights": {
+    "ins_chest_carrier": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/ins_chest_carrier/gear_weight",
+      "value": 0.0
+    },
+    "ins_chest_rig": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/ins_chest_rig/gear_weight",
+      "value": 0.0
+    },
+    "ins_heavy_armor": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/ins_heavy_armor/gear_weight",
+      "value": 0.0
+    },
+    "ins_light_armor": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/ins_light_armor/gear_weight",
+      "value": 0.0
+    },
+    "primary_sling": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/primary_sling/gear_weight",
+      "value": 0.0
+    },
+    "sec_chest_carrier": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/sec_chest_carrier/gear_weight",
+      "value": 0.0
+    },
+    "sec_chest_rig": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/sec_chest_rig/gear_weight",
+      "value": 0.0
+    },
+    "sec_heavy_armor": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/sec_heavy_armor/gear_weight",
+      "value": 0.0
+    },
+    "sec_light_armor": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/sec_light_armor/gear_weight",
+      "value": 0.0
+    },
+    "sec_medic_heavy_armor": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/sec_medic_heavy_armor/gear_weight",
+      "value": 0.0
+    },
+    "sec_medic_tactical_carrier": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/sec_medic_tactical_carrier/gear_weight",
+      "value": 0.0
+    },
+    "sec_nightvision": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/sec_nightvision/gear_weight",
+      "value": 0.0
+    },
+    "sec_tactical_carrier": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/sec_tactical_carrier/gear_weight",
+      "value": 0.0
+    },
+    "secondary2_sling": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/secondary2_sling/gear_weight",
+      "value": 0.0
+    },
+    "secondary_sling": {
+      "source": "theater_tug_39_default_gear.theater:player_gear/secondary_sling/gear_weight",
+      "value": 0.0
+    }
+  },
   "optics": {
     "optic_2xaimpoint": {
       "allowed": [
@@ -1470,9 +1532,23 @@
       "value": 60.0
     }
   },
-  "schema_version": 1,
+  "schema_version": 2,
   "theater": "theater_tug_39_default_checkpoint.theater",
   "theater_sha256": "8efa98ed7b13f625fdaf24c269e76014daf57865d3cf7920fe8d49efbe53fb4b",
+  "upgrade_weights": {
+    "barrel_compensator": {
+      "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/barrel_compensator/weight",
+      "value": 2.0
+    },
+    "barrel_silencer_mk18_m0": {
+      "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/barrel_silencer_mk18_m0/weight",
+      "value": 2.0
+    },
+    "underbarrel_foregrip_mk18_m0": {
+      "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/underbarrel_foregrip_mk18_m0/weight",
+      "value": 2.0
+    }
+  },
   "weapons": {
     "weapon_9mmsidearm": {
       "maxrange": {
@@ -2315,6 +2391,7 @@
       }
     },
     "weapon_m240": {
+      "built_in_bipod": true,
       "maxrange": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m240/ballistics/maxrange",
         "value": 8000.0
@@ -2329,6 +2406,7 @@
       }
     },
     "weapon_m249": {
+      "built_in_bipod": true,
       "maxrange": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m249/ballistics/maxrange",
         "value": 8000.0
@@ -2433,6 +2511,7 @@
       }
     },
     "weapon_m60": {
+      "built_in_bipod": true,
       "maxrange": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m60/ballistics/maxrange",
         "value": 8000.0
@@ -2531,6 +2610,7 @@
       }
     },
     "weapon_mg42": {
+      "built_in_bipod": true,
       "maxrange": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mg42/ballistics/maxrange",
         "value": 10000.0
@@ -2587,6 +2667,7 @@
       }
     },
     "weapon_mk46": {
+      "built_in_bipod": true,
       "maxrange": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mk46/ballistics/maxrange",
         "value": 8000.0
@@ -2733,6 +2814,7 @@
       }
     },
     "weapon_pecheneg": {
+      "built_in_bipod": true,
       "maxrange": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_pecheneg/ballistics/maxrange",
         "value": 8000.0
@@ -2787,6 +2869,7 @@
       }
     },
     "weapon_rpk": {
+      "built_in_bipod": true,
       "maxrange": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_rpk/ballistics/maxrange",
         "value": 10000.0
