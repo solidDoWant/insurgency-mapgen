@@ -10,6 +10,7 @@ import pytest
 from mapgen.build.engine_check import WEAPON_STEPS, plan
 from mapgen.build.golden import compare, flatten
 from mapgen.build.measure import SCHEMA_VERSION, MeasureError, read_measurements
+from mapgen.build.measure_stance import MAX_EYE_LINES
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCEMOD = ROOT / "images" / "builder" / "sourcemod"
@@ -338,3 +339,25 @@ def test_the_plugin_logs_the_eye_height_of_every_command_of_a_change() -> None:
     source = _stance_source()
     assert "StanceLogEye(" in _function(source, "StanceWatch")
     assert "GetGameTickCount() - g_stancePressTick" in _function(source, "StanceLogEye")
+
+
+def test_eye_lines_without_a_summary_do_not_leak_into_the_next_press_of_the_change() -> None:
+    # A change that logs eye lines and no stance_ticks line (the crouch settle before a prone press, a failed
+    # try) is followed by the same change with its summary: only the second series counts.
+    abandoned = _prone_to_stand_lines(delay=60, rise=50)[:-1]
+    eye = _eye_format()
+    flat = [eye % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", t, 20.0) for t in range(1, 30)]
+    summary = _format() % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", 9, 20.0, 20.0, 1)
+    # The eye never moves in the second press, so its ticks are 0, not the 1 of a drop from the abandoned series.
+    assert _row([*abandoned, *flat, summary])["ticks"] == 0
+
+
+def test_a_change_with_too_many_eye_lines_stops_the_read() -> None:
+    eye = _eye_format()
+    limit = MAX_EYE_LINES
+    ok = [eye % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", t, 20.0) for t in range(1, limit + 1)]
+    read_measurements(ok, CLASSES)
+    with pytest.raises(MeasureError):
+        read_measurements(
+            [*ok, eye % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", limit + 1, 20.0)], CLASSES
+        )
