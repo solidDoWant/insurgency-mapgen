@@ -77,6 +77,7 @@ from mapgen.sim.guns import Gun
 from mapgen.sim.healthbit import UNHURT, health_bit
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
+    NEVER,
     NO_PRIMITIVE,
     PEEK,
     PIE_CORNER,
@@ -2369,7 +2370,12 @@ def _with_crouch(motors: MotorState, crouch: bool) -> MotorState:
     """The bots' motor states with a standing eye state when the crouch switch is on, else unchanged."""
     if not crouch:
         return motors
-    return motors._replace(eye=jnp.full(motors.yaw.shape, EYE_HEIGHT, jnp.float32))
+    # The stance state lets an order of prone hold the bot for the change time (`jaxmotor.PRONE_DOWN_SECONDS`).
+    return motors._replace(
+        eye=jnp.full(motors.yaw.shape, EYE_HEIGHT, jnp.float32),
+        stance=jnp.zeros(motors.yaw.shape, jnp.int32),
+        stance_until=jnp.full(motors.yaw.shape, NEVER, jnp.float32),
+    )
 
 
 def leaned_points(motor: MotorState) -> tuple[jax.Array, jax.Array]:

@@ -194,6 +194,8 @@ PRONE_EYE_HEIGHT: Final = 16.0
 # change into or out of prone takes no time (the eye and the move are not held).
 PRONE_DOWN_SECONDS: Final = _optional_stance_seconds("stand.prone")
 PRONE_UP_SECONDS: Final = _optional_stance_seconds("prone.stand")
+# Going prone from a crouch has its own row; None until measured, the same as the two above.
+PRONE_FROM_CROUCH_SECONDS: Final = _optional_stance_seconds("crouch.prone")
 
 
 class IntentArrays(NamedTuple):
@@ -484,9 +486,7 @@ def next_eye(eye: Any, crouched: Any, dt: Any, prone: Any = False) -> jax.Array:
     seconds = jnp.where(goal < eye, CROUCH_SECONDS, STAND_UP_SECONDS)
     step = (STAND_EYE_HEIGHT - CROUCH_EYE_HEIGHT) / seconds * dt
     prone_leg = prone | (eye < CROUCH_EYE_HEIGHT - 0.5)
-    prone_seconds: Any = PRONE_DOWN_SECONDS or 0.0
-    if PRONE_UP_SECONDS is not None:
-        prone_seconds = jnp.where(goal < eye, prone_seconds, PRONE_UP_SECONDS)
+    prone_seconds = jnp.where(goal < eye, PRONE_DOWN_SECONDS or 0.0, PRONE_UP_SECONDS or 0.0)
     prone_step = jnp.where(
         jnp.asarray(prone_seconds) > 0.0,
         (STAND_EYE_HEIGHT - PRONE_EYE_HEIGHT) / jnp.maximum(prone_seconds, 1e-9) * dt,
@@ -783,7 +783,8 @@ def motor_step(  # noqa: PLR0915, PLR0917
     if state.stance is not None and state.stance_until is not None:
         # A change into or out of prone holds the bot where it is until it is done.
         changes = (ordered_stance != state.stance) & ((ordered_stance == _PRONE) | (state.stance == _PRONE))
-        seconds = jnp.where(ordered_stance == _PRONE, PRONE_DOWN_SECONDS or 0.0, PRONE_UP_SECONDS or 0.0)
+        down = jnp.where(state.stance == _CROUCH, PRONE_FROM_CROUCH_SECONDS or 0.0, PRONE_DOWN_SECONDS or 0.0)
+        seconds = jnp.where(ordered_stance == _PRONE, down, PRONE_UP_SECONDS or 0.0)
         stance_until = jnp.where(changes, now + seconds, state.stance_until).astype(jnp.float32)
         stance_held = now < stance_until - SLACK
     speed = jnp.where(stance_held, 0.0, limit_speed(intent.speed, intent.crouch, prone))
@@ -1036,6 +1037,7 @@ __all__ = [
     "PIE_CORNER",
     "PRONE_DOWN_SECONDS",
     "PRONE_EYE_HEIGHT",
+    "PRONE_FROM_CROUCH_SECONDS",
     "PRONE_UP_SECONDS",
     "RAISE_SECONDS",
     "SLACK",

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -19,7 +22,7 @@ from mapgen.sim.jaxmotor import (
     motor_state,
     motor_step,
 )
-from mapgen.sim.level0env import sight_clear
+from mapgen.sim.level0env import Level0Config, reset, sight_clear
 from tests.sim.test_hullfield import _field
 
 DT = 1 / 64
@@ -139,7 +142,29 @@ def test_a_bot_without_a_stance_state_keeps_none_when_it_goes_prone() -> None:
     assert after.stance_until is None
 
 
-@pytest.mark.skipif(jaxmotor.PRONE_DOWN_SECONDS is None, reason="the prone change times are not measured yet")
-def test_the_prone_change_times_are_the_golden_file_ticks() -> None:
-    assert jaxmotor.PRONE_DOWN_SECONDS is not None
-    assert jaxmotor.PRONE_UP_SECONDS is not None
+_ROWS = {
+    "stand.prone": "PRONE_DOWN_SECONDS",
+    "crouch.prone": "PRONE_FROM_CROUCH_SECONDS",
+    "prone.stand": "PRONE_UP_SECONDS",
+}
+
+
+@pytest.mark.parametrize("change", sorted(_ROWS))
+def test_the_prone_change_times_are_the_engine_rows(change: str) -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
+    ticks = {
+        int(v["expected"])
+        for v in golden["values"]
+        if str(v["name"]).startswith("stance_ticks.") and str(v["name"]).endswith(f".{change}.ticks")
+    }
+    if not ticks:
+        pytest.skip(f"the engine has not measured stance_ticks.<weapon>.{change}.ticks yet")
+    assert len(ticks) == 1, "the weapons disagree"
+    assert getattr(jaxmotor, _ROWS[change]) == pytest.approx(ticks.pop() / 64)
+
+
+def test_a_level0_environment_with_the_crouch_switch_gives_the_motor_a_stance_state() -> None:
+    config = replace(Level0Config(batch=2, episode_seconds=1.0, map_seeds=2), crouch=True)
+    state, _ = reset(jax.random.key(0), config)
+    assert state.motors.stance is not None
+    assert bool(jnp.all(state.motors.stance == 0))
