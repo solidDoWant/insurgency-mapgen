@@ -41,7 +41,7 @@ CHANGES = (
 MAX_TICKS = 100_000
 # The largest eye height a line may give, in units; a standing player's eye is 64 units up.
 MAX_HEIGHT = 256.0
-# The most eye lines one change may have: the plugin waits at most 5 game seconds, far fewer ticks.
+# The most eye lines one change may have: the plugin waits at most 3 game seconds, far fewer ticks.
 MAX_EYE_LINES = 4096
 EYE_FIELDS = frozenset({"map", "uid", "weapon", "from", "to", "tick", "z"})
 FIELDS = frozenset({"map", "uid", "weapon", "from", "to", "ticks", "z_start", "z_end", "settled"})
