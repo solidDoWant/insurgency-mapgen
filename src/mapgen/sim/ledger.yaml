@@ -43,10 +43,10 @@ rows:
   - id: move.speed.side_back
     rule: A step to the side or backward is slower than a step forward, by a fraction of the speed.
     source: measured
-    value: "theater side 0.60 and back 0.65. The engine measured a different pair."
-    implemented_at: [mapgen.sim.jaxmotor.limit_speed]
-    engine_check: none
-    parity_case: none
+    value: "Side 0.60 and back 0.65 in every stance. The move is cut to the stance top speed first. If the part along the view points back, it is scaled by 0.65. The part across the view is scaled by 0.6. Run: 170 forward, 102 side, 110.5 back. Only a bot with an aim target or a view change gets the fractions. A scripted walker with no view owner keeps full speed, so the simulator differs from the game for it. Peek, pie corner and strafe moves get no fractions. Level 2 has no view and no fractions."
+    implemented_at: [mapgen.sim.jaxmotor.view_relative_step]
+    engine_check: tests/sim/test_motor_side_back_speed.py::test_straight_forward_side_and_back_walk_at_the_measured_speeds
+    parity_case: side_walk_distance
     used_by: [movement, level0]
     owner: "#3923"
   - id: move.stuck_recovery

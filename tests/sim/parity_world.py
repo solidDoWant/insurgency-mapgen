@@ -121,7 +121,9 @@ def field_of(source: RegionSource) -> HullField:
     return build_field(source.mesh, box, span)
 
 
-def run_level0(source: RegionSource, start: Point, goal: Point, steps: int, *, ladder: bool = False) -> Trace:
+def run_level0(
+    source: RegionSource, start: Point, goal: Point, steps: int, *, ladder: bool = False, across: bool = False
+) -> Trace:
     """The learner of level 0's environment walking from `start` to `goal`, with a target parked out of the way."""
     config = replace(
         level0env.Level0Config(batch=2, episode_seconds=steps * TICK + 2.0, falling=True, ladder_training=ladder),
@@ -136,8 +138,14 @@ def run_level0(source: RegionSource, start: Point, goal: Point, steps: int, *, l
     route = np.tile(np.asarray(center_of(source, goal), np.float32), (state.route.shape[1], 1))
     route[0] = center_of(source, start)
     arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(route, axis=0), axis=1))]).astype(np.float32)
+    # The learner looks along its walk and does not turn to its target during it: its view is random at reset, and a
+    # walk across the view is slower.
+    heading = np.asarray(goal, np.float64)[:2] - np.asarray(start, np.float64)[:2]
+    yaw = jnp.full(state.motors.yaw.shape, np.degrees(np.arctan2(heading[1], heading[0])) + 90.0 * across, jnp.float32)
     state = state._replace(
-        motors=state.motors._replace(position=position),
+        motors=state.motors._replace(
+            position=position, yaw=yaw, reaction_time=jnp.full(yaw.shape, steps * TICK + 1.0, jnp.float32)
+        ),
         route=jnp.tile(jnp.asarray(route), (2, 1, 1)),
         route_arc=jnp.tile(jnp.asarray(arc), (2, 1)),
     )
@@ -146,6 +154,8 @@ def run_level0(source: RegionSource, start: Point, goal: Point, steps: int, *, l
     for k in range(steps):
         action = level0env.scripted_policy(obs, jax.random.key(k))
         action = action._replace(move_point=jnp.tile(jnp.asarray(goal, jnp.float32), (2, 1)))
+        if across:
+            action = action._replace(view_change=jnp.zeros((2, 2), jnp.float32))
         result = stepper(state, action)
         state, obs = result.state, result.observation
         positions.append(np.asarray(state.motors.position)[0, 0])
@@ -207,6 +217,26 @@ def move_to_area(env: Level1Env, area: int) -> Action:
 def run_level1(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
     """The learner of level 1's world walking from `start` to the area of `goal` under a `MOVE_TO` goal."""
     env = level1_env(source, start)
+    goto = move_to_area(env, nearest_area(source, goal))
+    positions, lost = [], []
+    for _ in range(steps):
+        env.step(goto)
+        positions.append(np.asarray(env.batch.positions)[0, 0].copy())
+        lost.append(100.0 - float(np.asarray(env.batch.state["health"])[0, 0]))
+    return Trace(np.asarray(positions), np.asarray(lost))
+
+
+def run_level1_across(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
+    """`run_level1` for a learner whose level 0 keeps its view (a view change of zero) at a right angle to the walk."""
+    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
+
+    def hold_view(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+        del params, own
+        return to_intents(order)._replace(view_change=jnp.zeros(2, jnp.float32)), carry
+
+    env = level1_env(source, start, hold_view)
+    heading = np.asarray(goal, np.float64)[:2] - np.asarray(start, np.float64)[:2]
+    env.batch.state["view"][0, 0] = (np.degrees(np.arctan2(heading[1], heading[0])) + 90.0, 0.0)
     goto = move_to_area(env, nearest_area(source, goal))
     positions, lost = [], []
     for _ in range(steps):

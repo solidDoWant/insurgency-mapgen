@@ -29,6 +29,10 @@ WALK_SPEED: Final = _player_speed("speed_walk")
 # Read for the gaits a level-1 order can ask for (`mapgen.sim.level0order`); no policy plays them yet.
 CROUCH_WALK_SPEED: Final = _player_speed("speed_crouch_walk")
 SPRINT_SPEED: Final = _player_speed("speed_sprint")
+# The fractions of the speed a player keeps along the view when it goes back, and across it when it goes sideways.
+# The game applies them to the move input after the stance's top speed has cut it (measured).
+BACK_MOVE_FRACTION: Final = _player_speed("frac_back_move")
+SIDE_MOVE_FRACTION: Final = _player_speed("frac_side_move")
 
 # Units per second for each gait an agent can have. Every policy plays ``run``.
 GAIT_SPEEDS: Final[dict[str, float]] = {"run": RUN_SPEED, "walk": WALK_SPEED, "crouch": CROUCH_RUN_SPEED}

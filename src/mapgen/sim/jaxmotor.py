@@ -67,6 +67,7 @@ from mapgen.sim.motorconstants import (
     STRAFE_SPEED_FACTOR,
     TRACK_HISTORY,
 )
+from mapgen.sim.movement import BACK_MOVE_FRACTION, SIDE_MOVE_FRACTION
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
@@ -542,6 +543,25 @@ def limit_speed(requested: Any, crouched: Any) -> jax.Array:
     return jnp.where(jnp.isnan(requested), default, jnp.minimum(jnp.maximum(requested, 0.0), cap))
 
 
+def view_relative_step(pos: Any, new: Any, yaw: Any) -> jax.Array:
+    """The point a walk from `pos` to `new` reaches when the bot looks along `yaw` (degrees).
+
+    The step has been cut to the stance's top speed already. Its part along the view is kept when it points
+    forward and scaled by `BACK_MOVE_FRACTION` when it points back; its part across the view is scaled by
+    `SIDE_MOVE_FRACTION`. Each axis has its own fraction, so a diagonal bends toward the view's axis. The height
+    of the step stays as it is.
+    """
+    rad = jnp.radians(yaw)
+    forward = jnp.stack([jnp.cos(rad), jnp.sin(rad)])
+    right = jnp.stack([jnp.sin(rad), -jnp.cos(rad)])
+    step = new[:2] - pos[:2]
+    along = jnp.dot(step, forward)
+    across = jnp.dot(step, right)
+    along = jnp.where(along < 0.0, along * BACK_MOVE_FRACTION, along)
+    scaled = forward * along + right * (across * SIDE_MOVE_FRACTION)
+    return jnp.concatenate([pos[:2] + scaled, new[2:]])
+
+
 def look_at(origin: Any, target: Any) -> tuple[jax.Array, jax.Array]:
     """The yaw and pitch, in degrees, from `origin` to `target`."""
     d = target - origin
@@ -744,6 +764,26 @@ def motor_step(  # noqa: PLR0915, PLR0917
     else:
         coasted = pos
     walked = jnp.where(has_goal, _toward(pos, goal, cap), coasted)
+    # Only a bot that owns its view (an aim target, or a view change it ordered) walks by the view: the motor does
+    # not turn the view of any other bot toward its path, so its view says nothing about where it goes.
+    owns_view = (intent.aim_at >= 0) & present[jnp.maximum(intent.aim_at, 0)]
+    owns_view = owns_view | intent.has_aim_point | (intent.primitive == PEEK) | (intent.primitive == STRAFE_SHOOT)
+    view_yaw = state.yaw
+    if intent.view_change is not None:
+        owns_view = jnp.bool_(True)
+        # The move is relative to the view after this tick's view change, as in a game command.
+        reach = jnp.linalg.norm((walked - pos)[:2])
+        turn_limit = view_limit(
+            jnp.where(intent.crouch, _CROUCH, 0),
+            reach > 0.0,
+            ~intent.crouch & (reach > SPRINT_ABOVE * dt),
+            state.turn_rate,
+            dt,
+        )
+        view_yaw = _wrap(
+            state.yaw + jnp.clip(jnp.asarray(intent.view_change, jnp.float32)[0], -turn_limit[0], turn_limit[0])
+        )
+    walked = jnp.where(owns_view, view_relative_step(pos, walked, view_yaw), walked)
     new = jnp.where(intent.primitive != NO_PRIMITIVE, _toward(pos, on_path, primitive_speed * dt), walked)
     # The barrier keeps the walk compiled as it is without a slide, so the positions stay byte-identical.
     new = jax.lax.optimization_barrier(new)  # type: ignore[no-untyped-call]
@@ -968,4 +1008,5 @@ __all__ = [
     "teacher_view_change",
     "to_world",
     "view_limit",
+    "view_relative_step",
 ]
