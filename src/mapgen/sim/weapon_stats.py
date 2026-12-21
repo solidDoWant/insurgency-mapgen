@@ -51,6 +51,7 @@ from mapgen.sim.bullet_damage import FULL_HEALTH, health_lost, health_lost_cells
 from mapgen.sim.guns import (
     GUNS,
     MEASURED,
+    MELEE_CLASS,
     RELOAD_UPGRADES,
     TABLE_FILE,
     TABLE_SHA256,
@@ -62,10 +63,10 @@ from mapgen.sim.guns import (
 
 SCHEMA_VERSION: Final = 2
 # The version of `LAYOUT` and `ARMOUR_LAYOUT`: a change of the names or their order raises it.
-LAYOUT_VERSION: Final = 4
+LAYOUT_VERSION: Final = 5
 
-# The firearm classes: the table holds only weapons of these classes (grenades, melee, explosives, the
-# healthkit and the defibrillator are not guns the simulator plays), and the class one-hot names each.
+# The weapon classes: the table holds only weapons of these classes (grenades, explosives, the healthkit and
+# the defibrillator are not weapons the simulator plays), and the class one-hot names each.
 CLASSES: Final = (
     "rifle_automatic_fire",
     "rifle_controlled_fire",
@@ -75,7 +76,10 @@ CLASSES: Final = (
     "shotgun",
     "pistol",
     "launcher",
+    MELEE_CLASS,
 )
+# The keys kept for a melee weapon only: a firearm's ``melee`` block (a bayonet) is not played.
+_MELEE_KEYS: Final = ("melee/meleerange", "melee/meleedamage", "melee/meleeweaponidletime")
 # Chest damage is sampled at these distances (units) against each armour class; head damage at HEAD_RANGES
 # without armour, because armour does not cover the head.
 DAMAGE_RANGES: Final = (10, 500, 1000, 2000, 4000, 8000)
@@ -187,7 +191,12 @@ CONTINUOUS: Final[tuple[tuple[str, str], ...]] = (
     # The rounds of a burst and the seconds after its last round (0 for a weapon with no burst mode).
     ("cycling_burst_count", "linear"),
     ("cycling_burst_delay", "linear"),
+    # A melee weapon's reach and the health one swing takes (0 for a firearm).
+    ("melee_range", "linear"),
+    ("melee_damage", "linear"),
 )
+# The values a melee weapon has. Its other continuous values are 0 in the vector and stay out of their ranges.
+_MELEE_VALUES: Final = ("fire_cycle", "melee_range", "melee_damage")
 _FLAGS: Final = ("fire_semi", "fire_full", "chamber", "drop_partial")
 # The mechanic descriptors: in the layout, 0 until the simulator plays the mechanic.
 DESCRIPTOR_BLOCKS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
@@ -342,12 +351,16 @@ def table(theater: theater_files.Theater) -> dict[str, Any]:
         weapon_class = _name(d, "weapon_class")
         if weapon_class not in CLASSES:
             continue
+        values = _keep(_flat(d), _MELEE_KEYS if weapon_class == MELEE_CLASS else _WEAPON_KEYS)
+        # A melee definition that lacks a swing value cannot be played.
+        if weapon_class == MELEE_CLASS and len(values) < len(_MELEE_KEYS):
+            continue
         weapons[d.name.lower()] = {
             "class": weapon_class,
             "type": _name(d, "weapon_type"),
             "ammo": _name(d, "ammo_clip/ammo_type"),
             "fire_modes": _fire_modes(d),
-            "values": _keep(_flat(d), _WEAPON_KEYS),
+            "values": values,
         }
     upgrades = {d.name.lower(): _upgrade(d) for d in _section(theater, "weapon_upgrades")}
     used = {w["ammo"] for w in weapons.values()} | {u["ammo_type_override"] for u in upgrades.values()}
@@ -505,6 +518,8 @@ def gun(doc: Mapping[str, Any], configured: Configured) -> Gun:
     filled in from `stand_in` by `mapgen.sim.kits.kit_guns`, then the upgrades' magazine and reload upgrades
     (`mapgen.sim.guns.with_upgrade`)."""
     weapon = configured.weapon
+    if configured.weapon_class == MELEE_CLASS:
+        return row(doc, weapon)
     source = stand_in(doc, weapon)
     sources = {weapon: source} if source != weapon else {}
     base = row(doc, weapon)
@@ -580,6 +595,9 @@ def raw_values(
     """The continuous values of the configured weapon before scaling, by `CONTINUOUS` name."""
     values = doc["weapons"][configured.weapon]["values"]
     played = gun(doc, configured)
+    if configured.weapon_class == MELEE_CLASS:
+        swing = _gun_values(played)
+        return {name: swing.get(name, 0.0) if name in _MELEE_VALUES else 0.0 for name, _ in CONTINUOUS}
     if _recoil_cache is not None and configured.weapon in _recoil_cache:
         recoil = _recoil_cache[configured.weapon]
     else:
@@ -615,6 +633,8 @@ def _gun_values(played: Gun) -> dict[str, float]:
         "rack": float(played.rack or 0.0),
         "cycling_burst_count": float(played.burst_rounds),
         "cycling_burst_delay": float(played.burst_delay),
+        "melee_range": float(played.melee_range or 0.0),
+        "melee_damage": float(played.melee_damage or 0.0),
     }
 
 
@@ -651,7 +671,8 @@ def scales(doc: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     cache: dict[str, dict[str, float]] = {}
     for configured in configurations(doc):
         for name, value in raw_values(doc, configured, cache).items():
-            seen[name].append(value)
+            if configured.weapon_class != MELEE_CLASS or name in _MELEE_VALUES:
+                seen[name].append(value)
     return {
         name: {"kind": kind, "lo": min(seen[name], default=0.0), "hi": max(seen[name], default=0.0)}
         for name, kind in CONTINUOUS
@@ -713,7 +734,8 @@ def vector(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) ->
         lost = _damage(doc, configured.ammo, "head", distance, None)
         out[f"damage_head_{distance}"] = min(lost, FULL_HEALTH) / FULL_HEALTH * 2 - 1
     for name, value in raw.items():
-        out[name] = _scaled(doc["scales"][name], value)
+        if configured.weapon_class != MELEE_CLASS or name in _MELEE_VALUES:
+            out[name] = _scaled(doc["scales"][name], value)
     modes = set(row["fire_modes"])
     out["projectile_pellets"] = pellet_descriptor(pellets_of(doc, configured.ammo))
     out["fire_semi"] = _flag("semi" in modes)

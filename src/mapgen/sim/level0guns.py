@@ -26,7 +26,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import TICK
-from mapgen.sim.guns import GUNS, Gun
+from mapgen.sim.guns import GUNS, Gun, stat_row
 from mapgen.sim.jaxguns import GunTables, gun_state, gun_tables, gun_tick, magazines_carried
 from mapgen.sim.launchers import load_table
 from mapgen.sim.level0order import DRAW_SECONDS
@@ -135,12 +135,21 @@ def launcher_recoil(table: Any, row: str) -> Any:
     )
 
 
+def melee_gun(weapon: str) -> Gun | None:
+    """The row of the melee weapon `weapon` of the stat table; None for any other weapon."""
+    try:
+        gun = stat_row(weapon)
+    except KeyError:
+        return None
+    return None if gun.melee_range is None else gun
+
+
 def learner_gun(weapon: str, override: Gun | None, launcher: str | None = None) -> Gun:
     """The learner's gun: the launcher of table row `launcher`, else `override`, else the weapon's row of `GUNS`.
     Raises ValueError for an unknown weapon or launcher or a gun with a value not measured yet."""
     if launcher is not None:
         return launcher_gun(launcher)
-    gun = override if override is not None else GUNS.get(weapon)
+    gun = override if override is not None else GUNS.get(weapon) or melee_gun(weapon)
     if gun is None:
         raise ValueError(f"unknown weapon {weapon!r}")
     missing = gun.missing()
@@ -259,6 +268,9 @@ def tick(
     the launcher is away nothing fires, no reload starts and a reload under way does not advance; the step that
     puts it away fires nothing either.
     Returns the new state and the rounds fired (a scalar)."""
+    if tables.melee is not None:
+        # A knife has no ammunition: it swings once each cycle and never runs dry.
+        unlimited = jnp.bool_(True)
     launcher = "out" in g
     if launcher:
         # The gun the state of `gun_tick` knows; the launcher keys ride along unchanged.

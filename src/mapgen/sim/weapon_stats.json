@@ -2366,7 +2366,7 @@
       "armour_stomach",
       "armour_head"
     ],
-    "version": 4,
+    "version": 5,
     "weapon": [
       "class_rifle_automatic_fire",
       "class_rifle_controlled_fire",
@@ -2376,6 +2376,7 @@
       "class_shotgun",
       "class_pistol",
       "class_launcher",
+      "class_melee",
       "damage_chest_none_10",
       "damage_chest_none_500",
       "damage_chest_none_1000",
@@ -2420,6 +2421,8 @@
       "rack",
       "cycling_burst_count",
       "cycling_burst_delay",
+      "melee_range",
+      "melee_damage",
       "fire_semi",
       "fire_full",
       "chamber",
@@ -2480,7 +2483,7 @@
       "lo": 0.0
     },
     "fire_cycle": {
-      "hi": 1.7677,
+      "hi": 2.0,
       "kind": "log1p",
       "lo": 0.048
     },
@@ -2488,6 +2491,16 @@
       "hi": 200.0,
       "kind": "log1p",
       "lo": 1.0
+    },
+    "melee_damage": {
+      "hi": 60.0,
+      "kind": "linear",
+      "lo": 0.0
+    },
+    "melee_range": {
+      "hi": 75.0,
+      "kind": "linear",
+      "lo": 0.0
     },
     "rack": {
       "hi": 4.7187,
@@ -7682,6 +7695,17 @@
         "rounds_per_minute": 600.0
       }
     },
+    "weapon_defib": {
+      "ammo": "invalid",
+      "class": "melee",
+      "fire_modes": [],
+      "type": "melee",
+      "values": {
+        "melee/meleedamage": 40.0,
+        "melee/meleerange": 75.0,
+        "melee/meleeweaponidletime": 2.0
+      }
+    },
     "weapon_doi2ins_m1897": {
       "ammo": "00buckshot",
       "class": "shotgun",
@@ -8279,6 +8303,17 @@
         "recoil/recoilcrouchfracbyweight/0": 0.75
       }
     },
+    "weapon_gurkha": {
+      "ammo": "invalid",
+      "class": "melee",
+      "fire_modes": [],
+      "type": "melee",
+      "values": {
+        "melee/meleedamage": 60.0,
+        "melee/meleerange": 75.0,
+        "melee/meleeweaponidletime": 2.0
+      }
+    },
     "weapon_hk417": {
       "ammo": "762x51_mag",
       "class": "rifle_controlled_fire",
@@ -8394,6 +8429,17 @@
         ],
         "recoil/recoilcrouchfracbyweight/0": 0.75,
         "rounds_per_minute": 800.0
+      }
+    },
+    "weapon_kabar": {
+      "ammo": "invalid",
+      "class": "melee",
+      "fire_modes": [],
+      "type": "melee",
+      "values": {
+        "melee/meleedamage": 60.0,
+        "melee/meleerange": 75.0,
+        "melee/meleeweaponidletime": 2.0
       }
     },
     "weapon_kar98": {

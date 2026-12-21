@@ -113,6 +113,9 @@ class GunTables(NamedTuple):
     no_interrupt: Any  # a fire press does not stop a round-by-round load
     has_semi: Any  # the weapon has a semi-automatic mode
     semi_only: Any  # semi is the weapon's only mode: it fires one round per press whatever the order says
+    # G x 2: each gun's melee reach and damage (0 for a firearm); None without a melee gun, so a batch of
+    # firearms compiles the bullet path only.
+    melee: Any = None
 
 
 def gun_tables(guns: Sequence[Gun]) -> GunTables:
@@ -161,12 +164,15 @@ def gun_tables(guns: Sequence[Gun]) -> GunTables:
         no_interrupt=jnp.asarray([g.no_interrupt for g in guns]),
         has_semi=jnp.asarray([g.has_semi for g in guns]),
         semi_only=jnp.asarray([g.semi_only for g in guns]),
+        melee=jnp.asarray([(g.melee_range or 0.0, g.melee_damage or 0.0) for g in guns], jnp.float32)
+        if any(g.melee_range is not None for g in guns)
+        else None,
     )
 
 
 def agent_tables(catalogue: GunTables, kit: Any) -> GunTables:
     """The tables of each agent's gun: the rows of `catalogue` its index in `kit` picks."""
-    return GunTables(*(field[kit] for field in catalogue))
+    return GunTables(*(None if field is None else field[kit] for field in catalogue))
 
 
 def cone_closeness(positions: Any, target: Any, reach: Any, spread_tan: Any) -> Any:
