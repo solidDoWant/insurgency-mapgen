@@ -125,6 +125,14 @@ def _shot_armoured(level: str) -> float:
     return _shot(level, "sec_light_armor", 0.0)
 
 
+def _hit_two_degrees_off(level: str) -> float:
+    """1 when a round 2 degrees to the side of the aim point at 400 units takes health, else 0. Level 0 without a hit
+    model tests a disc round the target; level 1 tests the target's silhouette."""
+    if level == "level0":
+        return world.disc_level0(2.0, world.SHOT_DISTANCE)
+    return float(_shot_at(level, "none", 2.0, world.SHOT_DISTANCE) > 0.0)
+
+
 def _shot_far(level: str) -> float:
     """The health a round on the chest takes from a target in light armour 3000 units away."""
     return _shot_at(level, "sec_light_armor", 0.0, 3000.0)
@@ -274,6 +282,7 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "shot_damage_no_armour": (_shot_bare, 0.01),
     "shot_damage_with_armour": (_shot_armoured, 0.01),
     "shot_damage_far": (_shot_far, 0.01),
+    "disc_hit_off_aim": (_hit_two_degrees_off, 0.0),
     "shot_damage_off_chest": (_shot_off_chest, 0.01),
     "shot_kills_from_full_health": (_shot_kills_from_full_health, 0.01),
     "fire_cycle": (_fire_cycle, 0.0),
@@ -304,7 +313,7 @@ GUN_RULES = (
     "ammo_count_after_reload",
 )
 # Level 2's bots have no lean: their skills give no lean order.
-NO_LEVEL_2 = (*GUN_RULES, "lean_shot_start_standing", "lean_shot_start_crouched")
+NO_LEVEL_2 = (*GUN_RULES, "disc_hit_off_aim", "lean_shot_start_standing", "lean_shot_start_crouched")
 
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
 NO_HITBOX_DAMAGE = "level 2 kills by a chance per round: no hitbox, no health taken by a shot"
@@ -313,6 +322,10 @@ DISAGREE: dict[tuple[str, Level], str] = {
     ("shot_damage_with_armour", "level2"): NO_HITBOX_DAMAGE,
     ("shot_damage_far", "level1"): "at 3000 units level 1 takes 39.6 health where level 0 takes 40",
     ("shot_damage_far", "level2"): NO_HITBOX_DAMAGE,
+    (
+        "disc_hit_off_aim",
+        "level1",
+    ): "level 0's hit disc is wider than level 1's silhouette: 2 degrees off hits at 400 units",
     ("shot_damage_off_chest", "level2"): NO_HITBOX_DAMAGE,
     ("shot_kills_from_full_health", "level2"): NO_HITBOX_DAMAGE,
 }

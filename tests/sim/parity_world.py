@@ -297,6 +297,14 @@ def shot_level0(armour: str, yaw_degrees: float = SHOT_YAW_DEGREES, distance: fl
     return float(landing_damage(model, yaw_degrees, 0.0, distance)[1])
 
 
+def disc_level0(yaw_degrees: float, distance: float) -> float:
+    """1.0 when a round `yaw_degrees` to the side of the aim point hits in level 0 with no hit model: the round
+    lands inside the disc that the hit box makes at `distance`."""
+    from mapgen.sim.jaxmotor import hit_box_offset  # noqa: PLC0415
+
+    return float(hit_box_offset(yaw_degrees, 0.0, distance) <= 1.0)
+
+
 def level1_engagement(env: Level1Env) -> Any:
     """The `JaxEngagement` hook of a level-1 world."""
     from mapgen.sim.jaxbatch import JaxEngagement  # noqa: PLC0415
