@@ -70,7 +70,7 @@ The rule needs two inputs for a wall. One is the **material** of the surface (`C
 `mapgen.sim.hullfield.walls_on_line` gives the walls on a line from a shooter to a target. For each wall it gives the material code, the distance to the entry and the thickness. It gives at most 4 walls. It also gives the distance where the bullet stops: the first wall of unknown material, or the fifth wall. No level calls it yet.
 
 - The cells set the accuracy. A wall thinner than a cell reads as at least 8 units thick.
-- Two materials that touch make one wall. It has the material at its entry. It is unknown if one part of it is unknown.
+- Two materials that touch make one wall. It has the material at its entry. If one part of it is unknown, the whole wall is unknown.
 
 ## One case for each rule, for an operator run
 
