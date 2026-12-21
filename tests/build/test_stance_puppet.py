@@ -279,7 +279,10 @@ def test_a_puppet_left_prone_taps_its_way_up_before_the_next_try() -> None:
     assert 'm_iCurrentStance") != 0 ? 6 : 1' in act
     first = act[act.index("if (g_measureStep == 6)") : act.index("if (g_measureStep == 1)")]
     assert "StanceGetUpInput(" in first
-    assert "STANCE_PRONE && !g_stanceTapDown" in first
+    # The only press is guarded by the same stop condition as the timed get-up, so no tap follows the one
+    # the game took while the current stance still reads prone during the rise.
+    assert first.count("buttons |=") == 1
+    assert re.search(r"if \(!StanceLeavingProne\(client\) && !g_stanceTapDown\)\s*\{\s*buttons \|= input;", first)
 
 
 def test_a_failed_stance_try_does_not_write_the_puppet_s_stance() -> None:

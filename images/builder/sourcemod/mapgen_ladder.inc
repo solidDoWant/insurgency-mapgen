@@ -716,8 +716,9 @@ void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
             MeasureFail(client, "stance");
             return;
         }
-        // A puppet the game has already crouched stands up by itself with the input released.
-        if (GetEntProp(client, Prop_Send, "m_iCurrentStance") == STANCE_PRONE && !g_stanceTapDown)
+        // No tap once the game took one: the current stance still reads prone during the rise, and prone is
+        // a toggle. A puppet the game has already crouched stands up by itself with the input released.
+        if (!StanceLeavingProne(client) && !g_stanceTapDown)
         {
             buttons |= input;
             g_stanceTapDown = true;
