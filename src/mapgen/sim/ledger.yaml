@@ -1289,7 +1289,7 @@ rows:
   - id: gun.bipod
     rule: "An order deploys a built-in bipod. The bot needs a ledge of the right height, or it lies prone. A deployed bipod changes recoil and sway."
     source: engine
-    value: "static read of `CINSWeapon::CanBipod` with the theater `bipod_height` 10, `bipod_length` 26, sway fractions 0.25 (radius) and 0.5 (speed) and the weapon's `RecoilBipodFracByWeight`. A move or a stance change folds it. A prone bot cannot move while it fires. Not modelled: the view limits (`bipod_yaw_limit`, `bipod_pitch_*`), view pitch and surface normal in the test, the lowered eye, the deploy time, bipod upgrades. The sway fraction is a function only: no round reads sway. `level1` plays it through a level 0. No level-1 head gives the order."
+    value: "static read of `CINSWeapon::CanBipod` with the theater `bipod_height` 10, `bipod_length` 26, sway fractions 0.25 (radius) and 0.5 (speed) and the weapon's `RecoilBipodFracByWeight`. A move, a stance change or a switch to the second gun folds it. A prone bot cannot move while it fires. Not modelled: the view limits (`bipod_yaw_limit`, `bipod_pitch_*`), view pitch and surface normal in the test, the lowered eye, the deploy time, bipod upgrades. The sway fraction is a function only: no round reads sway. `level1` plays it through a level 0. No level-1 head gives the order."
     implemented_at: [mapgen.sim.bipod.can_deploy]
     engine_check: tests/sim/test_bipod.py::test_a_bot_ordered_at_a_ledge_deploys_and_sways_less_only_at_the_right_height
     parity_case: unguarded

@@ -2613,6 +2613,9 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
             )
         )
     lowering: dict[str, Any] = {} if held.weapon_ready_at is None else {"wall_ahead": _wall_ahead(state, before)}
+    if before.bipod_stance is not None and applied.bipod is not None:
+        # Only a weapon with a bipod takes the order: going prone deploys with no test of the surface.
+        applied = applied._replace(bipod=applied.bipod & _recoil_table_of(state).has_bipod)
     if before.bipod_stance is not None:
         lowering["bipod_surface"] = _bipod_surface(state, before, applied.prone)
     model = _episode_hits(state)

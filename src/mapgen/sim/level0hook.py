@@ -752,6 +752,7 @@ class Level0Hook:
         present = core["alive"] & ~core["round_over"]
         keys = jax.random.split(key, p.shape[0])
         wall = self._wall_ahead(motors)
+        intents = self._bipod_in_hand(core, intents)
         surface = self._bipod_surface(motors, intents)
         moved = jax.vmap(
             lambda m, i, w, h, k, a, c, s: motor_step(
@@ -1082,6 +1083,16 @@ class Level0Hook:
         return intents._replace(
             slide=intents.slide & slides, slide_off=jnp.broadcast_to(~slides, jnp.shape(intents.slide))
         )
+
+    def _bipod_in_hand(self, core: State, intents: IntentArrays) -> IntentArrays:
+        """The intents with the bipod order only for a bot that holds a weapon with one: a learner whose own weapon
+        has a bipod, while its second gun is put away. A deployed bipod whose order this drops folds."""
+        if intents.bipod is None or self.recoil_tables is None:
+            return intents
+        held = jnp.zeros(intents.fire.shape, jnp.bool_).at[: self._learners].set(self.recoil_tables.has_bipod)
+        if "secondary_active" in core:
+            held = held & ~core["secondary_active"][self._players]
+        return intents._replace(bipod=jnp.asarray(intents.bipod, jnp.bool_) & held)
 
     def _bipod_surface(self, motors: MotorState, intents: IntentArrays) -> Any:
         """Whether each bot can deploy a bipod where it stands (`mapgen.sim.bipod.can_deploy`): only a learner with a

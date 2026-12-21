@@ -792,11 +792,12 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
 
     A peek holds its spot for `peek_hold` seconds (`PEEK_HOLD` when None).
 
-    A bipod order deploys where `bipod_surface` says the geometry allows it (`mapgen.sim.bipod.can_deploy`), and on
-    a prone bot that is going down. It stays until the order ends or the stance changes. A move folds it, unless the
-    bot is prone: a prone bot keeps it, and cannot move while it fires (`CINSWeapon::ShouldBeInBipod` and
-    `AllowPlayerMove` in the server library; the engine folds on the side, back, jump and use keys, and the simulator,
-    which has no keys, on any move). A standing or crouched bot deploys only when it does not move.
+    A caller gives a bipod order only to a bot that holds a weapon with a bipod. A bipod order deploys where
+    `bipod_surface` says the geometry allows it (`mapgen.sim.bipod.can_deploy`), and on a prone bot that is going down.
+    It stays until the order ends or the stance changes. A move folds it, unless the bot is prone: a prone bot keeps
+    it, and cannot move while it fires (`CINSWeapon::ShouldBeInBipod` and `AllowPlayerMove` in the server library; the
+    engine folds on the side, back, jump and use keys, and the simulator, which has no keys, on any move). A standing
+    or crouched bot deploys only when it does not move.
 
     With a `hits` model, the state's `landing` holds the hit group and damage of the round of the step.
 
@@ -856,7 +857,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     has_goal = intent.has_move_point | ((intent.move_to >= 0) & has_walk_to)
     bipod_stance, pinned = state.bipod_stance, jnp.bool_(False)
     if bipod_stance is not None:
-        moves = (intent.primitive != NO_PRIMITIVE) | (has_goal & jnp.any(jnp.abs(goal - pos) > SLACK))
+        # A bot walks on the ground, so a move point above or below its feet takes it nowhere.
+        moves = (intent.primitive != NO_PRIMITIVE) | (has_goal & jnp.any(jnp.abs(goal - pos)[:2] > SLACK))
         bipod_stance, pinned = _next_bipod(
             bipod_stance, intent, ordered_stance, moves=moves, changing=stance_held, surface=bipod_surface
         )
@@ -917,6 +919,10 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     slide_ends = jnp.where(starts, now + SLIDE_SECONDS, state.slide_ends)
     slid = slide_origin + jnp.concatenate([state.heading, jnp.zeros(1)]) * slide_distance(now + dt - slide_since)
     new = jnp.where(sliding, slid, new)
+    if state.bipod_stance is not None:
+        # Whatever would carry it (a walk, a primitive, a slide, its weight), a pinned bot stays.
+        new = jnp.where(pinned, pos, new)
+        ground_speed = None if ground_speed is None else jnp.where(pinned, 0.0, ground_speed)
     step_length = jnp.linalg.norm((new - pos)[:2])
     sprinting = ~sliding & ~intent.crouch & ~prone & (step_length > SPRINT_ABOVE * dt)
     sprint_time = jnp.where(sprinting, state.sprint_time + dt, 0.0)
