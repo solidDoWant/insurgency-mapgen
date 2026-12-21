@@ -159,12 +159,27 @@ def needs_ci_tests(changed: list[str], added: list[str]) -> bool:
     )
 
 
-def run(cmd: list[str]) -> tuple[bool, str]:
+def run_code(cmd: list[str]) -> tuple[int, str]:
+    """(exit code, output) of `cmd`; exit code -1 when it cannot start."""
     try:
         done = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
     except OSError as error:
-        return False, f"cannot run {cmd[0]}: {error}"
-    return done.returncode == 0, (done.stdout + done.stderr).strip()
+        return -1, f"cannot run {cmd[0]}: {error}"
+    return done.returncode, (done.stdout + done.stderr).strip()
+
+
+def run(cmd: list[str]) -> tuple[bool, str]:
+    code, out = run_code(cmd)
+    return code == 0, out
+
+
+# pytest exits 5 when it collects nothing: corpus tests are deselected by default, so a branch that changes only
+# corpus tests runs none here.
+PYTEST_NO_TESTS_COLLECTED = 5
+
+
+def pytest_run_ok(code: int) -> bool:
+    return code in (0, PYTEST_NO_TESTS_COLLECTED)
 
 
 def docs_style_check(changed: list[str], root: Path = ROOT) -> tuple[bool, str]:
@@ -219,9 +234,8 @@ def main(argv: list[str]) -> int:
         results.append(("ruff check and format on changed files", True, "no Python files changed"))
 
     if tests:
-        ok, out = run(["./scripts/agents/pytest-capped.sh", *tests, "-q"])
-        # Corpus tests are deselected by default, so a branch that only changes them collects nothing (exit 5).
-        ok = ok or ("deselected" in out and not any(word in out for word in ("passed", "failed", "error")))
+        code, out = run_code(["./scripts/agents/pytest-capped.sh", *tests, "-q"])
+        ok = pytest_run_ok(code)
         results.append((f"changed test files ({len(tests)})", ok, "" if ok else out[-600:]))
     else:
         results.append(("changed test files", True, "none to run"))
