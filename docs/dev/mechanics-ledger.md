@@ -133,7 +133,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `w57.suppression_from_blasts` | Explosions, flashbangs and passing rockets raise suppression. Suppression changes bot aim. | measured | a blast raises the suppression of each player it reaches by 100, with a hold time of 0. The theater's resistance does not apply (static read, `suppression.blast.*` in `static_reads`). A blast suppresses each agent that the area blast table reaches. A passing rocket adds none beyond its blast. | `mapgen.sim.jaxsuppression.step` | tests/sim/test_blast_suppression.py::test_a_blast_has_no_hold_so_the_level_falls_at_once | none | `level1` | #4034 |
 | `w58.suppression_sway` | Suppression widens a player's sway by its stance. | measured | standing angle measured, crouch fraction from the theater, prone 0.2 from the design. No round reads the sway. The screen effect is not modelled. | `mapgen.sim.jaxsuppression.sway_degrees` | tests/sim/test_suppression.py::test_the_sway_radius_at_a_held_level_matches_the_engine_s_sway_angle | none | `level1` | #3921 |
 | `w59.drop_on_death` | A dead player's held gun, with its loaded clip, and its grenades become items at its death position. | measured | engine measurements. Items do not move after the drop. | `mapgen.sim.jaxdrops.drop_on_death` | none | unguarded | `level1`, `level2` | #3921 |
-| `w60.pickup_search` | A pickup finds an item by the game's use search: the view ray (96 units) hits its box, or it is within 74 units and 0.82 of the view. | model_choice | measured, fits all 54 aim cells. The near range and the box size are fitted, not read. | `mapgen.sim.jaxdrops.use_pick` | none | unguarded | `level0`, `level1`, `level2` | #50: signed as a model choice |
+| `w60.pickup_search` | A pickup finds an item by the game's use search: the view ray (96 units) hits its box, or it is within 74 units and 0.82 of the view. | model_choice | measured, fits all 54 aim cells. The near range and the box size are fitted, not read. | `mapgen.sim.jaxdrops.use_pick` | none | pickup_search | `level0`, `level1`, `level2` | #50: signed as a model choice |
 | `w61.pickup_rule` | A firearm pickup puts the item's gun in hand and drops the held one. The agent has only the rounds in the item. It takes 0.0312 s, stops a reload and blocks fire. A grenade pickup adds one grenade. | measured | measured. Ammo boxes and ammo-only pickups are not simulated. | `mapgen.sim.jaxdrops.pickup_tick` | tests/sim/test_engine_value_checks.py::test_a_firearm_pickup_swaps_the_guns_and_keeps_the_clips | unguarded | `level1`, `level2` | #3921 |
 | `w62.item_limit` | Items never leave the world. A drop with no free slot is lost. | model_choice | capacity at least 20. The measurement gives only lower bounds: an item stayed over 120 s and 20 drops all stayed. | `mapgen.sim.jaxdrops.MIN_ITEM_LIMIT` | none | unguarded | `level1`, `level2` | #50: signed as a model choice |
 | `w63.ordered_pickup` | In level 0 a bot picks up an item once its order asks for it. The item must be free, the time inside the search limit and the use search must find it. Nothing enters its inventory. | model_choice | search limit 10 s. Items that move after a drop wait behind `drop_settle`, which is off. | `mapgen.sim.level0env.step` | none | none | `level0` | #50: signed as a model choice |
@@ -184,7 +184,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Shared rules with no parity case
 
-31 rules that more than one level plays have no guard case:
+30 rules that more than one level plays have no guard case:
 
 - `sight.fog`
 - `door.blocks`
@@ -213,7 +213,6 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 - `w48.blast_damage`
 - `w56.cache_by_explosive`
 - `w59.drop_on_death`
-- `w60.pickup_search`
 - `w61.pickup_rule`
 - `w62.item_limit`
 - `w65.class_kits`

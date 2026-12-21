@@ -1139,7 +1139,7 @@ rows:
     value: "measured, fits all 54 aim cells. The near range and the box size are fitted, not read."
     implemented_at: [mapgen.sim.jaxdrops.use_pick]
     engine_check: none
-    parity_case: unguarded
+    parity_case: pickup_search
     used_by: [level0, level1, level2]
     owner: "#50: signed as a model choice"
   - id: w61.pickup_rule
