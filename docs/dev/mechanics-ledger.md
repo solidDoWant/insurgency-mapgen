@@ -65,7 +65,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `latency.order` | An order of level 1 reaches level 0 after a delay. | placeholder | 0.0625 s, which is four ticks of the 64 Hz server. The files give the tick and command rates, not the delay. It stays a placeholder. | `mapgen.sim.level1env.Level1Env` | none | none | `level1` | #4026 |
 | `perception.hit_flash` | A player that is hit sees a full-screen colour flash. It starts within 40 ms, fades in about 0.5 s and is the same size for 5 to 50 damage. | measured | 40 ms start, 0.5 s fade. The level-1 curriculum page still says this line is pending. | `mapgen.sim.settings.HealthNoise` | none | none | `level1` | #3953 |
 | `perception.hit_marks` | Radial damage markers last a time, and the attack waypoint lasts longer. | measured | markers 15 s, attack waypoint 10 s | none | none | none | `level1` | #3921 |
-| `perception.own_health_bit` | A bot's own health is one bit, at every level: unhurt (100) or hurt (below 100). Exact health is never an input. | model_choice | Unhurt reads 100 (level 0: 1). Hurt reads 50 (level 0: 0.5). Dead reads 0. The model learns anything finer from the hits it sees. The medic plugin cues are not built. | `mapgen.sim.healthbit.health_bit` | none | unguarded | `level0`, `level1`, `level2` | #4055 |
+| `perception.own_health_bit` | A bot's own health is one bit, at every level: unhurt (100) or hurt (below 100). Exact health is never an input. | model_choice | Unhurt reads 100 (level 0: 1). Hurt reads 50 (level 0: 0.5). Dead reads 0. The model learns anything finer from the hits it sees. The medic plugin cues are not built. | `mapgen.sim.healthbit.health_bit` | none | own_health_one_point_hurt | `level0`, `level1`, `level2` | #4055 |
 | `sound.callout_ranges` | A teammate's callout carries by voice or by radio, and an enemy can hear a voice. | placeholder | Operator report. A friendly voice carries 1,300 units, at 0.8 volume with no line of sight. Radio carries 6,000 units. An enemy hears 550 units, at 0.1 volume with no line of sight. Bots relay by radio at 1,500 units. None of this is played yet. The knobs `team.callout_chance`, `team.callout_delay` and `team.callout_jitter` stay placeholders. No source exists yet. The human traces hold no callout events. The delay is a person's reaction plus the speech. | `mapgen.sim.skillknobs.TeamSkills` | none | none | `level1` | #4055 |
 | `perception.low_health` | A low-health cue is not shown, because none is measured. | not_modelled | no cue. The measurement is in the issue on the low-health cue. | `mapgen.sim.settings.HealthNoise` | none | none | `level1` | #3368, #4026 |
 | `perception.team_channels` | A player learns of teammates only through channels, each with its own refresh, delay and noise. | placeholder | values in `CHANNELS`. The knobs `team.mark_noise` (the noise on a marked position, default `position_sigma`) and `team.callout_delay` (default `sighting_delay`) change them per run. The owner session will measure both. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. Method: a server plugin logs `player_hurt` with the hitgroup. A second client tests `mp_friendlyfire`. Audio goes through a PulseAudio null sink. First re-apply the client pod from `spikes/k8s/client-pod.yaml`. | `mapgen.sim.teamchannels.CHANNELS` | none | none | `level1` | #4026 |
@@ -181,11 +181,10 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Shared rules with no parity case
 
-20 rules that more than one level plays have no guard case:
+19 rules that more than one level plays have no guard case:
 
 - `collision.glass`
 - `settings.ranges`
-- `perception.own_health_bit`
 - `w5.spread_cone`
 - `w17.racking`
 - `w18.weapon_switch`

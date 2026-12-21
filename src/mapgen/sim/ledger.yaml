@@ -527,7 +527,7 @@ rows:
     value: "Unhurt reads 100 (level 0: 1). Hurt reads 50 (level 0: 0.5). Dead reads 0. The model learns anything finer from the hits it sees. The medic plugin cues are not built."
     implemented_at: [mapgen.sim.healthbit.health_bit]
     engine_check: none
-    parity_case: unguarded
+    parity_case: own_health_one_point_hurt
     used_by: [level0, level1, level2]
     owner: "#4055"
   - id: sound.callout_ranges

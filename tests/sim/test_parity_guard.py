@@ -289,6 +289,12 @@ def _obscured(kind: str, level: str) -> float:
     return look[level](source, kind)
 
 
+def _own_health(health: float, level: str) -> float:
+    """The bot's own health as its observation reads it, after it took `100 - health` damage."""
+    read = {"level0": world.health_reading_level0, "level1": world.health_reading_level1}
+    return (read.get(level) or world.health_reading_level2)(health)
+
+
 def _pickup_search(level: str) -> float:
     """Which of the items around a bot that looks along +x its use takes, one bit for each place."""
     found = world.pickup_level0 if level == "level0" else world.pickup_level1
@@ -328,6 +334,9 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
     "sight": (_sight, 0.0),
+    "own_health_unhurt": (functools.partial(_own_health, 100.0), 0.0),
+    "own_health_one_point_hurt": (functools.partial(_own_health, 99.0), 0.0),
+    "own_health_nearly_dead": (functools.partial(_own_health, 1.0), 0.0),
     "sight_through_smoke": (functools.partial(_obscured, "smoke"), 0.0),
     "sight_through_fire": (functools.partial(_obscured, "fire"), 0.0),
     "sight_fog_at_range": (functools.partial(_obscured, "fog"), 0.0),
