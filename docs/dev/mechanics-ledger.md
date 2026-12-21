@@ -96,7 +96,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `w24.aimed_zoom` | A player with sights up sees farther, so its kill-rate half distance is larger. | theater | theater zoom factor. Only the calibration path passes it. Level 0 does not model it. | `mapgen.sim.aimed_zoom.zoom_factor` | none | none | `level1` | #3921 |
 | `w25.optics` | An optic changes how well a player sees at range. | placeholder | carried as a name per agent and has no effect on any result. | `mapgen.sim.jaxbatch.JaxBatch` | none | none | `level1` | #4033 |
 | `w26.bullet_origin` | A round leaves from the eye at the stance height, or from the lean offset for a leaning shooter. | measured | measured in the engine. | `mapgen.sim.jaxmotor.lean_shot_offset` | none | lean_shot_start_standing | `level0`, `level1` | #3921 |
-| `w27.hit_silhouette` | With a hit model, view, aim error, recoil punch and spread must land on a cell of the target's hit-group silhouette for a hit. The same cell sets the damage. | model_choice | level 0 only. Level 1 uses the bullet model (normal spread, no recoil punch). | `mapgen.sim.jaxmotor.landing_damage`, `mapgen.sim.jaxbullets.BulletHits` | none | unguarded | `level0`, `level1` | #3928 |
+| `w27.hit_silhouette` | With a hit model, view, aim error, recoil punch and spread must land on a cell of the target's hit-group silhouette for a hit. The same cell sets the damage. | model_choice | level 0 only. Level 1 uses the bullet model (normal spread, no recoil punch). | `mapgen.sim.jaxmotor.landing_damage`, `mapgen.sim.jaxbullets.BulletHits` | none | shot_damage_off_chest | `level0`, `level1` | #3928 |
 | `w28.hit_disc` | Without a hit model, a round hits with an aim offset inside a disc at the target's distance. | model_choice | the switch `target_health` is off. The disc size is unverified. It differs from the silhouette by design. | `mapgen.sim.jaxmotor.hit_box_offset`, `mapgen.sim.jaxbullets.BulletHits` | none | unguarded | `level0`, `level1` | #3928 |
 | `w29.hit_accounting` | A hit is a round fired with the target in sight. The target's health falls by the damage of the landing cell, and the reward pays health removed over 100. | model_choice | level 0 only. | `mapgen.sim.level0env.step` | none | none | `level0` | #50: signed as a model choice |
 | `w30.kill_rate` | Level 2 without `guns` kills by a chance per round. So does level 1 without a level 0 hook. The chance depends on distance, stance and weapon class. There is no hitbox and no health taken by a shot. | model_choice | rate = base x stance factors / (1 + (d / half distance)^2). Base rates rifle 0.9, smg 0.8, shotgun 1.2, sniper 0.6. Half distances 1200, 700, 350 and 3000 units. Reaction 0.3 s. All are for calibration to fit. | `mapgen.sim.settings.EngagementParams`, `mapgen.sim.jaxmotor.landing_damage` | none | unguarded | `level1`, `level2` | #3928, #50: signed as a model choice |
@@ -104,10 +104,10 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `w32.aim_error` | A shot has an aim error whose size grows with distance, in yaw and pitch. | model_choice | one set of functions shared by level 0 and the bullet model. The source of the curve is unchecked. | `mapgen.sim.jaxmotor.aim_spread_at` | none | unguarded | `level0`, `level1` | #2995 |
 | `w33.damage_by_hit_group` | A round's damage is the weapon's damage curve at the distance times the factor of the hit group. Level 0 rounds it. | theater | theater damage curves and hit-group factors from `weapon_stats.json`. | `mapgen.sim.bullet_hits.round_damage` | none | shot_damage_no_armour | `level0`, `level1` | #3921 |
 | `w34.shotgun_pellets` | A shotgun shot is several pellets, each with its own spread. The damage is the sum of the pellets that land. | theater | level 0 uses the theater pellet count. The batch scales by `MEASURED_PELLETS`, which holds one weapon (12 for the m590). | `mapgen.sim.level0recoil.pellets_off`, `mapgen.sim.jaxguns.stray_chances` | none | unguarded | `level0`, `level1` | #3928 |
-| `w35.health` | A player has 100 health at spawn. Damage lowers it. At 0 it dies. It never regenerates, and a resupply restores it. | engine | 100. Three constants of the same value. | `mapgen.sim.bullet_damage.FULL_HEALTH` | none | unguarded | `level0`, `level1`, `level2` | #3921 |
+| `w35.health` | A player has 100 health at spawn. Damage lowers it. At 0 it dies. It never regenerates, and a resupply restores it. | engine | 100. Three constants of the same value. | `mapgen.sim.bullet_damage.FULL_HEALTH` | none | shot_kills_from_full_health | `level0`, `level1`, `level2` | #3921 |
 | `w36.armour` | A hit does the damage times the armour factor of the hit group. | theater | light: chest 0.4, stomach 0.4, other groups 1. Heavy: chest 0.1, stomach 0.1. Level 2 has no armour. The calibration path uses the mean (light 0.8286, heavy 0.7429). | `mapgen.sim.jaxmotor.hit_model`, `mapgen.sim.jaxbullets.BulletHits` | none | shot_damage_with_armour | `level0`, `level1` | #3928 |
 | `w37.penetration` | A round goes through thin walls and bodies and loses damage. | engine | bodies only, level 1 bullet model: a round along a line hits every opponent on it, nearest first. Each hit takes the ammo penetration power at its distance minus the penetration value P. At 0 or less the round stops. Damage is scaled by the ammo penetration-damage curve read at P. A body adds its cost 35 (TUG 3.9) times its thickness 16 (an assumed width) to P. Level 0 has one opposing body, so a round has nothing behind it. `mapgen.sim.wall_penetration` plays the wall rule for a list of surfaces. Level 0 and level 1 do not call it yet. So a wall stops every round there (walls: #4058). Rule: the bullet-penetration page of the developer docs. | `mapgen.sim.bullet_pierce.chain_factors` | none | unguarded | `level0`, `level1` | #4045: bodies #4057, walls #4058, and the thickness and the stock cost wait for #4066 |
-| `w38.damage_falloff` | Damage falls with distance. The `maxrange` key can stop a bullet. | placeholder | level 0 and the bullet model read the damage curve. The kill-rate model uses 1 / (1 + (d / half)^2). `maxrange` is not measured and the cutoff is infinite. | `mapgen.sim.bullet_damage.curve_damage`, `mapgen.sim.jaxbatch.JaxBatch` | none | unguarded | `level0`, `level1`, `level2` | #4024, #3928 |
+| `w38.damage_falloff` | Damage falls with distance. The `maxrange` key can stop a bullet. | placeholder | level 0 and the bullet model read the damage curve. The kill-rate model uses 1 / (1 + (d / half)^2). `maxrange` is not measured and the cutoff is infinite. | `mapgen.sim.bullet_damage.curve_damage`, `mapgen.sim.jaxbatch.JaxBatch` | none | shot_damage_far | `level0`, `level1`, `level2` | #4024, #3928 |
 | `w39.bullet_friendly_fire` | A round that hits a teammate hurts it. | not_modelled | the factor is 0 for every gun. Explosives and fire do hurt teammates. What the game does for bullets is unverified. | `mapgen.sim.jaxguns.stray_chances` | none | none | `level1` | #4045: bodies #4057, walls #4058 |
 | `w40.target_shoots_back` | In the level 0 aim stage the target has an unlimited gun that never reloads. Its round lands on an exposed learner. | model_choice | damage capped by the learner's health. | `mapgen.sim.level0env.step` | none | none | `level0` | #50: signed as a model choice |
 | `w41.weapon_draw_noise` | Each drawn weapon's damage curve and continuous values scale by a factor between 0.9 and 1.1. This is training noise, not a game rule. | model_choice | uniform 0.9 to 1.1. | `mapgen.sim.level0draw.apply_factors` | none | none | `level0` | #50: signed as a model choice |
@@ -184,7 +184,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Shared rules with no parity case
 
-30 rules that more than one level plays have no guard case:
+27 rules that more than one level plays have no guard case:
 
 - `sight.fog`
 - `door.blocks`
@@ -197,14 +197,11 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 - `w5.spread_cone`
 - `w17.racking`
 - `w18.weapon_switch`
-- `w27.hit_silhouette`
 - `w28.hit_disc`
 - `w30.kill_rate`
 - `w32.aim_error`
 - `w34.shotgun_pellets`
-- `w35.health`
 - `w37.penetration`
-- `w38.damage_falloff`
 - `w43.explosive_counts`
 - `w44.throw_area_level`
 - `w45.throw_flight`
@@ -221,5 +218,9 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 The `DISAGREE` entries of the parity guard: a level that plays a rule differently from level 0.
 
+- `shot_damage_far`, level1: at 3000 units level 1 takes 39.6 health where level 0 takes 40
+- `shot_damage_far`, level2: level 2 kills by a chance per round: no hitbox, no health taken by a shot
 - `shot_damage_no_armour`, level2: level 2 kills by a chance per round: no hitbox, no health taken by a shot
+- `shot_damage_off_chest`, level2: level 2 kills by a chance per round: no hitbox, no health taken by a shot
 - `shot_damage_with_armour`, level2: level 2 kills by a chance per round: no hitbox, no health taken by a shot
+- `shot_kills_from_full_health`, level2: level 2 kills by a chance per round: no hitbox, no health taken by a shot
