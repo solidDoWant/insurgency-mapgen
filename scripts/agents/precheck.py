@@ -220,6 +220,8 @@ def main(argv: list[str]) -> int:
 
     if tests:
         ok, out = run(["./scripts/agents/pytest-capped.sh", *tests, "-q"])
+        # Corpus tests are deselected by default, so a branch that only changes them collects nothing (exit 5).
+        ok = ok or ("deselected" in out and not any(word in out for word in ("passed", "failed", "error")))
         results.append((f"changed test files ({len(tests)})", ok, "" if ok else out[-600:]))
     else:
         results.append(("changed test files", True, "none to run"))
