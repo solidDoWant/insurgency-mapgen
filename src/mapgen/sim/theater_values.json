@@ -1866,7 +1866,10 @@
       "key": "stamina/land_viewpunch_basepitch",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "file": "base_player.theater",
+        "key": "player_settings/stamina/land_viewpunch_basepitch",
+        "state": "set",
+        "value": 0.75
       },
       "tug": {
         "file": "theater_tug_39_base_player.theater",
@@ -1880,7 +1883,10 @@
       "key": "stamina/land_viewpunch_freeaim",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "file": "base_player.theater",
+        "key": "player_settings/stamina/land_viewpunch_freeaim",
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_base_player.theater",
@@ -1894,7 +1900,10 @@
       "key": "stamina/land_viewpunch_jumppitch",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "file": "base_player.theater",
+        "key": "player_settings/stamina/land_viewpunch_jumppitch",
+        "state": "set",
+        "value": 0.05
       },
       "tug": {
         "file": "theater_tug_39_base_player.theater",
@@ -1908,7 +1917,10 @@
       "key": "stamina/land_viewpunch_landpitch",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "file": "base_player.theater",
+        "key": "player_settings/stamina/land_viewpunch_landpitch",
+        "state": "set",
+        "value": 0.01
       },
       "tug": {
         "file": "theater_tug_39_base_player.theater",
@@ -1922,7 +1934,10 @@
       "key": "stamina/land_viewpunch_maxangle",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "file": "base_player.theater",
+        "key": "player_settings/stamina/land_viewpunch_maxangle",
+        "state": "set",
+        "value": 50
       },
       "tug": {
         "file": "theater_tug_39_base_player.theater",
@@ -1936,7 +1951,10 @@
       "key": "stamina/land_viewpunch_minvel",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "file": "base_player.theater",
+        "key": "player_settings/stamina/land_viewpunch_minvel",
+        "state": "set",
+        "value": 150
       },
       "tug": {
         "file": "theater_tug_39_base_player.theater",
@@ -1950,7 +1968,10 @@
       "key": "stamina/land_viewpunch_viewkick",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "file": "base_player.theater",
+        "key": "player_settings/stamina/land_viewpunch_viewkick",
+        "state": "set",
+        "value": 1
       },
       "tug": {
         "file": "theater_tug_39_base_player.theater",
@@ -1964,7 +1985,10 @@
       "key": "stamina/stamina_dmg_take",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "file": "base_player.theater",
+        "key": "player_settings/stamina/stamina_dmg_take",
+        "state": "set",
+        "value": 0.25
       },
       "tug": {
         "file": "theater_tug_39_base_player.theater",
@@ -1978,7 +2002,10 @@
       "key": "stamina/stamina_jump_take",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "file": "base_player.theater",
+        "key": "player_settings/stamina/stamina_jump_take",
+        "state": "set",
+        "value": 15
       },
       "tug": {
         "file": "theater_tug_39_base_player.theater",
@@ -1992,7 +2019,10 @@
       "key": "stamina/stamina_regain",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "file": "base_player.theater",
+        "key": "player_settings/stamina/stamina_regain",
+        "state": "set",
+        "value": 2.5
       },
       "tug": {
         "file": "theater_tug_39_base_player.theater",
@@ -2006,7 +2036,10 @@
       "key": "stamina/stamina_sprint_take",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "file": "base_player.theater",
+        "key": "player_settings/stamina/stamina_sprint_take",
+        "state": "set",
+        "value": 2.5
       },
       "tug": {
         "file": "theater_tug_39_base_player.theater",
@@ -2020,7 +2053,10 @@
       "key": "stamina/staminamaxbyweight/60",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "file": "base_player.theater",
+        "key": "player_settings/stamina/staminamaxbyweight/60",
+        "state": "set",
+        "value": 120
       },
       "tug": {
         "file": "theater_tug_39_base_player.theater",
@@ -2034,7 +2070,10 @@
       "key": "stamina/staminamaxbyweight/640",
       "section": "player",
       "stock": {
-        "state": "not_read"
+        "file": "base_player.theater",
+        "key": "player_settings/stamina/staminamaxbyweight/640",
+        "state": "set",
+        "value": 40
       },
       "tug": {
         "file": "theater_tug_39_base_player.theater",
