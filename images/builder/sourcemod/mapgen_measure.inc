@@ -1523,6 +1523,15 @@ void MeasureFail(int client, const char[] reason)
             GetEntProp(client, Prop_Send, "m_iCurrentStance"), MeasureDesiredStance(client));
     }
     LogToGame("mapgen_puppet measure_failed uid=%d kind=%d weapon=%s active=%s reason=%s%s", GetClientUserId(client), kind, g_tryWeapon[g_measureTry], held, reason, extra);
+    // A stance try that fails leaves a standing puppet (after its reason is logged), so the next try does not start prone.
+    if (StanceKind(g_tryKind[g_measureTry]) && GetEntProp(client, Prop_Send, "m_iCurrentStance") != 0)
+    {
+        SetEntProp(client, Prop_Send, "m_iCurrentStance", 0);
+        if (HasEntProp(client, Prop_Send, "m_iDesiredStance"))
+        {
+            SetEntProp(client, Prop_Send, "m_iDesiredStance", -1);
+        }
+    }
     g_stepFailed++;
     if (g_stepReason[0] == '\0')
     {
