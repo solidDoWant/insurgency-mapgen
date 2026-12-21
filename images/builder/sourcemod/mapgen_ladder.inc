@@ -524,7 +524,8 @@ void GapAct(int client, int &buttons, float vel[3], float now, const float origi
 // the weapon given and drawn as the reload tries get theirs. A try settles standing with crouch released,
 // then presses crouch and holds it until the eye height (the eye's z above the origin, the player's view
 // offset) has not changed for MEASURE_STANCE_QUIET seconds after its first change, then lets go of crouch and waits the same way.
-// Each change logs a stance_ticks line: the game ticks from the press (or the release) until the last
+// Each command of a change logs a stance_eye line (the ticks since the press and the eye height). Each change
+// logs a stance_ticks line: the game ticks from the press (or the release) until the last
 // command that saw the eye height change, and the eye height at the press and at the end. A change that
 // does not settle within MEASURE_STANCE_HOLD seconds is logged with settled=0. A try whose puppet is not
 // standing when it starts fails with "stance". The prone tries (MEASURE_STANCE_TRIES each, from standing
@@ -557,6 +558,9 @@ float g_stanceChangeAt = 0.0;
 // Whether the eye height changed since the press or release: the quiet timer starts at the first change,
 // because the game can take longer than the quiet time to start moving the eye.
 bool g_stanceMoved = false;
+// The change the stance_eye lines belong to.
+char g_stanceFrom[16];
+char g_stanceTo[16];
 
 bool StanceKind(int kind)
 {
@@ -595,8 +599,17 @@ float StanceEyeHeight(int client)
     return eye[2] - origin[2];
 }
 
-void StanceStart(int client, float now)
+// Logs the eye height of one command of the running change, with the ticks since its press.
+void StanceLogEye(const char[] map, int uid, float z)
 {
+    LogToGame("mapgen_puppet stance_eye map=%s uid=%d weapon=%s from=%s to=%s tick=%d z=%.2f",
+        map, uid, g_tryWeapon[g_measureTry], g_stanceFrom, g_stanceTo, GetGameTickCount() - g_stancePressTick, z);
+}
+
+void StanceStart(int client, float now, const char[] from, const char[] to)
+{
+    strcopy(g_stanceFrom, sizeof(g_stanceFrom), from);
+    strcopy(g_stanceTo, sizeof(g_stanceTo), to);
     g_stanceStartZ = StanceEyeHeight(client);
     g_stanceLastZ = g_stanceStartZ;
     g_stancePressTick = GetGameTickCount();
@@ -607,9 +620,10 @@ void StanceStart(int client, float now)
 }
 
 // Follows the eye height of the running change; true once it settled or ran out of time.
-bool StanceWatch(int client, float now)
+bool StanceWatch(int client, float now, const char[] map, int uid)
 {
     float z = StanceEyeHeight(client);
+    StanceLogEye(map, uid, z);
     // A command sees the state the commands before it left, so the change seen here happened by this tick.
     if (z != g_stanceLastZ)
     {
@@ -669,7 +683,7 @@ void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
         {
             return;
         }
-        StanceStart(client, now);
+        StanceStart(client, now, "stand", proneVariant == MEASURE_STANCE_PRONE_FROM_STAND ? "prone" : "crouch");
         if (proneVariant == MEASURE_STANCE_PRONE_FROM_STAND)
         {
             g_measureStep = 4;
@@ -683,26 +697,26 @@ void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
     if (g_measureStep == 2)
     {
         // The command that ends the crouch is the first with crouch released.
-        if (!StanceWatch(client, now))
+        if (!StanceWatch(client, now, map, uid))
         {
             buttons |= INS_DUCK;
             return;
         }
         if (proneVariant == MEASURE_STANCE_PRONE_FROM_CROUCH)
         {
-            StanceStart(client, now);
+            StanceStart(client, now, "crouch", "prone");
             g_measureStep = 4;
             buttons |= INS_DUCK | INS_PRONE;
             return;
         }
         StanceLog(map, uid, "stand", "crouch", now);
-        StanceStart(client, now);
+        StanceStart(client, now, "crouch", "stand");
         g_measureStep = 3;
         return;
     }
     if (g_measureStep == 3)
     {
-        if (!StanceWatch(client, now))
+        if (!StanceWatch(client, now, map, uid))
         {
             return;
         }
@@ -712,7 +726,7 @@ void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
     }
     if (g_measureStep == 4)
     {
-        if (!StanceWatch(client, now))
+        if (!StanceWatch(client, now, map, uid))
         {
             return;
         }
@@ -723,7 +737,7 @@ void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
             return;
         }
         StanceLog(map, uid, proneVariant == MEASURE_STANCE_PRONE_FROM_STAND ? "stand" : "crouch", "prone", now);
-        StanceStart(client, now);
+        StanceStart(client, now, "prone", "stand");
         g_measureStep = 5;
         g_measureShots = 1;
         buttons |= INS_PRONE;
@@ -734,7 +748,7 @@ void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
         g_measureShots++;
         buttons |= INS_PRONE;
     }
-    if (!StanceWatch(client, now))
+    if (!StanceWatch(client, now, map, uid))
     {
         return;
     }

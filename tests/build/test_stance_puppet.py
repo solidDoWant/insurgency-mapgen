@@ -270,3 +270,71 @@ def test_the_quiet_timer_of_a_stance_change_starts_at_the_first_change_of_the_ey
     assert "g_stanceMoved = true;" in watch
     assert "(g_stanceMoved && now - g_stanceChangeAt >= MEASURE_STANCE_QUIET)" in watch
     assert "g_stanceMoved &&" in _function(source, "StanceLog")
+
+
+def _eye_format() -> str:
+    formats = re.findall(r'LogToGame\("(mapgen_puppet stance_eye [^"]*)"', _stance_source())
+    assert len(formats) == 1
+    return str(formats[0])
+
+
+def _prone_to_stand_lines(delay: int, rise: int, *, final: float = 64.0) -> list[str]:
+    """A synthetic get-up: the eye stays at 20 for `delay` ticks, then rises over `rise` ticks, then rests."""
+    eye = _eye_format()
+    lines = []
+    for tick in range(1, delay + rise + 40):
+        steps = tick - delay
+        z = 20.0 if steps <= 0 else min(final, 20.0 + (final - 20.0) * steps / rise)
+        lines.append(eye % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", tick, z))
+    summary = _format() % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", 1, 20.0, final, 1)
+    return [*lines, summary]
+
+
+def _row(lines: list[str]) -> dict[str, object]:
+    rows = read_measurements(lines, CLASSES)["stance_ticks"]
+    assert isinstance(rows, list)
+    assert len(rows) == 1
+    return dict(rows[0])
+
+
+def test_ticks_come_from_the_per_tick_eye_log_through_the_start_delay() -> None:
+    # The plugin's own count says 1; the log says the eye moved until tick 30 + 10.
+    assert _row(_prone_to_stand_lines(delay=30, rise=10))["ticks"] == 40
+
+
+def test_the_last_change_of_the_eye_sets_ticks_not_the_end_of_the_log() -> None:
+    short = _row(_prone_to_stand_lines(delay=30, rise=10))["ticks"]
+    long = _row(_prone_to_stand_lines(delay=30, rise=25))["ticks"]
+    assert (short, long) == (40, 55)
+
+
+def test_a_change_without_eye_lines_keeps_the_plugin_count() -> None:
+    line = _format() % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", 33, 20.0, 64.0, 1)
+    assert _row([line])["ticks"] == 33
+
+
+def test_eye_lines_of_one_change_do_not_leak_into_the_next() -> None:
+    lines = _prone_to_stand_lines(delay=30, rise=10) + _prone_to_stand_lines(delay=5, rise=10)
+    rows = read_measurements(lines, CLASSES)["stance_ticks"]
+    assert isinstance(rows, list)
+    assert (rows[0]["tries"], rows[0]["ticks_min"], rows[0]["ticks_max"]) == (2, 15, 40)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "mapgen_puppet stance_eye map=fixture_measure uid=7 weapon=weapon_m4a1 from=prone to=stand tick=3",
+        "mapgen_puppet stance_eye map=fixture_measure uid=7 weapon=weapon_m4a1 from=prone to=stand tick=x z=20.00",
+        "mapgen_puppet stance_eye map=fixture_measure uid=7 weapon=weapon_m4a1 from=prone to=stand tick=3 z=nan",
+        "mapgen_puppet stance_eye map=fixture_measure uid=7 weapon=weapon_m4a1 from=prone to=crouch tick=3 z=20.00",
+    ],
+)
+def test_a_malformed_eye_line_stops_the_read(line: str) -> None:
+    with pytest.raises(MeasureError):
+        read_measurements([line], CLASSES)
+
+
+def test_the_plugin_logs_the_eye_height_of_every_command_of_a_change() -> None:
+    source = _stance_source()
+    assert "StanceLogEye(" in _function(source, "StanceWatch")
+    assert "GetGameTickCount() - g_stancePressTick" in _function(source, "StanceLogEye")

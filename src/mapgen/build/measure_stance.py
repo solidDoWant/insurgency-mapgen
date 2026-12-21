@@ -6,7 +6,11 @@ then let go of crouch and wait the same way. Other tries press prone from standi
 press it again to get up. Each change logs one line: the weapon, the stance it starts
 from and the one it goes to (``CHANGES``), ``ticks`` (the game ticks from the press or the release to the
 last tick in which the eye height changed), the eye height at the start and at the end, and ``settled``
-(0 when the eye was still changing when the plugin stopped waiting). The line is not a ``measure`` line,
+(0 when the eye was still changing when the plugin stopped waiting). Before it, each command of the change
+logs a ``stance_eye`` line: the weapon, the change, ``tick`` (the game ticks since the press or the release)
+and ``z`` (the eye height). When a change has such lines, the reader takes ``ticks`` from them: the last tick
+whose eye height differs from the one before it (before the first line, ``z_start``). So a start delay, as
+getting up from prone has, counts, and the plugin's own count is not used. The line is not a ``measure`` line,
 so an older reader skips it.
 
 ``rows`` gives one row for each weapon and change, sorted by weapon, ``from`` and ``to``: ``tries``,
@@ -37,6 +41,9 @@ CHANGES = (
 MAX_TICKS = 100_000
 # The largest eye height a line may give, in units; a standing player's eye is 64 units up.
 MAX_HEIGHT = 256.0
+# The most eye lines one change may have: the plugin waits at most 5 game seconds, far fewer ticks.
+MAX_EYE_LINES = 4096
+EYE_FIELDS = frozenset({"map", "uid", "weapon", "from", "to", "tick", "z"})
 FIELDS = frozenset({"map", "uid", "weapon", "from", "to", "ticks", "z_start", "z_end", "settled"})
 
 
@@ -61,6 +68,18 @@ def _height(fields: Mapping[str, str], key: str) -> float:
     return value
 
 
+def last_change_tick(z_start: float, series: list[tuple[int, float]]) -> int:
+    """The ticks from the press to the last logged tick whose eye height differs from the tick before it
+    (0 when the eye never moved)."""
+    last = 0
+    before = z_start
+    for tick, height in series:
+        if height != before:
+            last = tick
+        before = height
+    return last
+
+
 @dataclass(frozen=True)
 class _Change:
     ticks: int
@@ -78,6 +97,23 @@ class StanceTicks:
     """The stance_ticks lines read so far, by weapon and change."""
 
     changes: dict[tuple[str, str, str], list[_Change]] = field(default_factory=dict)
+    # The eye heights of the change running now, by user id, weapon and change: (tick, z) in log order.
+    eyes: dict[tuple[str, str, str, str], list[tuple[int, float]]] = field(default_factory=dict)
+
+    def add_eye(self, fields: Mapping[str, str]) -> None:
+        if set(fields) != EYE_FIELDS:
+            raise StanceError(f"a stance_eye line needs the fields {sorted(EYE_FIELDS)}, got {sorted(fields)}")
+        change = (fields["from"], fields["to"])
+        if change not in CHANGES:
+            raise StanceError(f"a stance change must be one of {list(CHANGES)}: {change!r}")
+        tick = _int(fields, "tick", 0, MAX_TICKS)
+        height = _height(fields, "z")
+        series = self.eyes.setdefault((fields["uid"], fields["weapon"], *change), [])
+        if series and tick <= series[-1][0]:
+            series.clear()  # a new press of the same change
+        if len(series) >= MAX_EYE_LINES:
+            raise StanceError(f"a change has more than {MAX_EYE_LINES} stance_eye lines")
+        series.append((tick, height))
 
     def add(self, fields: Mapping[str, str]) -> None:
         if set(fields) != FIELDS:
@@ -85,10 +121,15 @@ class StanceTicks:
         change = (fields["from"], fields["to"])
         if change not in CHANGES:
             raise StanceError(f"a stance change must be one of {list(CHANGES)}: {change!r}")
+        z_start = _height(fields, "z_start")
+        ticks = _int(fields, "ticks", 0, MAX_TICKS)
+        series = self.eyes.pop((fields["uid"], fields["weapon"], *change), None)
+        if series:
+            ticks = last_change_tick(z_start, series)
         self.changes.setdefault((fields["weapon"], *change), []).append(
             _Change(
-                ticks=_int(fields, "ticks", 0, MAX_TICKS),
-                z_start=_height(fields, "z_start"),
+                ticks=ticks,
+                z_start=z_start,
                 z_end=_height(fields, "z_end"),
                 settled=_int(fields, "settled", 0, 1) == 1,
             )
