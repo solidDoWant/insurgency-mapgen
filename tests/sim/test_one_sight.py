@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0env
+from mapgen.sim import sight as sightrule
 from mapgen.sim.agentspec import AgentSpec, SimCoreError
 from mapgen.sim.hullfield import PAD, HullField, build_field
 from mapgen.sim.jaxbatch import JaxBatch, device_tree
@@ -61,6 +62,7 @@ def _seen(
     crouched: tuple[bool, bool] = (False, False),
     target_z: float = 0.0,
     viewer_x: float = VIEWER_X,
+    extra: dict[str, Any] | None = None,
 ) -> bool:
     """Whether the viewer (agent 0, at the strip's start unless `viewer_x` moves it) sees the target (agent 1, at
     the strip's end, `target_z` high) in the batch's sight, with the stances given."""
@@ -72,6 +74,7 @@ def _seen(
     state["eye_z"] = positions[..., 2].copy()
     state["area_index"] = np.array([[0, AREAS - 1]], np.int32)
     state["crouched"] = np.array([crouched], bool)
+    state.update(extra or {})
     sight = jax.vmap(batch.pair_sight, in_axes=(0, None))(device_tree(state), jnp.int32(1))
     return bool(np.asarray(sight)[0, 0, 1])
 
@@ -148,3 +151,94 @@ def test_the_cast_grid_hides_a_target_at_the_grid_point_it_marks() -> None:
     # The target stands at its area's centre: the middle point of the grid.
     table[0, AREAS - 1, grid // 2, grid // 2] = False
     assert not _seen(_batch(_strip(), None, sight_table=(table, bounds)))
+
+
+# Two bots 400 units apart in the open, as (viewer, target) feet; their standing eyes are 64 units up.
+PAIR = np.array([[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]], np.float32)
+TICK = 5
+
+
+def _clear(obscurants: sightrule.Obscurants, feet: np.ndarray = PAIR) -> bool:
+    """Whether the obscurants let the viewer (row 0) see the target (row 1)."""
+    return bool(np.asarray(sightrule.clear_of(jnp.asarray(feet), jnp.asarray(feet), TICK, obscurants))[0, 1])
+
+
+def _smoke(x: float, y: float = 0.0) -> sightrule.Smoke:
+    """One cloud of radius 60 at its full size at `TICK`, centred at eye height over (`x`, `y`)."""
+    life = 200
+    return sightrule.Smoke(jnp.asarray([[x, y, 64.0]], jnp.float32), jnp.asarray([TICK + life // 2]), 60.0, life)
+
+
+def _fire(x: float) -> sightrule.Fire:
+    """One live fire of radius 50 on the floor at (`x`, 0); nobody burns."""
+    return sightrule.Fire(
+        jnp.asarray([[x, 0.0, 0.0]], jnp.float32), jnp.asarray([50.0]), jnp.asarray([True]), jnp.zeros(2, bool)
+    )
+
+
+def _flash(peak: float) -> sightrule.Flash:
+    """Each bot blinded with `peak` strength at `TICK`, fading over 100 ticks."""
+    return sightrule.Flash(jnp.full(2, peak, jnp.float32), jnp.full(2, TICK, jnp.int32), jnp.full(2, 100, jnp.int32))
+
+
+def test_no_obscurants_let_every_pair_through() -> None:
+    assert _clear(sightrule.Obscurants())
+
+
+def test_a_smoke_cloud_on_the_line_hides_the_pair_and_one_beside_it_does_not() -> None:
+    assert not _clear(sightrule.Obscurants(smoke=_smoke(200.0)))
+    assert _clear(sightrule.Obscurants(smoke=_smoke(200.0, y=200.0)))
+
+
+def test_smoke_hides_works_the_same_on_numpy_points() -> None:
+    eyes = PAIR + np.array([0.0, 0.0, 64.0], np.float32)
+    on_line = sightrule.Smoke(np.array([[200.0, 0.0, 64.0]], np.float32), np.array([TICK + 100]), 60.0, 200)
+    beside = on_line._replace(centers=np.array([[200.0, 200.0, 64.0]], np.float32))
+    assert bool(sightrule.smoke_hides(np, eyes, on_line, TICK)[0, 1])
+    assert not bool(sightrule.smoke_hides(np, eyes, beside, TICK)[0, 1])
+
+
+def test_flames_between_the_pair_hide_it() -> None:
+    assert not _clear(sightrule.Obscurants(fire=_fire(200.0)))
+    assert _clear(sightrule.Obscurants(fire=_fire(-300.0)))
+
+
+def test_a_fully_blinded_viewer_detects_nothing_and_an_unblinded_one_sees() -> None:
+    # Strength 1 at the blast tick: the detect chance `1 - strength` is 0.
+    assert not bool(np.asarray(sightrule.flash_passes(jnp, _flash(1.0), TICK)).any())
+    assert bool(np.asarray(sightrule.flash_passes(jnp, _flash(0.0), TICK)).all())
+    assert not _clear(sightrule.Obscurants(flash=_flash(1.0)))
+    assert _clear(sightrule.Obscurants(flash=_flash(0.0)))
+
+
+# Fog that hides everything from 200 units (density 2 over 0 to 400 units) and nothing past its end of 400.
+THICK_FOG = sightrule.Fog(0.0, 400.0, 2.0)
+FOGGY_PAIR = np.array([[0.0, 0.0, 0.0], [300.0, 0.0, 0.0]], np.float32)
+
+
+def test_fog_hides_a_far_target_but_not_one_backlit_by_a_fire_behind_it() -> None:
+    near = np.array([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]], np.float32)
+    assert _clear(sightrule.Obscurants(fog=THICK_FOG), near)
+    assert not _clear(sightrule.Obscurants(fog=THICK_FOG), FOGGY_PAIR)
+    # A fire past the target, on the viewer's line, makes it a silhouette: seen at any range inside the view distance.
+    assert _clear(sightrule.Obscurants(fog=THICK_FOG, fire=_fire(380.0)), FOGGY_PAIR)
+    # Not past the view distance (the fog's end).
+    beyond = np.array([[0.0, 0.0, 0.0], [420.0, 0.0, 0.0]], np.float32)
+    assert not _clear(sightrule.Obscurants(fog=THICK_FOG, fire=_fire(500.0)), beyond)
+
+
+def test_sees_applies_the_obscurants_to_its_one_pair() -> None:
+    eyes = jnp.asarray(PAIR + np.array([0.0, 0.0, 64.0], np.float32))
+    feet = jnp.asarray(PAIR)
+    assert bool(sightrule.sees(True, None, eyes[0], eyes[1]))
+    assert bool(sightrule.sees(True, None, eyes[0], eyes[1], obscurants=sightrule.Obscurants(), feet=feet, tick=TICK))
+    smoked = sightrule.Obscurants(smoke=_smoke(200.0))
+    assert not bool(sightrule.sees(True, None, eyes[0], eyes[1], obscurants=smoked, feet=feet, tick=TICK))
+
+
+def test_the_match_world_hides_a_pair_from_a_blinded_viewer() -> None:
+    batch = _batch(_strip(), _field([]))
+    blind = {"blind_peak": np.array([[1.0, 0.0]], np.float32), "blind_from": np.array([[1, 1]], np.int32)}
+    blind["blind_ticks"] = np.array([[100, 100]], np.int32)
+    assert _seen(batch)
+    assert not _seen(batch, extra=blind)
