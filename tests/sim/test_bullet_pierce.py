@@ -145,7 +145,7 @@ def test_a_batch_round_hits_two_opponents_in_line() -> None:
     core["alive"] = jnp.ones(3, jnp.bool_)
     core["round_over"] = jnp.zeros((), jnp.bool_)
     own = {"aim_group": jnp.full(3, 0, jnp.int32)}
-    after, _, _, _, landed = engagement._bullet_hits(
+    after, *_ = engagement._bullet_hits(
         core,
         own,
         key=jax.random.key(0),
