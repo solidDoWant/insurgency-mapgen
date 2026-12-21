@@ -261,3 +261,12 @@ def test_the_golden_file_holds_the_measured_stand_to_prone_ticks() -> None:
         row = entries[f"stance_ticks.{weapon}.stand.prone.ticks"]
         assert (row["expected"], row["status"], row["tolerance"]) == (30, "measured", 0)
     assert not [n for n in entries if n.endswith(".prone.stand.ticks")]
+
+
+def test_the_quiet_timer_of_a_stance_change_starts_at_the_first_change_of_the_eye_height() -> None:
+    source = _stance_source()
+    assert "g_stanceMoved = false;" in _function(source, "StanceStart")
+    watch = _function(source, "StanceWatch")
+    assert "g_stanceMoved = true;" in watch
+    assert "(g_stanceMoved && now - g_stanceChangeAt >= MEASURE_STANCE_QUIET)" in watch
+    assert "g_stanceMoved &&" in _function(source, "StanceLog")
