@@ -3,12 +3,13 @@
 For each weapon, the plugin's stance tries (``docs/dev/puppet-protocol.md``, "Measurement lines") stand
 the puppet still, press crouch and hold it until the eye height (the eye above the origin) stops changing,
 then let go of crouch and wait the same way. Other tries press prone from standing and from crouched, and
-press it again to get up. Each change logs one line: the weapon, the stance it starts
+tap it to get up. Each change logs one line: the weapon, the stance it starts
 from and the one it goes to (``CHANGES``), ``ticks`` (the game ticks from the press or the release to the
 last tick in which the eye height changed), the eye height at the start and at the end, and ``settled``
 (0 when the eye was still changing when the plugin stopped waiting). Before it, each command of the change
-logs a ``stance_eye`` line: the weapon, the change, ``tick`` (the game ticks since the press or the release)
-and ``z`` (the eye height). When a change has such lines, the reader takes ``ticks`` from them: the last tick
+logs a ``stance_eye`` line: the weapon, the change, ``tick`` (the game ticks since the press or the release),
+``z`` (the eye height) and ``input`` (the input that started the change, ``INPUTS``). A get-up is timed from
+the tap the game took. When a change has such lines, the reader takes ``ticks`` from them: the last tick
 whose eye height differs from the one before it (before the first line, ``z_start``). So a start delay, as
 getting up from prone has, counts, and the plugin's own count is not used. The line is not a ``measure`` line,
 so an older reader skips it.
@@ -44,6 +45,8 @@ MAX_HEIGHT = 256.0
 # The most eye lines one change may have: the plugin waits at most 3 game seconds, far fewer ticks.
 MAX_EYE_LINES = 4096
 EYE_FIELDS = frozenset({"map", "uid", "weapon", "from", "to", "tick", "z"})
+# The input that started the change. A line from an older plugin has no ``input`` field.
+INPUTS = ("duck", "jump", "prone", "release")
 FIELDS = frozenset({"map", "uid", "weapon", "from", "to", "ticks", "z_start", "z_end", "settled"})
 
 
@@ -101,8 +104,10 @@ class StanceTicks:
     eyes: dict[tuple[str, str, str, str], list[tuple[int, float]]] = field(default_factory=dict)
 
     def add_eye(self, fields: Mapping[str, str]) -> None:
-        if set(fields) != EYE_FIELDS:
+        if set(fields) - {"input"} != EYE_FIELDS:
             raise StanceError(f"a stance_eye line needs the fields {sorted(EYE_FIELDS)}, got {sorted(fields)}")
+        if "input" in fields and fields["input"] not in INPUTS:
+            raise StanceError(f"input must be one of {list(INPUTS)}: {fields['input']!r}")
         change = (fields["from"], fields["to"])
         if change not in CHANGES:
             raise StanceError(f"a stance change must be one of {list(CHANGES)}: {change!r}")
