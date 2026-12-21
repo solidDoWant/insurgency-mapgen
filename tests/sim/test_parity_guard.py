@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Literal
 
 import numpy as np
@@ -165,6 +166,7 @@ TUBE_GUN = Gun(
     no_interrupt=True,
 )
 GAP_GUN = Gun(cycle=0.25, magazine=5, spares=2, chamber=False, tactical=1.0, empty=1.5, reload_fire_gap=0.5)
+SEMI_GUN = replace(MAGAZINE_GUN, has_semi=True, semi_only=True)
 WINDOW = 8  # steps after the first round, in which the rounds fired are counted
 
 
@@ -194,6 +196,11 @@ def _reload_steps(trace: world.GunTrace) -> float:
 
 def _fire_cycle(level: str) -> float:
     return _rounds_fired(_gun(level, MAGAZINE_GUN), MAGAZINE_GUN)
+
+
+def _semi_only(level: str) -> float:
+    """The rounds a semi-only gun fires in the window from its first round while the trigger stays held."""
+    return _rounds_fired(_gun(level, SEMI_GUN), SEMI_GUN)
 
 
 def _burst(level: str) -> float:
@@ -271,6 +278,7 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "shot_kills_from_full_health": (_shot_kills_from_full_health, 0.01),
     "fire_cycle": (_fire_cycle, 0.0),
     "burst_fire": (_burst, 0.0),
+    "semi_only_fire": (_semi_only, 0.0),
     "magazines": (_magazines, 0.0),
     "reload_time": (_reload_time, 0.0),
     "reload_start": (_reload_start, 0.0),
@@ -286,6 +294,7 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
 # played in level 0 and level 1 only.
 GUN_RULES = (
     "fire_cycle",
+    "semi_only_fire",
     "burst_fire",
     "magazines",
     "reload_time",

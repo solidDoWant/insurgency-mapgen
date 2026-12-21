@@ -572,7 +572,7 @@ rows:
     value: "level 0 switch `fire_mode` is off by default. A held trigger fires every cycle for a semi-only weapon today. One round per press is the game's rule."
     implemented_at: [mapgen.sim.level0guns.tick, mapgen.sim.jaxbatch.JaxBatch]
     engine_check: none
-    parity_case: unguarded
+    parity_case: semi_only_fire
     used_by: [level0, level1, level2]
     owner: "#3927"
   - id: w3.burst_fire
