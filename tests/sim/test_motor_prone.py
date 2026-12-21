@@ -45,16 +45,19 @@ def _step(state: MotorState, now: float, intent: Any) -> MotorState:
     )  # fmt: skip
 
 
-def _walk(seconds: float, state: MotorState, **fields: Any) -> MotorState:
+def _walk(seconds: float, state: MotorState, start: float = 0.0, **fields: Any) -> MotorState:
     intent = _intent(has_move_point=jnp.bool_(True), move_point=jnp.asarray(FAR, jnp.float32), **fields)
     for i in range(round(seconds / DT)):
-        state = _step(state, i * DT, intent)
+        state = _step(state, start + i * DT, intent)
     return state
 
 
 def _prone_state() -> MotorState:
     return motor_state([0.0, 0.0, 0.0])._replace(
-        eye=jnp.float32(STAND_EYE_HEIGHT), stance=jnp.int32(0), stance_until=jnp.float32(NEVER)
+        eye=jnp.float32(STAND_EYE_HEIGHT),
+        stance=jnp.int32(0),
+        stance_until=jnp.float32(NEVER),
+        prone_ready_at=jnp.float32(NEVER),
     )
 
 
@@ -126,7 +129,7 @@ def test_a_change_into_prone_holds_the_move_for_the_change_time(monkeypatch: pyt
     # Held for 0.5 s of the 1.0 s, then crawling.
     assert float(done.position[0]) == pytest.approx(prone_speed * 0.5, abs=1.0)
     # Getting up holds it too.
-    up = _walk(0.4, done._replace(position=jnp.zeros(3, jnp.float32)), prone=jnp.bool_(False))
+    up = _walk(0.4, done._replace(position=jnp.zeros(3, jnp.float32)), start=2.0, prone=jnp.bool_(False))
     assert float(up.position[0]) == 0.0
 
 
@@ -140,6 +143,57 @@ def test_a_bot_without_a_stance_state_keeps_none_when_it_goes_prone() -> None:
     after = _step(motor_state([0.0, 0.0, 0.0]), 0.0, _intent(prone=jnp.bool_(True)))
     assert after.stance is None
     assert after.stance_until is None
+
+
+def _settle(state: MotorState, ticks: int, start: int = 0, **fields: Any) -> MotorState:
+    intent = _intent(**fields)
+    for i in range(start, start + ticks):
+        state = _step(state, i * DT, intent)
+    return state
+
+
+# The engine's measured ticks of a change into prone, at 64 a second, and the eye it starts from.
+@pytest.mark.parametrize(("stance", "eye", "ticks"), [(0, STAND_EYE_HEIGHT, 30), (1, CROUCH_EYE_HEIGHT, 17)])
+def test_going_prone_holds_the_bot_and_lowers_the_eye_over_the_measured_ticks(
+    stance: int, eye: float, ticks: int
+) -> None:
+    start = _prone_state()._replace(stance=jnp.int32(stance), eye=jnp.float32(eye))
+    move: dict[str, Any] = {
+        "has_move_point": jnp.bool_(True),
+        "move_point": jnp.asarray(FAR, jnp.float32),
+        "prone": jnp.bool_(True),
+    }
+    before = _settle(start, ticks - 1, **move)
+    assert float(before.eye) > PRONE_EYE_HEIGHT + 0.5
+    after = _settle(before, 1, ticks - 1, **move)
+    assert float(after.eye) == pytest.approx(PRONE_EYE_HEIGHT, abs=1e-3)
+    assert float(after.position[0]) == 0.0
+    assert float(_settle(after, 1, ticks, **move).position[0]) > 0.0
+
+
+@pytest.mark.parametrize(("stance", "wait"), [(0, 1.35), (1, 0.85)])
+def test_a_prone_bot_cannot_get_up_before_the_game_lets_it(stance: int, wait: float) -> None:
+    prone = _settle(_prone_state()._replace(stance=jnp.int32(stance)), 1, prone=jnp.bool_(True))
+    # The last tick that starts before the wait is over, and the first that starts after it.
+    last = int(wait / DT)
+    for crouch in (False, True):
+        ask = _intent(
+            crouch=jnp.bool_(crouch), has_move_point=jnp.bool_(True), move_point=jnp.asarray(FAR, jnp.float32)
+        )
+        refused = _step(prone, last * DT, ask)
+        assert int(refused.stance) == 2
+        # Still at the prone speed, not the run or crouch speed.
+        assert float(refused.position[0]) == pytest.approx(_theater("speed/speed_prone") * DT, rel=1e-3)
+        up = _step(prone, (last + 1) * DT, ask)
+        assert int(up.stance) == int(crouch)
+
+
+def test_a_prone_bot_does_not_lean() -> None:
+    state = _prone_state()._replace(lean=jnp.float32(1.0), lean_offsets=jnp.zeros(3, jnp.float32))
+    ask = jnp.int32(jaxmotor.LEAN_RIGHT)
+    prone = _step(state, 0.0, _intent(prone=jnp.bool_(True), lean=ask))
+    assert float(prone.lean) == 0.0
+    assert float(_step(state, 0.0, _intent(lean=ask)).lean) > 0.0
 
 
 _ROWS = {

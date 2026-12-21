@@ -188,14 +188,18 @@ STAND_UP_SECONDS: Final = _measured_stance_ticks("crouch.stand") / ENGINE_TICKS_
 # set by a static initializer of `server_srv.so`, sha256 `mapgen.sim.hullfield.HULL_SOURCE_SHA256`; the same vectors
 # give 69 standing and 44 crouched). The hull is 24 high there, the one `mapgen.sim.hullfield` uses.
 PRONE_EYE_HEIGHT: Final = 16.0
-# The seconds going prone (from standing or crouched) and getting up from prone take, from the golden file's
-# ``stance_ticks.<weapon>.<stand|crouch>.prone`` and ``prone.stand`` rows. None until the operator has measured
-# them: the engine has no number for them in the theater, and the simulator does not guess one, so until then a
-# change into or out of prone takes no time (the eye and the move are not held).
+# The seconds going prone and getting up from prone take, from the golden file's ``stance_ticks.<weapon>.stand.prone``,
+# ``crouch.prone`` and ``prone.stand`` rows. The theater has no number for them. A change with no row is None and
+# takes no time: getting up is not measured yet, and the simulator does not guess it.
 PRONE_DOWN_SECONDS: Final = _optional_stance_seconds("stand.prone")
 PRONE_UP_SECONDS: Final = _optional_stance_seconds("prone.stand")
-# Going prone from a crouch has its own row; None until measured, the same as the two above.
+# Going prone from a crouch has its own row.
 PRONE_FROM_CROUCH_SECONDS: Final = _optional_stance_seconds("crouch.prone")
+# The seconds after going prone, from standing and from crouched, before the game lets the player leave prone. A static
+# read, not confirmed in game: `CINSPlayer::CanChangeStance` refuses until the timer of `UTIL_ProneThreshold` has passed
+# (the two floats of its table in `server_srv.so`, sha256 `mapgen.sim.hullfield.HULL_SOURCE_SHA256`). It is separate
+# from the time the eye takes to move.
+PRONE_RISE_WAIT_SECONDS: Final = (1.35, 0.85)
 
 
 class IntentArrays(NamedTuple):
@@ -368,6 +372,8 @@ class MotorState(NamedTuple):
     # or out of prone ends; the bot cannot move before it.
     stance: Any = None
     stance_until: Any = None
+    # With `stance`: the time before which a prone bot cannot leave prone (`PRONE_RISE_WAIT_SECONDS`).
+    prone_ready_at: Any = None
 
 
 class HitModel(NamedTuple):
@@ -479,9 +485,11 @@ def _any_pellet_on_target(box: Any, bullets: Any, pellet_punch: Any, hits: HitMo
     return jnp.any(hits.pellet_mask & jax.vmap(box)(pellet_punch))
 
 
-def next_eye(eye: Any, crouched: Any, dt: Any, prone: Any = False) -> jax.Array:
+def next_eye(eye: Any, crouched: Any, dt: Any, prone: Any = False, remaining: Any = 0.0) -> jax.Array:
     """The eye height after a step of `dt` seconds toward the prone, crouched or standing height. A change into or out
-    of prone takes `PRONE_DOWN_SECONDS` or `PRONE_UP_SECONDS` (instant while they are unmeasured)."""
+    of prone takes `PRONE_DOWN_SECONDS` or `PRONE_UP_SECONDS` (instant while they are unmeasured). `remaining` is the
+    time left of a change into prone, when the caller knows it: the eye then arrives exactly at its end, so a change
+    from a crouch takes its own time."""
     goal = jnp.where(prone, PRONE_EYE_HEIGHT, jnp.where(crouched, CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT))
     seconds = jnp.where(goal < eye, CROUCH_SECONDS, STAND_UP_SECONDS)
     step = (STAND_EYE_HEIGHT - CROUCH_EYE_HEIGHT) / seconds * dt
@@ -493,6 +501,8 @@ def next_eye(eye: Any, crouched: Any, dt: Any, prone: Any = False) -> jax.Array:
         STAND_EYE_HEIGHT,
     )
     step = jnp.where(prone_leg, prone_step, step)
+    timed = prone & (remaining > SLACK)
+    step = jnp.where(timed, jnp.abs(goal - eye) * dt / jnp.maximum(remaining, dt), step)
     result: jax.Array = (eye + jnp.clip(goal - eye, -step, step)).astype(jnp.float32)
     return result
 
@@ -732,7 +742,7 @@ def view_limit(stance: Any, moving: Any, sprinting: Any, turn_rate: Any, dt: flo
     return result
 
 
-def motor_step(  # noqa: PLR0915, PLR0917
+def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     state: MotorState,
     intent: IntentArrays,
     now: Any,
@@ -780,6 +790,15 @@ def motor_step(  # noqa: PLR0915, PLR0917
     prone = jnp.bool_(False) if intent.prone is None else jnp.asarray(intent.prone, jnp.bool_)
     ordered_stance = jnp.where(prone, _PRONE, jnp.where(intent.crouch, _CROUCH, 0))
     stance_until, stance_held = state.stance_until, jnp.bool_(False)
+    prone_ready_at, change_left = state.prone_ready_at, 0.0
+    if state.stance is not None and prone_ready_at is not None:
+        # The game refuses a stand-up or a crouch for a while after going prone.
+        refused = (state.stance == _PRONE) & (ordered_stance != _PRONE) & (now < prone_ready_at - SLACK)
+        prone = prone | refused
+        ordered_stance = jnp.where(refused, _PRONE, ordered_stance)
+        wait = jnp.where(state.stance == _CROUCH, PRONE_RISE_WAIT_SECONDS[1], PRONE_RISE_WAIT_SECONDS[0])
+        goes_down = (ordered_stance == _PRONE) & (state.stance != _PRONE)
+        prone_ready_at = jnp.where(goes_down, now + wait, prone_ready_at).astype(jnp.float32)
     if state.stance is not None and state.stance_until is not None:
         # A change into or out of prone holds the bot where it is until it is done.
         changes = (ordered_stance != state.stance) & ((ordered_stance == _PRONE) | (state.stance == _PRONE))
@@ -787,6 +806,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
         seconds = jnp.where(ordered_stance == _PRONE, down, PRONE_UP_SECONDS or 0.0)
         stance_until = jnp.where(changes, now + seconds, state.stance_until).astype(jnp.float32)
         stance_held = now < stance_until - SLACK
+        change_left = stance_until - now
     speed = jnp.where(stance_held, 0.0, limit_speed(intent.speed, intent.crouch, prone))
     cap = speed * dt
     # A primitive runs at the run speed at most: a sprint lowers the weapon a peek needs.
@@ -942,11 +962,12 @@ def motor_step(  # noqa: PLR0915, PLR0917
         landing = jnp.where(shooting, landed, jnp.array([float(-1), 0.0]))
     lean, lean_offsets = None, None
     if state.lean is not None:
-        lean = next_lean(state.lean, intent.lean, dt)
+        # Prone has no lean: a prone bot is upright at once and a lean asked for does nothing.
+        lean = jnp.where(prone, 0.0, next_lean(state.lean, intent.lean, dt)).astype(jnp.float32)
         lean_offsets = jnp.concatenate(
             [lean_shot_offset(lean, intent.crouch), lean_head_offset(lean, intent.crouch)[None]]
         ).astype(jnp.float32)
-    eye = None if state.eye is None else next_eye(state.eye, intent.crouch | sliding, dt, prone)
+    eye = None if state.eye is None else next_eye(state.eye, intent.crouch | sliding, dt, prone, change_left)
     ready_at, wall_blocked, wall_check_at = state.weapon_ready_at, state.wall_blocked, state.wall_check_at
     can_fire: Any = True
     if ready_at is not None:
@@ -995,6 +1016,7 @@ def motor_step(  # noqa: PLR0915, PLR0917
         motion=state.motion,
         stance=None if state.stance is None else ordered_stance.astype(jnp.int32),
         stance_until=stance_until,
+        prone_ready_at=prone_ready_at,
     )
 
 
@@ -1038,6 +1060,7 @@ __all__ = [
     "PRONE_DOWN_SECONDS",
     "PRONE_EYE_HEIGHT",
     "PRONE_FROM_CROUCH_SECONDS",
+    "PRONE_RISE_WAIT_SECONDS",
     "PRONE_UP_SECONDS",
     "RAISE_SECONDS",
     "SLACK",
