@@ -635,7 +635,7 @@ rows:
     value: "theater recoil values. Levels 0 and 1: the punch turns the bullets of the engagement through the learner's view error (`aim_punch`)."
     implemented_at: [mapgen.sim.level0recoil.after_shots]
     engine_check: none
-    parity_case: recoil_view_climb
+    parity_case: recoil_aim_punch
     used_by: [level0, level1]
     owner: "#3928"
   - id: w9.recoil_scale

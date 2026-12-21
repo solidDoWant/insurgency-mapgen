@@ -954,3 +954,10 @@ def test_a_learner_holding_the_trigger_in_level_1_kicks_its_view_up_by_each_roun
     climb = parity_world.climb_level1()
     # The weapon's vertical kick is 2 to 3 degrees a round, and 45 to 60 percent of it turns the view.
     assert 0.5 < climb < 4.0
+
+
+def test_the_hook_publishes_an_aim_punch_while_a_learner_holds_the_trigger_and_clears_it_on_respawn() -> None:
+    from tests.sim import parity_world  # noqa: PLC0415
+
+    assert parity_world.punch_level1() > 0.0
+    assert parity_world.punch_level1(respawn=True) == 0.0

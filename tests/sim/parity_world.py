@@ -537,9 +537,9 @@ CLIMB_TICKS = 12
 CLIMB_EPISODES = 8
 
 
-def climb_level0(ticks: int = CLIMB_TICKS) -> float:
-    """The mean degrees that the view of a level 0 learner climbs for each round it fires, over `ticks` steps of
-    holding the trigger and asking for no turn, in `CLIMB_EPISODES` episodes."""
+def _hold_level0(ticks: int) -> tuple[Any, Any, Any]:
+    """The state of `CLIMB_EPISODES` level 0 episodes after `ticks` steps of holding the trigger and asking for no
+    turn, with the view pitch and the clip they started from."""
     weapon = attacker_weapons(1)[0]
     config = level0env.Level0Config(
         batch=CLIMB_EPISODES,
@@ -560,8 +560,21 @@ def climb_level0(ticks: int = CLIMB_TICKS) -> float:
         )
         result = stepper(state, action)
         state, obs = result.state, result.observation
+    return state, start, clip
+
+
+def climb_level0(ticks: int = CLIMB_TICKS) -> float:
+    """The mean degrees that the view of a level 0 learner climbs for each round it fires, over `ticks` steps of
+    holding the trigger and asking for no turn, in `CLIMB_EPISODES` episodes."""
+    state, start, clip = _hold_level0(ticks)
     fired = clip - np.asarray(state.gun["clip"])[:, 0]
     return float(np.sum(np.asarray(state.motors.pitch)[:, 0] - start) / np.sum(fired))
+
+
+def punch_level0(ticks: int = CLIMB_TICKS) -> float:
+    """The mean aim punch (degrees) of a level 0 learner after `ticks` steps of holding the trigger."""
+    state, _, _ = _hold_level0(ticks)
+    return float(np.mean(np.asarray(state.recoil.pitch).reshape(CLIMB_EPISODES, -1)[:, 0]))
 
 
 def climb_level1(ticks: int = CLIMB_TICKS) -> float:
@@ -909,3 +922,29 @@ def obscured_level1(source: RegionSource, kind: str) -> float:
 def obscured_level2(source: RegionSource, kind: str) -> float:
     """Level 2's sight through the obscurant `kind`, on a whole map."""
     return _obscured_batch(level2_env(source, (0.0, 0.0, PLATEAU), (0.0, 96.0, PLATEAU)).batch, kind)
+
+
+def punch_level1(ticks: int = CLIMB_TICKS, respawn: bool = False) -> float:
+    """The aim punch (degrees) that the hook publishes for the learner of level 1's world after `ticks` steps of holding
+    the trigger at an enemy it sees (made unkillable). With `respawn`, the learner then comes back to life: the
+    punch is read after that step."""
+    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
+
+    def hold_trigger(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+        del params, own
+        return to_intents(order)._replace(fire=jnp.bool_(True), view_change=jnp.zeros(2, jnp.float32)), carry
+
+    source = yard(sees=True)
+    env = level1_env(source, FLOOR_START, hold_trigger)
+    stay = move_to_area(env, nearest_area(source, FLOOR_START))
+    for _ in range(ticks):
+        health = np.asarray(env.batch.state["health"]).copy()
+        health[:, 1] = 1e6
+        env.batch.state["health"] = health
+        env.step(stay)
+    if respawn:
+        respawns = np.asarray(env.batch.state["respawns"]).copy()
+        respawns[:, 0] += 1
+        env.batch.state["respawns"] = respawns
+        env.step(stay)
+    return float(np.asarray(env.batch.state["aim_punch"])[0, 0])

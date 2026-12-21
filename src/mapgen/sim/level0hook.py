@@ -823,7 +823,8 @@ class Level0Hook:
         state, and the aim punch (A) that their next rounds leave above the view. The kick turns each learner's view
         as in level 0's own environment; a bot that is not alive fires nothing."""
         count, learners = self._learners, self._players[: self._learners]
-        shots = jnp.where(live[:count], core["shots_fired"][learners], 0)
+        came_back = core["respawns"][learners] != mine["respawns"][:count]
+        shots = jnp.where(live[:count] & ~came_back, core["shots_fired"][learners], 0)
         speed = jnp.linalg.norm(mine["velocity"][:count], axis=-1)
         keys = jax.random.split(jax.random.fold_in(key, RECOIL_STREAM), count)
         recoil, kick = jax.vmap(

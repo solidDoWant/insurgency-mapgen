@@ -74,6 +74,10 @@ def _recoil_climb(level: str) -> float:
     return world.climb_level0() if level == "level0" else world.climb_level1()
 
 
+def _recoil_punch(level: str) -> float:
+    return world.punch_level0() if level == "level0" else world.punch_level1()
+
+
 def _first_step(mask: np.ndarray) -> float:
     return float(np.argmax(mask)) if mask.any() else float(len(mask))
 
@@ -318,6 +322,9 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "ammo_count_after_reload": (_count_after_reload, 0.0),
     "pickup_search": (_pickup_search, 0.0),
     "recoil_view_climb": (_recoil_climb, 0.3),
+    # Level 1 plays a round's punch one step after the round, so its punch after a fixed count of steps reads a
+    # little under level 0's.
+    "recoil_aim_punch": (_recoil_punch, 1.0),
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
     "sight": (_sight, 0.0),
@@ -342,6 +349,7 @@ GUN_RULES = (
 NO_LEVEL_2 = (
     *GUN_RULES,
     "recoil_view_climb",
+    "recoil_aim_punch",
     "disc_hit_off_aim",
     "lean_shot_start_standing",
     "lean_shot_start_crouched",
