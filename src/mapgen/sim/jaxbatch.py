@@ -726,6 +726,12 @@ class JaxBatch:
             # Published by the engagement model for the policies' fire perception: the agent each agent fired
             # at this tick, or -1.
             "fired_at": np.full((rounds, count), -1, dtype=np.int32),
+            # Published by the engagement model: the rounds each agent fired this tick, which a level 0 motor turns
+            # into recoil on its next step.
+            "shots_fired": np.zeros((rounds, count), dtype=np.int32),
+            # Published by a level 0 motor: the pitch, in degrees, that each agent's rounds leave above its view
+            # (the aim punch of its earlier rounds).
+            "aim_punch": np.zeros((rounds, count), dtype=np.float32),
             # Published by the engagement model: row s, column j is true when a round of agent s reached agent j
             # this tick.
             "reached": np.zeros((rounds, count, count), dtype=bool),
@@ -2648,6 +2654,8 @@ class JaxEngagement:
         hits = jnp.zeros(len(self.weapons), bool).at[nearest].max(shot)
         direct = shot[:, None] & (jnp.arange(count)[None, :] == nearest[:, None])
         core = {**core, "fired_at": jnp.where(has & ~core["round_over"], nearest, -1).astype(jnp.int32)}
+        if self._guns is not None:
+            core = {**core, "shots_fired": jnp.where(has & ~core["round_over"], guns["shots"], 0).astype(jnp.int32)}
         landed = shot.astype(jnp.int32)
         if self._bullets is not None:
             core, hits, direct, gained, landed = self._bullet_hits(
@@ -2808,7 +2816,9 @@ class JaxEngagement:
         line = core["positions"][target] - core.get("shot_from", core["positions"])
         yaw = jnp.degrees(jnp.arctan2(line[:, 1], line[:, 0]))
         pitch = jnp.degrees(jnp.arctan2(line[:, 2], jnp.hypot(line[:, 0], line[:, 1])))
-        error = jnp.stack([view[:, 0] - yaw, view[:, 1] - pitch], axis=-1)
+        # The rounds leave above the view by the aim punch of the shooter's earlier rounds.
+        punch = core.get("aim_punch", jnp.zeros(view.shape[0], jnp.float32))
+        error = jnp.stack([view[:, 0] - yaw, view[:, 1] - pitch + punch], axis=-1)
         return jnp.radians((error + 180.0) % 360.0 - 180.0)
 
     def _publish_hits(self, core: State, struck: Any) -> State:

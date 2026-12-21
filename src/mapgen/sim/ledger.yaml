@@ -623,20 +623,20 @@ rows:
   - id: w7.recoil_view_kick
     rule: "Each round kicks the view up and sideways by a random draw from the weapon's ranges."
     source: theater
-    value: "theater recoil ranges. Level 0 only. Under the level 0 hook the motor gets no recoil punch."
+    value: "theater recoil ranges. Levels 0 and 1: under the level 0 hook a learner's view takes the kick of the rounds the engagement counted on the step before. Level 2 has no learner."
     implemented_at: [mapgen.sim.level0recoil.after_shots]
     engine_check: none
-    parity_case: none
-    used_by: [level0]
+    parity_case: recoil_view_climb
+    used_by: [level0, level1]
     owner: "#3928"
   - id: w8.recoil_aim_punch
     rule: "Part of the vertical kick becomes an aim punch that moves the next bullets, not the view. It decays over time."
     source: theater
-    value: "theater recoil values. Level 0 only."
+    value: "theater recoil values. Levels 0 and 1: the punch turns the bullets of the engagement through the learner's view error (`aim_punch`)."
     implemented_at: [mapgen.sim.level0recoil.after_shots]
     engine_check: none
-    parity_case: none
-    used_by: [level0]
+    parity_case: recoil_aim_punch
+    used_by: [level0, level1]
     owner: "#3928"
   - id: w9.recoil_scale
     rule: "Carried weight, stance, movement and lean scale each round's kick."

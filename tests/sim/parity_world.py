@@ -24,6 +24,7 @@ from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import PAD, HullField, build_field
 from mapgen.sim.jaxguns import gun_state, gun_tables
 from mapgen.sim.jaxmotor import idle_intents
+from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0hook import Level0Switches, scripted_level0
 from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, no_action
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
@@ -387,7 +388,7 @@ def _shot_in(env: Any, armour: str, yaw_degrees: float, distance: float) -> floa
         own,
         key=jax.random.key(0),
         guns={"shots": jnp.asarray([1, 0], jnp.int32)},
-        tables=SimpleNamespace(spread_tan=jnp.zeros(2, jnp.float32)),
+        tables=SimpleNamespace(spread_tan=jnp.zeros(2, jnp.float32), pellets=jnp.ones(2, jnp.int32)),
         has=jnp.asarray([True, False]),
         target=jnp.asarray([1, 0], jnp.int32),
         distance=jnp.full(2, distance, jnp.float32),
@@ -530,6 +531,77 @@ def run_gun_level1(gun: Gun, steps: int, *, reload_when_dry: bool = True) -> Gun
             (held["gun_clip"][0, 0], held["gun_kind"][0, 0], held["gun_estimate"][0, 0], held["gun_mags"][0, 0].sum())
         )
     return _gun_trace(rows)
+
+
+CLIMB_TICKS = 12
+CLIMB_EPISODES = 8
+
+
+def _hold_level0(ticks: int) -> tuple[Any, Any, Any]:
+    """The state of `CLIMB_EPISODES` level 0 episodes after `ticks` steps of holding the trigger and asking for no
+    turn, with the view pitch and the clip they started from."""
+    weapon = attacker_weapons(1)[0]
+    config = level0env.Level0Config(
+        batch=CLIMB_EPISODES,
+        episode_seconds=ticks * TICK + 2.0,
+        knob_ranges=GUN_NO_ERROR,
+        guns="full",
+        weapon=weapon,
+        map_seeds=1,
+    )
+    state, obs = level0env.reset(jax.random.key(3), config)
+    stepper = jax.jit(level0env.step)
+    start = np.asarray(state.motors.pitch)[:, 0]
+    clip = np.asarray(state.gun["clip"])[:, 0]
+    for k in range(ticks):
+        action = level0env.scripted_policy(obs, jax.random.key(k))
+        action = action._replace(
+            fire=jnp.ones_like(action.fire), view_change=jnp.zeros((CLIMB_EPISODES, 2), jnp.float32)
+        )
+        result = stepper(state, action)
+        state, obs = result.state, result.observation
+    return state, start, clip
+
+
+def climb_level0(ticks: int = CLIMB_TICKS) -> float:
+    """The mean degrees that the view of a level 0 learner climbs for each round it fires, over `ticks` steps of
+    holding the trigger and asking for no turn, in `CLIMB_EPISODES` episodes."""
+    state, start, clip = _hold_level0(ticks)
+    fired = clip - np.asarray(state.gun["clip"])[:, 0]
+    return float(np.sum(np.asarray(state.motors.pitch)[:, 0] - start) / np.sum(fired))
+
+
+def punch_level0(ticks: int = CLIMB_TICKS) -> float:
+    """The mean aim punch (degrees) of a level 0 learner after `ticks` steps of holding the trigger."""
+    state, _, _ = _hold_level0(ticks)
+    return float(np.mean(np.asarray(state.recoil.pitch).reshape(CLIMB_EPISODES, -1)[:, 0]))
+
+
+def climb_level1(ticks: int = CLIMB_TICKS) -> float:
+    """The degrees that the view of a learner in level 1's world climbs for each round it fires, over `ticks` steps of
+    holding the trigger at an enemy it sees (made unkillable, so the trigger stays held) and asking for no turn."""
+    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
+
+    def hold_trigger(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+        del params, own
+        return to_intents(order)._replace(fire=jnp.bool_(True), view_change=jnp.zeros(2, jnp.float32)), carry
+
+    source = yard(sees=True)
+    env = level1_env(source, FLOOR_START, hold_trigger)
+    stay = move_to_area(env, nearest_area(source, FLOOR_START))
+    start, fired = 0.0, 0
+    for k in range(ticks + 1):
+        health = np.asarray(env.batch.state["health"]).copy()
+        health[:, 1] = 1e6
+        env.batch.state["health"] = health
+        env.step(stay)
+        if k == 0:
+            # The view is not set before the first step.
+            start = float(np.asarray(env.batch.state["view"])[0, 0, 1])
+        if k < ticks:
+            # The last step's rounds have not kicked the view yet.
+            fired += int(np.asarray(env.batch.state["shots_fired"])[0, 0])
+    return (float(np.asarray(env.batch.state["view"])[0, 0, 1]) - start) / max(fired, 1)
 
 
 LEAN_TICKS = 20
@@ -850,3 +922,29 @@ def obscured_level1(source: RegionSource, kind: str) -> float:
 def obscured_level2(source: RegionSource, kind: str) -> float:
     """Level 2's sight through the obscurant `kind`, on a whole map."""
     return _obscured_batch(level2_env(source, (0.0, 0.0, PLATEAU), (0.0, 96.0, PLATEAU)).batch, kind)
+
+
+def punch_level1(ticks: int = CLIMB_TICKS, respawn: bool = False) -> float:
+    """The aim punch (degrees) that the hook publishes for the learner of level 1's world after `ticks` steps of holding
+    the trigger at an enemy it sees (made unkillable). With `respawn`, the learner then comes back to life: the
+    punch is read after that step."""
+    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
+
+    def hold_trigger(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+        del params, own
+        return to_intents(order)._replace(fire=jnp.bool_(True), view_change=jnp.zeros(2, jnp.float32)), carry
+
+    source = yard(sees=True)
+    env = level1_env(source, FLOOR_START, hold_trigger)
+    stay = move_to_area(env, nearest_area(source, FLOOR_START))
+    for _ in range(ticks):
+        health = np.asarray(env.batch.state["health"]).copy()
+        health[:, 1] = 1e6
+        env.batch.state["health"] = health
+        env.step(stay)
+    if respawn:
+        respawns = np.asarray(env.batch.state["respawns"]).copy()
+        respawns[:, 0] += 1
+        env.batch.state["respawns"] = respawns
+        env.step(stay)
+    return float(np.asarray(env.batch.state["aim_punch"])[0, 0])
