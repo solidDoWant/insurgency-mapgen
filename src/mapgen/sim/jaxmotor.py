@@ -986,7 +986,6 @@ __all__ = [
     "lean_head_offset",
     "lean_shot_offset",
     "limit_speed",
-    "view_relative_step",
     "look_at",
     "motor_state",
     "motor_step",
@@ -996,4 +995,5 @@ __all__ = [
     "teacher_view_change",
     "to_world",
     "view_limit",
+    "view_relative_step",
 ]

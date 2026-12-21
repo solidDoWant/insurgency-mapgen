@@ -41,6 +41,12 @@ def _yard(kind: str) -> RegionSource:
     return world.yard(ladder=kind == "ladder")
 
 
+def _across(level: str, source: RegionSource, start: Point, target: Point, steps: int) -> Trace:
+    if level == "level0_across":
+        return world.run_level0(source, start, target, steps, across=True)
+    return world.run_level1_across(source, start, target, steps)
+
+
 @functools.cache
 def _trace(kind: str, level: str, start: Point, goal: Point, steps: int) -> Trace:
     source = _yard(kind)
@@ -49,10 +55,8 @@ def _trace(kind: str, level: str, start: Point, goal: Point, steps: int) -> Trac
         return world.run_level0(source, start, target, steps, ladder=kind == "ladder")
     if level == "level1":
         return world.run_level1(source, start, target, steps)
-    if level == "level1_across":
-        return world.run_level1_across(source, start, target, steps)
-    if level == "level0_across":
-        return world.run_level0(source, start, target, steps, across=True)
+    if level in ("level0_across", "level1_across"):
+        return _across(level, source, start, target, steps)
     if level == "level1_opponent":
         return world.run_level1_opponent(source, start, target, steps)
     if level == "level2_defender":
