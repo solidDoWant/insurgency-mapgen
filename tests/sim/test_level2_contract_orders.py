@@ -326,6 +326,24 @@ def test_the_contract_heads_are_in_the_checkpoint_layout_only_with_the_switch_on
     assert fingerprint.compare(off, on).action == "retrain"
 
 
+def test_the_contract_token_width_is_in_the_layout_and_an_older_width_reads_retrain() -> None:
+    import copy  # noqa: PLC0415
+
+    from mapgen.sim import fingerprint  # noqa: PLC0415
+    from mapgen.sim.level2policy import TOKEN, token_width  # noqa: PLC0415
+
+    on = fingerprint.level2_fingerprint(CONTRACT)
+    assert on["layout"]["observation"]["token"] == token_width(kit_stats=False, contract=True)
+    assert on["layout"]["observation"]["token"] > TOKEN
+    assert fingerprint.level2_fingerprint(CONFIG)["layout"]["observation"]["token"] == TOKEN
+    # The same contract checkpoint except for the old 7-wide token.
+    older = copy.deepcopy(on)
+    older["layout"]["observation"]["token"] = TOKEN
+    verdict = fingerprint.compare(older, on)
+    assert verdict.action == "retrain"
+    assert fingerprint.compare(on, on).action == "ok"
+
+
 def test_one_contract_training_step_logs_the_shares_of_its_decoded_orders(tmp_path: Path) -> None:
     import json  # noqa: PLC0415
     import shutil  # noqa: PLC0415
