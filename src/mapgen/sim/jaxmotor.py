@@ -42,7 +42,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.sim import jaxcache, settings, turning, weightmotion
+from mapgen.sim import jaxcache, settings, stamina, turning, weightmotion
 from mapgen.sim.flash import GOLDEN_FILE
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.limits import (
@@ -380,6 +380,11 @@ class MotorState(NamedTuple):
     # With a bipod weapon in play (None without it): the stance the bipod was deployed in (an index into `STANCES`),
     # -1 while it is folded.
     bipod_stance: Any = None
+    # With stamina in play (`with_stamina`; None without it): the sprint stamina left, the full bar of the carried
+    # weight, and whether the bar ran out in the sprint still asked for (`mapgen.sim.stamina`).
+    stamina: Any = None
+    stamina_max: Any = None
+    winded: Any = None
 
 
 class HitModel(NamedTuple):
@@ -614,6 +619,13 @@ def motor_state(position: Any, yaw: Any = 0.0, pitch: Any = 0.0, knobs: Level0Kn
         slide_origin=pos,
         slide_ends=jnp.float32(NEVER),
     )
+
+
+def with_stamina(state: MotorState, weight: float) -> MotorState:
+    """`state` with a full stamina bar for a bot that carries `weight`. Its sprint then drains the bar, an empty bar
+    ends the sprint, and it fires no round while it sprints."""
+    full = jnp.float32(stamina.stamina_max(weight))
+    return state._replace(stamina=full, stamina_max=full, winded=jnp.bool_(False))
 
 
 def limit_speed(requested: Any, crouched: Any, prone: Any = False) -> jax.Array:
@@ -863,6 +875,13 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         change_left = stance_until - now
     speed = jnp.where(stance_held, 0.0, limit_speed(intent.speed, intent.crouch, prone))
     cap = speed * dt
+    asks_sprint: Any = False
+    winded: Any = False
+    if state.stamina is not None:
+        asks_sprint = ~intent.crouch & ~prone & (intent.speed > SPRINT_ABOVE)
+        winded = state.winded | (state.stamina <= 0.0)
+        speed = jnp.where(winded, jnp.minimum(speed, RUN_SPEED), speed)
+        cap = speed * dt
     # A primitive runs at the run speed at most: a sprint lowers the weapon a peek needs.
     primitive_speed = jnp.minimum(speed, RUN_SPEED)
     # Movement: a primitive replaces the walk.
@@ -950,6 +969,11 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     step_length = jnp.linalg.norm((new - pos)[:2])
     sprinting = ~sliding & ~intent.crouch & ~prone & (step_length > SPRINT_ABOVE * dt)
     sprint_time = jnp.where(sprinting, state.sprint_time + dt, 0.0)
+    left, banned = None, jnp.bool_(False)
+    if state.stamina is not None:
+        left, winded = stamina.step(state.stamina, state.stamina_max, winded, sprinting, asks_sprint, dt=dt)
+        # No weapon fires in a sprint, with or without the weapon-lowering switch.
+        banned = sprinting & ~jnp.asarray(sprint_shoot, jnp.bool_)
     heading = jnp.where(~sliding & (step_length > 0.0), (new - pos)[:2] / jnp.maximum(step_length, 1e-9), state.heading)
     # Aim: the target, by agent, then point, then a peek or strafe's point.
     agent_ok = (intent.aim_at >= 0) & present[jnp.maximum(intent.aim_at, 0)]
@@ -1036,7 +1060,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
             landed = pellet_sum(each, hits.pellet_mask)
         # With a hit model, a round hits when it lands on a silhouette cell, the same shape that pays the damage.
         on_target = turning & (landed[0] >= 0)
-        shooting = intent.fire & ~sliding & ~jnp.asarray(climbing, jnp.bool_) & (kind != AIM_NONE)
+        shooting = intent.fire & ~sliding & ~banned & ~jnp.asarray(climbing, jnp.bool_) & (kind != AIM_NONE)
         landing = jnp.where(shooting, landed, jnp.array([float(-1), 0.0]))
     lean, lean_offsets = None, None
     if state.lean is not None:
@@ -1070,7 +1094,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         primitive_since=since,
         primitive_hold=hold,
         origin=origin,
-        fired=intent.fire & on_target & ~sliding & ~jnp.asarray(climbing, jnp.bool_) & can_fire,
+        fired=intent.fire & on_target & ~sliding & ~banned & ~jnp.asarray(climbing, jnp.bool_) & can_fire,
         track_times=track_times,
         track_points=track_points,
         reaction_time=state.reaction_time,
@@ -1096,6 +1120,9 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         stance_until=stance_until,
         prone_ready_at=prone_ready_at,
         bipod_stance=bipod_stance,
+        stamina=left,
+        stamina_max=state.stamina_max,
+        winded=None if state.winded is None else winded,
     )
 
 
@@ -1172,4 +1199,5 @@ __all__ = [
     "to_world",
     "view_limit",
     "view_relative_step",
+    "with_stamina",
 ]
