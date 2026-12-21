@@ -17,6 +17,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import turning
+from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import (
     EYE_HEIGHT,
@@ -96,6 +97,24 @@ class JaxExplosives(ExplosiveSettings):
         # the move; the sight memory hook must publish the view (`JaxSightMemory(publish_view=True)`).
         self.view_turns = view_turns
 
+    def _landing_arrays(self, batch: JaxBatch) -> None:
+        """The players' throw table on the device: where a throw from an area to an area ends, whether the scripted
+        thrower can make it, and the ticks from the press to the release and to the blast (the cook is the thrower's,
+        so a grenade goes off as it lands)."""
+        landing = self.tables.landing
+        if landing is None:
+            raise SimCoreError("policy throws need the tables' landing table (`explosives.build_tables`)")
+        press = np.maximum(RELEASE[0], landing.cook)
+        release = np.vectorize(ticks)(press).astype(np.int32)
+        blast = np.vectorize(ticks)(press + landing.flight).astype(np.int32)
+        self._land_valid = jnp.asarray(batch.padded(landing.valid, False, (0, 1)))
+        self._land_point = jnp.asarray(batch.padded(landing.landing, 0.0, (0, 1)), jnp.float32)
+        self._land_release = jnp.asarray(batch.padded(release, 0, (0, 1)))
+        self._land_blast = jnp.asarray(batch.padded(blast, 0, (0, 1)))
+        # A kind the table has no entry for (flash, fire, incendiary) is thrown as the frag is: the flight is the same.
+        names = ("frag", "smoke")
+        self._land_kind = jnp.asarray([names.index(k) if k in names else 0 for k in self.kinds], jnp.int32)
+
     def trace_key(self) -> Hashable:
         return (
             self.features,
@@ -124,6 +143,8 @@ class JaxExplosives(ExplosiveSettings):
                 lookup[area] = i
             self._area_index = jnp.asarray(lookup)
             self._static_slots = width
+            self._landing_arrays(batch)
+            table["land_point"] = np.zeros((*table["command_tick"].shape, 3), dtype=np.float32)
         f = jnp.float32
         self._enabled = jnp.asarray(self.features.enabled())
         self._fuse = jnp.asarray([ticks(s) for s in self.fuse], jnp.int32)
@@ -403,6 +424,7 @@ class JaxExplosives(ExplosiveSettings):
         timing = self.features.fuse_timing
         local, release = own.get("local"), own.get("release")
         drop_tick = own.get("drop_tick")
+        land_point = own.get("land_point")
         targets = own["command_target"]
         launcher = self.features.launcher
         command_tick = own["command_tick"]
@@ -450,6 +472,11 @@ class JaxExplosives(ExplosiveSettings):
             usable = usable & self._enabled[kind] & alive[agent] & (count[agent, kind] > 0)
             thrown = kind != LAUNCHER
             used = usable & jnp.where(thrown, self._throw[area[agent], target], True)
+            # A player's throw is level 0's: its flight, cook and fuse come from the landing table.
+            players = self.policy_throws and i >= self._static_slots
+            if players:
+                entry = (area[agent], target, self._land_kind[jnp.minimum(kind, self._land_kind.shape[0] - 1)])
+                used = used & jnp.where(thrown, self._land_valid[entry], True)
             if timing and local is not None and release is not None and drop_tick is not None:
                 # The holder dies with the grenade armed in the hand: it drops and goes off on the rest of its fuse.
                 # A grenade kept in the hand falls where its holder died, still on its cooked fuse.
@@ -466,6 +493,9 @@ class JaxExplosives(ExplosiveSettings):
                 hold = jnp.maximum(self._release[under], own["command_cook"][i])
                 from_pin = self._from_pin[kind]
                 detonation = tick + jnp.where(from_pin, self._fuse_start[under], hold) + self._fuse[kind]
+                if players:
+                    hold = jnp.where(thrown, self._land_release[entry], hold)
+                    detonation = jnp.where(thrown, tick + self._land_blast[entry], detonation)
                 # The game refuses the switch away from a cookable grenade, so it stays in the hand and goes off.
                 kept = used & thrown & (own["command_cancel"][i] != 0) & ~self._cookable[kind]
                 in_hand = thrown & (
@@ -484,6 +514,12 @@ class JaxExplosives(ExplosiveSettings):
                 fuse_at = jnp.where(thrown, detonation, tick + self._fuse[kind])
             else:
                 fuse_at = tick + self._fuse[kind]
+                if players:
+                    fuse_at = jnp.where(thrown, tick + self._land_blast[entry], fuse_at)
+            if players:
+                assert land_point is not None
+                taken = lands & thrown
+                land_point = land_point.at[i].set(jnp.where(taken, self._land_point[entry], land_point[i]))
             if launcher:
                 fires = lands & ~thrown
                 stop, point, where, armed, speed = flight
@@ -500,7 +536,11 @@ class JaxExplosives(ExplosiveSettings):
             off = live & (state[i] == PENDING) & (blast_tick[i] == tick)
             state = state.at[i].set(jnp.where(off, GONE_OFF, state[i]))
             at_holder = off & local[i] if local is not None else jnp.zeros_like(off)
-            centre = jnp.where(at_holder, positions[agent], self._centers[target])
+            aimed_at = self._centers[target]
+            if players:
+                assert land_point is not None
+                aimed_at = jnp.where(thrown, land_point[i], aimed_at)
+            centre = jnp.where(at_holder, positions[agent], aimed_at)
             blasts = off & blasting(jnp, kind, self._radius)
             if launcher:
                 rocket = kind == LAUNCHER
@@ -603,6 +643,8 @@ class JaxExplosives(ExplosiveSettings):
             "blast_kills": kills,
             **own_launch,
         }
+        if land_point is not None:
+            own["land_point"] = land_point
         if local is not None and release is not None:
             own["local"], own["release"] = local, release
             if drop_tick is not None:

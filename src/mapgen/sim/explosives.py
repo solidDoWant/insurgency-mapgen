@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import numpy as np
 import numpy.typing as npt
@@ -198,6 +198,8 @@ class ExplosiveTables:
     throw_speed: float
     blast: tuple[npt.NDArray[np.uint8], ...]
     throw: npt.NDArray[np.uint8]
+    # Where a player's scripted throw lands (`mapgen.sim.grenadetable`); None for tables read from a file.
+    landing: Any = None
 
     def blast_reaches(self, radius: float, source_index: int, target_index: int) -> bool:
         """Whether a blast of `radius` (one of `radii`) in the area at `source_index` reaches `target_index`."""
@@ -211,7 +213,9 @@ class ExplosiveTables:
 
 def build_tables(sim: SimMap, mesh: CollisionMesh, values: Mapping[str, object] | None = None) -> ExplosiveTables:
     """The tables of `sim`: one blast matrix for each radius of the stock facts and each full fire radius, and the
-    throw matrix."""
+    throw matrix, and the landing table of the players' throws, flown against `mesh`."""
+    from mapgen.sim import grenadetable  # noqa: PLC0415 - the throw environment imports this module
+
     document = theater_values.load() if values is None else values
     radii = tuple(sorted({*blast_radii(explosive_facts(document)), *fire_radii(document)}))
     speed = throw_speed(document).value
@@ -221,6 +225,7 @@ def build_tables(sim: SimMap, mesh: CollisionMesh, values: Mapping[str, object] 
         speed,
         tuple(blast_exposure(sim, r) for r in radii),
         throw_reach(sim, mesh, speed),
+        grenadetable.build([a.center for a in sim.areas], mesh),
     )
 
 
