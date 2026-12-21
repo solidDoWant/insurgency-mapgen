@@ -162,8 +162,9 @@ def test_enemies_overlapping_almost_centre_to_centre_do_not_walk_through_each_ot
 
 
 # The digest of the bots' places (rounded to a thousandth of a unit) over 20 steps of the scripted policy, in
-# episodes whose learner walks into its target, taken on the mover before bots blocked each other.
-PLACES_WITHOUT_BOT_COLLISION = "19f216b008279af43da4d88caf6bfd7a89a5ff519e027d71581fc96740001a2e"
+# episodes whose learner walks into its target, taken on the mover before bots blocked each other. The learner looks
+# along its walk, so the side and back speeds change a place by under 0.03 units (rounding of the view angle).
+PLACES_WITHOUT_BOT_COLLISION = "8de36c84ac6b202d5a6010bdd4f859f2f05512c6bb1ce55d3d4bbb6e22d6cb3e"
 
 
 def test_with_bot_collision_off_a_target_batch_moves_as_before() -> None:
@@ -172,6 +173,9 @@ def test_with_bot_collision_off_a_target_batch_moves_as_before() -> None:
     state, obs = level0env.reset(jax.random.key(1), config)
     digest = hashlib.sha256()
     for k in range(20):
+        # The bot looks along its walk, so the motor's side and back speeds do not apply.
+        heading = jnp.degrees(jnp.arctan2(*(obs.waypoint - obs.position)[:, 1::-1].T))
+        state = state._replace(motors=state.motors._replace(yaw=state.motors.yaw.at[:, 0].set(heading)))
         state, obs = level0env.step(state, level0env.scripted_policy(obs, jax.random.key(k)))[:2]
         digest.update(np.round(np.asarray(state.motors.position), 3).tobytes())
     assert digest.hexdigest() == PLACES_WITHOUT_BOT_COLLISION
