@@ -101,7 +101,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `w29.hit_accounting` | A hit is a round fired with the target in sight. The target's health falls by the damage of the landing cell, and the reward pays health removed over 100. | model_choice | level 0 only. | `mapgen.sim.level0env.step` | none | none | `level0` | #50: signed as a model choice |
 | `w30.kill_rate` | Level 2 without `guns` kills by a chance per round. So does level 1 without a level 0 hook. The chance depends on distance, stance and weapon class. There is no hitbox and no health taken by a shot. | model_choice | rate = base x stance factors / (1 + (d / half distance)^2). Base rates rifle 0.9, smg 0.8, shotgun 1.2, sniper 0.6. Half distances 1200, 700, 350 and 3000 units. Reaction 0.3 s. All are for calibration to fit. | `mapgen.sim.settings.EngagementParams`, `mapgen.sim.jaxmotor.landing_damage` | none | unguarded | `level1`, `level2` | #3928, #50: signed as a model choice |
 | `w31.bullet_damage_model` | With `bullet_damage` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group. Level 2 does with `guns` on. | model_choice | same hit-group map and damage function as level 0. Normal spread, no recoil punch, an optional heavy-tailed human aim error. | `mapgen.sim.jaxbullets.BulletHits`, `mapgen.sim.jaxmotor.landing_damage` | none | shot_damage_no_armour | `level1`, `level2` | #3928 |
-| `w32.aim_error` | A shot has an aim error whose size grows with distance, in yaw and pitch. | model_choice | one set of functions shared by level 0 and the bullet model. The source of the curve is unchecked. | `mapgen.sim.jaxmotor.aim_spread_at` | none | shot_misses_far_off_aim | `level0`, `level1` | #2995 |
+| `w32.aim_error` | A shot has an aim error whose size grows with distance, in yaw and pitch. | model_choice | one set of functions shared by level 0 and the bullet model. The source of the curve is unchecked. | `mapgen.sim.jaxmotor.aim_spread_at` | none | unguarded | `level0`, `level1` | #2995 |
 | `w33.damage_by_hit_group` | A round's damage is the weapon's damage curve at the distance times the factor of the hit group. Level 0 rounds it. | theater | theater damage curves and hit-group factors from `weapon_stats.json`. | `mapgen.sim.bullet_hits.round_damage` | none | shot_damage_no_armour | `level0`, `level1` | #3921 |
 | `w34.shotgun_pellets` | A shotgun shot is several pellets, each with its own spread. The damage is the sum of the pellets that land. | theater | level 0 uses the theater pellet count. The batch scales by `MEASURED_PELLETS`, which holds one weapon (12 for the m590). | `mapgen.sim.level0recoil.pellets_off`, `mapgen.sim.jaxguns.stray_chances` | none | unguarded | `level0`, `level1` | #3928 |
 | `w35.health` | A player has 100 health at spawn. Damage lowers it. At 0 it dies. It never regenerates, and a resupply restores it. | engine | 100. Three constants of the same value. | `mapgen.sim.bullet_damage.FULL_HEALTH` | none | shot_kills_from_full_health | `level0`, `level1`, `level2` | #3921 |
@@ -184,7 +184,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Shared rules with no parity case
 
-26 rules that more than one level plays have no guard case:
+27 rules that more than one level plays have no guard case:
 
 - `sight.fog`
 - `door.blocks`
@@ -199,6 +199,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 - `w18.weapon_switch`
 - `w28.hit_disc`
 - `w30.kill_rate`
+- `w32.aim_error`
 - `w34.shotgun_pellets`
 - `w37.penetration`
 - `w43.explosive_counts`
@@ -223,4 +224,3 @@ The `DISAGREE` entries of the parity guard: a level that plays a rule differentl
 - `shot_damage_off_chest`, level2: level 2 kills by a chance per round: no hitbox, no health taken by a shot
 - `shot_damage_with_armour`, level2: level 2 kills by a chance per round: no hitbox, no health taken by a shot
 - `shot_kills_from_full_health`, level2: level 2 kills by a chance per round: no hitbox, no health taken by a shot
-- `shot_misses_far_off_aim`, level2: level 2 kills by a chance per round: no hitbox, no health taken by a shot
