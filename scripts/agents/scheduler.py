@@ -159,6 +159,11 @@ DEFAULT_CONFIG = {
     "locks": {
         "release": {"roles": ["release-manager"]},
     },
+    # Issues labelled `lane:l0` run beside the simulator work but always yield to it: they sort after every
+    # other job, run at most `lane_max_slots` at a time (0 = none), only when no other job is ready, never in
+    # the planner's reserved slot, and never touch a `files:` label that an open simulator issue holds.
+    "lane_label": "lane:l0",
+    "lane_max_slots": 0,
     "resume_max_context_tokens": 150000,
     # A session killed by a usage limit is resumed up to this size (the model's
     # context window minus a margin), so its work is not repeated.
@@ -907,6 +912,8 @@ class Job:
     locks: tuple = ()
     special_id: str | None = None
     continuation: bool = False  # counts against max_continuation_slots
+    lane: bool = False  # belongs to a lane issue: sorts last, counts against lane_max_slots
+    hold: str = ""  # why a lane job cannot launch (sched-status), else ""
 
 
 def pr_issue(pr: PR) -> int | None:
@@ -1459,8 +1466,37 @@ def build_plan(snap: Snapshot, state: dict, cfg: dict, holds: dict, now: dt.date
                 kept.append(job)
         plan.jobs = kept
 
-    plan.jobs.sort(key=lambda j: (j.tier, j.sort, j.key))
+    mark_lane_jobs(plan, snap, cfg, phase)
+    plan.jobs.sort(key=lambda j: (j.lane, j.tier, j.sort, j.key))
     return plan
+
+
+def mark_lane_jobs(plan: Plan, snap: Snapshot, cfg: dict, phase: int | None) -> None:
+    """Flags the jobs of lane issues and holds those that would take files from the simulator's issues."""
+    label = cfg["lane_label"]
+    owners: dict = {}  # files label -> lowest open, non-lane, non-parked issue of the current phase
+    for n in sorted(snap.issues):
+        other = snap.issues[n]
+        if (label in other.labels or "parked" in other.labels or "epic" in other.labels
+                or other.status == "status:blocked" or "needs-human" in other.labels
+                or issue_phase(other, snap) != phase):
+            continue
+        for name in other.labels:
+            if name.startswith("files:"):
+                owners.setdefault(name, n)
+    for job in plan.jobs:
+        n = job.issue if job.issue in snap.issues else (pr_issue(snap.prs[job.pr]) if job.pr in snap.prs else None)
+        lane_issue = snap.issues.get(n)
+        if not lane_issue or label not in lane_issue.labels:
+            continue
+        job.lane = True
+        files = sorted(name for name in lane_issue.labels if name.startswith("files:"))
+        if not files:
+            job.hold = "lane issue has no files: label"
+        for name in files:
+            if name in owners:
+                job.hold = f"file {name.removeprefix('files:')} reserved for simulator issue #{owners[name]}"
+                break
 
 
 def planner_named_issues(state: dict) -> set:
@@ -1518,6 +1554,11 @@ def select_jobs(plan: Plan, state: dict, cfg: dict, free: int, locks_held: dict,
     new_work = sum(1 for r in state.get("running", {}).values() if r.get("tier") == 5)
     cont_cap = cfg.get("max_continuation_slots", cfg["slots"])
     conts = sum(1 for r in state.get("running", {}).values() if r.get("continuation"))
+    lane_cap = cfg.get("lane_max_slots", 0)
+    lanes = sum(1 for r in state.get("running", {}).values() if r.get("lane"))
+    # Without a reserved planner slot the planner takes one of `slots`: lane jobs leave it free.
+    spare = 0 if cfg.get("planner", {}).get("reserved_slot", True) else 1
+    other_ready = False
     chosen, queue = [], []
     for job in plan.jobs:
         status = "ready"
@@ -1537,11 +1578,22 @@ def select_jobs(plan: Plan, state: dict, cfg: dict, free: int, locks_held: dict,
                 status = f"new-work cap ({new_cap} slots)"
             elif job.continuation and conts >= cont_cap:
                 status = f"continuation cap ({cont_cap} slots)"
+            elif job.lane and job.hold:
+                status = job.hold
+            elif job.lane and lanes >= lane_cap:
+                status = f"lane cap ({lane_cap} slots)"
+            elif job.lane and other_ready:
+                status = "waiting for simulator work"
+            elif job.lane and len(chosen) + spare >= free:
+                status = "no free slot outside the planner's"
+        if not job.lane and status == "ready":
+            other_ready = True
         if status == "ready" and len(chosen) < free:
             chosen.append(job)
             status = "launch"
             new_work += job.tier == 5
             conts += job.continuation
+            lanes += job.lane
             claimed |= set(job.claims)
             for name in job.locks:
                 locks.setdefault(name, f"#{job.issue}" if job.issue else job.key)
@@ -2459,7 +2511,8 @@ class Scheduler:
         run = {"key": job.key, "role": job.role, "issue": job.issue, "pr": job.pr, "marker": marker, "pid": None,
                "started": iso(now), "log": str(log), "worktree": str(wt), "mode": mode, "session_id": session_id,
                "trigger": job.trigger[:1000], "claims": list(job.claims), "locks": list(job.locks),
-               "special_id": job.special_id, "tier": job.tier, "continuation": job.continuation}
+               "special_id": job.special_id, "tier": job.tier, "continuation": job.continuation,
+               "lane": job.lane}
         if job.pr and job.pr in snap.prs:
             run["fingerprint"] = pr_fingerprint(snap.prs[job.pr], job.reason)
             run["ci_fp"] = ci_failure_fingerprint(snap.prs[job.pr])
