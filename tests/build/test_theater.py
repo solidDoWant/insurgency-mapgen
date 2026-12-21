@@ -331,6 +331,7 @@ PLAYER_AND_VECTORS = """
         "health" { }
         "speed" { "speed_run" "170" "frac_side_move" "0.6" "SpeedByWeight" { "0" "1" } }
         "suppression" { "suppression_resistance" "0.15" }
+        "stamina" { "stamina_regain" "2.5" "StaminaMaxByWeight" { "60" "120" "640" "40" } }
         "turning" { "prone_yaw" "40" "stand_pitch" "180.5" }
     }
     "weapons"
@@ -356,6 +357,9 @@ def test_the_player_block_gives_its_speed_and_suppression_numbers_and_an_empty_h
     assert {k: v.value for k, v in player.values.items()} == {
         "speed/speed_run": 170,
         "speed/frac_side_move": 0.6,
+        "stamina/stamina_regain": 2.5,
+        "stamina/staminamaxbyweight/60": 120,
+        "stamina/staminamaxbyweight/640": 40,
         "suppression/suppression_resistance": 0.15,
         "turning/prone_yaw": 40,
         "turning/stand_pitch": 180.5,
