@@ -586,7 +586,13 @@ class Level0Config:
             raise Level0EnvError("a launcher mix plays with target_health only with weapon_draw")
 
     def _check_melee(self) -> None:
-        if self.plays_melee and (self.episode_loadout or self.draws_weapon or self.launcher_mix or self.target_fires):
+        if not self.plays_melee:
+            return
+        if self.guns == "off":
+            # Without a gun table the motor has no swing to read and would fire a bullet.
+            raise Level0EnvError("a melee weapon needs guns aim or full")
+        # A weapon draw needs `episode_loadout`, so refusing that refuses the draw.
+        if self.episode_loadout or self.launcher_mix or self.target_fires:
             raise Level0EnvError(
                 "a melee weapon plays without episode_loadout, a weapon draw, launchers or target_fires"
             )

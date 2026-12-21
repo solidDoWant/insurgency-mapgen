@@ -1271,7 +1271,7 @@ rows:
   - id: gun.melee
     rule: "A player can attack with a knife or a bayonet."
     source: theater
-    value: "Knife range 75, damage 60 (chest, no armour), one swing each 2 s (`meleeweaponidletime`, not measured as the swing time in game). The hit test is the engine's: an 8 unit box swept from the eye along the view to the range (static read of `server_srv.so`), against a standing player's hull. The damage from behind (200), the bayonet of a firearm and a change between gun and knife in one episode are not modelled. Only level 0 with `weapon` set to a knife plays it."
+    value: "Knife range 75, damage 60 (chest, no armour), one swing each 2 s (`meleeweaponidletime`, not measured as the swing time in game). The hit test is the engine's: an 8 unit box swept from the eye along the view to the range (static read of `server_srv.so`), against a standing player's hull. The damage from behind (200), the bayonet of a firearm and a change between gun and knife in one episode are not modelled. Only level 0 with `weapon` set to a knife and `guns` aim or full plays it. Level 0 refuses a knife with `guns` off."
     implemented_at: [mapgen.sim.jaxmotor.melee_hits]
     engine_check: tests/sim/test_melee.py::test_the_motor_hits_up_to_the_reach_and_not_past_it
     parity_case: none

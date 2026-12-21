@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -136,6 +137,35 @@ def test_a_level0_knife_bot_hurts_a_target_in_reach_once_each_cycle_and_no_other
     assert _level0_attack(50.0, steps=STEPS + 15)[1] == 2
 
 
-def test_a_level0_knife_bot_refuses_a_drawn_loadout() -> None:
-    with pytest.raises(level0env.Level0EnvError, match="melee"):
-        level0env.Level0Config(weapon="weapon_kabar", guns="full", target_health=True, episode_loadout=True)
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"guns": "full", "target_health": True, "episode_loadout": True},
+        {"guns": "full", "target_health": True, "episode_loadout": True, "weapon_draw": True},
+        {"guns": "full", "launcher_mix": ("weapon_at4",)},
+        {"guns": "full", "target_health": True, "falling": True, "target_fires": True},
+    ],
+    ids=["episode_loadout", "weapon_draw", "launcher_mix", "target_fires"],
+)
+def test_a_level0_knife_bot_refuses_what_only_a_firearm_plays(options: dict[str, Any]) -> None:
+    with pytest.raises(level0env.Level0EnvError, match="a melee weapon plays without"):
+        level0env.Level0Config(weapon="weapon_kabar", **options)
+
+
+@pytest.mark.parametrize("knife", KNIVES)
+def test_a_level0_knife_bot_refuses_a_stage_with_no_gun(knife: str) -> None:
+    with pytest.raises(level0env.Level0EnvError, match="a melee weapon needs guns"):
+        level0env.Level0Config(weapon=knife)
+
+
+def test_a_level0_knife_bot_weighs_what_the_default_primary_carries() -> None:
+    def fields(**options: Any) -> tuple[np.ndarray, np.ndarray]:
+        config = level0env.Level0Config(batch=1, episode_seconds=6.0, map_seeds=1, guns="full", **options)
+        state, _ = level0env.reset(jax.random.key(3), config)
+        return np.asarray(state.weight_motion), np.asarray(state.weight_input)
+
+    knife = fields(weapon="weapon_kabar", weight_motion=True)
+    default = fields(weight_motion=True)
+    np.testing.assert_allclose(knife[0], default[0], rtol=1e-6)
+    np.testing.assert_allclose(knife[1], default[1], rtol=1e-6)
+    assert np.all(knife[1] > 0.0)
