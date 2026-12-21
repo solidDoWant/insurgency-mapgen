@@ -20,7 +20,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import bullet_damage, bullet_hits, bullet_pierce, jaxsuppression, settings
+from mapgen.sim import bullet_damage, bullet_hits, bullet_pierce, jaxsuppression, level0recoil, settings
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxmotor import aim_error, aim_noise, aim_pitch_at, aim_spread_at
 from mapgen.sim.limits import AIM_ERROR_DEG
@@ -29,6 +29,8 @@ from mapgen.sim.limits import AIM_ERROR_DEG
 STREAM: Final = 3
 # The random stream of the misses of a blinded shooter.
 BLIND_STREAM: Final = 4
+# The random stream of the gun's spread.
+SPREAD_STREAM: Final = 5
 DEFAULT_AIM: Final = "chest"
 # The most bodies one round is tested against: the target and the bodies nearest to its line.
 MAX_BODIES: Final = 4
@@ -52,9 +54,18 @@ class BulletHits:
         suppression: bool = False,
         spare_weapons: Sequence[str] = (),
         spare_cycles: Sequence[float] = (),
+        pellet_slots: Sequence[int] | None = None,
     ) -> None:
         if len(spare_weapons) != len(spare_cycles):
             raise ValueError("each spare weapon needs its cycle")
+        slots = [1] * len(weapons) if pellet_slots is None else [int(n) for n in pellet_slots]
+        if len(slots) != len(weapons) or min(slots, default=1) < 1:
+            raise ValueError("each agent needs at least one pellet slot")
+        # One entry for each pellet slot of each agent: a rifle has one, a shotgun as many as it fires, so the hit
+        # test runs once per pellet that can be fired and not once per agent for the most pellets of any gun.
+        self.pair_shooter = np.repeat(np.arange(len(slots)), slots)
+        self.pair_pellet = np.concatenate([np.arange(n) for n in slots]) if slots else np.zeros(0, np.int64)
+        self.first_pair = np.cumsum([0, *slots[:-1]]).astype(np.int64)
         rows = [*weapons, *spare_weapons]
         hit_map = bullet_hits.committed_map(theater)
         table = bullet_hits.damage_table(rows, theater)
@@ -103,6 +114,7 @@ class BulletHits:
         positions: Any = None,
         bodies: Any = None,
         weapon_rows: Any = None,
+        pellets: Any = None,
     ) -> tuple[Any, Any, Any]:
         """The health each agent loses this tick (A), how many of each shooter's rounds hit (A), and the
         suppression each agent gains (A; None with the switch off). `armour` (A x G, or None for none) is the damage
@@ -117,6 +129,12 @@ class BulletHits:
         that body. A round counts as landed (the second output) when it hits `target`.
 
         `weapon_rows` (A, or None for each agent's own row) is the damage row of the gun each shooter holds.
+
+        `spread_tan` (A) is the tangent of the gun's spread. Each bullet leaves by a uniform disc of that spread
+        (`mapgen.sim.level0recoil.spread_disc`, the draw a level 0 learner's bullets use). `pellets` (A, or None for
+        one) is how many bullets a round of each shooter's gun fires, each with its own spread draw; the round takes
+        the sum of their damage, as level 0 does (`mapgen.sim.jaxmotor.pellet_sum`), and counts as landed when any
+        pellet hits the target. A shooter fires at most the `pellet_slots` it was built with.
 
         `shots` (A) is the rounds each shooter fired at `target` (A, agent index) `distance` (A) away;
         `stance` (A) is each agent's stance index in `bullet_hits.STANCES`. `blind` (A) is each shooter's flash
@@ -133,7 +151,8 @@ class BulletHits:
         shooter = jnp.arange(count) if weapon_rows is None else weapon_rows
         sigma = jnp.radians(aim_spread_at(self.aim_spread, distance))
         sigma_pitch = jnp.radians(aim_pitch_at(self.aim_spread, distance))
-        spread = jnp.arctan(spread_tan)
+        spread = jnp.degrees(jnp.arctan(spread_tan))
+        pellets = jnp.ones(count, jnp.int32) if pellets is None else jnp.asarray(pellets).astype(jnp.int32)
         offset = jnp.zeros((count, 2), jnp.float32)
         if view_error is not None:
             from_view = ~jnp.isnan(view_error[:, 0])
@@ -145,63 +164,110 @@ class BulletHits:
             # The aim error (the first two draws of each round) has the measured heavy tail.
             heavy = aim_noise(jax.random.fold_in(jax.random.fold_in(key, STREAM), 1), (self.rounds, 2, count))
             draws = draws.at[:, :2].set(heavy)
+        ps = jnp.asarray(self.pair_shooter)
+        disc = self._spread_disc(key, spread[ps])
         aim = self.middles[stance[target], aim_group]
         lost = jnp.zeros(count, jnp.float32)
         landed = jnp.zeros(count, jnp.int32)
         gained = None if self.suppression is None else jnp.zeros(count, jnp.float32)
         if blind is not None:
             misses = jax.random.uniform(jax.random.fold_in(key, BLIND_STREAM), (self.rounds, count)) < blind[None, :]
+        line_up = None
         if positions is not None:
             # The line geometry does not change between the rounds of a tick, only the errors do.
             line_up = self._line_up(
                 target=target, distance=distance, stance=stance, aim_group=aim_group, positions=positions, bodies=bodies
             )
+            line_up = tuple(part[ps] for part in line_up)
         for k in range(self.rounds):
-            yaw_error = aim_error(draws[k, 0], sigma, radians=True) + spread * draws[k, 2] + offset[:, 0]
-            pitch_error = aim_error(draws[k, 1], sigma_pitch, radians=True) + spread * draws[k, 3] + offset[:, 1]
-            fired = k < shots
+            aim_yaw = aim_error(draws[k, 0], sigma, radians=True) + offset[:, 0]
+            aim_pitch = aim_error(draws[k, 1], sigma_pitch, radians=True) + offset[:, 1]
+            round_fired = k < shots
             if blind is not None:
-                fired = fired & ~misses[k]
-            if positions is None:
-                group, health = bullet_hits.jax_round_damage(
-                    self.cells,
-                    left=self.left,
-                    bottom=self.bottom,
-                    step=self.step,
-                    distances=self.distances,
-                    damages=self.damages,
-                    factors=self.factors,
-                    shooter=shooter,
-                    stance=stance[target],
-                    distance=distance,
-                    aim_height=aim,
-                    yaw_error=yaw_error,
-                    pitch_error=pitch_error,
-                )
-                if armour is not None:
-                    health = health * armour[target, jnp.maximum(group, 0)]
-                lost = lost.at[target].add(jnp.where(fired, health, 0.0))
-            else:
-                taken, group = self._through_bodies(
-                    line_up,
-                    fired=fired,
-                    stance=stance,
-                    yaw_error=yaw_error,
-                    pitch_error=pitch_error,
-                    armour=armour,
-                    weapon_rows=shooter,
-                )
-                lost = lost + taken
-            landed = landed + (fired & (group != bullet_hits.MISS)).astype(jnp.int32)
+                round_fired = round_fired & ~misses[k]
+            taken, hit = self._bullets_of_round(
+                fired=round_fired[ps] & (jnp.asarray(self.pair_pellet) < pellets[ps]),
+                yaw_error=aim_yaw[ps] + disc[k, :, 0],
+                pitch_error=aim_pitch[ps] + disc[k, :, 1],
+                shooter=shooter[ps],
+                stance=stance,
+                target=target[ps],
+                distance=distance[ps],
+                aim=aim[ps],
+                armour=armour,
+                line_up=line_up,
+                agents=count,
+            )
+            lost = lost + taken
+            hit_any = jnp.zeros(count, jnp.bool_).at[ps].max(hit)
+            landed = landed + hit_any.astype(jnp.int32)
             if self.suppression is not None and gained is not None:
+                # The suppression of a round is that of its first pellet.
+                first = jnp.asarray(self.first_pair)
+                yaw_error, pitch_error = aim_yaw + disc[k, first, 0], aim_pitch + disc[k, first, 1]
                 up = aim + distance * jnp.tan(pitch_error)
                 vertical = jaxsuppression.head_offset(up, self.eyes[stance[target]])
-                reaches = fired if blocked is None else fired & ~blocked
+                reaches = round_fired if blocked is None else round_fired & ~blocked
                 rise = self.suppression.round_rise(shooter, distance * jnp.tan(yaw_error), vertical, reaches)
                 gained = gained.at[target].add(rise)
         if gained is not None:
             gained = jnp.minimum(gained, jaxsuppression.MAX_LEVEL)
         return lost, landed, gained
+
+    def _spread_disc(self, key: Any, spread: Any) -> Any:
+        """The yaw and pitch (radians) each pellet slot of each round turns by inside the gun's spread disc
+        (rounds x slots x 2), from a stream of its own. `spread` (slots) is the disc's radius in degrees."""
+        size = jnp.broadcast_to(spread, (self.rounds, spread.shape[0]))
+        return jnp.radians(level0recoil.spread_disc(jax.random.fold_in(key, SPREAD_STREAM), size))
+
+    def _bullets_of_round(
+        self,
+        *,
+        fired: Any,
+        yaw_error: Any,
+        pitch_error: Any,
+        shooter: Any,
+        stance: Any,
+        target: Any,
+        distance: Any,
+        aim: Any,
+        armour: Any,
+        line_up: Any,
+        agents: int,
+    ) -> tuple[Any, Any]:
+        """The health each of `agents` loses to one bullet of every pellet slot, and whether each bullet (one per slot)
+        hit its target (bool). With `line_up` (None without body positions) the bullet goes through bodies."""
+        if line_up is None:
+            group, health = bullet_hits.jax_round_damage(
+                self.cells,
+                left=self.left,
+                bottom=self.bottom,
+                step=self.step,
+                distances=self.distances,
+                damages=self.damages,
+                factors=self.factors,
+                shooter=shooter,
+                stance=stance[target],
+                distance=distance,
+                aim_height=aim,
+                yaw_error=yaw_error,
+                pitch_error=pitch_error,
+            )
+            if armour is not None:
+                health = health * armour[target, jnp.maximum(group, 0)]
+            taken = jnp.zeros(agents, jnp.float32).at[target].add(jnp.where(fired, health, 0.0))
+        else:
+            taken, group = self._through_bodies(
+                line_up,
+                fired=fired,
+                stance=stance,
+                yaw_error=yaw_error,
+                pitch_error=pitch_error,
+                armour=armour,
+                weapon_rows=shooter,
+                agents=agents,
+            )
+        return taken, fired & (group != bullet_hits.MISS)
 
     def _line_up(
         self, *, target: Any, distance: Any, stance: Any, aim_group: Any, positions: Any, bodies: Any
@@ -256,6 +322,7 @@ class BulletHits:
         pitch_error: Any,
         armour: Any,
         weapon_rows: Any,
+        agents: int,
     ) -> tuple[Any, Any]:
         """The health each agent loses (A) to one round of every shooter, when the round goes through bodies, and the
         hit group of the round at its target (A). `weapon_rows` (A) is the damage row of each shooter's gun."""
@@ -290,7 +357,7 @@ class BulletHits:
         taken = health * factor
         if armour is not None:
             taken = taken * armour[pick, jnp.maximum(group, 0)]
-        lost = jnp.zeros(count, jnp.float32).at[pick.reshape(-1)].add(jnp.where(struck, taken, 0.0).reshape(-1))
+        lost = jnp.zeros(agents, jnp.float32).at[pick.reshape(-1)].add(jnp.where(struck, taken, 0.0).reshape(-1))
         # The target is the first body tested.
         return lost, group[:, 0]
 

@@ -222,14 +222,21 @@ def spread_factor(crouched: Any, speed: Any, shots: Any) -> Any:
     return jnp.ones_like(jnp.asarray(speed, jnp.float32))
 
 
-def spread_offset(table: RecoilTable, key: Any, factor: Any) -> Any:
-    """The yaw and pitch, in degrees, that a bullet leaves off the line it was aimed along: r uniform in
-    [-s, s] and a uniform in [0, 360), yaw r cos a and pitch r sin a."""
+def spread_disc(key: Any, size: Any) -> Any:
+    """The yaw and pitch, in the unit of `size`, that bullets leave off the line they were aimed along (`size`'s shape
+    plus a last axis of 2): r uniform in [-s, s] and a uniform in [0, 360), yaw r cos a and pitch r sin a. Every shooter
+    that spreads its bullets, a level 0 learner or a scripted bot, draws through this one function."""
+    size = jnp.asarray(size, jnp.float32)
     k_r, k_a = jax.random.split(key)
-    size = table.spread * factor
-    r = jax.random.uniform(k_r, (), minval=-1.0, maxval=1.0) * size
-    angle = jax.random.uniform(k_a, (), minval=0.0, maxval=2.0 * jnp.pi)
-    return jnp.stack([r * jnp.cos(angle), r * jnp.sin(angle)]).astype(jnp.float32)
+    r = jax.random.uniform(k_r, size.shape, minval=-1.0, maxval=1.0) * size
+    angle = jax.random.uniform(k_a, size.shape, minval=0.0, maxval=2.0 * jnp.pi)
+    return jnp.stack([r * jnp.cos(angle), r * jnp.sin(angle)], axis=-1).astype(jnp.float32)
+
+
+def spread_offset(table: RecoilTable, key: Any, factor: Any) -> Any:
+    """The yaw and pitch, in degrees, that a bullet leaves off the line it was aimed along (`spread_disc` of the
+    weapon's spread times `factor`)."""
+    return spread_disc(key, table.spread * factor)
 
 
 def settled(table: RecoilTable, st: RecoilState) -> Any:

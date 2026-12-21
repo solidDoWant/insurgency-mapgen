@@ -2374,6 +2374,10 @@ class JaxEngagement:
                 suppression=suppression,
                 spare_weapons=[name for name, _ in spares],
                 spare_cycles=[float(gun.cycle or 0.0) for _, gun in spares],
+                pellet_slots=[
+                    max(g.pellets, 1 if second is None else second.pellets)
+                    for g, second in zip(guns, self.secondaries or (None,) * len(guns), strict=True)
+                ],
             )
         elif suppression:
             raise ValueError("suppression needs bullet damage")
@@ -2763,6 +2767,7 @@ class JaxEngagement:
             stance=stance,
             aim_group=aim_group,
             spread_tan=tables.spread_tan,
+            pellets=tables.pellets,
             blind=blind,
             view_error=self._view_error(core, target),
             armour=own.get("armour_groups"),
