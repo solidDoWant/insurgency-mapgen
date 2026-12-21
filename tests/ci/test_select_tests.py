@@ -22,6 +22,12 @@ def nothing_paused(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         cache.cache_clear()
 
 
+@pytest.fixture
+def no_pinned(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The plan without the always-run pinned tests, to show the time budget and the import rule alone."""
+    monkeypatch.setattr(st, "SIM_PINNED_TESTS", ())
+
+
 def test_a_paused_file_is_never_selected_even_when_it_changed() -> None:
     paused = "tests/report/test_site.py"
     assert st.is_paused(paused)
@@ -243,7 +249,9 @@ def test_a_pull_request_runs_no_split_stage_test_when_none_reaches_the_change() 
         assert st.pull_request_selection(stage, ["ci.yaml", "Makefile"]) == []
 
 
-def test_a_pull_request_skips_a_split_stage_test_that_reaches_the_change_only_through_other_modules() -> None:
+def test_a_pull_request_skips_a_split_stage_test_that_reaches_the_change_only_through_other_modules(
+    no_pinned: None,
+) -> None:
     changed = ["src/mapgen/sim/rehearsal.py"]
     direct = {f for f in st._test_files() if "src/mapgen/sim/rehearsal.py" in st._direct_imports(sc.ROOT / f)}
     run, skipped = st.pull_request_plan(changed, seconds=10**9)
@@ -252,7 +260,9 @@ def test_a_pull_request_skips_a_split_stage_test_that_reaches_the_change_only_th
     assert len(st.reached_tests(changed)) > len(direct)
 
 
-def test_a_pull_request_runs_a_changed_test_file_first_and_leaves_the_rest_to_master_over_the_time() -> None:
+def test_a_pull_request_runs_a_changed_test_file_first_and_leaves_the_rest_to_master_over_the_time(
+    no_pinned: None,
+) -> None:
     changed = ["src/mapgen/sim/level0env.py", "tests/sim/test_grenadeexam.py"]
     full, _ = st.pull_request_plan(changed, seconds=10**9)
     assert len(full) > 1
@@ -262,7 +272,7 @@ def test_a_pull_request_runs_a_changed_test_file_first_and_leaves_the_rest_to_ma
     assert sorted(run + skipped) == sorted(full)
 
 
-@pytest.mark.usefixtures("nothing_paused")
+@pytest.mark.usefixtures("nothing_paused", "no_pinned")
 def test_a_pull_request_that_changes_the_trainer_runs_no_more_than_the_measured_time_allows() -> None:
     changed = ["docs/dev/sim-trainer.md", "src/mapgen/sim/trainer.py", "tests/sim/test_trainer.py"]
     run, skipped = st.pull_request_plan(changed)
@@ -301,7 +311,7 @@ def test_file_times_are_read_from_a_ci_log() -> None:
     assert st.parse_file_times(log) == {"tests/sim/test_a.py": 974.1, "tests/x/test_b.py": 3.0}
 
 
-def test_the_plan_charges_each_split_stage_its_fixed_cost_once() -> None:
+def test_the_plan_charges_each_split_stage_its_fixed_cost_once(no_pinned: None) -> None:
     changed = ["src/mapgen/sim/level0env.py"]
     full, _ = st.pull_request_plan(changed, seconds=10**9)
     stages = {st.file_stage(f) for f in full}
@@ -315,7 +325,7 @@ def test_the_plan_charges_each_split_stage_its_fixed_cost_once() -> None:
     assert sum(st.file_cost(f, table) for f in full) <= int(total) - 1 - st.STAGE_SECONDS * (len(stages) - 1)
 
 
-def test_the_plan_leaves_files_to_master_when_only_the_stage_costs_push_it_over_the_time() -> None:
+def test_the_plan_leaves_files_to_master_when_only_the_stage_costs_push_it_over_the_time(no_pinned: None) -> None:
     changed = ["src/mapgen/sim/level0env.py"]
     full, _ = st.pull_request_plan(changed, seconds=10**9)
     table = st.measured_seconds()
@@ -358,3 +368,27 @@ def test_the_plan_writes_every_stage_once_from_one_selection(tmp_path: Path, mon
     assert (tmp_path / "plan" / "unit").read_text() == "tests/ci\ntests/test_a.py\n"
     assert (tmp_path / "plan" / "solve").read_text() == "tests/generate/test_solvers.py\n"
     assert (tmp_path / "plan" / "sim").read_text() == ""
+
+
+def test_a_change_under_the_simulator_runs_every_pinned_whole_run_test_even_over_the_time(
+    nothing_paused: None,
+) -> None:
+    run, skipped = st.pull_request_plan(["src/mapgen/sim/rehearsal.py"], seconds=0)
+    assert {"tests/sim/test_drops_off_digest.py", "tests/sim/test_parity_guard.py"} <= set(run)
+    assert not set(st.SIM_PINNED_TESTS) & set(skipped)
+
+
+def test_a_change_outside_the_simulator_adds_no_pinned_test() -> None:
+    run, _ = st.pull_request_plan(["src/mapgen/analyze/ranges.py"], seconds=0)
+    assert not set(st.SIM_PINNED_TESTS) & set(run)
+
+
+def test_every_digest_fingerprint_or_parity_test_file_is_in_the_pinned_set() -> None:
+    named = {
+        str(p.relative_to(sc.ROOT))
+        for p in (sc.ROOT / "tests/sim").glob("test_*.py")
+        if any(word in p.stem for word in ("digest", "fingerprint", "parity"))
+    }
+    assert named
+    assert named <= set(st.SIM_PINNED_TESTS)
+    assert all((sc.ROOT / f).is_file() for f in st.SIM_PINNED_TESTS)
