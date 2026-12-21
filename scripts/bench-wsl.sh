@@ -32,6 +32,5 @@ fi
 
 out=bench-out
 mkdir -p "$out"
-uv run mapgen sim bench "$map" --backend numpy --rounds "$rounds" --out "$out/numpy.json"
 uv run mapgen sim bench "$map" --backend jax-gpu --rounds "$rounds" --sweep-batch --out "$out/jax-gpu.json"
-echo "Attach $out/numpy.json and $out/jax-gpu.json."
+echo "Attach $out/jax-gpu.json."

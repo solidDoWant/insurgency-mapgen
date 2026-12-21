@@ -2,22 +2,22 @@
 
 For: developers of the simulator and the operator who runs the GPU half.
 
-`mapgen sim bench` times the JAX simulator and the NumPy reference simulator on the same scenario. The code is `mapgen.sim.bench`, `mapgen.sim.workload` and `mapgen.sim.jaxcore`. The spike said go, so JAX is the default backend. The JAX core is described in [the simulator core](sim-core.md#the-jax-core).
+`mapgen sim bench` times the JAX simulator on one scenario. The code is `mapgen.sim.bench`, `mapgen.sim.workload` and `mapgen.sim.jaxcore`. The spike said go, so JAX is the default backend. The JAX core is described in [the simulator core](sim-core.md#the-jax-core).
 
 ## The scenario
 
-Both backends play the same rounds on one simulator map. Attackers walk to the objective of the active stage by the quickest path and wait there. Defenders stand where they spawn. By default each side has 6 agents with rifles. Each objective gets 900 game seconds: the round clock resets at each capture. Sight is the ray matrix of the map, with no ray refinement. Counterattacks, `bm2_respawn` and the lives respawn mode are not ported, so a scenario refuses settings that turn them on. The JAX port includes movement, sight, the engagement model, captures, caches, stages and waves.
+The bench plays rounds of one simulator map. Attackers walk to the objective of the active stage by the quickest path and wait there. Defenders stand where they spawn. By default each side has 6 agents with rifles. Each objective gets 900 game seconds: the round clock resets at each capture. Sight is the ray matrix of the map, with no ray refinement. Counterattacks, `bm2_respawn` and the lives respawn mode are not ported, so a scenario refuses settings that turn them on. The JAX port includes movement, sight, the engagement model, captures, caches, stages and waves.
 
 The JAX port uses 32-bit floats and its own random streams. It agrees with NumPy in distribution (objectives per round, seconds per objective), not byte for byte. The same seed gives the same bytes on the same backend and device. A round depends on the seed and its index only, not on the batch size.
 
 ## Commands
 
-Run `mapgen sim bench MAP.simmap.json --backend numpy|jax|jax-gpu`. Without `--backend`, the command uses `jax`. `jax` runs on the device JAX picks. `jax-gpu` (also spelled `gpu`) is the same code, and the command stops with an error unless JAX sees a CUDA device. The map needs a ray matrix. If it has none, pass `--bsp DIR/NAME.bsp` once. The command then computes the matrix and saves it next to the map file.
+Run `mapgen sim bench MAP.simmap.json --backend jax|jax-gpu`. Without `--backend`, the command uses `jax`. `jax` runs on the device JAX picks. `jax-gpu` (also spelled `gpu`) is the same code, and the command stops with an error unless JAX sees a CUDA device. The map needs a ray matrix. If it has none, pass `--bsp DIR/NAME.bsp` once. The command then computes the matrix and saves it next to the map file.
 
 - `--rounds N` and `--batch-size B`: time N rounds (rounded up to whole batches) in batches of B.
 - `--sweep-batch [SIZES]`: also time each batch size in a comma list, to find where the device stops getting faster. Without a list, the sizes are 1,4,16,64,256,1024, and for `jax-gpu` 256,1024,4096,16384. A sweep run plays at most 16 batches, so small sizes stay short.
 - Progress goes to stderr: the batch size, rounds done, rounds per minute and the ETA, about every 5 seconds. JAX prints `compiling for batch N...` first. stdout holds only the JSON when `--out` is not set.
-- `--policies scripted`: play the rounds that `mapgen sim play` plays, with the scripted attackers and defenders, engagement and the checkpoint rules. The default `none` plays the objective walk. The policies run only on the JAX backends. Compare this run with the default run to find the cost of the policies in each round.
+- `--policies scripted`: play the rounds that `mapgen sim play` plays, with the scripted attackers and defenders, engagement and the checkpoint rules. The default `none` plays the objective walk. Compare this run with the default run to find the cost of the policies in each round.
 - `--agents`, `--time-limit`, `--seed`: scenario settings. Without `--time-limit`, the round clock of the checkpoint rules ends each round (a full `round_time` for each objective).
 - `--out FILE`: write the JSON to a file instead of stdout.
 - `--explosives`: also time the JAX core without and with explosives. The command reads the explosive tables `NAME.simexp.npy` beside the map. If the file does not exist, pass `--bsp`, and the command builds the tables and saves them there. In the run with explosives, every explosive kind is on. Each agent has 2 of each kind and uses one every 10 game seconds at the first objective. Both runs play the objective scenario with the checkpoint rules only.
@@ -25,7 +25,7 @@ Run `mapgen sim bench MAP.simmap.json --backend numpy|jax|jax-gpu`. Without `--b
 The JSON has the schema `sim_bench`, version 6. It holds `backend`, `policies`, `device`, `threads`, `versions`, `batch_size`, `rounds`, `seconds`, `rounds_per_minute`, `sweep` with one entry per batch size, and `explosives`. Without `--explosives`, `explosives` is null. With it, `explosives` holds `rounds`, `batch_size`, `rounds_per_minute_without`, `rounds_per_minute_with` and `speed_cost`, the share of speed that explosives cost (1 minus the ratio of the two rates). The main run and every sweep entry carry the same checks of the run:
 
 - `summary`: `objectives_per_round` and `seconds_per_objective` (null when no objective was taken). Compare them across batch sizes and backends. If a large batch gives fewer objectives than a small one, the batch is wrong.
-- `flags`: the sanity flags of the rounds, as in [Sanity flags](#sanity-flags). The JAX backends report them. For `numpy` the value is null, because the NumPy simulator does not compute them. The bench scenario has defenders that stand where they spawn, so the bench counts them as holding.
+- `flags`: the sanity flags of the rounds, as in [Sanity flags](#sanity-flags).  The bench scenario has defenders that stand where they spawn, so the bench counts them as holding.
 - `live_round_ticks`: the total of the ticks in which a round had not yet ended, over all rounds. It comes from the end time of each round.
 - `loop_ticks`: the ticks the batch loop ran, summed over batches. The loop runs until the longest round of a batch ends.
 - `agent_updates_per_second`: `live_round_ticks` times the agents in a round, over `seconds`.
@@ -44,13 +44,13 @@ The script does this:
 - It exports `UV_PYTHON_DOWNLOADS=automatic` and `UV_PYTHON_PREFERENCE=managed` once, for every `uv` command in the script. The repository settings suit the Nix shell and stop `uv` from fetching a Python.
 - It runs `uv sync` and `uv pip install "jax[cuda12]"`.
 - It stops with a message if `jax.devices()` lists no CUDA device.
-- It runs the NumPy bench and the `jax-gpu` bench with the batch sweep on the same map and round count. The reports are `bench-out/numpy.json` and `bench-out/jax-gpu.json`.
+- It runs the `jax-gpu` bench with the batch sweep. The report is `bench-out/jax-gpu.json`.
 
 If you run the commands by hand, export the two variables first, in the same shell. For a long GPU run, call the bench by hand with `--batch-size 1024 --rounds 4096`, and again with `--sweep-batch`.
 
 Memory: JAX preallocates 75% of the GPU memory. On a desktop GPU that also drives the display, the log shows `bfc_allocator ... initial shared region is 3.70GiB`. This is harmless. If a large batch runs out of memory, set `XLA_PYTHON_CLIENT_PREALLOCATE=false`.
 
-Attach both JSON files. The go rule is that `rounds_per_minute` on the GPU is at least 10 times the NumPy figure.
+Attach the JSON file.
 
 ## Where the GPU stops getting faster
 

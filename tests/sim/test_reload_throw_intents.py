@@ -14,7 +14,7 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, motor
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import KINDS, ExplosiveFeatures, Explosives
+from mapgen.sim.explosive_use import KINDS, ExplosiveFeatures
 from mapgen.sim.guns import Gun
 from mapgen.sim.intent import Intent
 from mapgen.sim.jaxexplosives import JaxExplosives
@@ -100,8 +100,7 @@ def test_a_throw_intent_lands_a_frag_that_kills_in_the_target_area(backend: str)
     tables = explosives.build_tables(sim, CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
     command = motor.explosive_command(Intent(throw_kind="frag", throw_area=6), 0, 1, 0)
     assert command is not None
-    cls = JaxExplosives if backend == "jax" else Explosives
-    hook = cls(tables, [{"frag": 1}, {}], [command], features=ExplosiveFeatures(frag=True))
+    hook = JaxExplosives(tables, [{"frag": 1}, {}], [command], features=ExplosiveFeatures(frag=True))
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((6,),))]
     batch = new_batch(backend, sim, agents, seed=1, rounds=1, time_limit=30.0, hooks=(hook,), ends_on_arrival=False)
     alive = []

@@ -3,8 +3,8 @@
 The default policies (`mapgen.sim.scripted`) keep the route and hold skills that calibration fitted. These
 factories play the same commanders' orders through `SkillBrain` (`mapgen.sim.team_skills`) and level 0
 instead: a route is walked to the objective, a hold becomes "hold an angle" toward the objective, a
-counterattack is a move. They have only the one-round form, which `PolicyDriver` uses when a factory has
-no batch form. Choose them where evolution or the engine confirmation needs the new levels.
+counterattack is a move. They have only the one-round form, which a policy factory with no batch form
+uses. Choose them where evolution or the engine confirmation needs the new levels.
 
 Each round and team has one seeded generator, shared by the commander and the skills.
 """

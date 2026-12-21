@@ -64,7 +64,7 @@ def test_a_documentation_change_selects_nothing_else() -> None:
 
 
 def test_tests_with_their_own_stage_are_never_selected() -> None:
-    selected = st.affected(["src/mapgen/sim/core.py"]) or []
+    selected = st.affected(["src/mapgen/sim/jaxcore.py"]) or []
     assert not [
         f
         for f in selected
@@ -168,11 +168,11 @@ def _stage_of(file: str) -> str:
 
 
 def test_a_change_to_a_module_selects_the_stages_whose_tests_reach_it() -> None:
-    # tests/sim/test_play.py imports the simulator core.
+    # tests/sim/test_play.py imports the JAX simulator core.
     assert "tests/sim/test_play.py" in (
-        st.master_selection(_stage_of("tests/sim/test_play.py"), ["src/mapgen/sim/core.py"]) or []
+        st.master_selection(_stage_of("tests/sim/test_play.py"), ["src/mapgen/sim/jaxcore.py"]) or []
     )
-    assert st.master_selection("solve", ["src/mapgen/sim/core.py"]) == []
+    assert st.master_selection("solve", ["src/mapgen/sim/jaxcore.py"]) == []
 
 
 def test_a_sim_file_belongs_to_its_own_stage_only() -> None:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -13,31 +12,20 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.sim import loadout
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.checkpoint import CheckpointRules
-from mapgen.sim.core import Batch
-from mapgen.sim.drive import PolicyDriver
-from mapgen.sim.engagement import Engagement
 from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, JaxTeam
 from mapgen.sim.jaxplay import ATTACK, DEFEND, play, prepare
 from mapgen.sim.jaxscripted import scripted_policies
 from mapgen.sim.map import SimMap
 from mapgen.sim.policy import (
     ENGAGEMENT_CLASSES,
-    Command,
     Observation,
-    Policy,
-    StageState,
-    TeamCommands,
     TeamObservations,
     TeamOrders,
-    TeamStep,
     read_observations,
     write_observations,
 )
 from mapgen.sim.screen import load_sim_map
 from tests.sim import jax_support
-from tests.sim.support import OPEN_AIR
-from tests.sim.test_scripted import two_route_map
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 # The round document of `_played` before the loadout entered the observation.
@@ -129,86 +117,7 @@ def test_a_fixed_weapon_kit_holds_that_weapon_and_nothing_else() -> None:
     )
 
 
-# The NumPy core: one-round and batch forms.
-
 WEAPONS = ("weapon_mp5", "weapon_m590", "weapon_rpk")
-
-
-class _Still:
-    """Stands still and keeps what it observed."""
-
-    def __init__(self, seen: list[Any]) -> None:
-        self.seen = seen
-
-    def act(self, observations: Sequence[Observation]) -> Sequence[Command]:
-        self.seen.extend(observations)
-        return [Command() for _ in observations]
-
-    def act_batch(self, step: TeamStep) -> TeamCommands:
-        self.seen.append(step)
-        shape = step.alive.shape
-        none = np.full(shape, -1, dtype=np.int64)
-        return TeamCommands(none, np.zeros(shape, dtype=np.int64), none.copy(), np.zeros(shape, dtype=np.bool_))
-
-
-class _StillFactory:
-    def __init__(self, seen: list[Any]) -> None:
-        self.seen = seen
-
-    def __call__(self, sim_map: SimMap, stage: StageState, seed: int, team: int) -> Policy:
-        return _Still(self.seen)
-
-
-class _StillBatchFactory(_StillFactory):
-    def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> _Still:
-        return _Still(self.seen)
-
-
-def _numpy_round(factory: _StillFactory) -> list[AgentSpec]:
-    sim = two_route_map()
-    agents = [
-        AgentSpec(1, ((1,),), loadout=loadout.fixed(WEAPONS[0])),
-        AgentSpec(1, ((1,),), loadout=loadout.fixed(WEAPONS[1])),
-        AgentSpec(2, ((8,),), loadout=loadout.fixed(WEAPONS[2])),
-    ]
-    rules = CheckpointRules(sim)
-    driver = PolicyDriver(sim, {1: factory, 2: factory}, rules)
-    batch = Batch(
-        sim,
-        agents,
-        seed=5,
-        rounds=2,
-        time_limit=1.0,
-        hooks=(driver, Engagement(["rifle"] * len(agents)), rules),
-        ends_on_arrival=False,
-        mesh=OPEN_AIR,
-    )
-    batch.run()
-    return agents
-
-
-def test_the_numpy_one_round_observation_holds_the_agents_kit() -> None:
-    seen: list[Observation] = []
-    agents = _numpy_round(_StillFactory(seen))
-    assert seen
-    for o in seen:
-        assert o.loadout == agents[o.player].loadout
-
-
-def test_the_numpy_batch_step_holds_the_players_kits() -> None:
-    seen: list[TeamStep] = []
-    agents = _numpy_round(_StillBatchFactory(seen))
-    assert seen
-    for step in seen:
-        assert step.loadout is not None
-        for p, player in enumerate(step.players):
-            kit = agents[player].loadout
-            assert kit is not None
-            assert np.all(step.loadout.magazine[:, p] == kit.magazine)
-            assert np.all(step.loadout.engagement_class[:, p] == ENGAGEMENT_CLASSES.index(kit.engagement_class))
-            assert np.all(step.loadout.rate_of_fire[:, p] == kit.rate_of_fire)
-            assert np.all(step.loadout.effective_range[:, p] == kit.effective_range)
-            assert np.all(step.loadout.explosive_count[:, p] == kit.explosive_count)
 
 
 # The JAX core.

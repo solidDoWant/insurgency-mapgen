@@ -975,7 +975,7 @@ rows:
     rule: "Each agent carries a count per kind of explosive. A use takes one. With none it cannot use one."
     source: model_choice
     value: "level 2 kit: frag 1, smoke 1, launcher 1."
-    implemented_at: [mapgen.sim.explosive_use.Explosives]
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]
@@ -1038,7 +1038,7 @@ rows:
     rule: "A blast does its damage times one minus distance over radius, to living agents in areas the blast table reaches."
     source: model_choice
     value: "m67: damage 160, radius 750 units. The linear falloff shape is the simulator's model. Two code comments disagree whether it is the engine's. A blast is decided per area, not per line."
-    implemented_at: [mapgen.sim.explosive_use.Explosives]
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
@@ -1128,7 +1128,7 @@ rows:
     rule: "An attacker's launcher round that stops on the active cache destroys it at once."
     source: placeholder
     value: "no cache health. Frags, fire and C4 do nothing. The game's `ins_cache_health` is 200. This is the library default and the measured `cache_health`. The measured `cache.attacker.*` values give the damage of each explosive. The simulator does not play health."
-    implemented_at: [mapgen.sim.explosive_use.Explosives]
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: unguarded
     used_by: [level1, level2]

@@ -1,8 +1,7 @@
-"""The workload both backends play, and the NumPy side of it.
+"""The workload the JAX port (`mapgen.sim.jaxcore`) plays.
 
-The JAX port (`mapgen.sim.jaxcore`) and the NumPy simulator (`mapgen.sim.core`)
-play the same *scenario*: the same agents, weapons, game settings and a fixed
-simple policy, so their results can be compared and timed. The policy is fixed
+A *scenario* is the agents, weapons, game settings and a fixed
+simple policy, so results can be compared and timed. The policy is fixed
 because a Python policy cannot be jitted:
 
 * attackers walk the quickest path to the nearest nav area of the active stage's
@@ -11,7 +10,7 @@ because a Python policy cannot be jitted:
 * defenders stand where they spawn.
 
 Sight is the map's ray matrix, with no refinement by rays on the collision mesh
-(both backends skip it, so the comparison is not about ray casting). Counterattacks,
+(it is skipped, so a timing is not about ray casting). Counterattacks,
 the `bm2_respawn` placement and the lives respawn mode are not ported; a scenario
 refuses settings that turn them on.
 """
@@ -25,11 +24,9 @@ import networkx as nx
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.sim.agentspec import AgentSpec, SimCoreError
-from mapgen.sim.areageometry import Bools, Floats, Ints, _Geometry
-from mapgen.sim.checkpoint import CheckpointRules, round_limit
-from mapgen.sim.core import Batch
-from mapgen.sim.engagement import DEFAULT_PARAMS, Engagement
+from mapgen.sim.areageometry import _Geometry
+from mapgen.sim.checkpoint import round_limit
+from mapgen.sim.engagement import DEFAULT_PARAMS
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import RoundFlags
 from mapgen.sim.settings import ROUND_SERVER, EngagementParams, GameSettings, Level0Knobs
@@ -167,48 +164,3 @@ def summarize(results: RoundResults) -> Summary:
         objectives_per_round=float(taken.sum() / done.shape[0]),
         seconds_per_objective=float(gaps.mean()) if gaps.size else float("nan"),
     )
-
-
-class _ObjectiveWalker:
-    """The attackers' policy as a tick hook: idle attackers walk to the active stage's objective."""
-
-    def __init__(self, scenario: Scenario, rules: CheckpointRules, guide: Guidance) -> None:
-        self.attackers = scenario.attackers
-        self.rules = rules
-        self.guide = guide
-
-    def __call__(self, batch: Batch, sight: Bools) -> None:
-        idle = batch.alive & (batch.step_index >= batch.route_length) & ~batch.round_over[:, None]
-        idle &= self.attackers[None, :]
-        for r, a in np.argwhere(idle):
-            target = self.guide.target_area[self.rules.stage[r], batch.area_index[r, a]]
-            if target >= 0:
-                batch.set_route(int(r), int(a), int(target))
-
-
-def _no_refinement(sim_map: SimMap, positions: Floats, areas: Ints, candidates: Bools) -> Bools:
-    return candidates
-
-
-def play_numpy(scenario: Scenario, *, seed: int, rounds: int, first_round: int = 0) -> RoundResults:
-    """Play rounds `first_round` onward of `seed` with the NumPy simulator."""
-    agents = [AgentSpec(team, ((spawn,),)) for team, spawn in zip(scenario.teams, scenario.spawns, strict=True)]
-    rules = CheckpointRules(scenario.sim_map, scenario.settings)
-    try:
-        batch = Batch(
-            scenario.sim_map,
-            agents,
-            seed=seed,
-            rounds=rounds,
-            time_limit=scenario.time_limit,
-            refine_sight=_no_refinement,
-            ends_on_arrival=False,
-            first_round=first_round,
-        )
-    except SimCoreError as error:
-        raise WorkloadError(str(error)) from error
-    guide = guidance(scenario.sim_map, batch.geometry)
-    engagement = Engagement(scenario.weapons, scenario.params)
-    batch.hooks = (engagement, rules, _ObjectiveWalker(scenario, rules, guide))
-    batch.run()
-    return RoundResults(rules.outcome.copy(), batch.ended_at.copy(), rules.stage_done.copy())

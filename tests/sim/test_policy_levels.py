@@ -1,28 +1,17 @@
 """The scripted policies as three levels: team commander, skills and motor control.
 
-The recorded rounds in `tests/fixtures/sim_rounds/` were written by the scripted policies before they
-were split into levels; the split must play the same rounds byte for byte.
+Each level is checked on its own, through its public interface.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
-from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pytest
 
-from mapgen.analyze.output import dumps
-from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.checkpoint import CheckpointRules
 from mapgen.sim.commander import AttackCommander, DefendCommander, FollowRoute, HoldArea, MoveTo, Order
-from mapgen.sim.core import Batch
-from mapgen.sim.drive import PolicyDriver
-from mapgen.sim.engagement import Engagement
 from mapgen.sim.map import SimMap, build_sim_map, visibility_matrix
 from mapgen.sim.motor import Intent, command
 from mapgen.sim.policy import (
@@ -33,24 +22,17 @@ from mapgen.sim.policy import (
     ObjectiveState,
     Observation,
     PathToArea,
-    Policy,
-    PolicyFactory,
     StageState,
-    TeamCommands,
-    TeamPolicy,
-    TeamStep,
     team_step,
-    write_commands,
 )
 from mapgen.sim.routes import RouteBook, stage_routes
-from mapgen.sim.scripted import ScriptedAttackerFactory, ScriptedDefenderFactory, ScriptedParams
+from mapgen.sim.scripted import ScriptedAttackerFactory, ScriptedParams
 from mapgen.sim.settings import OWNER_SERVER
 from mapgen.sim.skills import FollowRouteSkill, go_to
-from tests.sim.support import OPEN_AIR, with_rays_like_nav
-from tests.sim.test_scripted import ATTACK, DEFEND, two_route_map
+from tests.sim.support import with_rays_like_nav
+from tests.sim.test_scripted import ATTACK, two_route_map
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
-RECORDED = FIXTURES / "sim_rounds"
 SIDE = 6
 # Counterattacks on, so the defenders' counterattack goal is played too.
 SETTINGS = replace(OWNER_SERVER, counterattack_always=True)
@@ -69,82 +51,6 @@ def _open_two_route_map() -> SimMap:
 
 
 MAPS = {"fixture_checkpoint": _checkpoint_map, "open_two_routes": _open_two_route_map}
-
-
-class _CommandDigest:
-    """Wraps a scripted policy factory and hashes every command its policies give, in call order."""
-
-    def __init__(self, inner: ScriptedAttackerFactory | ScriptedDefenderFactory, digest: Any) -> None:
-        self.inner, self.digest = inner, digest
-
-    def __call__(self, sim_map: SimMap, stage: StageState, seed: int, team: int) -> Policy:
-        policy = self.inner(sim_map, stage, seed, team)
-        digest = self.digest
-
-        class _Recording:
-            def act(self, observations: Sequence[Observation]) -> Sequence[Command]:
-                commands = list(policy.act(observations))
-                digest.update(write_commands([commands]))
-                return commands
-
-        return _Recording()
-
-    def batch(self, sim_map: SimMap, stage: StageState, seeds: Sequence[int], team: int) -> TeamPolicy:
-        policy = self.inner.batch(sim_map, stage, seeds, team)
-        digest = self.digest
-
-        class _Recording:
-            def act_batch(self, step: TeamStep) -> TeamCommands:
-                commands = policy.act_batch(step)
-                for array in (commands.move_area, commands.stance, commands.aim_agent, commands.fire):
-                    digest.update(np.ascontiguousarray(array, dtype=np.int64).tobytes())
-                return commands
-
-        return _Recording()
-
-
-def play_rounds(sim: SimMap, *, one_round: bool) -> tuple[bytes, str]:
-    """Twelve rounds of six against six with the scripted policies: the rounds as deterministic JSON bytes,
-    and the SHA-256 of every command the policies gave."""
-    stage = sim.stages[0]
-    assert stage.attacker_spawn is not None
-    assert stage.defender_spawn is not None
-    a_areas, d_areas = stage.attacker_spawn.nav_areas, stage.defender_spawn.nav_areas
-    agents = [AgentSpec(ATTACK, ((a_areas[i % len(a_areas)],),)) for i in range(SIDE)] + [
-        AgentSpec(DEFEND, ((d_areas[i % len(d_areas)],),)) for i in range(SIDE)
-    ]
-    rules = CheckpointRules(sim, SETTINGS)
-    digest = hashlib.sha256()
-    factories: dict[int, PolicyFactory] = {
-        ATTACK: _CommandDigest(ScriptedAttackerFactory(PARAMS), digest),
-        DEFEND: _CommandDigest(ScriptedDefenderFactory(PARAMS), digest),
-    }
-    driver = PolicyDriver(sim, factories, rules, one_round=one_round)
-    batch = Batch(
-        sim,
-        agents,
-        seed=11,
-        rounds=12,
-        time_limit=240.0,
-        hooks=(driver, Engagement(["rifle"] * (2 * SIDE)), rules),
-        ends_on_arrival=False,
-        mesh=OPEN_AIR,
-    )
-    batch.run()
-    done = [[None if np.isnan(t) else float(t) for t in row] for row in rules.stage_done]
-    rounds = dumps({"batch": batch.document(), "outcome": rules.outcome.tolist(), "stage_done": done})
-    return rounds, digest.hexdigest()
-
-
-@pytest.mark.parametrize("name", sorted(MAPS))
-def test_the_split_policies_play_the_rounds_recorded_before_the_split(name: str) -> None:
-    expected_rounds = (RECORDED / f"{name}.json").read_bytes()
-    expected_commands = json.loads((RECORDED / f"{name}.commands.json").read_bytes())
-    sim = MAPS[name]()
-    for form, one_round in (("batch", False), ("one_round", True)):
-        rounds, commands = play_rounds(sim, one_round=one_round)
-        assert rounds == expected_rounds, form
-        assert commands == expected_commands[form], form
 
 
 def _observation(

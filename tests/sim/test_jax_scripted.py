@@ -1,34 +1,26 @@
 """The scripted policies as pure JAX functions.
 
 JAX draws other random numbers than NumPy, so the JAX policies play other rounds than the Python classes
-from the same seed. Where no draw changes anything they give the same commands; where draws matter, the
-rates they produce match the Python classes' within three standard errors. The rounds in
-`tests/fixtures/sim_rounds/jax/` were recorded from the JAX policies and are their determinism reference:
-`python -m tests.sim.test_jax_scripted` records them again.
+from the same seed. Where draws matter, the rates they produce match the Python classes' within three standard
+errors.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
 import jax
 import numpy as np
-import pytest
 
 from mapgen.analyze.output import dumps
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.checkpoint import CheckpointRules
-from mapgen.sim.core import Batch
-from mapgen.sim.drive import PolicyDriver
-from mapgen.sim.engagement import Engagement
+from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement
+from mapgen.sim.jaxplay import ATTACK as JAX_ATTACK
+from mapgen.sim.jaxplay import DEFEND as JAX_DEFEND
+from mapgen.sim.jaxplay import play
 from mapgen.sim.jaxscripted import (
-    JaxScriptedAttackerFactory,
-    JaxScriptedDefenderFactory,
     attack_state,
     attack_tables,
     defend_state,
@@ -37,125 +29,49 @@ from mapgen.sim.jaxscripted import (
     round_keys,
     scripted_attackers,
     scripted_defenders,
+    scripted_policies,
 )
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
-from mapgen.sim.policy import STANCES, TeamCommands, TeamPolicy, TeamStep, team_observations
+from mapgen.sim.policy import STANCES, TeamStep, team_observations
 from mapgen.sim.routes import RouteBook
 from mapgen.sim.scripted import (
     BatchAttackers,
     BatchDefenders,
-    ScriptedAttackerFactory,
-    ScriptedDefenderFactory,
     ScriptedParams,
     stage_routes,
 )
-from tests.sim.support import OPEN_AIR, with_rays_like_nav
+from tests.sim.support import with_rays_like_nav
 from tests.sim.test_policy_levels import MAPS, PARAMS, SETTINGS, SIDE
 from tests.sim.test_scripted import ATTACK, DEFEND, two_route_map
 
-RECORDED = Path(__file__).parents[1] / "fixtures" / "sim_rounds" / "jax"
 # Waits that end between two decision steps: on a step, float64 and float32 times can round either way.
 NO_DRAW = ScriptedParams(spread=0.0, reaction=0.35, calm_seconds=3.05, spacing_seconds=2.05, rotate_seconds=5.0)
 ROUNDS = 2000
 
 
-class _Digest:
-    """Wraps a factory's batch form and hashes every command its policies give, in call order."""
-
-    def __init__(self, inner: Any, digest: Any) -> None:
-        self.inner, self.digest = inner, digest
-
-    def __call__(self, *args: Any) -> Any:
-        raise NotImplementedError
-
-    def batch(self, *args: Any) -> TeamPolicy:
-        policy, digest = self.inner.batch(*args), self.digest
-
-        class _Recording:
-            def act_batch(self, step: TeamStep) -> TeamCommands:
-                commands: TeamCommands = policy.act_batch(step)
-                for array in (commands.move_area, commands.stance, commands.aim_agent, commands.fire):
-                    digest.update(np.ascontiguousarray(array, dtype=np.int64).tobytes())
-                return commands
-
-        return _Recording()
-
-
-def _play(sim: SimMap, attack: Any, defend: Any, *, rounds: int = 12, limit: float = 240.0, first: int = 0) -> Any:
-    """Six against six on a map: the batch, the rules and the SHA-256 of every command given."""
-    stage = sim.stages[0]
-    assert stage.attacker_spawn is not None
-    assert stage.defender_spawn is not None
-    a_areas, d_areas = stage.attacker_spawn.nav_areas, stage.defender_spawn.nav_areas
-    agents = [AgentSpec(ATTACK, ((a_areas[i % len(a_areas)],),)) for i in range(SIDE)] + [
-        AgentSpec(DEFEND, ((d_areas[i % len(d_areas)],),)) for i in range(SIDE)
-    ]
-    rules = CheckpointRules(sim, SETTINGS)
-    digest = hashlib.sha256()
-    factories: dict[int, Any] = {ATTACK: _Digest(attack, digest), DEFEND: _Digest(defend, digest)}
-    batch = Batch(
+def _play(sim: SimMap, *, rounds: int, limit: float, first: int = 0) -> Any:
+    """Six against six on a map, the JAX scripted policies on the JAX core."""
+    return play(
         sim,
-        agents,
+        lambda agents: scripted_policies(sim, attackers=JAX_ATTACK, defenders=JAX_DEFEND, attack=PARAMS, defend=PARAMS),
+        attackers=SIDE,
+        defenders=SIDE,
         seed=11,
         rounds=rounds,
         first_round=first,
         time_limit=limit,
-        hooks=(PolicyDriver(sim, factories, rules), Engagement(["rifle"] * (2 * SIDE)), rules),
-        ends_on_arrival=False,
-        mesh=OPEN_AIR,
-    )
-    batch.run()
-    return batch, rules, digest.hexdigest()
-
-
-def _rounds_bytes(batch: Batch, rules: CheckpointRules) -> bytes:
-    done = [[None if np.isnan(t) else float(t) for t in row] for row in rules.stage_done]
-    return dumps({"batch": batch.document(), "outcome": rules.outcome.tolist(), "stage_done": done})
-
-
-def play_jax(name: str) -> tuple[bytes, str]:
-    batch, rules, digest = _play(MAPS[name](), JaxScriptedAttackerFactory(PARAMS), JaxScriptedDefenderFactory(PARAMS))
-    return _rounds_bytes(batch, rules), digest
-
-
-@pytest.mark.parametrize("aggression", [0.0, 1.0])
-@pytest.mark.parametrize("name", sorted(MAPS))
-def test_with_no_draw_that_matters_the_jax_policies_give_the_python_commands(name: str, aggression: float) -> None:
-    sim = MAPS[name]()
-    params = replace(NO_DRAW, aggression=aggression)
-    # One hold position per stage, so a defender's pick of one is no draw.
-    holds = defend_tables(sim, replace(params, hold_radius=1.0)).counts
-    assert set(np.asarray(holds).tolist()) == {1}
-    params = replace(params, hold_radius=1.0)
-    python = _play(sim, ScriptedAttackerFactory(params), ScriptedDefenderFactory(params), rounds=2, limit=60.0)
-    port = _play(sim, JaxScriptedAttackerFactory(params), JaxScriptedDefenderFactory(params), rounds=2, limit=60.0)
-    assert _rounds_bytes(*port[:2]) == _rounds_bytes(*python[:2])
-    assert port[2] == python[2]
-
-
-@pytest.mark.parametrize("name", sorted(MAPS))
-def test_the_jax_policies_play_their_recorded_rounds_and_repeat_their_bytes(name: str) -> None:
-    # The recording is an earlier run of the same seed, so matching it is the run-twice check too.
-    first = play_jax(name)
-    assert first[0] == (RECORDED / f"{name}.json").read_bytes()
-    assert first[1] == json.loads((RECORDED / f"{name}.commands.json").read_bytes())["batch"]
+    ).batch
 
 
 def test_a_round_plays_the_same_in_a_batch_of_one_and_of_a_thousand() -> None:
     sim = MAPS["open_two_routes"]()
-    whole, _, _ = _play(
-        sim, JaxScriptedAttackerFactory(PARAMS), JaxScriptedDefenderFactory(PARAMS), rounds=32, limit=8.0
-    )
+    whole = _play(sim, rounds=32, limit=8.0)
     rounds = whole.document()["rounds"]
     assert isinstance(rounds, list)
     for r in (0, 17, 31):
-        alone, _, _ = _play(
-            sim, JaxScriptedAttackerFactory(PARAMS), JaxScriptedDefenderFactory(PARAMS), rounds=1, limit=8.0, first=r
-        )
-        single = alone.document()["rounds"]
+        single = _play(sim, rounds=1, limit=8.0, first=r).document()["rounds"]
         assert isinstance(single, list)
         assert dumps(single[0]) == dumps(rounds[r])
-        assert alone.positions[0].tobytes() == whole.positions[r].tobytes()
 
 
 # The rate tests feed both forms the same observations of many rounds, each round with its own seed.
@@ -263,18 +179,6 @@ def test_defenders_hold_within_the_radius_and_pick_and_rotate_at_the_python_rate
     _same_rate(python.commander.next_move, np.asarray(state.next_move))
 
 
-def _record() -> None:
-    RECORDED.mkdir(parents=True, exist_ok=True)
-    for name in sorted(MAPS):
-        rounds, digest = play_jax(name)
-        (RECORDED / f"{name}.json").write_bytes(rounds)
-        (RECORDED / f"{name}.commands.json").write_bytes(dumps({"batch": digest}))
-
-
-if __name__ == "__main__":
-    _record()
-
-
 def zone_pair_map() -> SimMap:
     """`two_route_map` with a second objective area, 9, behind area 8, and sight only within an area."""
     base = two_route_map()
@@ -307,17 +211,19 @@ def test_attackers_sweep_the_objective_for_a_defender_who_stops_the_capture_out_
     sim = zone_pair_map()
     params = replace(NO_DRAW, hold_radius=1.0, spread=0.0)
     agents = [AgentSpec(ATTACK, ((1,),)) for _ in range(4)] + [AgentSpec(DEFEND, ((9,),)) for _ in range(2)]
-    rules = CheckpointRules(sim, SETTINGS)
-    factories: dict[int, Any] = {ATTACK: JaxScriptedAttackerFactory(params), DEFEND: JaxScriptedDefenderFactory(params)}
-    batch = Batch(
+    rules = JaxCheckpointRules(sim, SETTINGS)
+    batch = JaxBatch(
         sim,
         agents,
         seed=5,
         rounds=2,
         time_limit=240.0,
-        hooks=(PolicyDriver(sim, factories, rules), Engagement(["rifle"] * len(agents)), rules),
+        hooks=(
+            scripted_policies(sim, attackers=ATTACK, defenders=DEFEND, attack=params, defend=params),
+            JaxEngagement(["rifle"] * len(agents)),
+            rules,
+        ),
         ends_on_arrival=False,
-        mesh=OPEN_AIR,
     )
     batch.run()
-    assert not np.isnan(rules.stage_done).any()
+    assert not np.isnan(np.asarray(batch.hook_state[2]["stage_done"])).any()
