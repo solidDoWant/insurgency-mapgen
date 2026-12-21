@@ -36,6 +36,9 @@ the same way, from the same two reports (`weapon_enfield`, `weapon_gol`, `weapon
 `weapon_nova`, `weapon_remingtonmsr`, `weapon_spas12`). The rows of `weapon_doi2ins_m1897` and `weapon_m1014`, which
 the stock theater also lacks, were spliced in the same way from the stock report and a fresh TUG report.
 
+The damage and hit group rows of `weapon_m9` and `weapon_makarov` (`PISTOL_WEAPONS`) were added by hand from the stock
+report, with a ``not_read`` TUG cell. Regenerate the file from fresh reports to replace them.
+
 ``python -m mapgen.sim.theater_values <page>`` rewrites the table in ``<page>`` from the committed
 `VALUES_FILE`; ``make docs-check`` runs it and fails when the page changes.
 """
@@ -198,6 +201,9 @@ AREA_DAMAGE_KEYS: Final = (
     "areadamagegrowspeed",
     "areadamageamount",
 )
+# The side arms of the class kits. Their damage rows were added from the stock report alone (the TUG cell is
+# ``not_read``); the TUG theater is not read for them.
+PISTOL_WEAPONS: Final = ("weapon_m9", "weapon_makarov")
 KEYS: Final = (
     KeySet(
         "weapons",
@@ -228,6 +234,8 @@ KEYS: Final = (
             "damagehitgroups/*",
         ),
     ),
+    # The class-kit pistols: only their damage curve and hit group factors are read.
+    KeySet("weapon_ammo", PISTOL_WEAPONS, ("damage/*", "damagehitgroups/*")),
     KeySet("ammo", CARRIED_EXPLOSIVES, ("carry",)),
     KeySet(
         "explosives",
@@ -627,6 +635,7 @@ __all__ = [
     "ENGINE_LIBRARY",
     "GUN_WEAPONS",
     "KEYS",
+    "PISTOL_WEAPONS",
     "EngineDefault",
     "KeySet",
     "TheaterValuesError",
