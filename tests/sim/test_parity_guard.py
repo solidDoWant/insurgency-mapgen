@@ -107,12 +107,8 @@ def _shot(level: str, armour: str, yaw: float) -> float:
 
 
 def _shot_at(level: str, armour: str, yaw: float, distance: float) -> float:
-    if level == "level0":
-        return world.shot_level0(armour, yaw, distance)
-    if level == "level2" and not world.shot_level2_models_health():
-        # Level 2's engagement takes no health by hitbox, so there is no damage to compare.
-        return float("nan")
-    return world.shot_level1(armour, yaw, distance)
+    shot = {"level0": world.shot_level0, "level1": world.shot_level1, "level2": world.shot_level2}[level]
+    return shot(armour, yaw, distance)
 
 
 def _shot_bare(level: str) -> float:
@@ -316,18 +312,13 @@ GUN_RULES = (
 NO_LEVEL_2 = (*GUN_RULES, "disc_hit_off_aim", "lean_shot_start_standing", "lean_shot_start_crouched")
 
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
-NO_HITBOX_DAMAGE = "level 2 kills by a chance per round: no hitbox, no health taken by a shot"
 DISAGREE: dict[tuple[str, Level], str] = {
-    ("shot_damage_no_armour", "level2"): NO_HITBOX_DAMAGE,
-    ("shot_damage_with_armour", "level2"): NO_HITBOX_DAMAGE,
     ("shot_damage_far", "level1"): "at 3000 units level 1 takes 39.6 health where level 0 takes 40",
-    ("shot_damage_far", "level2"): NO_HITBOX_DAMAGE,
+    ("shot_damage_far", "level2"): "at 3000 units level 2 takes 39.6 health where level 0 takes 40",
     (
         "disc_hit_off_aim",
         "level1",
     ): "level 0's hit disc is wider than level 1's silhouette: 2 degrees off hits at 400 units",
-    ("shot_damage_off_chest", "level2"): NO_HITBOX_DAMAGE,
-    ("shot_kills_from_full_health", "level2"): NO_HITBOX_DAMAGE,
 }
 
 

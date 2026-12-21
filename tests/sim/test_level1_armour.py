@@ -96,7 +96,7 @@ def test_an_enemy_class_is_read_only_by_the_learner_that_saw_that_enemy() -> Non
 
 def test_a_heavier_class_takes_less_damage() -> None:
     def lost(armour: int) -> float:
-        env = _env(opponents="shooting", bullet_damage=True)
+        env = _env(opponents="shooting")
         _worn(env)[:] = armour
         engagement = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
         # Only the learners' class changes: armour on both sides would slow the opponents' deaths too, and a longer

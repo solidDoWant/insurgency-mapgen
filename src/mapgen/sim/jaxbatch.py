@@ -2285,6 +2285,7 @@ class JaxEngagement:
         level0_guns: bool = False,
         aimed_zoom: Sequence[float] | None = None,
         bullet_weapons: Sequence[str] | None = None,
+        secondary_weapons: Sequence[str | None] | None = None,
         theater: str = "stock",
         suppression: bool = False,
         team_kill_credit: bool = False,
@@ -2304,6 +2305,7 @@ class JaxEngagement:
             ("optics", optics),
             ("aimed_zoom", aimed_zoom),
             ("bullet_weapons", bullet_weapons),
+            ("secondary_weapons", secondary_weapons),
         ):
             if values is not None and len(values) != len(weapons):
                 raise ValueError(f"the engagement model needs one of {name} for each agent")
@@ -2333,7 +2335,7 @@ class JaxEngagement:
             raise ValueError("racking needs guns with a measured rack time")
         self.racking = racking
         self.secondaries = None if secondaries is None else tuple(secondaries)
-        self._secondary_rows = self._check_secondaries(guns, bullet_weapons, racking)
+        self._secondary_rows = self._check_secondaries(guns, bullet_weapons, secondary_weapons, racking)
         # R x A x G damage factors, one row per round: the armour each agent wears in that round, as its factor
         # for each hit group (`mapgen.sim.armour.group_factor`). It lives in the engagement's state
         # (``armour_groups``), so rounds differ.
@@ -2352,13 +2354,21 @@ class JaxEngagement:
         if bullet_weapons is not None:
             if guns is None or kits:
                 raise ValueError("bullet damage needs guns and no kits to change to")
-            if any(g.cycle is None for g in guns):
+            spares = [
+                (name, gun)
+                for name, gun in zip(secondary_weapons or (), self.secondaries or (), strict=True)
+                if gun is not None and name is not None
+            ]
+            if any(g.cycle is None for g in (*guns, *(gun for _, gun in spares))):
                 raise ValueError("bullet damage needs every gun's cycle")
+            # The secondaries' damage rows follow the primaries', in the order of their catalogue rows.
             self._bullets = BulletHits(
                 bullet_weapons,
                 [float(g.cycle or 0.0) for g in guns],
                 theater=theater,
                 suppression=suppression,
+                spare_weapons=[name for name, _ in spares],
+                spare_cycles=[float(gun.cycle or 0.0) for _, gun in spares],
             )
         elif suppression:
             raise ValueError("suppression needs bullet damage")
@@ -2438,14 +2448,26 @@ class JaxEngagement:
         return own
 
     def _check_secondaries(
-        self, guns: Sequence[Gun] | None, bullet_weapons: Sequence[str] | None, racking: bool
+        self,
+        guns: Sequence[Gun] | None,
+        bullet_weapons: Sequence[str] | None,
+        secondary_weapons: Sequence[str | None] | None,
+        racking: bool,
     ) -> tuple[int, ...]:
         """Checks the secondary guns and returns each agent's catalogue row of its own (-1: it has none), after the
-        guns and the kits."""
+        guns and the kits. With bullet damage, each secondary needs its weapon name (`secondary_weapons`) for its
+        damage row."""
         if self.secondaries is None:
+            if secondary_weapons is not None:
+                raise ValueError("secondary weapon names need secondary guns")
             return ()
-        if guns is None or bullet_weapons is not None or self.kits:
-            raise ValueError("secondary guns need guns, and no bullet damage and no kits to change to")
+        if guns is None or self.kits:
+            raise ValueError("secondary guns need guns and no kits to change to")
+        if bullet_weapons is not None and (
+            secondary_weapons is None
+            or any((g is None) != (n is None) for g, n in zip(self.secondaries, secondary_weapons, strict=True))
+        ):
+            raise ValueError("secondary guns with bullet damage need the weapon name of each secondary")
         if racking and any(g.rack is None for g in self.secondaries if g is not None):
             raise ValueError("racking needs guns with a measured rack time")
         rows = iter(range(len(guns), len(guns) + sum(g is not None for g in self.secondaries)))
@@ -2741,6 +2763,8 @@ class JaxEngagement:
             armour=own.get("armour_groups"),
             positions=core["positions"],
             bodies=self._opponents(core),
+            # A bot with its secondary in hand fires the secondary's rounds.
+            weapon_rows=None if self.secondaries is None else guns["kit"],
         )
         health = jnp.maximum(core["health"] - lost, 0.0)
         if self.suppression:

@@ -29,7 +29,6 @@ def _env() -> Level1Env:
         episode_seconds=10.0,
         contract=True,
         heads=True,
-        bullet_damage=True,
         area_rows=ROWS,
     )
     return Level1Env(

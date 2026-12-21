@@ -995,7 +995,7 @@ def run(
     swept, not_swept = sweep_plan(config)
     centre = centre_settings(config.settings, swept)
     counted = {s: Counts() for s in SETTINGS_SKILLS}
-    damage = {s: Concentration() for s in SETTINGS_SKILLS} if config.bullet_damage else {}
+    damage = {s: Concentration() for s in SETTINGS_SKILLS} if config.combat else {}
     blasted = {s: BlastTally() for s in SETTINGS_SKILLS}
     try:
         who = {"policy": policy, INITIAL_POLICY_NAME: warm_start, "benchmark": benchmark}

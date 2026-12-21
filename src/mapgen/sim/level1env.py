@@ -47,7 +47,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import firesight, kit_values, weapon_stats
+from mapgen.sim import bullet_damage, bullet_pierce, firesight, kit_values, theater_values, weapon_stats
 from mapgen.sim import glare as glare_module
 from mapgen.sim import grenadeperception as grenades
 from mapgen.sim.agentspec import AgentSpec
@@ -243,6 +243,9 @@ class Level1Config:
     episode_seconds: float = 30.0
     opponents: Opponents = "passive"
     kit: tuple[tuple[str, int], ...] = DEFAULT_KIT
+    # With combat, every round a bot fires hits by hit group and takes health (`mapgen.sim.jaxbullets`), and a
+    # learned agent aims at the hit group its level-0 output names (`mapgen.sim.jaxmotor.IntentArrays.aim_group`); a
+    # scripted bot keeps the chest.
     combat: bool = True
     # With combat, the measured weapons get their spread cone and pellets (`mapgen.sim.guns.measured_spreads`).
     weapon_spread: bool = False
@@ -258,10 +261,6 @@ class Level1Config:
     # The rows of the area set in the observation (`Observation.area_features`); 0 gives none. The static columns
     # come from a cache built once per map, the dynamic ones are computed at each observation.
     area_rows: int = 0
-    # The bullet-damage switch: rounds hit by hit group and take read health, and a learned agent aims at the hit
-    # group its level-0 output names (`mapgen.sim.jaxmotor.IntentArrays.aim_group`); a scripted bot keeps the chest.
-    # Needs `combat`. Off, the engagement is the calibrated kill chance.
-    bullet_damage: bool = False
     # The urgency switch: each `Action` carries an urgency for its order. It does not reach level 0, which grades
     # nothing on urgency. Off: `Action.urgency` is None and nothing changes.
     urgency: bool = False
@@ -312,11 +311,12 @@ class Level1Config:
     # as a player can tell the class from the model. A teammate's callout does not tell it. Off: both are None, the
     # kit reports say no armour and nothing changes.
     armour_classes: bool = False
-    # The second-gun switch (needs `combat`, excludes `bullet_damage`): each bot carries the secondary of its class kit
+    # The second-gun switch (needs `combat`): each bot carries the secondary of its class kit
     # beside its primary, with its own magazines (`mapgen.sim.jaxbatch.JaxEngagement`), and a bot whose kit has one can
     # switch to it, which costs the holster and draw times. With `heads` on, a learner switches when its orders ask
     # (`HeadOrders.weapon_switch`, the switch head of `mapgen.sim.level1heads`). Off: one gun per bot and nothing
-    # changes.
+    # changes. A secondary whose weapon has no damage curve or no penetration power in the theater values is refused,
+    # as a round of it could not hit by hit group.
     secondary_gun: bool = False
     # The seconds an order of level 1 takes to reach level 0 (the measured live delay). It takes effect at the
     # first level-0 step at or after the delay (`mapgen.sim.level0hook.latency_steps`): one step at the default.
@@ -337,8 +337,6 @@ class Level1Config:
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
             raise Level1EnvError("learners, opponents_count and rounds must each be at least 1")
-        if self.bullet_damage and not self.combat:
-            raise Level1EnvError("bullet damage needs combat")
         self._check_second_gun()
         if self.kit_stats and not self.combat:
             raise Level1EnvError("the kit blocks need combat: without it no bot plays a gun")
@@ -362,8 +360,8 @@ class Level1Config:
             raise Level1EnvError(f"opponents must be 'passive', 'shooting' or 'goals', not {self.opponents!r}")
 
     def _check_second_gun(self) -> None:
-        if self.secondary_gun and (not self.combat or self.bullet_damage):
-            raise Level1EnvError("the second gun needs combat and no bullet damage: the hit tables are the primary's")
+        if self.secondary_gun and not self.combat:
+            raise Level1EnvError("the second gun needs combat")
 
     def team_sizes(self) -> tuple[int, int]:
         """Learners and opponents as the stage plays them: one each without teammates."""
@@ -1142,11 +1140,29 @@ def _learner_policy(
     return policy
 
 
+def _check_secondary_damage(seconds: Sequence[str | None] | None) -> None:
+    """Refuse a second gun whose weapon has no damage curve or no penetration power in the theater values: with
+    combat, every round hits by hit group and goes through bodies, so a gun without both rows cannot fire."""
+    values = theater_values.load()
+    missing = sorted(
+        {
+            w
+            for w in seconds or ()
+            if w is not None and not (bullet_damage.ammo_curve(values, w) and bullet_pierce.has_power(values, w))
+        }
+    )
+    if missing:
+        raise Level1EnvError(
+            f"the second gun needs the theater damage and penetration rows of {', '.join(missing)},"
+            " and the theater values lack them"
+        )
+
+
 def _check_plugged_level0(config: Level1Config, hull_field: HullField | None) -> None:
     """Refuse a configuration a plugged level 0 cannot run with."""
-    if not config.bullet_damage:
+    if not config.combat:
         # A level 0's rounds leave along the motor's view, which only the bullet hook reads.
-        raise Level1EnvError("a level 0 needs bullet_damage on")
+        raise Level1EnvError("a level 0 needs combat on")
     if config.level0_state:
         # The own level-0 state plays level 0's timers from level 1's orders (`level1own.OwnTrack`), not from what
         # the plugged level 0 and its motor did, so level 1 would read a copy that can differ.
@@ -1288,7 +1304,7 @@ class Level1Env:
                 weapon_stats.load(),
                 weapons,
                 guns,
-                bullet_damage=config.bullet_damage,
+                bullet_damage=True,
                 weapon_spread=config.weapon_spread,
                 secondaries=[secondary_of(w, kit_doc) for w in weapons],
             )
@@ -1305,6 +1321,8 @@ class Level1Env:
         )
         reactions = [k.reaction_time for k in self.episode.knobs[: self.learners]]
         reactions += [k.reaction_time for k in self.episode.knobs[self.learners : len(agents)]]
+        seconds = [secondary_of(w) for w in weapons] if config.secondary_gun else None
+        _check_secondary_damage(seconds)
         self._engagement = JaxEngagement(
             ["rifle"] * len(agents),
             reactions=reactions,
@@ -1312,7 +1330,8 @@ class Level1Env:
             level0_guns=guns is not None,
             secondaries=secondary_guns(weapons) if config.secondary_gun else None,
             health_noise=config.health_noise,
-            bullet_weapons=weapons if config.bullet_damage else None,
+            bullet_weapons=weapons if config.combat else None,
+            secondary_weapons=seconds,
             team_kill_credit=config.combat,
             count_rounds=level0 is not None,
             drops=drops,

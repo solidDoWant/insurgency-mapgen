@@ -206,7 +206,7 @@ def test_a_win_rate_over_the_floor_with_a_wide_interval_does_not_beat_the_benchm
 def test_the_exam_reports_observations_without_changing_the_pass_result() -> None:
     report = _load(_self_exam())
     assert report["schema_version"] == level1exam.SCHEMA_VERSION
-    assert all("bullet_damage" in v["not_applicable"] for v in report["damage_concentration"].values())
+    assert sorted(report["damage_concentration"]) == sorted(level1exam.SETTINGS_SKILLS)
     assert sorted(report["observations"]) == sorted(level1exam.SETTINGS_SKILLS)
     mid = report["observations"]["mid"]
     assert mid["take_cover"]["not_measured"]

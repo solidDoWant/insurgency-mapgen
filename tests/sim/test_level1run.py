@@ -316,6 +316,15 @@ def test_a_removed_warm_start_key_is_refused_by_name(tmp_path: Path, key: str) -
     assert main(["sim", "train", "--config", str(path)]) == 2
 
 
+def test_the_removed_bullet_damage_key_is_refused_by_name(tmp_path: Path) -> None:
+    path = _config(tmp_path)
+    document = json.loads(path.read_text())
+    document["level1"]["bullet_damage"] = True
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(TrainerError, match=r"removed key bullet_damage: bullet damage is always on with combat"):
+        level1run.train_level1(tmp_path, config=path)
+
+
 def test_a_run_without_removed_keys_writes_no_warm_start_checkpoint(tmp_path: Path) -> None:
     assert main(["sim", "train", "--config", str(_config(tmp_path))]) == 0
     written = {p.name for p in (tmp_path / "checkpoints").iterdir()}
@@ -426,9 +435,6 @@ def _small_exam(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _trained_run(folder: Path) -> Path:
     config = _config(folder)
-    document = json.loads(config.read_text(encoding="utf-8"))
-    document["level1"]["bullet_damage"] = True
-    config.write_text(json.dumps(document), encoding="utf-8")
     assert main(["sim", "train", "--config", str(config)]) == 0
     return sorted((folder / "checkpoints").glob("level1-*.msgpack"))[-1]
 
@@ -481,7 +487,7 @@ def _pinned_level0_run(folder: Path, level0: Path) -> Path:
     (spec.path.parent.parent / "exams.json").write_text(json.dumps({"exams": exams}), encoding="utf-8")
     config = _config(folder)
     document = json.loads(config.read_text(encoding="utf-8"))
-    document["level1"].update(bullet_damage=True, level0={"path": str(spec.path), "sha256": spec.sha256})
+    document["level1"].update(level0={"path": str(spec.path), "sha256": spec.sha256})
     config.write_text(json.dumps(document), encoding="utf-8")
     return config
 

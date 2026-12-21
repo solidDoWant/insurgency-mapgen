@@ -919,7 +919,7 @@ class _Trainer:
             tables,
             self.cfg.rewards,
             swapped,
-            self.damage if config.bullet_damage else None,
+            self.damage if config.combat else None,
             gamma=self.cfg.gamma,
             level0=level0,
         )

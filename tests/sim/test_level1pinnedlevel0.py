@@ -75,7 +75,7 @@ def _pinned(root: Path, move_x: float, fire: bool = False) -> LiveLevel0:
 def _play(plug: Level0Plug, ticks: int = 10) -> Level1Env:
     env = Level1Env(
         _region_map(),
-        _config(1, opponents="shooting", bullet_damage=True),
+        _config(1, opponents="shooting"),
         3,
         explosive_tables=_tables(),
         level0=plug,
@@ -236,7 +236,7 @@ def test_a_level1_training_run_plays_every_game_with_the_pinned_level0(tmp_path:
         built.append(id(sim))
         return live.hull_field_for(sim)
 
-    level1 = _config(0, opponents="goals", bullet_damage=True, area_rows=6)
+    level1 = _config(0, opponents="goals", area_rows=6)
     config = Level1TrainConfig(
         seed=5,
         iterations=1,
@@ -268,7 +268,7 @@ def test_a_run_records_its_pinned_level0_and_does_not_resume_over_another(tmp_pa
     assert spec.path is not None
     east = level1run.live_level0(pinned_plug(pin_level0(spec)), regions)
     west = level1run.live_level0(_pinned(tmp_path / "west", -1.0), regions)
-    level1 = _config(0, opponents="goals", bullet_damage=True, area_rows=6)
+    level1 = _config(0, opponents="goals", area_rows=6)
     config = Level1TrainConfig(
         seed=5,
         iterations=1,
@@ -320,7 +320,7 @@ def test_a_level1_checkpoint_fingerprint_holds_the_fingerprint_of_its_pinned_lev
         league=LeagueConfig(pool_size=2),
     )
     tables = {id(sim): explosives.build_tables(sim, _mesh(source)) for _, sim, source in regions}
-    level1 = _config(0, opponents="goals", bullet_damage=True, area_rows=6)
+    level1 = _config(0, opponents="goals", area_rows=6)
     for name, level0 in (("pinned", pinned), ("scripted", None)):
         run = tmp_path / name
         sims = [sim for _, sim, _ in regions]

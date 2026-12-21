@@ -54,6 +54,11 @@ def _pad(curves: Sequence[list[tuple[float, float]]]) -> tuple[Floats, Floats]:
     return np.array([[x for x, _ in c] for c in padded]), np.array([[y for _, y in c] for c in padded])
 
 
+def has_power(values: Mapping[str, object], weapon: str, theater: str = "stock") -> bool:
+    """Whether the theater values hold a penetration power curve for `weapon`."""
+    return bool(bullet_damage.ammo_curve(values, weapon, theater, _POWER))
+
+
 def pierce_table(
     weapons: Sequence[str], theater: str = "stock", values: Mapping[str, object] | None = None
 ) -> PierceTable:
@@ -61,10 +66,9 @@ def pierce_table(
     values = theater_values.load() if values is None else values
     power, scale = [], []
     for weapon in weapons:
-        points = bullet_damage.ammo_curve(values, weapon, theater, _POWER)
-        if not points:
+        if not has_power(values, weapon, theater):
             raise ValueError(f"the {theater} theater values hold no penetration power for {weapon}")
-        power.append(points)
+        power.append(bullet_damage.ammo_curve(values, weapon, theater, _POWER))
         scale.append(bullet_damage.ammo_curve(values, weapon, theater, _SCALE) or [(0.0, 1.0)])
     power_x, power_y = _pad(power)
     scale_x, scale_y = _pad(scale)

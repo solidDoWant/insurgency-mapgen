@@ -24,9 +24,7 @@ from tests.sim.test_level1env import _config, _region_map, _tables, no_action_ba
 
 pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
-CONFIG = Level1Config(
-    stage=LEVEL1[1].stage, learners=2, opponents_count=2, rounds=2, episode_seconds=3.0, bullet_damage=True
-)
+CONFIG = Level1Config(stage=LEVEL1[1].stage, learners=2, opponents_count=2, rounds=2, episode_seconds=3.0)
 MEASURED = ("exposure", "misses", "grenade_landing", "intent_error")
 
 
@@ -129,7 +127,7 @@ def _fires_and_throws(params: Any, carry: Any, own: Any, order: Any) -> tuple[An
 def _fought(plug: Level0Plug) -> list[Any]:
     env = Level1Env(
         _region_map(),
-        _config(1, opponents="shooting", bullet_damage=True),
+        _config(1, opponents="shooting"),
         3,
         explosive_tables=_tables(),
         level0=plug,
@@ -196,11 +194,11 @@ def test_a_grenade_dropped_at_its_holders_death_scores_by_the_area_the_holder_fe
     assert _scored_throw(drop_step=-1, holder_area_index=0) == 1.0
 
 
-def test_a_level0_without_bullet_damage_is_refused_so_no_round_count_can_read_zero() -> None:
-    with pytest.raises(Level1EnvError, match="bullet_damage"):
+def test_a_level0_without_combat_is_refused_so_no_round_count_can_read_zero() -> None:
+    with pytest.raises(Level1EnvError, match="combat"):
         Level1Env(
             _region_map(),
-            _config(1, opponents="shooting", bullet_damage=False),
+            _config(1, opponents="shooting", combat=False),
             3,
             explosive_tables=_tables(),
             level0=Level0Plug(scripted_level0),

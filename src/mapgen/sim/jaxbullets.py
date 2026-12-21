@@ -38,7 +38,9 @@ class BulletHits:
     """Device tables for one batch: the hit-group map of `theater` and the damage of each agent's weapon.
 
     `weapons` names each agent's weapon (``weapon_m4a1``); `cycles` is each agent's gun cycle (seconds),
-    which bounds the rounds of one tick. `aim_spread` is the aim error knob (degrees), one per agent."""
+    which bounds the rounds of one tick. `aim_spread` is the aim error knob (degrees), one per agent.
+    `spare_weapons` and `spare_cycles` name more guns the agents can hold (a second gun): their damage rows come
+    after the agents' own, and `tick` takes the row each shooter's gun in hand has (``weapon_rows``)."""
 
     def __init__(
         self,
@@ -48,9 +50,14 @@ class BulletHits:
         theater: str = "stock",
         aim_spread: Sequence[float] | None = None,
         suppression: bool = False,
+        spare_weapons: Sequence[str] = (),
+        spare_cycles: Sequence[float] = (),
     ) -> None:
+        if len(spare_weapons) != len(spare_cycles):
+            raise ValueError("each spare weapon needs its cycle")
+        rows = [*weapons, *spare_weapons]
         hit_map = bullet_hits.committed_map(theater)
-        table = bullet_hits.damage_table(weapons, theater)
+        table = bullet_hits.damage_table(rows, theater)
         f = jnp.float32
         self.cells = jnp.asarray(hit_map.cells)
         self.left, self.bottom, self.step = hit_map.left, hit_map.bottom, hit_map.step
@@ -67,14 +74,14 @@ class BulletHits:
         # The suppression switch: the eye of each stance is the middle of its head group, as the hit map has it.
         self.suppression: jaxsuppression.Suppression | None = None
         if suppression:
-            self.suppression = jaxsuppression.Suppression(weapons, theater)
+            self.suppression = jaxsuppression.Suppression(rows, theater)
             self.eyes = jnp.asarray([hit_map.middle(stance, "head") for stance in bullet_hits.STANCES], f)
         # A round goes on through the bodies it hits (`mapgen.sim.bullet_pierce`).
-        self.pierce = bullet_pierce.pierce_table(weapons, theater)
+        self.pierce = bullet_pierce.pierce_table(rows, theater)
         spreads = [AIM_ERROR_DEG] * len(weapons) if aim_spread is None else list(aim_spread)
         self.aim_spread = jnp.asarray(spreads, f)
         # A gun fires at most every cycle that starts inside a tick.
-        self.rounds = math.floor(TICK / min(cycles)) + 1
+        self.rounds = math.floor(TICK / min([*cycles, *spare_cycles])) + 1
 
     def initial_aim(self, rounds: int, count: int) -> np.ndarray[Any, np.dtype[np.int32]]:
         return np.full((rounds, count), bullet_damage.HIT_GROUPS.index(DEFAULT_AIM), np.int32)
@@ -95,6 +102,7 @@ class BulletHits:
         armour: Any = None,
         positions: Any = None,
         bodies: Any = None,
+        weapon_rows: Any = None,
     ) -> tuple[Any, Any, Any]:
         """The health each agent loses this tick (A), how many of each shooter's rounds hit (A), and the
         suppression each agent gains (A; None with the switch off). `armour` (A x G, or None for none) is the damage
@@ -108,6 +116,8 @@ class BulletHits:
         (`mapgen.sim.bullet_pierce`). Each body takes its own hit group's damage times the factor of the round at
         that body. A round counts as landed (the second output) when it hits `target`.
 
+        `weapon_rows` (A, or None for each agent's own row) is the damage row of the gun each shooter holds.
+
         `shots` (A) is the rounds each shooter fired at `target` (A, agent index) `distance` (A) away;
         `stance` (A) is each agent's stance index in `bullet_hits.STANCES`. `blind` (A) is each shooter's flash
         strength, or None: a round of a blinded shooter misses with that chance, from a stream of its own.
@@ -120,7 +130,7 @@ class BulletHits:
         sights up stays about 0.09 degrees at levels 0, 50 and 100 while the sway radius goes from 0.4 to
         1.2 degrees (golden values `aim_range_suppressed.*`)."""
         count = shots.shape[0]
-        shooter = jnp.arange(count)
+        shooter = jnp.arange(count) if weapon_rows is None else weapon_rows
         sigma = jnp.radians(aim_spread_at(self.aim_spread, distance))
         sigma_pitch = jnp.radians(aim_pitch_at(self.aim_spread, distance))
         spread = jnp.arctan(spread_tan)
@@ -178,6 +188,7 @@ class BulletHits:
                     positions=positions,
                     bodies=bodies,
                     armour=armour,
+                    weapon_rows=shooter,
                 )
             landed = landed + (fired & (group != bullet_hits.MISS)).astype(jnp.int32)
             if self.suppression is not None and gained is not None:
@@ -203,13 +214,14 @@ class BulletHits:
         positions: Any,
         bodies: Any,
         armour: Any,
+        weapon_rows: Any,
     ) -> Any:
         """The health each agent loses (A) to one round of every shooter, when the round goes through bodies.
 
         The round's line is the one that reaches the aim point of `target` with the errors given. For each other
         agent, the line is turned by the angles between the two bearings from the shooter, and the same hit test
         reads that agent's silhouette at its own distance, at the height of the group
-        the shooter aims at."""
+        the shooter aims at. `weapon_rows` (A) is the damage row of each shooter's gun."""
         assert positions is not None
         assert bodies is not None
         count = fired.shape[0]
@@ -235,7 +247,7 @@ class BulletHits:
         keep = min(MAX_BODIES, count)
         _, pick = jax.lax.top_k(-off_line, keep)  # A x K agent indices
         pair = jnp.take_along_axis
-        rows = jnp.repeat(shooter, keep)
+        rows = jnp.repeat(weapon_rows, keep)
         group, health = bullet_hits.jax_round_damage(
             self.cells,
             left=self.left,
@@ -255,10 +267,10 @@ class BulletHits:
         health = health.reshape(count, keep)
         struck = (group != bullet_hits.MISS) & pair(bodies, pick, axis=1) & fired[:, None]
         factor = bullet_pierce.chain_factors(
-            power_x=jnp.asarray(self.pierce.power_x, jnp.float32)[shooter],
-            power_y=jnp.asarray(self.pierce.power_y, jnp.float32)[shooter],
-            scale_x=jnp.asarray(self.pierce.scale_x, jnp.float32)[shooter],
-            scale_y=jnp.asarray(self.pierce.scale_y, jnp.float32)[shooter],
+            power_x=jnp.asarray(self.pierce.power_x, jnp.float32)[weapon_rows],
+            power_y=jnp.asarray(self.pierce.power_y, jnp.float32)[weapon_rows],
+            scale_x=jnp.asarray(self.pierce.scale_x, jnp.float32)[weapon_rows],
+            scale_y=jnp.asarray(self.pierce.scale_y, jnp.float32)[weapon_rows],
             distance=pair(reach, pick, axis=1),
             hit=struck,
         )

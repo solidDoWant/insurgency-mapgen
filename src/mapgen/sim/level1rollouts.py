@@ -52,7 +52,7 @@ class GameJob(NamedTuple):
 
 class GameResult(NamedTuple):
     """What one recorded game gives back: the score, kills and deaths of each round, the learner's steps, the rewards
-    and life ends, and the damage tally (None without bullet damage)."""
+    and life ends, and the damage tally (None without combat)."""
 
     score: np.ndarray[Any, Any]
     kills: np.ndarray[Any, Any]
@@ -86,7 +86,7 @@ def _play_game(job: GameJob) -> GameResult:
     net = shipped.net
     key = jax.random.fold_in(jax.random.fold_in(jax.random.PRNGKey(job.train_seed + 2), job.seed), int(job.swapped))
     other = level1exam.scripted_benchmark if job.other is None else policy_factory(_weights(job.other), net)
-    damage = Concentration() if shipped.config.bullet_damage else None
+    damage = Concentration() if shipped.config.combat else None
 
     def make(env: Level1Env, task: Task) -> Any:
         return Sampler(env, task, net, params, key)

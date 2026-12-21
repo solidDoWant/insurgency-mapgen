@@ -92,7 +92,7 @@ def test_the_count_error_has_no_under_fire_term() -> None:
 
 @functools.cache
 def _level2() -> Level2Env:
-    config = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3, rounds=2, guns=True)
+    config = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3, rounds=2)
     return Level2Env(load_sim_map(BSP), config, 5)
 
 
