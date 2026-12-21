@@ -402,6 +402,13 @@ void MagazineAct(int client, int &buttons, float now, const char[] map, int uid)
 //   RELOAD_PRESS_AFTER seconds more.
 // - sprint_reload (each weapon, at measure_slide): sprints for RELOAD_PRESS_SPRINT seconds, then presses
 //   reload while still sprinting and sprints until the reload ends.
+// - sprint_release_throw (each throwable, at measure_slide): sprints for RELOAD_PRESS_SPRINT seconds, lets
+//   go of sprint and walks on, and presses fire once RELEASE_THROW_DELAYS seconds later. It does not press
+//   again, so a refused press shows as a try with no throw.
+// - underbarrel_reload (each rifle of UNDERBARREL_HOSTS, at measure_slide): installs the underbarrel
+//   upgrade on the rifle, which the puppet left one round short, switches to the launcher, fires it, presses
+//   reload and taps fire until the launcher fires again. The rifle's own magazine tells whether the reload
+//   was the rifle's.
 // A try watches for at most RELOAD_PRESS_LIMIT seconds after its press; what did not happen by then is
 // logged as -1 (or 0). A reload ends in the first command that sees m_bInReload at 0 with the clip above
 // the lowest clip seen since the reload press.
@@ -420,6 +427,18 @@ float RELOAD_PRESS_DELAYS[] = {0.5, 1.5};
 #define RELOAD_PRESS_LIMIT 4.0
 // The seconds a gun try waits for its tap to leave the magazine short of full.
 #define RELOAD_PRESS_TAP_SECONDS 3.0
+
+// The tries of each delay of a sprint_release_throw step and the seconds from the sprint release to the press.
+#define RELEASE_THROW_TRIES 10
+float RELEASE_THROW_DELAYS[] = {0.0, 0.1, 0.2, 0.3, 0.5};
+// The tries of an underbarrel_reload step, and the rifles that take it with the theater upgrade of each.
+#define UNDERBARREL_TRIES 3
+char UNDERBARREL_HOSTS[][] = {"weapon_m4a1", "weapon_m16a4", "weapon_akm", "weapon_enfield"};
+char UNDERBARREL_UPGRADES[][] = {"underbarrel_m203_he", "underbarrel_m203_he", "underbarrel_gp25_he", "underbarrel_rifle_grenade"};
+// The running underbarrel_reload try: the launcher, the game time of its first shot and the rifle's clip.
+int g_underbarrelLauncher = INVALID_ENT_REFERENCE;
+float g_underbarrelShotAt = -1.0;
+int g_underbarrelRifleClip = -1;
 
 // The first throwable of mapgen_puppet_measure_grenades, read when the tries are added.
 char g_reloadPressGrenadeName[64];
@@ -483,13 +502,15 @@ void ReloadPressNoteRoundByRound(const char[] weapon)
 bool ReloadPressThrows(int t)
 {
     return g_tryKind[t] == MEASURE_RELOAD_PRESS
-        && (g_tryVariant[t] == RELOAD_PRESS_THROW || g_tryVariant[t] == RELOAD_PRESS_SPRINT_THROW);
+        && (g_tryVariant[t] == RELOAD_PRESS_THROW || g_tryVariant[t] == RELOAD_PRESS_SPRINT_THROW
+            || g_tryVariant[t] == RELOAD_PRESS_RELEASE_THROW);
 }
 
 // Whether try `t` is given a throwable as its weapon.
 bool ReloadPressThrowable(int t)
 {
-    return g_tryKind[t] == MEASURE_RELOAD_PRESS && g_tryVariant[t] == RELOAD_PRESS_SPRINT_THROW;
+    return g_tryKind[t] == MEASURE_RELOAD_PRESS
+        && (g_tryVariant[t] == RELOAD_PRESS_SPRINT_THROW || g_tryVariant[t] == RELOAD_PRESS_RELEASE_THROW);
 }
 
 void ReloadPressAdd(const float station[3], int press, float delay, const char[] weapon)
@@ -531,10 +552,30 @@ void ReloadPressAddTries(const char[] weapon)
         {
             ReloadPressAdd(station, RELOAD_PRESS_SPRINT_RELOAD, 0.0, weapon);
         }
+        if (UnderbarrelIndex(weapon) >= 0)
+        {
+            for (int i = 0; i < UNDERBARREL_TRIES; i++)
+            {
+                ReloadPressAdd(station, RELOAD_PRESS_UNDERBARREL, 0.0, weapon);
+            }
+        }
     }
 }
 
-// The sprint throw tries of each throwable of mapgen_puppet_measure_grenades.
+// The place of `weapon` in UNDERBARREL_HOSTS, or -1.
+int UnderbarrelIndex(const char[] weapon)
+{
+    for (int i = 0; i < sizeof(UNDERBARREL_HOSTS); i++)
+    {
+        if (StrEqual(UNDERBARREL_HOSTS[i], weapon))
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// The sprint throw and sprint release throw tries of each throwable of mapgen_puppet_measure_grenades.
 void ReloadPressAddThrows()
 {
     float station[3];
@@ -556,6 +597,13 @@ void ReloadPressAddThrows()
         for (int i = 0; i < RELOAD_PRESS_TRIES; i++)
         {
             ReloadPressAdd(station, RELOAD_PRESS_SPRINT_THROW, 0.0, names[w]);
+        }
+        for (int d = 0; d < sizeof(RELEASE_THROW_DELAYS); d++)
+        {
+            for (int i = 0; i < RELEASE_THROW_TRIES; i++)
+            {
+                ReloadPressAdd(station, RELOAD_PRESS_RELEASE_THROW, RELEASE_THROW_DELAYS[d], names[w]);
+            }
         }
     }
 }
@@ -636,6 +684,205 @@ void ReloadPressSprint(int &buttons, float vel[3])
     vel[0] = MOVE_INPUT;
 }
 
+// A sprint_release_throw try from the end of the sprint. Step 2 lets go of sprint, step 3 walks until the
+// planned delay and presses fire once, step 4 watches for the throw.
+void ReleaseThrowAct(int client, int &buttons, float vel[3], float now, const char[] map, int uid)
+{
+    int t = g_measureTry;
+    buttons |= INS_FORWARD;
+    vel[0] = MOVE_INPUT;
+    if (g_measureStep == 2)
+    {
+        g_reloadPressAt = now;
+        g_measureStep = 3;
+    }
+    if (g_measureStep == 3)
+    {
+        if (now - g_reloadPressAt >= g_tryPressDelay[t])
+        {
+            g_reloadPressInputAt = now;
+            g_reloadPressSpeed = MeasureHorizontalSpeed(client);
+            buttons |= INS_ATTACK1;
+            g_measureStep = 5;
+        }
+        return;
+    }
+    if (g_reloadPressThrownAt >= 0.0 || now - g_reloadPressInputAt >= RELOAD_PRESS_LIMIT)
+    {
+        LogToGame("mapgen_puppet measure sprint_release_throw map=%s uid=%d weapon=%s planned=%.2f delay=%.3f thrown=%.3f taken=%d speed_press=%.1f",
+            map, uid, g_tryWeapon[t], g_tryPressDelay[t], ReloadPressSince(g_reloadPressInputAt, g_reloadPressAt),
+            ReloadPressSince(g_reloadPressThrownAt, g_reloadPressInputAt), g_reloadPressThrownAt >= 0.0, g_reloadPressSpeed);
+        MeasureNext(client);
+    }
+}
+
+// The puppet's weapon that is not `rifle`: the launcher that the upgrade attached to it, or -1.
+int UnderbarrelFind(int client, int rifle)
+{
+    int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+    for (int i = 0; i < slots; i++)
+    {
+        int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+        if (weapon > 0 && weapon != rifle && IsValidEntity(weapon))
+        {
+            return weapon;
+        }
+    }
+    return -1;
+}
+
+// An underbarrel_reload try from the rifle left short. Step 2 installs the upgrade and switches, step 5 waits
+// for the loaded launcher, step 6 fires it, step 7 reloads it and fires it again.
+void UnderbarrelAct(int client, int &buttons, float now, const char[] map, int uid, int rifle)
+{
+    int t = g_measureTry;
+    int index = UnderbarrelIndex(g_tryWeapon[t]);
+    float elapsed = now - g_measureSince;
+    if (g_measureStep == 2)
+    {
+        if (!MagazineInstall(client, rifle, UNDERBARREL_UPGRADES[index]))
+        {
+            MeasureFail(client, "unknown_upgrade");
+            return;
+        }
+        int attached = UnderbarrelFind(client, rifle);
+        if (attached == -1)
+        {
+            MeasureFail(client, "no_launcher");
+            return;
+        }
+        MeasureFillReserve(client, attached);
+        g_underbarrelLauncher = EntIndexToEntRef(attached);
+        g_underbarrelShotAt = -1.0;
+        g_underbarrelRifleClip = MeasureClip(rifle);
+        MeasureLogStep(client, g_tryWeapon[t], "switch", MeasureSwitch(client, attached));
+        g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
+        g_measureSince = now;
+        g_measureStep = 5;
+        return;
+    }
+    int launcher = EntRefToEntIndex(g_underbarrelLauncher);
+    if (launcher == INVALID_ENT_REFERENCE)
+    {
+        MeasureFail(client, "no_launcher");
+        return;
+    }
+    bool active = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == launcher;
+    bool ready = active && WeaponReady(launcher) && !InReload(launcher);
+    int clip = MeasureClip(launcher);
+    if (g_measureStep == 5)
+    {
+        if (ready && clip > 0)
+        {
+            g_measureFireAt = now;
+            g_measureTriggerDown = false;
+            g_measureSince = now;
+            g_measureStep = 6;
+        }
+        else if (elapsed >= MEASURE_RELOAD_SECONDS)
+        {
+            MeasureFail(client, "not_ready");
+        }
+        else if (now >= g_measureNextSwitch)
+        {
+            g_measureNextSwitch = now + MEASURE_SWITCH_SECONDS;
+            if (!active)
+            {
+                MeasureSwitch(client, launcher);
+            }
+            else if (ready)
+            {
+                buttons |= INS_RELOAD;
+            }
+        }
+        return;
+    }
+    if (g_measureStep == 6)
+    {
+        if (g_measureFiredAt >= 0.0)
+        {
+            g_underbarrelShotAt = g_measureFiredAt;
+            g_measureFiredAt = -1.0;
+            g_measureFireAt = -1.0;
+            g_measureTriggerDown = false;
+            g_reloadPressAt = -1.0;
+            g_measureSince = now;
+            g_measureStep = 7;
+        }
+        else if (elapsed >= MEASURE_RELOAD_SECONDS)
+        {
+            MeasureFail(client, "no_shot");
+        }
+        else if (!g_measureTriggerDown && ready)
+        {
+            buttons |= INS_ATTACK1;
+            g_measureTriggerDown = true;
+        }
+        else
+        {
+            g_measureTriggerDown = false;
+        }
+        return;
+    }
+    // A shot of the rifle would pass for the launcher's.
+    if (!active)
+    {
+        MeasureFail(client, "launcher_put_away");
+        return;
+    }
+    if (g_reloadPressStartAt < 0.0)
+    {
+        if (InReload(launcher) || clip > 0)
+        {
+            g_reloadPressStartAt = now;
+            g_measureFireAt = now;
+        }
+        else if (elapsed >= MEASURE_RELOAD_SECONDS)
+        {
+            MeasureFail(client, "no_reload");
+            return;
+        }
+        else if (!g_measureTriggerDown && ready)
+        {
+            buttons |= INS_RELOAD;
+            g_reloadPressAt = now;
+            g_measureTriggerDown = true;
+            return;
+        }
+        else
+        {
+            g_measureTriggerDown = false;
+            return;
+        }
+        g_measureTriggerDown = false;
+    }
+    if (g_reloadPressEndAt < 0.0 && clip > 0)
+    {
+        g_reloadPressEndAt = now;
+    }
+    float from = g_reloadPressAt >= 0.0 ? g_reloadPressAt : g_reloadPressStartAt;
+    if (g_measureFiredAt >= 0.0 || now - from >= MEASURE_RELOAD_SECONDS)
+    {
+        char classname[64];
+        GetEntityClassname(launcher, classname, sizeof(classname));
+        LogToGame("mapgen_puppet measure underbarrel_reload map=%s uid=%d weapon=%s launcher=%s upgrade=%s press=%.3f start=%.3f loaded=%.3f refire=%.3f rifle_clip=%d rifle_clip_after=%d",
+            map, uid, g_tryWeapon[t], classname, UNDERBARREL_UPGRADES[index], ReloadPressSince(g_reloadPressAt, g_underbarrelShotAt),
+            ReloadPressSince(g_reloadPressStartAt, g_underbarrelShotAt), ReloadPressSince(g_reloadPressEndAt, from),
+            ReloadPressSince(g_measureFiredAt, from), g_underbarrelRifleClip, MeasureClip(rifle));
+        MeasureNext(client);
+        return;
+    }
+    if (!g_measureTriggerDown)
+    {
+        buttons |= INS_ATTACK1;
+        g_measureTriggerDown = true;
+    }
+    else
+    {
+        g_measureTriggerDown = false;
+    }
+}
+
 // A reload-press try. Step 0 readies the gun (or the throwable), step 1 sprints when the try sprints,
 // step 2 is the press, step 3 watches.
 void ReloadPressAct(int client, int &buttons, float vel[3], float now, const char[] map, int uid)
@@ -643,16 +890,17 @@ void ReloadPressAct(int client, int &buttons, float vel[3], float now, const cha
     int t = g_measureTry;
     int press = g_tryVariant[t];
     int weapon = EntRefToEntIndex(g_measureWeapon);
-    // The game removes a thrown throwable whose reserve is spent; after the throw, sprint_throw only reads the
-    // client's speed, so a missing weapon is no failure there.
-    bool thrownAway = press == RELOAD_PRESS_SPRINT_THROW && g_reloadPressThrownAt >= 0.0;
+    // The game removes a thrown throwable whose reserve is spent; after the throw, the sprint throw tries only
+    // read the client's speed or log, so a missing weapon is no failure there.
+    bool throwTry = press == RELOAD_PRESS_SPRINT_THROW || press == RELOAD_PRESS_RELEASE_THROW;
+    bool thrownAway = throwTry && g_reloadPressThrownAt >= 0.0;
     if (weapon == INVALID_ENT_REFERENCE && !thrownAway)
     {
         MeasureFail(client, "no_weapon");
         return;
     }
-    bool gun = press != RELOAD_PRESS_SPRINT_THROW;
-    bool sprints = press == RELOAD_PRESS_SPRINT_THROW || press == RELOAD_PRESS_SPRINT_RELOAD;
+    bool gun = !throwTry;
+    bool sprints = throwTry || press == RELOAD_PRESS_SPRINT_RELOAD;
     // The fire and throw tries measure a magazine reload; a round-by-round reload is reload_interrupt's.
     bool magazineOnly = press == RELOAD_PRESS_FIRE || press == RELOAD_PRESS_THROW;
     float elapsed = now - g_measureSince;
@@ -723,6 +971,16 @@ void ReloadPressAct(int client, int &buttons, float vel[3], float now, const cha
             return;
         }
         g_measureStep = 2;
+    }
+    if (press == RELOAD_PRESS_RELEASE_THROW)
+    {
+        ReleaseThrowAct(client, buttons, vel, now, map, uid);
+        return;
+    }
+    if (press == RELOAD_PRESS_UNDERBARREL)
+    {
+        UnderbarrelAct(client, buttons, now, map, uid, weapon);
+        return;
     }
     if (sprints)
     {

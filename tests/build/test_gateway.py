@@ -1430,3 +1430,22 @@ def test_an_engine_check_upload_reads_the_magazine_sequence_and_refuses_a_bad_on
     ):
         with pytest.raises(UploadError):
             read_engine_check_upload(make_tar(engine_check_files(magazine_sequence=bad)))
+
+
+def test_an_engine_check_upload_reads_the_damage_weapons_distances_and_shots() -> None:
+    chosen = {"damage_weapons": ["weapon_toz=buck"], "damage_distances": [1400, 1600], "damage_shots": 10}
+    options, _, _ = read_engine_check_upload(make_tar(engine_check_files(damage=True, **chosen)))
+    assert options.damage_weapons == ["weapon_toz=buck"]
+    assert options.damage_distances == [1400, 1600]
+    assert options.damage_shots == 10
+    refused: list[dict[str, Any]] = [{name: value} for name, value in chosen.items()]
+    refused += [
+        {"damage": True, "damage_weapons": ["weapon_toz"]},
+        {"damage": True, "damage_weapons": ["weapon_toz=a b"]},
+        {"damage": True, "damage_distances": [3001]},
+        {"damage": True, "damage_distances": [1, 2, 3, 4, 5]},
+        {"damage": True, "damage_shots": 51},
+    ]
+    for bad in refused:
+        with pytest.raises(UploadError):
+            read_engine_check_upload(make_tar(engine_check_files(**bad)))

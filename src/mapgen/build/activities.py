@@ -1724,7 +1724,13 @@ class BuildActivities:
         if request.damage:
             if found is None:
                 raise ec.EngineCheckError("the damage lane needs the server's theater, and the server has none")
-            work = ed.damage_work(found, request.damage_armour)
+            work = ed.damage_work(
+                found,
+                request.damage_armour,
+                request.damage_weapons,
+                request.damage_distances,
+                request.damage_shots,
+            )
         magazine = None
         if request.magazine_weapon is not None:
             magazine = ec.MagazineSequence(

@@ -90,3 +90,78 @@ def test_output_is_identical_over_two_reads() -> None:
 def test_a_malformed_damage_line_is_rejected(bad: dict[str, str]) -> None:
     with pytest.raises(MeasureError):
         rows(damage(**bad))
+
+
+def shot(**changes: str) -> str:
+    fields = {
+        "map": "m",
+        "uid": "2",
+        "weapon": "weapon_shotgun_a",
+        "ammo": "buck",
+        "armour": "none",
+        "hitgroup": "chest",
+        "distance": "1400",
+        "shot": "1",
+        "result": "hit",
+        "pellets": "4",
+        "lost": "60",
+        **changes,
+    }
+    return f"{PREFIX}_shot " + " ".join(f"{key}={value}" for key, value in fields.items())
+
+
+def test_shots_count_hits_misses_and_the_pellets_of_each_shot_by_distance() -> None:
+    lines = [
+        shot(pellets="6", lost="80"),
+        shot(shot="2", result="miss", pellets="0", lost="0"),
+        shot(shot="3", pellets="2", lost="20"),
+        shot(distance="1600", result="miss", pellets="3", lost="0"),
+    ]
+    rows = read_measurements(lines, {})["damage_shots"]
+    assert rows == [
+        {
+            "weapon": "weapon_shotgun_a",
+            "ammo": "buck",
+            "armour": "none",
+            "hitgroup": "chest",
+            "distance": 1400.0,
+            "shots": 3,
+            "hits": 2,
+            "misses": 1,
+            "pellets": [0, 2, 6],
+            "lost": 20.0,
+        },
+        {
+            "weapon": "weapon_shotgun_a",
+            "ammo": "buck",
+            "armour": "none",
+            "hitgroup": "chest",
+            "distance": 1600.0,
+            "shots": 1,
+            "hits": 0,
+            "misses": 1,
+            "pellets": [3],
+            "lost": 0.0,
+        },
+    ]
+    assert to_json(read_measurements(lines, {})) == to_json(read_measurements(list(reversed(lines)), {}))
+
+
+def test_a_run_without_shot_lines_has_no_shot_section() -> None:
+    assert "damage_shots" not in read_measurements([damage()], {})
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"result": "graze"},
+        {"pellets": "1.5"},
+        {"pellets": "1001"},
+        {"lost": "-1"},
+        {"hitgroup": "elbow"},
+        {"shot": "x"},
+    ],
+)
+def test_a_malformed_shot_line_is_rejected(bad: dict[str, str]) -> None:
+    with pytest.raises(MeasureError):
+        read_measurements([shot(**bad)], {})

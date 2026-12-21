@@ -4,7 +4,8 @@ The damage tries need ``weapon=ammo`` pairs and the armour items the target wear
 weapon for each ammo type that a Security class can carry (the first by name, so the same theater gives the
 same pairs) and that has a ``damage`` curve (a grenade, a rocket or a charge fires no bullet, so the try
 could not equip or measure it), and the armour items from the theater's ``player_gear`` that scale a hit
-group, or the items the request names. A weapon with no positive ``rounds_per_minute`` cycles by hand (a
+group, or the items the request names. A request may name its own ``weapon=ammo`` pairs instead, with the
+distances and the shots of each try. A weapon with no positive ``rounds_per_minute`` cycles by hand (a
 bolt action or a pump), so its damage step takes longer and the plan gives it a longer cost.
 """
 
@@ -12,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from mapgen.build.engine_check import DamageWork
+from mapgen.build.engine_check import DamageWork, EngineCheckError
 from mapgen.build.theater import Record, Theater, records
 from mapgen.build.theater_classes import allowed_weapons, security_slots, weapon_slots
 
@@ -67,9 +68,44 @@ def manual_weapons(theater: Theater) -> frozenset[str]:
     return frozenset(manual)
 
 
-def damage_work(theater: Theater, armour: Sequence[str] | None = None) -> DamageWork:
-    """The damage lane of ``theater``; ``armour`` replaces the armour items the theater gives."""
-    pairs = damage_pairs(theater)
+def requested_pairs(theater: Theater, entries: Sequence[str]) -> tuple[tuple[str, str], ...]:
+    """The ``(weapon, ammo)`` of each ``weapon=ammo`` entry of a request, checked against ``theater``: the
+    weapon must be one a Security class can carry (the puppet joins that class), and the ammo one the theater
+    has."""
+    carried = frozenset().union(
+        *(allowed_weapons(theater).get(t.lower(), frozenset()) for _, _, t in security_slots(theater))
+    )
+    ammo_names = {record.name for record in records(theater)["ammo"]}
+    pairs = []
+    for entry in entries:
+        weapon, _, ammo = entry.lower().partition("=")
+        if weapon not in carried:
+            raise EngineCheckError(f"no Security class of the theater can carry the weapon {weapon!r}")
+        if ammo not in ammo_names:
+            raise EngineCheckError(f"the theater has no ammo {ammo!r} (give each entry as weapon=ammo)")
+        pairs.append((weapon, ammo))
+    if len({weapon for weapon, _ in pairs}) != len(pairs):
+        raise EngineCheckError(f"the damage lane takes each weapon once: {list(entries)}")
+    return tuple(sorted(pairs))
+
+
+def damage_work(
+    theater: Theater,
+    armour: Sequence[str] | None = None,
+    weapons_ammo: Sequence[str] = (),
+    distances: Sequence[int] = (),
+    shots: int | None = None,
+) -> DamageWork:
+    """The damage lane of ``theater``; ``armour`` replaces the armour items the theater gives and
+    ``weapons_ammo`` (``weapon=ammo`` entries) its pairs."""
+    pairs = requested_pairs(theater, weapons_ammo) if weapons_ammo else damage_pairs(theater)
     names = tuple(armour) if armour else gear_armour(theater)
     weapons = [weapon for weapon, _ in pairs]
-    return DamageWork(pairs, names, weapon_slots(theater, weapons), manual_weapons(theater) & frozenset(weapons))
+    return DamageWork(
+        pairs,
+        names,
+        weapon_slots(theater, weapons),
+        manual_weapons(theater) & frozenset(weapons),
+        tuple(sorted(set(distances))),
+        shots,
+    )

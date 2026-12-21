@@ -16,7 +16,14 @@ SOURCEMOD = ROOT / "images" / "builder" / "sourcemod"
 CLASSES = {"weapon_m4a1": "rifle"}
 PREFIX = "L 12/14/2026 - 10:00:00: "
 MAP = "fixture_measure"
-NEW_SECTIONS = {"reload_fire", "reload_throw", "sprint_throw", "sprint_reload"}
+NEW_SECTIONS = {
+    "reload_fire",
+    "reload_throw",
+    "sprint_throw",
+    "sprint_reload",
+    "sprint_release_throw",
+    "underbarrel_reload",
+}
 # The sections of a measurement document before the reload-press steps existed.
 SECTIONS_BEFORE = {
     "schema_version",
@@ -89,6 +96,25 @@ def _fire(planned: float, shot: float, ended: int, reload: float, *, in_reload: 
 
 def _throw(planned: float, active: float, thrown: float, ended: int, *, clip: int = 0, in_reload: int = 1) -> str:
     return _line("reload_throw", "weapon_m4a1", "weapon_m67", planned, planned, in_reload, active, thrown, ended, clip)
+
+
+def _release(planned: float, thrown: float) -> str:
+    return _line("sprint_release_throw", "weapon_m67", planned, planned + 0.016, thrown, int(thrown >= 0), 230.0)
+
+
+def _underbarrel(*, loaded: float = 2.84, refire: float = 3.87, rifle_after: int = 30) -> str:
+    return _line(
+        "underbarrel_reload",
+        "weapon_m4a1",
+        "weapon_m203_he",
+        "underbarrel_m203_he",
+        0.8,
+        0.81,
+        loaded,
+        refire,
+        30,
+        rifle_after,
+    )
 
 
 # The lines of a run without the reload-press steps: a reload, a fire line and a step.
@@ -225,7 +251,7 @@ def test_a_reload_while_sprinting_reads_whether_it_started_and_the_speeds() -> N
 def test_a_run_without_the_new_steps_gives_the_document_it_gave_before() -> None:
     document = read_measurements(OTHER_LINES, CLASSES)
     assert set(document) == SECTIONS_BEFORE
-    assert document["schema_version"] == 35
+    assert document["schema_version"] == 36
 
 
 def test_the_new_lines_add_only_their_own_sections() -> None:
@@ -235,6 +261,8 @@ def test_the_new_lines_add_only_their_own_sections() -> None:
         _throw(0.5, 0.6, 2.4, 0),
         _line("sprint_throw", "weapon_m67", 290.0, 1.9, 120.0, 140.0, 210.0),
         _line("sprint_reload", "weapon_m4a1", 290.0, 0.1, 2.6, 110.0, 120.0),
+        _release(0.1, 1.2),
+        _underbarrel(),
     ]
     after = read_measurements(OTHER_LINES + pressed, CLASSES)
     assert set(after) - set(before) == NEW_SECTIONS
@@ -254,6 +282,8 @@ def test_each_new_step_reads_from_its_step_line_and_a_sprint_throw_names_an_uncl
         ("reload_throw", "weapon_m4a1"),
         ("sprint_throw", "weapon_m67"),
         ("sprint_reload", "weapon_m4a1"),
+        ("sprint_release_throw", "weapon_m67"),
+        ("underbarrel_reload", "weapon_m4a1"),
     ]:
         step = (
             PREFIX + f"mapgen_puppet measure step map={MAP} uid=7 name={name} weapon={weapon} status=ok"
@@ -269,9 +299,18 @@ def test_the_plugin_names_the_steps_the_reader_knows() -> None:
     names = re.search(r"char MEASURE_STEP_NAMES\[\]\[\] = \{([^}]*)\};", measure)
     assert names is not None
     listed = re.findall(r'"(\w+)"', names.group(1))
-    # The plugin numbers the four steps after MEASURE_STEP_RELOAD_FIRE in the order of its variants.
+    # The plugin numbers the six steps after MEASURE_STEP_RELOAD_FIRE in the order of its variants.
     first = listed.index("reload_fire")
-    assert listed[first : first + 4] == ["reload_fire", "reload_throw", "sprint_throw", "sprint_reload"]
+    assert listed[first : first + 6] == [
+        "reload_fire",
+        "reload_throw",
+        "sprint_throw",
+        "sprint_reload",
+        "sprint_release_throw",
+        "underbarrel_reload",
+    ]
+    # The step after them takes the next number, so no two steps share one.
+    assert re.search(rf"#define MEASURE_STEP_LAUNCHER_FIRE {first + 6}\b", measure)
     assert re.search(rf"#define MEASURE_STEP_RELOAD_FIRE {first}\b", measure)
     assert set(STEP_NAMES) >= NEW_SECTIONS
 
@@ -285,6 +324,10 @@ def test_the_plugin_names_the_steps_the_reader_knows() -> None:
         _fire(0.5, 2.1, 2, 2.55),
         # A speed below 0 that is not the unset -1.
         _line("sprint_reload", "weapon_m4a1", -5.0, 0.1, 2.6, 110.0, 120.0),
+        # A press that was taken without a throw.
+        _release(0.1, -1.0).replace("taken=0", "taken=1"),
+        # A magazine below the unset -1.
+        _underbarrel(rifle_after=-2),
         # A field missing.
         PREFIX + f"mapgen_puppet measure sprint_throw map={MAP} uid=7 weapon=weapon_m67 speed_press=290.0",
     ],
@@ -308,6 +351,8 @@ def test_a_sprint_try_sets_the_forward_move_that_the_measure_command_zeroes() ->
     assert "vel[0] = MOVE_INPUT;" in _function(magazine, "ReloadPressSprint")
     act = _function(magazine, "ReloadPressAct")
     assert act.count("ReloadPressSprint(buttons, vel);") == 2
+    # The release try leaves the sprint before the sprint is held again.
+    assert act.index("ReleaseThrowAct(") < act.rindex("ReloadPressSprint(buttons, vel);")
     assert "ReloadPressAct(client, buttons, vel, now, map, uid);" in _function(measure, "MeasureRunCmd")
 
 
@@ -320,6 +365,86 @@ def test_a_throw_try_waits_for_live_grenades_of_the_try_before() -> None:
     wait = _function(grenade, "GrenadeWaitClear")
     assert "!GrenadeKind(g_tryKind[t]) && !ReloadPressThrows(t)" in wait
     assert "ReloadPressThrows(t) ? RELOAD_PRESS_CLEAR" in wait
+
+
+def test_a_throw_after_the_sprint_presses_once_and_holds_no_sprint() -> None:
+    magazine = (SOURCEMOD / "mapgen_magazine.inc").read_text()
+    act = _function(magazine, "ReleaseThrowAct")
+    # One press for each try: a second one would hide a refused first press.
+    assert act.count("buttons |= INS_ATTACK1;") == 1
+    assert "g_measureStep = 5;" in act
+    assert "INS_SPRINT" not in act
+    assert "ReloadPressSprint" not in act
+    assert "float RELEASE_THROW_DELAYS[] = {0.0, 0.1, 0.2, 0.3, 0.5};" in magazine
+    assert "#define RELEASE_THROW_TRIES 10" in magazine
+    for name in ("ReloadPressThrows", "ReloadPressThrowable"):
+        assert "RELOAD_PRESS_RELEASE_THROW" in _function(magazine, name)
+
+
+def test_an_underbarrel_try_runs_on_each_host_rifle_and_times_from_the_reload_to_the_next_shot() -> None:
+    magazine = (SOURCEMOD / "mapgen_magazine.inc").read_text()
+    hosts = re.search(r"char UNDERBARREL_HOSTS\[\]\[\] = \{([^}]*)\};", magazine)
+    upgrades = re.search(r"char UNDERBARREL_UPGRADES\[\]\[\] = \{([^}]*)\};", magazine)
+    assert hosts is not None
+    assert upgrades is not None
+    pairs = dict(zip(re.findall(r'"(\w+)"', hosts.group(1)), re.findall(r'"(\w+)"', upgrades.group(1)), strict=True))
+    assert pairs == {
+        "weapon_m4a1": "underbarrel_m203_he",
+        "weapon_m16a4": "underbarrel_m203_he",
+        "weapon_akm": "underbarrel_gp25_he",
+        "weapon_enfield": "underbarrel_rifle_grenade",
+    }
+    assert "UnderbarrelIndex(weapon) >= 0" in _function(magazine, "ReloadPressAddTries")
+    act = _function(magazine, "UnderbarrelAct")
+    # The next shot's time counts from the reload press, and a shot of the rifle never passes for it.
+    assert "ReloadPressSince(g_measureFiredAt, from)" in act
+    assert act.index('"launcher_put_away"') < act.index("buttons |= INS_RELOAD;\n            g_reloadPressAt = now;")
+
+
+def test_a_release_throw_row_counts_the_presses_that_were_taken() -> None:
+    lines = [_release(0.1, 1.2), _release(0.1, -1.0), _release(0.1, 1.4), _release(0.0, -1.0)]
+    assert read_measurements(lines, CLASSES)["sprint_release_throw"] == [
+        {
+            "weapon": "weapon_m67",
+            "tries": 1,
+            "planned": 0.0,
+            "delay": 0.016,
+            "taken": 0,
+            "thrown": None,
+            "speed_press": 230.0,
+        },
+        {
+            "weapon": "weapon_m67",
+            "tries": 3,
+            "planned": 0.1,
+            "delay": 0.116,
+            "taken": 2,
+            "thrown": pytest.approx(1.3),
+            "speed_press": 230.0,
+        },
+    ]
+
+
+def test_an_underbarrel_row_keeps_the_launcher_times_apart_from_a_rifle_reload() -> None:
+    lines = [
+        _underbarrel(loaded=2.84, refire=3.87),
+        _underbarrel(loaded=2.86, refire=-1.0),
+        _underbarrel(loaded=2.85, refire=3.89, rifle_after=31),
+    ]
+    assert read_measurements(lines, CLASSES)["underbarrel_reload"] == [
+        {
+            "weapon": "weapon_m4a1",
+            "tries": 3,
+            "launcher": "weapon_m203_he",
+            "upgrade": "underbarrel_m203_he",
+            "press": 0.8,
+            "start": 0.81,
+            "loaded": 2.85,
+            "refire": 3.88,
+            "not_refired": 1,
+            "rifle_reloaded": 1,
+        }
+    ]
 
 
 def test_the_fire_and_throw_steps_skip_a_weapon_that_loads_round_by_round() -> None:

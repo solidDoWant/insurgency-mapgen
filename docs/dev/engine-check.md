@@ -81,7 +81,13 @@ A run ends at the plugin's last line, `measure_done`. The fire-control test also
 
 To play the check with a named theater, add `"theater": "NAME"` to `options.json`. See [the engine check theater page](../admin/engine-check-theater.md).
 
-To measure the health lost per bullet, add `"damage": true` to `options.json`, with the theater that you want measured. The damage rows go into `measure.json`. The worker also reads the theater and writes `theater_compare.json`, the comparison of "The theater comparison" below. The comparison has only the damage rows, the fire cycle and the magazine rows, because the check measures nothing else of the theater. `"damage_armour": ["NAME", ...]` (8 names at most, with `damage`) replaces the armour items of the theater.
+To measure the health lost per bullet, add `"damage": true` to `options.json`, with the theater that you want measured. The damage rows go into `measure.json`. The worker also reads the theater and writes `theater_compare.json`, the comparison of "The theater comparison" below. The comparison has only the damage rows, the fire cycle and the magazine rows, because the check measures nothing else of the theater. `"damage_armour": ["NAME", ...]` (8 names at most, with `damage`) replaces the armour items of the theater. The request can also choose what the damage lane shoots:
+
+- `"damage_weapons": ["weapon=ammo", ...]` replaces the pairs that the worker takes from the theater. Each weapon must be one that a Security class can carry, and each ammo must be in the theater.
+- `"damage_distances": [N, ...]` (at most 4, each 1 to 3000 units) replaces the distances 300 and 3000.
+- `"damage_shots": N` (1 to 50) makes each try fire `N` shots at the chest, hit or miss. Without it, a try shoots each hit group until it hits it.
+
+Each bullet writes a `damage_shot` line (see [`puppet-protocol.md`](puppet-protocol.md), "Measurement lines"), and `measure.json` has them as `damage_shots`.
 
 To make the hit-group map that the sim loads, run the reader on the `measure.json` of a check with the `hitgroup` step:
 
