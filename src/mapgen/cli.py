@@ -1516,6 +1516,7 @@ def _sim_export_regions(arguments: argparse.Namespace) -> int:
             maps=outside,
             hull_links=not arguments.no_hull_links,
             jobs=arguments.jobs,
+            game_dir=arguments.game_dir,
         )
     except (sim_regions.RegionError, SimMapError, *INPUT_ERRORS, OSError) as error:
         print(f"mapgen: {error}", file=sys.stderr)
@@ -1540,6 +1541,13 @@ def _add_export_regions_parser(sim_commands: "argparse._SubParsersAction[argpars
     )
     parser.add_argument("--corpus", type=Path, default=None, help="the corpus folder (default: the usual corpus)")
     parser.add_argument("--out", type=Path, required=True, help="the folder to write")
+    parser.add_argument(
+        "--game-dir",
+        type=Path,
+        default=None,
+        help="the game install (the directory holding insurgency/): the collision mesh then holds the material "
+        "of each face, read from its files. Without it every face is unknown",
+    )
     parser.add_argument(
         "--maps", nargs="+", default=None, help="the corpus maps to export (default: the stock maps, unless --map)"
     )

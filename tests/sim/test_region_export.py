@@ -8,6 +8,7 @@ from pathlib import Path
 
 import jax
 import pytest
+from srctools.bsp import BSP
 
 from mapgen.cli import main
 from mapgen.sim import hullroutes
@@ -232,3 +233,26 @@ def test_an_export_worker_may_take_a_share_of_the_device_big_enough_for_the_bigg
 
     with hullroutes.pool_environment(24 * 1024**3):
         assert os.environ["XLA_PYTHON_CLIENT_MEM_FRACTION"] == "0.0625"
+
+
+def test_an_export_with_the_game_files_holds_each_faces_material(tmp_path: Path, corpus: Path) -> None:
+    content = tmp_path / "install" / "insurgency"
+    (content / "scripts").mkdir(parents=True)
+    (content / "materials" / "dev").mkdir(parents=True)
+    (content / "scripts" / "surfaceproperties_manifest.txt").write_text(
+        '"surfaceproperties_manifest" { "file" "scripts/surfaceproperties.txt" }'
+    )
+    (content / "scripts" / "surfaceproperties.txt").write_text('"brick"\n{\n"gamematerial" "R"\n}\n')
+    for texture in BSP(corpus / NAME / f"{NAME}.bsp").textures:
+        path = content / "materials" / f"{texture.lower()}.vmt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('"LightmappedGeneric"\n{\n"$surfaceprop" "brick"\n}\n')
+    args = ["sim", "export-regions", "--corpus", str(corpus), "--maps", NAME, "--no-hull-links"]
+    args += ["--game-dir", str(tmp_path / "install")]
+    for out in ("first", "second"):
+        assert main([*args, "--out", str(tmp_path / out)]) == 0
+    mesh = load_exported_sources(tmp_path / "first", [NAME])[NAME].mesh
+    assert mesh is not None
+    assert set(mesh.face_materials[~mesh.clip_faces].tolist()) == {ord("R")}
+    first, second = (tmp_path / out / f"{NAME}.simmesh.npz" for out in ("first", "second"))
+    assert first.read_bytes() == second.read_bytes()

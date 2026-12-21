@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Final
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.geometry.materials import UNKNOWN
 from mapgen.sim.hullfield import HULL_HALF_WIDTH, UNKNOWN_MATERIAL, MeshTriangles
 from mapgen.sim.regions import SIGHT_GRID, Region, RegionSource
 
@@ -167,6 +168,7 @@ def mesh_with_cover(mesh: CollisionMesh, boxes: npt.NDArray[np.float64]) -> Coll
         np.concatenate([mesh.clip_faces, more]),
         np.concatenate([mesh.sheet_faces, more]),
         no_floor_faces=np.concatenate([mesh.no_floor_faces, more]),
+        face_materials=np.concatenate([mesh.face_materials, np.full(len(faces), UNKNOWN, np.uint8)]),
     )
 
 
