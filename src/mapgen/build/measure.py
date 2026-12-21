@@ -146,8 +146,8 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   lean moved the player and the median changes of its eye, shot origin, hull and hitboxes; see
   ``mapgen.build.measure_lean``.
 - ``stance_ticks``: for each weapon and stance change (crouch pressed, crouch released, prone pressed from
-  standing or crouched, prone pressed again to get up), the game ticks until the eye height stopped changing;
-  see ``mapgen.build.measure_stance``.
+  standing or crouched, prone pressed again to get up), the game ticks until the eye height stopped changing
+  (from the per-tick ``stance_eye`` lines when the log has them); see ``mapgen.build.measure_stance``.
 - ``hitgroup``: for each stance and view (``front`` or ``side``) that the puppet scanned, the grid of hit
   groups that rays cast at it met, and the area of each hit group; see ``mapgen.build.measure_hitgroup``.
 - ``light``: for each lit area (``dark``, ``medium`` or ``bright``) that the puppet stood in and each bot
@@ -358,6 +358,7 @@ _LEAN_TICKS = re.compile(r"mapgen_puppet lean_ticks(?P<rest>.*)$")
 # The line of one timed stance change (``mapgen.build.measure_stance``).
 # The bounce lines have no word "measure": the plugin writes them as ``mapgen_puppet bounce``.
 _BOUNCE = re.compile(r"mapgen_puppet bounce(?P<rest>.*)$")
+_STANCE_EYE = re.compile(r"mapgen_puppet stance_eye(?P<rest>.*)$")
 _STANCE_TICKS = re.compile(r"mapgen_puppet stance_ticks(?P<rest>.*)$")
 _PAIR = re.compile(r"^(?P<key>[a-z_]{1,16})=(?P<value>[A-Za-z0-9_.\-]{1,64})$")
 _NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
@@ -1793,6 +1794,17 @@ def _read_other_line(
         if set(fields) != BOUNCE_FIELDS:
             raise MeasureError(f"a bounce line needs the fields {sorted(BOUNCE_FIELDS)}, got {sorted(fields)}")
         _add_bounce(bounce, fields)
+        return
+    eye = _STANCE_EYE.search(text)
+    if eye is not None:
+        fields = _pairs(eye["rest"], "stance_eye")
+        try:
+            stance.add_eye(fields)
+        except StanceError as exc:
+            raise MeasureError(str(exc)) from exc
+        _name(fields, "map")
+        _name(fields, "weapon")
+        _number(fields, "uid", 1e10)
         return
     changed = _STANCE_TICKS.search(text)
     if changed is not None:
