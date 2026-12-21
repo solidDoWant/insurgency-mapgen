@@ -11,8 +11,7 @@ Every part of this contract is behind `Level2Config.contract` and `Level1Config.
 The contract replaces these behaviours:
 
 - `goals_of` in `level2env.py` turns a posture into a scripted level-1 goal. Aggressive is `FOLLOW_ROUTE`. Cautious is `CLEAR_ROOM`. Hold and overwatch are `HOLD_ANGLE` with a 600-unit spread, nearest first. An overwatch watches the goal of its synced group, else the goal of the nearest other group. That fallback is a scripted choice.
-- `_commanded_attack` writes a utility order straight into the throw intent of level 0 and skips level 1.
-- Nothing from level 2 sets the urgency of level 1. No goal status goes up.
+- Nothing from level 2 sets the urgency of level 1.
 - `sees_enemy` is a latch. `seen_enemy` is set at the first sight in the round and never cleared. It holds no position.
 - `_allowed_utility` checks the true item count of each bot.
 - `jaxdrops.py` turns the held gun and the grenades of a dead bot into items at the death position. A pickup takes the item the use search finds from the eye and view. A grenade item has a count and a kind. With `Features.drops` on, the engagement hook (`JaxEngagement`) plays the drops and the pickups: the use press is `use_press` in the core state, the view is level 0's view after the turn limits, and an item hidden from the eye by the area sight test is not found. The level-1 respawn stage and every level-2 stage turn `drops` on in their tables, but an environment plays drops only with its `contract` switch, so every config without it gives the same output as before. Level 1 feeds each bot's item memory with the items it sees by the area sight table of the explosives hook, the eye's line through smoke and flash blindness included (`Level1Env._sees_points`); a stage without explosives uses the area table alone.

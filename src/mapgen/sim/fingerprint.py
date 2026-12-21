@@ -358,7 +358,7 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     )
     layout: dict[str, Any] = {
         "observation": {
-            "token": level2policy.TOKEN + (weapon_stats.KIT_WIDTH if config.kit_stats else 0),
+            "token": level2policy.token_width(kit_stats=config.kit_stats, contract=config.contract),
             "kit_stats": kit,
         },
     }

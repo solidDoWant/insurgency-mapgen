@@ -39,6 +39,7 @@ from mapgen.sim.level2env import (
 )
 from mapgen.sim.ordercontract import GOAL_KINDS, GOAL_NONE, URGENCIES
 from mapgen.sim.settings import SETTING_RANGES
+from mapgen.sim.weapon_stats import KIT_WIDTH
 
 GROUPS: Final = 4
 SLOTS: Final = 8  # candidate areas: the objective's own areas, so 0 is "none" and 1..SLOTS are the areas
@@ -94,6 +95,17 @@ def head_columns(contract: bool) -> dict[str, int]:
 
 
 TOKEN: Final = 7
+# The widths of the one-hot status inputs (`ordercontract.GOAL_STATUS_*` and `UTILITY_STATUS_*`).
+GOAL_STATUSES: Final = 4
+UTILITY_STATUSES: Final = 4
+
+
+def token_width(*, kit_stats: bool, contract: bool) -> int:
+    """The width of a token: the base fields, the kit block with `kit_stats`, and the two one-hot statuses with the
+    contract."""
+    return TOKEN + (KIT_WIDTH if kit_stats else 0) + (GOAL_STATUSES + UTILITY_STATUSES if contract else 0)
+
+
 CONTEXT: Final = 6 + len(KNOB_NAMES) + len(SETTING_NAMES)
 _NEG: Final = -1e9
 
@@ -156,6 +168,10 @@ def features(obs: CommanderObs, limit: float) -> tuple[Any, Any]:
     # The kit block of each bot (the played columns only), after the other token fields.
     if obs.kit is not None:
         parts.append(obs.kit.astype(jnp.float32))
+    # What each bot last reported of its goal and its utility order, one-hot, with the contract.
+    if obs.goal_status is not None and obs.utility_status is not None:
+        parts.append(jax.nn.one_hot(obs.goal_status, GOAL_STATUSES, dtype=jnp.float32))
+        parts.append(jax.nn.one_hot(obs.utility_status, UTILITY_STATUSES, dtype=jnp.float32))
     tokens = jnp.concatenate(parts, axis=-1)
     context = jnp.concatenate(
         [
@@ -399,5 +415,6 @@ __all__ = [
     "masks_of",
     "ppo_loss",
     "sample",
+    "token_width",
     "watch_mask",
 ]

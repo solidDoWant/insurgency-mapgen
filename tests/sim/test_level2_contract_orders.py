@@ -294,14 +294,18 @@ def test_with_the_contract_off_orders_goals_and_rewards_are_those_from_before_th
 
 
 def test_a_learned_contract_commander_drives_a_contract_environment() -> None:
-    from mapgen.sim.level2policy import CONTEXT, TOKEN  # noqa: PLC0415
+    from mapgen.sim.level2policy import CONTEXT, token_width  # noqa: PLC0415
     from mapgen.sim.level2stage import commander_of  # noqa: PLC0415
 
     env = Level2Env(_sim(), CONTRACT, 4)
     net = Net(width=8, heads=2, contract=True)
     masks = Masks(jnp.ones((1, SLOTS + 1), bool), jnp.ones((1, 9), bool))
     params = net.init(
-        jax.random.key(0), jnp.zeros((1, 2, TOKEN)), jnp.zeros((1, CONTEXT)), jnp.ones((1, 2), bool), masks
+        jax.random.key(0),
+        jnp.zeros((1, 2, token_width(kit_stats=False, contract=True))),
+        jnp.zeros((1, CONTEXT)),
+        jnp.ones((1, 2), bool),
+        masks,
     )
     commander = commander_of(net, params, env.tables, 10.0)
     env.step(commander)
@@ -320,6 +324,24 @@ def test_the_contract_heads_are_in_the_checkpoint_layout_only_with_the_switch_on
     assert "heads" not in off["layout"]
     assert on["layout"]["heads"] == list(CONTRACT_HEAD_NAMES)
     assert fingerprint.compare(off, on).action == "retrain"
+
+
+def test_the_contract_token_width_is_in_the_layout_and_an_older_width_reads_retrain() -> None:
+    import copy  # noqa: PLC0415
+
+    from mapgen.sim import fingerprint  # noqa: PLC0415
+    from mapgen.sim.level2policy import TOKEN, token_width  # noqa: PLC0415
+
+    on = fingerprint.level2_fingerprint(CONTRACT)
+    assert on["layout"]["observation"]["token"] == token_width(kit_stats=False, contract=True)
+    assert on["layout"]["observation"]["token"] > TOKEN
+    assert fingerprint.level2_fingerprint(CONFIG)["layout"]["observation"]["token"] == TOKEN
+    # The same contract checkpoint except for the old 7-wide token.
+    older = copy.deepcopy(on)
+    older["layout"]["observation"]["token"] = TOKEN
+    verdict = fingerprint.compare(older, on)
+    assert verdict.action == "retrain"
+    assert fingerprint.compare(on, on).action == "ok"
 
 
 def test_one_contract_training_step_logs_the_shares_of_its_decoded_orders(tmp_path: Path) -> None:

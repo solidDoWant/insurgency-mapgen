@@ -1071,6 +1071,16 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
     )
 
 
+def carry_out_throw(intents: IntentArrays, kind: Any, area: Any, asked: Any) -> IntentArrays:
+    """`intents` with a one-shot utility throw of level 1: each bot where `asked` throws an item of `kind` (an index
+    into `mapgen.sim.explosive_use.KINDS`) at nav area `area`, and every other bot keeps the throw intent of its
+    skills. The throw is level 1's, so level 2's utility orders reach level 0 through here."""
+    held = no_orders(asked.shape[0])._replace(
+        throw_kind=kind.astype(jnp.int32), throw_area=area.astype(jnp.int32), throw_only=asked
+    )
+    return _with_orders(intents, held)
+
+
 def _learners(
     bound: tuple[Any, Any, Callable[[IntentArrays], TeamOrders] | None],
     obs: TeamObservations,
@@ -3350,6 +3360,7 @@ __all__ = [
     "StepStart",
     "TeamChannels",
     "TickStart",
+    "carry_out_throw",
     "frozen_level0",
     "learned_level0",
     "level1_envs",
