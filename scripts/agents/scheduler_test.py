@@ -866,6 +866,17 @@ class SelectTest(unittest.TestCase):
         self.assertEqual([j.key for j in chosen], ["worker:1", "worker:3"])
         self.assertEqual(dict((j.key, st) for j, st in queue)["worker:2"], "lock migrations held by #1")
 
+    def test_in_review_issue_without_open_pr_holds_no_lock(self):
+        sn = snap([issue(1, "feat(db): migration 5", status="status:in-review")])
+        self.assertEqual(s.in_flight_locks(sn, {"running": {}}, LOCKED), {})
+
+    def test_in_review_issue_with_only_a_refs_pr_holds_its_lock(self):
+        refs = pr(10, 1)
+        refs.closing = []
+        refs.body = "Refs #1\n"
+        sn = snap([issue(1, "feat(db): migration 5", status="status:in-review")], [refs])
+        self.assertEqual(s.in_flight_locks(sn, {"running": {}}, LOCKED), {"migrations": "#1"})
+
     def test_lock_held_by_in_flight_issue(self):
         step = "feat(db): migration {}"
         sn = snap(
@@ -2523,6 +2534,24 @@ class SchedulerTest(unittest.TestCase):
                 "ask the operator only for a check the design cannot settle"
             ],
         )
+
+    def status_writes(self):
+        return [w for w in self.gh.writes if w[0] == "status"]
+
+    def test_merged_refs_pr_puts_its_in_review_issue_back_to_todo(self):
+        open_pr = pr(9, 4)
+        open_pr.body = "Refs #4\n"
+        self.refs_poll([issue(4, status="status:in-review")], [open_pr])
+        self.assertEqual(self.status_writes(), [])
+        self.refs_poll([issue(4, status="status:in-review")], [], merged={9})
+        self.assertEqual(self.status_writes(), [("status", 4, "status:todo")])
+
+    def test_closed_unmerged_refs_pr_leaves_the_issue_in_review(self):
+        open_pr = pr(9, 4)
+        open_pr.body = "Refs #4\n"
+        self.refs_poll([issue(4, status="status:in-review")], [open_pr])
+        self.refs_poll([issue(4, status="status:in-review")], [])
+        self.assertEqual(self.status_writes(), [])
 
     def test_merged_refs_pr_reason_lists_the_open_issues_it_blocks(self):
         open_pr = pr(9, 4)
