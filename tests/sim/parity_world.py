@@ -6,6 +6,7 @@ The map is built in code: a yard of nav areas on a collision mesh with a plateau
 
 from __future__ import annotations
 
+import functools
 import itertools
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
@@ -16,7 +17,9 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, level0env
+from mapgen.sim import sight as sightrule
 from mapgen.sim.curriculum import LEVEL1
+from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import PAD, HullField, build_field
 from mapgen.sim.jaxguns import gun_state, gun_tables
@@ -627,8 +630,8 @@ def _batch_sight(batch: Any, first: int, second: int) -> float:
     return _sight_code(seen)
 
 
-def sight_level1(source: RegionSource) -> float:
-    """Level 1's sight for `SIGHT_PAIRS`, on the region level 0 plays, with its cast table."""
+def _level1_sight_env(source: RegionSource) -> Level1Env:
+    """Level 1's world on the region level 0 plays, with its cast table."""
     config = replace(
         level0env.Level0Config(batch=1, episode_seconds=10.0),
         region_sources={"parity_coop": source},
@@ -640,7 +643,7 @@ def sight_level1(source: RegionSource) -> float:
     sim_map = region_sim_map(source.sim, region)
     tables = explosives.build_tables(sim_map, CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
     level1 = Level1Config(stage=LEVEL1[0].stage, learners=1, opponents_count=1, rounds=1, episode_seconds=60.0)
-    env = Level1Env(
+    return Level1Env(
         sim_map,
         level1,
         3,
@@ -649,7 +652,11 @@ def sight_level1(source: RegionSource) -> float:
         hull_field=field_of(source),
         region=region,
     )
-    return _batch_sight(env.batch, 0, 1)
+
+
+def sight_level1(source: RegionSource) -> float:
+    """Level 1's sight for `SIGHT_PAIRS`, on the region level 0 plays, with its cast table."""
+    return _batch_sight(_level1_sight_env(source).batch, 0, 1)
 
 
 def sight_level2(source: RegionSource) -> float:
@@ -740,3 +747,106 @@ def pickup_level1(offset: Point) -> float:
         sees_area=jnp.ones((1, 1), bool),
     )
     return float(np.asarray(taken)[0] == jaxdrops.GRENADE)
+
+
+# What hides a pair beyond walls, one case each: a smoke cloud, a fire and fog, all on the open line of the plain
+# yard's third sight pair. Each case lists (viewer, target, hidden): the open pair, then the pair through it.
+OBSCURED_VIEWER: Point = (240.0, 0.0, 0.0)
+OBSCURED_TARGET: Point = (240.0, 300.0, 0.0)
+SMOKE_CENTRE: Point = (240.0, 150.0, 64.0)
+SMOKE_RADIUS = 60.0
+FIRE_CENTRE: Point = (240.0, 150.0, 0.0)
+FIRE_RADIUS = 50.0
+FOG = (100.0, 200.0, 1.0)  # start, end and density: nothing hidden before 100 units, everything from 200
+NEAR_TARGET: Point = (240.0, 80.0, 0.0)
+OBSCURANT_TICK = 1
+
+
+def _obscured_pairs(kind: str) -> tuple[tuple[Point, Point], ...]:
+    """The pairs of an obscurant case: one it lets through, then one it hides."""
+    if kind == "fog":
+        return ((OBSCURED_VIEWER, NEAR_TARGET), (OBSCURED_VIEWER, OBSCURED_TARGET))
+    return ((OBSCURED_VIEWER, (420.0, 0.0, 0.0)), (OBSCURED_VIEWER, OBSCURED_TARGET))
+
+
+def _obscurants(kind: str, xp: Any = jnp) -> sightrule.Obscurants:
+    if kind == "smoke":
+        until = OBSCURANT_TICK + DEFAULT_SMOKE_LIFE_TICKS // 2
+        smoke = sightrule.Smoke(
+            xp.asarray([SMOKE_CENTRE], xp.float32), xp.asarray([until]), SMOKE_RADIUS, DEFAULT_SMOKE_LIFE_TICKS
+        )
+        return sightrule.Obscurants(smoke=smoke)
+    if kind == "fire":
+        fire = sightrule.Fire(
+            xp.asarray([FIRE_CENTRE], xp.float32),
+            xp.asarray([FIRE_RADIUS], xp.float32),
+            xp.asarray([True]),
+            xp.zeros(2, bool),
+        )
+        return sightrule.Obscurants(fire=fire)
+    return sightrule.Obscurants(fog=sightrule.Fog(*FOG))
+
+
+def obscured_level0(source: RegionSource, kind: str) -> float:
+    """Level 0's sight (`level0env._in_sight`) through the obscurant `kind`, one bit per pair of `_obscured_pairs`."""
+    config = replace(
+        level0env.Level0Config(batch=1, episode_seconds=10.0),
+        region_sources={"parity_coop": source},
+        region_count=1,
+        held_out=(),
+    )
+    state, _ = level0env.reset(jax.random.key(3), config)
+    seen = []
+    for viewer, target in _obscured_pairs(kind):
+        position = state.motors.position.at[:, level0env.LEARNER].set(jnp.asarray(viewer, jnp.float32))
+        position = position.at[:, level0env.TARGET].set(jnp.asarray(target, jnp.float32))
+        placed = state._replace(
+            motors=state.motors._replace(position=position), has_target=jnp.ones_like(state.has_target)
+        )
+        look = functools.partial(level0env._in_sight, obscurants=_obscurants(kind), tick=OBSCURANT_TICK)
+        seen.append(bool(np.asarray(level0env.map_episodes(look, placed))[0]))
+    return _sight_code(seen)
+
+
+def _obscured_batch(batch: Any, kind: str) -> float:
+    """The batch's own sight (`JaxBatch.pair_sight`) through the obscurant `kind`, put in its state as an explosives
+    hook or the map puts it, one bit per pair of `_obscured_pairs`; agent 0 the viewer, agent 1 the target."""
+    from mapgen.sim.jaxbatch import device_tree  # noqa: PLC0415
+
+    rounds, agents = np.asarray(batch.state["alive"]).shape
+    extra: dict[str, Any] = {}
+    if kind == "smoke":
+        batch.smoke_radius, batch.smoke_life_ticks = SMOKE_RADIUS, DEFAULT_SMOKE_LIFE_TICKS
+        extra["smoke_center"] = np.broadcast_to(np.asarray(SMOKE_CENTRE, np.float32), (rounds, 1, 3)).copy()
+        extra["smoke_until"] = np.full((rounds, 1), OBSCURANT_TICK + DEFAULT_SMOKE_LIFE_TICKS // 2, np.int32)
+    elif kind == "fire":
+        # One fire kind that is at its full radius from the tick it starts and burns for a long time.
+        table = (np.array([1000], np.int32), *(np.array([v], np.float32) for v in (1e-6, FIRE_RADIUS, FIRE_RADIUS)))
+        batch.fire_sight = tuple(jnp.asarray(t) for t in table)
+        extra["fire_start"] = np.zeros((rounds, 1), np.int32)
+        extra["fire_kind"] = np.zeros((rounds, 1), np.int32)
+        extra["fire_center"] = np.broadcast_to(np.asarray(FIRE_CENTRE, np.float32), (rounds, 1, 3)).copy()
+        extra["flame_until"] = np.zeros((rounds, agents, 1), np.int32)
+    else:
+        batch._fog = FOG
+    seen = []
+    for viewer, target in _obscured_pairs(kind):
+        state = {**dict(batch.state), **extra}
+        positions = np.asarray(state["positions"]).copy()
+        positions[0, 0], positions[0, 1] = viewer, target
+        state["positions"] = positions
+        state["eye_z"] = positions[..., 2].copy()
+        state["area_index"] = np.asarray(batch.area_at(jnp.asarray(positions))).astype(np.int32)
+        sight = jax.vmap(batch.pair_sight, in_axes=(0, None))(device_tree(state), jnp.int32(OBSCURANT_TICK))
+        seen.append(bool(np.asarray(sight)[0, 0, 1]))
+    return _sight_code(seen)
+
+
+def obscured_level1(source: RegionSource, kind: str) -> float:
+    """Level 1's sight through the obscurant `kind`, on the region level 0 plays."""
+    return _obscured_batch(_level1_sight_env(source).batch, kind)
+
+
+def obscured_level2(source: RegionSource, kind: str) -> float:
+    """Level 2's sight through the obscurant `kind`, on a whole map."""
+    return _obscured_batch(level2_env(source, (0.0, 0.0, PLATEAU), (0.0, 96.0, PLATEAU)).batch, kind)

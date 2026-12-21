@@ -66,8 +66,6 @@ from mapgen.sim.explosive_use import (
     NEAREST_ENEMY,
     PENDING,
     ExplosiveCommand,
-    blind_strength,
-    smoke_blocks,
     smoke_radii,
     ticks,
 )
@@ -78,7 +76,6 @@ from mapgen.sim.fireperception import BEARING_NOISE, DISTANCE_NOISE, hearing_ran
 from mapgen.sim.healthbit import health_bit
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import (
-    DETECT_SEED,
     JaxBatch,
     JaxCheckpointRules,
     JaxEngagement,
@@ -159,7 +156,7 @@ from mapgen.sim.settings import (
     PositionNoise,
     sample_settings,
 )
-from mapgen.sim.sight import region_table
+from mapgen.sim.sight import DETECT_SEED, Flash, Smoke, flash_passes, region_table, smoke_hides
 from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.skillknobs import DEFAULT_TEAM_SKILLS, TeamSkills
@@ -2032,26 +2029,14 @@ class Level1Env:
             else:
                 for r in range(clear.shape[0]):
                     points = np.concatenate([eyes[r], where[r]], axis=0)
-                    blocked = smoke_blocks(
-                        np,
-                        points,
-                        centers_all[r],
-                        until_all[r],
-                        radius=radius,
-                        tick=tick,
-                        life=self.batch.smoke_life_ticks,
-                    )
+                    smoke = Smoke(centers_all[r], until_all[r], radius, self.batch.smoke_life_ticks)
+                    blocked = smoke_hides(np, points, smoke, tick)
                     clear[r] &= ~blocked[:agents, agents:]
         if "blind_peak" in state:
-            strength = blind_strength(
-                np,
-                np.asarray(state["blind_peak"]),
-                np.asarray(state["blind_from"]),
-                np.asarray(state["blind_ticks"]),
-                tick,
+            flash = Flash(
+                np.asarray(state["blind_peak"]), np.asarray(state["blind_from"]), np.asarray(state["blind_ticks"])
             )
-            draws = np.asarray(jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), (agents,)))
-            clear &= (draws[None, :] < 1.0 - strength)[..., None]
+            clear &= flash_passes(np, flash, tick)[..., None]
         return clear
 
     def _fire_clear_of_smoke(

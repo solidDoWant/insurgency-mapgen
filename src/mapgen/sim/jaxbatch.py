@@ -92,12 +92,11 @@ from mapgen.sim.explosive_use import (
     VIEW_MEMORY,
     blind_strength,
     remembered_view_point,
-    smoke_blocks,
     stand_in_yaw,
     turned_view,
 )
-from mapgen.sim.firesight import backlit, fire_extent, flames_block
-from mapgen.sim.fogsight import master_fog, see_chance
+from mapgen.sim.firesight import fire_extent
+from mapgen.sim.fogsight import master_fog
 from mapgen.sim.guns import Gun
 from mapgen.sim.healthbit import health_bit
 from mapgen.sim.hullfield import STEP_HEIGHT, HullField, drop_damage
@@ -144,7 +143,7 @@ from mapgen.sim.settings import (
     HealthNoise,
     PositionNoise,
 )
-from mapgen.sim.sight import pair_sight
+from mapgen.sim.sight import Fire, Flash, Fog, Obscurants, Smoke, pair_sight
 
 jaxcache.configure()
 
@@ -1122,45 +1121,37 @@ class JaxBatch:
         """A x A: the pairs of living agents, of any team, whose line of sight is open this tick."""
         area = s["area_index"]
         living = s["alive"][:, None] & s["alive"][None, :]
-        seen = pair_sight(self._sight_table, self._hull_grid, area, s["positions"], self._eyes(s))
-        candidates = seen & living & ~s["round_over"]
+        feet = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None]], axis=-1)
+        seen = pair_sight(
+            self._sight_table,
+            self._hull_grid,
+            area,
+            s["positions"],
+            self._eyes(s),
+            self._obscurants(s, tick),
+            feet=feet,
+            tick=tick,
+        )
+        return seen & living & ~s["round_over"]
+
+    def _obscurants(self, s: State, tick: Any) -> Obscurants:
+        """The smoke clouds, fires, fog and flash blindness of this round at `tick`, for `mapgen.sim.sight`."""
+        smoke = None
         if self.smoke_radius is not None:
-            eyes = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
-            smoked = smoke_blocks(
-                jnp,
-                eyes,
-                s["smoke_center"],
-                s["smoke_until"],
-                radius=self.smoke_radius,
-                tick=tick,
-                life=self.smoke_life_ticks,
-            )
-            candidates = candidates & ~smoked
-        lit: Any = False
+            smoke = Smoke(s["smoke_center"], s["smoke_until"], self.smoke_radius, self.smoke_life_ticks)
+        fire = None
         if self.fire_sight is not None and "fire_start" in s:
-            eyes = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None] + EYE_HEIGHT], axis=-1)
             fires = s["fire_start"].size
             live, radius = fire_extent(
                 jnp, tick, s["fire_start"].reshape(-1), s["fire_kind"].reshape(-1), *self.fire_sight
             )
-            centres = s["fire_center"].reshape(fires, 3)
-            candidates = candidates & ~flames_block(jnp, eyes, centres, radius, live)
             burning = (s["flame_until"] > tick).any(-1)
-            lit = backlit(jnp, eyes, s["positions"], centres, radius, live, burning)
-        if self._fog is not None:
-            eyes = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None]], axis=-1)
-            distance = jnp.sqrt(((eyes[None, :, :] - eyes[:, None, :]) ** 2).sum(-1))
-            chance = see_chance(jnp, distance, *self._fog)
-            draws = jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(FOG_SEED), tick), chance.shape)
-            # A silhouette is seen at any range inside the view distance, with no fog chance.
-            candidates = candidates & ((draws < chance) | (lit & (distance < self._fog[1])))
+            fire = Fire(s["fire_center"].reshape(fires, 3), radius, live, burning)
+        fog = None if self._fog is None else Fog(*self._fog)
+        flash = None
         if "blind_peak" in s:
-            # A blinded agent detects another agent with the chance `1 - strength`. The draws depend on the tick and
-            # the agent, so they are the same in every round of a batch.
-            strength = blind_strength(jnp, s["blind_peak"], s["blind_from"], s["blind_ticks"], tick)
-            draws = jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), strength.shape)
-            candidates = candidates & (draws < 1.0 - strength)[:, None]
-        return candidates
+            flash = Flash(s["blind_peak"], s["blind_from"], s["blind_ticks"])
+        return Obscurants(smoke=smoke, fire=fire, fog=fog, flash=flash)
 
     def pair_sight(self, s: State, tick: Any) -> Any:
         """A x A: the pairs of living agents, of any team, where the row sees the column this tick."""
@@ -2224,11 +2215,6 @@ _THROW_FIELDS: Final = ("throw_kind", "throw_area")
 
 # The prefix of the gun state's keys (`mapgen.sim.jaxguns`) in the engagement hook's state.
 _GUN: Final = "gun_"
-
-# The seed of the draws that decide whether a blinded agent detects an enemy.
-DETECT_SEED: Final = 7
-# The seed of the draws that decide whether fog lets an agent see an enemy.
-FOG_SEED: Final = 11
 
 
 # The age of a hit that never came (or a life that began since).

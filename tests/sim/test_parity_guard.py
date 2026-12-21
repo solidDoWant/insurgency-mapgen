@@ -274,6 +274,13 @@ def _sight(level: str) -> float:
     return {"level0": world.sight_level0, "level1": world.sight_level1, "level2": world.sight_level2}[level](source)
 
 
+def _obscured(kind: str, level: str) -> float:
+    """Sight past the obscurant `kind`: one bit for a pair it lets through, one for a pair it hides."""
+    source = _yard("plain")
+    look = {"level0": world.obscured_level0, "level1": world.obscured_level1, "level2": world.obscured_level2}
+    return look[level](source, kind)
+
+
 def _pickup_search(level: str) -> float:
     """Which of the items around a bot that looks along +x its use takes, one bit for each place."""
     found = world.pickup_level0 if level == "level0" else world.pickup_level1
@@ -309,6 +316,9 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
     "sight": (_sight, 0.0),
+    "sight_through_smoke": (functools.partial(_obscured, "smoke"), 0.0),
+    "sight_through_fire": (functools.partial(_obscured, "fire"), 0.0),
+    "sight_fog_at_range": (functools.partial(_obscured, "fog"), 0.0),
 }
 # Level 2's bots fire and reload by their scripted skills, not on an order to hold the trigger, so the gun rules are
 # played in level 0 and level 1 only.
@@ -392,3 +402,10 @@ def test_a_long_look_up_stops_at_the_pitch_limit(level: str) -> None:
     """Level 2 has no view: its bots go from skills to `command` to the batch with no level 0 hook, so no case."""
     pitch = world.pitch_level0() if level == "level0" else world.pitch_level1()
     assert pitch == pytest.approx(PITCH_LIMIT, abs=0.01)
+
+
+@pytest.mark.parametrize("kind", ["smoke", "fire", "fog"])
+@pytest.mark.parametrize("level", ["level0", "level1", "level2"])
+def test_smoke_fire_and_fog_hide_the_far_pair_and_let_the_open_pair_through(kind: str, level: str) -> None:
+    """The open pair is seen (bit 0) and the pair past the obscurant is not (bit 1), at every level."""
+    assert _obscured(kind, level) == 1.0

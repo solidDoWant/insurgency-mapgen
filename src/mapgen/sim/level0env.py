@@ -1594,9 +1594,10 @@ def peek_line_point(obs: Observation) -> jax.Array:
     return point
 
 
-def _in_sight(state: Level0State) -> jax.Array:
+def _in_sight(state: Level0State, obscurants: sightrule.Obscurants | None = None, tick: Any = 0) -> jax.Array:
     """Whether the learner's eye sees the target now. A leaning learner looks from where its shots start, and a
-    crouched one from its lower eye."""
+    crouched one from its lower eye. Level 0's world has no smoke, fires, fog or flash, so it passes no
+    `obscurants`; given some, they filter the pair at `tick` as they do in the match simulator."""
     mine = jax.tree.map(lambda a: a[LEARNER], state.motors)
     learner, _ = leaned_points(mine)
     target = state.motors.position[TARGET]
@@ -1609,6 +1610,9 @@ def _in_sight(state: Level0State) -> jax.Array:
         learner + up * eye_height(mine),
         target + up * EYE_HEIGHT,
         state.has_hull,
+        obscurants,
+        feet=jnp.stack([mine.position, target]),
+        tick=tick,
     )
     result: jax.Array = state.has_target & seen
     return result
