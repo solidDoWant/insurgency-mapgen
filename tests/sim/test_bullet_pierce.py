@@ -118,3 +118,43 @@ def test_a_batch_lets_a_round_reach_only_living_opponents() -> None:
     dead = np.asarray(engagement._opponents({"alive": jnp.asarray([True, True, False])}))
     assert not dead[:, 2].any()
     assert dead[2].tolist() == [True, True, False]
+
+
+def test_a_batch_round_hits_two_opponents_in_line() -> None:
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from mapgen.sim.agentspec import AgentSpec  # noqa: PLC0415
+    from mapgen.sim.guns import GUNS  # noqa: PLC0415
+    from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement  # noqa: PLC0415
+    from tests.sim.jax_support import ATTACK, DEFEND, corridor_map  # noqa: PLC0415
+
+    weapon = "weapon_m14"
+    engagement = JaxEngagement(
+        ["rifle"] * 3, guns=[GUNS[weapon]] * 3, bullet_weapons=[weapon] * 3, reactions=[0.1] * 3, rate_scales=[0.0] * 3
+    )
+    agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),)), AgentSpec(DEFEND, ((10,),))]
+    batch = JaxBatch(corridor_map(), agents, seed=1, rounds=1, time_limit=5.0, hooks=(engagement,))
+    core = {name: leaf[0] for name, leaf in batch.state.items()}
+    start = np.asarray(core["positions"][0])
+    positions = np.stack([start, start + [100.0, 0.0, 0.0], start + [200.0, 0.0, 0.0]]).astype(np.float32)
+    core["positions"] = jnp.asarray(positions)
+    core["shot_from"] = jnp.asarray(positions)
+    core["view"] = jnp.zeros((3, 2), jnp.float32)
+    core["health"] = jnp.full(3, 100.0, jnp.float32)
+    core["alive"] = jnp.ones(3, jnp.bool_)
+    core["round_over"] = jnp.zeros((), jnp.bool_)
+    own = {"aim_group": jnp.full(3, 0, jnp.int32)}
+    after, _, _, _, landed = engagement._bullet_hits(
+        core,
+        own,
+        key=jax.random.key(0),
+        guns={"shots": jnp.asarray([1, 0, 0], jnp.int32)},
+        tables=SimpleNamespace(spread_tan=jnp.zeros(3, jnp.float32)),
+        has=jnp.asarray([True, False, False]),
+        target=jnp.asarray([1, 0, 0], jnp.int32),
+        distance=jnp.full(3, 100.0, jnp.float32),
+    )
+    health = np.asarray(after["health"])
+    assert health[0] == 100.0
+    assert health[1] < 100.0
+    assert health[2] < 100.0
