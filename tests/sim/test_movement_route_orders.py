@@ -10,11 +10,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import level0env, level0io, movementexam, trainer
+from mapgen.sim import level0env, level0io, level0order, movementexam, trainer
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.micromaps import micro_map
+from mapgen.sim.movement import RUN_SPEED
 
 
 def _config(order_stage: str = "movement") -> Level0Config:
@@ -78,6 +79,12 @@ def test_the_movement_order_points_into_the_next_area_at_every_step_and_the_goal
 def test_a_bot_that_walks_straight_to_the_movement_order_keeps_its_speed_through_the_corners() -> None:
     config = _config()
     state, obs = level0env.reset(jax.random.key(3), config)
+    assert obs.order is not None
+    # A walk or crouch gait is slow enough that the straight line to the next area's centre clips the bend's inner wall,
+    # and the bot slides along it: that is a wall, not a waypoint. Only the episodes ordered to run are held to a steady
+    # speed.
+    runs = np.asarray(level0order.ordered_speed(obs.order)) >= RUN_SPEED
+    assert runs.sum() > 0
     speeds, arrived = [], []
     for index in range(int(config.episode_seconds / config.dt)):
         result = level0env.step(state, _straight_to_the_order(obs, jax.random.key(index)))
@@ -86,10 +93,10 @@ def test_a_bot_that_walks_straight_to_the_movement_order_keeps_its_speed_through
         state, obs = result.state, result.observation
     assert np.asarray(state.reached).all()
     # From the second step (the motor's first step may start from rest) to the goal, no bot slows for a waypoint:
-    # each episode keeps the speed it holds most of the way (its order's walk or run).
+    # each run keeps the speed it holds most of the way.
     speed, en_route = np.array(speeds)[1:], ~np.array(arrived)[1:]
-    walking = [episode for episode in range(speed.shape[1]) if en_route[:, episode].sum() > 1]
-    assert len(walking) > speed.shape[1] // 2
+    walking = [episode for episode in range(speed.shape[1]) if runs[episode] and en_route[:, episode].sum() > 1]
+    assert len(walking) > runs.sum() // 2
     slowed = [
         episode
         for episode in walking
