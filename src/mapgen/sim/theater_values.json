@@ -13968,6 +13968,146 @@
       }
     },
     {
+      "definition": "weapon_m9",
+      "key": "damage/1",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm/damage/1",
+        "state": "set",
+        "value": 60
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_m9",
+      "key": "damage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm/damage/100",
+        "state": "set",
+        "value": 60
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_m9",
+      "key": "damage/5000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm/damage/5000",
+        "state": "set",
+        "value": 32
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_m9",
+      "key": "damagehitgroups/hitgroup_chest",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm/damagehitgroups/hitgroup_chest",
+        "state": "set",
+        "value": 0.6
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_m9",
+      "key": "damagehitgroups/hitgroup_head",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm/damagehitgroups/hitgroup_head",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_m9",
+      "key": "damagehitgroups/hitgroup_leftarm",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm/damagehitgroups/hitgroup_leftarm",
+        "state": "set",
+        "value": 1.3
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_m9",
+      "key": "damagehitgroups/hitgroup_leftleg",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm/damagehitgroups/hitgroup_leftleg",
+        "state": "set",
+        "value": 1.3
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_m9",
+      "key": "damagehitgroups/hitgroup_rightarm",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm/damagehitgroups/hitgroup_rightarm",
+        "state": "set",
+        "value": 1.3
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_m9",
+      "key": "damagehitgroups/hitgroup_rightleg",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm/damagehitgroups/hitgroup_rightleg",
+        "state": "set",
+        "value": 1.3
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_m9",
+      "key": "damagehitgroups/hitgroup_stomach",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x19mm/damagehitgroups/hitgroup_stomach",
+        "state": "set",
+        "value": 0.6
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
       "definition": "weapon_mac10",
       "key": "carry",
       "section": "weapon_ammo",
@@ -14203,6 +14343,146 @@
         "key": "ammo/9x19mm_smg/suppressionincrement",
         "state": "set",
         "value": 20
+      }
+    },
+    {
+      "definition": "weapon_makarov",
+      "key": "damage/1",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x18mm/damage/1",
+        "state": "set",
+        "value": 60
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_makarov",
+      "key": "damage/100",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x18mm/damage/100",
+        "state": "set",
+        "value": 60
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_makarov",
+      "key": "damage/5000",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x18mm/damage/5000",
+        "state": "set",
+        "value": 32
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_makarov",
+      "key": "damagehitgroups/hitgroup_chest",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x18mm/damagehitgroups/hitgroup_chest",
+        "state": "set",
+        "value": 0.6
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_makarov",
+      "key": "damagehitgroups/hitgroup_head",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x18mm/damagehitgroups/hitgroup_head",
+        "state": "set",
+        "value": 1
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_makarov",
+      "key": "damagehitgroups/hitgroup_leftarm",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x18mm/damagehitgroups/hitgroup_leftarm",
+        "state": "set",
+        "value": 1.3
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_makarov",
+      "key": "damagehitgroups/hitgroup_leftleg",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x18mm/damagehitgroups/hitgroup_leftleg",
+        "state": "set",
+        "value": 1.3
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_makarov",
+      "key": "damagehitgroups/hitgroup_rightarm",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x18mm/damagehitgroups/hitgroup_rightarm",
+        "state": "set",
+        "value": 1.3
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_makarov",
+      "key": "damagehitgroups/hitgroup_rightleg",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x18mm/damagehitgroups/hitgroup_rightleg",
+        "state": "set",
+        "value": 1.3
+      },
+      "tug": {
+        "state": "not_read"
+      }
+    },
+    {
+      "definition": "weapon_makarov",
+      "key": "damagehitgroups/hitgroup_stomach",
+      "section": "weapon_ammo",
+      "stock": {
+        "file": "base_common_ammo.theater",
+        "key": "ammo/9x18mm/damagehitgroups/hitgroup_stomach",
+        "state": "set",
+        "value": 0.6
+      },
+      "tug": {
+        "state": "not_read"
       }
     },
     {

@@ -225,3 +225,12 @@ def test_every_weapon_with_tug_times_has_a_damage_curve_in_the_theater_values(th
     # The stock theater lacks the TUG-only weapons and nothing else.
     assert len(missing) == (45 if theater == "stock" else 0)
     assert set(TUG_TIMES) <= set(tv.GUN_WEAPONS)
+
+
+@pytest.mark.parametrize("weapon", ["weapon_m9", "weapon_makarov"])
+def test_class_kit_pistols_have_stock_damage_rows(weapon: str) -> None:
+    values = tv.load()
+    assert bd.ammo_curve(values, weapon, "stock") == [(1.0, 60.0), (100.0, 60.0), (5000.0, 32.0)]
+    assert bd.hit(values, weapon, "head", 50.0).ammo_factor == 1.0
+    assert bd.hit(values, weapon, "chest", 50.0).ammo_factor == 0.6
+    assert bd.hit(values, weapon, "leftleg", 50.0).ammo_factor == 1.3
