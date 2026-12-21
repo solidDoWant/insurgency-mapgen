@@ -39,10 +39,9 @@ def _straight_to_the_order(obs: level0env.Observation, key: jax.Array) -> Intent
     move = (obs.order.move_point - obs.position) / level0io.MOVE_SCALE
     action = jnp.concatenate([move, jnp.zeros((batch, level0io.ACTION - level0io.MOVE))], axis=-1)
     intent = trainer.to_intent(obs, action)
-    # The bot looks along its walk: the motor walks across the view slower, and the view is what the learner owns.
-    heading = jnp.degrees(jnp.arctan2(move[:, 1], move[:, 0]))
-    turn = (heading - obs.yaw + 180.0) % 360.0 - 180.0
-    return intent._replace(view_change=jnp.stack([turn, jnp.zeros_like(turn)], axis=-1))
+    # The bot names no target and leaves the view to the motor, so its view says nothing about where it walks: it keeps its full speed
+    # in every direction. A bot that looks at a target walks slower across and back from its view.
+    return intent._replace(aim_at=jnp.full(batch, -1, jnp.int32), view_change=None)
 
 
 def test_a_bot_that_walks_straight_to_the_movement_order_reaches_every_goal_round_a_corner() -> None:
