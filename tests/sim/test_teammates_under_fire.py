@@ -3,6 +3,7 @@ nothing of a teammate out of its sight."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import jax.numpy as jnp
@@ -13,6 +14,7 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.bullet_damage import HIT_GROUPS
 from mapgen.sim.guns import GUNS
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
+from mapgen.sim.map import SimMap
 from mapgen.sim.policy import TeamObservations, TeamOrders
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
@@ -21,6 +23,18 @@ from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 TARGET, WATCHER, FAR, SHOOTER = 6, 3, 1, 10
 # The attackers in id order: the target, the watcher, the far one.
 T, W, F = 0, 1, 2
+
+
+def _with_the_watcher_off_the_line(sim_map: SimMap) -> SimMap:
+    """The map with the watcher's area moved aside: a round goes through a body, so a watcher in the line from the
+    shooter through the target would be hit by the shooter's rounds. Sight comes from the matrices, which stay."""
+    areas = list(sim_map.areas)
+    index = next(i for i, area in enumerate(areas) if area.id == WATCHER)
+    area = areas[index]
+    x, y, z = area.center
+    a, b, c, d = ((px, py + 400.0, pz) for px, py, pz in area.corners)
+    areas[index] = replace(area, center=(x, y + 400.0, z), corners=(a, b, c, d))
+    return replace(sim_map, areas=tuple(areas))
 
 
 def _record(obs: TeamObservations, state: Any, params: Any, key: Any) -> tuple[TeamOrders, Any]:
@@ -46,7 +60,7 @@ def _batch(*, suppression: bool, seed: int = 5) -> JaxBatch:
         AgentSpec(ATTACK, ((FAR,),)),
         AgentSpec(DEFEND, ((SHOOTER,),)),
     ]
-    sim_map = corridor_map(sight=4)
+    sim_map = _with_the_watcher_off_the_line(corridor_map(sight=4))
 
     def init(players: int) -> Any:
         empty = jnp.full((players, players), jnp.nan, jnp.float32)

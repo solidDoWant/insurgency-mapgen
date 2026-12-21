@@ -6,12 +6,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import level0env, level0io
+from mapgen.sim import level0env, level0io, level0order
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.hullfield import SAFE_DROP
 from mapgen.sim.jaxmotor import IntentArrays, idle_intents
 from mapgen.sim.level0env import Level0Config
 from mapgen.sim.micromaps import LADDER_SIZES, micro_map
+from mapgen.sim.movement import RUN_SPEED
 from tests.sim.test_hullfall import _ledge_yard
 
 
@@ -174,6 +175,10 @@ def test_a_bot_on_the_learners_action_path_reaches_the_far_end_of_its_ladders() 
     config = replace(_config(), batch=64, fixed_maps=maps, orders=True)
     state, obs = level0env.reset(jax.random.key(3), config)
     goal, lengths = state.goal, np.asarray(state.steps)
+    assert obs.order is not None
+    # An order to walk or crouch is slower than the episode's time allows for this bot, which never sees the order's
+    # gait: only the episodes ordered to run on their feet are held to arriving.
+    runs = np.asarray(level0order.ordered_speed(obs.order)) >= RUN_SPEED
     step, policy = jax.jit(level0env.step), jax.jit(_follow_next_link)
     reached = np.zeros(config.batch, bool)
     for t in range(int(lengths.max())):
@@ -183,7 +188,7 @@ def test_a_bot_on_the_learners_action_path_reaches_the_far_end_of_its_ladders() 
         reached |= near & (t < lengths)
     # Read from the waypoint, which this bot never touches, the next link pointed back down the ladder after the
     # climb, and 36 of these 64 episodes arrived.
-    assert reached.sum() >= 56
+    assert reached[runs].sum() >= runs.sum() * 7 // 8
 
 
 def test_the_route_index_takes_the_later_visit_of_an_area_the_route_turns_back_through() -> None:
