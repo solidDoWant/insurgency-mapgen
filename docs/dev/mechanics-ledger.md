@@ -218,3 +218,4 @@ The `DISAGREE` entries of the parity guard: a level that plays a rule differentl
 
 - `disc_hit_off_aim`, level1: level 0's hit disc is wider than level 1's silhouette: 2 degrees off hits at 400 units
 - `shot_damage_far`, level1: at 3000 units level 1 takes 39.6 health where level 0 takes 40
+- `shot_damage_far`, level2: at 3000 units level 2 takes 39.6 health where level 0 takes 40

@@ -159,8 +159,9 @@ def _net_inputs() -> tuple[Any, Any, Any]:
 # Re-pinned when every bot of both teams began to move through the motor and block its enemies:
 # the opponents' positions change, the pickup head does not. Re-pinned again when a passive opponent began to hold
 # its fire and an idle scripted bot to stay where it stands. Re-pinned again when level 1 began to play level 0's gun
-# and level 0's sight: the bots' rounds and who sees whom change, the pickup head does not.
-DIGEST_BEFORE_THE_PICKUP_HEAD = "9397736b3a380fa1094ba8eb222a51e86fda3dec44d6f76aa2f0e112d32fee9b"
+# and level 0's sight: the bots' rounds and who sees whom change, the pickup head does not. Re-pinned again when every
+# level-1 round with combat began to hit by hit group: the health and deaths change, the pickup head does not.
+DIGEST_BEFORE_THE_PICKUP_HEAD = "e23ed473f3de701df855f6a0ffdf177dee6cca7ee5f9c41bd218493d9b779f31"
 
 
 def _hooked_env(contract: bool) -> Level1Env:

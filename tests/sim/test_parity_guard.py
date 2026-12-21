@@ -314,6 +314,7 @@ NO_LEVEL_2 = (*GUN_RULES, "disc_hit_off_aim", "lean_shot_start_standing", "lean_
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
 DISAGREE: dict[tuple[str, Level], str] = {
     ("shot_damage_far", "level1"): "at 3000 units level 1 takes 39.6 health where level 0 takes 40",
+    ("shot_damage_far", "level2"): "at 3000 units level 2 takes 39.6 health where level 0 takes 40",
     (
         "disc_hit_off_aim",
         "level1",
