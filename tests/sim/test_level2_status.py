@@ -20,7 +20,6 @@ from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.level2env import (
     LEVEL2_STAGES,
-    POSTURE_NONE,
     UTILITY_NONE,
     Level2Config,
     Level2Env,
@@ -80,7 +79,6 @@ def _orders(
         jnp.asarray([[0, 1, 2]] * 2, jnp.int32),
         jnp.asarray(area, jnp.int32),
         jnp.full(shape, -1, jnp.int32),
-        jnp.full(shape, POSTURE_NONE, jnp.int32),
         jnp.zeros(shape, jnp.float32),
         jnp.full(shape, -1, jnp.int32),
         jnp.full(shape, utility, jnp.int32),
@@ -117,12 +115,6 @@ def _first_done(env: Level2Env, ticks: int) -> list[float]:
             if status[r, 0] == GOAL_STATUS_DONE and not np.isfinite(seen[r]):
                 seen[r] = env.time
     return seen
-
-
-def test_the_switch_off_reports_no_goal_or_utility_status() -> None:
-    obs = _env(replace(CONTRACT, contract=False)).observation()
-    assert obs.goal_status is None
-    assert obs.utility_status is None
 
 
 def test_move_take_leave_and_hold_report_their_status_and_none_before_an_order() -> None:

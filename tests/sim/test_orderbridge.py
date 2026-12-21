@@ -12,7 +12,7 @@ from mapgen.sim import explosive_use
 from mapgen.sim.jaxscripted import AttackTables
 from mapgen.sim.level1env import Level1Env
 from mapgen.sim.level1order import GOALS, UTILITY_KINDS, GoalOrder, OrderError
-from mapgen.sim.level2env import POSTURE_NONE, AreaCenters, Orders, area_centers
+from mapgen.sim.level2env import AreaCenters, Orders, area_centers
 from mapgen.sim.orderbridge import goal_orders_of, stage_routes
 from mapgen.sim.ordercontract import (
     GOAL_HOLD,
@@ -36,7 +36,6 @@ def _orders(goal: list[int], area: list[int], utility: list[int], utility_area: 
         jnp.arange(n, dtype=jnp.int32),
         jnp.asarray(area, jnp.int32),
         jnp.asarray(more.get("route", [-1] * n), jnp.int32),
-        jnp.full(n, POSTURE_NONE, jnp.int32),
         jnp.zeros(n, jnp.float32),
         jnp.full(n, -1, jnp.int32),
         jnp.asarray(utility, jnp.int32),

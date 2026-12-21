@@ -27,7 +27,7 @@ from mapgen.sim.screen import load_sim_map
 from mapgen.sim.sightings import KNOWN_ENEMY_MAX_AGE, KNOWN_ENEMY_SLOTS, SightingQueue
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
-CONFIG = Level2Config(stage=LEVEL2_STAGES[1], attackers=6, defenders=1, rounds=1, contract=True)
+CONFIG = Level2Config(stage=LEVEL2_STAGES[1], attackers=6, defenders=1, rounds=1)
 SEED = 4
 
 
@@ -44,7 +44,7 @@ def _env(config: Level2Config = CONFIG, **knobs: float) -> Level2Env:
 
 
 def _commander(env: Level2Env) -> Any:
-    return scripted_commander(env.sim_map, tables=env.tables, contract=env.config.contract)
+    return scripted_commander(env.sim_map, tables=env.tables)
 
 
 def _decide(env: Level2Env, seen: list[CommanderObs]) -> None:
@@ -176,17 +176,6 @@ def test_sees_enemy_marks_only_sightings_delivered_since_the_last_decision() -> 
     assert not any(bool(np.asarray(obs.sees_enemy)[0, a]) for obs in later)
     # The token stays: longer memory is the tokens' job.
     assert any(t[0] == a for t in _tokens(later[-1]))
-
-
-def test_without_the_contract_the_latch_stays_and_there_are_no_tokens() -> None:
-    env = _env(replace(CONFIG, contract=False))
-    assert "sight" not in env.batch.state
-    env.play(_commander(env), seconds=20.0)
-    obs = env.observation()
-    assert obs.known_enemy is None
-    assert obs.known_enemy_age is None
-    latch = np.asarray(env.batch.state["seen_enemy"])[:, env._sides["attack"].players] >= 0
-    assert np.array_equal(np.asarray(obs.sees_enemy), latch)
 
 
 def test_the_queue_survives_a_save_and_load() -> None:

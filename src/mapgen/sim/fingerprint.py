@@ -358,14 +358,12 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     )
     layout: dict[str, Any] = {
         "observation": {
-            "token": level2policy.token_width(kit_stats=config.kit_stats, contract=config.contract),
+            "token": level2policy.token_width(kit_stats=config.kit_stats),
             "kit_stats": kit,
         },
     }
-    # The contract's heads replace the posture head, so a checkpoint of the other encoding reads `retrain`. The key
-    # is absent with the switch off, so the fingerprints of posture checkpoints do not change.
-    if config.contract:
-        layout["heads"] = list(level2policy.CONTRACT_HEAD_NAMES)
+    # The names of the heads: a checkpoint of another encoding reads `retrain`.
+    layout["heads"] = list(level2policy.HEAD_NAMES)
     # Likewise absent with the switch off: armour changes the damage the bots take.
     if config.armour_classes:
         layout["armour_classes"] = True

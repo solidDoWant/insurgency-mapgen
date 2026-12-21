@@ -17,7 +17,7 @@ from mapgen.sim import level2env, level2exam, level2stage
 from mapgen.sim.curriculum_run import environments, stages_for
 from mapgen.sim.curriculum_trainer import FingerprintedEnvironment
 from mapgen.sim.level2env import Level2Config, Level2Env, Level2EnvError, scripted_commander
-from mapgen.sim.level2policy import TOKEN
+from mapgen.sim.level2policy import token_width
 from mapgen.sim.level2stage import LEVEL2, Level2Environment
 from mapgen.sim.routes import DEFAULT_PARAMS
 from mapgen.sim.screen import load_sim_map
@@ -187,8 +187,8 @@ def test_a_level2_checkpoint_gets_a_fingerprint_that_names_the_token_width(tmp_p
     env = environments(_config(tmp_path), tmp_path / "fp")[LEVEL2[0].name]
     assert isinstance(env, FingerprintedEnvironment)
     found = env.fingerprint(env.start(None))
-    assert found["layout"]["observation"]["token"] == TOKEN
-    assert found["layout"]["input_width"] == TOKEN
+    assert found["layout"]["observation"]["token"] == token_width(kit_stats=False)
+    assert found["layout"]["input_width"] == token_width(kit_stats=False)
 
 
 def _one_step(tmp_path: Path, name: str, **extra: Any) -> tuple[bytes, str]:

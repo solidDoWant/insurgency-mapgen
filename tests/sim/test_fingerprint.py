@@ -1,6 +1,7 @@
 """The fingerprint compare tiers and the sidecar file."""
 
 import copy
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -186,14 +187,17 @@ def test_sidecar_sits_beside_the_checkpoint_and_is_byte_identical_across_runs(tm
 )
 def test_the_level1_config_changes_the_level1_layout(changed: dict[str, Any], field: str) -> None:
     verdict = compare(
-        fingerprint.level1_fingerprint(Level1Config()), fingerprint.level1_fingerprint(Level1Config(**changed))
+        fingerprint.level1_fingerprint(Level1Config(contract=False)),
+        fingerprint.level1_fingerprint(replace(Level1Config(contract=False), **changed)),
     )
     assert verdict == Verdict("retrain", (field,))
 
 
 def test_level1_action_heads_list_only_the_heads_that_are_on() -> None:
     def heads(**on: Any) -> set[str]:
-        return set(fingerprint.level1_fingerprint(Level1Config(**on))["layout"]["action_heads"]["heads"])
+        return set(
+            fingerprint.level1_fingerprint(Level1Config(contract=False, **on))["layout"]["action_heads"]["heads"]
+        )
 
     assert heads() == set()
     assert heads(urgency=True) == {"urgency"}
@@ -202,7 +206,7 @@ def test_level1_action_heads_list_only_the_heads_that_are_on() -> None:
 
 
 def test_the_level1_fingerprint_records_the_order_rows_only_with_the_contract_on() -> None:
-    assert "order" not in fingerprint.level1_fingerprint(Level1Config())["layout"]["observation"]
+    assert "order" not in fingerprint.level1_fingerprint(Level1Config(contract=False))["layout"]["observation"]
     order = fingerprint.level1_fingerprint(Level1Config(contract=True))["layout"]["observation"]["order"]
     assert order == {
         "fields": [
@@ -237,7 +241,7 @@ def test_the_item_slots_are_recorded_with_the_contract_on_and_a_change_means_ret
 ) -> None:
     from mapgen.sim import level1items  # noqa: PLC0415
 
-    assert "items" not in fingerprint.level1_fingerprint(Level1Config())["layout"]["observation"]
+    assert "items" not in fingerprint.level1_fingerprint(Level1Config(contract=False))["layout"]["observation"]
     before = fingerprint.level1_fingerprint(Level1Config(contract=True))
     assert before["layout"]["observation"]["items"]["slots"] == 4
     monkeypatch.setattr(level1items, "LAYOUT", {**level1items.LAYOUT, "slots": 5})

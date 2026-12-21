@@ -4,7 +4,6 @@ leaves every output as it was."""
 from __future__ import annotations
 
 import functools
-import hashlib
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -22,7 +21,6 @@ from mapgen.sim.level2env import (
     GOAL_NONE,
     GOAL_TAKE,
     LEVEL2_STAGES,
-    POSTURE_NONE,
     UTILITY_NONE,
     Level2Config,
     Level2Env,
@@ -30,13 +28,12 @@ from mapgen.sim.level2env import (
     Orders,
     area_centers,
     contract_goals_of,
-    no_orders,
     scripted_commander,
 )
 from mapgen.sim.level2policy import (
-    CONTRACT_HEAD_NAMES,
-    CONTRACT_HEAD_SIZES,
     GROUPS,
+    HEAD_NAMES,
+    HEAD_SIZES,
     SLOTS,
     WATCHES,
     Masks,
@@ -48,13 +45,13 @@ from mapgen.sim.level2policy import (
     masks_of,
     watch_mask,
 )
-from mapgen.sim.level2stage import contract_defend_commander
+from mapgen.sim.level2stage import scripted_defend_commander
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3, rounds=2)
-CONTRACT = replace(CONFIG, contract=True)
+CONTRACT = replace(CONFIG)
 LOOK = (1.0, 2.0, 3.0)
 
 
@@ -89,7 +86,6 @@ def _contract_orders(
         _row(list(group), jnp.int32),
         _row(area, jnp.int32),
         jnp.full(3, route, jnp.int32),
-        jnp.full(3, POSTURE_NONE, jnp.int32),
         jnp.zeros(3, jnp.float32),
         jnp.full(3, -1, jnp.int32),
         jnp.full(3, UTILITY_NONE, jnp.int32),
@@ -158,15 +154,14 @@ def test_a_hold_with_no_watch_or_a_watch_on_a_group_without_an_order_has_no_watc
         np.testing.assert_allclose(np.asarray(goals.point[bot]), LOOK)
 
 
-def test_a_contract_environment_refuses_orders_without_the_contract_fields() -> None:
-    env = Level2Env(_sim(), CONTRACT, 4)
-    with pytest.raises(Level2EnvError, match="fields"):
-        env.set_orders(jax.tree.map(lambda v: jnp.broadcast_to(v, (2, *v.shape)), no_orders(3)))
+def test_a_level_two_environment_without_the_contract_is_refused() -> None:
+    with pytest.raises(Level2EnvError, match="contract"):
+        Level2Env(_sim(), replace(CONFIG, contract=False), 4)
 
 
 def test_the_contract_warm_start_attack_is_take_with_urgency_one_and_no_watch() -> None:
     env = Level2Env(_sim(), CONTRACT, 4)
-    orders = scripted_commander(env.sim_map, tables=env.tables, contract=True)(env.observation())
+    orders = scripted_commander(env.sim_map, tables=env.tables)(env.observation())
     assert (np.asarray(orders.goal_kind) == GOAL_TAKE).all()
     assert (np.asarray(orders.urgency) == 1.0).all()
     assert (np.asarray(orders.watch_group) == -1).all()
@@ -182,7 +177,7 @@ def test_the_contract_warm_start_attack_is_take_with_urgency_one_and_no_watch() 
 def test_the_contract_warm_start_defence_holds_with_urgency_half_and_takes_back_in_a_counterattack() -> None:
     env = Level2Env(_sim(), CONTRACT, 4)
     obs = env.observation()
-    defend = contract_defend_commander(env.tables)
+    defend = scripted_defend_commander(env.tables)
     held = defend(obs)
     assert (np.asarray(held.goal_kind) == GOAL_HOLD).all()
     assert (np.asarray(held.urgency) == 0.5).all()
@@ -208,10 +203,10 @@ def test_contract_orders_survive_the_policy_heads_and_back() -> None:
     batch = jax.tree.map(lambda v: v[None], one)
     stage = jnp.zeros(1, jnp.int32)
     actions = encode_orders(batch, env.tables, stage)
-    assert actions.shape[-1] == len(CONTRACT_HEAD_NAMES)
+    assert actions.shape[-1] == len(HEAD_NAMES)
     # Every class fits the head it sits in, so a field written into another field's column shows.
-    assert (np.asarray(actions) < np.asarray(CONTRACT_HEAD_SIZES)).all()
-    column = head_columns(contract=True)
+    assert (np.asarray(actions) < np.asarray(HEAD_SIZES)).all()
+    column = head_columns()
     written = {name: np.asarray(actions[0, :, column[name]]).tolist() for name in column}
     slot = 1 + ids.index(second)
     assert written["goal_kind"] == [GOAL_HOLD, GOAL_LEAVE, GOAL_TAKE]
@@ -220,7 +215,7 @@ def test_contract_orders_survive_the_policy_heads_and_back() -> None:
     assert written["area"] == [1 + ids.index(first), slot, 1 + ids.index(first)]
     assert written["route"] == [1, 1, 1]
     assert written["group"] == [0, 1, 2]
-    back = decode_orders(actions, env.tables, stage, contract=True)
+    back = decode_orders(actions, env.tables, stage)
     for name in ("goal_kind", "urgency", "watch_group", "watch_area", "area", "route", "group"):
         np.testing.assert_array_equal(np.asarray(getattr(back, name)), np.asarray(getattr(batch, name)), err_msg=name)
 
@@ -238,7 +233,7 @@ def test_the_order_metrics_read_the_sync_and_utility_heads_by_name() -> None:
     batch = jax.tree.map(lambda v: v[None], one)
     stage = jnp.zeros(1, jnp.int32)
     actions = encode_orders(batch, env.tables, stage)
-    assert head_shares(actions, contract=True) == {
+    assert head_shares(actions) == {
         "groups_mean": 2.0,
         "sync_share": 0.333333,
         "utility_share": 0.666667,
@@ -246,7 +241,7 @@ def test_the_order_metrics_read_the_sync_and_utility_heads_by_name() -> None:
 
 
 def test_the_contract_network_has_goal_urgency_and_watch_heads_and_no_posture_head() -> None:
-    net = Net(width=8, heads=2, contract=True)
+    net = Net(width=8, heads=2)
     masks = Masks(jnp.ones((1, SLOTS + 1), bool), jnp.ones((1, 9), bool))
     params = net.init(
         jax.random.key(0), jnp.zeros((1, 2, 7)), jnp.zeros((1, 6 + 11 + 7)), jnp.ones((1, 2), bool), masks
@@ -267,42 +262,16 @@ def test_the_watch_head_allows_none_every_group_and_only_the_area_slots_that_exi
     assert not allowed[1 + GROUPS + slots :].any()
 
 
-def _digest(config: Level2Config) -> str:
-    """A digest of the orders, the level-1 goal areas and the rewards of a short scripted run."""
-    env = Level2Env(_sim(), config, 4)
-    commander = scripted_commander(env.sim_map, tables=env.tables)
-    sha = hashlib.sha256()
-    for _ in range(5):
-        reward = env.step(commander)
-        orders = env.standing_orders()
-        for name in ("group", "area", "route", "posture", "sync_with", "utility", "utility_area"):
-            sha.update(np.asarray(getattr(orders, name), np.int64).tobytes())
-        sha.update(np.round(np.asarray(orders.start_delay, np.float64), 4).tobytes())
-        sha.update(np.asarray(env.move_areas(), np.int64).tobytes())
-        sha.update(np.round(np.asarray(reward.attack, np.float64), 4).tobytes())
-    return sha.hexdigest()
-
-
-# The digest of the same run before the contract existed, worked out again once every bot moved through the motor,
-# again once every bot fired bullets that hit by hit group, and again once the motor slowed side and back walking.
-SWITCH_OFF_DIGEST = "8ed50e3074aead85eab71eb72b30a31c77b27740ede34f4a7e06e4cccbd0537c"
-
-
-def test_with_the_contract_off_orders_goals_and_rewards_are_those_from_before_the_contract() -> None:
-    assert _digest(CONFIG) == SWITCH_OFF_DIGEST
-    assert _digest(CONFIG) == SWITCH_OFF_DIGEST
-
-
 def test_a_learned_contract_commander_drives_a_contract_environment() -> None:
     from mapgen.sim.level2policy import CONTEXT, token_width  # noqa: PLC0415
     from mapgen.sim.level2stage import commander_of  # noqa: PLC0415
 
     env = Level2Env(_sim(), CONTRACT, 4)
-    net = Net(width=8, heads=2, contract=True)
+    net = Net(width=8, heads=2)
     masks = Masks(jnp.ones((1, SLOTS + 1), bool), jnp.ones((1, 9), bool))
     params = net.init(
         jax.random.key(0),
-        jnp.zeros((1, 2, token_width(kit_stats=False, contract=True))),
+        jnp.zeros((1, 2, token_width(kit_stats=False))),
         jnp.zeros((1, CONTEXT)),
         jnp.ones((1, 2), bool),
         masks,
@@ -312,18 +281,16 @@ def test_a_learned_contract_commander_drives_a_contract_environment() -> None:
     env.step(commander)
     standing = env.standing_orders()
     assert standing.goal_kind is not None
-    assert (np.asarray(standing.posture) == POSTURE_NONE).all()
     assert set(np.unique(np.asarray(standing.urgency)).tolist()) <= {0.0, 0.5, 1.0}
 
 
-def test_the_contract_heads_are_in_the_checkpoint_layout_only_with_the_switch_on() -> None:
+def test_the_contract_heads_are_in_the_checkpoint_layout() -> None:
     from mapgen.sim import fingerprint  # noqa: PLC0415
 
-    off = fingerprint.level2_fingerprint(CONFIG)
     on = fingerprint.level2_fingerprint(CONTRACT)
-    assert "heads" not in off["layout"]
-    assert on["layout"]["heads"] == list(CONTRACT_HEAD_NAMES)
-    assert fingerprint.compare(off, on).action == "retrain"
+    assert on["layout"]["heads"] == list(HEAD_NAMES)
+    older = {**on, "layout": {k: v for k, v in on["layout"].items() if k != "heads"}}
+    assert fingerprint.compare(older, on).action == "retrain"
 
 
 def test_the_contract_token_width_is_in_the_layout_and_an_older_width_reads_retrain() -> None:
@@ -333,9 +300,8 @@ def test_the_contract_token_width_is_in_the_layout_and_an_older_width_reads_retr
     from mapgen.sim.level2policy import TOKEN, token_width  # noqa: PLC0415
 
     on = fingerprint.level2_fingerprint(CONTRACT)
-    assert on["layout"]["observation"]["token"] == token_width(kit_stats=False, contract=True)
+    assert on["layout"]["observation"]["token"] == token_width(kit_stats=False)
     assert on["layout"]["observation"]["token"] > TOKEN
-    assert fingerprint.level2_fingerprint(CONFIG)["layout"]["observation"]["token"] == TOKEN
     # The same contract checkpoint except for the old 7-wide token.
     older = copy.deepcopy(on)
     older["layout"]["observation"]["token"] = TOKEN
@@ -385,7 +351,7 @@ def test_one_contract_training_step_logs_the_shares_of_its_decoded_orders(tmp_pa
     rows = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
     logged = next(r for r in reversed(rows) if r["phase"] == "ppo")
     tables = _env().tables
-    orders = decode_orders(jnp.asarray(actions), tables, jnp.zeros(actions.shape[0], jnp.int32), contract=True)
+    orders = decode_orders(jnp.asarray(actions), tables, jnp.zeros(actions.shape[0], jnp.int32))
     assert orders.goal_kind is not None
     sync = float(np.mean(np.asarray(orders.sync_with) >= 0))
     utility = float(np.mean(np.asarray(orders.utility) != UTILITY_NONE))
