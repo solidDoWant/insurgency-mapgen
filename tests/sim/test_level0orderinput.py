@@ -263,3 +263,30 @@ def test_a_run_with_orders_refuses_a_checkpoint_of_the_first_order_interface(tmp
     first["layout"]["order_interface"] = 1
     now = fingerprint.level0_fingerprint(TrainConfig(orders=True))
     assert fingerprint.compare(first, now) == fingerprint.Verdict("retrain", ("order_interface",))
+
+
+def _throw_block(out: np.ndarray) -> np.ndarray:
+    start = oi.ORDER_FEATURES - FIRE_MODES - oi.PICKUP_STATES - 4 - 4
+    return out[..., start : start + 4]
+
+
+def test_a_throw_to_an_area_reads_the_centre_of_that_area() -> None:
+    position = jnp.asarray([10.0, 0.0, 60.0])
+    aim = jnp.asarray([210.0, 0.0, 0.0])
+    centre = jnp.asarray([410.0, 80.0, 20.0])
+    base = oi.grenade_order(1, position, aim)
+    named = base._replace(throw_area=jnp.int32(7))
+    out = np.asarray(oi.order_features(named, position, centre))
+    block = _throw_block(out)
+    assert block[0] == 1.0
+    np.testing.assert_allclose(block[1:] * oi.POINT_SCALE, np.asarray(centre - position), rtol=1e-5)
+
+
+def test_a_throw_with_only_an_aim_point_is_unchanged_by_the_hook_point() -> None:
+    position = jnp.asarray([10.0, 0.0, 60.0])
+    aim = jnp.asarray([210.0, 0.0, 0.0])
+    order = oi.grenade_order(1, position, aim)
+    plain = np.asarray(oi.order_features(order, position))
+    with_point = np.asarray(oi.order_features(order, position, jnp.asarray([999.0, 9.0, 9.0])))
+    assert plain.tobytes() == with_point.tobytes()
+    np.testing.assert_allclose(_throw_block(plain)[1:] * oi.POINT_SCALE, np.asarray(aim - position), rtol=1e-5)
