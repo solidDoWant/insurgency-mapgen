@@ -92,7 +92,7 @@ from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
 from mapgen.sim.level0hook import ORDER_LATENCY, Level0Hook, latency_steps
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS
-from mapgen.sim.level1env import ARMOUR_FACTORS
+from mapgen.sim.level1env import ARMOUR_FACTORS, carry_out_throw
 from mapgen.sim.loadout import ENGAGEMENT_CLASS
 from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import (
@@ -663,15 +663,12 @@ def _commanded_attack(
     live = obs.alive & obs.active
     goals = goals._replace(kind=jnp.where(live, goals.kind, NO_GOAL).astype(jnp.int32))
     intents, skill = skills(obs, goals, state.skills, params.skills, key)
-    orders = command(intents)
     if not throws:
-        return orders, CommandedState(state.orders, state.depart_at, skill)
-    # A utility order is carried out once: the bot asks for its throw at this decision and the order is spent.
+        return command(intents), CommandedState(state.orders, state.depart_at, skill)
+    # A utility order is carried out once: level 1 makes the throw at this decision and the order is spent.
     asked = live & (state.orders.utility > UTILITY_NONE) & (state.orders.utility_area >= 0)
-    orders = orders._replace(
-        throw_kind=jnp.where(asked, state.orders.utility - 1, -1).astype(jnp.int32),
-        throw_area=jnp.where(asked, state.orders.utility_area, -1).astype(jnp.int32),
-    )
+    intents = carry_out_throw(intents, state.orders.utility - 1, state.orders.utility_area, asked)
+    orders = command(intents)._replace(throw_kind=intents.throw_kind, throw_area=intents.throw_area)
     spent = state.orders._replace(
         utility=jnp.where(asked, UTILITY_NONE, state.orders.utility).astype(jnp.int32),
         utility_area=jnp.where(asked, -1, state.orders.utility_area).astype(jnp.int32),

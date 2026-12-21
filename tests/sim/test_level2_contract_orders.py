@@ -294,14 +294,18 @@ def test_with_the_contract_off_orders_goals_and_rewards_are_those_from_before_th
 
 
 def test_a_learned_contract_commander_drives_a_contract_environment() -> None:
-    from mapgen.sim.level2policy import CONTEXT, TOKEN  # noqa: PLC0415
+    from mapgen.sim.level2policy import CONTEXT, token_width  # noqa: PLC0415
     from mapgen.sim.level2stage import commander_of  # noqa: PLC0415
 
     env = Level2Env(_sim(), CONTRACT, 4)
     net = Net(width=8, heads=2, contract=True)
     masks = Masks(jnp.ones((1, SLOTS + 1), bool), jnp.ones((1, 9), bool))
     params = net.init(
-        jax.random.key(0), jnp.zeros((1, 2, TOKEN)), jnp.zeros((1, CONTEXT)), jnp.ones((1, 2), bool), masks
+        jax.random.key(0),
+        jnp.zeros((1, 2, token_width(kit_stats=False, contract=True))),
+        jnp.zeros((1, CONTEXT)),
+        jnp.ones((1, 2), bool),
+        masks,
     )
     commander = commander_of(net, params, env.tables, 10.0)
     env.step(commander)
