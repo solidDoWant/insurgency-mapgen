@@ -52,7 +52,11 @@ def test_the_bounce_line_has_every_tick_of_the_grenade_and_the_reader_of_measure
         "mapgen_puppet measure step map=fixture_measure uid=7 name=grenade_bounce weapon=none status=ok"
         " reason=none tries=2 failed=0"
     )
-    document = read_measurements([line, step], {})
+    earlier = [
+        str(formats[0]) % ("fixture_measure", 7, "weapon_m67", "wood", 1, tick, 10.5, -20.25, 31.0, 0)
+        for tick in range(12)
+    ]
+    document = read_measurements([*earlier, line, step], {})
     steps = document["steps"]
     assert isinstance(steps, list)
     assert [row for row in steps if row["name"] == "grenade_bounce"] == [
