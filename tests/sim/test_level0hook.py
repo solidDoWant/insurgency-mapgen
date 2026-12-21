@@ -586,7 +586,7 @@ def _motor(env: Level1Env) -> Any:
     return jax.tree_util.tree_unflatten(hook._tree, [state[n] for n in hook._names])["motor"]
 
 
-def _hits_taken(plug: Level0Plug, field: HullField, ticks: int = 26) -> float:
+def _hits_taken(plug: Level0Plug, field: HullField, ticks: int = 40) -> float:
     env = Level1Env(
         _region_map(),
         _config(1, opponents="shooting", bullet_damage=True),
@@ -601,9 +601,10 @@ def _hits_taken(plug: Level0Plug, field: HullField, ticks: int = 26) -> float:
 
 def test_a_leaning_learner_behind_a_pillar_takes_a_different_number_of_hits() -> None:
     # A thin pillar on the line from the first learner (512.5, 0) to its opponent (262.5, 0): it hides the upright
-    # head, and a lean moves the head past it.
+    # head. The sight test runs in the hull field, whose obstacles are grown by the player's hull, so the pillar
+    # stands near the opponent, where the leaned eye (about 27 units to the side) has the widest margin past it.
     ground = (-800.0, -300.0, -20.0, 800.0, 300.0, 0.0)
-    pillar = (380.0, -4.0, 0.0, 400.0, 4.0, 200.0)
+    pillar = (300.0, -2.0, 0.0, 310.0, 2.0, 200.0)
     field = build_field(_boxes(ground, pillar), np.array([-780.0, -280.0, 780.0, 280.0]), (-100.0, 300.0))
     lean = Level0Switches(lean=True)
     upright = _hits_taken(Level0Plug(scripted_level0, switches=lean), field)
