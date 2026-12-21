@@ -370,8 +370,9 @@ def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
         loadout_bursts=loadout_guns is not None
         and level0loadout.plays_bursts(loadout_guns, weapon_draw=config.weapon_draw, launcher=False),
     )
-    # The run's config.yaml gives the lean and crouch switches (a different choice builds a network of other shapes,
-    # refused above); the checkpoint's own layout records the other two, and the config must agree with it.
+    # The run's config.yaml gives the lean switch (a different choice builds a network of other shapes, refused
+    # above). Crouch is an order field, always on here, so the config's `crouch` switch has no say. The checkpoint's
+    # own layout records the other two switches, and the config must agree with it.
     recorded = pinned.switches
     if (switches.weapon_lowering, switches.ladders) != (recorded.weapon_lowering, recorded.ladders):
         raise Level0PinError(
