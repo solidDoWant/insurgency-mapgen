@@ -158,7 +158,6 @@ def level1_env(
     start: Point,
     level0: Any = scripted_level0,
     *,
-    bullet_damage: bool = True,
     switches: Level0Switches | None = None,
 ) -> Level1Env:
     """A level-1 world of one learner and one standing opponent on `source`, the learner moved to `start`."""
@@ -175,7 +174,6 @@ def level1_env(
         opponents_count=1,
         rounds=1,
         episode_seconds=60.0,
-        bullet_damage=bullet_damage,
     )
     env = Level1Env(
         sim_map,
@@ -611,9 +609,7 @@ def sight_level1(source: RegionSource) -> float:
     assert isinstance(region, Region)
     sim_map = region_sim_map(source.sim, region)
     tables = explosives.build_tables(sim_map, CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
-    level1 = Level1Config(
-        stage=LEVEL1[0].stage, learners=1, opponents_count=1, rounds=1, episode_seconds=60.0, bullet_damage=True
-    )
+    level1 = Level1Config(stage=LEVEL1[0].stage, learners=1, opponents_count=1, rounds=1, episode_seconds=60.0)
     env = Level1Env(
         sim_map,
         level1,

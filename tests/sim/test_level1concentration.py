@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -90,7 +89,7 @@ def test_report_and_flat_keys_are_deterministic_and_skip_cells_without_damage() 
 
 
 def test_a_real_group_adds_the_same_damage_on_every_run() -> None:
-    config = replace(CONFIG, bullet_damage=True)
+    config = CONFIG
     sim, tables = _sim(), _tables()
     scripted = level1exam.scripted_benchmark
     tasks = level1exam.group_inputs([sim], config, 0, 1)
@@ -128,8 +127,8 @@ def _exam(config: Level1Config) -> dict[str, Any]:
     return report
 
 
-def test_the_exam_reports_the_damage_of_each_skill_setting_with_bullet_damage_on() -> None:
-    on = _exam(replace(CONFIG, bullet_damage=True))["damage_concentration"]
+def test_the_exam_reports_the_damage_of_each_skill_setting_with_combat_on() -> None:
+    on = _exam(CONFIG)["damage_concentration"]
     assert sorted(on) == sorted(level1exam.SETTINGS_SKILLS)
     assert all(v["schema_version"] == 1 for v in on.values())
     assert sum(c["into_dead"] for v in on.values() for s in v["sides"].values() for c in s.values()) > 0.0

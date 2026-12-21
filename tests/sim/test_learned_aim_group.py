@@ -6,14 +6,12 @@ from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
-import pytest
 
 from mapgen.sim import bullet_damage as bd
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
 from mapgen.sim.jaxmotor import command, idle_intents
-from mapgen.sim.level1env import Level1Config, Level1EnvError
 from mapgen.sim.policy import TeamObservations, TeamOrders
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
@@ -80,9 +78,3 @@ def test_command_passes_the_aim_group_of_the_intents() -> None:
     intents = idle_intents(2)._replace(aim_group=jnp.asarray([2, 5], jnp.int32))
     assert np.asarray(command(intents).aim_group).tolist() == [2, 5]
     assert command(idle_intents(2)).aim_group is None
-
-
-def test_the_level_one_switch_needs_combat() -> None:
-    with pytest.raises(Level1EnvError, match="combat"):
-        Level1Config(bullet_damage=True, combat=False)
-    assert Level1Config().bullet_damage is False

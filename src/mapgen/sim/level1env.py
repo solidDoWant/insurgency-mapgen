@@ -243,6 +243,9 @@ class Level1Config:
     episode_seconds: float = 30.0
     opponents: Opponents = "passive"
     kit: tuple[tuple[str, int], ...] = DEFAULT_KIT
+    # With combat, every round a bot fires hits by hit group and takes health (`mapgen.sim.jaxbullets`), and a
+    # learned agent aims at the hit group its level-0 output names (`mapgen.sim.jaxmotor.IntentArrays.aim_group`); a
+    # scripted bot keeps the chest.
     combat: bool = True
     # With combat, the measured weapons get their spread cone and pellets (`mapgen.sim.guns.measured_spreads`).
     weapon_spread: bool = False
@@ -258,10 +261,6 @@ class Level1Config:
     # The rows of the area set in the observation (`Observation.area_features`); 0 gives none. The static columns
     # come from a cache built once per map, the dynamic ones are computed at each observation.
     area_rows: int = 0
-    # The bullet-damage switch: rounds hit by hit group and take read health, and a learned agent aims at the hit
-    # group its level-0 output names (`mapgen.sim.jaxmotor.IntentArrays.aim_group`); a scripted bot keeps the chest.
-    # Needs `combat`. Off, the engagement is the calibrated kill chance.
-    bullet_damage: bool = False
     # The urgency switch: each `Action` carries an urgency for its order. It does not reach level 0, which grades
     # nothing on urgency. Off: `Action.urgency` is None and nothing changes.
     urgency: bool = False
@@ -312,7 +311,7 @@ class Level1Config:
     # as a player can tell the class from the model. A teammate's callout does not tell it. Off: both are None, the
     # kit reports say no armour and nothing changes.
     armour_classes: bool = False
-    # The second-gun switch (needs `combat`, excludes `bullet_damage`): each bot carries the secondary of its class kit
+    # The second-gun switch (needs `combat`): each bot carries the secondary of its class kit
     # beside its primary, with its own magazines (`mapgen.sim.jaxbatch.JaxEngagement`), and a bot whose kit has one can
     # switch to it, which costs the holster and draw times. With `heads` on, a learner switches when its orders ask
     # (`HeadOrders.weapon_switch`, the switch head of `mapgen.sim.level1heads`). Off: one gun per bot and nothing
@@ -337,8 +336,6 @@ class Level1Config:
     def __post_init__(self) -> None:
         if self.learners < 1 or self.opponents_count < 1 or self.rounds < 1:
             raise Level1EnvError("learners, opponents_count and rounds must each be at least 1")
-        if self.bullet_damage and not self.combat:
-            raise Level1EnvError("bullet damage needs combat")
         self._check_second_gun()
         if self.kit_stats and not self.combat:
             raise Level1EnvError("the kit blocks need combat: without it no bot plays a gun")
@@ -362,8 +359,8 @@ class Level1Config:
             raise Level1EnvError(f"opponents must be 'passive', 'shooting' or 'goals', not {self.opponents!r}")
 
     def _check_second_gun(self) -> None:
-        if self.secondary_gun and (not self.combat or self.bullet_damage):
-            raise Level1EnvError("the second gun needs combat and no bullet damage: the hit tables are the primary's")
+        if self.secondary_gun and not self.combat:
+            raise Level1EnvError("the second gun needs combat")
 
     def team_sizes(self) -> tuple[int, int]:
         """Learners and opponents as the stage plays them: one each without teammates."""
@@ -1144,9 +1141,9 @@ def _learner_policy(
 
 def _check_plugged_level0(config: Level1Config, hull_field: HullField | None) -> None:
     """Refuse a configuration a plugged level 0 cannot run with."""
-    if not config.bullet_damage:
+    if not config.combat:
         # A level 0's rounds leave along the motor's view, which only the bullet hook reads.
-        raise Level1EnvError("a level 0 needs bullet_damage on")
+        raise Level1EnvError("a level 0 needs combat on")
     if config.level0_state:
         # The own level-0 state plays level 0's timers from level 1's orders (`level1own.OwnTrack`), not from what
         # the plugged level 0 and its motor did, so level 1 would read a copy that can differ.
@@ -1288,7 +1285,7 @@ class Level1Env:
                 weapon_stats.load(),
                 weapons,
                 guns,
-                bullet_damage=config.bullet_damage,
+                bullet_damage=True,
                 weapon_spread=config.weapon_spread,
                 secondaries=[secondary_of(w, kit_doc) for w in weapons],
             )
@@ -1312,7 +1309,8 @@ class Level1Env:
             level0_guns=guns is not None,
             secondaries=secondary_guns(weapons) if config.secondary_gun else None,
             health_noise=config.health_noise,
-            bullet_weapons=weapons if config.bullet_damage else None,
+            bullet_weapons=weapons if config.combat else None,
+            secondary_weapons=[secondary_of(w) for w in weapons] if config.secondary_gun else None,
             team_kill_credit=config.combat,
             count_rounds=level0 is not None,
             drops=drops,

@@ -179,7 +179,7 @@ def _fixture_field() -> HullField:
 def _play(plug: Level0Plug | None, ticks: int = 10, seed: int = 3) -> Level1Env:
     env = Level1Env(
         _region_map(),
-        _config(1, opponents="shooting", bullet_damage=True),
+        _config(1, opponents="shooting"),
         seed,
         explosive_tables=_tables(),
         level0=plug,
@@ -343,9 +343,7 @@ def test_the_level0_hook_in_level1env_keeps_the_order_rules_carry_of_each_learne
 def test_level1_envs_casts_the_learners_ray_ring_on_the_region_hull_field() -> None:
     mesh = load_collision_mesh(BSP)
     sources = {"fixture_checkpoint": RegionSource(_source(), mesh)}
-    (env,) = level1_envs(
-        sources, _config(0, bullet_damage=True), 5, count=1, level0=Level0Plug(scripted_level0), rays=8
-    )
+    (env,) = level1_envs(sources, _config(0), 5, count=1, level0=Level0Plug(scripted_level0), rays=8)
     hook = env._level0_hook
     assert hook is not None
     env.step(no_action_batch(env))
@@ -356,7 +354,7 @@ def test_level1_envs_casts_the_learners_ray_ring_on_the_region_hull_field() -> N
 
 
 def test_the_own_level0_state_is_refused_with_a_plugged_level0() -> None:
-    config = _config(1, bullet_damage=True, heads=True, level0_state=True)
+    config = _config(1, heads=True, level0_state=True)
     with pytest.raises(Level1EnvError, match="level0_state"):
         Level1Env(
             _region_map(),
@@ -368,9 +366,11 @@ def test_the_own_level0_state_is_refused_with_a_plugged_level0() -> None:
         )
 
 
-def test_a_level0_without_the_bullet_switch_is_refused() -> None:
-    with pytest.raises(Level1EnvError, match="bullet_damage"):
-        Level1Env(_region_map(), _config(1), 3, explosive_tables=_tables(), level0=Level0Plug(scripted_level0))
+def test_a_level0_without_combat_is_refused() -> None:
+    with pytest.raises(Level1EnvError, match="combat"):
+        Level1Env(
+            _region_map(), _config(1, combat=False), 3, explosive_tables=_tables(), level0=Level0Plug(scripted_level0)
+        )
 
 
 def _east_when_ordered(speed: float = RUN_SPEED) -> Level0:
@@ -391,7 +391,7 @@ def _east_when_ordered(speed: float = RUN_SPEED) -> Level0:
 
 
 def _first_move(latency: float) -> int:
-    config = _config(1, opponents="shooting", bullet_damage=True, order_latency=latency)
+    config = _config(1, opponents="shooting", order_latency=latency)
     plug = Level0Plug(_east_when_ordered())
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables(), level0=plug, hull_field=_fixture_field())
     start = _learner_xy(env)
@@ -445,7 +445,7 @@ def test_an_order_through_a_wall_stops_the_learner_at_the_wall() -> None:
     ground = (-800.0, -300.0, -20.0, 800.0, 300.0, 0.0)
     wall = (545.0, -300.0, 0.0, 565.0, 300.0, 200.0)
     field = build_field(_boxes(ground, wall), np.array([-780.0, -280.0, 780.0, 280.0]), (-100.0, 300.0))
-    config = _config(1, bullet_damage=True)
+    config = _config(1)
     plug = Level0Plug(_east_when_ordered())
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables(), level0=plug, hull_field=field)
     start = _learner_xy(env).copy()
@@ -484,7 +484,7 @@ def test_level0s_stance_goes_into_the_batch_and_back_into_its_input() -> None:
     assert not _read_crouched(env)[alive].any()
     low = Level1Env(
         _region_map(),
-        _config(1, opponents="shooting", bullet_damage=True),
+        _config(1, opponents="shooting"),
         3,
         explosive_tables=_tables(),
         level0=Level0Plug(_crouches, None, jnp.bool_(False), switches=Level0Switches(crouch=True)),
@@ -503,7 +503,7 @@ def test_level0s_stance_goes_into_the_batch_and_back_into_its_input() -> None:
 def test_the_batch_sees_from_the_eye_the_motor_lowered() -> None:
     low = Level1Env(
         _region_map(),
-        _config(1, opponents="shooting", bullet_damage=True),
+        _config(1, opponents="shooting"),
         3,
         explosive_tables=_tables(),
         level0=Level0Plug(_crouches, None, jnp.bool_(False), switches=Level0Switches(crouch=True)),
@@ -531,7 +531,7 @@ def _turned_off_target(params: Any, carry: Any, own: Level0Input, order: Order) 
 def _dealt(plug: Level0Plug, ticks: int = 30) -> float:
     env = Level1Env(
         _region_map(),
-        _config(1, opponents="shooting", bullet_damage=True),
+        _config(1, opponents="shooting"),
         3,
         explosive_tables=_tables(),
         level0=plug,
@@ -589,7 +589,7 @@ def _motor(env: Level1Env) -> Any:
 def _hits_taken(plug: Level0Plug, field: HullField, ticks: int = 40) -> float:
     env = Level1Env(
         _region_map(),
-        _config(1, opponents="shooting", bullet_damage=True),
+        _config(1, opponents="shooting"),
         3,
         explosive_tables=_tables(),
         level0=plug,
@@ -654,7 +654,7 @@ def _sliding_env(
     stage = dataclasses.replace(stage, features=dataclasses.replace(stage.features, slide=slide))
     ground = (-3000.0, -300.0, -20.0, 3000.0, 300.0, 0.0)
     field = build_field(_boxes(ground, *walls), np.array([-2980.0, -280.0, 2980.0, 280.0]), (-100.0, 300.0))
-    config = dataclasses.replace(_config(1, bullet_damage=True), stage=stage)
+    config = dataclasses.replace(_config(1), stage=stage)
     plug = Level0Plug(_sprints_and_slides, switches=switches or Level0Switches())
     return Level1Env(_region_map(), config, 3, explosive_tables=_tables(), level0=plug, hull_field=field)
 
@@ -680,7 +680,7 @@ def _learners_crouched(env: Level1Env) -> np.ndarray[Any, Any]:
 def test_with_the_crouch_switch_a_learner_counts_as_crouched_only_once_its_eye_has_gone_down() -> None:
     env = Level1Env(
         _region_map(),
-        _config(1, opponents="shooting", bullet_damage=True),
+        _config(1, opponents="shooting"),
         3,
         explosive_tables=_tables(),
         level0=Level0Plug(_crouches, None, jnp.bool_(False), switches=Level0Switches(crouch=True)),
@@ -722,7 +722,7 @@ def _counts(params: Any, carry: Any, own: Level0Input, order: Order) -> tuple[In
 
 
 def test_a_respawned_learner_starts_level0_over() -> None:
-    config = _config(2, opponents="shooting", bullet_damage=True)
+    config = _config(2, opponents="shooting")
     plug = Level0Plug(_counts, None, jnp.int32(0))
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables(), level0=plug, hull_field=_fixture_field())
     hook = env._level0_hook
@@ -786,7 +786,7 @@ def test_an_area_order_reaches_a_learned_level0_with_a_move_point() -> None:
     plug = Level0Plug(_east_when_it_has_a_move_point)
     env = Level1Env(
         _region_map(),
-        _config(1, opponents="shooting", bullet_damage=True),
+        _config(1, opponents="shooting"),
         3,
         explosive_tables=_tables(),
         level0=plug,
@@ -904,7 +904,7 @@ def _opponent_rows(env: Level1Env) -> np.ndarray[Any, Any]:
 def _stand_and_look(opponents: str, ticks: int = 6) -> Level1Env:
     env = Level1Env(
         _region_map(),
-        _config(1, opponents=opponents, bullet_damage=True),
+        _config(1, opponents=opponents),
         3,
         explosive_tables=_tables(),
         level0=Level0Plug(scripted_level0),

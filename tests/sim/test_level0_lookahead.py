@@ -219,7 +219,7 @@ def _reads_its_lookahead(params: Any, carry: Any, own: Level0Input, order: Order
 def test_the_hook_gives_level0_the_route_skills_next_waypoint_in_level1env() -> None:
     env = Level1Env(
         _region_map(),
-        _level1_config(1, bullet_damage=True),
+        _level1_config(1),
         3,
         explosive_tables=_tables(),
         level0=Level0Plug(

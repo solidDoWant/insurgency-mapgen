@@ -85,11 +85,10 @@ def _level1_config(stored: Mapping[str, Any]) -> Level1Config:
     observation, heads = layout.get("observation", {}), layout.get("action_heads", {})
     played = observation.get("kit_stats", {}) or {}
     played_columns = played.get("played", [])
-    damage = bool(set(weapon_stats.PLAYED_DAMAGE) & set(played_columns))
     spread = bool(set(weapon_stats.PLAYED_SPREAD) & set(played_columns))
     if not played:
         # Without the kit block the played columns are not recorded: the switches that need them stay off.
-        damage = spread = False
+        spread = False
     named = set(heads.get("heads", {}))
     return Level1Config(
         area_rows=observation.get("area_rows", 0),
@@ -97,7 +96,6 @@ def _level1_config(stored: Mapping[str, Any]) -> Level1Config:
         team_counts=observation.get("team_counts", False),
         kit_stats=bool(played),
         armour_classes=observation.get("armour_classes", False),
-        bullet_damage=damage,
         weapon_spread=spread,
         heads=bool(named - {"urgency"}),
         urgency="urgency" in named,

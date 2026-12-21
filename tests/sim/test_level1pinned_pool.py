@@ -22,7 +22,7 @@ def test_two_workers_play_a_check_over_the_pinned_level0_as_one_process_does(tmp
     regions = _regions()
     live = level1run.live_level0(_pinned(tmp_path, 1.0), regions)
     assert live is not None
-    level1 = _config(0, opponents="goals", bullet_damage=True, area_rows=6)
+    level1 = _config(0, opponents="goals", area_rows=6)
     tables = {id(sim): explosives.build_tables(sim, _mesh(source)) for _, sim, source in regions}
 
     def check(workers: int) -> dict[str, float]:

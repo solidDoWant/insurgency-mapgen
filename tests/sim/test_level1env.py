@@ -223,7 +223,7 @@ def test_a_bot_with_a_class_kit_secondary_can_switch_to_it_in_the_level_one_env(
     assert (after["stash_kit"][:, first] == before["kit"][:, first]).all()
 
 
-def test_the_second_gun_is_off_by_default_and_refused_with_bullet_damage() -> None:
+def test_the_second_gun_is_off_by_default_and_needs_combat() -> None:
     assert all("gun_stash_kit" not in s for s in _env(1).batch.hook_state)
     with pytest.raises(Level1EnvError, match="second gun"):
-        _config(1, secondary_gun=True, bullet_damage=True)
+        _config(1, secondary_gun=True, combat=False)

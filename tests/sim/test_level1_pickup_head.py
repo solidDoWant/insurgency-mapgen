@@ -164,7 +164,7 @@ DIGEST_BEFORE_THE_PICKUP_HEAD = "9397736b3a380fa1094ba8eb222a51e86fda3dec44d6f76
 
 
 def _hooked_env(contract: bool) -> Level1Env:
-    config = _config(0, heads=True, area_rows=ROWS, contract=contract, bullet_damage=True)
+    config = _config(0, heads=True, area_rows=ROWS, contract=contract)
     return Level1Env(
         _region_map(),
         config,

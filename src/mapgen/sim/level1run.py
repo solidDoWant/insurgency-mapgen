@@ -93,6 +93,8 @@ REMOVED_KEYS: Final = frozenset(
     }
 )
 WARM_START_REMOVED: Final = "the warm start was removed; training starts from the initialized policy"
+# The bullet-damage switch: with combat, every round hits by hit group and takes health.
+BULLET_DAMAGE_REMOVED: Final = "bullet damage is always on with combat; the kill-chance engagement was removed"
 
 
 def _write_stage_state(run_dir: Path, stage: str, state: str, step: int) -> None:
@@ -133,7 +135,6 @@ ENVIRONMENT_KEYS: Final = frozenset(
         "combat",
         "weapon_spread",
         "area_rows",
-        "bullet_damage",
         "urgency",
         "heads",
         "level0_state",
@@ -176,6 +177,7 @@ def settings_of(level1: Mapping[str, Any]) -> tuple[Level1Config, Level1TrainCon
     """The environment and the trainer settings that the `level1:` mapping of a config names. Its `level0` key is the
     pinned level-0 checkpoint (`mapgen.sim.level1pin`), checked by `train_level1`."""
     reject_removed_keys(level1, REMOVED_KEYS, WARM_START_REMOVED, TrainerError, "level1")
+    reject_removed_keys(level1, {"bullet_damage"}, BULLET_DAMAGE_REMOVED, TrainerError, "level1")
     parse_level0(level1.get(LEVEL0_KEY))
     environment = {k: v for k, v in level1.items() if k in ENVIRONMENT_KEYS}
     if STAGE_KEY in level1:

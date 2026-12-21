@@ -7,8 +7,8 @@ thrower or the thrower's teammates is credited to the other team too. The damage
 counts at the start of the step in which it was dealt (the dealing team's alive players against the other
 team's): `outnumbered`, `even` or `outnumbering`. The damage a player took before it died counts as concentrated
 (a player that respawns starts with none on record); the damage a player that never died took counts as spread.
-Only a run with `Level1Config.bullet_damage` has damage below a kill; without it every hit is a kill and the share
-would be 1 by construction, so the diagnostic is not applicable.
+Only a run with `Level1Config.combat` has damage below a kill; without it no bot fires, so the diagnostic is not
+applicable.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 SCHEMA_VERSION: Final = 1
 RATIOS: Final = ("outnumbered", "even", "outnumbering")
 SIDES: Final = ("learner", "opponent")
-NOT_APPLICABLE: Final = {"not_applicable": "Level1Config.bullet_damage is off: every hit is a kill"}
+NOT_APPLICABLE: Final = {"not_applicable": "Level1Config.combat is off: no round takes health"}
 
 
 class Concentration:

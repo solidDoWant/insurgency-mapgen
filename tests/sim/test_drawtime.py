@@ -84,7 +84,7 @@ def test_the_batch_gives_each_learner_the_draw_time_of_its_own_weapon_after_a_th
     monkeypatch.setattr(level1env, "attacker_weapons", lambda count: [weapons[i % len(weapons)] for i in range(count)])
     env = Level1Env(
         _region_map(),
-        _config(1, opponents="shooting", bullet_damage=True),
+        _config(1, opponents="shooting"),
         3,
         explosive_tables=_tables(),
         level0=Level0Plug(scripted_level0),

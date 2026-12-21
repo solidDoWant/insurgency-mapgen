@@ -341,14 +341,19 @@ def test_the_loadout_layout_records_the_weapon_stat_vector_layout(monkeypatch: p
     assert "weapon_stats" not in fingerprint.level0_fingerprint(TrainConfig())["layout"]["observation"]
 
 
-def test_the_level1_kit_fingerprint_names_the_played_columns() -> None:
-    plain = fingerprint.level1_fingerprint(Level1Config(kit_stats=True))
-    damage = fingerprint.level1_fingerprint(Level1Config(kit_stats=True, bullet_damage=True))
-    played = plain["layout"]["observation"]["kit_stats"]["played"]
-    assert "fire_cycle" in played
-    assert "damage_chest_none_10" not in played
-    assert "damage_chest_none_10" in damage["layout"]["observation"]["kit_stats"]["played"]
-    assert compare(plain, damage) == Verdict("retrain", ("observation",))
+def test_the_level1_kit_fingerprint_names_the_played_damage_columns() -> None:
+    played = fingerprint.level1_fingerprint(Level1Config(kit_stats=True))["layout"]["observation"]["kit_stats"]
+    assert "fire_cycle" in played["played"]
+    assert "damage_chest_none_10" in played["played"]
+
+
+def test_a_level1_fingerprint_with_combat_records_the_hit_model() -> None:
+    fought = fingerprint.level1_fingerprint(Level1Config())
+    assert fought["models"]["hit_model"] == model_versions.HIT_MODEL_VERSION
+    assert "hit_model" not in fingerprint.level1_fingerprint(Level1Config(combat=False))["models"]
+    older = copy.deepcopy(fought)
+    older["models"]["hit_model"] = model_versions.HIT_MODEL_VERSION - 1
+    assert compare(older, fought) == Verdict("reexamine", ("hit_model",))
 
 
 def test_the_level0_state_switch_changes_the_level1_layout() -> None:

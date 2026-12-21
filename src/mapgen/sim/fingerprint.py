@@ -270,9 +270,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             # Which kit-block columns the simulator plays: per-weapon work that plays more of them changes this.
             "kit_stats": {
                 "kit": weapon_stats.kit_fingerprint(weapon_stats.load()),
-                "played": list(
-                    weapon_stats.played_columns(bullet_damage=config.bullet_damage, weapon_spread=config.weapon_spread)
-                ),
+                "played": list(weapon_stats.played_columns(bullet_damage=True, weapon_spread=config.weapon_spread)),
             }
             if config.kit_stats
             else None,
@@ -331,12 +329,14 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
     if params is not None:
         layout["input_widths"] = level1_input_widths(params)
     # How late level 1's orders reach level 0 changes what an order does, not the network's shape. The gun rows:
-    # level 1 plays them through `kit_guns`, and the kit stats it reads are built from them.
+    # level 1 plays them through `kit_guns`, and the kit stats it reads are built from them. With combat, the rounds
+    # hit by hit group, so a new hit model means re-examining the checkpoint.
     models = {
         "exam": level1exam.SCHEMA_VERSION,
         "gun": mv.GUN_VERSION,
         "level0": level0 if level0 is not None else "scripted",
         "order_latency": config.order_latency,
+        **({"hit_model": mv.HIT_MODEL_VERSION} if config.combat else {}),
     }
     return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 

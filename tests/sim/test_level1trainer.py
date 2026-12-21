@@ -453,7 +453,7 @@ def test_a_recorded_game_adds_its_damage_to_the_concentration_of_the_learner_in_
 
     from mapgen.sim.level1concentration import Concentration  # noqa: PLC0415
 
-    config = replace(LEVEL1, rounds=4, episode_seconds=3.0, bullet_damage=True)
+    config = replace(LEVEL1, rounds=4, episode_seconds=3.0)
     sim = _sim()
     area = min(a.id for a in sim.areas)
     tasks = (Task("take", area), Task("hold", area))

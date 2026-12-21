@@ -723,7 +723,7 @@ def _played_kits(env: Level1Env, weapons: list[str]) -> np.ndarray:
         weapon_stats.load(),
         weapons,
         guns,
-        bullet_damage=config.bullet_damage,
+        bullet_damage=True,
         weapon_spread=config.weapon_spread,
         secondaries=[secondary_of(w) for w in weapons],
     )
@@ -754,7 +754,7 @@ def test_a_learner_whose_primary_has_no_secondary_gets_the_none_row(monkeypatch:
     assert (own[:, :, at + 1 :] == 0.0).all()
 
 
-@pytest.mark.parametrize("switches", [{}, {"bullet_damage": True, "weapon_spread": True}])
+@pytest.mark.parametrize("switches", [{}, {"weapon_spread": True}])
 def test_each_learner_reads_the_block_of_the_gun_it_plays(switches: dict[str, bool]) -> None:
     env = _env(MANY, kit_stats=True, **switches)
     weapons = attacker_weapons(len(env.batch.team))
@@ -763,11 +763,12 @@ def test_each_learner_reads_the_block_of_the_gun_it_plays(switches: dict[str, bo
     learners = np.flatnonzero(env.batch.team == LEARNER_TEAM)
     for column, agent in enumerate(learners):
         assert np.array_equal(own[:, column], np.broadcast_to(expected[agent], own[:, column].shape))
-    # The damage and spread columns are filled only when their switch plays them.
+    # Every round hits by hit group, so the damage columns are always filled; the spread only with its switch.
     damage = 1 + weapon_stats.LAYOUT.index("damage_chest_none_10")
     spread = 1 + weapon_stats.LAYOUT.index("spread")
     rifle = weapons.index("weapon_mk18")
-    assert (expected[rifle, [damage, spread]] != 0).all() == bool(switches)
+    assert expected[rifle, damage] != 0
+    assert (expected[rifle, spread] != 0) == bool(switches)
 
 
 def test_the_kit_blocks_need_combat() -> None:
