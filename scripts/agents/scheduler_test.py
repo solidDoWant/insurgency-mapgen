@@ -928,6 +928,16 @@ class LaneTest(unittest.TestCase):
         self.assertEqual(status["worker:1"], "file a reserved for simulator issue #5")
         self.assertEqual(chosen, ["worker:2", "worker:3"])
 
+    def test_blocked_needs_human_and_epic_simulator_issues_still_hold_their_files(self):
+        issues = [self.lane_issue(1, "files:a"), self.lane_issue(2, "files:b"), self.lane_issue(3, "files:c"),
+                  issue(5, labels=("files:a",), status="status:blocked"),
+                  issue(6, labels=("files:b", "needs-human")), issue(7, labels=("files:c", "epic"))]
+        _, chosen, status = self.select(issues)
+        self.assertEqual(status["worker:1"], "file a reserved for simulator issue #5")
+        self.assertEqual(status["worker:2"], "file b reserved for simulator issue #6")
+        self.assertEqual(status["worker:3"], "file c reserved for simulator issue #7")
+        self.assertEqual(chosen, [])
+
     def test_lane_issue_without_a_files_label_is_not_launched(self):
         _, chosen, status = self.select([self.lane_issue(1, files=None)])
         self.assertEqual(chosen, [])

@@ -1477,9 +1477,7 @@ def mark_lane_jobs(plan: Plan, snap: Snapshot, cfg: dict, phase: int | None) -> 
     owners: dict = {}  # files label -> lowest open, non-lane, non-parked issue of the current phase
     for n in sorted(snap.issues):
         other = snap.issues[n]
-        if (label in other.labels or "parked" in other.labels or "epic" in other.labels
-                or other.status == "status:blocked" or "needs-human" in other.labels
-                or issue_phase(other, snap) != phase):
+        if label in other.labels or "parked" in other.labels or issue_phase(other, snap) != phase:
             continue
         for name in other.labels:
             if name.startswith("files:"):
