@@ -490,7 +490,7 @@ The owner approved the rest of the design as written (2026-12-08).
 
 ## Second gun
 
-The `secondary_gun` switch is off by default. It needs combat. Each pistol needs a damage curve and a penetration power in the theater values; otherwise the switch is refused, and the error names the pistols. With it on, each bot carries a second gun beside its primary: the pistol that the buy order of its class kit names (`kits.secondary_of`). The pistol has its own magazines and ammunition. A bot whose kit has no secondary cannot switch.
+The `secondary_gun` switch is off by default. It needs combat. Each pistol needs a damage curve and a penetration power in the theater values. If a pistol has no such rows, the switch is refused, and the error names the pistol. With it on, each bot carries a second gun beside its primary: the pistol that the buy order of its class kit names (`kits.secondary_of`). The pistol has its own magazines and ammunition. A bot whose kit has no secondary cannot switch.
 
 A switch swaps the gun in hand with the stashed one. A reload under way stops, and each gun keeps its rounds. The new gun waits before it fires. The wait is the holster time of the gun put away plus the draw time of the gun taken. A gun not yet racked takes its rack time as the draw. A spawn, a respawn and a resupply give the primary in hand and a full pistol.
 
