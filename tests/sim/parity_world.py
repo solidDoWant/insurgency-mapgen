@@ -313,17 +313,27 @@ def level1_engagement(env: Level1Env) -> Any:
 
 
 def shot_level1(armour: str, yaw_degrees: float = SHOT_YAW_DEGREES, distance: float = SHOT_DISTANCE) -> float:
-    """The same round in level 1's world, by the world's own `JaxEngagement._bullet_hits`: the shooter's view is
-    `yaw_degrees` off the line to the target, as a motor-driven shooter's view carries its aim, and the target's
-    armour factor is the one its engagement gives it. Only the inputs of the hit are fixed: who fires, the distance and
-    the (zero) weapon spread."""
+    """The same round in level 1's world, by the world's own `JaxEngagement._bullet_hits`."""
+    return _shot_in(level1_env(yard(), FLOOR_START), armour, yaw_degrees, distance)
+
+
+def shot_level2(armour: str, yaw_degrees: float = SHOT_YAW_DEGREES, distance: float = SHOT_DISTANCE) -> float:
+    """The same round in level 2's world (the attacker shoots the defender), by its own engagement."""
+    return _shot_in(level2_env(yard(), FLOOR_START, FLOOR_START), armour, yaw_degrees, distance)
+
+
+def _shot_in(env: Any, armour: str, yaw_degrees: float, distance: float) -> float:
+    """The health agent 0's round takes from agent 1 in `env`'s engagement: the shooter's view is `yaw_degrees` off the
+    line to the target, as a motor-driven shooter's view carries its aim, and the target's armour factor is the one
+    its engagement gives it. Only the inputs of the hit are fixed: who fires, the distance and the (zero) weapon
+    spread."""
     from types import SimpleNamespace  # noqa: PLC0415
 
     from mapgen.sim import bullet_damage  # noqa: PLC0415
     from mapgen.sim.armour import group_factor  # noqa: PLC0415
+    from mapgen.sim.jaxbatch import JaxEngagement  # noqa: PLC0415
 
-    env = level1_env(yard(), FLOOR_START)
-    engagement = level1_engagement(env)
+    engagement = next(h for h in env.batch.hooks if isinstance(h, JaxEngagement))
     core = {name: leaf[0] for name, leaf in env.batch.state.items()}
     positions = np.asarray(core["positions"]).copy()
     positions[0] = FLOOR_START
@@ -352,16 +362,6 @@ def shot_level1(armour: str, yaw_degrees: float = SHOT_YAW_DEGREES, distance: fl
         distance=jnp.full(2, distance, jnp.float32),
     )
     return 100.0 - float(after["health"][1])
-
-
-def shot_level2_models_health() -> float:
-    """1 when level 2's engagement takes health by hitbox as level 1's does, else 0: level 2's own world, and the
-    engagement it fires through, built with no bullet weapons, so a round kills by a chance and takes no health."""
-    from mapgen.sim.jaxbatch import JaxEngagement  # noqa: PLC0415
-
-    env = level2_env(yard(), FLOOR_START, FLOOR_START)
-    engagement = next(h for h in env.batch.hooks if isinstance(h, JaxEngagement))
-    return float(engagement._bullets is not None)
 
 
 ASK_DEGREES = 30.0

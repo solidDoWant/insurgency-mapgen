@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import functools
-import hashlib
 import math
 from dataclasses import replace
 from pathlib import Path
@@ -35,7 +34,6 @@ from mapgen.sim.level2env import (
     CommanderObs,
     Level2Config,
     Level2Env,
-    Level2EnvError,
     Orders,
     area_centers,
     depart_times,
@@ -365,18 +363,28 @@ def _walker(obs: Any) -> Orders:
     return _orders(POSTURE_AGGRESSIVE, route=0)
 
 
-def _first_move(env: Level2Env, seconds: int) -> float:
+def _first_order(env: Level2Env, seconds: int) -> float:
+    """The game time at which the bots first get the commander's orders. The bots' moves are not the measure: they
+    fire real rounds, and a bot that fights holds its ground whatever its order says."""
+    given: list[float] = []
+    original = env.set_orders
+
+    def logged(*args: Any, **kwargs: Any) -> None:
+        given.append(env.time)
+        original(*args, **kwargs)
+
+    env.set_orders = logged  # type: ignore[method-assign]
     for _ in range(seconds):
         env.step(_walker)
-        if (env.move_areas() != env.batch.area_ids[:, :3]).any():
-            return env.time
-    raise AssertionError("no bot moved")
+        if given:
+            return given[0]
+    raise AssertionError("no order was given")
 
 
 @pytest.mark.parametrize("latency", [1.0, 2.0])
 def test_an_order_takes_effect_a_latency_after_the_decision(latency: float) -> None:
-    plain = _first_move(Level2Env(_sim(), _pinned(), 4), 10)
-    late = _first_move(Level2Env(_sim(), _pinned(latency=latency), 4), 10)
+    plain = _first_order(Level2Env(_sim(), _pinned(), 4), 10)
+    late = _first_order(Level2Env(_sim(), _pinned(latency=latency), 4), 10)
     assert late == pytest.approx(plain + latency, abs=0.3)
 
 
@@ -549,11 +557,8 @@ def _played_scaled(scale: dict[str, Any], value: float) -> float:
     return 2.0 * (math.log1p(value) - lo) / (hi - lo) - 1.0
 
 
-GUNS = replace(CONFIG, guns=True)
-
-
 def test_each_bot_fires_its_own_guns_cycle_and_magazine() -> None:
-    env = Level2Env(_sim(), GUNS, 3)
+    env = Level2Env(_sim(), CONFIG, 3)
     weapons = [*attacker_weapons(CONFIG.attackers), *defender_weapons(CONFIG.defenders)]
     assert env.weapons == weapons
     guns = kit_guns(weapons)
@@ -572,9 +577,9 @@ def test_each_bot_fires_its_own_guns_cycle_and_magazine() -> None:
     assert (fired <= clip).all()
 
 
-def test_with_guns_a_round_takes_health_by_hit_group_so_a_hit_bot_can_live_on_wounded() -> None:
+def test_a_round_takes_health_by_hit_group_so_a_hit_bot_can_live_on_wounded() -> None:
     # Without armour a chest round kills, so enough rounds that some first land on a limb.
-    env = Level2Env(_sim(), replace(GUNS, rounds=32), 3)
+    env = Level2Env(_sim(), replace(CONFIG, rounds=32), 3)
     wounded = np.zeros(np.shape(env.batch.state["health"]), bool)
     for _ in range(300):
         env.tick()
@@ -596,7 +601,7 @@ WEAPON_ARMOUR = {
 
 
 def _armour_env(seed: int = 3, **changes: Any) -> Level2Env:
-    config = replace(GUNS, rounds=12, attackers=6, defenders=6, armour_classes=True, **changes)
+    config = replace(CONFIG, rounds=12, attackers=6, defenders=6, armour_classes=True, **changes)
     return Level2Env(_sim(), config, seed)
 
 
@@ -621,14 +626,9 @@ def test_the_armour_draw_follows_the_seed_and_the_switch() -> None:
     assert first is not None
     assert again is not None
     assert first.tobytes() == again.tobytes()
-    off = Level2Env(_sim(), replace(GUNS, rounds=12, attackers=6, defenders=6), 5)
+    off = Level2Env(_sim(), replace(CONFIG, rounds=12, attackers=6, defenders=6), 5)
     assert off.armour_class is None
     assert off._armour == [0] * len(off.weapons)
-
-
-def test_armour_classes_need_the_guns_they_scale() -> None:
-    with pytest.raises(Level2EnvError, match="armour_classes needs guns"):
-        replace(CONFIG, armour_classes=True)
 
 
 def test_the_armour_the_engagement_plays_follows_the_drawn_class() -> None:
@@ -646,22 +646,13 @@ def test_the_armour_the_engagement_plays_follows_the_drawn_class() -> None:
     assert none.size == 0 or (none == 1.0).all()
 
 
-def test_without_the_guns_switch_every_bot_plays_the_generic_rifle_as_before() -> None:
+def test_every_level_2_bot_fires_bullets_that_hit_by_hit_group() -> None:
     env = Level2Env(_sim(), CONFIG, 3)
     engagement = env.batch.hooks[env._engage]
     assert isinstance(engagement, JaxEngagement)
-    assert engagement.guns is None
-    assert not engagement.team_kill_credit
-    for _ in range(120):
-        env.tick()
-    digest = hashlib.sha256(np.round(env.batch.positions, 3).tobytes() + repr(env.outcomes()).encode()).hexdigest()
-    # Worked out with every bot moving through the motor, and the environment otherwise as before guns existed.
-    assert digest == "ecf2811f635e246c60ca24da69826fc26ba98c857b4580099ae51ea3da832efe"
-
-
-def test_the_kit_blocks_need_the_guns_they_describe() -> None:
-    with pytest.raises(Level2EnvError, match="kit_stats needs guns"):
-        replace(CONFIG, kit_stats=True)
+    assert engagement.guns is not None
+    assert engagement.team_kill_credit
+    assert engagement._bullets is not None
 
 
 def _expected_host(table: dict[str, Any], gun: Any) -> dict[str, float]:
@@ -685,7 +676,7 @@ def _expected_host(table: dict[str, Any], gun: Any) -> dict[str, float]:
 
 @pytest.mark.parametrize("side", ["attack", "defend"])
 def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_else(side: str) -> None:
-    config = replace(GUNS, kit_stats=True, learner=side)  # type: ignore[arg-type]
+    config = replace(CONFIG, kit_stats=True, learner=side)  # type: ignore[arg-type]
     env = Level2Env(_sim(), config, 3)
     table = weapon_stats.load()
     kit = np.asarray(env.observation(side).kit)  # type: ignore[arg-type]
@@ -712,37 +703,36 @@ def test_the_commanders_kit_columns_are_the_scaled_played_gun_rows_and_nothing_e
             host = dict(zip(weapon_stats.LAYOUT, block[1 : 1 + width].tolist(), strict=True))
             for name, value in host.items():
                 assert value == pytest.approx(want.get(name, 0.0), abs=1e-6), name
-    assert Level2Env(_sim(), GUNS, 3).observation().kit is None
+    assert Level2Env(_sim(), CONFIG, 3).observation().kit is None
 
 
 def test_the_kit_columns_follow_the_bot_to_the_network_token() -> None:
-    on = Level2Env(_sim(), replace(CONFIG, guns=True, kit_stats=True), 3).observation()
+    on = Level2Env(_sim(), replace(CONFIG, kit_stats=True), 3).observation()
     off = Level2Env(_sim(), CONFIG, 3).observation()
     assert features(on, 100.0)[0].shape[-1] == features(off, 100.0)[0].shape[-1] + weapon_stats.KIT_WIDTH
     assert features(off, 100.0)[0].shape[-1] == TOKEN
 
 
-def test_a_checkpoint_without_the_guns_or_the_kit_columns_reads_retrain() -> None:
+def test_a_checkpoint_without_the_kit_columns_reads_retrain() -> None:
     plain = fingerprint.level2_fingerprint(CONFIG)
-    guns = fingerprint.level2_fingerprint(GUNS)
-    kits = fingerprint.level2_fingerprint(replace(GUNS, kit_stats=True))
+    kits = fingerprint.level2_fingerprint(replace(CONFIG, kit_stats=True))
     assert "fire_cycle" in kits["layout"]["observation"]["kit_stats"]["played"]
-    assert fingerprint.compare(plain, guns) == fingerprint.Verdict("retrain", ("guns",))
-    assert fingerprint.compare(guns, kits) == fingerprint.Verdict("retrain", ("observation",))
+    assert fingerprint.compare(plain, kits) == fingerprint.Verdict("retrain", ("observation",))
     assert fingerprint.compare(kits, kits) == fingerprint.Verdict("ok")
 
 
-def test_a_new_gun_model_re_examines_a_checkpoint_only_with_guns_on(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_new_gun_model_re_examines_a_checkpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     from mapgen.sim import model_versions  # noqa: PLC0415
 
-    plain, guns = fingerprint.level2_fingerprint(CONFIG), fingerprint.level2_fingerprint(GUNS)
+    plain = fingerprint.level2_fingerprint(CONFIG)
     monkeypatch.setattr(model_versions, "GUN_VERSION", model_versions.GUN_VERSION + 1)
-    assert fingerprint.compare(guns, fingerprint.level2_fingerprint(GUNS)) == fingerprint.Verdict("reexamine", ("gun",))
-    assert fingerprint.compare(plain, fingerprint.level2_fingerprint(CONFIG)) == fingerprint.Verdict("ok")
+    assert fingerprint.compare(plain, fingerprint.level2_fingerprint(CONFIG)) == fingerprint.Verdict(
+        "reexamine", ("gun",)
+    )
 
 
 def test_a_checkpoint_trained_with_armour_reads_retrain_without_it() -> None:
-    plain = fingerprint.level2_fingerprint(GUNS)
-    worn = fingerprint.level2_fingerprint(replace(GUNS, armour_classes=True))
+    plain = fingerprint.level2_fingerprint(CONFIG)
+    worn = fingerprint.level2_fingerprint(replace(CONFIG, armour_classes=True))
     assert plain != worn
-    assert fingerprint.level2_fingerprint(GUNS) == plain
+    assert fingerprint.level2_fingerprint(CONFIG) == plain

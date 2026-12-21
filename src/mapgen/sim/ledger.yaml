@@ -828,16 +828,16 @@ rows:
     used_by: [level0]
     owner: "#50: signed as a model choice"
   - id: w30.kill_rate
-    rule: "Level 2 without `guns` kills by a chance per round. So does level 1 without a level 0 hook. The chance depends on distance, stance and weapon class. There is no hitbox and no health taken by a shot."
+    rule: "Level 1 without a level 0 hook kills by a chance per round. The chance depends on distance, stance and weapon class. There is no hitbox and no health taken by a shot. Level 2 always fires bullets."
     source: model_choice
     value: "rate = base x stance factors / (1 + (d / half distance)^2). Base rates rifle 0.9, smg 0.8, shotgun 1.2, sniper 0.6. Half distances 1200, 700, 350 and 3000 units. Reaction 0.3 s. All are for calibration to fit."
     implemented_at: [mapgen.sim.settings.EngagementParams, mapgen.sim.jaxmotor.landing_damage]
     engine_check: none
     parity_case: unguarded
-    used_by: [level1, level2]
+    used_by: [level1]
     owner: "#3928, #50: signed as a model choice"
   - id: w31.bullet_damage_model
-    rule: "With `bullet_damage` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group. Level 2 does with `guns` on."
+    rule: "With `bullet_damage` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group. Level 2 always does."
     source: model_choice
     value: "same hit-group map and damage function as level 0. Normal spread, no recoil punch, an optional heavy-tailed human aim error."
     implemented_at: [mapgen.sim.jaxbullets.BulletHits, mapgen.sim.jaxmotor.landing_damage]

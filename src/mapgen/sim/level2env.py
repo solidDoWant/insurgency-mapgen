@@ -301,29 +301,21 @@ class Level2Config:
     # The commander also sees the recent fire its bots perceived, per area (`CommanderObs.recent_fire`). Off
     # leaves the observation and every output as they were.
     recent_fire: bool = False
-    # Each bot plays a gun of its own (the attackers' slot weapons, the defenders' by their share of kills) with
-    # that gun's cycle, magazine and reloads, and its rounds hit by hit group and take health as level 0's do; a
-    # shot can hit a teammate. Off, every bot plays the same generic rifle.
-    guns: bool = False
     # The commander also reads the kit block of each of its bots (`CommanderObs.kit`, `mapgen.sim.weapon_stats`),
-    # with only the columns the simulator plays filled. Needs `guns`: a block must describe the gun that is played.
+    # with only the columns the simulator plays filled.
     kit_stats: bool = False
-    # The armour switch (needs `guns`): each bot wears an armour class drawn for each episode from the seed, among the
+    # The armour switch: each bot wears an armour class drawn for each episode from the seed, among the
     # stock classes whose primary is the bot's weapon (`weapon_armour_classes`). The class scales the damage the bot
     # takes and fills the armour of its `kit` report. Off, no bot wears armour.
     armour_classes: bool = False
     # Orders follow the level contract (`docs/design/level-contract.md`): a goal kind, an urgency and an optional
     # watch replace the posture, and the scripted level-1 stand-in plays them. Off leaves every output as it was.
-    # A stage with drops on plays them only with the contract and `guns`: a dropped item is a gun of the catalogue.
+    # A stage with drops on plays them only with the contract.
     contract: bool = False
 
     def __post_init__(self) -> None:
         if self.learner not in SIDES:
             raise Level2EnvError(f"learner must be one of {list(SIDES)}")
-        if self.kit_stats and not self.guns:
-            raise Level2EnvError("kit_stats needs guns: a kit block must describe a gun the simulator plays")
-        if self.armour_classes and not self.guns:
-            raise Level2EnvError("armour_classes needs guns: without them no bot takes damage by hit group")
         if self.stock_defenders and (self.learner != "attack" or self.opponent_commanded):
             raise Level2EnvError("stock defenders are an uncommanded opponent of the attack learner")
         if self.attackers < 1 or self.defenders < 1 or self.rounds < 1:
@@ -1080,14 +1072,15 @@ class Level2Env:
         self.explosives = replace(features.explosives, flash=features.flash)
         self._throws = self._throws_need(explosive_tables)
         self.policies = self._policies(len(agents))
-        # With `guns`, each bot plays its own: the attackers' slot weapons, the defenders' by their share of kills.
+        # Each bot plays a gun of its own (the attackers' slot weapons, the defenders' by their share of kills) with
+        # that gun's cycle, magazine and reloads; a shot can hit a teammate.
         self.weapons = [*attacker_weapons(config.attackers), *defender_weapons(config.defenders)]
-        guns = kit_guns(self.weapons) if config.guns else None
+        guns = kit_guns(self.weapons)
         self._kits = (
             weapon_stats.played_kit_vectors(
                 weapon_stats.load(), self.weapons, guns, bullet_damage=True, weapon_spread=False
             )
-            if config.kit_stats and guns is not None
+            if config.kit_stats
             else None
         )
         # R x A: the armour class (an index into `ARMOUR_CLASSES`) each bot wears in each episode.
@@ -1098,11 +1091,11 @@ class Level2Env:
             ["rifle"] * len(agents),
             reactions=[reaction_of(s) for s in self.episode.skill],
             guns=guns,
-            level0_guns=guns is not None,
-            # With guns, a round hits by hit group and takes health as level 0's do (`mapgen.sim.jaxbullets`).
-            bullet_weapons=self.weapons if config.guns else None,
-            team_kill_credit=config.guns,
-            drops=features.drops and config.contract and config.guns,
+            level0_guns=True,
+            # Every round is a bullet: it hits by hit group and takes health as level 0's do (`mapgen.sim.jaxbullets`).
+            bullet_weapons=self.weapons,
+            team_kill_credit=True,
+            drops=features.drops and config.contract,
             armour_rounds=None if self.armour_class is None else np.asarray(ARMOUR_FACTORS)[self.armour_class],
         )
         self.batch = JaxBatch(

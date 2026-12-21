@@ -342,8 +342,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
 
 
 def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
-    """The layout of a level-2 commander checkpoint trained with `config`: whether the bots play guns of their own,
-    the width of a bot's token and, with `kit_stats`, the kit layout and the columns the simulator plays, so a
+    """The layout of a level-2 commander checkpoint trained with `config`: the width of a bot's token and, with `kit_stats`, the kit layout and the columns the simulator plays, so a
     checkpoint without them reads `retrain`. With the saved `params`, it also records the token width the network
     really has."""
     from mapgen.sim import level2policy, weapon_stats  # noqa: PLC0415
@@ -351,14 +350,13 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     kit = (
         {
             "kit": weapon_stats.kit_fingerprint(weapon_stats.load()),
-            # The kit blocks need guns, and with guns the rounds hit by hit group, so the damage columns are played.
+            # Every bot plays its own gun and its rounds hit by hit group, so the damage columns are played.
             "played": list(weapon_stats.played_columns(bullet_damage=True, weapon_spread=False)),
         }
         if config.kit_stats
         else None
     )
     layout: dict[str, Any] = {
-        "guns": config.guns,
         "observation": {
             "token": level2policy.TOKEN + (weapon_stats.KIT_WIDTH if config.kit_stats else 0),
             "kit_stats": kit,
@@ -373,9 +371,9 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
         layout["armour_classes"] = True
     if params is not None:
         layout["input_width"] = _rows(_network(params), "Dense_1")
-    # With guns on, the bots fire the gun rows and their rounds hit by hit group, so a new gun or hit model means
-    # re-examining the checkpoint.
-    models = {"gun": mv.GUN_VERSION, "hit_model": mv.HIT_MODEL_VERSION} if config.guns else {}
+    # The bots fire the gun rows and their rounds hit by hit group, so a new gun or hit model means re-examining the
+    # checkpoint.
+    models = {"gun": mv.GUN_VERSION, "hit_model": mv.HIT_MODEL_VERSION}
     return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 
 
