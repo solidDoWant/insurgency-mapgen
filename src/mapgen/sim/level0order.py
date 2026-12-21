@@ -91,6 +91,9 @@ class Order(NamedTuple):
     # The fire mode asked (`mapgen.sim.jaxmotor.FIRE_AUTO`, `FIRE_SEMI`, `FIRE_BURST`; `FIRE_WEAPON` for the weapon's
     # own); None (no leaves): the weapon's own. The motor applies it to the gun; level 0's network has no output for it.
     fire_mode: Any = None
+    # The bot lies prone (it overrides `crouch`); None (no leaves): no prone asked. The motor applies it (speed, eye,
+    # turn limit, the time of the change); level 0's network has no output for it.
+    prone: Any = None
 
 
 class OrderContext(NamedTuple):
@@ -201,7 +204,7 @@ def gait_fields(order: Order) -> dict[str, Any]:
     """The intent fields the motor applies from the order and no network decides: the speed cap (NaN: the stance's
     default), the stance and the fire mode. The one function level 0's own environment and the level-1 hook both
     read, so a speed or a stance reaches the motor the same way in training and under level 1."""
-    return {"speed": order.speed, "crouch": order.crouch, "fire_mode": order.fire_mode}
+    return {"speed": order.speed, "crouch": order.crouch, "fire_mode": order.fire_mode, "prone": order.prone}
 
 
 def fire_flags(fire_mode: Any) -> tuple[Any, Any]:
