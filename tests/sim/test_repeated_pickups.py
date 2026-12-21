@@ -167,17 +167,16 @@ def test_the_exam_reports_the_pickup_orders_and_the_repeated_ones_only_for_a_sta
     assert _report(LEVEL1[1].stage) == {"not_measured": NO_DROPS}
 
 
-def test_a_level_2_stage_plays_drops_only_with_the_contract_and_guns() -> None:
+def test_a_level_2_stage_plays_drops_only_with_the_contract() -> None:
     def _drops_of(env: Level2Env) -> bool:
         return any(isinstance(h, JaxEngagement) and h.drops for h in env.batch.hooks)
 
-    def plays(*, contract: bool = False, guns: bool = False) -> bool:
-        config = Level2Config(stage=LEVEL2_STAGES[1], attackers=2, defenders=2, rounds=1, contract=contract, guns=guns)
+    def plays(*, contract: bool = False) -> bool:
+        config = Level2Config(stage=LEVEL2_STAGES[1], attackers=2, defenders=2, rounds=1, contract=contract)
         return _drops_of(Level2Env(_level2_sim(), config, 1))
 
-    assert plays(contract=True, guns=True)
-    assert not plays(contract=True)
-    assert not plays(guns=True)
+    assert plays(contract=True)
+    assert not plays()
 
 
 class _DeathAndSearch:

@@ -333,7 +333,7 @@ def _shot_in(env: Any, armour: str, yaw_degrees: float, distance: float) -> floa
     from mapgen.sim.armour import group_factor  # noqa: PLC0415
     from mapgen.sim.jaxbatch import JaxEngagement  # noqa: PLC0415
 
-    engagement = next(h for h in env.batch.hooks if isinstance(h, JaxEngagement))
+    engagement: Any = next(h for h in env.batch.hooks if isinstance(h, JaxEngagement))
     core = {name: leaf[0] for name, leaf in env.batch.state.items()}
     positions = np.asarray(core["positions"]).copy()
     positions[0] = FLOOR_START

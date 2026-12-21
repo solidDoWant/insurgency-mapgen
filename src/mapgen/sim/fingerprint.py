@@ -342,9 +342,9 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
 
 
 def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
-    """The layout of a level-2 commander checkpoint trained with `config`: the width of a bot's token and, with `kit_stats`, the kit layout and the columns the simulator plays, so a
-    checkpoint without them reads `retrain`. With the saved `params`, it also records the token width the network
-    really has."""
+    """The layout of a level-2 commander checkpoint trained with `config`: the width of a bot's token and, with
+    `kit_stats`, the kit layout and the columns the simulator plays, so a checkpoint without them reads `retrain`.
+    With the saved `params`, it also records the token width the network really has."""
     from mapgen.sim import level2policy, weapon_stats  # noqa: PLC0415
 
     kit = (
