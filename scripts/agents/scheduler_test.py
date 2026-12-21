@@ -854,6 +854,100 @@ class MasterRedTest(unittest.TestCase):
         self.assertTrue(any(k == "worker:1" and "planner" in why for k, why in plan.skipped))
 
 
+class LaneTest(unittest.TestCase):
+    LANE = "lane:l0"
+    CFG2 = s.deep_merge(CFG, {"lane_max_slots": 2})
+
+    def lane_issue(self, n, files="files:a", **kw):
+        return issue(n, labels=(self.LANE,) + ((files,) if files else ()), **kw)
+
+    def select(self, issues, free=4, cfg=None, state=None, prs=()):
+        cfg = cfg or self.CFG2
+        plan = plan_for(snap(issues, prs), state, cfg=cfg)
+        chosen, queue = s.select_jobs(plan, state or {"running": {}}, cfg, free, {}, NOW)
+        return plan, [j.key for j in chosen], dict((j.key, st) for j, st in queue)
+
+    def test_lane_jobs_sort_after_every_other_job_whatever_their_severity(self):
+        issues = [issue(1, labels=(self.LANE, "files:a", "severity:critical")), issue(2, milestone=MS2), issue(3)]
+        plan = plan_for(snap(issues), cfg=self.CFG2)
+        self.assertEqual(keys(plan), ["worker:3", "worker:1"])
+
+    def test_lane_merge_fixer_sorts_after_other_jobs(self):
+        sn = snap([self.lane_issue(1, status="status:in-review"), issue(2, status="status:in-review")],
+                  [pr(11, 1, mergeable="CONFLICTING"), pr(12, 2, mergeable="CONFLICTING")])
+        plan = plan_for(sn, cfg=self.CFG2)
+        fixers = [j for j in plan.jobs if j.role == "merge-fixer"]
+        self.assertEqual([j.pr for j in fixers], [12, 11])
+        self.assertEqual([j.lane for j in fixers], [False, True])
+
+    def test_lane_jobs_launch_only_after_the_other_job_is_placed_and_up_to_the_cap(self):
+        issues = [issue(1, labels=("files:z",)), self.lane_issue(2, "files:a"), self.lane_issue(3, "files:b"),
+                  self.lane_issue(4, "files:c")]
+        _, chosen, status = self.select(issues[:3])
+        self.assertEqual(chosen, ["worker:1"])
+        self.assertEqual(status["worker:2"], "waiting for simulator work")
+        # The non-lane job is already running: both lane jobs may launch, a third waits on the cap.
+        state = {"running": {"x": {"key": "worker:1", "claims": [], "locks": [], "tier": 5}}}
+        _, chosen, status = self.select(issues, state=state)
+        self.assertEqual(chosen, ["worker:2", "worker:3"])
+        self.assertEqual(status["worker:4"], "lane cap (2 slots)")
+
+    def test_non_lane_ready_job_without_a_free_slot_holds_lane_jobs_back(self):
+        issues = [issue(1), issue(2), self.lane_issue(3)]
+        _, chosen, status = self.select(issues, free=1)
+        self.assertEqual(chosen, ["worker:1"])
+        self.assertEqual(status["worker:3"], "waiting for simulator work")
+
+    def test_lane_cap_defaults_to_no_lane_jobs(self):
+        _, chosen, status = self.select([self.lane_issue(1)], cfg=CFG)
+        self.assertEqual(chosen, [])
+        self.assertEqual(status["worker:1"], "lane cap (0 slots)")
+
+    def test_running_lane_jobs_count_against_the_cap(self):
+        state = {"running": {"x": {"key": "worker:9", "claims": [], "locks": [], "tier": 5, "lane": True}}}
+        cfg = s.deep_merge(CFG, {"lane_max_slots": 1})
+        _, chosen, status = self.select([self.lane_issue(1)], cfg=cfg, state=state)
+        self.assertEqual(chosen, [])
+        self.assertEqual(status["worker:1"], "lane cap (1 slots)")
+
+    def test_lane_job_leaves_the_planners_slot_when_it_is_not_reserved(self):
+        cfg = s.deep_merge(self.CFG2, {"planner": {"reserved_slot": False}})
+        issues = [self.lane_issue(1), self.lane_issue(2, "files:b")]
+        _, chosen, status = self.select(issues, free=1, cfg=cfg)
+        self.assertEqual(chosen, [])
+        self.assertEqual(status["worker:1"], "no free slot outside the planner's")
+        _, chosen, _ = self.select(issues, free=2, cfg=cfg)
+        self.assertEqual(chosen, ["worker:1"])
+
+    def test_lane_job_waits_for_files_held_by_an_open_simulator_issue(self):
+        # Issue 5 is not running (blocked by an open issue); it still owns files:a. 6 is parked, 7 is in a later phase.
+        issues = [self.lane_issue(1, "files:a"), self.lane_issue(2, "files:b"), self.lane_issue(3, "files:c"),
+                  issue(5, labels=("files:a",), blocked_by=((99, "OPEN"),)),
+                  issue(6, labels=("files:b", "parked"), blocked_by=((99, "OPEN"),)), issue(7, labels=("files:c",), milestone=MS2)]
+        _, chosen, status = self.select(issues)
+        self.assertEqual(status["worker:1"], "file a reserved for simulator issue #5")
+        self.assertEqual(chosen, ["worker:2", "worker:3"])
+
+    def test_blocked_needs_human_and_epic_simulator_issues_still_hold_their_files(self):
+        issues = [self.lane_issue(1, "files:a"), self.lane_issue(2, "files:b"), self.lane_issue(3, "files:c"),
+                  issue(5, labels=("files:a",), status="status:blocked"),
+                  issue(6, labels=("files:b", "needs-human")), issue(7, labels=("files:c", "epic"))]
+        _, chosen, status = self.select(issues)
+        self.assertEqual(status["worker:1"], "file a reserved for simulator issue #5")
+        self.assertEqual(status["worker:2"], "file b reserved for simulator issue #6")
+        self.assertEqual(status["worker:3"], "file c reserved for simulator issue #7")
+        self.assertEqual(chosen, [])
+
+    def test_lane_issue_without_a_files_label_is_not_launched(self):
+        _, chosen, status = self.select([self.lane_issue(1, files=None)])
+        self.assertEqual(chosen, [])
+        self.assertEqual(status["worker:1"], "lane issue has no files: label")
+
+    def test_lane_issue_does_not_reserve_files_against_other_lane_issues(self):
+        _, chosen, _ = self.select([self.lane_issue(1, "files:a"), self.lane_issue(2, "files:a")])
+        self.assertEqual(chosen, ["worker:1"])
+
+
 class SelectTest(unittest.TestCase):
     def test_no_title_locks_by_default(self):
         self.assertEqual(set(CFG["locks"]), {"release"})
