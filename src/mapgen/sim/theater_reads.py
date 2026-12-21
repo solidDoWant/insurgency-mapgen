@@ -1,0 +1,167 @@
+"""Weapon and player values that the theater holds and the simulator reads: weight, bipod, optics, melee, range
+cut-off and hold-breath ("focus") rules.
+
+``python -m mapgen.sim.theater_reads <theater path> [<out>]`` reads a theater (``mapgen.build.theater``, with the
+``#base`` and ``import`` chains merged as the engine does) and rewrites `READS_FILE`. The file holds numbers,
+definition names and key paths only, never theater text (principle 1). Each value records the theater file name
+(its name only) and the key path it was read at. The output is sorted, so the same theater gives the same bytes.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any, Final
+
+from mapgen.analyze.output import dumps
+from mapgen.build import theater as theater_files
+from mapgen.build.theater import Node
+
+SCHEMA_VERSION: Final = 1
+READS_FILE: Final = Path(__file__).with_name("theater_reads.json")
+
+_BIPOD_KEYS: Final = ("bipod_length", "bipod_height", "bipod_yaw_limit", "bipod_pitch_min", "bipod_pitch_max")
+_WEAPON_SCALARS: Final = ("weapon_weight", "fire_cycle", "rounds_per_minute")
+_MELEE_KEYS: Final = ("MeleeRange", "MeleeDamage", "MeleeDamageBehindBonus", "MeleeWeaponIdleTime")
+_BIPOD_SWAY_KEYS: Final = (
+    "sway_radius_bipod_frac",
+    "sway_speed_bipod_frac",
+    "sway_radius_stand_frac",
+    "sway_radius_ironsight_frac",
+    "sway_speed_ironsight_frac",
+)
+_FOV_KEYS: Final = ("fov_wpn_scope", "fov_wpn_ironsight", "fov_wpn_focus")
+_OPTIC_KEYS: Final = ("optic_paralax_distance", "optic_reticle_size")
+_CURVES: Final = (
+    ("player_settings", "weight"),
+    ("player_settings", "speed", "AccelerationByWeight"),
+    ("player_settings", "speed", "DecelerationByWeight"),
+    ("player_settings", "speed", "FrictionByWeight"),
+    ("player_settings", "focus", "FocusTimeStamina"),
+    ("player_settings", "focus", "FocusCooldownStamina"),
+    ("player_settings", "focus", "FocusEffectivenessStamina"),
+)
+
+
+def _number(text: str | None) -> float | None:
+    try:
+        return None if text is None else float(text)
+    except ValueError:
+        return None
+
+
+def _cell(node: Node | None) -> dict[str, Any] | None:
+    """One value with its source, or None when the key is missing or not a number."""
+    if node is None or node.value is None:
+        return None
+    value = _number(node.value)
+    if value is None:
+        return None
+    return {"value": value, "source": f"{node.file}:{'/'.join(node.path[1:])}"}
+
+
+def _pick(block: Node | None, names: tuple[str, ...]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if block is None:
+        return out
+    for name in names:
+        cell = _cell(block.child(name))
+        if cell is not None:
+            out[name] = cell
+    return out
+
+
+def _weapon(definition: Node) -> dict[str, Any]:
+    row: dict[str, Any] = _pick(definition, _WEAPON_SCALARS)
+    cutoff = _cell((definition.child("ballistics") or Node("", None, [], "", ())).child("maxrange"))
+    if cutoff is not None:
+        row["maxrange"] = cutoff
+    melee = _pick(definition.child("melee"), _MELEE_KEYS)
+    if melee:
+        row["melee"] = melee
+    return row
+
+
+def _curve(node: Node | None) -> list[dict[str, Any]]:
+    points = []
+    for child in node.children if node is not None else []:
+        x, y = _number(child.name), _number(child.value)
+        if x is not None and y is not None:
+            points.append({"x": x, "y": y, "source": f"{child.file}:{'/'.join(child.path[1:])}"})
+    return sorted(points, key=lambda p: p["x"])
+
+
+def _walk(root: Node, path: tuple[str, ...]) -> Node | None:
+    node: Node | None = root
+    for part in path:
+        node = node.child(part) if node is not None else None
+    return node
+
+
+def document(theater: theater_files.Theater) -> dict[str, Any]:
+    root = theater.root
+    weapons = {
+        d.name: _weapon(d) for d in theater_files.resolve_imports(root.child("weapons") or Node("", None, [], "", ()))
+    }
+    weapons = {name: row for name, row in weapons.items() if row}
+    base = {
+        d.name: d
+        for d in theater_files.resolve_imports(root.child("weapons") or Node("", None, [], "", ()), include_base=True)
+    }
+    template = base.get("weapon_base")
+    upgrades = theater_files.resolve_imports(
+        root.child("weapon_upgrades") or Node("", None, [], "", ()), include_base=True
+    )
+    optics: dict[str, Any] = {}
+    bipods: dict[str, Any] = {}
+    for up in upgrades:
+        fov = up.child("optics_fov_override")
+        if up.leaf("upgrade_slot") == "optics" and fov is not None:
+            allowed = up.child("allowed_weapons")
+            row: dict[str, Any] = {
+                "fov": _pick(fov, _FOV_KEYS),
+                "allowed": sorted(c.value or "" for c in (allowed.children if allowed else [])),
+            }
+            row.update(_pick(up.child("optics"), _OPTIC_KEYS))
+            row["fov_overrides"] = sorted(c.name for c in fov.children if c.value is None)
+            optics[up.name] = row
+        if up.leaf("weapon_abilities") == "bipod" and up.child("allowed_weapons") is not None:
+            allowed = up.child("allowed_weapons")
+            assert allowed is not None
+            bipods[up.name] = {"allowed": sorted(c.value or "" for c in allowed.children)}
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "theater": Path(theater.entry).name,
+        "theater_sha256": theater.merged_sha256(),
+        "weapons": dict(sorted(weapons.items())),
+        "bipod": {
+            "template": _pick(template, _BIPOD_KEYS) if template else {},
+            "sway": _pick(_walk(template, ("sway",)) if template else None, _BIPOD_SWAY_KEYS),
+            "recoil_by_weight": _curve(_walk(template, ("recoil", "RecoilBipodFracByWeight")) if template else None),
+            "upgrades": dict(sorted(bipods.items())),
+        },
+        "optics": dict(sorted(optics.items())),
+        "player": {
+            "min_weight": _cell(_walk(root, ("player_settings", "weight", "min_weight"))),
+            "max_weight": _cell(_walk(root, ("player_settings", "weight", "max_weight"))),
+            "curves": {"/".join(p[1:]): _curve(_walk(root, p)) for p in _CURVES[1:]},
+        },
+    }
+
+
+def load() -> dict[str, Any]:
+    return json.loads(READS_FILE.read_text())  # type: ignore[no-any-return]
+
+
+def main(argv: list[str]) -> int:
+    if not 1 <= len(argv) <= 2:
+        print("usage: python -m mapgen.sim.theater_reads <theater path> [<out>]", file=sys.stderr)
+        return 2
+    out = Path(argv[1]) if len(argv) == 2 else READS_FILE
+    out.write_bytes(dumps(document(theater_files.load_path(Path(argv[0])))))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

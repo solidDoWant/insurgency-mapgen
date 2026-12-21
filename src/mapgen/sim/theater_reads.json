@@ -1,0 +1,3098 @@
+{
+  "bipod": {
+    "recoil_by_weight": [
+      {
+        "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilbipodfracbyweight/0",
+        "x": 0.0,
+        "y": 0.3
+      }
+    ],
+    "sway": {
+      "sway_radius_bipod_frac": {
+        "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/sway/sway_radius_bipod_frac",
+        "value": 0.25
+      },
+      "sway_radius_ironsight_frac": {
+        "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/sway/sway_radius_ironsight_frac",
+        "value": 0.5
+      },
+      "sway_radius_stand_frac": {
+        "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/sway/sway_radius_stand_frac",
+        "value": 1.0
+      },
+      "sway_speed_bipod_frac": {
+        "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/sway/sway_speed_bipod_frac",
+        "value": 0.5
+      },
+      "sway_speed_ironsight_frac": {
+        "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/sway/sway_speed_ironsight_frac",
+        "value": 0.5
+      }
+    },
+    "template": {
+      "bipod_height": {
+        "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/bipod_height",
+        "value": 10.0
+      },
+      "bipod_length": {
+        "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/bipod_length",
+        "value": 26.0
+      },
+      "bipod_pitch_max": {
+        "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/bipod_pitch_max",
+        "value": 35.0
+      },
+      "bipod_pitch_min": {
+        "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/bipod_pitch_min",
+        "value": -20.0
+      },
+      "bipod_yaw_limit": {
+        "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/bipod_yaw_limit",
+        "value": 45.0
+      }
+    },
+    "upgrades": {
+      "underbarrel_bipod": {
+        "allowed": [
+          "weapon_fal",
+          "weapon_g33",
+          "weapon_galil_sar",
+          "weapon_gol",
+          "weapon_hk417",
+          "weapon_kar98",
+          "weapon_l1a1",
+          "weapon_m107",
+          "weapon_m14",
+          "weapon_m16a4",
+          "weapon_m40a1",
+          "weapon_mosin",
+          "weapon_remingtonmsr",
+          "weapon_scar",
+          "weapon_sks",
+          "weapon_sr25",
+          "weapon_stg44",
+          "weapon_svd"
+        ]
+      },
+      "underbarrel_bipodbar": {
+        "allowed": [
+          "weapon_m1918bar"
+        ]
+      }
+    }
+  },
+  "optics": {
+    "optic_2xaimpoint": {
+      "allowed": [
+        "weapon_acr",
+        "weapon_ak12u",
+        "weapon_ak74",
+        "weapon_akm",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_beretta93r",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_colt9mm",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_fal",
+        "weapon_famas",
+        "weapon_g33",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_honeybadger",
+        "weapon_kar98",
+        "weapon_krissvector",
+        "weapon_ksg",
+        "weapon_l1a1",
+        "weapon_l85a2",
+        "weapon_m1014",
+        "weapon_m107",
+        "weapon_m14",
+        "weapon_m16a1",
+        "weapon_m16a4",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m40a1",
+        "weapon_m4a1",
+        "weapon_m4a1sopmod",
+        "weapon_m500",
+        "weapon_m590",
+        "weapon_m60",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk18_m0",
+        "weapon_mk46",
+        "weapon_mosin",
+        "weapon_mp40",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_nova",
+        "weapon_ots33",
+        "weapon_p90",
+        "weapon_pecheneg",
+        "weapon_remingtonmsr",
+        "weapon_rpk",
+        "weapon_sandstorm_m110",
+        "weapon_sandstorm_sig_mcx",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sig553",
+        "weapon_sks",
+        "weapon_spas12",
+        "weapon_spectre",
+        "weapon_sr25",
+        "weapon_sterling",
+        "weapon_steyraug",
+        "weapon_stg44",
+        "weapon_svd",
+        "weapon_toz",
+        "weapon_ump45",
+        "weapon_uzi"
+      ],
+      "fov": {
+        "fov_wpn_focus": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_2xaimpoint/optics_fov_override/fov_wpn_focus",
+          "value": 39.0
+        },
+        "fov_wpn_ironsight": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_2xaimpoint/optics_fov_override/fov_wpn_ironsight",
+          "value": 39.0
+        },
+        "fov_wpn_scope": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_2xaimpoint/optics_fov_override/fov_wpn_scope",
+          "value": 16.0
+        }
+      },
+      "fov_overrides": [
+        "weapon_acr",
+        "weapon_ak12u",
+        "weapon_ak74",
+        "weapon_akm",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_beretta93r",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_colt9mm",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_fal",
+        "weapon_famas",
+        "weapon_g33",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_honeybadger",
+        "weapon_kar98",
+        "weapon_krissvector",
+        "weapon_ksg",
+        "weapon_l1a1",
+        "weapon_l85a2",
+        "weapon_m107",
+        "weapon_m14",
+        "weapon_m16a1",
+        "weapon_m16a4",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m40a1",
+        "weapon_m4a1",
+        "weapon_m4a1sopmod",
+        "weapon_m500",
+        "weapon_m590",
+        "weapon_m60",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk18_m0",
+        "weapon_mk46",
+        "weapon_mosin",
+        "weapon_mp40",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_nova",
+        "weapon_ots33",
+        "weapon_p90",
+        "weapon_pecheneg",
+        "weapon_remingtonmsr",
+        "weapon_rpk",
+        "weapon_sandstorm_m110",
+        "weapon_sandstorm_sig_mcx",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sig553",
+        "weapon_sks",
+        "weapon_spas12",
+        "weapon_spectre",
+        "weapon_sr25",
+        "weapon_sterling",
+        "weapon_steyraug",
+        "weapon_stg44",
+        "weapon_svd",
+        "weapon_toz",
+        "weapon_ump45",
+        "weapon_uzi"
+      ]
+    },
+    "optic_acog": {
+      "allowed": [
+        "weapon_acr",
+        "weapon_ak12u",
+        "weapon_ak74",
+        "weapon_akm",
+        "weapon_asval",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_colt9mm",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_fal",
+        "weapon_famas",
+        "weapon_g33",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_honeybadger",
+        "weapon_kar98",
+        "weapon_l1a1",
+        "weapon_m107",
+        "weapon_m14",
+        "weapon_m16a1",
+        "weapon_m16a4",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m40a1",
+        "weapon_m4a1",
+        "weapon_m4a1sopmod",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk18_m0",
+        "weapon_mosin",
+        "weapon_remingtonmsr",
+        "weapon_sandstorm_m110",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sig553",
+        "weapon_sks",
+        "weapon_sr25",
+        "weapon_steyraug",
+        "weapon_stg44",
+        "weapon_svd"
+      ],
+      "fov": {
+        "fov_wpn_focus": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_acog/optics_fov_override/fov_wpn_focus",
+          "value": 64.0
+        },
+        "fov_wpn_ironsight": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_acog/optics_fov_override/fov_wpn_ironsight",
+          "value": 56.0
+        },
+        "fov_wpn_scope": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_acog/optics_fov_override/fov_wpn_scope",
+          "value": 14.0
+        }
+      },
+      "fov_overrides": [
+        "weapon_acr",
+        "weapon_ak12u",
+        "weapon_ak74",
+        "weapon_akm",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_beretta93r",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_colt9mm",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_fal",
+        "weapon_famas",
+        "weapon_g33",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_honeybadger",
+        "weapon_kar98",
+        "weapon_krissvector",
+        "weapon_l1a1",
+        "weapon_m107",
+        "weapon_m14",
+        "weapon_m16a1",
+        "weapon_m16a4",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m40a1",
+        "weapon_m4a1",
+        "weapon_m4a1sopmod",
+        "weapon_m60",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk18_m0",
+        "weapon_mk46",
+        "weapon_mosin",
+        "weapon_mp40",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_ots33",
+        "weapon_p90",
+        "weapon_pecheneg",
+        "weapon_remingtonmsr",
+        "weapon_rpk",
+        "weapon_sandstorm_m110",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sig553",
+        "weapon_sks",
+        "weapon_spectre",
+        "weapon_sr25",
+        "weapon_sterling",
+        "weapon_steyraug",
+        "weapon_stg44",
+        "weapon_svd",
+        "weapon_ump45",
+        "weapon_uzi"
+      ]
+    },
+    "optic_aimpoint": {
+      "allowed": [
+        "weapon_acr",
+        "weapon_ak12u",
+        "weapon_ak74",
+        "weapon_akm",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_beretta93r",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_colt9mm",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_fal",
+        "weapon_famas",
+        "weapon_g33",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_honeybadger",
+        "weapon_kar98",
+        "weapon_krissvector",
+        "weapon_ksg",
+        "weapon_l1a1",
+        "weapon_l85a2",
+        "weapon_m1014",
+        "weapon_m107",
+        "weapon_m14",
+        "weapon_m16a1",
+        "weapon_m16a4",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m40a1",
+        "weapon_m4a1",
+        "weapon_m4a1sopmod",
+        "weapon_m500",
+        "weapon_m590",
+        "weapon_m60",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk18_m0",
+        "weapon_mk46",
+        "weapon_mosin",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_nova",
+        "weapon_ots33",
+        "weapon_p90",
+        "weapon_pecheneg",
+        "weapon_remingtonmsr",
+        "weapon_rpk",
+        "weapon_sandstorm_m110",
+        "weapon_sandstorm_sig_mcx",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sig553",
+        "weapon_sks",
+        "weapon_spas12",
+        "weapon_spectre",
+        "weapon_sr25",
+        "weapon_sterling",
+        "weapon_steyraug",
+        "weapon_stg44",
+        "weapon_svd",
+        "weapon_toz",
+        "weapon_ump45",
+        "weapon_uzi"
+      ],
+      "fov": {
+        "fov_wpn_focus": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_aimpoint/optics_fov_override/fov_wpn_focus",
+          "value": 60.0
+        },
+        "fov_wpn_ironsight": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_aimpoint/optics_fov_override/fov_wpn_ironsight",
+          "value": 52.0
+        }
+      },
+      "fov_overrides": [
+        "weapon_acr",
+        "weapon_ak12u",
+        "weapon_ak74",
+        "weapon_akm",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_beretta93r",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_colt9mm",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_famas",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_honeybadger",
+        "weapon_krissvector",
+        "weapon_ksg",
+        "weapon_m107",
+        "weapon_m14",
+        "weapon_m16a1",
+        "weapon_m16a4",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m40a1",
+        "weapon_m4a1",
+        "weapon_m4a1sopmod",
+        "weapon_m500",
+        "weapon_m590",
+        "weapon_m60",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk18_m0",
+        "weapon_mk46",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_nova",
+        "weapon_ots33",
+        "weapon_p90",
+        "weapon_pecheneg",
+        "weapon_remingtonmsr",
+        "weapon_rpk",
+        "weapon_sandstorm_m110",
+        "weapon_sandstorm_sig_mcx",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sig553",
+        "weapon_sks",
+        "weapon_spas12",
+        "weapon_spectre",
+        "weapon_sr25",
+        "weapon_sterling",
+        "weapon_steyraug",
+        "weapon_svd",
+        "weapon_ump45"
+      ],
+      "optic_paralax_distance": {
+        "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_aimpoint/optics/optic_paralax_distance",
+        "value": 5.0
+      },
+      "optic_reticle_size": {
+        "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_aimpoint/optics/optic_reticle_size",
+        "value": 0.05
+      }
+    },
+    "optic_elcan": {
+      "allowed": [
+        "weapon_acr",
+        "weapon_ak12u",
+        "weapon_ak74",
+        "weapon_akm",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_beretta93r",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_colt9mm",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_fal",
+        "weapon_famas",
+        "weapon_g33",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_honeybadger",
+        "weapon_kar98",
+        "weapon_krissvector",
+        "weapon_ksg",
+        "weapon_l1a1",
+        "weapon_l85a2",
+        "weapon_m1014",
+        "weapon_m107",
+        "weapon_m14",
+        "weapon_m16a1",
+        "weapon_m16a4",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m40a1",
+        "weapon_m4a1",
+        "weapon_m4a1sopmod",
+        "weapon_m60",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk18_m0",
+        "weapon_mk46",
+        "weapon_mosin",
+        "weapon_mp40",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_ots33",
+        "weapon_p90",
+        "weapon_pecheneg",
+        "weapon_remingtonmsr",
+        "weapon_rpk",
+        "weapon_sandstorm_m110",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sig553",
+        "weapon_sks",
+        "weapon_spectre",
+        "weapon_sr25",
+        "weapon_sterling",
+        "weapon_steyraug",
+        "weapon_stg44",
+        "weapon_svd",
+        "weapon_ump45",
+        "weapon_uzi"
+      ],
+      "fov": {
+        "fov_wpn_focus": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_elcan/optics_fov_override/fov_wpn_focus",
+          "value": 64.0
+        },
+        "fov_wpn_ironsight": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_elcan/optics_fov_override/fov_wpn_ironsight",
+          "value": 56.0
+        },
+        "fov_wpn_scope": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_elcan/optics_fov_override/fov_wpn_scope",
+          "value": 14.0
+        }
+      },
+      "fov_overrides": [
+        "weapon_acr",
+        "weapon_ak12u",
+        "weapon_ak74",
+        "weapon_akm",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_beretta93r",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_colt9mm",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_fal",
+        "weapon_famas",
+        "weapon_g33",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_honeybadger",
+        "weapon_kar98",
+        "weapon_krissvector",
+        "weapon_l1a1",
+        "weapon_m107",
+        "weapon_m14",
+        "weapon_m16a1",
+        "weapon_m16a4",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m40a1",
+        "weapon_m4a1",
+        "weapon_m4a1sopmod",
+        "weapon_m60",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk18_m0",
+        "weapon_mk46",
+        "weapon_mosin",
+        "weapon_mp40",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_ots33",
+        "weapon_p90",
+        "weapon_pecheneg",
+        "weapon_remingtonmsr",
+        "weapon_rpk",
+        "weapon_sandstorm_m110",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sig553",
+        "weapon_sks",
+        "weapon_spectre",
+        "weapon_sr25",
+        "weapon_sterling",
+        "weapon_steyraug",
+        "weapon_stg44",
+        "weapon_svd",
+        "weapon_ump45",
+        "weapon_uzi"
+      ]
+    },
+    "optic_eotech": {
+      "allowed": [
+        "weapon_acr",
+        "weapon_ak12u",
+        "weapon_ak74",
+        "weapon_akm",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_beretta93r",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_colt9mm",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_fal",
+        "weapon_famas",
+        "weapon_g33",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_honeybadger",
+        "weapon_kar98",
+        "weapon_krissvector",
+        "weapon_ksg",
+        "weapon_l1a1",
+        "weapon_l85a2",
+        "weapon_m1014",
+        "weapon_m107",
+        "weapon_m14",
+        "weapon_m16a1",
+        "weapon_m16a4",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m40a1",
+        "weapon_m4a1",
+        "weapon_m4a1sopmod",
+        "weapon_m500",
+        "weapon_m590",
+        "weapon_m60",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk18_m0",
+        "weapon_mk46",
+        "weapon_mosin",
+        "weapon_mp40",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_nova",
+        "weapon_ots33",
+        "weapon_p90",
+        "weapon_pecheneg",
+        "weapon_remingtonmsr",
+        "weapon_rpk",
+        "weapon_sandstorm_m110",
+        "weapon_sandstorm_sig_mcx",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sig553",
+        "weapon_sks",
+        "weapon_spas12",
+        "weapon_spectre",
+        "weapon_sr25",
+        "weapon_sterling",
+        "weapon_steyraug",
+        "weapon_stg44",
+        "weapon_svd",
+        "weapon_toz",
+        "weapon_ump45",
+        "weapon_uzi"
+      ],
+      "fov": {
+        "fov_wpn_focus": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_eotech/optics_fov_override/fov_wpn_focus",
+          "value": 79.0
+        },
+        "fov_wpn_ironsight": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_eotech/optics_fov_override/fov_wpn_ironsight",
+          "value": 68.0
+        }
+      },
+      "fov_overrides": [
+        "weapon_acr",
+        "weapon_ak12u",
+        "weapon_ak74",
+        "weapon_akm",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_beretta93r",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_colt9mm",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_fal",
+        "weapon_famas",
+        "weapon_g33",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_honeybadger",
+        "weapon_kar98",
+        "weapon_krissvector",
+        "weapon_ksg",
+        "weapon_l1a1",
+        "weapon_m107",
+        "weapon_m14",
+        "weapon_m16a1",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m40a1",
+        "weapon_m500",
+        "weapon_m590",
+        "weapon_m60",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk18_m0",
+        "weapon_mk46",
+        "weapon_mosin",
+        "weapon_mp40",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_nova",
+        "weapon_ots33",
+        "weapon_p90",
+        "weapon_pecheneg",
+        "weapon_remingtonmsr",
+        "weapon_rpk",
+        "weapon_sandstorm_m110",
+        "weapon_scarl",
+        "weapon_sig553",
+        "weapon_sks",
+        "weapon_spas12",
+        "weapon_spectre",
+        "weapon_sr25",
+        "weapon_sterling",
+        "weapon_steyraug",
+        "weapon_stg44",
+        "weapon_svd",
+        "weapon_toz",
+        "weapon_ump45",
+        "weapon_uzi"
+      ],
+      "optic_paralax_distance": {
+        "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_eotech/optics/optic_paralax_distance",
+        "value": 7.0
+      },
+      "optic_reticle_size": {
+        "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_eotech/optics/optic_reticle_size",
+        "value": 0.28
+      }
+    },
+    "optic_hcog": {
+      "allowed": [
+        "weapon_colt9mm"
+      ],
+      "fov": {},
+      "fov_overrides": [
+        "weapon_colt9mm"
+      ],
+      "optic_paralax_distance": {
+        "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_hcog/optics/optic_paralax_distance",
+        "value": 7.0
+      },
+      "optic_reticle_size": {
+        "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_hcog/optics/optic_reticle_size",
+        "value": 0.28
+      }
+    },
+    "optic_kobra": {
+      "allowed": [
+        "weapon_acr",
+        "weapon_ak12u",
+        "weapon_ak74",
+        "weapon_akm",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_beretta93r",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_colt9mm",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_fal",
+        "weapon_famas",
+        "weapon_g33",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_honeybadger",
+        "weapon_kar98",
+        "weapon_krissvector",
+        "weapon_ksg",
+        "weapon_l1a1",
+        "weapon_l85a2",
+        "weapon_m1014",
+        "weapon_m107",
+        "weapon_m14",
+        "weapon_m16a1",
+        "weapon_m16a4",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m40a1",
+        "weapon_m4a1",
+        "weapon_m4a1sopmod",
+        "weapon_m500",
+        "weapon_m590",
+        "weapon_m60",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk18_m0",
+        "weapon_mk46",
+        "weapon_mosin",
+        "weapon_mp40",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_nova",
+        "weapon_ots33",
+        "weapon_p90",
+        "weapon_pecheneg",
+        "weapon_remingtonmsr",
+        "weapon_rpk",
+        "weapon_sandstorm_m110",
+        "weapon_sandstorm_sig_mcx",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sig553",
+        "weapon_sks",
+        "weapon_spas12",
+        "weapon_spectre",
+        "weapon_sr25",
+        "weapon_sterling",
+        "weapon_steyraug",
+        "weapon_stg44",
+        "weapon_svd",
+        "weapon_toz",
+        "weapon_ump45",
+        "weapon_uzi"
+      ],
+      "fov": {
+        "fov_wpn_focus": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_kobra/optics_fov_override/fov_wpn_focus",
+          "value": 68.0
+        },
+        "fov_wpn_ironsight": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_kobra/optics_fov_override/fov_wpn_ironsight",
+          "value": 58.0
+        }
+      },
+      "fov_overrides": [
+        "weapon_acr",
+        "weapon_ak12u",
+        "weapon_akm",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_beretta93r",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_colt9mm",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_fal",
+        "weapon_famas",
+        "weapon_g33",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_honeybadger",
+        "weapon_kar98",
+        "weapon_krissvector",
+        "weapon_ksg",
+        "weapon_l1a1",
+        "weapon_m107",
+        "weapon_m14",
+        "weapon_m16a1",
+        "weapon_m16a4",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m40a1",
+        "weapon_m4a1",
+        "weapon_m4a1sopmod",
+        "weapon_m500",
+        "weapon_m590",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk18_m0",
+        "weapon_mosin",
+        "weapon_mp40",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_nova",
+        "weapon_ots33",
+        "weapon_p90",
+        "weapon_remingtonmsr",
+        "weapon_rpk",
+        "weapon_sandstorm_m110",
+        "weapon_sandstorm_sig_mcx",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sks",
+        "weapon_spas12",
+        "weapon_spectre",
+        "weapon_sr25",
+        "weapon_sterling",
+        "weapon_steyraug",
+        "weapon_stg44",
+        "weapon_svd",
+        "weapon_toz",
+        "weapon_ump45"
+      ],
+      "optic_paralax_distance": {
+        "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_kobra/optics/optic_paralax_distance",
+        "value": 4.0
+      },
+      "optic_reticle_size": {
+        "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_kobra/optics/optic_reticle_size",
+        "value": 0.15
+      }
+    },
+    "optic_pks07": {
+      "allowed": [
+        "weapon_svd"
+      ],
+      "fov": {
+        "fov_wpn_focus": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_pks07/optics_fov_override/fov_wpn_focus",
+          "value": 43.0
+        },
+        "fov_wpn_ironsight": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_pks07/optics_fov_override/fov_wpn_ironsight",
+          "value": 37.0
+        },
+        "fov_wpn_scope": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_pks07/optics_fov_override/fov_wpn_scope",
+          "value": 10.0
+        }
+      },
+      "fov_overrides": [
+        "weapon_svd"
+      ]
+    },
+    "optic_po4x24": {
+      "allowed": [
+        "weapon_ak74",
+        "weapon_akm",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_fal",
+        "weapon_famas",
+        "weapon_g33",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_honeybadger",
+        "weapon_kar98",
+        "weapon_krissvector",
+        "weapon_l1a1",
+        "weapon_m16a1",
+        "weapon_m16a4",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m40a1",
+        "weapon_m60",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk46",
+        "weapon_mosin",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_p90",
+        "weapon_pecheneg",
+        "weapon_remingtonmsr",
+        "weapon_rpk",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sig553",
+        "weapon_sks",
+        "weapon_spectre",
+        "weapon_steyraug",
+        "weapon_stg44",
+        "weapon_svd",
+        "weapon_ump45"
+      ],
+      "fov": {
+        "fov_wpn_focus": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_po4x24/optics_fov_override/fov_wpn_focus",
+          "value": 39.0
+        },
+        "fov_wpn_ironsight": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_po4x24/optics_fov_override/fov_wpn_ironsight",
+          "value": 39.0
+        },
+        "fov_wpn_scope": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_po4x24/optics_fov_override/fov_wpn_scope",
+          "value": 12.0
+        }
+      },
+      "fov_overrides": [
+        "weapon_ak74",
+        "weapon_akm",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_beretta93r",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_colt9mm",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_fal",
+        "weapon_famas",
+        "weapon_g33",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_honeybadger",
+        "weapon_kar98",
+        "weapon_krissvector",
+        "weapon_l1a1",
+        "weapon_m16a1",
+        "weapon_m16a4",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m40a1",
+        "weapon_m60",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk18_m0",
+        "weapon_mk46",
+        "weapon_mosin",
+        "weapon_mp40",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_ots33",
+        "weapon_p90",
+        "weapon_pecheneg",
+        "weapon_remingtonmsr",
+        "weapon_rpk",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sig553",
+        "weapon_sks",
+        "weapon_spectre",
+        "weapon_sterling",
+        "weapon_steyraug",
+        "weapon_stg44",
+        "weapon_svd",
+        "weapon_ump45"
+      ]
+    },
+    "optic_scope_4x": {
+      "allowed": [
+        "weapon_enfield",
+        "weapon_m1garand"
+      ],
+      "fov": {
+        "fov_wpn_focus": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_scope_4x/optics_fov_override/fov_wpn_focus",
+          "value": 43.0
+        },
+        "fov_wpn_ironsight": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_scope_4x/optics_fov_override/fov_wpn_ironsight",
+          "value": 37.0
+        },
+        "fov_wpn_scope": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_scope_4x/optics_fov_override/fov_wpn_scope",
+          "value": 15.0
+        }
+      },
+      "fov_overrides": [
+        "weapon_enfield",
+        "weapon_m1garand"
+      ]
+    },
+    "optic_scope_7x": {
+      "allowed": [
+        "weapon_fal",
+        "weapon_g33",
+        "weapon_kar98",
+        "weapon_mosin",
+        "weapon_sks",
+        "weapon_stg44"
+      ],
+      "fov": {
+        "fov_wpn_focus": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_scope_7x/optics_fov_override/fov_wpn_focus",
+          "value": 43.0
+        },
+        "fov_wpn_ironsight": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_scope_7x/optics_fov_override/fov_wpn_ironsight",
+          "value": 37.0
+        },
+        "fov_wpn_scope": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_scope_7x/optics_fov_override/fov_wpn_scope",
+          "value": 10.0
+        }
+      },
+      "fov_overrides": [
+        "weapon_fal",
+        "weapon_g33",
+        "weapon_kar98",
+        "weapon_l1a1",
+        "weapon_mosin",
+        "weapon_sks",
+        "weapon_stg44",
+        "weapon_svd"
+      ]
+    },
+    "optic_scope_mk4": {
+      "allowed": [
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_m107",
+        "weapon_m14",
+        "weapon_m16a4",
+        "weapon_m40a1",
+        "weapon_m4a1",
+        "weapon_m4a1sopmod",
+        "weapon_mk18",
+        "weapon_remingtonmsr",
+        "weapon_sandstorm_m110",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sr25"
+      ],
+      "fov": {
+        "fov_wpn_focus": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_scope_mk4/optics_fov_override/fov_wpn_focus",
+          "value": 50.0
+        },
+        "fov_wpn_ironsight": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_scope_mk4/optics_fov_override/fov_wpn_ironsight",
+          "value": 46.0
+        },
+        "fov_wpn_scope": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_scope_mk4/optics_fov_override/fov_wpn_scope",
+          "value": 10.0
+        }
+      },
+      "fov_overrides": [
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_m107",
+        "weapon_m14",
+        "weapon_m16a4",
+        "weapon_m40a1",
+        "weapon_m4a1",
+        "weapon_m4a1sopmod",
+        "weapon_mk18",
+        "weapon_remingtonmsr",
+        "weapon_sandstorm_m110",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sr25"
+      ]
+    },
+    "optic_susat": {
+      "allowed": [
+        "weapon_l85a2"
+      ],
+      "fov": {
+        "fov_wpn_focus": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_susat/optics_fov_override/fov_wpn_focus",
+          "value": 64.0
+        },
+        "fov_wpn_ironsight": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_susat/optics_fov_override/fov_wpn_ironsight",
+          "value": 56.0
+        },
+        "fov_wpn_scope": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_susat/optics_fov_override/fov_wpn_scope",
+          "value": 14.0
+        }
+      },
+      "fov_overrides": []
+    },
+    "optic_xps": {
+      "allowed": [
+        "weapon_ak12u",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_beretta93r",
+        "weapon_colt9mm",
+        "weapon_krissvector",
+        "weapon_ksg",
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m500",
+        "weapon_m590",
+        "weapon_m60",
+        "weapon_mk46",
+        "weapon_mp40",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_nova",
+        "weapon_ots33",
+        "weapon_p90",
+        "weapon_pecheneg",
+        "weapon_rpk",
+        "weapon_spas12",
+        "weapon_spectre",
+        "weapon_sterling",
+        "weapon_toz",
+        "weapon_ump45",
+        "weapon_uzi"
+      ],
+      "fov": {
+        "fov_wpn_focus": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_xps/optics_fov_override/fov_wpn_focus",
+          "value": 39.0
+        },
+        "fov_wpn_ironsight": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_xps/optics_fov_override/fov_wpn_ironsight",
+          "value": 39.0
+        },
+        "fov_wpn_scope": {
+          "source": "theater_tug_39_default_weapon_upgrades.theater:weapon_upgrades/optic_xps/optics_fov_override/fov_wpn_scope",
+          "value": 16.0
+        }
+      },
+      "fov_overrides": [
+        "weapon_acr",
+        "weapon_ak12u",
+        "weapon_ak74",
+        "weapon_akm",
+        "weapon_aks74u",
+        "weapon_asval",
+        "weapon_beretta93r",
+        "weapon_car15",
+        "weapon_cm901",
+        "weapon_colt9mm",
+        "weapon_dragunovsvu",
+        "weapon_f2000",
+        "weapon_fal",
+        "weapon_famas",
+        "weapon_g33",
+        "weapon_g36c",
+        "weapon_galil_sar",
+        "weapon_gol",
+        "weapon_hk417",
+        "weapon_honeybadger",
+        "weapon_kar98",
+        "weapon_krissvector",
+        "weapon_ksg",
+        "weapon_l1a1",
+        "weapon_m14",
+        "weapon_m16a1",
+        "weapon_m16a4",
+        "weapon_m1a1",
+        "weapon_m1asocom16",
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m40a1",
+        "weapon_m4a1",
+        "weapon_m4a1sopmod",
+        "weapon_m500",
+        "weapon_m590",
+        "weapon_m60",
+        "weapon_mini14",
+        "weapon_mk18",
+        "weapon_mk46",
+        "weapon_mosin",
+        "weapon_mp40",
+        "weapon_mp5",
+        "weapon_mp5a4",
+        "weapon_mp7",
+        "weapon_nova",
+        "weapon_ots33",
+        "weapon_p90",
+        "weapon_pecheneg",
+        "weapon_remingtonmsr",
+        "weapon_rpk",
+        "weapon_scar",
+        "weapon_scarl",
+        "weapon_sig553",
+        "weapon_sks",
+        "weapon_spas12",
+        "weapon_spectre",
+        "weapon_sr25",
+        "weapon_sterling",
+        "weapon_stg44",
+        "weapon_svd",
+        "weapon_toz",
+        "weapon_ump45",
+        "weapon_uzi"
+      ]
+    }
+  },
+  "player": {
+    "curves": {
+      "focus/FocusCooldownStamina": [
+        {
+          "source": "theater_tug_39_base_player.theater:player_settings/focus/focuscooldownstamina/0",
+          "x": 0.0,
+          "y": 2.5
+        },
+        {
+          "source": "theater_tug_39_base_player.theater:player_settings/focus/focuscooldownstamina/100",
+          "x": 100.0,
+          "y": 1.5
+        }
+      ],
+      "focus/FocusEffectivenessStamina": [
+        {
+          "source": "theater_tug_39_base_player.theater:player_settings/focus/focuseffectivenessstamina/0",
+          "x": 0.0,
+          "y": 0.3
+        },
+        {
+          "source": "theater_tug_39_base_player.theater:player_settings/focus/focuseffectivenessstamina/50",
+          "x": 50.0,
+          "y": 0.5
+        },
+        {
+          "source": "theater_tug_39_base_player.theater:player_settings/focus/focuseffectivenessstamina/75",
+          "x": 75.0,
+          "y": 1.0
+        }
+      ],
+      "focus/FocusTimeStamina": [
+        {
+          "source": "theater_tug_39_base_player.theater:player_settings/focus/focustimestamina/0",
+          "x": 0.0,
+          "y": 2.0
+        },
+        {
+          "source": "theater_tug_39_base_player.theater:player_settings/focus/focustimestamina/100",
+          "x": 100.0,
+          "y": 5.0
+        }
+      ],
+      "speed/AccelerationByWeight": [
+        {
+          "source": "theater_tug_39_base_player.theater:player_settings/speed/accelerationbyweight/60",
+          "x": 60.0,
+          "y": 4.2
+        },
+        {
+          "source": "theater_tug_39_base_player.theater:player_settings/speed/accelerationbyweight/640",
+          "x": 640.0,
+          "y": 4.1
+        }
+      ],
+      "speed/DecelerationByWeight": [
+        {
+          "source": "theater_tug_39_base_player.theater:player_settings/speed/decelerationbyweight/60",
+          "x": 60.0,
+          "y": 300.0
+        },
+        {
+          "source": "theater_tug_39_base_player.theater:player_settings/speed/decelerationbyweight/640",
+          "x": 640.0,
+          "y": 450.0
+        }
+      ],
+      "speed/FrictionByWeight": [
+        {
+          "source": "theater_tug_39_base_player.theater:player_settings/speed/frictionbyweight/60",
+          "x": 60.0,
+          "y": 4.2
+        },
+        {
+          "source": "theater_tug_39_base_player.theater:player_settings/speed/frictionbyweight/640",
+          "x": 640.0,
+          "y": 5.0
+        }
+      ]
+    },
+    "max_weight": {
+      "source": "theater_tug_39_base_player.theater:player_settings/weight/max_weight",
+      "value": 640.0
+    },
+    "min_weight": {
+      "source": "theater_tug_39_base_player.theater:player_settings/weight/min_weight",
+      "value": 60.0
+    }
+  },
+  "schema_version": 1,
+  "theater": "theater_tug_39_default_checkpoint.theater",
+  "theater_sha256": "8efa98ed7b13f625fdaf24c269e76014daf57865d3cf7920fe8d49efbe53fb4b",
+  "weapons": {
+    "weapon_9mmsidearm": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_9mmsidearm/ballistics/maxrange",
+        "value": 7000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_9mmsidearm/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_9mmsidearm/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_M107": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m107/ballistics/maxrange",
+        "value": 80000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m107/rounds_per_minute",
+        "value": 450.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m107/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_acr": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_acr/ballistics/maxrange",
+        "value": 14000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_acr/rounds_per_minute",
+        "value": 800.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_acr/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_ak12u": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ak12u/ballistics/maxrange",
+        "value": 14000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ak12u/rounds_per_minute",
+        "value": 680.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ak12u/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_ak74": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_ak74/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_ak74/rounds_per_minute",
+        "value": 650.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_ak74/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_akm": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_akm/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_akm/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_akm/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_aks74u": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_aks74u/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_aks74u/rounds_per_minute",
+        "value": 700.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_aks74u/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_anm14": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_anm14/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_asval": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_asval/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_asval/rounds_per_minute",
+        "value": 900.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_asval/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_at4": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_at4/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_beretta93r": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_beretta93r/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_beretta93r/rounds_per_minute",
+        "value": 1100.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_beretta93r/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_c4_clicker": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_c4_clicker/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_c4_ied": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_c4_ied/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_c96carbine": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_c96carbine/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "melee": {
+        "MeleeDamage": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_c96carbine/melee/meleedamage",
+          "value": 40.0
+        },
+        "MeleeRange": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_c96carbine/melee/meleerange",
+          "value": 75.0
+        },
+        "MeleeWeaponIdleTime": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_c96carbine/melee/meleeweaponidletime",
+          "value": 0.1
+        }
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_c96carbine/rounds_per_minute",
+        "value": 1000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_c96carbine/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_car15": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_car15/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_car15/rounds_per_minute",
+        "value": 750.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_car15/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_cm901": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_cm901/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_cm901/rounds_per_minute",
+        "value": 665.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_cm901/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_cobra": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_cobra/ballistics/maxrange",
+        "value": 6000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_cobra/rounds_per_minute",
+        "value": 380.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_cobra/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_colt9mm": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_colt9mm/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_colt9mm/rounds_per_minute",
+        "value": 900.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_colt9mm/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_combatcommander": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_combatcommander/ballistics/maxrange",
+        "value": 6000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_combatcommander/rounds_per_minute",
+        "value": 800.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_combatcommander/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_deagle": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_deagle/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_deagle/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_deagle/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_defib": {
+      "melee": {
+        "MeleeDamage": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_defib/melee/meleedamage",
+          "value": 40.0
+        },
+        "MeleeDamageBehindBonus": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_defib/melee/meleedamagebehindbonus",
+          "value": 150.0
+        },
+        "MeleeRange": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_defib/melee/meleerange",
+          "value": 75.0
+        },
+        "MeleeWeaponIdleTime": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_defib/melee/meleeweaponidletime",
+          "value": 2.0
+        }
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_defib/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_doi2ins_m1897": {
+      "fire_cycle": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_doi2ins_m1897/fire_cycle",
+        "value": 0.06
+      },
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_doi2ins_m1897/ballistics/maxrange",
+        "value": 3000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_doi2ins_m1897/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_dragunovsvu": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_dragunovsvu/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_dragunovsvu/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_dragunovsvu/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_enfield": {
+      "fire_cycle": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_enfield/fire_cycle",
+        "value": 0.2
+      },
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_enfield/ballistics/maxrange",
+        "value": 20000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_enfield/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_f1": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_f1/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_f2000": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_f2000/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_f2000/rounds_per_minute",
+        "value": 850.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_f2000/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_fal": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_fal/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_fal/rounds_per_minute",
+        "value": 620.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_fal/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_famas": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_famas/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_famas/rounds_per_minute",
+        "value": 1000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_famas/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_fiveseven": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_fiveseven/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_fiveseven/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_fiveseven/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_g33": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_g33/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_g33/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_g33/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_g36c": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_g36c/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_g36c/rounds_per_minute",
+        "value": 750.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_g36c/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_galil_sar": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_galil_sar/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_galil_sar/rounds_per_minute",
+        "value": 650.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_galil_sar/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_geballteladung": {
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_geballteladung/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_glock17": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock17/ballistics/maxrange",
+        "value": 6000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock17/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock17/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_glock18": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock18/ballistics/maxrange",
+        "value": 6000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock18/rounds_per_minute",
+        "value": 1200.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock18/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_glock33": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock33/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock33/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock33/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_gol": {
+      "fire_cycle": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_gol/fire_cycle",
+        "value": 0.2
+      },
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_gol/ballistics/maxrange",
+        "value": 50000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_gol/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_gp25_he": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m203_he/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_gp25_smoke": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m203_smoke/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_gurkha": {
+      "melee": {
+        "MeleeDamage": {
+          "source": "theater_tug_39_default_weapon.theater:weapons/weapon_gurkha/melee/meleedamage",
+          "value": 60.0
+        },
+        "MeleeDamageBehindBonus": {
+          "source": "theater_tug_39_default_weapon.theater:weapons/weapon_gurkha/melee/meleedamagebehindbonus",
+          "value": 200.0
+        },
+        "MeleeRange": {
+          "source": "theater_tug_39_default_weapon.theater:weapons/weapon_gurkha/melee/meleerange",
+          "value": 75.0
+        },
+        "MeleeWeaponIdleTime": {
+          "source": "theater_tug_39_default_weapon.theater:weapons/weapon_gurkha/melee/meleeweaponidletime",
+          "value": 2.0
+        }
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_gurkha/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_healthkit": {
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_healthkit/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_hk417": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_hk417/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_hk417/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_hk417/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_hkusp": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_hkusp/ballistics/maxrange",
+        "value": 6000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_hkusp/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_hkusp/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_honeybadger": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_honeybadger/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_honeybadger/rounds_per_minute",
+        "value": 800.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_honeybadger/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_kabar": {
+      "melee": {
+        "MeleeDamage": {
+          "source": "theater_tug_39_default_weapon.theater:weapons/weapon_kabar/melee/meleedamage",
+          "value": 60.0
+        },
+        "MeleeDamageBehindBonus": {
+          "source": "theater_tug_39_default_weapon.theater:weapons/weapon_kabar/melee/meleedamagebehindbonus",
+          "value": 200.0
+        },
+        "MeleeRange": {
+          "source": "theater_tug_39_default_weapon.theater:weapons/weapon_kabar/melee/meleerange",
+          "value": 75.0
+        },
+        "MeleeWeaponIdleTime": {
+          "source": "theater_tug_39_default_weapon.theater:weapons/weapon_kabar/melee/meleeweaponidletime",
+          "value": 2.0
+        }
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_kabar/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_kar98": {
+      "fire_cycle": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_kar98/fire_cycle",
+        "value": 0.1
+      },
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_kar98/ballistics/maxrange",
+        "value": 20000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_kar98/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_krissvector": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_krissvector/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_krissvector/rounds_per_minute",
+        "value": 1200.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_krissvector/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_ksg": {
+      "fire_cycle": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ksg/fire_cycle",
+        "value": 0.15
+      },
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ksg/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ksg/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_l1a1": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_l1a1/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_l1a1/rounds_per_minute",
+        "value": 620.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_l1a1/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_l85a2": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_l85a2/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_l85a2/rounds_per_minute",
+        "value": 675.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_l85a2/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_law": {
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_law/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m1014": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1014/ballistics/maxrange",
+        "value": 5000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1014/rounds_per_minute",
+        "value": 280.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1014/weapon_weight",
+        "value": 160.0
+      }
+    },
+    "weapon_m14": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m14/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m14/rounds_per_minute",
+        "value": 710.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m14/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m16a1": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m16a1/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m16a1/rounds_per_minute",
+        "value": 700.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m16a1/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m16a4": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m16a4/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m16a4/rounds_per_minute",
+        "value": 780.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m16a4/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m18": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m18/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m18_ins": {
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m18_ins/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m18_us": {
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m18_us/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m1911seriespistol": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1911seriespistol/ballistics/maxrange",
+        "value": 6000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1911seriespistol/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1911seriespistol/weapon_weight",
+        "value": 64.0
+      }
+    },
+    "weapon_m1918bar": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1918bar/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1918bar/rounds_per_minute",
+        "value": 650.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1918bar/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m1a1": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m1a1/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m1a1/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m1a1/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m1asocom16": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1asocom16/ballistics/maxrange",
+        "value": 12000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1asocom16/rounds_per_minute",
+        "value": 800.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1asocom16/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m1garand": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1garand/ballistics/maxrange",
+        "value": 12000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1garand/rounds_per_minute",
+        "value": 500.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1garand/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m203_he": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m203_he/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m203_incid": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m203_incid/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m203_smoke": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m203_smoke/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m240": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m240/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m240/rounds_per_minute",
+        "value": 650.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m240/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m249": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m249/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m249/rounds_per_minute",
+        "value": 775.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m249/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m26a2": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m26a2/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m40a1": {
+      "fire_cycle": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m40a1/fire_cycle",
+        "value": 0.2
+      },
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m40a1/ballistics/maxrange",
+        "value": 40000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m40a1/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m45seriespistol": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m45seriespistol/ballistics/maxrange",
+        "value": 6000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m45seriespistol/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m45seriespistol/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m4a1": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m4a1/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m4a1/rounds_per_minute",
+        "value": 740.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m4a1/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m4a1sopmod": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m4a1sopmod/ballistics/maxrange",
+        "value": 12000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m4a1sopmod/rounds_per_minute",
+        "value": 840.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m4a1sopmod/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m500": {
+      "fire_cycle": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m500/fire_cycle",
+        "value": 0.1
+      },
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m500/ballistics/maxrange",
+        "value": 4000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m500/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m590": {
+      "fire_cycle": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m590/fire_cycle",
+        "value": 0.2
+      },
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m590/ballistics/maxrange",
+        "value": 3000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m590/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m60": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m60/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m60/rounds_per_minute",
+        "value": 550.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m60/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m67": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m67/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m79": {
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m79/rounds_per_minute",
+        "value": 780.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m79/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m79_napalm": {
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m79_napalm/rounds_per_minute",
+        "value": 780.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m79_napalm/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m79_smoke": {
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m79_smoke/rounds_per_minute",
+        "value": 780.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m79_smoke/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m84": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m84/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_m9": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m9/ballistics/maxrange",
+        "value": 6000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m9/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m9/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_mac10": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mac10/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mac10/rounds_per_minute",
+        "value": 1250.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mac10/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_makarov": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_makarov/ballistics/maxrange",
+        "value": 6000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_makarov/rounds_per_minute",
+        "value": 700.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_makarov/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_mg42": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mg42/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mg42/rounds_per_minute",
+        "value": 1200.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mg42/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_mini14": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mini14/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mini14/rounds_per_minute",
+        "value": 720.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mini14/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_mk18": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mk18/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mk18/rounds_per_minute",
+        "value": 740.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mk18/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_mk18_m0": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mk18_m0/ballistics/maxrange",
+        "value": 14000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mk18_m0/rounds_per_minute",
+        "value": 800.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mk18_m0/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_mk46": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mk46/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mk46/rounds_per_minute",
+        "value": 730.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mk46/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_molotov": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_molotov/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_mosin": {
+      "fire_cycle": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mosin/fire_cycle",
+        "value": 0.2
+      },
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mosin/ballistics/maxrange",
+        "value": 20000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mosin/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_mp40": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mp40/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mp40/rounds_per_minute",
+        "value": 500.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mp40/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_mp443": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp443/ballistics/maxrange",
+        "value": 6000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp443/rounds_per_minute",
+        "value": 700.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp443/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_mp5": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mp5/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mp5/rounds_per_minute",
+        "value": 900.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mp5/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_mp5a4": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp5a4/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp5a4/rounds_per_minute",
+        "value": 800.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp5a4/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_mp7": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp7/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp7/rounds_per_minute",
+        "value": 950.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp7/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_nova": {
+      "fire_cycle": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_nova/fire_cycle",
+        "value": 0.2
+      },
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_nova/ballistics/maxrange",
+        "value": 3000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_nova/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_ots33": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ots33/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ots33/rounds_per_minute",
+        "value": 800.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ots33/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_p90": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_p90/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_p90/rounds_per_minute",
+        "value": 900.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_p90/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_pecheneg": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_pecheneg/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_pecheneg/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_pecheneg/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_ppsh41": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ppsh41/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ppsh41/rounds_per_minute",
+        "value": 1000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ppsh41/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_remingtonmsr": {
+      "fire_cycle": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_remingtonmsr/fire_cycle",
+        "value": 0.1
+      },
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_remingtonmsr/ballistics/maxrange",
+        "value": 50000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_remingtonmsr/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_rifle_grenade": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_rifle_grenade/weapon_weight",
+        "value": 25.0
+      }
+    },
+    "weapon_rpg7": {
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_rpg7/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_rpk": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_rpk/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_rpk/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_rpk/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_saiga12auto": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_saiga12auto/ballistics/maxrange",
+        "value": 3000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_saiga12auto/rounds_per_minute",
+        "value": 350.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_saiga12auto/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_sandstorm_m110": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sandstorm_m110/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sandstorm_m110/rounds_per_minute",
+        "value": 730.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sandstorm_m110/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_sandstorm_sig_mcx": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sandstorm_sig_mcx/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sandstorm_sig_mcx/rounds_per_minute",
+        "value": 855.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sandstorm_sig_mcx/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_scar": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_scar/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_scar/rounds_per_minute",
+        "value": 625.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_scar/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_scarl": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_scarl/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_scarl/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_scarl/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_sig553": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sig553/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sig553/rounds_per_minute",
+        "value": 700.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sig553/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_sigp220": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sigp220/ballistics/maxrange",
+        "value": 6000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sigp220/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sigp220/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_sigp226": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sigp226/ballistics/maxrange",
+        "value": 6000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sigp226/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sigp226/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_sks": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_sks/ballistics/maxrange",
+        "value": 12000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_sks/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_sks/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_spas12": {
+      "fire_cycle": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_spas12/fire_cycle",
+        "value": 0.15
+      },
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_spas12/ballistics/maxrange",
+        "value": 3000.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_spas12/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_spectre": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_spectre/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_spectre/rounds_per_minute",
+        "value": 850.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_spectre/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_sr25": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sr25/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sr25/rounds_per_minute",
+        "value": 710.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sr25/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_sten": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sten/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sten/rounds_per_minute",
+        "value": 550.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sten/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_sterling": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_sterling/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_sterling/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_sterling/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_steyraug": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_steyraug/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_steyraug/rounds_per_minute",
+        "value": 750.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_steyraug/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_stg44": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_stg44/ballistics/maxrange",
+        "value": 10000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_stg44/rounds_per_minute",
+        "value": 550.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_stg44/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_svd": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_svd/ballistics/maxrange",
+        "value": 12000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_svd/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_svd/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_thompson": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_thompson/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_thompson/rounds_per_minute",
+        "value": 700.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_thompson/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_toz": {
+      "fire_cycle": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_toz/fire_cycle",
+        "value": 0.2
+      },
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_toz/ballistics/maxrange",
+        "value": 1500.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_toz/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_ump45": {
+      "maxrange": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_ump45/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_ump45/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_default_weapon.theater:weapons/weapon_ump45/weapon_weight",
+        "value": 0.0
+      }
+    },
+    "weapon_uzi": {
+      "maxrange": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_uzi/ballistics/maxrange",
+        "value": 8000.0
+      },
+      "rounds_per_minute": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_uzi/rounds_per_minute",
+        "value": 600.0
+      },
+      "weapon_weight": {
+        "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_uzi/weapon_weight",
+        "value": 0.0
+      }
+    }
+  }
+}
