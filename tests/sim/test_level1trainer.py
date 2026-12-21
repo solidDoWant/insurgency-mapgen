@@ -50,7 +50,8 @@ from mapgen.sim.settings import ROUND_SERVER
 pytestmark = pytest.mark.xdist_group("level1trainer")
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
-LEVEL1 = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=1.0, area_rows=6)
+# The tests of the trainer play without orders (and one trains the urgency head); the contract tests ask for it.
+LEVEL1 = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=1.0, area_rows=6, contract=False)
 CONFIG = Level1TrainConfig(
     seed=5,
     iterations=2,

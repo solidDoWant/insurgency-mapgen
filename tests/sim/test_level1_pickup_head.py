@@ -131,7 +131,7 @@ def test_the_scripted_stand_in_and_a_net_without_the_head_choose_no_pickup() -> 
 def _digest_of_a_learned_run() -> str:
     """A short run of a learned level 1 with every head but the pickup's, contract off: the observation's int and bool
     leaves raw, its floats and the positions rounded to 4 places (two compiled programs may differ in the last bits)."""
-    env = _env()
+    env = _env(contract=False)
     obs = env.observation()
     net = AreaNet(action_heads=True)
     params = net.init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, flat_input(obs))
@@ -151,7 +151,7 @@ def test_with_the_contract_off_a_learned_run_is_byte_identical_to_before_the_pic
 
 
 def _net_inputs() -> tuple[Any, Any, Any]:
-    obs = _env().observation()
+    obs = _env(contract=False).observation()
     return obs.area_features, obs.area_mask, flat_input(obs)
 
 
