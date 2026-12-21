@@ -5,9 +5,16 @@
 // mapgen_puppet_measure_damage names the weapons, each with the theater name of its ammo
 // (weapon=ammo, the operator's engine check takes one weapon for each ammo type the kits use), and
 // mapgen_puppet_measure_armour names the armour items the kits buy (theater player_gear names). One try
-// is one weapon, one armour (none first, then each item) and one distance: the puppet stands at the
-// station measure_damage_<distance> of fixture_measure and shoots the target, a second living puppet on
-// its team, which stands still at measure_damage_target and faces the shooter.
+// is one weapon, one armour (none first, then each item) and one distance of
+// mapgen_puppet_measure_damage_distances: the puppet stands that far south of measure_damage_target of
+// fixture_measure, on the clear lane, and shoots the target, a second living puppet on its team, which
+// stands still at measure_damage_target and faces the shooter.
+//
+// - Every bullet that leaves the gun gives one damage_shot line, a hit or a miss. A shotgun fires several
+//   pellets a shot, so the line also gives the pellets whose trace met the target: spread lowers the count
+//   little by little with distance, and a range limit cuts it to nothing.
+// - mapgen_puppet_measure_damage_shots above 0 makes each try fire that many shots at the chest, hit or
+//   miss, so two distances and two weapons compare over the same count.
 //
 // - Target: the target's health and its maximum health (m_iMaxHealth) are raised to MEASURE_DAMAGE_HEALTH
 //   before each bullet, so no bullet kills it. The health lost is the player_hurt event's dmg_health, the
@@ -51,7 +58,12 @@
 #define MEASURE_DAMAGE_HIT_SECONDS 0.25
 #define MEASURE_DAMAGE_MAX_ARMOUR 8
 #define MEASURE_DAMAGE_GROUPS 7
-#define MEASURE_DAMAGE_DISTANCES 2
+// The distances of a run, and the longest the lane of fixture_measure holds.
+#define MEASURE_DAMAGE_DISTANCES 4
+#define MEASURE_DAMAGE_MAX_DISTANCE 3000
+#define MEASURE_DAMAGE_MAX_SHOTS 50
+// The index of the chest in MEASURE_DAMAGE_GROUP_NAMES, the group of a try with a fixed shot count.
+#define MEASURE_DAMAGE_CHEST 1
 // The gear id of an empty gear slot.
 #define DAMAGE_NO_GEAR -1
 // The gear slots of a player: CINSPlayer::RemoveAllGear empties slots 0 to 6.
@@ -60,7 +72,8 @@
 // the server runs the command when a client sends it.
 #define DAMAGE_CLIENT_CAN_RUN (1 << 10)
 
-int MEASURE_DAMAGE_DISTANCE[MEASURE_DAMAGE_DISTANCES] = {300, 3000};
+// The distances of the running step, from mapgen_puppet_measure_damage_distances.
+int g_damageDistance[MEASURE_DAMAGE_DISTANCES];
 // The planned groups, in try order, with the game's hit group number of each (insurgencydy.inc in tug2:
 // 1 head, 2 chest, 3 stomach, 4 left arm, 5 right arm, 6 left leg, 7 right leg) and its aim point:
 // across to the target's right, and up from its feet. A standing player's eyes are about 64 units up.
@@ -72,6 +85,8 @@ float MEASURE_DAMAGE_AIM[MEASURE_DAMAGE_GROUPS][2] = {
 
 ConVar g_measureDamage;
 ConVar g_measureArmour;
+ConVar g_measureDamageDistances;
+ConVar g_measureDamageShots;
 Handle g_removeAllGear = null;
 Handle g_gearInSlot = null;
 
@@ -88,6 +103,13 @@ int g_damageShots = 0;
 float g_damageShotAt = -1.0;
 float g_damageGroupAt = -1.0;
 bool g_damageHit = false;
+// The bullet in flight: whether one waits for its line, its clip before the shot, whether the game sent
+// the shot's weapon_fire event, the pellets that traced the target and the health they took.
+bool g_damagePending = false;
+int g_damageClip = -1;
+bool g_damageFired = false;
+int g_damagePellets = 0;
+int g_damageLost = 0;
 int g_damageFriendlyFire = -1;
 float g_damageFriendlyScale = 1.0;
 
@@ -95,6 +117,8 @@ void DamageCreateConVars()
 {
     g_measureDamage = CreateConVar("mapgen_puppet_measure_damage", "", "Comma-separated weapon=ammo pairs (weapon classname, theater ammo name) whose bullet damage the measurement takes");
     g_measureArmour = CreateConVar("mapgen_puppet_measure_armour", "", "Comma-separated theater gear names of the armour items the damage target wears in turn, after a try with none");
+    g_measureDamageDistances = CreateConVar("mapgen_puppet_measure_damage_distances", "300,3000", "Comma-separated distances of the damage tries in units, at most 4, each 1 to 3000");
+    g_measureDamageShots = CreateConVar("mapgen_puppet_measure_damage_shots", "0", "Shots at the chest of each damage try, hit or miss; 0 tries each hit group until it is hit", _, true, 0.0, true, float(MEASURE_DAMAGE_MAX_SHOTS));
 }
 
 // Prepares the RemoveAllGear and GetGearInSlot calls from the gamedata the puppet plugin already reads.
@@ -138,7 +162,19 @@ void DamageAddTries()
     int armours = ExplodeString(list, ",", armour, sizeof(armour), sizeof(armour[]));
     g_measureDamage.GetString(list, sizeof(list));
     int count = ExplodeString(list, ",", pairs, MEASURE_MAX_WEAPONS, sizeof(pairs[]));
-    char station[64];
+    char entries[MEASURE_DAMAGE_DISTANCES + 1][16];
+    g_measureDamageDistances.GetString(list, sizeof(list));
+    int given = ExplodeString(list, ",", entries, sizeof(entries), sizeof(entries[]));
+    int distances = 0;
+    for (int e = 0; e < given && distances < MEASURE_DAMAGE_DISTANCES; e++)
+    {
+        TrimString(entries[e]);
+        int distance = StringToInt(entries[e]);
+        if (distance > 0 && distance <= MEASURE_DAMAGE_MAX_DISTANCE)
+        {
+            g_damageDistance[distances++] = distance;
+        }
+    }
     float origin[3];
     for (int w = 0; w < count; w++)
     {
@@ -160,13 +196,10 @@ void DamageAddTries()
             {
                 continue;
             }
-            for (int d = 0; d < MEASURE_DAMAGE_DISTANCES; d++)
+            for (int d = 0; d < distances; d++)
             {
-                Format(station, sizeof(station), "measure_damage_%d", MEASURE_DAMAGE_DISTANCE[d]);
-                if (!MeasureStation(station, origin))
-                {
-                    continue;
-                }
+                origin = g_damageTarget;
+                origin[1] -= float(g_damageDistance[d]);
                 int before = g_measureTries;
                 MeasureAdd(MEASURE_DAMAGE, origin, 0, d, parts[0]);
                 if (g_measureTries > before)
@@ -340,6 +373,54 @@ void DamageReset()
     g_damageShotAt = -1.0;
     g_damageGroupAt = -1.0;
     g_damageHit = false;
+    g_damagePending = false;
+}
+
+// Whether the tries fire a fixed number of shots at the chest.
+bool DamageFixedShots()
+{
+    return g_measureDamageShots.IntValue > 0;
+}
+
+// A weapon_fire event of the measuring puppet: the bullet in flight left the gun.
+void DamageWeaponFire(int client)
+{
+    if (client == g_measureClient && g_damagePending)
+    {
+        g_damageFired = true;
+    }
+}
+
+// A pellet of the bullet in flight traced the target. The hook never changes the damage.
+public void DamageTrace(int victim, int attacker, int inflictor, float damage, int damagetype, int ammotype,
+    int hitbox, int hitgroup)
+{
+    if (g_damagePending && victim == g_damageVictim && attacker == g_measureClient)
+    {
+        g_damagePellets++;
+    }
+}
+
+// Writes the line of the bullet in flight, once all of its events are in. A press that fired nothing
+// (no weapon_fire event, no round gone from the clip, nothing on the target) is not a shot.
+void DamageLogShot(int client, int weapon)
+{
+    if (!g_damagePending)
+    {
+        return;
+    }
+    g_damagePending = false;
+    if (!g_damageFired && MeasureClip(weapon) >= g_damageClip && g_damagePellets == 0 && g_damageLost == 0)
+    {
+        g_damageShots--;
+        return;
+    }
+    int t = g_measureTry;
+    char map[64];
+    GetCurrentMap(map, sizeof(map));
+    LogToGame("mapgen_puppet measure damage_shot map=%s uid=%d weapon=%s ammo=%s armour=%s hitgroup=%s distance=%d shot=%d result=%s pellets=%d lost=%d",
+        map, GetClientUserId(client), g_tryWeapon[t], g_tryAmmo[t], g_tryArmour[t], MEASURE_DAMAGE_GROUP_NAMES[g_damageGroup],
+        g_damageDistance[g_tryVariant[t]], g_damageShots, g_damageLost > 0 ? "hit" : "miss", g_damagePellets, g_damageLost);
 }
 
 // Raises the target's health and maximum health, so that no bullet kills it.
@@ -384,6 +465,13 @@ void DamageAct(int client, int &buttons, float now)
             return;
         }
         DamageRaiseHealth();
+        // A try that failed left its hook on the same target; a second one would count each pellet twice.
+        SDKUnhook(g_damageVictim, SDKHook_TraceAttackPost, DamageTrace);
+        SDKHook(g_damageVictim, SDKHook_TraceAttackPost, DamageTrace);
+        if (DamageFixedShots())
+        {
+            g_damageGroup = MEASURE_DAMAGE_CHEST;
+        }
         g_damageGroupAt = now;
         g_measureStep = 1;
         return;
@@ -406,10 +494,12 @@ void DamageAct(int client, int &buttons, float now)
     {
         return;
     }
-    bool groupDone = g_damageShots >= MEASURE_DAMAGE_SHOTS || (g_damageHit && g_measureStep == 2);
+    DamageLogShot(client, weapon);
+    bool groupDone = DamageFixedShots() ? g_damageShots >= g_measureDamageShots.IntValue
+        : g_damageShots >= MEASURE_DAMAGE_SHOTS || (g_damageHit && g_measureStep == 2);
     if (groupDone)
     {
-        g_damageGroup++;
+        g_damageGroup = DamageFixedShots() ? MEASURE_DAMAGE_GROUPS : g_damageGroup + 1;
         g_damageShots = 0;
         g_damageShotAt = -1.0;
         g_damageHit = false;
@@ -422,6 +512,7 @@ void DamageAct(int client, int &buttons, float now)
                 SetEntProp(g_damageVictim, Prop_Data, "m_iMaxHealth", MEASURE_DAMAGE_SPAWN_HEALTH);
             }
             SetEntityHealth(g_damageVictim, MEASURE_DAMAGE_SPAWN_HEALTH);
+            SDKUnhook(g_damageVictim, SDKHook_TraceAttackPost, DamageTrace);
             MeasureNext(client);
             return;
         }
@@ -456,6 +547,11 @@ void DamageAct(int client, int &buttons, float now)
         g_damageShots++;
         g_damageShotAt = now;
         g_damageHit = false;
+        g_damagePending = true;
+        g_damageClip = clip;
+        g_damageFired = false;
+        g_damagePellets = 0;
+        g_damageLost = 0;
     }
 }
 
@@ -465,7 +561,16 @@ void DamageHurt(int victim, int attacker, int hitgroup, int damage)
 {
     if (attacker == 0 || attacker != g_measureClient || victim == 0 || victim != g_damageVictim
         || g_measureState != MEASURE_ACT || !DamageKind(g_tryKind[g_measureTry]) || g_damageShotAt < 0.0
-        || g_damageHit || g_damageGroup >= MEASURE_DAMAGE_GROUPS)
+        || g_damageGroup >= MEASURE_DAMAGE_GROUPS)
+    {
+        return;
+    }
+    // Every hit of the bullet counts toward its damage_shot line; the damage line takes the first.
+    if (g_damagePending)
+    {
+        g_damageLost += damage;
+    }
+    if (g_damageHit)
     {
         return;
     }
@@ -500,6 +605,6 @@ void DamageHurt(int victim, int attacker, int hitgroup, int damage)
     GetCurrentMap(map, sizeof(map));
     LogToGame("mapgen_puppet measure damage map=%s uid=%d weapon=%s ammo=%s armour=%s hitgroup=%s traced=%s distance=%d lost=%d",
         map, GetClientUserId(attacker), g_tryWeapon[t], g_tryAmmo[t], g_tryArmour[t], MEASURE_DAMAGE_GROUP_NAMES[g_damageGroup],
-        MEASURE_DAMAGE_GROUP_NAMES[traced], MEASURE_DAMAGE_DISTANCE[g_tryVariant[t]], lost);
+        MEASURE_DAMAGE_GROUP_NAMES[traced], g_damageDistance[g_tryVariant[t]], lost);
     DamageRaiseHealth();
 }

@@ -6,6 +6,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from srctools.keyvalues import Keyvalues
+from srctools.vmf import VMF
+
 from mapgen.build.measure import read_measurements
 from mapgen.build.measure_damage import HIT_GROUPS
 
@@ -60,15 +63,47 @@ def test_each_planned_hit_group_is_a_reader_group_with_the_game_s_hit_group_numb
     assert dict(zip(names, ids, strict=True)) == game
 
 
-def test_the_tries_shoot_from_the_fixture_s_stations_at_300_and_3000_units() -> None:
-    distances = [int(d) for d in _array("MEASURE_DAMAGE_DISTANCE")]
-    assert distances == [300, 3000]
-    fixture = (FIXTURES / "fixture_measure.vmf").read_text()
-    for name in ("measure_damage_target", *(f"measure_damage_{d}" for d in distances)):
-        assert f'"targetname" "{name}"' in fixture
+def test_the_default_distances_are_the_fixture_s_stations_on_the_lane_south_of_the_target() -> None:
     source = _source()
+    default = re.search(r'CreateConVar\("mapgen_puppet_measure_damage_distances", "([\d,]+)"', source)
+    assert default is not None
+    distances = [int(d) for d in default.group(1).split(",")]
+    assert distances == [300, 3000]
+    fixture = VMF.parse(Keyvalues.parse((FIXTURES / "fixture_measure.vmf").read_text()))
+    origins = {ent["targetname"]: ent.get_origin() for ent in fixture.entities if ent["targetname"]}
+    target = origins["measure_damage_target"]
+    for distance in distances:
+        station = origins[f"measure_damage_{distance}"]
+        assert (station.x, station.y, station.z) == (target.x, target.y - distance, target.z)
     assert 'MeasureStation("measure_damage_target", g_damageTarget)' in source
-    assert 'Format(station, sizeof(station), "measure_damage_%d", MEASURE_DAMAGE_DISTANCE[d]);' in source
+    assert "origin[1] -= float(g_damageDistance[d]);" in source
+
+
+def test_the_plugin_s_shot_lines_read_as_hits_and_misses() -> None:
+    formats = re.findall(r'LogToGame\("(mapgen_puppet measure damage_shot [^"]*)"', _source())
+    assert len(formats) == 1
+    line = formats[0]
+    lines = [
+        line % ("fixture_measure", 7, "weapon_toz", "buck", "none", "chest", 1400, 1, "hit", 5, 90),
+        line % ("fixture_measure", 7, "weapon_toz", "buck", "none", "chest", 1400, 2, "miss", 0, 0),
+    ]
+    rows = read_measurements(lines, {})["damage_shots"]
+    assert isinstance(rows, list)
+    assert [(r["distance"], r["shots"], r["hits"], r["misses"], r["pellets"]) for r in rows] == [
+        (1400.0, 2, 1, 1, [0, 5])
+    ]
+
+
+def test_the_game_s_events_of_each_bullet_reach_its_shot_line() -> None:
+    source = _source()
+    assert "SDKHook(g_damageVictim, SDKHook_TraceAttackPost, DamageTrace);" in source
+    assert "DamageWeaponFire(GetClientOfUserId" in (SOURCEMOD / "mapgen_puppet.sp").read_text()
+    act = source[source.index("void DamageAct(") : source.index("void DamageHurt(")]
+    # The line is written before the try moves to its next group, and a fixed shot count ignores hits.
+    assert act.index("DamageLogShot(client, weapon);") < act.index("bool groupDone")
+    assert "DamageFixedShots() ? g_damageShots >= g_measureDamageShots.IntValue" in act
+    hurt = source[source.index("void DamageHurt(") :]
+    assert hurt.index("g_damageLost += damage;") < hurt.index("if (g_damageHit)")
 
 
 def test_the_target_s_health_and_armour_are_reset_for_each_bullet_and_each_try() -> None:

@@ -40,7 +40,7 @@ import tarfile
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import IO, Any, cast
+from typing import IO, Annotated, Any, cast
 
 import pydantic
 from aiohttp import web
@@ -318,6 +318,13 @@ class EngineCheckOptions(pydantic.BaseModel):
     # Plan the damage lane; ``damage_armour`` names the armour items instead of the theater's ``player_gear``.
     damage: bool = False
     damage_armour: list[str] = pydantic.Field(default_factory=list, max_length=ec.MAX_DAMAGE_ARMOUR)
+    # ``weapon=ammo`` pairs to measure instead of the theater's, the distances of the tries in units and the
+    # shots at the chest of each try.
+    damage_weapons: list[str] = pydantic.Field(default_factory=list, max_length=ec.MAX_DAMAGE_PAIRS)
+    damage_distances: list[Annotated[int, pydantic.Field(ge=1, le=ec.MAX_DAMAGE_DISTANCE)]] = pydantic.Field(
+        default_factory=list, max_length=ec.MAX_DAMAGE_DISTANCES
+    )
+    damage_shots: int | None = pydantic.Field(default=None, ge=1, le=ec.MAX_DAMAGE_SHOTS)
     # Add the magazine run: a weapon's pattern of shots and reloads, with and without upgrades.
     magazine_sequence: MagazineSequenceOptions | None = None
     # The rounds of light tries; none keeps the plugin's default, which the gate runs.
@@ -337,10 +344,25 @@ class EngineCheckOptions(pydantic.BaseModel):
                 raise ValueError(f"armour item: {error}") from error
         return value
 
+    @pydantic.field_validator("damage_weapons")
+    @classmethod
+    def _weapon_ammo_names(cls, value: list[str]) -> list[str]:
+        for entry in value:
+            weapon, separator, ammo = entry.partition("=")
+            if not separator:
+                raise ValueError(f"damage weapon must be weapon=ammo: {entry!r}")
+            try:
+                ec.check_theater_name(weapon)
+                ec.check_theater_name(ammo)
+            except ec.EngineCheckError as error:
+                raise ValueError(f"damage weapon: {error}") from error
+        return value
+
     @pydantic.model_validator(mode="after")
-    def _armour_needs_damage(self) -> EngineCheckOptions:
-        if self.damage_armour and not self.damage:
-            raise ValueError("damage_armour needs damage")
+    def _damage_options_need_damage(self) -> EngineCheckOptions:
+        for name in ("damage_armour", "damage_weapons", "damage_distances", "damage_shots"):
+            if getattr(self, name) and not self.damage:
+                raise ValueError(f"{name} needs damage")
         return self
 
     @pydantic.field_validator("theater")
@@ -723,6 +745,14 @@ async def _post_baseline(request: web.Request) -> web.Response:
     return await _start(request, "Baseline", folder, build, kind="baseline")
 
 
+def _damage_request(options: EngineCheckOptions) -> dict[str, Any]:
+    """The damage lane's keys of the stored request: only the ones the upload set."""
+    if not options.damage:
+        return {}
+    names = ("damage_armour", "damage_weapons", "damage_distances", "damage_shots")
+    return {"damage": True} | {name: getattr(options, name) for name in names if getattr(options, name)}
+
+
 async def _post_engine_check(request: web.Request) -> web.Response:
     try:
         data = await request.read()
@@ -746,10 +776,7 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         stored["plugin_sha256"] = ps.source_sha256(plugin)
     if options.theater is not None:
         stored["theater"] = options.theater
-    if options.damage:
-        stored["damage"] = True
-        if options.damage_armour:
-            stored["damage_armour"] = options.damage_armour
+    stored |= _damage_request(options)
     if options.magazine_sequence is not None:
         stored["magazine_sequence"] = options.magazine_sequence.model_dump()
     if options.light_rounds is not None:
@@ -766,6 +793,9 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         theater=options.theater,
         damage=options.damage,
         damage_armour=options.damage_armour,
+        damage_weapons=options.damage_weapons,
+        damage_distances=options.damage_distances,
+        damage_shots=options.damage_shots,
         magazine_weapon=None if options.magazine_sequence is None else options.magazine_sequence.weapon,
         magazine_upgrades=[] if options.magazine_sequence is None else options.magazine_sequence.upgrades,
         magazine_pattern=[] if options.magazine_sequence is None else options.magazine_sequence.pattern,

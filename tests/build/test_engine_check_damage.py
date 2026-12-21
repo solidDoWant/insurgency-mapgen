@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 from pathlib import Path
 
 import pytest
 from srctools.vpk import VPK
+from temporalio.testing import ActivityEnvironment
 
 from mapgen.build import engine_check as ec
 from mapgen.build.engine_damage import damage_work
+from mapgen.build.models import EngineCheckInput
 from mapgen.build.theater import Theater, load
-from tests.build.test_engine_check_activity import RUNS, STAMP, _check, _setup, _step
+from tests.build.test_engine_check_activity import BUILD, MAP, RUNS, STAMP, WEAPONS, _check, _setup, _step
 
 WEAPON_TABLE = {"weapon_m4a1": "rifle", "weapon_m590": "shotgun"}
 
@@ -269,3 +272,86 @@ def test_the_runs_after_a_run_with_bots_on_its_lane_play_without_its_nav(tmp_pat
     after = [run for lane in lanes if "light" in lane for run in lane[lane.index("light") + 1 :]]
     assert after
     assert not [e["run"] for e in seen if e["run"] in after and e["nav"]]
+
+
+SHOTGUNS = {"weapon_toz": "buck", "weapon_m590": "buck_b", "weapon_m4a1": "ball"}
+
+
+def test_a_request_chooses_the_weapons_distances_and_shots_of_the_damage_runs() -> None:
+    work = damage_work(_theater(SHOTGUNS, []), None, ["weapon_toz=buck", "weapon_m590=buck_b"], [1600, 1400], 10)
+    (run,) = _damage_runs(ec.plan(WEAPON_TABLE, None, work))
+    convars = dict(run.convars)
+    assert convars["mapgen_puppet_measure_damage"] == "weapon_m590=buck_b,weapon_toz=buck"
+    assert convars["mapgen_puppet_measure_weapons"] == "weapon_m590,weapon_toz"
+    assert convars["mapgen_puppet_measure_damage_distances"] == "1400,1600"
+    assert convars["mapgen_puppet_measure_damage_shots"] == "10"
+
+
+def test_a_request_without_distances_or_shots_keeps_the_plugin_s_defaults() -> None:
+    (run,) = _damage_runs(ec.plan(WEAPON_TABLE, None, damage_work(_theater(SHOTGUNS, []))))
+    assert "mapgen_puppet_measure_damage_distances" not in dict(run.convars)
+    assert "mapgen_puppet_measure_damage_shots" not in dict(run.convars)
+
+
+@pytest.mark.parametrize(
+    "entry", ["weapon_none=buck", "weapon_toz=ball_none", "weapon_toz", "weapon_toz=buck,weapon_toz=ball"]
+)
+def test_a_requested_pair_the_theater_cannot_serve_is_an_error(entry: str) -> None:
+    with pytest.raises(ec.EngineCheckError):
+        damage_work(_theater(SHOTGUNS, []), None, entry.split(","))
+
+
+@pytest.mark.parametrize(
+    ("distances", "shots", "allowed"),
+    [
+        ([3000], 50, True),
+        ([3001], None, False),
+        ([1, 2, 3, 4], None, True),
+        ([1, 2, 3, 4, 5], None, False),
+        ([], 51, False),
+        ([], 0, False),
+    ],
+)
+def test_the_distances_and_shots_stay_within_what_the_plugin_takes(
+    distances: list[int], shots: int | None, allowed: bool
+) -> None:
+    theater = _theater(SHOTGUNS, [])
+    if allowed:
+        damage_work(theater, None, (), distances, shots)
+        return
+    with pytest.raises(ec.EngineCheckError):
+        damage_work(theater, None, (), distances, shots)
+
+
+def test_a_shot_line_counts_as_progress_in_a_run_whose_bullets_all_miss() -> None:
+    progress = ec.RunProgress()
+    line = "L 12/08/2026 - 16:27:19: mapgen_puppet measure damage_shot map=m uid=2 result=miss pellets=0"
+    assert progress.read(line, 5.0)
+
+
+def test_the_check_runs_the_requested_weapon_and_writes_its_shot_rows(tmp_path: Path) -> None:
+    shot = (
+        f"{STAMP} measure damage_shot map=fixture_measure uid=2 weapon=weapon_g00 ammo=ammo00 armour=none "
+        "hitgroup=chest distance=1600 shot=1 result=miss pellets=0 lost=0"
+    )
+    runs = dict(RUNS)
+    runs["damage-1"] = [shot, _step("damage", "weapon_g00"), RUNS["ladder"][-1]]
+    acts, folder = _setup(tmp_path, runs)
+    archive = VPK(tmp_path / "server" / "insurgency" / "insurgency_misc_dir.vpk", mode="w")
+    archive.add_file("scripts/theaters/default_checkpoint.theater", theater_text(_guns(9), []).encode("latin-1"))
+    archive.write_dirfile()
+    request = EngineCheckInput(
+        build_id=BUILD,
+        map_name=MAP,
+        weapons=WEAPONS,
+        damage=True,
+        damage_weapons=["weapon_g00=ammo00"],
+        damage_distances=[1600],
+        damage_shots=1,
+    )
+    result = asyncio.run(ActivityEnvironment().run(acts.engine_check, request))
+    assert result.status == "ok", result.errors
+    rows = json.loads((folder / "measure.json").read_text())["damage_shots"]
+    assert [(r["weapon"], r["distance"], r["misses"]) for r in rows] == [("weapon_g00", 1600.0, 1)]
+    seen = [json.loads(line) for line in (tmp_path / "seen.jsonl").read_text().splitlines()]
+    assert [e["run"] for e in seen if e["run"].startswith("damage")] == ["damage-1"]
