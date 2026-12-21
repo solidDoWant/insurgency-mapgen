@@ -93,7 +93,7 @@ def test_a_run_without_stance_lines_has_no_stance_rows() -> None:
         "mapgen_puppet stance_ticks map=fixture_measure uid=7 weapon=weapon_m4a1 from=stand to=crouch ticks=many"
         " z_start=64.00 z_end=46.00 settled=1",
         # A change the plugin does not make.
-        "mapgen_puppet stance_ticks map=fixture_measure uid=7 weapon=weapon_m4a1 from=stand to=prone ticks=20"
+        "mapgen_puppet stance_ticks map=fixture_measure uid=7 weapon=weapon_m4a1 from=prone to=crouch ticks=20"
         " z_start=64.00 z_end=46.00 settled=1",
         # An eye height out of range.
         "mapgen_puppet stance_ticks map=fixture_measure uid=7 weapon=weapon_m4a1 from=stand to=crouch ticks=20"
@@ -182,3 +182,60 @@ def test_the_golden_file_holds_the_measured_stance_ticks_of_every_weapon() -> No
     weapon = sorted(golden["weapons"])[0]
     assert results[f"stance_ticks.{weapon}.stand.crouch.ticks"] == "ok"
     assert results[f"stance_ticks.{weapon}.crouch.stand.ticks"] == "mismatch"
+
+
+def test_prone_changes_read_as_rows_with_their_end_eye_heights() -> None:
+    line = _format()
+    lines = [
+        line % ("fixture_measure", 7, "weapon_m4a1", "stand", "prone", 30, 64.0, 24.0, 1),
+        line % ("fixture_measure", 7, "weapon_m4a1", "stand", "prone", 34, 64.0, 24.0, 1),
+        line % ("fixture_measure", 7, "weapon_m4a1", "crouch", "prone", 18, 46.0, 24.0, 1),
+        line % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", 40, 24.0, 64.0, 1),
+        line % ("fixture_measure", 7, "weapon_m4a1", "prone", "stand", 300, 24.0, 50.0, 0),
+    ]
+    rows = {(r["from"], r["to"]): r for r in read_measurements(lines, CLASSES)["stance_ticks"]}  # type: ignore[attr-defined]
+    assert sorted(rows) == [("crouch", "prone"), ("prone", "stand"), ("stand", "prone")]
+    assert rows[("stand", "prone")]["ticks"] == 32
+    assert rows[("stand", "prone")]["z_end"] == 24.0
+    assert rows[("crouch", "prone")]["z_start"] == 46.0
+    assert rows[("crouch", "prone")]["tries"] == 1
+    assert (rows[("prone", "stand")]["tries"], rows[("prone", "stand")]["settled"]) == (2, 1)
+    assert rows[("prone", "stand")]["ticks"] == 40
+    assert rows[("prone", "stand")]["z_end"] == 64.0
+
+
+def test_prone_stance_rows_flatten_to_the_ticks_of_each_weapon_and_change() -> None:
+    doc = {
+        "stance_ticks": [
+            {"weapon": "weapon_m4a1", "from": "stand", "to": "prone", "ticks": 30, "tries": 5},
+            {"weapon": "weapon_m4a1", "from": "crouch", "to": "prone", "ticks": 18, "tries": 5},
+            {"weapon": "weapon_m4a1", "from": "prone", "to": "stand", "ticks": 40, "tries": 5},
+        ]
+    }
+    assert flatten(doc) == {
+        "stance_ticks.weapon_m4a1.stand.prone.ticks": 30,
+        "stance_ticks.weapon_m4a1.crouch.prone.ticks": 18,
+        "stance_ticks.weapon_m4a1.prone.stand.ticks": 40,
+    }
+
+
+def test_the_plugin_adds_five_tries_of_each_prone_change_and_presses_prone_once_per_change() -> None:
+    source = _stance_source()
+    tries = _function(source, "StanceAddTries")
+    for variant in ("MEASURE_STANCE_PRONE_FROM_STAND", "MEASURE_STANCE_PRONE_FROM_CROUCH"):
+        assert re.search(
+            rf"i < MEASURE_STANCE_TRIES.*?MeasureAdd\(MEASURE_STANCE, station, 0, {variant}, weapon\)", tries, re.S
+        )
+    assert "#define MEASURE_STANCE_TRIES 5\n" in source
+    act = _function(source, "StanceAct")
+    # Prone is a toggle: three presses (into prone from standing or crouched, and up again), none held.
+    assert act.count("buttons |= INS_PRONE;") == 2
+    assert act.count("buttons |= INS_DUCK | INS_PRONE;") == 1
+    for change in ('"stand", "prone"', '"crouch", "prone"', '"prone", "stand"'):
+        assert (
+            change in act
+            or change.replace(
+                '"stand", "prone"', 'proneVariant == MEASURE_STANCE_PRONE_FROM_STAND ? "stand" : "crouch", "prone"'
+            )
+            in act
+        )

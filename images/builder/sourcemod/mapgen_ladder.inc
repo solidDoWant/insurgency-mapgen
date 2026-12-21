@@ -527,11 +527,15 @@ void GapAct(int client, int &buttons, float vel[3], float now, const float origi
 // Each change logs a stance_ticks line: the game ticks from the press (or the release) until the last
 // command that saw the eye height change, and the eye height at the press and at the end. A change that
 // does not settle within MEASURE_STANCE_HOLD seconds is logged with settled=0. A try whose puppet is not
-// standing when it starts fails with "stance".
+// standing when it starts fails with "stance". The prone tries (MEASURE_STANCE_TRIES each, from standing
+// and from crouched) log stand to prone or crouch to prone, then prone to stand.
 //
 // The line is its own kind, not a "measure" line, so a reader that does not know it skips it.
 
 #define MEASURE_STANCE_TRIES 5
+// The variants of a stance try: 0 is the crouch try, the others go to prone and get up.
+#define MEASURE_STANCE_PRONE_FROM_STAND 1
+#define MEASURE_STANCE_PRONE_FROM_CROUCH 2
 // Seconds standing still with crouch released before the press.
 #define MEASURE_STANCE_STILL 0.5
 // Seconds with no change of the eye height that end a change.
@@ -563,6 +567,14 @@ void StanceAddTries(const char[] weapon)
     for (int i = 0; i < MEASURE_STANCE_TRIES; i++)
     {
         MeasureAdd(MEASURE_STANCE, station, 0, 0, weapon);
+    }
+    for (int i = 0; i < MEASURE_STANCE_TRIES; i++)
+    {
+        MeasureAdd(MEASURE_STANCE, station, 0, MEASURE_STANCE_PRONE_FROM_STAND, weapon);
+    }
+    for (int i = 0; i < MEASURE_STANCE_TRIES; i++)
+    {
+        MeasureAdd(MEASURE_STANCE, station, 0, MEASURE_STANCE_PRONE_FROM_CROUCH, weapon);
     }
 }
 
@@ -608,8 +620,13 @@ void StanceLog(const char[] map, int uid, const char[] from, const char[] to, fl
 }
 
 // A stance try: stands still, presses crouch until the eye settles, lets go until it settles again.
+// A prone try (variant MEASURE_STANCE_PRONE_FROM_STAND or _FROM_CROUCH) goes to prone and then gets up:
+// prone is a toggle, so each change is one press of prone for one command, then nothing until the eye
+// height settles. A try from crouch first holds crouch until that settles (not logged: the crouch try logs
+// it), then presses prone with crouch still held for that one command.
 void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
 {
+    int proneVariant = g_tryVariant[g_measureTry];
     if (g_measureStep == 0)
     {
         if (GetEntProp(client, Prop_Send, "m_iCurrentStance") != 0)
@@ -627,6 +644,12 @@ void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
             return;
         }
         StanceStart(client, now);
+        if (proneVariant == MEASURE_STANCE_PRONE_FROM_STAND)
+        {
+            g_measureStep = 4;
+            buttons |= INS_PRONE;
+            return;
+        }
         g_measureStep = 2;
         buttons |= INS_DUCK;
         return;
@@ -639,15 +662,55 @@ void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
             buttons |= INS_DUCK;
             return;
         }
+        if (proneVariant == MEASURE_STANCE_PRONE_FROM_CROUCH)
+        {
+            StanceStart(client, now);
+            g_measureStep = 4;
+            buttons |= INS_DUCK | INS_PRONE;
+            return;
+        }
         StanceLog(map, uid, "stand", "crouch", now);
         StanceStart(client, now);
         g_measureStep = 3;
+        return;
+    }
+    if (g_measureStep == 3)
+    {
+        if (!StanceWatch(client, now))
+        {
+            return;
+        }
+        StanceLog(map, uid, "crouch", "stand", now);
+        MeasureNext(client);
+        return;
+    }
+    if (g_measureStep == 4)
+    {
+        if (!StanceWatch(client, now))
+        {
+            return;
+        }
+        // A prone change that did not end prone is no result: the press did not take.
+        if (GetEntProp(client, Prop_Send, "m_iCurrentStance") != STANCE_PRONE)
+        {
+            MeasureFail(client, "stance");
+            return;
+        }
+        StanceLog(map, uid, proneVariant == MEASURE_STANCE_PRONE_FROM_STAND ? "stand" : "crouch", "prone", now);
+        StanceStart(client, now);
+        g_measureStep = 5;
+        buttons |= INS_PRONE;
         return;
     }
     if (!StanceWatch(client, now))
     {
         return;
     }
-    StanceLog(map, uid, "crouch", "stand", now);
+    if (GetEntProp(client, Prop_Send, "m_iCurrentStance") != 0)
+    {
+        MeasureFail(client, "stance");
+        return;
+    }
+    StanceLog(map, uid, "prone", "stand", now);
     MeasureNext(client);
 }
