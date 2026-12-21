@@ -51,7 +51,8 @@ class LandingTable(NamedTuple):
         header = {
             "version": TABLE_VERSION,
             "arrays": [
-                [n, str(np.asarray(a).dtype), list(np.shape(a))] for n, a in zip(self._fields, self, strict=True)
+                [n, str(np.asarray(a).dtype), list(np.asarray(a).shape)]
+                for n, a in zip(self._fields, self, strict=True)
             ],
         }
         parts = [json.dumps(header, sort_keys=True).encode(), b"\n"]
