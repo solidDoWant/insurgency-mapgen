@@ -170,9 +170,9 @@ def test_a_weapon_level0_never_draws_has_no_own_weapon_row() -> None:
         own_weapon_vectors(["weapon_m590"], "full", False)
 
 
-@pytest.mark.parametrize(
-    "disagrees", [{"ladder_training": True}, {"weapon_lowering": True}, {"crouch": True}, {"lean": True}]
-)
+# `crouch` is not listed: a pinned level 0 always has orders, where crouch is an order field the network sets, so the
+# run config's `crouch` switch changes nothing about the plug.
+@pytest.mark.parametrize("disagrees", [{"ladder_training": True}, {"weapon_lowering": True}, {"lean": True}])
 def test_a_run_config_that_disagrees_with_the_checkpoint_about_a_switch_is_refused(
     tmp_path: Path, disagrees: dict[str, bool]
 ) -> None:
