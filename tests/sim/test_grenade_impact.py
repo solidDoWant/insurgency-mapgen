@@ -37,7 +37,7 @@ def test_a_frag_thrown_the_same_way_goes_off_at_its_fuse() -> None:
     config = _config(FLOOR, WALL)
     ep = _episode(config, OPEN, 0, 2, grenade=FRAG)
     out = grenadeenv.throw(ep, _action(FLAT), config)
-    fuse = grenadeenv.FUSES[FRAG]
+    fuse = grenadeenv.ALL_FUSES[FRAG]
     expected = grenadeenv.FUSE_START[0] + fuse - grenadeenv.RELEASE[0]
     assert np.isclose(float(out.blast_time[0]), expected)
     assert float(out.dwell[0]) > 2.0

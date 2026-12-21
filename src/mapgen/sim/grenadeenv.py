@@ -84,10 +84,12 @@ def _facts() -> tuple[tuple[float, ...], float, float, float]:
     return fuses, frag["radius"].value, frag["damage"].value, throw_speed().value
 
 
-FUSES, SCORE_RADIUS, FRAG_DAMAGE, THROW_SPEED = _facts()
+ALL_FUSES, SCORE_RADIUS, FRAG_DAMAGE, THROW_SPEED = _facts()
+# The fuses of the kinds the stage throws (`GRENADES`).
+FUSES: Final = ALL_FUSES[: len(GRENADES)]
 # An explosive whose theater fuse is 0 has no timer: it goes off at its first contact (the molotov). Read from the
 # fuses, so a theater that gives another explosive no fuse makes it an impact explosive too.
-IMPACT: Final = tuple(fuse <= 0.0 for fuse in FUSES)
+IMPACT: Final = tuple(fuse <= 0.0 for fuse in ALL_FUSES)
 
 # A throw succeeds when the grenade goes off this near the target point (units): the farthest a frag still deals
 # `FULL_HEALTH`. The blast falls off linearly from its theater damage at the blast to 0 at its theater radius
@@ -321,7 +323,7 @@ def flight_seconds(grenade: Any, underhand: Any, cook: Any) -> Any:
     off at its first contact, which `throw` finds)."""
     under = np.asarray(underhand).astype(np.int64)
     release = np.maximum(np.asarray(RELEASE)[under], cook)
-    blast = np.asarray(FUSE_START)[under] + np.asarray(FUSES)[np.asarray(grenade)]
+    blast = np.asarray(FUSE_START)[under] + np.asarray(ALL_FUSES)[np.asarray(grenade)]
     fused = np.clip(blast - release, 0.0, MAX_FLIGHT)
     return np.where(np.asarray(IMPACT)[np.asarray(grenade)], MAX_FLIGHT, fused)
 
@@ -405,7 +407,7 @@ def cooking(policy: Policy) -> Policy:
 
     def timed(ep: Episode, seed: int) -> Action:
         action = policy(ep, seed)
-        cook = FUSE_START[0] + np.asarray(FUSES)[ep.grenade] - landing_time(ep, action)
+        cook = FUSE_START[0] + np.asarray(ALL_FUSES)[ep.grenade] - landing_time(ep, action)
         return action._replace(cook=np.where(action.underhand, 0.0, np.clip(cook, 0.0, MAX_COOK)))
 
     return timed
