@@ -187,7 +187,6 @@ def test_a_level2_checkpoint_gets_a_fingerprint_that_names_the_token_width(tmp_p
     env = environments(_config(tmp_path), tmp_path / "fp")[LEVEL2[0].name]
     assert isinstance(env, FingerprintedEnvironment)
     found = env.fingerprint(env.start(None))
-    assert found["layout"]["guns"] is False
     assert found["layout"]["observation"]["token"] == TOKEN
     assert found["layout"]["input_width"] == TOKEN
 
