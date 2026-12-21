@@ -202,19 +202,20 @@ def test_a_run_from_a_saved_state_equals_the_run_that_saved_it_from_that_step_on
     assert env.save().to_bytes() == resumed.save().to_bytes()
 
 
+# The save times are early in the round: the bots fire real rounds, and this seed's round is over by 8 seconds.
 def test_a_saved_state_is_the_same_bytes_every_time() -> None:
-    first, second = _saved(5, 9.0), _saved(5, 9.0)
+    first, second = _saved(5, 5.0), _saved(5, 5.0)
     assert first.to_bytes() == second.to_bytes()
     assert RoundState.from_bytes(first.to_bytes()).to_bytes() == first.to_bytes()
-    assert _saved(5, 10.0).to_bytes() != first.to_bytes()
+    assert _saved(5, 6.0).to_bytes() != first.to_bytes()
 
 
 def test_a_start_from_scripted_rounds_plays_on_from_that_time() -> None:
-    saved = _saved(5, 9.0)
+    saved = _saved(5, 5.0)
     env = Level2Env.from_state(_sim(), BASE, saved)
-    assert env.time == pytest.approx(9.0, abs=1.0)
+    assert env.time == pytest.approx(5.0, abs=1.0)
     env.play(scripted_commander(env.sim_map, BASE.scripted, env.tables), seconds=5.0)
-    assert env.time > 9.0
+    assert env.time > 5.0
 
 
 def test_a_saved_state_only_loads_into_the_environment_that_saved_it() -> None:
