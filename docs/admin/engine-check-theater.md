@@ -30,7 +30,7 @@ The service stores the name in `request.json` of the build. The golden values in
 
 Add `"damage": true` to `options.json` to measure the health lost per bullet, with or without `"theater"`. One request then does all the damage runs: the service chooses the weapons and the armour from the theater. It writes the rows to `measure.json` and the comparison with the theater to `theater_compare.json`. Download both from the build. The worker must have the theater, and the check fails at once if it does not. Add `"damage_armour": ["NAME"]` to use named armour items, up to 8, instead of the armour items of the theater. For example:
 
-To measure if the `maxrange` of a weapon stops its bullets, name the weapons, the distances and the number of shots. Each weapon is written as `weapon=ammo`, with the ammo name of the theater. Use `"theater"` with the name of the installed TUG theater. `weapon_toz` has a `maxrange` of 1500 units. Add a second shotgun with a longer `maxrange`, for example `weapon_m590` (3000), as the control for spread:
+To measure the effect of the `maxrange` of a weapon on its bullets, name the weapons, the distances and the number of shots. Each weapon is written as `weapon=ammo`, with the ammo name of the theater. Use `"theater"` with the name of the installed TUG theater. `weapon_toz` has a `maxrange` of 1500 units. Add a second shotgun with a longer `maxrange`, for example `weapon_m590` (3000), as the control for spread:
 
 ```json
 "damage": true,
