@@ -567,11 +567,11 @@ def _shot_from(plug: Level0Plug, ticks: int = 10) -> np.ndarray[Any, Any]:
 
 def test_a_level0_lean_moves_the_learners_shot_start_and_the_rounds_that_land() -> None:
     lean = Level0Switches(lean=True)
-    # Both kill their opponent given time (the damage is capped), so compare after the lean has landed rounds and the
-    # upright learner has not yet: the gun draws and racks before its first round.
-    leaning = _dealt(Level0Plug(_leans_right, switches=lean), ticks=20)
-    upright = _dealt(Level0Plug(scripted_level0, switches=lean), ticks=20)
-    assert leaning > upright, (leaning, upright)
+    # The lean puts the shot start off the line to the opponent, and the rounds' recoil lifts them off the leaned
+    # line, so the two learners land different rounds. Compare once the gun has drawn and racked and fired.
+    leaning = _dealt(Level0Plug(_leans_right, switches=lean), ticks=26)
+    upright = _dealt(Level0Plug(scripted_level0, switches=lean), ticks=26)
+    assert leaning != upright, (leaning, upright)
     # The shot start moves to the side of a leaning learner only, and only with the lean switch.
     assert (np.linalg.norm(_shot_from(Level0Plug(_leans_right, switches=lean)), axis=-1) > 5.0).all()
     assert (_shot_from(Level0Plug(_leans_right)) == 0.0).all()
@@ -932,3 +932,25 @@ def test_a_passive_opponent_with_no_walk_stays_where_it_stands() -> None:
         env.step(no_action_batch(env))
     end = np.asarray(env.batch.positions)[:, _opponent_rows(env)]
     assert np.allclose(end[..., :2], start[..., :2], atol=1e-3)
+
+
+def test_the_aim_punch_lifts_a_shooters_rounds_above_its_view() -> None:
+    from mapgen.sim.jaxbatch import JaxEngagement  # noqa: PLC0415
+
+    core = {
+        "view": jnp.asarray([[0.0, 0.0], [np.nan, np.nan]], jnp.float32),
+        "positions": jnp.asarray([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]], jnp.float32),
+        "aim_punch": jnp.asarray([1.5, 0.0], jnp.float32),
+    }
+    error = np.asarray(JaxEngagement._view_error(core, jnp.asarray([1, 0])))
+    assert error[0, 0] == pytest.approx(0.0)
+    assert error[0, 1] == pytest.approx(math.radians(1.5))
+    assert np.isnan(error[1]).all()
+
+
+def test_a_learner_holding_the_trigger_in_level_1_kicks_its_view_up_by_each_round() -> None:
+    from tests.sim import parity_world  # noqa: PLC0415
+
+    climb = parity_world.climb_level1()
+    # The weapon's vertical kick is 2 to 3 degrees a round, and 45 to 60 percent of it turns the view.
+    assert 0.5 < climb < 4.0

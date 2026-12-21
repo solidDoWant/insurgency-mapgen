@@ -70,6 +70,10 @@ def _steps_to_arrive(trace: Trace, goal: Point) -> float:
     return float(np.argmax(gap <= ARRIVED)) if (gap <= ARRIVED).any() else float(len(gap))
 
 
+def _recoil_climb(level: str) -> float:
+    return world.climb_level0() if level == "level0" else world.climb_level1()
+
+
 def _first_step(mask: np.ndarray) -> float:
     return float(np.argmax(mask)) if mask.any() else float(len(mask))
 
@@ -313,6 +317,7 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "reload_to_fire_gap": (_reload_to_fire_gap, 0.0),
     "ammo_count_after_reload": (_count_after_reload, 0.0),
     "pickup_search": (_pickup_search, 0.0),
+    "recoil_view_climb": (_recoil_climb, 0.3),
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
     "sight": (_sight, 0.0),
@@ -334,7 +339,13 @@ GUN_RULES = (
     "ammo_count_after_reload",
 )
 # Level 2's bots have no lean: their skills give no lean order.
-NO_LEVEL_2 = (*GUN_RULES, "disc_hit_off_aim", "lean_shot_start_standing", "lean_shot_start_crouched")
+NO_LEVEL_2 = (
+    *GUN_RULES,
+    "recoil_view_climb",
+    "disc_hit_off_aim",
+    "lean_shot_start_standing",
+    "lean_shot_start_crouched",
+)
 
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
 NO_VIEW = "level 2 has no view: its bots walk at the full speed in every direction"
