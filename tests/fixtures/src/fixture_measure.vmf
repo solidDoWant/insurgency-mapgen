@@ -5409,7 +5409,7 @@ world
 		{
 			"id" "583"
 			"plane" "(-1964 -1580 0) (700 -1580 0) (700 -1420 0)"
-			"material" "concrete/concretefloor001a"
+			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
 			"rotation" "0"
@@ -5420,7 +5420,7 @@ world
 		{
 			"id" "584"
 			"plane" "(-1964 -1420 8) (700 -1420 8) (700 -1580 8)"
-			"material" "concrete/concretefloor001a"
+			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
 			"rotation" "0"
@@ -5431,7 +5431,7 @@ world
 		{
 			"id" "588"
 			"plane" "(-1964 -1420 0) (700 -1420 0) (700 -1420 8)"
-			"material" "concrete/concretefloor001a"
+			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5442,7 +5442,7 @@ world
 		{
 			"id" "587"
 			"plane" "(700 -1580 0) (-1964 -1580 0) (-1964 -1580 8)"
-			"material" "concrete/concretefloor001a"
+			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5453,7 +5453,7 @@ world
 		{
 			"id" "586"
 			"plane" "(700 -1420 0) (700 -1580 0) (700 -1580 8)"
-			"material" "concrete/concretefloor001a"
+			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5464,7 +5464,7 @@ world
 		{
 			"id" "585"
 			"plane" "(-1964 -1420 8) (-1964 -1580 8) (-1964 -1580 0)"
-			"material" "concrete/concretefloor001a"
+			"material" "dev/dev_measuregeneric01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5485,7 +5485,7 @@ world
 		{
 			"id" "589"
 			"plane" "(-1964 -1780 0) (700 -1780 0) (700 -1620 0)"
-			"material" "nature/dirtfloor001a"
+			"material" "dev/dev_sand"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
 			"rotation" "0"
@@ -5496,7 +5496,7 @@ world
 		{
 			"id" "590"
 			"plane" "(-1964 -1620 8) (700 -1620 8) (700 -1780 8)"
-			"material" "nature/dirtfloor001a"
+			"material" "dev/dev_sand"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
 			"rotation" "0"
@@ -5507,7 +5507,7 @@ world
 		{
 			"id" "594"
 			"plane" "(-1964 -1620 0) (700 -1620 0) (700 -1620 8)"
-			"material" "nature/dirtfloor001a"
+			"material" "dev/dev_sand"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5518,7 +5518,7 @@ world
 		{
 			"id" "593"
 			"plane" "(700 -1780 0) (-1964 -1780 0) (-1964 -1780 8)"
-			"material" "nature/dirtfloor001a"
+			"material" "dev/dev_sand"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5529,7 +5529,7 @@ world
 		{
 			"id" "592"
 			"plane" "(700 -1620 0) (700 -1780 0) (700 -1780 8)"
-			"material" "nature/dirtfloor001a"
+			"material" "dev/dev_sand"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5540,7 +5540,7 @@ world
 		{
 			"id" "591"
 			"plane" "(-1964 -1620 8) (-1964 -1780 8) (-1964 -1780 0)"
-			"material" "nature/dirtfloor001a"
+			"material" "dev/dev_sand"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5561,7 +5561,7 @@ world
 		{
 			"id" "595"
 			"plane" "(-1964 -1980 0) (700 -1980 0) (700 -1820 0)"
-			"material" "wood/woodfloor001a"
+			"material" "maps/floor/ir_floor_wood_dm"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
 			"rotation" "0"
@@ -5572,7 +5572,7 @@ world
 		{
 			"id" "596"
 			"plane" "(-1964 -1820 8) (700 -1820 8) (700 -1980 8)"
-			"material" "wood/woodfloor001a"
+			"material" "maps/floor/ir_floor_wood_dm"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
 			"rotation" "0"
@@ -5583,7 +5583,7 @@ world
 		{
 			"id" "600"
 			"plane" "(-1964 -1820 0) (700 -1820 0) (700 -1820 8)"
-			"material" "wood/woodfloor001a"
+			"material" "maps/floor/ir_floor_wood_dm"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5594,7 +5594,7 @@ world
 		{
 			"id" "599"
 			"plane" "(700 -1980 0) (-1964 -1980 0) (-1964 -1980 8)"
-			"material" "wood/woodfloor001a"
+			"material" "maps/floor/ir_floor_wood_dm"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5605,7 +5605,7 @@ world
 		{
 			"id" "598"
 			"plane" "(700 -1820 0) (700 -1980 0) (700 -1980 8)"
-			"material" "wood/woodfloor001a"
+			"material" "maps/floor/ir_floor_wood_dm"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5616,7 +5616,7 @@ world
 		{
 			"id" "597"
 			"plane" "(-1964 -1820 8) (-1964 -1980 8) (-1964 -1980 0)"
-			"material" "wood/woodfloor001a"
+			"material" "maps/floor/ir_floor_wood_dm"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5637,7 +5637,7 @@ world
 		{
 			"id" "601"
 			"plane" "(-1964 -2180 0) (700 -2180 0) (700 -2020 0)"
-			"material" "metal/metalfloor001a"
+			"material" "maps/metal/metalgrate01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
 			"rotation" "0"
@@ -5648,7 +5648,7 @@ world
 		{
 			"id" "602"
 			"plane" "(-1964 -2020 8) (700 -2020 8) (700 -2180 8)"
-			"material" "metal/metalfloor001a"
+			"material" "maps/metal/metalgrate01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 -1 0 0] 0.25"
 			"rotation" "0"
@@ -5659,7 +5659,7 @@ world
 		{
 			"id" "606"
 			"plane" "(-1964 -2020 0) (700 -2020 0) (700 -2020 8)"
-			"material" "metal/metalfloor001a"
+			"material" "maps/metal/metalgrate01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5670,7 +5670,7 @@ world
 		{
 			"id" "605"
 			"plane" "(700 -2180 0) (-1964 -2180 0) (-1964 -2180 8)"
-			"material" "metal/metalfloor001a"
+			"material" "maps/metal/metalgrate01"
 			"uaxis" "[1 0 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5681,7 +5681,7 @@ world
 		{
 			"id" "604"
 			"plane" "(700 -2020 0) (700 -2180 0) (700 -2180 8)"
-			"material" "metal/metalfloor001a"
+			"material" "maps/metal/metalgrate01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"
@@ -5692,7 +5692,7 @@ world
 		{
 			"id" "603"
 			"plane" "(-1964 -2020 8) (-1964 -2180 8) (-1964 -2180 0)"
-			"material" "metal/metalfloor001a"
+			"material" "maps/metal/metalgrate01"
 			"uaxis" "[0 1 0 0] 0.25"
 			"vaxis" "[0 0 -1 0] 0.25"
 			"rotation" "0"

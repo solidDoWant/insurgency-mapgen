@@ -965,7 +965,7 @@ rows:
   - id: w45.throw_flight
     rule: "A thrown grenade flies a ballistic arc and stops at its first contact."
     source: placeholder
-    value: "theater throw speed, roll speeds and fuse, and the map gravity. Throw speed 1000 (prone 620) and roll speeds 425 and 250 (prone 350 and 200) are read from the owner's theater. Bounce and roll after a touch are not in the files: they come from the grenade models' physics."
+    value: "theater throw speed, roll speeds and fuse, and the map gravity. Throw speed 1000 (prone 620) and roll speeds 425 and 250 (prone 350 and 200) are read from the owner's theater. Bounce and roll after a touch are not in the files: they come from the grenade models' physics. The engine re-run on four stock floor materials shows the same first touch on every pad (m67 tick 27, m18 tick 26). So the flight to the first contact does not depend on the pad. The pad changes only the roll after it (see `w45.grenade_bounce`)."
     implemented_at: [mapgen.sim.grenadeenv.throw, mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: unguarded
@@ -974,7 +974,7 @@ rows:
   - id: w45.grenade_bounce
     rule: "A grenade bounces and rolls after it touches something, and a bank throw uses it."
     source: not_modelled
-    value: "the grenade stops at first contact."
+    value: "the grenade stops at first contact. Measured, not modelled: after the first touch the pad sets how far a grenade rolls. In 244 ticks an m67 travels this far along x: 1308 (concrete), 1373 (dirt), 1346 (wood) and 1267 (metal). An m18 comes to rest after 1464, 1635 and 1544 units on concrete, dirt and wood. It has not stopped on metal after 641 ticks. A molotov goes off on its first touch on every pad. A wall leaves 0.36 to 0.38 of the sideways speed. The numbers are `grenade_bounce.*` in `tests/fixtures/engine_golden.json`."
     implemented_at: []
     engine_check: none
     parity_case: unguarded

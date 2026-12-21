@@ -27,10 +27,10 @@ STOCK_ENTITIES = {
 # materials that the game ships.
 STOCK_MATERIALS = {
     "glass/ins_glass_02",
-    "concrete/concretefloor001a",
-    "nature/dirtfloor001a",
-    "wood/woodfloor001a",
-    "metal/metalfloor001a",
+    "dev/dev_measuregeneric01",
+    "dev/dev_sand",
+    "maps/floor/ir_floor_wood_dm",
+    "maps/metal/metalgrate01",
 }
 
 
