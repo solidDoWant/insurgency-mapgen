@@ -2,7 +2,8 @@
 
 For each weapon, the plugin's stance tries (``docs/dev/puppet-protocol.md``, "Measurement lines") stand
 the puppet still, press crouch and hold it until the eye height (the eye above the origin) stops changing,
-then let go of crouch and wait the same way. Each change logs one line: the weapon, the stance it starts
+then let go of crouch and wait the same way. Other tries press prone from standing and from crouched, and
+press it again to get up. Each change logs one line: the weapon, the stance it starts
 from and the one it goes to (``CHANGES``), ``ticks`` (the game ticks from the press or the release to the
 last tick in which the eye height changed), the eye height at the start and at the end, and ``settled``
 (0 when the eye was still changing when the plugin stopped waiting). The line is not a ``measure`` line,
@@ -23,8 +24,15 @@ import statistics
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-# The stance changes a try times: from standing to crouched (crouch pressed) and back (crouch released).
-CHANGES = (("crouch", "stand"), ("stand", "crouch"))
+# The stance changes a try times: from standing to crouched (crouch pressed) and back (crouch released),
+# and into prone from standing and from crouched and back to standing (prone is a toggle, so each is one press).
+CHANGES = (
+    ("crouch", "prone"),
+    ("crouch", "stand"),
+    ("prone", "stand"),
+    ("stand", "crouch"),
+    ("stand", "prone"),
+)
 # The most ticks a change may give: the plugin waits at most 3 game seconds, far fewer ticks.
 MAX_TICKS = 100_000
 # The largest eye height a line may give, in units; a standing player's eye is 64 units up.

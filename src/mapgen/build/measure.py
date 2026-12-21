@@ -145,8 +145,9 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
 - ``lean``: for each stance and lean (``left``, ``none`` or ``right``) that the puppet held, whether the
   lean moved the player and the median changes of its eye, shot origin, hull and hitboxes; see
   ``mapgen.build.measure_lean``.
-- ``stance_ticks``: for each weapon and stance change (crouch pressed, crouch released), the game ticks
-  until the eye height stopped changing; see ``mapgen.build.measure_stance``.
+- ``stance_ticks``: for each weapon and stance change (crouch pressed, crouch released, prone pressed from
+  standing or crouched, prone pressed again to get up), the game ticks until the eye height stopped changing;
+  see ``mapgen.build.measure_stance``.
 - ``hitgroup``: for each stance and view (``front`` or ``side``) that the puppet scanned, the grid of hit
   groups that rays cast at it met, and the area of each hit group; see ``mapgen.build.measure_hitgroup``.
 - ``light``: for each lit area (``dark``, ``medium`` or ``bright``) that the puppet stood in and each bot
