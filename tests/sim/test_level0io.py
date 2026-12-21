@@ -206,8 +206,8 @@ def _digest(*arrays: Any) -> str:
 
 
 # What the trainer reads and decodes without orders. The input gained the "aim punch has settled" feature (790ac96d7),
-# so the digest was refreshed.
-PLAIN_DIGEST = "2891a308ebd79500c9a057d16370e3c2582f91bc07b29e225f35c7984bba5e70"
+# so the digest was refreshed. Refreshed again for the side and back speed fractions (#4105).
+PLAIN_DIGEST = "3c40aa65957ac91a1f5e97461b6416db18e459cf8b8c94ddfaa5a4f678da6e3b"
 
 
 def test_without_orders_the_trainer_input_and_decode_are_unchanged() -> None:
