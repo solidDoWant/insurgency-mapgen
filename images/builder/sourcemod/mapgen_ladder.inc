@@ -523,7 +523,7 @@ void GapAct(int client, int &buttons, float vel[3], float now, const float origi
 // For each weapon of mapgen_puppet_measure_weapons, MEASURE_STANCE_TRIES tries at measure_jump, each with
 // the weapon given and drawn as the reload tries get theirs. A try settles standing with crouch released,
 // then presses crouch and holds it until the eye height (the eye's z above the origin, the player's view
-// offset) has not changed for MEASURE_STANCE_QUIET seconds, then lets go of crouch and waits the same way.
+// offset) has not changed for MEASURE_STANCE_QUIET seconds after its first change, then lets go of crouch and waits the same way.
 // Each change logs a stance_ticks line: the game ticks from the press (or the release) until the last
 // command that saw the eye height change, and the eye height at the press and at the end. A change that
 // does not settle within MEASURE_STANCE_HOLD seconds is logged with settled=0. A try whose puppet is not
@@ -554,6 +554,9 @@ float g_stanceLastZ = 0.0;
 int g_stancePressTick = 0;
 int g_stanceChangeTick = 0;
 float g_stanceChangeAt = 0.0;
+// Whether the eye height changed since the press or release: the quiet timer starts at the first change,
+// because the game can take longer than the quiet time to start moving the eye.
+bool g_stanceMoved = false;
 
 bool StanceKind(int kind)
 {
@@ -599,6 +602,7 @@ void StanceStart(int client, float now)
     g_stancePressTick = GetGameTickCount();
     g_stanceChangeTick = g_stancePressTick;
     g_stanceChangeAt = now;
+    g_stanceMoved = false;
     g_measureSince = now;
 }
 
@@ -612,15 +616,16 @@ bool StanceWatch(int client, float now)
         g_stanceLastZ = z;
         g_stanceChangeTick = GetGameTickCount();
         g_stanceChangeAt = now;
+        g_stanceMoved = true;
     }
-    return now - g_stanceChangeAt >= MEASURE_STANCE_QUIET || now - g_measureSince >= MEASURE_STANCE_HOLD;
+    return (g_stanceMoved && now - g_stanceChangeAt >= MEASURE_STANCE_QUIET) || now - g_measureSince >= MEASURE_STANCE_HOLD;
 }
 
 void StanceLog(const char[] map, int uid, const char[] from, const char[] to, float now)
 {
     LogToGame("mapgen_puppet stance_ticks map=%s uid=%d weapon=%s from=%s to=%s ticks=%d z_start=%.2f z_end=%.2f settled=%d",
         map, uid, g_tryWeapon[g_measureTry], from, to, g_stanceChangeTick - g_stancePressTick, g_stanceStartZ,
-        g_stanceLastZ, now - g_stanceChangeAt >= MEASURE_STANCE_QUIET ? 1 : 0);
+        g_stanceLastZ, g_stanceMoved && now - g_stanceChangeAt >= MEASURE_STANCE_QUIET ? 1 : 0);
 }
 
 // A stance try: stands still, presses crouch until the eye settles, lets go until it settles again.
