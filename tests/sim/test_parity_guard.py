@@ -102,12 +102,16 @@ def _ladder_climb(level: str) -> float:
 
 
 def _shot(level: str, armour: str, yaw: float) -> float:
+    return _shot_at(level, armour, yaw, world.SHOT_DISTANCE)
+
+
+def _shot_at(level: str, armour: str, yaw: float, distance: float) -> float:
     if level == "level0":
-        return world.shot_level0(armour, yaw)
+        return world.shot_level0(armour, yaw, distance)
     if level == "level2" and not world.shot_level2_models_health():
         # Level 2's engagement takes no health by hitbox, so there is no damage to compare.
         return float("nan")
-    return world.shot_level1(armour, yaw)
+    return world.shot_level1(armour, yaw, distance)
 
 
 def _shot_bare(level: str) -> float:
@@ -118,6 +122,27 @@ def _shot_bare(level: str) -> float:
 def _shot_armoured(level: str) -> float:
     """The health a round on the chest takes from a target in light armour."""
     return _shot(level, "sec_light_armor", 0.0)
+
+
+def _shot_far(level: str) -> float:
+    """The health a round on the chest takes from a target in light armour 3000 units away."""
+    return _shot_at(level, "sec_light_armor", 0.0, 3000.0)
+
+
+def _shot_far_and_off_aim(level: str) -> float:
+    """The health a round 0.5 degrees off the aim point takes at 1500 units: the same angle that lands at 100 units
+    misses there."""
+    return _shot_at(level, "sec_light_armor", 0.5, 1500.0)
+
+
+def _shot_off_chest(level: str) -> float:
+    """The health a round 1 degree off the chest takes from a target in light armour: it lands on another hit group."""
+    return _shot(level, "sec_light_armor", 1.0)
+
+
+def _shot_kills_from_full_health(level: str) -> float:
+    """The health a round on the chest takes from a target in no armour: all of it."""
+    return _shot(level, "none", 0.0)
 
 
 # One gun for each rule, with the trigger held and level 0's learner and level 1's learner playing the same gun.
@@ -247,6 +272,10 @@ RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "ladder_climb_steps": (_ladder_climb, 0.0),
     "shot_damage_no_armour": (_shot_bare, 0.01),
     "shot_damage_with_armour": (_shot_armoured, 0.01),
+    "shot_damage_far": (_shot_far, 0.01),
+    "shot_damage_off_chest": (_shot_off_chest, 0.01),
+    "shot_misses_far_off_aim": (_shot_far_and_off_aim, 0.01),
+    "shot_kills_from_full_health": (_shot_kills_from_full_health, 0.01),
     "fire_cycle": (_fire_cycle, 0.0),
     "burst_fire": (_burst, 0.0),
     "magazines": (_magazines, 0.0),
@@ -280,6 +309,11 @@ NO_HITBOX_DAMAGE = "level 2 kills by a chance per round: no hitbox, no health ta
 DISAGREE: dict[tuple[str, Level], str] = {
     ("shot_damage_no_armour", "level2"): NO_HITBOX_DAMAGE,
     ("shot_damage_with_armour", "level2"): NO_HITBOX_DAMAGE,
+    ("shot_damage_far", "level1"): "at 3000 units level 1 takes 39.6 health where level 0 takes 40",
+    ("shot_damage_far", "level2"): NO_HITBOX_DAMAGE,
+    ("shot_damage_off_chest", "level2"): NO_HITBOX_DAMAGE,
+    ("shot_misses_far_off_aim", "level2"): NO_HITBOX_DAMAGE,
+    ("shot_kills_from_full_health", "level2"): NO_HITBOX_DAMAGE,
 }
 
 
