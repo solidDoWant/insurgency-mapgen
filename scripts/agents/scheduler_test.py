@@ -1647,6 +1647,16 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.sched.state["running"], {})
 
     def write_config(self, text):
+        # The file replaces the test's own settings on the next poll, so it keeps them: the free-disk check would
+        # block every launch on a machine whose disk is nearly full, and the scratch folder must stay the test's.
+        try:
+            values = json.loads(text)
+        except ValueError:
+            values = None
+        if isinstance(values, dict):
+            values.setdefault("scratch_root", str(self.scratch))
+            values.setdefault("disk_check_paths", [])
+            text = json.dumps(values)
         (self.repo / ".pm").mkdir(exist_ok=True)
         (self.repo / ".pm" / "scheduler.json").write_text(text)
 
@@ -4138,6 +4148,7 @@ class RetestCommentTest(unittest.TestCase):
         self.assertEqual(
             calls, [("api", "-X", "POST", f"repos/o/r/commits/{'c' * 40}/comments", "-f", "body=/retest branch:master")]
         )
+
 
 # Stage watch ----------------------------------------------------------------
 

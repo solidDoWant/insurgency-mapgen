@@ -5,7 +5,9 @@ from __future__ import annotations
 import dataclasses
 import statistics
 from pathlib import Path
+from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -21,6 +23,7 @@ from mapgen.sim.jaxbatch import (
     JaxBatch,
     JaxCheckpointRules,
     JaxEngagement,
+    _InputsMemo,
     clear_loop_cache,
     loop_traces,
 )
@@ -219,3 +222,37 @@ def test_stepping_one_tick_at_a_time_ends_in_the_state_of_the_whole_batch_loop()
     for name in looped.state:
         assert stepped.state[name].dtype == looped.state[name].dtype
         np.testing.assert_allclose(stepped.state[name], looped.state[name], rtol=1e-6, atol=1e-4)
+
+
+class _Owner:
+    def __init__(self) -> None:
+        self.weights = jnp.zeros(3)
+        self.tick = 0
+        self.note: Any = "a"
+
+
+def test_input_scan_is_kept_while_only_other_attributes_change() -> None:
+    owner = _Owner()
+    memo = _InputsMemo([owner])
+    memo.refresh()
+    scanned = memo.inputs
+    owner.tick = 1
+    owner.note = "b"
+    memo.refresh()
+    assert memo.inputs is scanned
+
+
+def test_input_scan_is_redone_when_an_input_is_replaced_or_appears() -> None:
+    owner = _Owner()
+    memo = _InputsMemo([owner])
+    memo.refresh()
+    scanned = memo.inputs
+    owner.weights = jnp.ones(5)
+    memo.refresh()
+    assert memo.inputs is not scanned
+    assert memo.inputs[0]["weights"].shape == (5,)
+    scanned = memo.inputs
+    owner.note = jnp.zeros(2)  # a former non-input becomes a device array
+    memo.refresh()
+    assert memo.inputs is not scanned
+    assert sorted(memo.inputs[0]) == ["note", "weights"]

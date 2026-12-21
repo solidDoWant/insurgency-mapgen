@@ -13,7 +13,10 @@ import tempfile
 import time
 import unittest
 
-from tests import compile_budget
+# Run as a script (the Makefile does), sys.path starts at scripts/ci, so the repository root is added for `tests`.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+
+from tests import compile_budget  # noqa: E402
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "memory-gate.sh"
 

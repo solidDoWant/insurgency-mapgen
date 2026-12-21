@@ -272,20 +272,41 @@ class _InputsMemo:
 
     def __init__(self, owners: Sequence[object]) -> None:
         self.owners = owners
-        self._seen: list[list[Any]] | None = None
+        self._seen: list[dict[str, Any]] | None = None
         self.inputs: list[dict[str, Any]] = []
         self.shapes: tuple[Any, ...] = ()
 
     def refresh(self) -> None:
-        seen = [list(vars(owner).values()) for owner in self.owners]
-        old = self._seen
-        if old is not None and all(
-            len(a) == len(b) and all(x is y for x, y in zip(a, b, strict=True)) for a, b in zip(seen, old, strict=True)
-        ):
+        if self._seen is not None and self._same_inputs():
             return
         self.inputs = [_device_inputs(owner) for owner in self.owners]
         self.shapes = _shapes(self.inputs)
-        self._seen = seen
+        self._seen = [dict(vars(owner)) for owner in self.owners]
+
+    def _same_inputs(self) -> bool:
+        """Whether no input changed since the last scan. An owner also holds attributes that change at every call but
+        are not inputs (the tick, the device state, the sight source): replacing one of those, by a value that is
+        not an input either, keeps the scan."""
+        assert self._seen is not None
+        for owner, old, inputs in zip(self.owners, self._seen, self.inputs, strict=True):
+            now = vars(owner)
+            if len(now) != len(old):
+                return False
+            for name, value in now.items():
+                before = old.get(name, _NEW)
+                if before is value:
+                    continue
+                if before is _NEW or name in inputs or _is_input(value):
+                    return False
+                old[name] = value
+        return True
+
+
+_NEW: Final = object()
+
+
+def _is_input(value: Any) -> bool:
+    return not _holds_state(value) and _is_device_tree(value)
 
 
 def _is_device_tree(value: Any) -> bool:
@@ -296,9 +317,7 @@ def _is_device_tree(value: Any) -> bool:
 def _device_inputs(owner: object) -> dict[str, Any]:
     """The attributes of `owner` that are device arrays or pytrees of them, by name in sorted order. States held
     on the device (`DeviceState`, alone or in a list) are arguments of the steps, not inputs."""
-    return {
-        name: value for name, value in sorted(vars(owner).items()) if not _holds_state(value) and _is_device_tree(value)
-    }
+    return {name: value for name, value in sorted(vars(owner).items()) if _is_input(value)}
 
 
 def _holds_state(value: Any) -> bool:
