@@ -197,8 +197,8 @@ def test_bots_start_apart_from_each_other(seed: int) -> None:
         assert apart.min() >= MIN_START_SEPARATION
 
 
-# A second gun with theater damage rows. The class-kit pistols have none yet, so a level-1 second gun of theirs is
-# refused; the switch tests play this gun as every bot's secondary instead.
+# A second gun with theater damage and penetration rows. The class-kit pistols have no penetration power in the theater
+# values, so a level-1 second gun of theirs is refused; the switch tests play this gun as every bot's secondary instead.
 STAND_IN_SECONDARY = "weapon_mp5"
 
 
@@ -245,7 +245,7 @@ def test_the_second_gun_is_off_by_default_and_needs_combat() -> None:
 
 def test_a_second_gun_without_theater_damage_rows_is_refused_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("mapgen.sim.level1env.secondary_of", lambda weapon, doc=None: "weapon_m9")
-    with pytest.raises(Level1EnvError, match="damage rows of weapon_m9"):
+    with pytest.raises(Level1EnvError, match="penetration rows of weapon_m9"):
         _env(1, secondary_gun=True)
     stand_in_secondary(monkeypatch)
     assert any("gun_stash_kit" in s for s in _env(1, secondary_gun=True).batch.hook_state)

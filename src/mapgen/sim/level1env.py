@@ -47,7 +47,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import bullet_damage, firesight, kit_values, theater_values, weapon_stats
+from mapgen.sim import bullet_damage, bullet_pierce, firesight, kit_values, theater_values, weapon_stats
 from mapgen.sim import glare as glare_module
 from mapgen.sim import grenadeperception as grenades
 from mapgen.sim.agentspec import AgentSpec
@@ -315,8 +315,8 @@ class Level1Config:
     # beside its primary, with its own magazines (`mapgen.sim.jaxbatch.JaxEngagement`), and a bot whose kit has one can
     # switch to it, which costs the holster and draw times. With `heads` on, a learner switches when its orders ask
     # (`HeadOrders.weapon_switch`, the switch head of `mapgen.sim.level1heads`). Off: one gun per bot and nothing
-    # changes. A secondary whose weapon has no damage curve in the theater values is refused, as a round of it could
-    # not hit by hit group; the class-kit pistols have none yet.
+    # changes. A secondary whose weapon has no damage curve or no penetration power in the theater values is refused,
+    # as a round of it could not hit by hit group.
     secondary_gun: bool = False
     # The seconds an order of level 1 takes to reach level 0 (the measured live delay). It takes effect at the
     # first level-0 step at or after the delay (`mapgen.sim.level0hook.latency_steps`): one step at the default.
@@ -1141,13 +1141,20 @@ def _learner_policy(
 
 
 def _check_secondary_damage(seconds: Sequence[str | None] | None) -> None:
-    """Refuse a second gun whose weapon has no damage curve in the theater values: with combat, every round hits by
-    hit group, so a gun without a damage row cannot fire."""
+    """Refuse a second gun whose weapon has no damage curve or no penetration power in the theater values: with
+    combat, every round hits by hit group and goes through bodies, so a gun without both rows cannot fire."""
     values = theater_values.load()
-    missing = sorted({w for w in seconds or () if w is not None and not bullet_damage.ammo_curve(values, w)})
+    missing = sorted(
+        {
+            w
+            for w in seconds or ()
+            if w is not None and not (bullet_damage.ammo_curve(values, w) and bullet_pierce.has_power(values, w))
+        }
+    )
     if missing:
         raise Level1EnvError(
-            f"the second gun needs the theater damage rows of {', '.join(missing)}, and the theater values have none"
+            f"the second gun needs the theater damage and penetration rows of {', '.join(missing)},"
+            " and the theater values lack them"
         )
 
 

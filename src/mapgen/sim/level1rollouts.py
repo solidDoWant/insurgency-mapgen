@@ -52,7 +52,7 @@ class GameJob(NamedTuple):
 
 class GameResult(NamedTuple):
     """What one recorded game gives back: the score, kills and deaths of each round, the learner's steps, the rewards
-    and life ends, and the damage tally (None without bullet damage)."""
+    and life ends, and the damage tally (None without combat)."""
 
     score: np.ndarray[Any, Any]
     kills: np.ndarray[Any, Any]
