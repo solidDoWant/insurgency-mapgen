@@ -235,7 +235,7 @@ def test_the_plugin_adds_five_tries_of_each_prone_change_and_presses_prone_once_
         assert (
             change in act
             or change.replace(
-                '"stand", "prone"', 'variant == MEASURE_STANCE_PRONE_FROM_STAND ? "stand" : "crouch", "prone"'
+                '"stand", "prone"', 'proneVariant == MEASURE_STANCE_PRONE_FROM_STAND ? "stand" : "crouch", "prone"'
             )
             in act
         )

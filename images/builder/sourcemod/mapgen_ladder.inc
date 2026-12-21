@@ -626,7 +626,7 @@ void StanceLog(const char[] map, int uid, const char[] from, const char[] to, fl
 // it), then presses prone with crouch still held for that one command.
 void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
 {
-    int variant = g_tryVariant[g_measureTry];
+    int proneVariant = g_tryVariant[g_measureTry];
     if (g_measureStep == 0)
     {
         if (GetEntProp(client, Prop_Send, "m_iCurrentStance") != 0)
@@ -644,7 +644,7 @@ void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
             return;
         }
         StanceStart(client, now);
-        if (variant == MEASURE_STANCE_PRONE_FROM_STAND)
+        if (proneVariant == MEASURE_STANCE_PRONE_FROM_STAND)
         {
             g_measureStep = 4;
             buttons |= INS_PRONE;
@@ -662,7 +662,7 @@ void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
             buttons |= INS_DUCK;
             return;
         }
-        if (variant == MEASURE_STANCE_PRONE_FROM_CROUCH)
+        if (proneVariant == MEASURE_STANCE_PRONE_FROM_CROUCH)
         {
             StanceStart(client, now);
             g_measureStep = 4;
@@ -696,7 +696,7 @@ void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
             MeasureFail(client, "stance");
             return;
         }
-        StanceLog(map, uid, variant == MEASURE_STANCE_PRONE_FROM_STAND ? "stand" : "crouch", "prone", now);
+        StanceLog(map, uid, proneVariant == MEASURE_STANCE_PRONE_FROM_STAND ? "stand" : "crouch", "prone", now);
         StanceStart(client, now);
         g_measureStep = 5;
         buttons |= INS_PRONE;
