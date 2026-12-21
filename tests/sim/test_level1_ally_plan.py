@@ -27,9 +27,16 @@ def _play(env: Level1Env, steps: int) -> None:
         env.step(no_action_batch(env))
 
 
-def _walk(env: Level1Env, seconds: float) -> None:
-    target = max(a.id for a in env.sim_map.areas)
+def _walk(env: Level1Env, seconds: float, target: int | None = None) -> None:
+    if target is None:
+        target = max(a.id for a in env.sim_map.areas)
     env.play(lambda obs: _goto(env, target), seconds=seconds)
+
+
+def _middle_area(env: Level1Env) -> int:
+    """The area at the middle of the map: the standing opponents are never on the way, so a learner is still
+    walking at the called-out tick."""
+    return min(env.sim_map.areas, key=lambda a: float(np.linalg.norm(np.asarray(a.center)))).id
 
 
 def _ordered_env() -> tuple[Level1Env, int]:
@@ -104,7 +111,7 @@ def test_an_ally_velocity_is_the_called_out_one_and_stays_until_the_next_call() 
 
 def test_an_ally_velocity_matches_the_snapshots_of_the_called_out_tick() -> None:
     env = _env(1, contract=True)
-    _walk(env, CHANNELS.position_period + CHANNELS.position_delay + DECISION_STEP)
+    _walk(env, CHANNELS.position_period + CHANNELS.position_delay + DECISION_STEP, _middle_area(env))
     tick = round(CHANNELS.position_period / TICK)
     at = next(h for h in env._history if h.tick == tick)
     before = [h for h in env._history if h.tick < tick][-1]

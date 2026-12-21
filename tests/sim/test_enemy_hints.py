@@ -162,8 +162,14 @@ def test_a_learner_dead_at_the_hint_tick_keeps_its_first_hint_in_the_env() -> No
     )
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
     first = np.asarray(env.observation().enemy_alive_count)
+    # The first round has no attacker wave left, so a dead learner stays dead; the second round still has them and
+    # brings the learner back at once.
+    index = env.batch.hooks.index(env.rules)
+    waves = np.array(env.batch.hook_state[index]["waves"])
+    waves[0, 0] = 0
+    env.batch.hook_state[index]["waves"] = waves
     for _ in range(300):
-        if int(env.batch.tick) >= 290:  # learner 0 is shot dead; a wave may bring it back in some rounds
+        if int(env.batch.tick) >= 290:  # learner 0 is shot dead
             down = np.array(env.batch.state["alive"])
             down[:, 0] = False
             env.batch.state["alive"] = down
@@ -172,7 +178,7 @@ def test_a_learner_dead_at_the_hint_tick_keeps_its_first_hint_in_the_env() -> No
     after = env.observation()
     alive = np.asarray(env.batch.state["alive"])[:, :2]
     count, age = np.asarray(after.enemy_alive_count), np.asarray(after.enemy_hint_age)
-    assert (~alive).any()  # with this seed a learner of one round is dead at the hint
+    assert (~alive).any()  # a learner of the first round is dead at the hint
     assert alive.any()  # and another is alive
     assert np.allclose(age[alive], 0.0)  # the living got the new hint
     assert np.allclose(age[~alive], 30.0, atol=0.2)  # the dead keep the hint of the start
