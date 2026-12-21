@@ -91,9 +91,8 @@ def test_every_guard_case_a_row_names_is_a_case_of_the_guard() -> None:
 
 def test_the_guard_disagreements_are_read_with_their_reasons() -> None:
     found = ledger.guard_disagreements(ROOT)
-    reason = "level 2 kills by a chance per round: no hitbox, no health taken by a shot"
-    assert ("shot_damage_no_armour", "level2", reason) in found
-    assert ("shot_damage_with_armour", "level2", reason) in found
+    assert ("shot_damage_far", "level1", "at 3000 units level 1 takes 39.6 health where level 0 takes 40") in found
+    assert ("shot_damage_far", "level2", "at 3000 units level 2 takes 39.6 health where level 0 takes 40") in found
 
 
 def test_the_page_lists_the_rows_that_have_no_engine_check_and_the_guard_disagreements() -> None:
@@ -108,7 +107,7 @@ def test_the_page_lists_the_rows_that_have_no_engine_check_and_the_guard_disagre
     assert ledger.unchecked(rows) == ["a.b"]
     page = ledger.render(rows, ROOT)
     assert "1 rows come from the engine or a measurement and have no engine check:\n\n- `a.b`\n" in page
-    assert "- `shot_damage_no_armour`, level2:" in page
+    assert "- `shot_damage_far`, level2:" in page
 
 
 def test_the_measured_rows_of_level_zero_that_the_golden_file_covers_have_an_engine_check() -> None:
