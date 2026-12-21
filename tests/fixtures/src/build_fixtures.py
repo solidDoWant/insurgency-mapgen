@@ -643,10 +643,10 @@ BOUNCE_PAD_HEIGHT = 8
 BOUNCE_WALL_DISTANCE = 260
 BOUNCE_WALL_HALF_WIDTH = 80
 BOUNCE_LANES = (
-    ("concrete", -1500, "concrete/concretefloor001a"),
-    ("dirt", -1700, "nature/dirtfloor001a"),
-    ("wood", -1900, "wood/woodfloor001a"),
-    ("metal", -2100, "metal/metalfloor001a"),
+    ("concrete", -1500, "dev/dev_measuregeneric01"),
+    ("dirt", -1700, "dev/dev_sand"),
+    ("wood", -1900, "maps/floor/ir_floor_wood_dm"),
+    ("metal", -2100, "maps/metal/metalgrate01"),
     ("wall", -2300, ""),
 )
 

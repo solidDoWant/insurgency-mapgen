@@ -175,6 +175,10 @@ document (``docs/dev/puppet-protocol.md``, "Measurement lines", is the contract)
   dropped or thrown item, surface (flat, or up or down a 30 or 40 degree ramp), speed and try, where the
   item came to rest and how far it travelled; for each item, surface and speed, the median, lowest and
   highest distance over the tries; see ``mapgen.build.measure_drop_settle``.
+- ``grenade_bounce``: present only when the run logged ``bounce`` lines. For each thrown item and surface (a
+  floor pad of concrete, dirt, wood or metal, or the wall), the tick of the first touch, the travel along x,
+  the rebound height (pads) or the share of sideways speed the wall leaves (wall), and whether the grenade
+  came to rest; see ``mapgen.build.measure_bounce``.
 - ``reload_fire``, ``reload_throw``, ``sprint_throw`` and ``sprint_reload``: present only when the run
   logged lines of that kind. Fire or a throw pressed partway through a magazine reload (when the shot
   came, whether the reload finished, and whether a throw was refused, waited for the reload or cancelled
@@ -224,6 +228,8 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mapgen.build.measure_bounce import FIELDS as BOUNCE_FIELDS
+from mapgen.build.measure_bounce import Bounce, BounceError
 from mapgen.build.measure_cache import FIELDS as CACHE_FIELDS
 from mapgen.build.measure_cache import KIND as CACHE_KIND
 from mapgen.build.measure_cache import Cache, CacheError
@@ -350,6 +356,8 @@ _LINE = re.compile(r"mapgen_puppet measure (?P<kind>\S+)(?P<rest>.*)$")
 # The line before a lean line that gives how many ticks the lean took (``mapgen.build.measure_lean``).
 _LEAN_TICKS = re.compile(r"mapgen_puppet lean_ticks(?P<rest>.*)$")
 # The line of one timed stance change (``mapgen.build.measure_stance``).
+# The bounce lines have no word "measure": the plugin writes them as ``mapgen_puppet bounce``.
+_BOUNCE = re.compile(r"mapgen_puppet bounce(?P<rest>.*)$")
 _STANCE_TICKS = re.compile(r"mapgen_puppet stance_ticks(?P<rest>.*)$")
 _PAIR = re.compile(r"^(?P<key>[a-z_]{1,16})=(?P<value>[A-Za-z0-9_.\-]{1,64})$")
 _NAME = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
@@ -1737,6 +1745,13 @@ def _add_drop_settle(drop_settle: DropSettle, fields: Mapping[str, str]) -> None
         raise MeasureError(str(exc)) from exc
 
 
+def _add_bounce(bounce: Bounce, fields: Mapping[str, str]) -> None:
+    try:
+        bounce.add(fields)
+    except BounceError as exc:
+        raise MeasureError(str(exc)) from exc
+
+
 def _add_reload_press(reload_press: ReloadPress, kind: str, fields: Mapping[str, str]) -> None:
     try:
         reload_press.add(kind, fields)
@@ -1766,11 +1781,19 @@ def _read_other_line(
     lean_ticks: dict[tuple[str, str, str, str], str],
     *,
     stance: StanceTicks,
+    bounce: Bounce,
 ) -> None:
     """Reads a line that is not a measurement line: a lean or stance timing or a failed rack try, else
     nothing."""
     if len(text) > MAX_LINE:
         raise MeasureError("a log line is too long")
+    thrown = _BOUNCE.search(text)
+    if thrown is not None:
+        fields = _pairs(thrown["rest"], "bounce")
+        if set(fields) != BOUNCE_FIELDS:
+            raise MeasureError(f"a bounce line needs the fields {sorted(BOUNCE_FIELDS)}, got {sorted(fields)}")
+        _add_bounce(bounce, fields)
+        return
     changed = _STANCE_TICKS.search(text)
     if changed is not None:
         fields = _pairs(changed["rest"], "stance_ticks")
@@ -1805,6 +1828,7 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     weapons = per_weapon.weapons
     kits = _Kits()
     grenades = _Grenades()
+    bounce = Bounce()
     obstacles, pickups, damage, crouch, lean, light, hitgroups, sequences, cache, suppression, drop_settle = (
         _Obstacles(),
         _Pickups(),
@@ -1848,7 +1872,9 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     for text in lines:
         parsed = _parse_line(text.rstrip("\n"))
         if parsed is None:
-            _read_other_line(text.rstrip("\n"), per_weapon, kits, classes, lean_ticks, stance=stance_ticks)
+            _read_other_line(
+                text.rstrip("\n"), per_weapon, kits, classes, lean_ticks, stance=stance_ticks, bounce=bounce
+            )
             continue
         kind, fields = parsed
         maps.add(_name(fields, "map"))
@@ -1885,7 +1911,9 @@ def read_measurements(lines: Iterable[str], classes: Mapping[str, str]) -> dict[
     # A reload-press section is in the document only when the run logged its lines, so a run without
     # those steps gives the document it gave before the steps existed.
     # The drop_settle sections, too, are there only when the run logged their lines.
-    pressed = {kind: reload_press.rows(kind) for kind in reload_press.kinds()} | drop_settle.sections()
+    pressed = (
+        {kind: reload_press.rows(kind) for kind in reload_press.kinds()} | drop_settle.sections() | bounce.sections()
+    )
     return pressed | {
         "schema_version": SCHEMA_VERSION,
         "map": next(iter(maps), None),
