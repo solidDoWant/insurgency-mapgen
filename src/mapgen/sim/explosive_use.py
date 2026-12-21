@@ -488,3 +488,20 @@ class ExplosiveSettings:
                 for r in radii
             ]
         )
+
+
+__all__ = [
+    "DEFAULT_LAUNCHER_RANGE",
+    "DEFAULT_SMOKE_LIFE_TICKS",
+    "DEFAULT_SMOKE_RADIUS",
+    "DEFAULT_SMOKE_SECONDS",
+    "EYE_HEIGHT",
+    "KINDS",
+    "SMOKE_GROW_SECONDS",
+    "SMOKE_START_RADIUS",
+    "ExplosiveCommand",
+    "ExplosiveFeatures",
+    "ExplosiveSettings",
+    "smoke_blocks",
+    "smoke_radii",
+]
