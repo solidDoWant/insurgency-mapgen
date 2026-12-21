@@ -2100,7 +2100,9 @@ def test_the_aim_range_test_turns_each_shot_by_the_drawn_offset_and_logs_a_line_
     assert "MeasureAimRangeView(client, angles);" in _function(measure, "MeasureRunCmd")
     act = _function(measure, "MeasureWallAct")
     assert "GetGameTime() - g_rangeLastShot >= MEASURE_AIM_RANGE_GAP" in act
-    assert act.index("g_wallRounds = g_rangeCount[g_tryView[t]];") < act.index("if (g_measureShots >= g_wallRounds)")
+    assert act.index("g_wallRounds = g_tryBurst[t] ? MEASURE_BURST_SHOTS : g_rangeCount[g_tryView[t]];") < act.index(
+        "if (g_measureShots >= g_wallRounds)"
+    )
 
     damage = _function(measure, "MeasureAimRangeDamage")
     line = re.search(r'LogToGame\("(mapgen_puppet aim_range [^"]*)"', damage)
@@ -2131,7 +2133,9 @@ def test_the_aim_range_test_turns_each_shot_by_the_drawn_offset_and_logs_a_line_
     ]
     assert "g_rangeDistance[wall], g_rangeFireTick, GetGameTickCount());" in damage
     assert "g_rangeFireTick = GetGameTickCount();" in _function(measure, "MeasureWallAct")
-    assert "g_rangeOffset[shot][0], g_rangeOffset[shot][1]" in damage
+    assert "drawn[0] = g_rangeOffset[shot][0];" in damage
+    assert "drawn[1] = g_rangeOffset[shot][1];" in damage
+    assert "g_rangeDistance[wall], drawn[0], drawn[1]," in damage
     assert "g_rangeView[0], g_rangeView[1]" in damage
     # The stance, speed and sights of the line are read at the trigger press, and the press waits until
     # the stance and the sights are those of the try's mode.
@@ -2288,3 +2292,24 @@ def test_an_aim_range_try_holds_its_suppression_level_and_logs_it_before_the_mod
     groups: list[dict[str, object]] = document["groups"]  # type: ignore[assignment]
     (group,) = groups
     assert group["suppression_level"] == 50.0
+
+
+def test_a_burst_try_holds_the_trigger_with_no_offset_and_logs_the_round_number_before_the_mode_line() -> None:
+    measure = (PLUGIN.parent / "mapgen_measure.inc").read_text()
+    assert re.search(r'CreateConVar\("mapgen_puppet_measure_burst", "0"', measure)
+    assert "bool range = g_measureAimRange.BoolValue || g_measureBurst.BoolValue;" in _function(measure, "MeasureBegin")
+    # Every weapon of the run gets burst tries, not only the first.
+    assert "if (w == 0 || g_measureBurst.BoolValue)" in _function(measure, "MeasureBegin")
+    assert "g_tryBurst[before] = true;" in _function(measure, "MeasureAddAimRange")
+    # No wait between rounds and no offset on the view.
+    assert "(g_tryBurst[t] || GetGameTime() - g_rangeLastShot >= MEASURE_AIM_RANGE_GAP)" in _function(
+        measure, "MeasureWallAct"
+    )
+    assert "!g_tryBurst[t] && g_measureShots < g_rangeCount[wall]" in _function(measure, "MeasureAimRangeView")
+    damage = _function(measure, "MeasureAimRangeDamage")
+    assert damage.index("mapgen_puppet aim_burst weapon=%s distance=%d shot=%d tick=%d") < damage.index(
+        "aim_range_mode"
+    )
+    assert "g_measureShots + 1" in damage
+    # The seeds come from the shared aim-range path, so each command has its own.
+    assert "g_tryRange[g_measureTry]" in _function(measure, "MeasureAimRangeSeeds")

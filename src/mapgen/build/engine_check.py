@@ -9,6 +9,9 @@ play at the same time (a lane plays its runs one after the other):
   the slide and the rack of each weapon. The weapons and the jump, mantle, kit rack, door, door shot and
   breakable tries are split between the measurement runs, longest first, so the lanes carry about the same
   planned time (``STEP_COST_SECONDS``).
+- ``aim-burst``: only when the check asks for it (``burst``). The burst test (``mapgen_puppet_measure_burst``):
+  each weapon holds fire for 10 rounds at each wall of the aim-distance test, in many tries.
+  Its log goes to ``aim_burst.json`` (``mapgen.build.aim_burst``).
 - ``aim`` then ``aim-range``: the aim test (``mapgen_puppet_measure_wall``: ``AIM_ROUNDS`` standing
   rounds at each of the views of ``AIM_VIEWS``) and the aim-distance test.
 - ``fire-control`` then ``pickup``: the fire-control test, which needs two puppets.
@@ -77,6 +80,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from mapgen.build.aim import read_aim
+from mapgen.build.aim_burst import read_aim_burst
 from mapgen.build.aim_range import read_aim_range
 from mapgen.build.measure import WEAPON_CLASSES, read_measurements
 from mapgen.build.playtest import MEASURE_FIXTURE, timescale_commands
@@ -87,6 +91,7 @@ MAP_NAME = MEASURE_FIXTURE
 MEASURE_FILE = "measure.json"
 AIM_FILE = "aim.json"
 AIM_RANGE_FILE = "aim_range.json"
+AIM_BURST_FILE = "aim_burst.json"
 THEATER_COMPARE_FILE = "theater_compare.json"
 # The offsets file of the aim-range run, under the game folder of its round server.
 AIM_RANGE_OFFSETS = "addons/sourcemod/data/mapgen_aim_range.txt"
@@ -123,6 +128,7 @@ WEAPON_STEPS = (*RELOAD_STEPS, "slide", "rack", "stance")
 BODY_STEPS = ("jump", "mantle", "rack_kit", "door", "door_shot", "breakable")
 AIM_RUN = "aim"
 AIM_RANGE_RUN = "aim-range"
+AIM_BURST_RUN = "aim-burst"
 FIRE_CONTROL_RUN = "fire-control"
 GRENADE_RUN = "grenade"
 # The throwables of the stock kits that a player throws by hand, as the theater lists them
@@ -206,6 +212,7 @@ RUN_NAMES = (
     "measure-2",
     AIM_RUN,
     AIM_RANGE_RUN,
+    AIM_BURST_RUN,
     FIRE_CONTROL_RUN,
     GRENADE_RUN,
     PICKUP_RUN,
@@ -306,6 +313,9 @@ SCALED_STEPS = (*RELOAD_STEPS, "slide")
 AIM_SECONDS = 131
 # Measured: the play of the aim-distance run on a build-service engine check.
 AIM_RANGE_SECONDS = 110
+# Not yet measured: the burst run, per weapon 100 tries (20 bursts at each of the 5 walls) of a settle of 2
+# game seconds and a burst of at most 2, about 100 seconds at TIMESCALE.
+AIM_BURST_SECONDS = 100
 FIRE_CONTROL_SECONDS = 71
 # Measured: the play of the grenade run on a build-service engine check.
 GRENADE_SECONDS = 241
@@ -635,6 +645,7 @@ def plan(
     light_rounds: int | None = None,
     *,
     cache: bool = False,
+    burst: bool = False,
 ) -> list[list[EngineRun]]:
     """The lanes of one check; each lane is a list of runs played one after the other.
 
@@ -642,7 +653,8 @@ def plan(
     (:func:`mapgen.build.theater_classes.weapon_slots`), or ``None`` when the theater was not read.
     ``damage`` adds the damage runs and ``magazine`` the magazine run, each put on the lane with the least
     planned time so far. ``light_rounds`` sets the rounds of light tries; ``None`` keeps the plugin's
-    ``LIGHT_DEFAULT_ROUNDS``. ``cache`` adds the two cache runs after the light runs.
+    ``LIGHT_DEFAULT_ROUNDS``. ``cache`` adds the two cache runs after the light runs. ``burst`` adds the burst
+    run of every weapon of the table (the lane with the least planned time takes it).
     """
     names = check_weapons(weapons)
     light = _light_runs(light_rounds)
@@ -717,6 +729,9 @@ def plan(
     for run in _damage_runs(damage) if damage is not None else []:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(run)
+    if burst:
+        shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
+        lanes[shortest].append(_burst_run(names))
     if magazine is not None:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(magazine.run())
@@ -753,6 +768,22 @@ def _suppression_run() -> EngineRun:
     return EngineRun(name=SUPPRESSION_RUN, puppets=SUPPRESSION_PUPPETS, convars=convars)
 
 
+def _burst_run(names: Sequence[str]) -> EngineRun:
+    """The burst run: one puppet that holds fire at each wall of the aim-distance test with each weapon."""
+    # The plugin takes the distances of the walls from the first column; the offsets are not used.
+    wall_lines = offsets_text([(distance, 0.0, 0.0) for distance in AIM_RANGE_DISTANCES])
+    return EngineRun(
+        name=AIM_BURST_RUN,
+        puppets=MEASURE_PUPPETS,
+        convars=(
+            ("mapgen_puppet_measure", "1"),
+            ("mapgen_puppet_measure_burst", "1"),
+            ("mapgen_puppet_measure_weapons", ",".join(names)),
+        ),
+        files=((AIM_RANGE_OFFSETS, wall_lines),),
+    )
+
+
 def _cache_runs() -> list[EngineRun]:
     """The cache run: one puppet on Security."""
     convars = (
@@ -787,6 +818,8 @@ def planned_seconds(lane: Sequence[EngineRun], weapons: Mapping[str, str], damag
         if run.name == LIGHT_RUN or run.name.startswith(f"{LIGHT_RUN}-"):
             rounds = int(convars.get("mapgen_puppet_measure_light_rounds", LIGHT_DEFAULT_ROUNDS))
             total += LIGHT_SECONDS * rounds / LIGHT_DEFAULT_ROUNDS
+        elif run.name == AIM_BURST_RUN:
+            total += AIM_BURST_SECONDS * len(convars["mapgen_puppet_measure_weapons"].split(","))
         elif run.name in FIXED_RUN_SECONDS:
             total += FIXED_RUN_SECONDS[run.name]
         elif run.name.startswith(f"{DAMAGE_RUN}-"):
@@ -931,6 +964,11 @@ def aim_range_document(lines: Sequence[str]) -> dict[str, object]:
     for group in groups:
         group["aim_std"] = round(aim_spread_at(AIM_ERROR_DEG, float(group["distance"])), 4) + 0.0
     return document
+
+
+def aim_burst_document(lines: Sequence[str], range_lines: Sequence[str] = ()) -> dict[str, object]:
+    """``aim_burst.json``: the burst reader's groups, with the single shots of the aim-range run beside them."""
+    return read_aim_burst([*lines, *range_lines])
 
 
 def results(

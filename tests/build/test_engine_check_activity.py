@@ -50,6 +50,8 @@ SERVER = """
         run = "grenade"
     elif "mapgen_puppet_measure_pickup " in cfg:
         run = "pickup"
+    elif "mapgen_puppet_measure_burst" in cfg:
+        run = "aim-burst"
     elif "mapgen_puppet_measure_aim_range" in cfg:
         run = "aim-range"
     elif 'mapgen_puppet_measure_steps "ladder,' in cfg:
@@ -772,3 +774,29 @@ def test_a_check_with_the_cache_option_plays_one_cache_run_with_a_security_puppe
     assert "mapgen_puppet_count 1\n" in seen["cache-attacker"]
     assert "mapgen_puppet_insurgent_count 0\n" in seen["cache-attacker"]
     assert 'mapgen_puppet_measure_steps "cache"' in seen["cache-attacker"]
+
+
+def test_a_check_with_the_burst_option_writes_the_burst_document_with_the_single_shots(tmp_path: Path) -> None:
+    burst = [
+        f"{STAMP} aim_burst weapon=weapon_m4a1 distance=250 shot=1 tick=10",
+        *RUNS["aim-range"][:2],
+        DONE,
+    ]
+    acts, folder = _setup(tmp_path, {**RUNS, "aim-burst": burst})
+    request = EngineCheckInput(build_id=BUILD, map_name=MAP, weapons=WEAPONS, burst=True)
+    result: EngineCheckResult = asyncio.run(ActivityEnvironment().run(acts.engine_check, request))
+    assert result.status == "ok", result.errors
+    seen = {entry["run"]: entry for entry in _seen(tmp_path)}
+    assert 'mapgen_puppet_measure_burst "1"' in seen["aim-burst"]["cfg"]
+    assert seen["aim-burst"]["offsets"] == ec.offsets_text([(d, 0.0, 0.0) for d in ec.AIM_RANGE_DISTANCES])
+    document = json.loads((folder / "aim_burst.json").read_text())
+    (group,) = document["groups"]
+    assert (group["distance"], group["burst_1"]["shots"], group["single"]["shots"]) == (250.0, 1, 1)
+    assert "aim_burst.json" in result.files
+
+
+def test_a_check_without_the_burst_option_writes_no_burst_document(tmp_path: Path) -> None:
+    acts, _ = _setup(tmp_path, RUNS)
+    request = EngineCheckInput(build_id=BUILD, map_name=MAP, weapons=WEAPONS)
+    result: EngineCheckResult = asyncio.run(ActivityEnvironment().run(acts.engine_check, request))
+    assert "aim_burst.json" not in result.files
