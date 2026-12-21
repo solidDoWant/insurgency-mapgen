@@ -70,7 +70,9 @@ def test_the_bot_damage_scale_scales_what_the_learner_takes() -> None:
     base = _idle_play(CONFIG)["taken"].sum()
     off = _idle_play(replace(CONFIG, skills=SkillOverrides(bot_scale=0.0)))["taken"].sum()
     small = _idle_play(replace(CONFIG, skills=SkillOverrides(bot_scale=0.01)))["taken"].sum()
-    assert base == 400.0  # the total before the knob existed
+    # The target walks its route while it looks at the learner, so it moves at the side and back speed fractions of
+    # the motor; that shifts when its rounds land and makes the total 500 where it was 400 with full speed.
+    assert base == 500.0
     assert off == 0.0
     assert 0.0 < small < base
 
