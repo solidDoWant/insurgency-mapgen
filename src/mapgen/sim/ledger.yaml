@@ -704,7 +704,7 @@ rows:
   - id: w13.reload_time
     rule: "A reload is empty or tactical, each with its own measured time, and the magazine swaps at its end."
     source: placeholder
-    value: "measured table of 76 weapons at 1/64 s. A weapon with no measurement takes the values of a stand-in weapon of its class (see `weapon_stats.INTERIM_STAND_INS`). 28 weapons have an empty reload equal to the tactical one."
+    value: "table of 104 weapons read from their view models, at 1/64 s. A value the models do not give takes a stand-in weapon of its class (see `weapon_stats.INTERIM_STAND_INS`). 28 measured weapons have an empty reload equal to the tactical one. Underbarrel launchers have a reload and draw per host rifle, unverified: `ACT_VM_RELOADEMPTY_GLSETUP` may be the launcher's reload or the rifle's with the launcher set up. Only the kit vector reads them; a played launcher keeps the reload of the launcher table."
     implemented_at: [mapgen.sim.jaxguns.GunTables]
     engine_check: none
     parity_case: reload_time

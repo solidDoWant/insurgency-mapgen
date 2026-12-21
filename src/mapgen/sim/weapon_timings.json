@@ -1,7 +1,115 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "tick": 0.015625,
+  "underbarrel": {
+    "weapon_gp25_he": {
+      "weapon_ak74": {
+        "draw": 0.7187,
+        "empty": 1.6562
+      },
+      "weapon_akm": {
+        "draw": 0.7187,
+        "empty": 1.6562
+      }
+    },
+    "weapon_gp25_smoke": {
+      "weapon_ak74": {
+        "draw": 0.7187,
+        "empty": 1.6562
+      },
+      "weapon_akm": {
+        "draw": 0.7187,
+        "empty": 1.6562
+      }
+    },
+    "weapon_m203_he": {
+      "weapon_hk417": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      },
+      "weapon_l85a2": {
+        "draw": 0.75,
+        "empty": 2.8437
+      },
+      "weapon_m16a4": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      },
+      "weapon_m4a1": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      },
+      "weapon_m4a1sopmod": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      },
+      "weapon_scar": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      }
+    },
+    "weapon_m203_incid": {
+      "weapon_hk417": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      },
+      "weapon_m16a4": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      },
+      "weapon_m4a1": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      },
+      "weapon_m4a1sopmod": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      },
+      "weapon_scar": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      }
+    },
+    "weapon_m203_smoke": {
+      "weapon_hk417": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      },
+      "weapon_l85a2": {
+        "draw": 0.75,
+        "empty": 2.8437
+      },
+      "weapon_m16a4": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      },
+      "weapon_m4a1": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      },
+      "weapon_m4a1sopmod": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      },
+      "weapon_scar": {
+        "draw": 0.7187,
+        "empty": 2.8437
+      }
+    },
+    "weapon_rifle_grenade": {
+      "weapon_enfield": {
+        "draw": 1.4062,
+        "empty": 4.1562
+      }
+    }
+  },
   "weapons": {
+    "weapon_9mmsidearm": {
+      "draw": 0.4687,
+      "empty": 1.2343,
+      "rack": 1.2812,
+      "tactical": 1.2343
+    },
     "weapon_acr": {
       "draw": 0.6093,
       "empty": 2.5468,
@@ -32,6 +140,24 @@
       "rack": 2.0468,
       "tactical": 2.2812
     },
+    "weapon_asval": {
+      "draw": 0.7187,
+      "empty": 2.1718,
+      "rack": 1.8125,
+      "tactical": 2.1718
+    },
+    "weapon_at4": {
+      "draw": 0.9687,
+      "empty": null,
+      "rack": 3.3906,
+      "tactical": null
+    },
+    "weapon_beretta93r": {
+      "draw": 0.7343,
+      "empty": 3.2187,
+      "rack": 1.6718,
+      "tactical": 2.4375
+    },
     "weapon_c96carbine": {
       "draw": 1.5,
       "empty": 2.2656,
@@ -50,11 +176,35 @@
       "rack": 2.25,
       "tactical": 2.7031
     },
+    "weapon_cobra": {
+      "draw": 0.4687,
+      "empty": null,
+      "rack": 2.5468,
+      "tactical": null
+    },
     "weapon_colt9mm": {
       "draw": 0.7187,
       "empty": 2.875,
       "rack": 2.25,
       "tactical": 2.7031
+    },
+    "weapon_combatcommander": {
+      "draw": 0.4375,
+      "empty": 1.5468,
+      "rack": 1.2812,
+      "tactical": 1.7812
+    },
+    "weapon_deagle": {
+      "draw": 0.4687,
+      "empty": 1.9375,
+      "rack": 1.2812,
+      "tactical": 1.9375
+    },
+    "weapon_doi2ins_m1897": {
+      "draw": 0.7187,
+      "empty": 2.2343,
+      "rack": 2.1718,
+      "tactical": null
     },
     "weapon_dragunovsvu": {
       "draw": 0.7343,
@@ -86,6 +236,12 @@
       "rack": 1.8281,
       "tactical": 2.0
     },
+    "weapon_fiveseven": {
+      "draw": 0.5,
+      "empty": 1.9687,
+      "rack": 1.2812,
+      "tactical": 1.9375
+    },
     "weapon_g33": {
       "draw": 0.7187,
       "empty": 2.2343,
@@ -104,6 +260,24 @@
       "rack": 2.6093,
       "tactical": 2.1875
     },
+    "weapon_glock17": {
+      "draw": 0.7187,
+      "empty": 1.9375,
+      "rack": 1.5781,
+      "tactical": 1.9375
+    },
+    "weapon_glock18": {
+      "draw": 0.7187,
+      "empty": 1.9375,
+      "rack": 1.5781,
+      "tactical": 1.9375
+    },
+    "weapon_glock33": {
+      "draw": 0.5,
+      "empty": 1.9687,
+      "rack": 1.2812,
+      "tactical": 1.9375
+    },
     "weapon_gol": {
       "draw": 0.7187,
       "empty": null,
@@ -115,6 +289,12 @@
       "empty": 2.8437,
       "rack": 2.25,
       "tactical": 2.7031
+    },
+    "weapon_hkusp": {
+      "draw": 0.5,
+      "empty": 1.7343,
+      "rack": 1.875,
+      "tactical": 1.8437
     },
     "weapon_honeybadger": {
       "draw": 0.7187,
@@ -152,6 +332,18 @@
       "rack": 2.25,
       "tactical": 2.8437
     },
+    "weapon_law": {
+      "draw": 1.0468,
+      "empty": null,
+      "rack": 3.3906,
+      "tactical": null
+    },
+    "weapon_m1014": {
+      "draw": 0.7343,
+      "empty": 2.6093,
+      "rack": 2.2031,
+      "tactical": null
+    },
     "weapon_m107": {
       "draw": 0.7187,
       "empty": 2.7343,
@@ -175,6 +367,12 @@
       "empty": 2.8437,
       "rack": 2.25,
       "tactical": 2.8437
+    },
+    "weapon_m1911seriespistol": {
+      "draw": 0.4687,
+      "empty": 1.2968,
+      "rack": 1.2812,
+      "tactical": 1.2968
     },
     "weapon_m1918bar": {
       "draw": 1.5625,
@@ -218,6 +416,12 @@
       "rack": 2.9687,
       "tactical": null
     },
+    "weapon_m45seriespistol": {
+      "draw": 0.4687,
+      "empty": 1.2968,
+      "rack": 1.2812,
+      "tactical": 1.2968
+    },
     "weapon_m4a1": {
       "draw": 0.7187,
       "empty": 2.8437,
@@ -248,11 +452,41 @@
       "rack": 2.6093,
       "tactical": 7.1875
     },
+    "weapon_m79": {
+      "draw": 1.0,
+      "empty": null,
+      "rack": 1.6093,
+      "tactical": 3.875
+    },
+    "weapon_m79_napalm": {
+      "draw": 1.0,
+      "empty": null,
+      "rack": 1.6093,
+      "tactical": 3.875
+    },
+    "weapon_m79_smoke": {
+      "draw": 1.0,
+      "empty": null,
+      "rack": 1.6093,
+      "tactical": 3.875
+    },
+    "weapon_m9": {
+      "draw": 0.4687,
+      "empty": 1.9687,
+      "rack": 1.2812,
+      "tactical": 1.9687
+    },
     "weapon_mac10": {
       "draw": 0.75,
       "empty": 4.2031,
       "rack": 2.9218,
       "tactical": 2.4375
+    },
+    "weapon_makarov": {
+      "draw": 0.4375,
+      "empty": 2.5156,
+      "rack": 1.2812,
+      "tactical": 2.1406
     },
     "weapon_mg42": {
       "draw": 0.9062,
@@ -272,6 +506,12 @@
       "rack": 2.25,
       "tactical": 2.8437
     },
+    "weapon_mk18_m0": {
+      "draw": 0.7187,
+      "empty": 2.875,
+      "rack": 2.25,
+      "tactical": 2.7031
+    },
     "weapon_mk46": {
       "draw": 0.9062,
       "empty": 4.7656,
@@ -289,6 +529,12 @@
       "empty": 3.2343,
       "rack": 1.7343,
       "tactical": 2.2031
+    },
+    "weapon_mp443": {
+      "draw": 0.7031,
+      "empty": 1.9375,
+      "rack": 1.2031,
+      "tactical": 1.9375
     },
     "weapon_mp5": {
       "draw": 0.6562,
@@ -344,11 +590,23 @@
       "rack": 3.0937,
       "tactical": null
     },
+    "weapon_rpg7": {
+      "draw": 1.1562,
+      "empty": null,
+      "rack": 4.7187,
+      "tactical": 2.7812
+    },
     "weapon_rpk": {
       "draw": 0.9375,
       "empty": 5.3125,
       "rack": 2.1875,
       "tactical": 3.5468
+    },
+    "weapon_saiga12auto": {
+      "draw": 0.7187,
+      "empty": 2.1718,
+      "rack": 2.0468,
+      "tactical": 2.1718
     },
     "weapon_sandstorm_m110": {
       "draw": 1.2187,
@@ -379,6 +637,18 @@
       "empty": 2.1718,
       "rack": 2.0468,
       "tactical": 2.1718
+    },
+    "weapon_sigp220": {
+      "draw": 0.5,
+      "empty": 1.5,
+      "rack": 1.3125,
+      "tactical": 1.5
+    },
+    "weapon_sigp226": {
+      "draw": 0.4687,
+      "empty": 1.9687,
+      "rack": 1.2812,
+      "tactical": 1.9687
     },
     "weapon_sks": {
       "draw": 0.7187,

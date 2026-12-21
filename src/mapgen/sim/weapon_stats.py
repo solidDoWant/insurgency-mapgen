@@ -45,7 +45,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
-from mapgen.sim import bullet_damage, kit_values, kits, level0recoil, theater_values
+from mapgen.sim import bullet_damage, kit_values, kits, level0recoil, theater_values, weapon_timings
 from mapgen.sim.aimed_zoom import DEFAULT_FOV, aimed_fov
 from mapgen.sim.bullet_damage import FULL_HEALTH, health_lost, health_lost_cells
 from mapgen.sim.guns import (
@@ -109,6 +109,7 @@ INTERIM_STAND_INS: Final[Mapping[str, str]] = {
     "launcher": "weapon_m4a1",
 }
 INTERIM_DEFAULT: Final = "weapon_m4a1"
+_UNDERBARREL: Final = weapon_timings.load_underbarrel()
 # Interim: the stand-in of a weapon whose class stand-in loads the other way (a magazine-fed shotgun, a
 # round-by-round rifle), by ``ballistics/singlereload``.
 INTERIM_BY_FEED: Final[Mapping[bool, str]] = {False: "weapon_m4a1", True: "weapon_m590"}
@@ -779,12 +780,26 @@ def kit_vector(
     doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = (), secondary: str | None = None
 ) -> np.ndarray:
     """The kit block of `weapon` with `upgrades`, in `KIT_LAYOUT` order, as float32. An upgrade that attaches an
-    underbarrel (``attach_weapon``) fills the underbarrel part with that weapon's vector, its
-    ``carriage_underbarrel`` value set to 1; without one, the underbarrel part is 0 and ``underbarrel_none`` is 1.
-    The secondary part is `vector` of `secondary`, or the none row (``secondary_none`` 1, the vector 0) for ``None``."""
+    underbarrel (``attach_weapon``) fills the underbarrel part with that weapon's vector (with its reload under
+    `weapon`), its ``carriage_underbarrel`` value set to 1; without one, the underbarrel part is 0 and
+    ``underbarrel_none`` is 1.
+
+    The secondary part is `vector` of `secondary`, or the none row (``secondary_none`` 1, the vector 0) for
+    ``None``."""
     configured = configure(doc, weapon, upgrades)
-    under = None if configured.underbarrel is None else vector(doc, configured.underbarrel)
+    under = None if configured.underbarrel is None else _underbarrel_vector(doc, weapon, configured.underbarrel)
     return _kit_block(vector(doc, weapon, upgrades), under, None if secondary is None else vector(doc, secondary))
+
+
+def _underbarrel_vector(doc: Mapping[str, Any], host: str, launcher: str) -> np.ndarray:
+    """`vector` of `launcher`, with the reload it has under `host` where the timing table holds one (unverified,
+    `mapgen.sim.weapon_timings`) in place of the stand-in's."""
+    out = vector(doc, launcher)
+    seconds = _UNDERBARREL.get(launcher, {}).get(host, {}).get("empty")
+    if seconds is not None:
+        for name in ("reload_empty", "reload_tactical"):
+            out[LAYOUT.index(name)] = _scaled(doc["scales"][name], seconds)
+    return out
 
 
 def unknown_kit() -> np.ndarray:

@@ -10,13 +10,20 @@ weapon's view model (and the models it ``$includemodel``s, read by `mapgen.sim.m
 * ``rack``: the length of the ``ACT_VM_READY`` sequence (the first draw after the game gives the weapon), and
   ``draw``: the length of the ``ACT_VM_DRAW`` sequence; both divided by the weapon's ``draw_speed``.
 
+An underbarrel launcher is drawn and loaded with its host rifle's view model, so its times are per host rifle
+(``underbarrel`` in the table, launcher then host): ``empty``, the fill event of ``ACT_VM_RELOADEMPTY_GLSETUP``,
+and ``draw``, the length of ``ACT_VM_DRAW_GLSETUP``, both at rate 1. These are unverified: the sequence name does
+not show whether it is the launcher's reload or the rifle's reload with the launcher set up.
+
 A rate the theater leaves unset is 1. Each time is rounded up to the next server tick, the way the engine acts on
 it. When an activity is on several sequences, the first in file order wins (the model first, then its includes in
 order). A value the models do not hold is `None`; there is no fallback.
 
 ``python -m mapgen.sim.weapon_timings <game directory> <view models json> [<out>]`` writes `TABLE_FILE` from the
 game's model files: ``<view models json>`` maps each weapon to its view model's game path (the corpus
-manifest's ``weapon_models_by_weapon``). The table holds weapon names and numbers only, never model content
+manifest's ``weapon_models_by_weapon``). A weapon or host that the file does not name keeps its row of the
+committed table, and a weapon whose models hold none of the four times gets no row. The table holds weapon
+names and numbers only, never model content
 (principle 1), and the same files give byte-identical output.
 """
 
@@ -32,7 +39,7 @@ from typing import Any, Final
 from mapgen.analyze.output import dumps
 from mapgen.sim import mdl_sequences
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 TICK: Final = 1 / 64
 FILL_EVENT: Final = 46
 COLUMNS: Final = ("tactical", "empty", "rack", "draw")
@@ -45,7 +52,8 @@ TABLE_FILE: Final = Path(__file__).with_name("weapon_timings.json")
 # * rack of the SMGs and pump shotguns: they do not rack under TUG; the measured rack is the redraw, and nothing
 #   says which sequence gives it.
 # * draw and rack of five weapons whose models play about 1.5 times slower than the game, with no theater rate
-#   that explains it, and of the two weapons the model data holds no view model for.
+#   that explains it, and of the m1014 and the Day of Infamy m1897.
+# * every column of the two class-kit pistols, which were measured with the engine check.
 _EMPTY: Final = [
     "weapon_acr",
     "weapon_car15",
@@ -107,6 +115,7 @@ MEASURED_CELLS: Final[Mapping[str, frozenset[str]]] = {
     **dict.fromkeys(_RACK, frozenset({"rack"})),
     **dict.fromkeys(_EMPTY_AND_RACK, frozenset({"empty", "rack"})),
     **dict.fromkeys(_RACK_AND_DRAW, frozenset({"rack", "draw"})),
+    **dict.fromkeys(("weapon_m9", "weapon_makarov"), frozenset(COLUMNS)),
 }
 
 
@@ -167,13 +176,57 @@ def derive_all(
     return {w: derive(mdl_sequences.load(read, view_models[w]), rates.get(w)) for w in sorted(view_models)}
 
 
-def load() -> dict[str, dict[str, float | None]]:
-    """The committed table's weapons (`TABLE_FILE`)."""
-    doc = json.loads(TABLE_FILE.read_text(encoding="utf-8"))
+def underbarrel_hosts(upgrades: Mapping[str, Mapping[str, Any]]) -> dict[str, list[str]]:
+    """Each underbarrel launcher of the stat table's `upgrades` with the rifles that can carry it, in name order."""
+    hosts: dict[str, set[str]] = {}
+    for upgrade in upgrades.values():
+        if upgrade.get("attach_weapon"):
+            hosts.setdefault(upgrade["attach_weapon"], set()).update(upgrade["allowed_weapons"])
+    return {launcher: sorted(hosts[launcher]) for launcher in sorted(hosts)}
+
+
+def derive_underbarrel(models: list[mdl_sequences.Model]) -> dict[str, float | None]:
+    """The reload and draw of the launcher under the rifle whose view model and includes are `models`."""
+    return {
+        "empty": _fill_time(_first(models, "ACT_VM_RELOADEMPTY_GLSETUP"), 1.0),
+        "draw": _length(_first(models, "ACT_VM_DRAW_GLSETUP"), 1.0),
+    }
+
+
+def derive_underbarrel_all(
+    view_models: Mapping[str, str], read: Callable[[str], bytes | None], hosts: Mapping[str, list[str]]
+) -> dict[str, dict[str, dict[str, float | None]]]:
+    """`derive_underbarrel` for each launcher of `hosts` under each of its rifles that `view_models` names."""
+    out: dict[str, dict[str, dict[str, float | None]]] = {}
+    for launcher in sorted(hosts):
+        rows = {
+            host: derive_underbarrel(mdl_sequences.load(read, view_models[host]))
+            for host in sorted(hosts[launcher])
+            if host in view_models
+        }
+        rows = {host: row for host, row in rows.items() if any(v is not None for v in row.values())}
+        if rows:
+            out[launcher] = rows
+    return out
+
+
+def _document() -> dict[str, Any]:
+    doc: dict[str, Any] = json.loads(TABLE_FILE.read_text(encoding="utf-8"))
     if doc.get("schema_version") != SCHEMA_VERSION:
         raise ValueError(f"{TABLE_FILE.name}: schema version {doc.get('schema_version')!r}, not {SCHEMA_VERSION}")
-    weapons: dict[str, dict[str, float | None]] = doc["weapons"]
+    return doc
+
+
+def load() -> dict[str, dict[str, float | None]]:
+    """The committed table's weapons (`TABLE_FILE`)."""
+    weapons: dict[str, dict[str, float | None]] = _document()["weapons"]
     return weapons
+
+
+def load_underbarrel() -> dict[str, dict[str, dict[str, float | None]]]:
+    """The committed table's underbarrel times: launcher, then host rifle."""
+    underbarrel: dict[str, dict[str, dict[str, float | None]]] = _document()["underbarrel"]
+    return underbarrel
 
 
 def apply(
@@ -201,9 +254,13 @@ def apply(
     return out
 
 
-def table_json(timings: Mapping[str, Mapping[str, float | None]]) -> bytes:
+def table_json(
+    timings: Mapping[str, Mapping[str, float | None]],
+    underbarrel: Mapping[str, Mapping[str, Mapping[str, float | None]]] | None = None,
+) -> bytes:
     """The committed table: numbers and weapon names only (no model content)."""
-    return dumps({"schema_version": SCHEMA_VERSION, "tick": TICK, "weapons": timings})
+    doc = {"schema_version": SCHEMA_VERSION, "tick": TICK, "underbarrel": underbarrel or {}, "weapons": timings}
+    return dumps(doc)
 
 
 def directory_reader(root: Path) -> Callable[[str], bytes | None]:
@@ -228,9 +285,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     views = json.loads(Path(args[1]).read_text(encoding="utf-8"))
     view_models = {w: v["view_model"] if isinstance(v, Mapping) else v for w, v in views.items()}
-    rates = {w: d["values"] for w, d in weapon_stats.load()["weapons"].items()}
+    stats = weapon_stats.load()
+    rates = {w: d["values"] for w, d in stats["weapons"].items()}
+    read = directory_reader(Path(args[0]))
+    derived = derive_all(view_models, read, rates)
+    timings = {**load(), **{w: row for w, row in derived.items() if any(v is not None for v in row.values())}}
+    underbarrel = load_underbarrel()
+    for launcher, rows in derive_underbarrel_all(view_models, read, underbarrel_hosts(stats["upgrades"])).items():
+        underbarrel[launcher] = {**underbarrel.get(launcher, {}), **rows}
     out = Path(args[2]) if len(args) == 3 else TABLE_FILE
-    out.write_bytes(table_json(derive_all(view_models, directory_reader(Path(args[0])), rates)))
+    out.write_bytes(table_json(timings, underbarrel))
     return 0
 
 

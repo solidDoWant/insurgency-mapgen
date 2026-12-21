@@ -420,7 +420,7 @@ _HOLSTERS: Final[Mapping[str, float]] = {
 }
 # The pistols of the class kits, measured with the engine check (``/workspace/ops-logs/3810/measure-pistols.json``):
 # the magazine reloads, the rack on give and the redraw. Neither pistol has an extra chambered-round action. The
-# derived timing table holds no row for them, so these values play.
+# measured values win over the derived timing table's (`mapgen.sim.weapon_timings.MEASURED_CELLS`).
 PISTOLS: Final[Mapping[str, Gun]] = {
     "weapon_m9": _measured(tactical=1.968, empty=1.968, rack=0.4843, draw=0.4999, chamber=False),
     "weapon_makarov": _measured(tactical=2.140, empty=2.140, rack=0.4531, draw=0.4687, chamber=False),

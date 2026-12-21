@@ -838,7 +838,10 @@ def test_a_kit_with_an_underbarrel_differs_from_the_same_host_without_one() -> N
     carriage = ws.LAYOUT.index("carriage_underbarrel")
     assert block[carriage] == 1.0
     assert launcher[carriage] == 0.0
-    assert np.array_equal(np.delete(block, carriage), np.delete(launcher, carriage))
+    # The reload is the launcher's under this host, not the bare launcher's stand-in.
+    reloads = [ws.LAYOUT.index("reload_empty"), ws.LAYOUT.index("reload_tactical")]
+    own = [carriage, *reloads]
+    assert np.array_equal(np.delete(block, own), np.delete(launcher, own))
     assert not np.array_equal(bare, under)
 
 
