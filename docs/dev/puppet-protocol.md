@@ -208,6 +208,16 @@ mapgen_puppet wall_hit uid=U weapon=W pos=X,Y,Z eye=X,Y,Z view=P,Y t=S
 
 The aim wall of `fixture_measure` is a `func_breakable` with the name `measure_aim_wall`. Its health is too high for the bullets of a run to break it. When the wall test starts, the plugin hooks the bullet damage of this wall. For each bullet of a puppet that strikes the wall, `pos` is the damage position that SDKHooks gives (`OnTakeDamagePost`). The values have 2 decimals.
 
+## Burst line
+
+With `mapgen_puppet_measure_burst 1`, the plugin does only the burst test (see [the engine check](engine-check.md#the-burst-test)). It reads the distances of the walls from the first column of `addons/sourcemod/data/mapgen_aim_range.txt`. It does 20 tries for each weapon of `mapgen_puppet_measure_weapons` and each wall. Each bullet that strikes the wall of the try writes the lines of the [aim range line](#aim-range-line) with `drawn=0.000,0.000`. Right before the `aim_range_mode` line of the shot, it writes:
+
+```text
+mapgen_puppet aim_burst weapon=W distance=D shot=N tick=K
+```
+
+`N` is the number of the round in its burst, from 1 to 10. `K` is the server tick of the strike. A reader of the `aim_range` lines skips this line. `mapgen.build.aim_burst` stops with an error at an `aim_burst` line that no `aim_range` line follows. It also stops at a round outside 1 to 10.
+
 ## Aim range line
 
 With `mapgen_puppet_measure_aim_range 1`, the plugin does only the aim-distance test. It reads the offsets from `addons/sourcemod/data/mapgen_aim_range.txt`, one `distance yaw pitch` line for each shot, and writes `mapgen_puppet measure_aim_range walls=N shots=S file=read` (`file=none` without the file). It does one try for each wall and mode, with the first weapon of `mapgen_puppet_measure_weapons`, and fires one shot for each offset of that wall. The tries of all walls and modes take longer than one round. If a round ends during a try, the next round starts again at that try, not at the first try of the test. The shots that the cut try logged stay in the log, so a few offsets of that try are fired twice. A mode is a stance, a speed, the iron sights and, if chosen, a held suppression level (see `images/builder/sourcemod/README.md` for the settings that choose them). The plugin writes one line for each bullet that strikes the wall of the running try (see the [wall line](#bullet-lines)):

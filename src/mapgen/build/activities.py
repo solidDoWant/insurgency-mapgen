@@ -48,6 +48,7 @@ from mapgen.build import theater as th
 from mapgen.build import theater_classes as tc
 from mapgen.build import theater_compare as tcmp
 from mapgen.build.aim import to_json as aim_json
+from mapgen.build.aim_burst import to_json as aim_burst_json
 from mapgen.build.aim_range import to_json as aim_range_json
 from mapgen.build.brain import BrainServer, attacker_brain, brain_port, brain_seed, recording_name
 from mapgen.build.compile_log import read_compile_log, spec_ids_of_faults
@@ -490,6 +491,16 @@ class _RoundConsole:
 
 # How many times an engine-check run's server is started when it dies before the plugin's first line.
 ENGINE_START_ATTEMPTS = 3
+
+
+def _write_burst_result(folder: Path, complete: dict[str, list[str]]) -> list[str]:
+    """Write ``aim_burst.json`` when the burst run finished, with the single shots of the aim-range run
+    (when it played) beside the bursts; the names written."""
+    if ec.AIM_BURST_RUN not in complete:
+        return []
+    document = ec.aim_burst_document(complete[ec.AIM_BURST_RUN], complete.get(ec.AIM_RANGE_RUN, ()))
+    (folder / ec.AIM_BURST_FILE).write_text(aim_burst_json(document), encoding="utf-8")
+    return [ec.AIM_BURST_FILE]
 
 
 def _write_engine_results(
@@ -1695,6 +1706,7 @@ class BuildActivities:
             result.errors.append(f"the run logs do not read: {exc}")
             return result
         result.files += _write_engine_results(folder, measure, aim, aim_range)
+        result.files += _write_burst_result(folder, complete)
         if request.damage and found is not None:
             result.files += _write_theater_compare(folder, found, measure)
         result.finish_seconds = round(self.clock() - lanes_ended, 1)
@@ -1724,7 +1736,9 @@ class BuildActivities:
             magazine.check_theater(
                 [record.name for record in sections["weapons"]], [record.name for record in sections["weapon_upgrades"]]
             )
-        lanes = ec.plan(request.weapons, slots, work, magazine, request.light_rounds, cache=request.cache)
+        lanes = ec.plan(
+            request.weapons, slots, work, magazine, request.light_rounds, cache=request.cache, burst=request.burst
+        )
         nav = self._engine_nav(request.map_name, folder) if any(run.bots for lane in lanes for run in lane) else None
         return lanes, found, nav
 

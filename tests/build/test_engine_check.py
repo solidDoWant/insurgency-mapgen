@@ -393,6 +393,24 @@ def test_the_only_cache_run_damages_a_cache_with_a_security_puppet_s_explosives_
     assert "mapgen_puppet_measure_cache_bullet" not in convars
 
 
+def test_a_check_without_the_burst_option_plans_no_burst_run() -> None:
+    assert "aim-burst" not in _runs(plan(WEAPONS))
+
+
+def test_the_burst_run_holds_fire_with_every_weapon_and_takes_the_shortest_lane() -> None:
+    lanes = plan(WEAPONS, burst=True)
+    run = _runs(lanes)["aim-burst"]
+    convars = _convars(run)
+    assert convars["mapgen_puppet_measure_burst"] == "1"
+    assert convars["mapgen_puppet_measure_weapons"] == ",".join(sorted(WEAPONS))
+    assert [line.split()[0] for line in run.files[0][1].splitlines()] == ["250", "500", "1000", "2000", "3000"]
+    without = plan(WEAPONS)
+    added = [n for n, lane in enumerate(lanes) if any(r.name == "aim-burst" for r in lane)]
+    shortest = min(range(len(without)), key=lambda n: (planned_seconds(without[n], WEAPONS), n))
+    assert added == [shortest]
+    assert planned_seconds(lanes[shortest], WEAPONS) - planned_seconds(without[shortest], WEAPONS) > 100 * len(WEAPONS)
+
+
 def test_the_two_measure_lanes_differ_by_at_most_their_largest_step() -> None:
     lanes = plan(WEAPONS)
     costs = {lane[0].name: planned_seconds(lane, WEAPONS) for lane in lanes if lane[0].name.startswith("measure")}

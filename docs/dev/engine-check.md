@@ -97,6 +97,18 @@ To set the rounds of light tries, add `"light_rounds": N` to `options.json`, wit
 
 To measure the weapon caches, add `"cache": true` to `options.json`. The check then adds one run, `cache-attacker`, with one Security puppet. Only the defending team has caches, and only the explosives and fire of the attackers damage them. Bullets do no damage to a cache. So the check has no run for the defenders and no bullet tries. The run goes on the lane with the least planned time, after the light runs. It does the `cache` step with the sources `CACHE_BLAST` and `CACHE_FIRE` of `engine_check.py`: a frag and an RPG-7 round as blasts, and a molotov and an incendiary as fires (see `images/builder/sourcemod/README.md`, "Cache tries"). The planned time of the run is `CACHE_SECONDS`. No run measured it yet. Without the option, the check has no cache runs.
 
+To measure the spread of a held trigger, add `"burst": true` to `options.json` (see "The burst test"). The check then adds one run, `aim-burst`, on the lane with the least planned time. The run plans `AIM_BURST_SECONDS` (100) seconds for each weapon of `options.json`. A limit of 600 s applies to one run. So name 5 weapons or fewer. No run measured it yet.
+
+## The burst test
+
+The aim-range test fires single shots 0.5 s apart. The burst test holds fire. So the later rounds of a burst show how recoil and spread grow. It uses the walls of the aim-range test (250, 500, 1000, 2000 and 3000 units).
+
+1. For each weapon and wall, the plugin plays 20 tries (`MEASURE_BURST_TRIES`). Each try settles for 2 game seconds. So the recoil of the try before is gone. Then the puppet stands still and aims at the centre of the wall with no offset. It fires 10 rounds (`MEASURE_BURST_SHOTS`). It presses the trigger each time the weapon is ready. So the rounds follow the weapon's own cycle. Each command has its own random seed, as in the aim-range test.
+2. Each impact gives the `aim_range` lines of the aim-range test. Right before them, it gives an `aim_burst` line with the number of the round and the tick (see [`puppet-protocol.md`](puppet-protocol.md), "Burst line").
+3. `mapgen.build.aim_burst` writes `aim_burst.json`. For each weapon and distance it holds the sets `burst_1` (round 1), `burst_1_3` (rounds 1 to 3), `burst_1_10` (rounds 1 to 10) and `single`. Each set has `shots`, `rms` and `radius`. `rms` is the root mean square of the angle from the view, in degrees. `radius` is the largest angle: the radius around the view that holds every impact. The `single` set takes the shots of the aim-range run that stand still and fire from the hip. The offset that the check drew is taken off. The service gives the reader the logs of both runs. So `aim_burst.json` of a check with `"burst": true` has all four sets.
+
+To read logs by hand, give the reader the logs in order: `python -m mapgen.build.aim_burst burst.log aim_range.log --out aim_burst.json`.
+
 ## Test the plugin of your branch
 
 The builder image holds a compiled puppet plugin. To test the plugin of your branch instead, add its source to the tar under `plugin/`:
