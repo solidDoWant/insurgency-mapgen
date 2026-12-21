@@ -596,8 +596,8 @@ rows:
   - id: w5.spread_cone
     rule: "Each round leaves the view by a random angle inside the weapon's spread cone."
     source: theater
-    value: "Level 0: a uniform disc with the theater spread of every weapon. Levels 1 and 2: a normal draw, with the default spread unless `weapon_spread` is on, and then only 6 measured weapons."
-    implemented_at: [mapgen.sim.level0recoil.spread_offset, mapgen.sim.jaxbullets.BulletHits]
+    value: "Level 0: a uniform disc with the theater spread of every weapon. Levels 1 and 2: the same disc (`level0recoil.spread_disc`) with the gun's spread, drawn once for each pellet."
+    implemented_at: [mapgen.sim.level0recoil.spread_disc, mapgen.sim.jaxbullets.BulletHits]
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1]
@@ -803,7 +803,7 @@ rows:
   - id: w27.hit_silhouette
     rule: "With a hit model, view, aim error, recoil punch and spread must land on a cell of the target's hit-group silhouette for a hit. The same cell sets the damage."
     source: model_choice
-    value: "level 0 only. Level 1 uses the bullet model (normal spread, no recoil punch)."
+    value: "level 0 and levels 1 and 2 (same disc spread and pellets, no recoil punch yet)."
     implemented_at: [mapgen.sim.jaxmotor.landing_damage, mapgen.sim.jaxbullets.BulletHits]
     engine_check: none
     parity_case: shot_damage_off_chest
@@ -839,7 +839,7 @@ rows:
   - id: w31.bullet_damage_model
     rule: "With `combat` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group. Level 2 always does."
     source: model_choice
-    value: "same hit-group map and damage function as level 0. Normal spread, no recoil punch, an optional heavy-tailed human aim error."
+    value: "same hit-group map and damage function as level 0. Disc spread and pellets as level 0, no recoil punch, an optional heavy-tailed human aim error."
     implemented_at: [mapgen.sim.jaxbullets.BulletHits, mapgen.sim.jaxmotor.landing_damage]
     engine_check: none
     parity_case: shot_damage_no_armour

@@ -6,7 +6,7 @@ with the engagement model's calibrated rate; with it on, every round a gun fires
 * **Direction.** The round leaves toward the shooter's aim point on the target (`aim_height` units above
   the target's origin, on its centre line) plus an aim error, a normal angle of standard deviation
   `mapgen.sim.limits.aim_spread_at` of the distance in yaw and in pitch, plus the gun's spread
-  (`mapgen.sim.guns.Gun.spread`, a normal angle of that standard deviation; 0 in the gun table today).
+  (`mapgen.sim.guns.Gun.spread`, a uniform disc of that radius, one draw for each pellet).
   At distance d an angle e moves the point d * tan(e) across and up.
 * **Hit group.** The point is looked up in the target's hit-group map for its stance (`HitGroupMap`): a
   grid of rays, 2 units apart, that the measurement puppet cast at a player in the engine
