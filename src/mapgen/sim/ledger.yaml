@@ -985,7 +985,7 @@ rows:
     source: measured
     value: "release 1.81 s overhand and 1.48 s underhand. Fuse starts 1.39 s after the press, overhand, or at the release, underhand. Levels 1 and 2 set it off a fuse after the command, with no release or cook time. The molotov release time (2.14 s) is not in the table."
     implemented_at: [mapgen.sim.grenadeenv.RELEASE, mapgen.sim.jaxexplosives.JaxExplosives]
-    engine_check: none
+    engine_check: tests/sim/test_engine_value_checks.py::test_a_thrown_grenade_goes_off_the_measured_fuse_after_the_press_whether_cooked_or_not
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#3929"
@@ -994,7 +994,7 @@ rows:
     source: measured
     value: "measured rules, behind `fuse_timing`."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
-    engine_check: none
+    engine_check: tests/sim/test_engine_value_checks.py::test_a_holder_killed_with_an_armed_grenade_drops_it_and_it_goes_off_after_the_measured_time
     parity_case: none
     used_by: [level1]
     owner: "#3921"
@@ -1129,7 +1129,7 @@ rows:
     source: measured
     value: "engine measurements. Items do not move after the drop."
     implemented_at: [mapgen.sim.jaxdrops.drop_on_death]
-    engine_check: none
+    engine_check: tests/sim/test_engine_value_checks.py::test_a_dropped_gun_is_never_removed_or_moved_and_the_measured_twenty_drops_all_stay
     parity_case: unguarded
     used_by: [level1, level2]
     owner: "#3921"

@@ -8,17 +8,21 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.sim import guns, jaxdrops, jaxmotor
 from mapgen.sim.constants import TICK
+from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.jaxbatch import JaxBatch
 from mapgen.sim.jaxdrops import FIREARM
 from tests.sim.test_crouch import DT as CROUCH_DT
 from tests.sim.test_crouch import _eye_after
 from tests.sim.test_drops_engine import _aim_and_use, _batch, _held_gun, _items, _kill_agent_1
+from tests.sim.test_grenade_fuse_timing import _run
 from tests.sim.test_jax_guns import _agent_out_of_sight_with, _steps
 from tests.sim.test_lean import _leaning
 from tests.sim.test_slide import _slid_at, _sprint, _step
@@ -135,3 +139,71 @@ def test_a_firearm_pickup_swaps_the_guns_and_keeps_the_clips() -> None:
 def test_a_pickup_takes_the_measured_time() -> None:
     seconds = float(VALUES["pickup.weapon_m4a1.weapon_m4a1.seconds"])
     assert pytest.approx(seconds, abs=0.016) == jaxdrops.PICKUP_SECONDS
+
+
+def _timed_run(
+    commands: list[ExplosiveCommand], counts: list[dict[str, int]], **kw: Any
+) -> tuple[list[int], list[list[bool]], Any, Any]:
+    return _run(commands, counts, features=ExplosiveFeatures(frag=True, smoke=True, fuse_timing=True), **kw)
+
+
+# The simulator throws the two kinds of the stock kits that it models: the frag and the smoke grenade.
+THROWN = {"frag": "weapon_m67", "smoke": "weapon_m18"}
+
+
+@pytest.mark.parametrize("kind", ["frag", "smoke"])
+def test_a_thrown_grenade_goes_off_the_measured_fuse_after_the_press_whether_cooked_or_not(kind: str) -> None:
+    weapon = THROWN[kind]
+    fuse = float(VALUES[f"grenade_fuse.{weapon}.overhand.fuse_seconds"])
+    assert VALUES[f"grenade_fuse.{weapon}.overhand.fuse_start"] == "pin"
+    for cook in (0.0, 2.5):
+        gone, _, _, _ = _timed_run([ExplosiveCommand(0, 1, 0, kind, 6, cook=cook)], [{kind: 1}, {}])
+        assert (gone[0] - 1) * TICK == pytest.approx(fuse, abs=TICK / 2 + 0.016)
+
+
+@pytest.mark.parametrize("kind", ["frag", "smoke"])
+def test_a_holder_killed_with_an_armed_grenade_drops_it_and_it_goes_off_after_the_measured_time(kind: str) -> None:
+    weapon = THROWN[kind]
+    detonate = float(VALUES[f"grenade_death.{weapon}.detonate"])
+    from_pin = float(VALUES[f"grenade_death.{weapon}.from_pin"])
+    assert VALUES[f"grenade_death.{weapon}.dropped"] == "yes"
+    pressed = 45
+    # The defender's frag kills the attacker, who pressed a throw at the defender's area and has not released it yet.
+    commands = [ExplosiveCommand(0, 1, 1, "frag", 1), ExplosiveCommand(0, pressed, 0, kind, 10)]
+    counts = [{kind: 1}, {"frag": 1}]
+    gone, alive, state, _ = _timed_run(commands, counts, defender=10)
+    assert alive[gone[0] - 1][0] is False
+    dropped = int(np.asarray(state["drop_tick"])[0, 1])
+    assert dropped >= 0, "the grenade fell"
+    assert (gone[1] - dropped) * TICK == pytest.approx(detonate, abs=TICK / 2 + 0.016)
+    assert (gone[1] - pressed) * TICK == pytest.approx(from_pin, abs=TICK + 0.016)
+
+
+def _dead_agents_drop(count: int) -> jaxdrops.ItemTables:
+    """`count` agents, each with a rifle and its clip, die at once at distinct points; the items of the world."""
+    gun = {
+        "kit": jnp.ones(count, jnp.int32),
+        "clip": jnp.full(count, 30, jnp.int32),
+        "mags": jnp.full((count, 2), 30, jnp.int32),
+    }
+    positions = jnp.asarray([[100.0 * i, 0.0, 0.0] for i in range(count)], jnp.float32)
+    items, _, _ = jaxdrops.drop_on_death(
+        jaxdrops.no_items(), gun, jnp.zeros(count, jnp.int32), positions, jnp.ones(count, bool)
+    )
+    return items
+
+
+def test_a_dropped_gun_is_never_removed_or_moved_and_the_measured_twenty_drops_all_stay() -> None:
+    remaining = int(VALUES["drop_limit.weapon_m4a1.remaining"])
+    assert VALUES["drop_limit.weapon_m4a1.capped"] == "no"
+    assert VALUES["drop_life.weapon_m4a1.removed"] == "no"
+    items = _dead_agents_drop(remaining)
+    assert int((np.asarray(items.kind) == FIREARM).sum()) == remaining
+    batch = _batch()
+    where = _kill_agent_1(batch)
+    slot = int(np.flatnonzero(_items(batch)["kind"] == FIREARM)[0])
+    for _ in range(int(jaxdrops.MIN_ITEM_LIFE / TICK) + 20):
+        batch.step()
+    after = _items(batch)
+    assert int(after["kind"][slot]) == FIREARM
+    np.testing.assert_allclose(after["pos"][slot], where)
