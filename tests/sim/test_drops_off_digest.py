@@ -25,9 +25,11 @@ RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty
 # through the motor and to block its enemies: the opponents' positions change, the drops-off rules do not.
 # Both were re-pinned again when the scripted bots stopped drifting while holding and held fire when passive:
 # the opponents move differently, the drops-off rules do not.
+# Both were re-pinned again when a bot that owns its view began to walk at the side and back speed fractions:
+# the bots aiming at an enemy move less, the drops-off rules do not.
 ENGINE_DIGEST = "0c9a0d691bef356138564f20a7f53c407019b1b1212dbbf8fcadd38f1f11f915"
-LEVEL1_DIGEST = "f5767c2a9ab16742c07b00c49693949f4649472ddb905ed8b2bccd847a4aa4ac"
-LEVEL1_CONTRACT_DIGEST = "e95544233ae537f7a491c7d0bbc0dd9c69ad008b7b271e1a92a3ec24a1eae4d2"
+LEVEL1_DIGEST = "61a1cc682477cc68664407d8e2c992a6d4d3e8946b257509e26bf50aa3adcf80"
+LEVEL1_CONTRACT_DIGEST = "d5294b5487c165296d5a63a597cfce69710bb7e63fd1d1c3eb11c2223e9af6dc"
 
 
 def _digest(leaves: list[Any]) -> str:
