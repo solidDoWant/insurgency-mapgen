@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -55,3 +56,63 @@ def test_the_committed_reads_are_what_the_theater_gives_twice() -> None:
     first = dumps(theater_reads.document(theater_files.load_path(THEATER)))
     second = dumps(theater_reads.document(theater_files.load_path(THEATER)))
     assert first == second == theater_reads.READS_FILE.read_bytes()
+
+
+_RAW = """
+"theater"
+{
+  "weapons"
+  {
+    "weapon_base" { "IsBase" "1" "bipod_height" "11" "bipod_length" "20"
+      "sway" { "sway_radius_bipod_frac" "0.3" }
+      "recoil" { "RecoilBipodFracByWeight" { "640" "0.5" "0" "0.2" } } }
+    "weapon_gun" { "import" "weapon_base" "weapon_weight" "33" "rounds_per_minute" "600"
+      "ballistics" { "maxrange" "7000" } }
+    "weapon_knife" { "import" "weapon_base" "melee" { "MeleeRange" "70" "MeleeDamage" "55" } }
+    "weapon_plain" { "import" "weapon_base" }
+  }
+  "weapon_upgrades"
+  {
+    "optic_a" { "upgrade_slot" "optics" "allowed_weapons" { "weapon" "weapon_z" "weapon" "weapon_a" }
+      "optics" { "optic_reticle_size" "0.2" }
+      "optics_fov_override" { "fov_wpn_scope" "9" "weapon_gun" "" } }
+    "side_a" { "upgrade_slot" "sidemount" "optics_fov_override" { "fov_wpn_scope" "1" } }
+    "pod" { "weapon_abilities" "bipod" "allowed_weapons" { "weapon" "weapon_gun" } }
+  }
+  "player_settings"
+  {
+    "weight" { "min_weight" "50" "max_weight" "700" }
+    "speed" { "FrictionByWeight" { "640" "5" "60" "4" } }
+  }
+}
+"""
+
+
+# The keyvalues reader wants one pair per line.
+_SYNTHETIC = re.sub(r'("[^"]*"\s+"[^"]*")[ \t]+(?=")', r"\1\n", _RAW)
+
+
+def test_a_synthetic_theater_is_read_with_sources_and_in_order(tmp_path: Path) -> None:
+    path = tmp_path / "theater_x.theater"
+    path.write_text(_SYNTHETIC)
+    doc = theater_reads.document(theater_files.load_path(path))
+    gun = doc["weapons"]["weapon_gun"]
+    assert gun["weapon_weight"] == {"value": 33.0, "source": "theater_x.theater:weapons/weapon_gun/weapon_weight"}
+    assert gun["maxrange"]["value"] == 7000.0
+    assert gun["rounds_per_minute"]["value"] == 600.0
+    assert doc["weapons"]["weapon_knife"]["melee"]["MeleeDamage"]["value"] == 55.0
+    assert "melee" not in gun
+    assert "weapon_plain" not in doc["weapons"]
+    assert "weapon_base" not in doc["weapons"]
+    assert doc["bipod"]["template"]["bipod_height"]["value"] == 11.0
+    assert doc["bipod"]["sway"]["sway_radius_bipod_frac"]["value"] == 0.3
+    assert [p["x"] for p in doc["bipod"]["recoil_by_weight"]] == [0.0, 640.0]
+    assert doc["bipod"]["upgrades"] == {"pod": {"allowed": ["weapon_gun"]}}
+    assert list(doc["optics"]) == ["optic_a"]
+    assert doc["optics"]["optic_a"]["allowed"] == ["weapon_a", "weapon_z"]
+    assert doc["optics"]["optic_a"]["fov"]["fov_wpn_scope"]["value"] == 9.0
+    assert doc["optics"]["optic_a"]["optic_reticle_size"]["value"] == 0.2
+    assert doc["player"]["min_weight"]["value"] == 50.0
+    assert doc["player"]["max_weight"]["value"] == 700.0
+    assert [p["x"] for p in doc["player"]["curves"]["speed/FrictionByWeight"]] == [60.0, 640.0]
+    assert dumps(doc) == dumps(theater_reads.document(theater_files.load_path(path)))
