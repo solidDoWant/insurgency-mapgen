@@ -136,7 +136,8 @@ def test_a_batch_round_hits_two_opponents_in_line() -> None:
     batch = JaxBatch(corridor_map(), agents, seed=1, rounds=1, time_limit=5.0, hooks=(engagement,))
     core = {name: leaf[0] for name, leaf in batch.state.items()}
     start = np.asarray(core["positions"][0])
-    positions = np.stack([start, start + [100.0, 0.0, 0.0], start + [200.0, 0.0, 0.0]]).astype(np.float32)
+    axis = np.asarray([1.0, 0.0, 0.0], np.float32)
+    positions = np.stack([start, start + np.float32(100.0) * axis, start + np.float32(200.0) * axis]).astype(np.float32)
     core["positions"] = jnp.asarray(positions)
     core["shot_from"] = jnp.asarray(positions)
     core["view"] = jnp.zeros((3, 2), jnp.float32)
