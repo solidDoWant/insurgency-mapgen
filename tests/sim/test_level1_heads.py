@@ -62,7 +62,7 @@ from mapgen.sim.level1learned import LearnedLevel1Policy, flat_input
 from mapgen.sim.level1policy import ScriptedLevel1Policy
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
 from mapgen.sim.policy import TeamOrders
-from tests.sim.test_level1env import _config, _goto, _gun_state, _region_map, _tables
+from tests.sim.test_level1env import _config, _goto, _gun_state, _region_map, _tables, stand_in_secondary
 
 ROWS = 6
 
@@ -526,7 +526,8 @@ def test_the_heads_are_chosen_in_the_order_the_masks_need() -> None:
     assert (np.asarray(c.primitive_hold) == 0).all()
 
 
-def _second_gun_env() -> Level1Env:
+def _second_gun_env(monkeypatch: pytest.MonkeyPatch) -> Level1Env:
+    stand_in_secondary(monkeypatch)
     config = _config(1, heads=True, area_rows=ROWS, secondary_gun=True)
     return Level1Env(_region_map(), config, 3, explosive_tables=_tables())
 
@@ -535,8 +536,10 @@ def _engagement(env: Level1Env) -> JaxEngagement:
     return next(h for h in env.batch.hooks if isinstance(h, JaxEngagement))
 
 
-def test_a_switch_order_puts_the_secondary_in_hand_and_holds_fire_for_the_switch_time() -> None:
-    env = _second_gun_env()
+def test_a_switch_order_puts_the_secondary_in_hand_and_holds_fire_for_the_switch_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _second_gun_env(monkeypatch)
     obs = _obs(env)
     shape = np.asarray(obs.alive).shape
     learners = np.flatnonzero(env.batch.team == LEARNER_TEAM)
@@ -574,11 +577,11 @@ def test_a_switch_order_puts_the_secondary_in_hand_and_holds_fire_for_the_switch
     assert (after["shots"][:, learners[0]] == 0).all()
 
 
-def test_the_switch_mask_removes_the_switch_of_a_bot_with_no_second_gun() -> None:
+def test_the_switch_mask_removes_the_switch_of_a_bot_with_no_second_gun(monkeypatch: pytest.MonkeyPatch) -> None:
     without = head_masks(_first_observation())["switch"]
     assert without[..., 0].all()
     assert not without[..., 1].any()
-    carried = head_masks(_obs(_second_gun_env()))["switch"]
+    carried = head_masks(_obs(_second_gun_env(monkeypatch)))["switch"]
     assert carried.all()
     mixed = switch_mask(jnp.asarray([[True, False]]))
     assert mixed.tolist() == [[[True, True], [True, False]]]

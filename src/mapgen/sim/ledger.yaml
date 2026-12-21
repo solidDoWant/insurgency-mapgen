@@ -837,7 +837,7 @@ rows:
     used_by: [level1]
     owner: "#3928, #50: signed as a model choice"
   - id: w31.bullet_damage_model
-    rule: "With `bullet_damage` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group. Level 2 always does."
+    rule: "With `combat` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group. Level 2 always does."
     source: model_choice
     value: "same hit-group map and damage function as level 0. Normal spread, no recoil punch, an optional heavy-tailed human aim error."
     implemented_at: [mapgen.sim.jaxbullets.BulletHits, mapgen.sim.jaxmotor.landing_damage]

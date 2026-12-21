@@ -47,7 +47,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import firesight, kit_values, weapon_stats
+from mapgen.sim import bullet_damage, firesight, kit_values, theater_values, weapon_stats
 from mapgen.sim import glare as glare_module
 from mapgen.sim import grenadeperception as grenades
 from mapgen.sim.agentspec import AgentSpec
@@ -315,7 +315,8 @@ class Level1Config:
     # beside its primary, with its own magazines (`mapgen.sim.jaxbatch.JaxEngagement`), and a bot whose kit has one can
     # switch to it, which costs the holster and draw times. With `heads` on, a learner switches when its orders ask
     # (`HeadOrders.weapon_switch`, the switch head of `mapgen.sim.level1heads`). Off: one gun per bot and nothing
-    # changes.
+    # changes. A secondary whose weapon has no damage curve in the theater values is refused, as a round of it could
+    # not hit by hit group; the class-kit pistols have none yet.
     secondary_gun: bool = False
     # The seconds an order of level 1 takes to reach level 0 (the measured live delay). It takes effect at the
     # first level-0 step at or after the delay (`mapgen.sim.level0hook.latency_steps`): one step at the default.
@@ -1139,6 +1140,17 @@ def _learner_policy(
     return policy
 
 
+def _check_secondary_damage(seconds: Sequence[str | None] | None) -> None:
+    """Refuse a second gun whose weapon has no damage curve in the theater values: with combat, every round hits by
+    hit group, so a gun without a damage row cannot fire."""
+    values = theater_values.load()
+    missing = sorted({w for w in seconds or () if w is not None and not bullet_damage.ammo_curve(values, w)})
+    if missing:
+        raise Level1EnvError(
+            f"the second gun needs the theater damage rows of {', '.join(missing)}, and the theater values have none"
+        )
+
+
 def _check_plugged_level0(config: Level1Config, hull_field: HullField | None) -> None:
     """Refuse a configuration a plugged level 0 cannot run with."""
     if not config.combat:
@@ -1302,6 +1314,8 @@ class Level1Env:
         )
         reactions = [k.reaction_time for k in self.episode.knobs[: self.learners]]
         reactions += [k.reaction_time for k in self.episode.knobs[self.learners : len(agents)]]
+        seconds = [secondary_of(w) for w in weapons] if config.secondary_gun else None
+        _check_secondary_damage(seconds)
         self._engagement = JaxEngagement(
             ["rifle"] * len(agents),
             reactions=reactions,
@@ -1310,7 +1324,7 @@ class Level1Env:
             secondaries=secondary_guns(weapons) if config.secondary_gun else None,
             health_noise=config.health_noise,
             bullet_weapons=weapons if config.combat else None,
-            secondary_weapons=[secondary_of(w) for w in weapons] if config.secondary_gun else None,
+            secondary_weapons=seconds,
             team_kill_credit=config.combat,
             count_rounds=level0 is not None,
             drops=drops,

@@ -197,16 +197,30 @@ def test_bots_start_apart_from_each_other(seed: int) -> None:
         assert apart.min() >= MIN_START_SEPARATION
 
 
+# A second gun with theater damage rows. The class-kit pistols have none yet, so a level-1 second gun of theirs is
+# refused; the switch tests play this gun as every bot's secondary instead.
+STAND_IN_SECONDARY = "weapon_mp5"
+
+
+def stand_in_secondary(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every class kit names `STAND_IN_SECONDARY` as its secondary."""
+    for where in ("mapgen.sim.kits.secondary_of", "mapgen.sim.level1env.secondary_of"):
+        monkeypatch.setattr(where, lambda weapon, doc=None: STAND_IN_SECONDARY)
+
+
 def _gun_state(env: Level1Env) -> dict[str, np.ndarray[Any, Any]]:
     own = next(s for s in env.batch.hook_state if "gun_kit" in s)
     return {k.removeprefix("gun_"): np.asarray(v) for k, v in own.items() if k.startswith("gun_")}
 
 
-def test_a_bot_with_a_class_kit_secondary_can_switch_to_it_in_the_level_one_env() -> None:
+def test_a_bot_with_a_class_kit_secondary_can_switch_to_it_in_the_level_one_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stand_in_secondary(monkeypatch)
     env = _env(1, secondary_gun=True, heads=True)
     target = max(a.id for a in env.sim_map.areas)
     before = _gun_state(env)
-    # Every learner and opponent plays a rifle whose class kit names a pistol.
+    # Every learner and opponent carries a second gun.
     assert (before["stash_kit"] >= 0).all()
     rounds = env.config.rounds
     orders = jax.tree.map(lambda x: jnp.broadcast_to(x, (rounds, *x.shape)), no_action(env.learners, heads=True).orders)
@@ -227,3 +241,11 @@ def test_the_second_gun_is_off_by_default_and_needs_combat() -> None:
     assert all("gun_stash_kit" not in s for s in _env(1).batch.hook_state)
     with pytest.raises(Level1EnvError, match="second gun"):
         _config(1, secondary_gun=True, combat=False)
+
+
+def test_a_second_gun_without_theater_damage_rows_is_refused_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("mapgen.sim.level1env.secondary_of", lambda weapon, doc=None: "weapon_m9")
+    with pytest.raises(Level1EnvError, match="damage rows of weapon_m9"):
+        _env(1, secondary_gun=True)
+    stand_in_secondary(monkeypatch)
+    assert any("gun_stash_kit" in s for s in _env(1, secondary_gun=True).batch.hook_state)
