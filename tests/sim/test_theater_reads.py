@@ -70,6 +70,13 @@ _RAW = """
       "ballistics" { "maxrange" "7000" } }
     "weapon_knife" { "import" "weapon_base" "melee" { "MeleeRange" "70" "MeleeDamage" "55" } }
     "weapon_plain" { "import" "weapon_base" }
+    "weapon_mg" { "import" "weapon_base" "weapon_abilities" "ironsight, bipod" "weapon_weight" "5" }
+  }
+  "player_gear"
+  {
+    "vest" { "gear_weight" "12" }
+    "belt" { "gear_weight" "0" }
+    "bare" { }
   }
   "weapon_upgrades"
   {
@@ -77,6 +84,8 @@ _RAW = """
       "optics" { "optic_reticle_size" "0.2" }
       "optics_fov_override" { "fov_wpn_scope" "9" "weapon_gun" "" } }
     "side_a" { "upgrade_slot" "sidemount" "optics_fov_override" { "fov_wpn_scope" "1" } }
+    "heavy_mod" { "weight" "2" }
+    "light_mod" { "weight" "0" }
     "pod" { "weapon_abilities" "bipod" "allowed_weapons" { "weapon" "weapon_gun" } }
   }
   "player_settings"
@@ -107,6 +116,12 @@ def test_a_synthetic_theater_is_read_with_sources_and_in_order(tmp_path: Path) -
     assert doc["bipod"]["template"]["bipod_height"]["value"] == 11.0
     assert doc["bipod"]["sway"]["sway_radius_bipod_frac"]["value"] == 0.3
     assert [p["x"] for p in doc["bipod"]["recoil_by_weight"]] == [0.0, 640.0]
+    assert doc["weapons"]["weapon_mg"]["built_in_bipod"] is True
+    assert "built_in_bipod" not in gun
+    assert doc["gear_weights"]["vest"]["value"] == 12.0
+    assert doc["gear_weights"]["belt"]["value"] == 0.0
+    assert "bare" not in doc["gear_weights"]
+    assert list(doc["upgrade_weights"]) == ["heavy_mod"]
     assert doc["bipod"]["upgrades"] == {"pod": {"allowed": ["weapon_gun"]}}
     assert list(doc["optics"]) == ["optic_a"]
     assert doc["optics"]["optic_a"]["allowed"] == ["weapon_a", "weapon_z"]
@@ -116,3 +131,21 @@ def test_a_synthetic_theater_is_read_with_sources_and_in_order(tmp_path: Path) -
     assert doc["player"]["max_weight"]["value"] == 700.0
     assert [p["x"] for p in doc["player"]["curves"]["speed/FrictionByWeight"]] == [60.0, 640.0]
     assert dumps(doc) == dumps(theater_reads.document(theater_files.load_path(path)))
+
+
+def test_the_theater_gives_three_heavy_upgrades_and_seven_built_in_bipods() -> None:
+    assert set(READS["upgrade_weights"]) == {
+        "barrel_compensator",
+        "barrel_silencer_mk18_m0",
+        "underbarrel_foregrip_mk18_m0",
+    }
+    assert {w for w, row in READS["weapons"].items() if row.get("built_in_bipod")} == {
+        "weapon_m240",
+        "weapon_m249",
+        "weapon_m60",
+        "weapon_mg42",
+        "weapon_mk46",
+        "weapon_pecheneg",
+        "weapon_rpk",
+    }
+    assert {v["value"] for v in READS["gear_weights"].values()} == {0.0}

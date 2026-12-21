@@ -18,7 +18,7 @@ from mapgen.analyze.output import dumps
 from mapgen.build import theater as theater_files
 from mapgen.build.theater import Node
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 READS_FILE: Final = Path(__file__).with_name("theater_reads.json")
 
 _BIPOD_KEYS: Final = ("bipod_length", "bipod_height", "bipod_yaw_limit", "bipod_pitch_min", "bipod_pitch_max")
@@ -72,11 +72,17 @@ def _pick(block: Node | None, names: tuple[str, ...]) -> dict[str, Any]:
     return out
 
 
+def _abilities(definition: Node) -> list[str]:
+    return [a.strip() for a in (definition.leaf("weapon_abilities") or "").split(",")]
+
+
 def _weapon(definition: Node) -> dict[str, Any]:
     row: dict[str, Any] = _pick(definition, _WEAPON_SCALARS)
     cutoff = _cell((definition.child("ballistics") or Node("", None, [], "", ())).child("maxrange"))
     if cutoff is not None:
         row["maxrange"] = cutoff
+    if "bipod" in _abilities(definition):
+        row["built_in_bipod"] = True
     melee = _pick(definition.child("melee"), _MELEE_KEYS)
     if melee:
         row["melee"] = melee
@@ -114,8 +120,12 @@ def document(theater: theater_files.Theater) -> dict[str, Any]:
         root.child("weapon_upgrades") or Node("", None, [], "", ()), include_base=True
     )
     optics: dict[str, Any] = {}
+    upgrade_weights: dict[str, Any] = {}
     bipods: dict[str, Any] = {}
     for up in upgrades:
+        weight = _cell(up.child("weight"))
+        if weight is not None and weight["value"] != 0:
+            upgrade_weights[up.name] = weight
         fov = up.child("optics_fov_override")
         if up.leaf("upgrade_slot") == "optics" and fov is not None:
             allowed = up.child("allowed_weapons")
@@ -130,8 +140,15 @@ def document(theater: theater_files.Theater) -> dict[str, Any]:
             allowed = up.child("allowed_weapons")
             assert allowed is not None
             bipods[up.name] = {"allowed": sorted(c.value or "" for c in allowed.children)}
+    gear = {
+        d.name: cell
+        for d in theater_files.resolve_imports(root.child("player_gear") or Node("", None, [], "", ()))
+        if (cell := _cell(d.child("gear_weight"))) is not None
+    }
     return {
         "schema_version": SCHEMA_VERSION,
+        "gear_weights": dict(sorted(gear.items())),
+        "upgrade_weights": dict(sorted(upgrade_weights.items())),
         "theater": Path(theater.entry).name,
         "theater_sha256": theater.merged_sha256(),
         "weapons": dict(sorted(weapons.items())),
