@@ -13,6 +13,7 @@ from mapgen.sim import explosives
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS, ExplosiveFeatures
+from mapgen.sim.grenadeenv import FUSE_START, FUSES
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
 from mapgen.sim.jaxexplosives import JaxExplosives
@@ -21,7 +22,9 @@ from mapgen.sim.policy import TeamObservations, TeamOrders
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 
 RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty=3.0)
-FRAG_FUSE = 40
+# A player's throw is level 0's: the grenade is cooked so it goes off as it lands, which is the start of the fuse after
+# the press plus the fuse, whatever the flight.
+FRAG_FUSE = round((FUSE_START[0] + FUSES[0]) / TICK)
 FRAG, SMOKE = KINDS.index("frag"), KINDS.index("smoke")
 
 
@@ -133,7 +136,7 @@ def test_a_policys_throw_request_lands_a_frag_that_kills_in_the_target_area() ->
     batch = _batch(_team(kind=FRAG, area=6), counts=[{"frag": 1}, {}])
     alive = _alive_after(batch, FRAG_FUSE + 10)
     asked = next(i for i, row in enumerate(alive) if not row[1])
-    # The frag goes off a fuse after the decision step that asked for it, the first tick.
+    # The frag goes off at the cooked blast time after the decision step that asked for it, the first tick.
     assert alive[0] == [True, True]
     assert asked == FRAG_FUSE
     assert all(row[0] for row in alive)
