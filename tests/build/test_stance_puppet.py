@@ -228,8 +228,8 @@ def test_the_plugin_adds_five_tries_of_each_prone_change_and_presses_prone_once_
         )
     assert "#define MEASURE_STANCE_TRIES 5\n" in source
     act = _function(source, "StanceAct")
-    # Prone is a toggle: three presses (into prone from standing or crouched, and up again), none held.
-    assert act.count("buttons |= INS_PRONE;") == 2
+    # Prone is a toggle: one press into prone from standing or crouched; the presses to get up are held.
+    assert act.count("buttons |= INS_PRONE;") == 4
     assert act.count("buttons |= INS_DUCK | INS_PRONE;") == 1
     for change in ('"stand", "prone"', '"crouch", "prone"', '"prone", "stand"'):
         assert (
@@ -239,3 +239,25 @@ def test_the_plugin_adds_five_tries_of_each_prone_change_and_presses_prone_once_
             )
             in act
         )
+
+
+def test_the_get_up_press_is_held_for_ten_commands_and_a_failed_stance_try_resets_to_standing() -> None:
+    source = _stance_source()
+    assert "#define MEASURE_STANCE_GET_UP_PRESS 10\n" in source
+    act = _function(source, "StanceAct")
+    assert act.count("g_measureShots < MEASURE_STANCE_GET_UP_PRESS") == 2
+    # A puppet left prone gets up before the try starts, and fails "stance" only after the hold time.
+    assert 'm_iCurrentStance") != 0 ? 6 : 1' in act
+    measure = (ROOT / "images" / "builder" / "sourcemod" / "mapgen_measure.inc").read_text(encoding="utf-8")
+    fail = _function(measure, "MeasureFail")
+    log_at = fail.index("LogToGame")
+    assert fail.index('SetEntProp(client, Prop_Send, "m_iCurrentStance", 0)') > log_at
+
+
+def test_the_golden_file_holds_the_measured_stand_to_prone_ticks() -> None:
+    golden = json.loads((ROOT / "tests" / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
+    entries = {e["name"]: e for e in golden["values"]}
+    for weapon in ("weapon_m249", "weapon_m40a1", "weapon_ump45", "weapon_m4a1", "weapon_m590"):
+        row = entries[f"stance_ticks.{weapon}.stand.prone.ticks"]
+        assert (row["expected"], row["status"], row["tolerance"]) == (30, "measured", 0)
+    assert not [n for n in entries if n.endswith(".prone.stand.ticks")]

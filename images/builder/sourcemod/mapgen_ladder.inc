@@ -542,6 +542,10 @@ void GapAct(int client, int &buttons, float vel[3], float now, const float origi
 #define MEASURE_STANCE_QUIET 0.5
 // The most seconds a change may take.
 #define MEASURE_STANCE_HOLD 3.0
+// The commands the press of prone to get up lasts. One command did not stand the puppet up; the lean
+// puppet's prone toggle (MeasureWallStance) presses until the game takes the player up, so the press is held
+// for a run of commands, and the same press stands up a puppet a failed try left prone.
+#define MEASURE_STANCE_GET_UP_PRESS 10
 
 // The eye height at the press or release, the last eye height seen, the game tick of the press or release,
 // the tick of the last command that saw the eye height change and the game time of that change.
@@ -621,21 +625,38 @@ void StanceLog(const char[] map, int uid, const char[] from, const char[] to, fl
 
 // A stance try: stands still, presses crouch until the eye settles, lets go until it settles again.
 // A prone try (variant MEASURE_STANCE_PRONE_FROM_STAND or _FROM_CROUCH) goes to prone and then gets up:
-// prone is a toggle, so each change is one press of prone for one command, then nothing until the eye
-// height settles. A try from crouch first holds crouch until that settles (not logged: the crouch try logs
+// prone is a toggle: going down is one press of prone for one command, getting up holds the press for
+// MEASURE_STANCE_GET_UP_PRESS commands, then nothing until the eye height settles. A try from crouch first holds crouch until that settles (not logged: the crouch try logs
 // it), then presses prone with crouch still held for that one command.
 void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
 {
     int proneVariant = g_tryVariant[g_measureTry];
     if (g_measureStep == 0)
     {
-        if (GetEntProp(client, Prop_Send, "m_iCurrentStance") != 0)
+        g_measureSince = now;
+        g_measureShots = 0;
+        // A puppet a try before left prone gets up first (step 6), so one failed try does not spoil the next.
+        g_measureStep = GetEntProp(client, Prop_Send, "m_iCurrentStance") != 0 ? 6 : 1;
+    }
+    if (g_measureStep == 6)
+    {
+        if (GetEntProp(client, Prop_Send, "m_iCurrentStance") == 0)
+        {
+            g_measureSince = now;
+            g_measureStep = 1;
+            return;
+        }
+        if (now - g_measureSince >= MEASURE_STANCE_HOLD)
         {
             MeasureFail(client, "stance");
             return;
         }
-        g_measureSince = now;
-        g_measureStep = 1;
+        if (g_measureShots < MEASURE_STANCE_GET_UP_PRESS)
+        {
+            g_measureShots++;
+            buttons |= INS_PRONE;
+        }
+        return;
     }
     if (g_measureStep == 1)
     {
@@ -699,8 +720,14 @@ void StanceAct(int client, int &buttons, float now, const char[] map, int uid)
         StanceLog(map, uid, proneVariant == MEASURE_STANCE_PRONE_FROM_STAND ? "stand" : "crouch", "prone", now);
         StanceStart(client, now);
         g_measureStep = 5;
+        g_measureShots = 1;
         buttons |= INS_PRONE;
         return;
+    }
+    if (g_measureShots < MEASURE_STANCE_GET_UP_PRESS)
+    {
+        g_measureShots++;
+        buttons |= INS_PRONE;
     }
     if (!StanceWatch(client, now))
     {
