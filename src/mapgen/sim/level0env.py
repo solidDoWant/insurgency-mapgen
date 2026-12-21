@@ -2379,6 +2379,7 @@ def _with_crouch(motors: MotorState, crouch: bool) -> MotorState:
         eye=jnp.full(motors.yaw.shape, EYE_HEIGHT, jnp.float32),
         stance=jnp.zeros(motors.yaw.shape, jnp.int32),
         stance_until=jnp.full(motors.yaw.shape, NEVER, jnp.float32),
+        prone_ready_at=jnp.full(motors.yaw.shape, NEVER, jnp.float32),
     )
 
 

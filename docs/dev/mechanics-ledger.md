@@ -18,6 +18,9 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `stance.eye.stand` | The eye of a standing player is at a fixed height above the feet. | measured | 69 units | `mapgen.model.spawnsafety.EYE_HEIGHT` | tests/sim/test_ladder_fire.py::test_a_standing_eye_is_69_above_the_feet_in_every_model | none | `sight`, `level0` | #3922 |
 | `stance.eye.crouch` | The eye of a crouched player, and of a player in a slide, is at the measured crouch height. | measured | 44 units | `mapgen.sim.jaxmotor.CROUCH_EYE_HEIGHT` | tests/sim/test_ladder_values.py::test_crouch_eye_height_is_the_measured_one | none | `sight`, `level0` | #50 |
 | `stance.eye.change` | The eye moves between the standing and the crouched height in the measured number of ticks. | measured | ticks from `engine_golden.json` at 64 ticks/s | `mapgen.sim.jaxmotor.next_eye` | tests/sim/test_engine_value_checks.py::test_the_eye_takes_the_measured_ticks_to_lower_and_to_rise | none | `sight`, `level0` | #50 |
+| `stance.eye.prone` | The eye of a prone player is at a fixed height above the feet. | measured | 16 units | `mapgen.sim.jaxmotor.PRONE_EYE_HEIGHT` | tests/sim/test_motor_prone.py::test_the_prone_eye_is_the_engine_view_height_and_the_eye_goes_down_to_it | none | `sight`, `level0` | #3933 |
+| `stance.prone.time` | A change into prone takes the measured number of ticks, from standing and from crouched, and the player cannot move during it. | measured | 30 ticks from standing and 17 from crouched at 64 ticks/s, the same for every weapon. The eye goes from 69 or 44 to 16. Getting up from prone is not measured, so the simulator gives it no time. | `mapgen.sim.jaxmotor.PRONE_DOWN_SECONDS` | tests/sim/test_motor_prone.py::test_going_prone_holds_the_bot_and_lowers_the_eye_over_the_measured_ticks | none | `level0` | #3933 |
+| `stance.prone.rise_wait` | A player cannot leave prone for a while after going prone. | engine | 1.35 s from standing and 0.85 s from crouched. A static read of the server library (`UTIL_ProneThreshold`), not tested in game. | `mapgen.sim.jaxmotor.PRONE_RISE_WAIT_SECONDS` | none | none | `level0` | #3933 |
 | `stance.lean.offset` | A lean moves the shot start and the head box by the measured offsets, by stance. | measured | shot start 14 left and 27 right standing | `mapgen.sim.jaxmotor.lean_shot_offset` | none | none | `level0` | #50 |
 | `stance.lean.time` | A full lean takes the measured number of ticks. | measured | 17 ticks at 64 ticks/s | `mapgen.sim.jaxmotor.next_lean` | tests/sim/test_engine_value_checks.py::test_a_lean_reaches_full_in_the_measured_ticks_and_not_before | none | `level0` | #50 |
 | `stance.slide` | A sprint followed by crouch slides a measured distance and cannot fire. | measured | 136.7 units in 0.531 s | `mapgen.sim.jaxmotor.slide_distance` | tests/sim/test_engine_value_checks.py::test_a_slide_covers_the_measured_distance_in_the_measured_seconds | none | `level0` | #50 |
@@ -152,8 +155,9 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Measured, not checked
 
-24 rows come from the engine or a measurement and have no engine check:
+25 rows come from the engine or a measurement and have no engine check:
 
+- `stance.prone.rise_wait`
 - `stance.lean.offset`
 - `ladder.mount_angle`
 - `ladder.eye_height`
