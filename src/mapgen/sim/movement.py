@@ -29,6 +29,7 @@ WALK_SPEED: Final = _player_speed("speed_walk")
 # Read for the gaits a level-1 order can ask for (`mapgen.sim.level0order`); no policy plays them yet.
 CROUCH_WALK_SPEED: Final = _player_speed("speed_crouch_walk")
 SPRINT_SPEED: Final = _player_speed("speed_sprint")
+PRONE_SPEED: Final = _player_speed("speed_prone")
 # The fractions of the speed a player keeps along the view when it goes back, and across it when it goes sideways.
 # The game applies them to the move input after the stance's top speed has cut it (measured).
 BACK_MOVE_FRACTION: Final = _player_speed("frac_back_move")
@@ -51,6 +52,7 @@ __all__ = [
     "CROUCH_RUN_SPEED",
     "CROUCH_WALK_SPEED",
     "GAIT_SPEEDS",
+    "PRONE_SPEED",
     "RUN_SPEED",
     "SPRINT_SPEED",
     "WALK_SPEED",
