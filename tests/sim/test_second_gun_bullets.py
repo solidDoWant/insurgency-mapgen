@@ -9,15 +9,18 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from mapgen.sim.bullet_damage import HIT_GROUPS
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.kits import kit_guns, secondary_guns, secondary_of
 
 pytestmark = pytest.mark.xdist_group("heavy-sim-files")
 
-# A round of the m14 goes through the first body and hits the second; a round of the ak74 stops at the first.
+# A round of the m14 goes through the first body and hits the second; a round of the mp5 stops at the first.
 STRONG = "weapon_m14"
-WEAK = "weapon_ak74"
+WEAK = "weapon_mp5"
+# Far enough that a round no longer takes full health, so the two guns' damage differs.
+RANGE = 3000.0
 
 
 def _fire(bullets: BulletHits, rows: Any = None) -> np.ndarray[Any, Any]:
@@ -26,11 +29,11 @@ def _fire(bullets: BulletHits, rows: Any = None) -> np.ndarray[Any, Any]:
         key=jax.random.key(0),
         shots=jnp.asarray([1, 0, 0], jnp.int32),
         target=jnp.asarray([1, 0, 0], jnp.int32),
-        distance=jnp.asarray([100.0, 1.0, 1.0]),
+        distance=jnp.asarray([RANGE, 1.0, 1.0]),
         stance=jnp.zeros(3, jnp.int32),
-        aim_group=jnp.asarray(bullets.initial_aim(1, 3)[0]),
+        aim_group=jnp.full(3, HIT_GROUPS.index("stomach"), jnp.int32),
         spread_tan=jnp.zeros(3),
-        positions=jnp.asarray([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [200.0, 0.0, 0.0]], jnp.float32),
+        positions=jnp.asarray([[0.0, 0.0, 0.0], [RANGE, 0.0, 0.0], [RANGE + 100.0, 0.0, 0.0]], jnp.float32),
         bodies=jnp.asarray([[False, True, True], [False] * 3, [False] * 3]),
         weapon_rows=rows,
     )
@@ -46,7 +49,7 @@ def test_a_round_of_the_gun_in_hand_takes_that_guns_damage_and_power() -> None:
     assert switched[2] > 0
     # Without a row, each shooter fires its own gun, which stops at the first body.
     primary = _fire(held)
-    assert primary[1] > 0
+    assert 0 < primary[1] < switched[1]
     assert primary[2] == 0
 
 
