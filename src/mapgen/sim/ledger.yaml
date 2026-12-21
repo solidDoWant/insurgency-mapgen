@@ -296,7 +296,7 @@ rows:
   - id: sight.position_noise
     rule: A player's idea of where a seen enemy or a seen shot is has an error that grows with the range. A seen shot's time is also off a little.
     source: placeholder
-    value: "Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. Measurement, in an owner session: a person marks a bot at 200, 600, 1,200 and 2,400 units, 5 to 10 marks each. The person also marks seen impacts with a time key. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view."
+    value: "Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. No source exists yet. The human traces hold no mark or sight events. So the noise on a marked position and the time error of a seen shot cannot be taken from them. Do not read these numbers as measured. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view."
     implemented_at: [mapgen.sim.settings.PositionNoise]
     engine_check: none
     parity_case: none
@@ -533,7 +533,7 @@ rows:
   - id: sound.callout_ranges
     rule: "A teammate's callout carries by voice or by radio, and an enemy can hear a voice."
     source: placeholder
-    value: "Operator report. A friendly voice carries 1,300 units, at 0.8 volume with no line of sight. Radio carries 6,000 units. An enemy hears 550 units, at 0.1 volume with no line of sight. Bots relay by radio at 1,500 units. None of this is played yet. The knobs `team.callout_chance`, `team.callout_delay` and `team.callout_jitter` stay placeholders until the owner session."
+    value: "Operator report. A friendly voice carries 1,300 units, at 0.8 volume with no line of sight. Radio carries 6,000 units. An enemy hears 550 units, at 0.1 volume with no line of sight. Bots relay by radio at 1,500 units. None of this is played yet. The knobs `team.callout_chance`, `team.callout_delay` and `team.callout_jitter` stay placeholders. No source exists yet. The human traces hold no callout events. The delay is a person's reaction plus the speech."
     implemented_at: [mapgen.sim.skillknobs.TeamSkills]
     engine_check: none
     parity_case: none
@@ -614,7 +614,7 @@ rows:
   - id: w6.client_sway
     rule: "Client-side sway and free aim widen a person's shots. Puppets have neither."
     source: not_modelled
-    value: "no sway or free-aim term in any bullet. Engine check: the burst-versus-single-shot measurement on #3585 (the checker takes only a test id, so the column says none)."
+    value: "no sway or free-aim term in any bullet. Engine check: the burst-versus-single-shot measurement on #3585 (the checker takes only a test id, so the column says none). Client measurement: hip fire shows no measurable client sway or free-aim spread. Aiming down sights is about 2.5 to 3.5 times the hip spread. The extra is about 0.3 to 0.5 degrees, an upper bound. It was measured at one distance only (about 10.4 m), standing still. The sway settings are the same for every weapon. The simulator has no ADS term."
     implemented_at: []
     engine_check: none
     parity_case: none
@@ -1028,7 +1028,7 @@ rows:
   - id: perception.smoke_concealment
     rule: "Our bots perceive smoke by depth, as players do: they partly see into and out of it. The engine blocker is separate and always hard."
     source: placeholder
-    value: "skill knob `smoke.concealment`, default 1: the density of the cloud in the depth of a line (`Concealment.smoke_density`). The cloud is the growing sphere, with the 60 s life. People see the cloud for about 27 s at most while the engine blocker lasts 60 s. The opacity is open for the owner session."
+    value: "skill knob `smoke.concealment`, default 1: the density of the cloud in the depth of a line (`Concealment.smoke_density`). The cloud is the growing sphere, with the 60 s life. A person sees a different cloud. It is never the blocker life. It lasts about 27 to 30 s (the particle effect), against 60 s for the blocker. A real client inside a thrown smoke showed a visible fraction of target contrast of about 0.2. The range is 0.1 to 0.35. It is one throw per camera position, at standing eye height, on a local listen server. It shows no trend with depth. The cloud is a set of dense puffs. What changes is the share of the view covered: 4 to 6 percent from outside the edge or the far side, 20 to 30 percent at the edge and the centre. The default of the knob is not set from this yet."
     implemented_at: [mapgen.sim.concealment.cover_volumes]
     engine_check: none
     parity_case: none
