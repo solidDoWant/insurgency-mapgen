@@ -146,3 +146,8 @@ def test_unreadable_body_file_fails_the_timings_line(tmp_path: Path, monkeypatch
     ok, detail = precheck.timings_result(body, reason)
     assert not ok
     assert "typo.md" in detail
+
+
+@pytest.mark.parametrize(("code", "accepted"), [(0, True), (5, True), (1, False), (2, False), (4, False), (-1, False)])
+def test_changed_test_run_is_accepted_only_when_it_passed_or_collected_nothing(code: int, accepted: bool) -> None:
+    assert precheck.pytest_run_ok(code) == accepted

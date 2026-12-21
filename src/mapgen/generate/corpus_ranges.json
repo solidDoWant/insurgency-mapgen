@@ -1,5 +1,5 @@
 {
-  "manifest_sha256": "d402c62c8495ebd5e5362558978213f2b3e0804e4dce541c01a0967a3a6a4071",
+  "manifest_sha256": "620fd0e107f2ebce2d27d9b459e56efea4ae17a6d7f86308a411e5ee0ae7472a",
   "maps": [
     "buhriz_coop",
     "contact_coop",
@@ -91,11 +91,11 @@
       },
       "exposure.parameters.eye_height": {
         "count": 13,
-        "max": 64.0,
-        "median": 64.0,
-        "min": 64.0,
-        "q1": 64.0,
-        "q3": 64.0
+        "max": 69.0,
+        "median": 69.0,
+        "min": 69.0,
+        "q1": 69.0,
+        "q3": 69.0
       },
       "exposure.parameters.max_defenders": {
         "count": 13,
@@ -134,32 +134,32 @@
         "max": 4096.0,
         "median": 4095.8,
         "min": 4021.1,
-        "q1": 4095.0,
+        "q1": 4095.3,
         "q3": 4095.9
       },
       "sightlines.length_distribution.p50": {
         "count": 13,
-        "max": 1834.6,
-        "median": 1014.4,
-        "min": 537.0,
-        "q1": 791.4,
-        "q3": 1166.2
+        "max": 1852.2,
+        "median": 1048.3,
+        "min": 552.6,
+        "q1": 813.3,
+        "q3": 1201.1
       },
       "sightlines.length_distribution.p90": {
         "count": 13,
-        "max": 3485.2,
-        "median": 2451.2,
-        "min": 1411.0,
-        "q1": 1856.8,
-        "q3": 2922.8
+        "max": 3492.4,
+        "median": 2513.3,
+        "min": 1442.9,
+        "q1": 1905.2,
+        "q3": 2951.8
       },
       "sightlines.length_distribution.p99": {
         "count": 13,
-        "max": 4027.7,
-        "median": 3632.3,
-        "min": 2611.3,
-        "q1": 3055.3,
-        "q3": 3921.1
+        "max": 4028.3,
+        "median": 3643.8,
+        "min": 2607.3,
+        "q1": 3103.6,
+        "q3": 3929.4
       },
       "sightlines.length_histogram.bin": {
         "count": 13,
@@ -171,67 +171,67 @@
       },
       "sightlines.long_lane_count": {
         "count": 13,
-        "max": 125220.0,
-        "median": 17356.0,
-        "min": 1045.0,
-        "q1": 3544.0,
-        "q3": 32554.0
+        "max": 136325.0,
+        "median": 18841.0,
+        "min": 1090.0,
+        "q1": 4017.0,
+        "q3": 35412.0
       },
       "sightlines.longest_sightline_distribution.max": {
         "count": 13,
         "max": 4096.0,
         "median": 4095.8,
         "min": 4021.1,
-        "q1": 4095.0,
+        "q1": 4095.3,
         "q3": 4095.9
       },
       "sightlines.longest_sightline_distribution.p50": {
         "count": 13,
-        "max": 3977.3,
-        "median": 2388.6,
-        "min": 1425.5,
-        "q1": 1880.6,
-        "q3": 2778.2
+        "max": 3994.2,
+        "median": 2467.1,
+        "min": 1454.0,
+        "q1": 1901.6,
+        "q3": 2807.8
       },
       "sightlines.longest_sightline_distribution.p90": {
         "count": 13,
-        "max": 4087.9,
-        "median": 3896.4,
-        "min": 2772.4,
-        "q1": 3291.9,
-        "q3": 4049.6
+        "max": 4088.2,
+        "median": 3927.0,
+        "min": 2812.9,
+        "q1": 3334.5,
+        "q3": 4055.3
       },
       "sightlines.longest_sightline_distribution.p99": {
         "count": 13,
-        "max": 4095.3,
-        "median": 4089.5,
-        "min": 3614.8,
-        "q1": 3988.8,
+        "max": 4095.4,
+        "median": 4090.4,
+        "min": 3652.1,
+        "q1": 4015.5,
         "q3": 4092.8
       },
       "sightlines.pairs.candidates": {
         "count": 13,
         "max": 19087115.0,
-        "median": 5742021.0,
-        "min": 3199169.0,
+        "median": 5736268.0,
+        "min": 3201353.0,
         "q1": 4577828.0,
-        "q3": 12998074.0
+        "q3": 12997746.0
       },
       "sightlines.pairs.cast": {
         "count": 13,
-        "max": 2001646.0,
-        "median": 2000707.0,
+        "max": 2001599.0,
+        "median": 2000379.0,
         "min": 1998932.0,
-        "q1": 1999944.0,
+        "q1": 2000075.0,
         "q3": 2001138.0
       },
       "sightlines.pairs.visible": {
         "count": 13,
-        "max": 514547.0,
-        "median": 164426.0,
-        "min": 65517.0,
-        "q1": 123284.0,
-        "q3": 272230.0
+        "max": 543958.0,
+        "median": 174754.0,
+        "min": 68646.0,
+        "q1": 130021.0,
+        "q3": 282339.0
       },
       "sightlines.parameters.eye_height": {
         "count": 13,
@@ -294,13 +294,13 @@
         "max": 16.0,
         "median": 3.0,
         "min": 0.0,
-        "q1": 1.0,
+        "q1": 2.0,
         "q3": 6.0
       },
       "sightlines.samples.skipped_share": {
         "count": 13,
-        "max": 0.00328,
-        "median": 0.000671,
+        "max": 0.003075,
+        "median": 0.000945,
         "min": 0.0,
         "q1": 0.000262,
         "q3": 0.00155
@@ -317,41 +317,41 @@
         "count": 13,
         "max": 10561.0,
         "median": 4598.0,
-        "min": 2978.0,
+        "min": 2979.0,
         "q1": 3865.0,
         "q3": 7623.0
       },
       "sightlines.visible_area_distribution.max": {
         "count": 13,
-        "max": 20300497.7,
-        "median": 6486722.4,
-        "min": 2416541.3,
-        "q1": 4284396.4,
-        "q3": 12595165.1
+        "max": 21117924.8,
+        "median": 6901634.4,
+        "min": 2595490.6,
+        "q1": 4863411.9,
+        "q3": 12514949.5
       },
       "sightlines.visible_area_distribution.p50": {
         "count": 13,
-        "max": 5803275.1,
-        "median": 1299600.0,
-        "min": 526388.1,
-        "q1": 909593.0,
-        "q3": 1888200.5
+        "max": 6171868.3,
+        "median": 1371192.7,
+        "min": 547282.7,
+        "q1": 957783.0,
+        "q3": 1948317.2
       },
       "sightlines.visible_area_distribution.p90": {
         "count": 13,
-        "max": 10618266.2,
-        "median": 3724149.0,
-        "min": 1134119.1,
-        "q1": 2412548.3,
-        "q3": 4471478.9
+        "max": 11119532.2,
+        "median": 4012139.1,
+        "min": 1148510.7,
+        "q1": 2514362.6,
+        "q3": 4716904.5
       },
       "sightlines.visible_area_distribution.p99": {
         "count": 13,
-        "max": 14862453.4,
-        "median": 5388074.1,
-        "min": 1838688.7,
-        "q1": 3414050.9,
-        "q3": 7992865.6
+        "max": 15649305.2,
+        "median": 5522246.4,
+        "min": 1912942.1,
+        "q1": 3561119.6,
+        "q3": 8430796.2
       }
     },
     "stage": {
@@ -373,19 +373,19 @@
       },
       "objective-profile.stages.defender_view.farthest": {
         "count": 106,
-        "max": 10230.339873,
-        "median": 2110.049377,
-        "min": 220.446139,
-        "q1": 1017.78459,
-        "q3": 3239.689839
+        "max": 10230.658039,
+        "median": 2112.626184,
+        "min": 196.604985,
+        "q1": 1179.807682,
+        "q3": 3239.321886
       },
       "objective-profile.stages.defender_view.nearest": {
         "count": 106,
-        "max": 28.0,
-        "median": 28.0,
-        "min": 12.533679,
-        "q1": 28.0,
-        "q3": 28.0
+        "max": 33.0,
+        "median": 33.0,
+        "min": 10.047355,
+        "q1": 33.0,
+        "q3": 33.0
       },
       "objective-profile.stages.defender_view.positions": {
         "count": 106,
@@ -397,11 +397,11 @@
       },
       "objective-profile.stages.defender_view.seeing": {
         "count": 106,
-        "max": 2892.0,
-        "median": 130.0,
+        "max": 2952.0,
+        "median": 132.0,
         "min": 4.0,
-        "q1": 36.0,
-        "q3": 286.75
+        "q1": 37.0,
+        "q3": 295.0
       },
       "objective-profile.stages.entrances": {
         "count": 106,
@@ -533,7 +533,7 @@
       },
       "spawn_safety.stages.defender_spawn.sightline.distance": {
         "count": 101,
-        "max": 4162.054,
+        "max": 3567.287,
         "median": 15.949,
         "min": 2.455,
         "q1": 9.403,
@@ -545,7 +545,7 @@
         "median": 2856.0,
         "min": 29.0,
         "q1": 854.0,
-        "q3": 15559.0
+        "q3": 15703.0
       },
       "spawn_safety.stages.defender_spawn.team": {
         "count": 106,

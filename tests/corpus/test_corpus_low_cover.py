@@ -54,8 +54,9 @@ def test_every_wall_lies_inside_its_area_on_the_ground_and_clear_of_the_links(
             x0, y0, x1, y1 = region.bounds[area]
             assert (x0 <= box[0], box[3] <= x1, y0 <= box[1], box[4] <= y1) == (True,) * 4, (region.name, area)
             assert not _touches_link(region, box), (region.name, area)
-            feet = [
-                lowcover._ground(region, area, np.array([x, y])) for x in (box[0], box[3]) for y in (box[1], box[4])
-            ]
+            # The wall's foot is the lowest ground under it, and the ground can dip between its corners.
+            spots = [(x, y) for x in (box[0], box[3]) for y in (box[1], box[4])]
+            spots.append(((box[0] + box[3]) / 2, (box[1] + box[4]) / 2))
+            feet = [lowcover._ground(region, area, np.array(spot)) for spot in spots]
             assert abs(box[2] - min(feet)) <= GROUND_SLACK, (region.name, area)
     assert walls > 0
