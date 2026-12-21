@@ -13,12 +13,15 @@ DT = 1.0  # one long step: the distance is the speed in units per second
 FAR = 10000.0
 
 
-def _speed(angle: float, *, crouch: bool = False, request: float | None = None) -> float:
-    """The units per second a bot looking along +x covers walking toward the point `angle` degrees left of its view."""
+def _speed(angle: float, *, crouch: bool = False, request: float | None = None, owns_view: bool = True) -> float:
+    """The units per second a bot looking along +x covers walking toward the point `angle` degrees left of its view.
+    The bot owns its view when it aims at a point."""
     state = motor_state((0.0, 0.0, 0.0), yaw=0.0)
     one = jax.tree.map(lambda x: x[0], idle_intents(1))
     goal = jnp.asarray([FAR * np.cos(np.radians(angle)), FAR * np.sin(np.radians(angle)), 0.0], jnp.float32)
     one = one._replace(has_move_point=jnp.bool_(True), move_point=goal, crouch=jnp.bool_(crouch))
+    if owns_view:
+        one = one._replace(has_aim_point=jnp.bool_(True), aim_point=jnp.asarray([FAR, 0.0, 0.0], jnp.float32))
     if request is not None:
         one = one._replace(speed=jnp.float32(request))
     agents = np.zeros((1, 3), np.float32)
@@ -58,3 +61,20 @@ def test_the_request_is_cut_to_the_stance_top_speed_before_the_side_fraction() -
     # Scaling first would give 600 units/s sideways, and the cut after would leave the stance's 108.
     assert _speed(90.0, crouch=True, request=1000.0) == pytest.approx(64.8, abs=0.01)
     assert _speed(180.0, crouch=True, request=1000.0) == pytest.approx(70.2, abs=0.01)
+
+
+def test_a_bot_that_owns_no_view_keeps_the_full_speed_in_every_direction() -> None:
+    assert _speed(90.0, owns_view=False) == pytest.approx(170.0, abs=0.01)
+    assert _speed(180.0, owns_view=False) == pytest.approx(170.0, abs=0.01)
+
+
+def test_a_bot_with_a_view_change_walks_by_its_view() -> None:
+    state = motor_state((0.0, 0.0, 0.0), yaw=0.0)
+    one = jax.tree.map(lambda x: x[0], idle_intents(1))
+    goal = jnp.asarray([0.0, FAR, 0.0], jnp.float32)
+    one = one._replace(has_move_point=jnp.bool_(True), move_point=goal, view_change=jnp.zeros(2, jnp.float32))
+    agents = np.zeros((1, 3), np.float32)
+    out = motor_step(
+        state, one, 0.0, DT, agents, np.zeros(1, bool), jnp.zeros(3, jnp.float32), False, jax.random.key(0)
+    )
+    assert float(np.linalg.norm(np.asarray(out.position)[:2])) == pytest.approx(102.0, abs=0.01)

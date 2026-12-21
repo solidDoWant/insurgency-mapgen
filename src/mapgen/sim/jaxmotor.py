@@ -764,7 +764,13 @@ def motor_step(  # noqa: PLR0915, PLR0917
     else:
         coasted = pos
     walked = jnp.where(has_goal, _toward(pos, goal, cap), coasted)
-    walked = view_relative_step(pos, walked, state.yaw)
+    # Only a bot that owns its view (an aim target, or a view change it ordered) walks by the view: the motor does
+    # not turn the view of any other bot toward its path, so its view says nothing about where it goes.
+    owns_view = (intent.aim_at >= 0) & present[jnp.maximum(intent.aim_at, 0)]
+    owns_view = owns_view | intent.has_aim_point | (intent.primitive == PEEK) | (intent.primitive == STRAFE_SHOOT)
+    if intent.view_change is not None:
+        owns_view = jnp.bool_(True)
+    walked = jnp.where(owns_view, view_relative_step(pos, walked, state.yaw), walked)
     new = jnp.where(intent.primitive != NO_PRIMITIVE, _toward(pos, on_path, primitive_speed * dt), walked)
     # The barrier keeps the walk compiled as it is without a slide, so the positions stay byte-identical.
     new = jax.lax.optimization_barrier(new)  # type: ignore[no-untyped-call]

@@ -12,7 +12,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `move.speed.sprint` | A sprinting player goes at the theater sprint speed. It is the fastest speed a bot can ask for. | theater | 288 units/s (player `speed/speed_sprint`) | `mapgen.sim.limits.MAX_SPEED` | none | none | `movement`, `level0` | #50 |
 | `move.speed.walk` | A player at the walk gait goes at the theater walk speed. | theater | 80 units/s (player `speed/speed_walk`) | `mapgen.sim.movement.WALK_SPEED` | none | none | `movement`, `level0` | #50 |
 | `move.speed.crouch` | A crouched player runs at the theater crouch run speed. It cannot go faster. | theater | 108 units/s (player `speed/speed_crouch_run`) | `mapgen.sim.jaxmotor.limit_speed` | none | none | `movement`, `level0` | #50 |
-| `move.speed.side_back` | A step to the side or backward is slower than a step forward, by a fraction of the speed. | measured | theater side 0.60 and back 0.65. The engine measured a different pair. | `mapgen.sim.jaxmotor.limit_speed` | none | none | `movement`, `level0` | #3923 |
+| `move.speed.side_back` | A step to the side or backward is slower than a step forward, by a fraction of the speed. | measured | theater side 0.60 and back 0.65, the same in every stance (engine measurement). The move is cut to the stance's top speed first, then the part along the view is scaled by 0.65 when it points back and the part across the view by 0.6, per axis (run: 170 forward, 102 side, 110.5 back). Only a bot that owns its view (an aim target or a view change) gets the fractions. A scripted walker with no view owner keeps the full speed in every direction: the motor does not turn its view along its path, so the simulator differs from the game for it. Peek, pie corner and strafe moves do not get the fractions. Level 2 has no view and no fractions. | `mapgen.sim.jaxmotor.view_relative_step` | tests/sim/test_motor_side_back_speed.py::test_straight_forward_side_and_back_walk_at_the_measured_speeds | side_walk_distance | `movement`, `level0` | #3923 |
 | `move.stuck_recovery` | A scripted bot that is stuck jumps and steps half aside. Each recovery goes to the other side. A learned level 0 has no such rule. | engine | Stuck is under 20 units/s for 1.0 s. Recovery lasts 0.5 s. The values are `STUCK_SPEED`, `STUCK_SECONDS` and `RECOVER_SECONDS` of `mapgen.build.puppet_level0`, from `GuardStuck` and `Sidestep` of the plugin's `mapgen_drive.inc`. The simulator has no jump, so it plays the step aside only. | `mapgen.sim.stuckguard.guard_step` | tests/sim/test_stuckguard.py::test_the_stuck_start_jump_side_and_end_follow_the_plugins_guard | none | `level0` | #3993 |
 | `move.weight` | Kit weight changes acceleration and friction a little. | placeholder | weight tables of the theater, played only behind the `weight_motion` switch, which is off | none | none | none | `level0` | #4031 |
 | `stance.eye.stand` | The eye of a standing player is at a fixed height above the feet. | measured | 69 units | `mapgen.model.spawnsafety.EYE_HEIGHT` | tests/sim/test_ladder_fire.py::test_a_standing_eye_is_69_above_the_feet_in_every_model | none | `sight`, `level0` | #3922 |
@@ -151,9 +151,8 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Measured, not checked
 
-28 rows come from the engine or a measurement and have no engine check:
+27 rows come from the engine or a measurement and have no engine check:
 
-- `move.speed.side_back`
 - `stance.lean.offset`
 - `ladder.mount_angle`
 - `ladder.eye_height`
@@ -219,3 +218,4 @@ The `DISAGREE` entries of the parity guard: a level that plays a rule differentl
 - `disc_hit_off_aim`, level1: level 0's hit disc is wider than level 1's silhouette: 2 degrees off hits at 400 units
 - `shot_damage_far`, level1: at 3000 units level 1 takes 39.6 health where level 0 takes 40
 - `shot_damage_far`, level2: at 3000 units level 2 takes 39.6 health where level 0 takes 40
+- `side_walk_distance`, level2: level 2 has no view: its bots walk at the full speed in every direction

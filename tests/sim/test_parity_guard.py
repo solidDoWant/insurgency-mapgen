@@ -49,6 +49,10 @@ def _trace(kind: str, level: str, start: Point, goal: Point, steps: int) -> Trac
         return world.run_level0(source, start, target, steps, ladder=kind == "ladder")
     if level == "level1":
         return world.run_level1(source, start, target, steps)
+    if level == "level1_across":
+        return world.run_level1_across(source, start, target, steps)
+    if level == "level0_across":
+        return world.run_level0(source, start, target, steps, across=True)
     if level == "level1_opponent":
         return world.run_level1_opponent(source, start, target, steps)
     if level == "level2_defender":
@@ -69,6 +73,12 @@ def _first_step(mask: np.ndarray) -> float:
 def _flat_walk(level: str) -> float:
     """The flat distance walked in one second on a flat floor."""
     trace = _trace("flat", level, FLAT_START, FLAT_GOAL, 12)
+    return float(np.linalg.norm(trace.positions[9, :2] - np.asarray(FLAT_START[:2])))
+
+
+def _side_walk(level: str) -> float:
+    """The flat distance walked in one second by a bot that owns its view and keeps it at a right angle to its walk."""
+    trace = _trace("flat", "level0_across" if level == "level0" else level + "_across", FLAT_START, FLAT_GOAL, 12)
     return float(np.linalg.norm(trace.positions[9, :2] - np.asarray(FLAT_START[:2])))
 
 
@@ -269,6 +279,7 @@ def _pickup_search(level: str) -> float:
 # Each rule: what is measured in a world, and how far two worlds may differ (in the unit of the measure).
 RULES: dict[str, tuple[Callable[[str], float], float]] = {
     "flat_walk_distance": (_flat_walk, 1.0),
+    "side_walk_distance": (_side_walk, 1.0),
     "stair_up_steps": (_stair_up, 0.0),
     "stair_down_steps": (_stair_down, 0.0),
     "drop_damage": (_drop_damage, 0.01),
@@ -312,7 +323,9 @@ GUN_RULES = (
 NO_LEVEL_2 = (*GUN_RULES, "disc_hit_off_aim", "lean_shot_start_standing", "lean_shot_start_crouched")
 
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
+NO_VIEW = "level 2 has no view: its bots walk at the full speed in every direction"
 DISAGREE: dict[tuple[str, Level], str] = {
+    ("side_walk_distance", "level2"): NO_VIEW,
     ("shot_damage_far", "level1"): "at 3000 units level 1 takes 39.6 health where level 0 takes 40",
     ("shot_damage_far", "level2"): "at 3000 units level 2 takes 39.6 health where level 0 takes 40",
     (
