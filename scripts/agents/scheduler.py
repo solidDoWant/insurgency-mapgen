@@ -1479,9 +1479,14 @@ def in_flight_locks(snap: Snapshot, state: dict, cfg: dict) -> dict:
     held: dict = {}
     running_keys = {run["key"] for run in state.get("running", {}).values()}
     pr_issues = set()
+    refs_issues = set()
     for pr in snap.prs.values():
         pr_issues |= set(pr.closing)
+        refs_issues |= set(refs_only_issues(pr.body))
     for issue in snap.issues.values():
+        # An in-review issue with no open PR (closing or `Refs`) waits for no one, so it holds no lock.
+        if issue.status == "status:in-review" and issue.number not in pr_issues | refs_issues:
+            continue
         locks = issue_locks(issue, cfg)
         if not locks:
             continue
@@ -2569,6 +2574,22 @@ class Scheduler:
                     note = f"; it blocks {' '.join(f'#{b}' for b in blocks)}" if blocks else ""
                     self.planner_reason(f"PR #{pr_s} merged with Refs #{n}{note}: decide from the design whether it is "
                                         "done; ask the operator only for a check the design cannot settle")
+        # A merged `Refs` slice leaves its issue open: put it back to todo so the next slice is picked up.
+        # An operator step is left to the planner, which asks for the check.
+        every = p.get("open_refs", {})
+        for pr_s, issues in sorted(every.items(), key=lambda kv: int(kv[0])):
+            if int(pr_s) in snap.prs or pr_s in tracked:
+                continue
+            todo = [n for n in issues if n in snap.issues and snap.issues[n].status == "status:in-review"
+                    and not any(n in other.closing or n in refs_only_issues(other.body) for other in snap.prs.values())]
+            if todo and self.github.pr_merged(int(pr_s)):
+                for n in todo:
+                    try:
+                        self.github.set_status(n, "status:todo", [s for s in STATUS_LABELS if s != "status:todo"])
+                    except Exception as err:  # noqa: BLE001
+                        self.event("github_error", op="set_status", error=str(err))
+        p["open_refs"] = {str(pr.number): refs_only_issues(pr.body) for pr in snap.prs.values()
+                          if refs_only_issues(pr.body)}
         p["open_prs"] = {str(pr.number): refs_only_issues(pr.body) for pr in snap.prs.values()
                          if refs_only_issues(pr.body) and has_operator_step(pr.body)}
 
