@@ -1,5 +1,6 @@
 """The unit tests a pull request runs: those that import a changed file."""
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -383,12 +384,20 @@ def test_a_change_outside_the_simulator_adds_no_pinned_test() -> None:
     assert not set(st.SIM_PINNED_TESTS) & set(run)
 
 
-def test_every_digest_fingerprint_or_parity_test_file_is_in_the_pinned_set() -> None:
+# A tests/sim file that holds a 64-hex literal or a *DIGEST / *SHA256 constant pins some output. These do not pin a run.
+NOT_RUN_PINS = {
+    "tests/sim/test_theater_values.py",  # the hash of a game library, not of a simulated run
+}
+PIN_IN_SOURCE = re.compile(r'"[0-9a-f]{64}"|\b[A-Z][A-Z0-9_]*(?:DIGEST|SHA256)\b')
+
+
+def test_every_test_file_that_pins_a_run_is_in_the_pinned_set() -> None:
     named = {
         str(p.relative_to(sc.ROOT))
         for p in (sc.ROOT / "tests/sim").glob("test_*.py")
-        if any(word in p.stem for word in ("digest", "fingerprint", "parity"))
+        if any(word in p.stem for word in ("digest", "fingerprint", "parity")) or PIN_IN_SOURCE.search(p.read_text())
     }
     assert named
-    assert named <= set(st.SIM_PINNED_TESTS)
+    assert named - NOT_RUN_PINS <= set(st.SIM_PINNED_TESTS)
     assert all((sc.ROOT / f).is_file() for f in st.SIM_PINNED_TESTS)
+    assert not NOT_RUN_PINS & set(st.SIM_PINNED_TESTS)

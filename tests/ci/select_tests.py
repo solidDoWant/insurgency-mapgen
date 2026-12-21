@@ -36,8 +36,20 @@ ALWAYS = ("tests/ci",)
 SIM_PINNED_TESTS = (
     "tests/sim/test_drops_off_digest.py",
     "tests/sim/test_fingerprint.py",
+    "tests/sim/test_hull_players.py",
+    "tests/sim/test_jax_cache.py",
+    "tests/sim/test_level0io.py",
+    "tests/sim/test_level1_pickup_head.py",
+    "tests/sim/test_level2_contract_orders.py",
     "tests/sim/test_level2stage.py",
+    "tests/sim/test_level_contract.py",
+    "tests/sim/test_loadout_engagement.py",
+    "tests/sim/test_movement_target_obstacle.py",
+    "tests/sim/test_observed_loadout.py",
     "tests/sim/test_parity_guard.py",
+    "tests/sim/test_play_loop.py",
+    "tests/sim/test_positional_routes.py",
+    "tests/sim/test_trace_package.py",
 )
 SIM_SOURCE_PREFIX = "src/mapgen/sim/"
 # Each worker imports JAX and holds a few hundred MiB; four fit the 4 GiB pull request pod beside the other stages.
