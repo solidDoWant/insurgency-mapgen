@@ -85,8 +85,14 @@ def _fire_mode_of(order: Order) -> Any:
     return jnp.asarray(order.fire_mode)
 
 
-def order_features(order: Order, position: Any) -> Any:
-    """The `ORDER_FEATURES` numbers of `order` for a bot at `position` (leading axes allowed)."""
+def order_features(order: Order, position: Any, throw_point: Any = None) -> Any:
+    """The `ORDER_FEATURES` numbers of `order` for a bot at `position` (leading axes allowed). `throw_point` is the
+    centre of the order's `throw_area`, which the throw goes to where the order names an area; an order with no area
+    throws at its aim point."""
+    aim = jnp.asarray(order.aim_point)
+    if throw_point is not None:
+        named = (jnp.asarray(order.throw_area) >= 0)[..., None]
+        aim = jnp.where(named, jnp.asarray(throw_point, aim.dtype), aim)
     parts = [
         _offset(order.has_move_point, order.move_point, position),
         _one_hot(speed_class(order.speed), 1 + len(SPEEDS)),
@@ -100,8 +106,8 @@ def order_features(order: Order, position: Any) -> Any:
         (jnp.asarray(order.primitive_hold, jnp.float32) / HOLD_SCALE)[..., None],
         jnp.asarray(order.reload, jnp.float32)[..., None],
         _one_hot(jnp.asarray(order.throw_kind) + 1, 1 + THROW_CHOICES),
-        # The throw goes to the order's aim point.
-        _offset(jnp.asarray(order.throw_kind) >= 0, order.aim_point, position),
+        # The throw goes to the centre of the order's throw area, else to its aim point.
+        _offset(jnp.asarray(order.throw_kind) >= 0, aim, position),
         _offset(order.has_pickup, order.pickup_point, position),
         _one_hot(order.pickup_status, PICKUP_STATES),
         _one_hot(

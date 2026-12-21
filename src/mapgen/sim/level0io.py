@@ -192,7 +192,7 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
         parts.append(jnp.asarray(own.next_link, jnp.float32))
     parts += [
         jnp.asarray(own.lookahead, jnp.float32),
-        jnp.asarray(order_features(order, own.position), jnp.float32),
+        jnp.asarray(order_features(order, own.position, own.throw_point), jnp.float32),
     ]
     return jnp.concatenate(parts, axis=-1)
 
