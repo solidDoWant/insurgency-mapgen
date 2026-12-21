@@ -12,7 +12,7 @@ MOVEMENT_VERSION: Final = 21
 # The gun's fire rate, magazine, reload and ammunition rules.
 GUN_VERSION: Final = 28
 # Recoil, aim punch and weapon spread.
-RECOIL_VERSION: Final = 5
+RECOIL_VERSION: Final = 6
 # Where a bullet lands and what it hits.
 HIT_MODEL_VERSION: Final = 27
 # Climbing and leaving ladders.
@@ -34,7 +34,7 @@ MODEL_SOURCES: Final = {
         "../../../tests/fixtures/engine_golden.json",
     ),
     "gun": ("jaxguns.py", "guns.py", "level0guns.py", "weapon_stats.json"),
-    "recoil": ("level0recoil.py",),
+    "recoil": ("level0recoil.py", "theater_reads.json"),
     "hit_model": (
         "jaxmotor.py",
         "bullet_hits.py",
