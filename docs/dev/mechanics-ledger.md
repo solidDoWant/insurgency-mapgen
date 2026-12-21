@@ -97,7 +97,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 | `w25.optics` | An optic changes how well a player sees at range. | placeholder | carried as a name per agent and has no effect on any result. | `mapgen.sim.jaxbatch.JaxBatch` | none | none | `level1` | #4033 |
 | `w26.bullet_origin` | A round leaves from the eye at the stance height, or from the lean offset for a leaning shooter. | measured | measured in the engine. | `mapgen.sim.jaxmotor.lean_shot_offset` | none | lean_shot_start_standing | `level0`, `level1` | #3921 |
 | `w27.hit_silhouette` | With a hit model, view, aim error, recoil punch and spread must land on a cell of the target's hit-group silhouette for a hit. The same cell sets the damage. | model_choice | level 0 only. Level 1 uses the bullet model (normal spread, no recoil punch). | `mapgen.sim.jaxmotor.landing_damage`, `mapgen.sim.jaxbullets.BulletHits` | none | shot_damage_off_chest | `level0`, `level1` | #3928 |
-| `w28.hit_disc` | Without a hit model, a round hits with an aim offset inside a disc at the target's distance. | model_choice | the switch `target_health` is off. The disc size is unverified. It differs from the silhouette by design. | `mapgen.sim.jaxmotor.hit_box_offset`, `mapgen.sim.jaxbullets.BulletHits` | none | unguarded | `level0`, `level1` | #3928 |
+| `w28.hit_disc` | Without a hit model, a round hits with an aim offset inside a disc at the target's distance. | model_choice | the switch `target_health` is off. The disc size is unverified. It differs from the silhouette by design. | `mapgen.sim.jaxmotor.hit_box_offset`, `mapgen.sim.jaxbullets.BulletHits` | none | disc_hit_off_aim | `level0`, `level1` | #3928 |
 | `w29.hit_accounting` | A hit is a round fired with the target in sight. The target's health falls by the damage of the landing cell, and the reward pays health removed over 100. | model_choice | level 0 only. | `mapgen.sim.level0env.step` | none | none | `level0` | #50: signed as a model choice |
 | `w30.kill_rate` | Level 2 without `guns` kills by a chance per round. So does level 1 without a level 0 hook. The chance depends on distance, stance and weapon class. There is no hitbox and no health taken by a shot. | model_choice | rate = base x stance factors / (1 + (d / half distance)^2). Base rates rifle 0.9, smg 0.8, shotgun 1.2, sniper 0.6. Half distances 1200, 700, 350 and 3000 units. Reaction 0.3 s. All are for calibration to fit. | `mapgen.sim.settings.EngagementParams`, `mapgen.sim.jaxmotor.landing_damage` | none | unguarded | `level1`, `level2` | #3928, #50: signed as a model choice |
 | `w31.bullet_damage_model` | With `bullet_damage` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group. Level 2 does with `guns` on. | model_choice | same hit-group map and damage function as level 0. Normal spread, no recoil punch, an optional heavy-tailed human aim error. | `mapgen.sim.jaxbullets.BulletHits`, `mapgen.sim.jaxmotor.landing_damage` | none | shot_damage_no_armour | `level1`, `level2` | #3928 |
@@ -184,7 +184,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Shared rules with no parity case
 
-26 rules that more than one level plays have no guard case:
+25 rules that more than one level plays have no guard case:
 
 - `sight.fog`
 - `door.blocks`
@@ -196,7 +196,6 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 - `w5.spread_cone`
 - `w17.racking`
 - `w18.weapon_switch`
-- `w28.hit_disc`
 - `w30.kill_rate`
 - `w32.aim_error`
 - `w34.shotgun_pellets`
@@ -217,6 +216,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 The `DISAGREE` entries of the parity guard: a level that plays a rule differently from level 0.
 
+- `disc_hit_off_aim`, level1: level 0's hit disc is wider than level 1's silhouette: 2 degrees off hits at 400 units
 - `shot_damage_far`, level1: at 3000 units level 1 takes 39.6 health where level 0 takes 40
 - `shot_damage_far`, level2: level 2 kills by a chance per round: no hitbox, no health taken by a shot
 - `shot_damage_no_armour`, level2: level 2 kills by a chance per round: no hitbox, no health taken by a shot

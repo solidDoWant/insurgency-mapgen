@@ -815,7 +815,7 @@ rows:
     value: "the switch `target_health` is off. The disc size is unverified. It differs from the silhouette by design."
     implemented_at: [mapgen.sim.jaxmotor.hit_box_offset, mapgen.sim.jaxbullets.BulletHits]
     engine_check: none
-    parity_case: unguarded
+    parity_case: disc_hit_off_aim
     used_by: [level0, level1]
     owner: "#3928"
   - id: w29.hit_accounting
