@@ -43,6 +43,9 @@ LEVELS: Final = frozenset({"level0", "level1", "level2"})
 # The `parity_case` of a rule that more than one level plays names a case of the parity guard, or says `unguarded`;
 # the page lists those by name.
 UNGUARDED: Final = "unguarded"
+# A rule that no level plays has nothing to stage: its `parity_case` says so. Only a `not_modelled` row with no
+# implementation may say it, and its `value` gives the reason.
+NOT_MODELLED_CASE: Final = "not_modelled"
 ROOT: Final = Path(__file__).resolve().parents[3]
 PARITY_GUARD: Final = "tests/sim/test_parity_guard.py"
 _OWNER = re.compile(r"#\d+")
@@ -172,7 +175,11 @@ def problems(rows: list[dict[str, Any]], root: Path) -> list[str]:
         case = row["parity_case"]
         if shared(row) and case == "none":
             found.append(f"{rid}: played by {sorted(LEVELS & set(row['used_by']))} and has no parity_case")
-        if case not in ("none", UNGUARDED) and case not in guard_cases(root):
+        if case == NOT_MODELLED_CASE and (row["source"] != "not_modelled" or row["implemented_at"]):
+            found.append(f"{rid}: parity_case 'not_modelled' needs a not_modelled row that nothing implements")
+        elif case == NOT_MODELLED_CASE and not str(row["value"]).strip():
+            found.append(f"{rid}: parity_case 'not_modelled' needs the reason in `value`")
+        elif case not in ("none", UNGUARDED, NOT_MODELLED_CASE) and case not in guard_cases(root):
             found.append(f"{rid}: parity_case {case!r} is not a case of the parity guard")
         if len(row["implemented_at"]) > 1 and rid not in KNOWN_DUPLICATES:
             found.append(f"{rid}: implemented in {len(row['implemented_at'])} places and not in KNOWN_DUPLICATES")
@@ -191,7 +198,7 @@ For: people who change the simulator. You know Python and this repository.
 
 This page is made from `src/mapgen/sim/ledger.yaml` by `scripts/docs/generate-reference.sh`. Do not edit it by hand. `tests/sim/test_ledger.py` checks the rows.
 
-Each row is one game rule. `source` says where the value comes from: `theater`, `engine`, `measured`, `human_trace`, `derived`, `model_choice`, `placeholder` or `not_modelled`. A row that is a placeholder, a model choice or not modelled names the issue or owner comment that settles it. A row that the simulator plays in more than one place is listed in `KNOWN_DUPLICATES` with the issue that removes the copy. `engine_check` is the test that compares the simulator with `tests/fixtures/engine_golden.json`. `parity_case` is the case of `tests/sim/test_parity_guard.py` that plays the rule at each level. A rule that more than one level plays names a case, or `unguarded`. Where the simulator disagrees with a measurement, the row holds the measured value, and `owner` is the issue that fixes it.
+Each row is one game rule. `source` says where the value comes from: `theater`, `engine`, `measured`, `human_trace`, `derived`, `model_choice`, `placeholder` or `not_modelled`. A row that is a placeholder, a model choice or not modelled names the issue or owner comment that settles it. A row that the simulator plays in more than one place is listed in `KNOWN_DUPLICATES` with the issue that removes the copy. `engine_check` is the test that compares the simulator with `tests/fixtures/engine_golden.json`. `parity_case` is the case of `tests/sim/test_parity_guard.py` that plays the rule at each level. A rule that more than one level plays names a case, or `unguarded`. A rule that no level plays says `not_modelled`, and `value` gives the reason. Where the simulator disagrees with a measurement, the row holds the measured value, and `owner` is the issue that fixes it.
 
 | Id | Rule | Source | Value | Implemented at | Engine check | Parity case | Used by | Owner |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

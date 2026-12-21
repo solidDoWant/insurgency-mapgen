@@ -83,10 +83,24 @@ def test_a_shared_rule_may_name_a_guard_case_or_say_it_is_unguarded() -> None:
     assert ledger.problems([_row(**shared, parity_case="unguarded")], ROOT) == []
 
 
+def test_a_rule_no_level_plays_may_say_it_is_not_modelled() -> None:
+    shared = {"used_by": ["level0", "level1"], "parity_case": "not_modelled"}
+    open_row = {"source": "not_modelled", "implemented_at": [], "value": "the grenade stops at first contact"}
+    assert ledger.problems([_row(**shared, **open_row)], ROOT) == []
+    assert "reason" in ledger.problems([_row(**shared, **{**open_row, "value": " "})], ROOT)[0]
+    # A rule some level plays needs a case, whatever the row says.
+    played = ledger.problems([_row(**shared, source="engine")], ROOT)
+    assert len(played) == 1
+    assert "nothing implements" in played[0]
+    implemented = ledger.problems([_row(**shared, source="not_modelled", owner="#50")], ROOT)
+    assert len(implemented) == 1
+    assert "nothing implements" in implemented[0]
+
+
 def test_every_guard_case_a_row_names_is_a_case_of_the_guard() -> None:
     cases = ledger.guard_cases(ROOT)
     assert "ladder_climb_steps" in cases
-    assert {r["parity_case"] for r in ledger.load()} - {"none", "unguarded"} <= set(cases)
+    assert {r["parity_case"] for r in ledger.load()} - {"none", "unguarded", "not_modelled"} <= set(cases)
 
 
 def test_the_guard_disagreements_are_read_with_their_reasons() -> None:
