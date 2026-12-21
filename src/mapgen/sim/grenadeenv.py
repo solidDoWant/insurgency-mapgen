@@ -231,6 +231,29 @@ def reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[An
     return episode
 
 
+def find_geometry(
+    meshes: Mapping[Any, CollisionMesh], map_id: Any, origin: Floats, target: Floats
+) -> npt.NDArray[np.int64]:
+    """The geometry of each throw from `origin` to `target` on the mesh of its `map_id`: `OPEN` when the low arc is
+    clear, `OVER` when only the high arc is, -1 when neither is or the pair is out of throwing range."""
+    flat = target[:, :2] - origin[:, :2]
+    distance = np.linalg.norm(flat, axis=1)
+    bearing = np.arctan2(flat[:, 1], flat[:, 0])
+    rise = target[:, 2] - origin[:, 2]
+    in_range = (distance >= MIN_DISTANCE) & (distance <= MAX_DISTANCE)
+    low = arc_pitch(distance, rise, THROW_SPEED, False)
+    high = arc_pitch(distance, rise, THROW_SPEED, True)
+    low_clear = (
+        in_range & np.isfinite(low) & _clear(meshes, map_id, _arc_points(origin, bearing, distance, np.nan_to_num(low)))
+    )
+    high_clear = (
+        in_range
+        & np.isfinite(high)
+        & _clear(meshes, map_id, _arc_points(origin, bearing, distance, np.nan_to_num(high)))
+    )
+    return np.where(low_clear, OPEN, np.where(high_clear, OVER, -1)).astype(np.int64)
+
+
 def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[Any]], grenades: Any = None) -> Episode:
     """`len(geometries)` throws, each on a pair of areas whose geometry is the one asked for (an index into
     GEOMETRIES), on the maps of the config. `grenades` (indices into GRENADES) default to alternating kinds.
@@ -257,18 +280,7 @@ def _reset(seed: int, config: Level0Config, geometries: npt.NDArray[np.integer[A
     distance = np.linalg.norm(flat, axis=1)
     bearing = np.arctan2(flat[:, 1], flat[:, 0])
     rise = target[:, 2] - origin[:, 2]
-    in_range = (distance >= MIN_DISTANCE) & (distance <= MAX_DISTANCE)
-    low = arc_pitch(distance, rise, THROW_SPEED, False)
-    high = arc_pitch(distance, rise, THROW_SPEED, True)
-    low_clear = (
-        in_range & np.isfinite(low) & _clear(meshes, map_id, _arc_points(origin, bearing, distance, np.nan_to_num(low)))
-    )
-    high_clear = (
-        in_range
-        & np.isfinite(high)
-        & _clear(meshes, map_id, _arc_points(origin, bearing, distance, np.nan_to_num(high)))
-    )
-    found = np.where(low_clear, OPEN, np.where(high_clear, OVER, -1))
+    found = find_geometry(meshes, map_id, origin, target)
     chosen = np.zeros(count, np.int64)
     for geometry in sorted(set(geometries.tolist())):
         wanted = np.flatnonzero(geometries == geometry)
@@ -300,9 +312,18 @@ def flight_seconds(grenade: Any, underhand: Any, cook: Any) -> Any:
     return np.clip(blast - release, 0.0, MAX_FLIGHT)
 
 
-def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
-    """The outcome of every throw of a batch, flown through the collision meshes of the maps of `config`."""
-    meshes = _meshes(config)
+class Flight(NamedTuple):
+    """Where each throw of a batch ends: the point of the blast, the step of the first contact (`steps` when the
+    grenade met nothing before it went off) and the seconds from the release to the blast."""
+
+    blast: Any
+    hit: Any
+    flight: Any
+    steps: int
+
+
+def fly(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh]) -> Flight:
+    """Fly every throw of a batch through the mesh of its map and stop it at its first contact."""
     count = len(ep.grenade)
     under = np.asarray(action.underhand, np.bool_)
     cook = np.asarray(action.cook, np.float64)
@@ -325,8 +346,14 @@ def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
         free = meshes[key].visible_many(segments).reshape(len(rows), steps)
         blocked = ~free
         hit[rows] = np.where(blocked.any(axis=1), blocked.argmax(axis=1), steps)
-    blast = points[np.arange(count), hit]
-    touched = hit < steps
+    return Flight(points[np.arange(count), hit], hit, flight, steps)
+
+
+def throw(ep: Episode, action: Action, config: Level0Config) -> Outcome:
+    """The outcome of every throw of a batch, flown through the collision meshes of the maps of `config`."""
+    flown = fly(ep, action, _meshes(config))
+    blast, hit, flight = flown.blast, flown.hit, flown.flight
+    touched = hit < flown.steps
     dwell = np.where(touched, np.maximum(flight - hit * DT, 0.0), 0.0)
     # The target moves off a grenade on the ground once it has lain for the reaction time: it runs straight away
     # from it, so the blast reaches the point the target left.
@@ -384,6 +411,7 @@ __all__ = [
     "OVER",
     "Action",
     "Episode",
+    "Flight",
     "GrenadeEnvError",
     "Outcome",
     "Policy",
@@ -391,6 +419,8 @@ __all__ = [
     "arc_pitch",
     "cooking",
     "cover_blind",
+    "find_geometry",
+    "fly",
     "reset",
     "scripted_policy",
     "throw",
