@@ -3130,7 +3130,19 @@ def _play_step(  # noqa: PLR0915
         charged = wasted + (NEEDLESS_RELOAD_WEIGHT - 1.0) * jnp.where(
             _needless_reload(state, gun, before_clip), state.dt, 0.0
         )
-    in_sight = visible & state.has_target
+    # The area table is coarser than the walls: the target's eye must also have a clear line to the learner's eye
+    # in the hull field, whatever the stance switches, so a bot behind cover in a seen area is not hit.
+    up = jnp.array([0.0, 0.0, 1.0])
+    grid = (state.hull_heights, None, state.hull_origin, state.map_id)
+    # `targets` is the batch-wide flag (not mapped by the episode map), so the branch stays a real branch and a
+    # step with no target in any episode traces no eye line.
+    target_clear = jax.lax.cond(
+        targets,
+        lambda: sight_clear(grid, target.position + up * EYE_HEIGHT, head + up * eye_height(learner)),
+        lambda: jnp.zeros((), jnp.bool_),
+    )
+    open_line = target_clear | ~state.has_hull
+    in_sight = visible & state.has_target & open_line
     hit = learner.fired & in_sight
     if gun is not None:
         # A bullet past the gun's `maxrange` does nothing, also where no hit model lands the round.
@@ -3161,18 +3173,7 @@ def _play_step(  # noqa: PLR0915
     reached_now = near & ~state.reached
     fell = _fallen(state, before.position, learner.position, route_now, state.route[heads_for])
     exposed = state.has_target & seen_from(state, area_of(state, target.position), head)
-    # The area table is coarser than the walls: the target's eye must also have a clear line to the learner's eye
-    # in the hull field, whatever the stance switches, so a bot behind cover in a seen area is not exposed.
-    up = jnp.array([0.0, 0.0, 1.0])
-    grid = (state.hull_heights, None, state.hull_origin, state.map_id)
-    # `targets` is the batch-wide flag (not mapped by the episode map), so the branch stays a real branch and a
-    # step with no target in any episode traces no eye line.
-    target_clear = jax.lax.cond(
-        targets,
-        lambda: sight_clear(grid, target.position + up * EYE_HEIGHT, head + up * eye_height(learner)),
-        lambda: jnp.zeros((), jnp.bool_),
-    )
-    exposed = exposed & (target_clear | ~state.has_hull)
+    exposed = exposed & open_line
     target_gun, taken = _target_round(state, target, key, exposed, jnp.linalg.norm(learner.position - target.position))
     # The hit term pays the hit count; with target health it pays the health removed, as a share of a full health.
     paid = hit.astype(jnp.float32) if target_health is None else removed / bullet_damage.FULL_HEALTH
