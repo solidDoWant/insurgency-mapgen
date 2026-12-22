@@ -143,4 +143,4 @@ def without_resupply(env: Any) -> None:
     batch = env.batch
     for hook, own in zip(batch.hooks, batch.hook_state, strict=True):
         if type(hook).__name__ == "JaxResupply":
-            own["next_tick"] = np.full_like(own["next_tick"], np.iinfo(np.int32).max)
+            own["last_tick"] = np.full_like(own["last_tick"], np.iinfo(np.int32).max // 2)

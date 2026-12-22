@@ -205,6 +205,9 @@ class Level1TrainConfig:
     critic_warmup_iterations: int = 30
     critic_warmup_min_gain: float = 0.01
     critic_warmup_patience: int = 5
+    # The share of the setups that have another goal than a cache in which the bots have a place for a new kit, and some
+    # start with little ammunition (`mapgen.sim.level1supply`), in a combat run with the contract on. A model choice.
+    supply_share: float = 0.1
     rewards: Rewards = field(default_factory=Rewards)
     league: LeagueConfig = field(default_factory=LeagueConfig)
 
@@ -221,6 +224,8 @@ class Level1TrainConfig:
             raise Level1InputError("cache_share must be in [0, 1]")
         if self.critic_warmup_iterations < 1 or self.critic_warmup_patience < 1 or self.critic_warmup_min_gain <= 0.0:
             raise Level1InputError("critic_warmup_iterations, _patience and _min_gain must be above 0")
+        if not 0.0 <= self.supply_share <= 1.0:
+            raise Level1InputError("supply_share must be in [0, 1]")
 
 
 class Step(NamedTuple):
@@ -1311,6 +1316,7 @@ def train(
             stop=stop,
             play_pairs=trainer.play_pairs if pool is not None else None,
             cache_share=config.cache_share if level1.heads and level1.stage.features.explosives.frag else 0.0,
+            supply_share=config.supply_share if level1.combat and level1.contract else 0.0,
         )
     finally:
         if pool is not None:

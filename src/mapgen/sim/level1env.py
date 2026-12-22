@@ -231,6 +231,8 @@ def smoked_fire_seen_chance(distance: Any) -> Any:
 
 
 DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1))
+# The share of the bots of a supply round that start with little ammunition. A model choice.
+LOW_AMMO_SHARE: Final = 0.5
 # What the attackers of a round with a weapon cache carry beside the kit of the config: the items that destroy one.
 CACHE_KIT: Final = (("launcher", 1),)
 # The level-0 knobs a bot may have, as (lowest, highest) by field of `Level0Knobs`: the reaction time of
@@ -338,6 +340,9 @@ class Level1Config:
     # Off: the training waves of the stage, and the enemy count is the kill feed's.
     respawn_lives: bool = False
     # A stage without respawns plays no lives, and its hint inputs are those of a hint that never came.
+    # Each side has a zone where its bots get their whole kit again, the spawn zones of the map's one stage, and some
+    # bots start with little ammunition (`mapgen.sim.level1supply` sets it for a share of the training rounds).
+    supply: bool = False
     # The live-grenade switch: the observation gets the grenades the learner sees, the landings it hears and the
     # teammates' "grenade!" callouts (`mapgen.sim.grenadeperception`). Needs a stage with explosives. Off: the
     # fields are None and nothing changes.
@@ -1112,7 +1117,9 @@ class CacheHealth:
     def tick(
         self, batch: JaxBatch, core: dict[str, Any], own: dict[str, Any], *, sight: Any, key: Any, tick: Any
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        return core, {"left": jnp.maximum(own["left"] - core["cache_lost"][0], 0.0)}
+        left = jnp.maximum(own["left"] - core["cache_lost"][0], 0.0)
+        core = {**core, "cache_blast": jnp.where((own["left"] > 0.0) & (left <= 0.0), 0, -1).astype(jnp.int32)}
+        return core, {"left": left}
 
 
 class TeamChannels(NamedTuple):
@@ -1578,6 +1585,8 @@ class Level1Env:
         self.learners, opponents = config.team_sizes()
         ids = [a.id for a in self.sim_map.areas]
         cache_round = features.objectives == "cache"
+        # Whether the map's stage holds real spawn zones. Else a stage with respawns makes every area one.
+        zones_kept = cache_round or config.supply
         starts = {LEARNER_TEAM: ids, OPPONENT_TEAM: ids}
         if cache_round:
             # Each side starts in its spawn zone, where it also gets its new kits.
@@ -1670,7 +1679,7 @@ class Level1Env:
             # them. Level 0's hook stays the first one.
             hooks.append(JaxKits(self.kits))
         self._explosives: JaxExplosives | None = None
-        # Only a round with a weapon cache has it.
+        # Only a round with a weapon cache or with a supply place has it.
         self._resupply: JaxResupply | None = None
         self._flame_memory: dict[int, tuple[Any, Any]] = {}
         if throws and explosive_tables is not None:
@@ -1710,12 +1719,12 @@ class Level1Env:
                 aim_spread=[k.aim_spread for k in self.episode.knobs[: len(agents)]],
                 game_settings=self.episode.settings,
                 # The respawn stage makes every area a spawn zone, only to say where the bots may appear.
-                spawn_areas=cache_round or not features.respawns,
+                spawn_areas=zones_kept or not features.respawns,
             )
             hooks.append(self._explosives)
-            if cache_round:
-                self._resupply = JaxResupply(when_missing=True)
-                hooks.append(self._resupply)
+        if zones_kept:
+            self._resupply = JaxResupply()
+            hooks.append(self._resupply)
         plays_guns, drawn = config.combat, self.kits is not None
         # Both sides carry the security kits' guns, so they wear the security vest. A drawn kit has the vest it bought.
         vests = [SECURITY_VEST] * len(weapons)
@@ -1767,7 +1776,7 @@ class Level1Env:
             count_rounds=level0 is not None,
             drops=drops,
             # The respawn stage makes every area a spawn zone, only to say where the bots may appear.
-            spawn_drops=features.respawns,
+            spawn_drops=features.respawns and not zones_kept,
             armour_rounds=None if self.armour_class is None or drawn else np.asarray(ARMOUR_FACTORS)[self.armour_class],
             kit_table=self.kits,
             game_settings=self.episode.settings,
@@ -1808,7 +1817,7 @@ class Level1Env:
         hooks.append(self._memory)
         plays_lives = config.respawn_lives and features.respawns
         if features.respawns or cache_round:
-            if not cache_round:
+            if not zones_kept:
                 self.sim_map = self._with_spawn_zones(self.sim_map)
             rule_settings = features.game_settings(self.episode.settings)
             if plays_lives:
@@ -1850,6 +1859,8 @@ class Level1Env:
             shape = np.shape(self.batch.state["alive"])
             self.batch.state["blast_from"] = np.full((*shape, 3), np.nan, np.float32)
             self.batch.state["blast_hit_tick"] = np.full(shape, -1, np.int32)
+        if config.supply:
+            self._start_low(np.random.default_rng(np.random.SeedSequence([seed, 11])))
         if play_seed is not None:
             self.batch.rekey(round_keys(play_seed, first_round, config.rounds))
             self.seed = play_seed
@@ -1933,6 +1944,22 @@ class Level1Env:
             )
             for team in (LEARNER_TEAM, OPPONENT_TEAM)
         }
+
+    def _start_low(self, rng: np.random.Generator) -> None:
+        """Some bots of a supply round start with the rounds in their guns only: no spare magazine and no explosive."""
+        low = rng.random(np.asarray(self.batch.state["alive"]).shape) < LOW_AMMO_SHARE
+        guns = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
+        for name in ("gun_mags", "gun_list_mags"):
+            if name in guns:
+                held = np.array(guns[name])
+                held[low] = 0
+                guns[name] = held
+        if self._explosives is not None:
+            own = self.batch.hook_state[self.batch.hooks.index(self._explosives)]
+            for state, name in ((own, "count"), (self.batch.state, "explosive_count")):
+                held = np.array(state[name])
+                held[low] = 0
+                state[name] = held
 
     @staticmethod
     def _with_spawn_zones(sim: SimMap) -> SimMap:

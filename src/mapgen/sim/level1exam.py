@@ -98,6 +98,8 @@ GOAL_PAIRS: Final = (("take", "hold"), ("move", "hold"), ("leave", "take"))
 GOALS: Final = tuple(itertools.chain.from_iterable((p, p[::-1]) for p in GOAL_PAIRS))
 # The random stream that decides which games are about a weapon cache, and where it stands.
 CACHE_STREAM: Final = 0x0CAC
+# The random stream that decides which of the other games have a supply place.
+SUPPLY_STREAM: Final = 0x5099
 DEFAULT_EPISODES: Final = 2000
 DEFAULT_ELO_GAMES: Final = 200
 DEFAULT_SECONDS: Final = 20.0
@@ -148,6 +150,8 @@ class Task:
     utility_area: int = -1
     # The goal is the weapon cache in `area` (`mapgen.sim.level1cache`): `take` is to destroy it, `hold` to keep it.
     cache: bool = False
+    # The area lies in the zone where the first side gets new kits (`mapgen.sim.level1supply`).
+    supply: bool = False
 
 
 def task_order(task: Task, seed: int, side: int) -> GoalOrder:
@@ -470,12 +474,19 @@ def _simulate(  # noqa: PLR0917
     return outcome
 
 
-def group_inputs(
-    regions: Sequence[SimMap], config: Level1Config, group: int, seed: int, cache_share: float = 0.0
+def group_inputs(  # noqa: PLR0917
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    group: int,
+    seed: int,
+    cache_share: float = 0.0,
+    supply_share: float = 0.0,
 ) -> tuple[SimMap, tuple[Task, Task], int]:
     """The region, the goals of the two teams and the seed of the game `group`. With the chance `cache_share` the goal
     is a weapon cache in a place that an attacker can throw at (`cache_sites`), if the region has one; the draws of the
-    other games stay the same. The first team attacks it: training plays each game with the learner on either side."""
+    other games stay the same. The first team attacks it: training plays each game with the learner on either side.
+    With the chance `supply_share` a game with another goal has a supply place in the goal's area instead: the first
+    team must move there and the other one keeps it out (`mapgen.sim.level1supply`)."""
     sim_map = regions[group % len(regions)]
     rng = np.random.default_rng(np.random.SeedSequence([seed, 3, group]))
     area = int(rng.choice(sorted(a.id for a in sim_map.areas)))
@@ -487,6 +498,8 @@ def group_inputs(
     if draw.uniform() < cache_share and (sites := cache_sites(sim_map)):
         site = int(draw.choice(sites))
         tasks = (Task("take", site, urgency, cache=True), Task("hold", site, urgency, cache=True))
+    elif np.random.default_rng(np.random.SeedSequence([seed, SUPPLY_STREAM, group])).uniform() < supply_share:
+        tasks = (Task("move", area, urgency, supply=True), Task("hold", area, urgency, supply=True))
     return sim_map, tasks, game_seed
 
 

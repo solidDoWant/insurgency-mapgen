@@ -129,6 +129,11 @@ CACHE_MIDDLE = 17.3
 # takes nothing from a cache.
 CACHE_FIRE_HALF_WIDTH = 24.7
 
+# The blast of a cache that is destroyed: the defaults of `ins_cache_explosion_damage` and `ins_cache_explosion_radius`,
+# which the server's config leaves alone. It starts at the origin of the cache and goes through no wall.
+CACHE_BLAST_DAMAGE: Final = 1000.0
+CACHE_BLAST_RADIUS: Final = 256.0
+
 # How many points of a moving thrower's shift are tested for a wall: about 16 units apart for a sprint and a long throw.
 SHIFT_STEPS = 32
 # The longest way (units) that a grenade is carried: a run from the press to the release and the flight at that speed.
@@ -608,12 +613,24 @@ class JaxExplosives(ExplosiveSettings):
         return jnp.concatenate([near, self._cache_at[:, 2:] + CACHE_MIDDLE], axis=-1)
 
     def _cache_loss(self, start: Any, radius: Any, damage: Any, shares: Any, half_width: float = 0.0) -> Any:
-        """S: the health that the cache of each stage loses to explosions measured from `start` (N x 3) of `radius` and
-        `damage` (N), of which `shares` (N x S) reaches it, measured `half_width` units from its centre."""
+        """N x S: the health that the cache of each stage loses to each of the explosions measured from `start` (N x 3)
+        of `radius` and `damage` (N), of which `shares` (N x S) reaches it, measured `half_width` units from its
+        centre."""
         ends = jax.vmap(lambda one: self._cache_points(one, half_width))(start)
         away = jnp.linalg.norm(ends - start[:, None], axis=-1)
         falloff = jnp.maximum(1.0 - away / jnp.maximum(radius, 1.0)[:, None], 0.0)
-        return (damage[:, None] * falloff * shares).sum(axis=0)
+        return damage[:, None] * falloff * shares
+
+    def _cache_row(self, core: State) -> tuple[Any, Any, Any, Any]:
+        """The blast of the cache that was destroyed in the last tick as one row for `_shares`: whether there is one,
+        where it is, its kind and its area."""
+        stage = core["cache_blast"]
+        return (
+            ((stage >= 0) & ~core["round_over"])[None],
+            self._cache_at[stage][None],
+            jnp.full(1, self._cache_kind, jnp.int32),
+            self._cache_area[stage][None],
+        )
 
     def _throw_arrays(self, batch: JaxBatch, n: int) -> None:
         """Which areas a throw of each stance reaches on the device, and the column of each target area."""
@@ -678,15 +695,20 @@ class JaxExplosives(ExplosiveSettings):
         # How far over the point of an explosion its line and its distances start. A thrown grenade lies on the floor,
         # so its origin is higher than the point where it lies.
         lying = [0.0 if kind == "launcher" else REST_HEIGHT for kind in self.kinds]
-        self._rise = jnp.asarray([[0.0, 0.0, BLAST_RISE + r] for r in lying], f)
+        # The last row of the two is the blast of a cache.
+        self._cache_kind = len(lying)
+        self._rise = jnp.asarray([[0.0, 0.0, BLAST_RISE + r] for r in (*lying, 0.0)], f)
         # A wall stops the blast for an eye farther away than this (0 for the fire kinds: every wall stops them).
-        self._penetration = jnp.asarray(self.penetration, f)
+        self._penetration = jnp.asarray([*self.penetration, 0.0], f)
         self._line_reach = self.line_reach()
         self._centers = jnp.asarray(batch.padded(g.centers, 0, (0,)), f)
         # With a hull field its walls stop a blast (`_shares`), and the area matrices of a whole map are not built.
-        self._blast = (
-            jnp.asarray(batch.padded(self.blast_matrices(n), False, (1, 2))) if batch._hull_grid is None else None
-        )
+        self._blast = None
+        if batch._hull_grid is None:
+            # The last row is the blast of a cache, which has no radius of its own in the tables: the next wider one.
+            wider = min(r for r in self.tables.radii if r >= CACHE_BLAST_RADIUS)
+            cache = np.unpackbits(self.tables.blast[self.tables.radii.index(wider)], axis=1, count=n).astype(bool)
+            self._blast = jnp.asarray(batch.padded(np.stack([*self.blast_matrices(n), cache]), False, (1, 2)))
         self._throw_arrays(batch, n)
         packed = batch.sim_map.ray_visibility
         assert packed is not None
@@ -792,6 +814,11 @@ class JaxExplosives(ExplosiveSettings):
             self._cache_at = jnp.asarray([(0.0, 0.0, 0.0) if o is None else o.position for o in caches], f)
             self._cache_area = jnp.asarray([0 if o is None else g.index[o.nav_areas[0]] for o in caches], jnp.int32)
             batch.state["cache_lost"] = np.zeros((rounds, len(caches)), dtype=np.float32)
+            # The stage of the cache that was destroyed in the last tick (-1: none), from the hook of its health.
+            batch.state["cache_blast"] = np.full(rounds, -1, dtype=np.int32)
+            # Whose explosive took health from the cache of each stage last, and the command slot of it.
+            table["cache_by"] = np.zeros((rounds, len(caches)), dtype=np.int32)
+            table["cache_slot"] = np.zeros((rounds, len(caches)), dtype=np.int32)
         if self.features.launcher:
             rects, heights, floor_grid = self._floor
             self._flight = (rects, heights, self._sight, jnp.asarray(flight_times(), f), floor_grid)
@@ -1228,31 +1255,31 @@ class JaxExplosives(ExplosiveSettings):
         if charges:
             bursts = bursts.at[self.charge_slot].set(going[self.charge_slot])
         caches = slice(alive.shape[0], alive.shape[0] + (self._is_cache.shape[0] if self.has_cache else 0))
-        if fire["fire_start"] is None:
-            shares = self._shares(batch, bursts, spots, kinds, sources, core, charge)
-        else:
+        rows = [(bursts, spots, kinds, sources)]
+        if fire["fire_start"] is not None:
             flames_at, flames_kind, flames_area = (core[k] for k in ("fire_center", "fire_kind", "fire_area"))
             fire_due = jnp.where(live, self._fire_due(fire["fire_start"], flames_kind, tick), 0.0)
-            shares = self._shares(
-                batch,
-                jnp.concatenate([bursts, fire_due.reshape(-1) > 0]),
-                jnp.concatenate([spots, flames_at.reshape(-1, 3)]),
-                jnp.concatenate([kinds, flames_kind.reshape(-1)]),
-                jnp.concatenate([sources, flames_area.reshape(-1)]),
-                core,
-                charge,
+            rows.append(
+                (fire_due.reshape(-1) > 0, flames_at.reshape(-1, 3), flames_kind.reshape(-1), flames_area.reshape(-1))
             )
+        if cache_lost is not None:
+            rows.append(self._cache_row(core))
+        shares = self._shares(batch, *(jnp.concatenate(column) for column in zip(*rows, strict=True)), core, charge)
+        if cache_lost is not None:
+            shares, cache_shares = shares[:-1], shares[-1]
+        if fire["fire_start"] is not None:
             fire_shares = shares[slots:].reshape(slots, FIRE_RING, -1)[..., : alive.shape[0]]
             if cache_lost is not None:
                 burns_for = jnp.repeat(self._attacks[throwers], FIRE_RING)
                 since = (tick - fire["fire_start"]).reshape(-1)
-                cache_lost = cache_lost + self._cache_loss(
+                burnt_off = self._cache_loss(
                     flames_at.reshape(-1, 3) + self._rise[flames_kind.reshape(-1)],
                     self._fire_radius_now(flames_kind.reshape(-1), since),
                     self._fire_damage[flames_kind.reshape(-1)] * fire_due.reshape(-1) * burns_for,
                     shares[slots:, caches],
                     CACHE_FIRE_HALF_WIDTH,
                 )
+                by_slot = burnt_off.reshape(slots, FIRE_RING, -1).sum(axis=1)
         if batch._breaking is not None:
             burning = (kinds == FLASH) | (kinds == FIRE) | (kinds == INCENDIARY)
             breaks = bursts & ~burning
@@ -1268,12 +1295,22 @@ class JaxExplosives(ExplosiveSettings):
             hurting = bursts & (kinds != FLASH) & (kinds != FIRE) & (kinds != INCENDIARY) & self._attacks[throwers]
             if launcher:
                 hurting = hurting & ((kinds != LAUNCHER) | launch_armed)
-            cache_lost = cache_lost + self._cache_loss(
+            blown_off = self._cache_loss(
                 spots + self._rise[kinds],
                 self._radius[kinds],
                 self._damage[kinds] * hurting,
                 shares[:slots, caches],
             )
+            by_slot = blown_off + (by_slot if fire["fire_start"] is not None else 0.0)
+            cache_lost = by_slot.sum(axis=0)
+            most = jnp.argmax(by_slot, axis=0)
+            hit = cache_lost > 0.0
+            cache_by, cache_slot = own["cache_by"][core["cache_blast"]], own["cache_slot"][core["cache_blast"]]
+            own = {
+                **own,
+                "cache_by": jnp.where(hit, throwers[most], own["cache_by"]).astype(jnp.int32),
+                "cache_slot": jnp.where(hit, most, own["cache_slot"]).astype(jnp.int32),
+            }
         if charges:
             lay, laid_at = charge["charge_state"] == LYING, charge["charge_at"] + self._rise[C4]
             laid_reach = shares[:slots, -alive.shape[0] :] > 0.0
@@ -1556,6 +1593,37 @@ class JaxExplosives(ExplosiveSettings):
         if self.policy_throws and victims is not None:
             victims = victims | felled
             damage = None if damage is None else damage + bruise
+        if cache_lost is not None:
+            # The cache that was destroyed in the last tick goes off, by whoever destroyed it.
+            goes, origin = rows[-1][0][0], rows[-1][1][0]
+            start, own_blast = origin + self._rise[self._cache_kind], jnp.arange(alive.shape[0]) == cache_by
+            falloff = jnp.linalg.norm(eyes - start, axis=-1) / CACHE_BLAST_RADIUS
+            reach, open_to = cache_shares[: alive.shape[0]], hurtable | own_blast
+            factor = self._damage_factor(cache_by, in_spawn) * open_to
+            strength = CACHE_BLAST_DAMAGE * jnp.maximum(1.0 - falloff, 0.0) * factor * reach
+            struck = goes & (reach > 0.0) & (falloff < 1.0) & alive & open_to
+            # The record of the grenade that destroyed it, unless its slot has another owner by now.
+            still = struck & (own["command_agent"][cache_slot] == cache_by)
+            if damage is not None:
+                damage = damage.at[cache_slot].add(jnp.where(still, jnp.minimum(strength, health), 0.0))
+            health = jnp.where(struck, jnp.maximum(health - strength, 0.0), health)
+            blast_from = jnp.where(struck[:, None], origin, blast_from)
+            blast_hit_tick = jnp.where(struck, tick, blast_hit_tick)
+            punch = viewpunch.strongest(punch, viewpunch.blast_pitch(jnp.where(struck, strength, 0.0)))
+            deaf = deafness.after_blast(jnp, deaf, struck, tick)
+            blast_rise = blast_rise + jnp.where(struck, SUPPRESSION_RISE, 0.0)
+            killed = struck & (health <= 0.0)
+            kills = kills + killed.sum().astype(jnp.int32)
+            if victims is not None:
+                victims = victims.at[cache_slot].set(victims[cache_slot] | (killed & still))
+            alive = alive & ~killed
+            if charges:
+                near = jnp.linalg.norm(laid_at - start, axis=-1) < CACHE_BLAST_RADIUS
+                foe = (self._team != self._team[cache_by]) | own_blast
+                jolted = goes & (cache_shares[-alive.shape[0] :] > 0.0) & near & foe & lay
+                jolted = jolted & (charge["charge_state"] == LYING)
+                charge["charge_state"] = jnp.where(jolted, HIT, charge["charge_state"])
+                charge["charge_tick"] = jnp.where(jolted, tick + self._hit_fuse, charge["charge_tick"])
         flames = core.get("flame_until")
         if flames is not None and self.features.player_burn:
             health, alive, flames = self._burn_players(

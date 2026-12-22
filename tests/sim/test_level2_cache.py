@@ -196,7 +196,9 @@ def test_only_the_bots_of_a_commander_resupply_and_only_when_they_miss_something
         stage=CACHE_STAGE, attackers=1, defenders=1, rounds=1, learner="attack", opponent_commanded=commanded
     )
     env = Level2Env(_sim(), config, 4, explosive_tables=_tables())
-    env.batch.state["health"] = np.full_like(env.batch.state["health"], 50.0)
+    own = env.batch.hook_state[1]
+    own["count"] = np.zeros_like(own["count"])
+    # The explosives hook tells the resupply of the same tick.
     env.tick()
     assert np.asarray(env.batch.state["resupplied"])[0].tolist() == [True, commanded]
     env.tick()

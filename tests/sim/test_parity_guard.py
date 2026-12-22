@@ -595,8 +595,12 @@ def _drop_on_death(level: str) -> float:
 def _item_limit(level: str) -> float:
     """The items of a full world at the end of a scene in which a bot died, plus 100 for each that is a gun."""
     items = squads.of(level)["crowded"].items
-    lying = items["kind"][-1] == jaxdrops.GRENADE
-    assert (items["pos"][-1][lying] == np.asarray(squads.HERE)).all(), "no item moves"
+    # The bot that died left its gun and its grenades where it stood, in the places of old items.
+    old = (items["pos"][-1] == np.asarray(squads.HERE)).all(axis=-1)
+    new = np.abs(items["pos"][-1] - np.asarray(squads.FAR_AWAY)).max(axis=-1) < 1.0
+    assert (old | new).all(), "no item moves"
+    assert old.any()
+    assert new.any()
     return float((items["kind"][-1] != jaxdrops.FREE).sum() + 100 * (items["kind"][-1] == jaxdrops.FIREARM).sum())
 
 

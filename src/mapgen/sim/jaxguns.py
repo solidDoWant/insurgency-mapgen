@@ -362,6 +362,23 @@ def put_away(g: dict[str, Any], who: Any) -> dict[str, Any]:
     return {**g, **{f"list_{n}": _put(g[f"list_{n}"], g["hand"], held[n], who) for n in _STOWED if n in g}}
 
 
+def rounds_carried(g: dict[str, Any]) -> Any:
+    """The rounds in every gun and every spare magazine of each agent."""
+    if "list_kit" not in g:
+        return g["clip"] + g["mags"].sum(axis=-1)
+    away = put_away(g, jnp.ones(g["kit"].shape, bool))
+    return ((away["list_clip"] + away["list_mags"].sum(axis=-1)) * (away["list_kit"] >= 0)).sum(axis=-1)
+
+
+def kit_used(catalogue: GunTables, g: dict[str, Any], rows: Any) -> Any:
+    """Which agents miss what a resupply gives their guns: as many rounds as a magazine of the gun in hand or more, of
+    those in the full guns of their kit (`rows`: A x G catalogue rows, -1 for none), or the gun of a kit change that
+    waits."""
+    t = agent_tables(catalogue, jnp.maximum(rows, 0))
+    full = ((t.start_rounds + t.start_mags.sum(axis=-1)) * (rows >= 0)).sum(axis=-1)
+    return (rounds_carried(g) + agent_tables(catalogue, g["kit"]).magazine <= full) | (g["pending"] >= 0)
+
+
 def switch_guns(catalogue: GunTables, g: dict[str, Any], to: Any, *, in_zone: Any = False) -> dict[str, Any]:
     """Each agent puts its gun away and takes the one at place `to` (A) of its list; -1, an empty place and the gun in
     hand change nothing. The ammunition of each gun stays with it, a reload under way stops (the magazines are
@@ -705,10 +722,12 @@ __all__ = [
     "gun_state",
     "gun_tables",
     "gun_tick",
+    "kit_used",
     "magazines_carried",
     "next_gun",
     "put_away",
     "racking_now",
+    "rounds_carried",
     "spare_loads",
     "stray_chances",
     "switch_guns",

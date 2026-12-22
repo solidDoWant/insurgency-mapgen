@@ -111,6 +111,8 @@ ITEM_LIMIT: Final = 50
 # Measured lower bounds on the item limit (all 20 drops stayed) and on the life of an item with a player near (120 s).
 MIN_ITEM_LIMIT: Final = 20
 MIN_ITEM_LIFE: Final = 120.0
+# How many items get a line to an eye in one tick (`hand_reaches`): more than ever lie within an arm's reach.
+LINES: Final = 20
 
 
 # The gun slots of `CarryRules`, in the order that the engine looks through them.
@@ -498,11 +500,24 @@ def hand_reaches(grid: tuple[Any, ...], eyes: Any, items: ItemTables) -> jax.Arr
 
     A cell of the field holds one height for `CELL` units of ground, so a floor blocks a line only when it rises more
     than half a cell above it, and the last cell before the item does not count: an item can lie against a wall. An
-    item farther away than the search goes is not reached."""
+    item farther away than the search goes is not reached. Only the `LINES` items nearest to an eye get a line."""
+    count = items.kind.shape[0]
+    if count > LINES:
+        gap = jnp.where(items.kind == FREE, jnp.inf, jnp.square(items.pos[None] - eyes[:, None]).sum(axis=-1))
+        nearest = jax.lax.top_k(-gap, LINES)[1]
+        found = jax.vmap(lambda eye, row: _reaches(grid, eye[None], items.pos[row])[0])(eyes, nearest)
+        rows = jnp.arange(len(eyes))[:, None]
+        spread: jax.Array = jnp.zeros((len(eyes), count), jnp.bool_).at[rows, nearest].set(found)
+        return spread
+    return _reaches(grid, eyes, items.pos)
+
+
+def _reaches(grid: tuple[Any, ...], eyes: Any, pos: Any) -> jax.Array:
+    """`hand_reaches` for the items at `pos` (N x 3): A x N."""
     floors, free, origin = grid[:3]
     nx, ny = _extent(floors)
     half = jnp.asarray(ITEM_HALF_SIZE, jnp.float32)
-    centre = items.pos + jnp.asarray([0.0, 0.0, ITEM_CENTRE_HEIGHT], jnp.float32)
+    centre = pos + jnp.asarray([0.0, 0.0, ITEM_CENTRE_HEIGHT], jnp.float32)
     eye = eyes[:, None]
     ends = jnp.stack(
         [jnp.clip(eye, centre - half, centre + half), jnp.broadcast_to(centre, (len(eyes), *centre.shape))]

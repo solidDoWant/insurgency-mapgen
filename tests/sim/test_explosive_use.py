@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,9 @@ NO_SPREAD = {"stand": 0.0, "move": 0.0, "aimed": 0.0}
 FRAG_FUSE = 40
 SMOKE_FUSE = 35
 GOLDEN_FILE = Path(__file__).parents[1] / "fixtures" / "engine_golden.json"
-GOLDEN = {row["name"]: row for row in json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))["values"]}
+_FILE: dict[str, Any] = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))
+GOLDEN = {row["name"]: row for row in _FILE["values"]}
+READS = {row["name"]: row["expected"] for row in _FILE["static_reads"]}
 
 pytestmark = pytest.mark.parametrize("backend", BACKENDS)
 
@@ -307,6 +310,48 @@ def _cache_loss(batch: Any) -> float:
             return 200.0
         left = float(np.asarray(rules["cache_health"])[0])
     return 200.0 - left
+
+
+def _health_after_a_frag(backend: str, x: float, places: tuple[int, int], cache_health: float) -> list[float]:
+    """The health of both players after the attacker's frag in area 3 (x = 250) took health from a cache at `x`."""
+    batch, _ = _batch(
+        backend,
+        _cache_map(x=x),
+        places,
+        [{"frag": 1}, {}],
+        [ExplosiveCommand(0, 1, 0, "frag", 3)],
+        rules=True,
+        features=ExplosiveFeatures(frag=True),
+    )
+    batch.hook_state[1]["cache_health"] = np.full(1, cache_health, np.float32)
+    for _ in range(FRAG_FUSE + 5):
+        batch.step()
+    return [float(v) for v in np.asarray(batch.state["health"])[0]]
+
+
+@pytest.mark.parametrize(
+    ("x", "places", "who", "away"),
+    [
+        # The defender stands 240 units from the cache, then out of its reach. The attacker lives, so the round goes on.
+        (510.0, (10, 8), 1, 240.0),
+        (490.0, (10, 8), 1, 260.0),
+        # The one who destroyed it is hurt in full too.
+        (510.0, (8, 10), 0, 240.0),
+        (550.0, (10, 7), 1, 100.0),
+    ],
+)
+def test_a_cache_that_is_destroyed_goes_off_with_1000_damage_over_256_units(
+    backend: str, x: float, places: tuple[int, int], who: int, away: float
+) -> None:
+    stands = _health_after_a_frag(backend, x, places, 200.0)[who]
+    gone = _health_after_a_frag(backend, x, places, 1.0)[who]
+    assert stands > 0.0
+    damage, radius = READS["cache.blast.damage"], READS["cache.blast.radius"]
+    blast = damage * max(1.0 - math.hypot(away, EYE_HEIGHT - BLAST_RISE) / radius, 0.0)
+    # The capture gives an attacker half of the health it misses, in whole points, before the blast.
+    healed = 0 if who else math.floor((100.0 - stands) / 2.0)
+    assert gone == pytest.approx(max(stands + healed - blast, 0.0), abs=0.01)
+    assert (blast > 0.0) is (away < 250.0)
 
 
 CACHE_TRIES = [

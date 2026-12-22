@@ -156,6 +156,7 @@ from mapgen.sim.jaxguns import (
     gun_state,
     gun_tables,
     gun_tick,
+    kit_used,
     magazines_carried,
     next_gun,
     racking_now,
@@ -2835,7 +2836,11 @@ class JaxCheckpointRules:
             # it is destroyed at 0. No damage counts in a counterattack. The next stage has its own new cache.
             left = own["cache_health"] - jnp.where(taking & cache, core["cache_lost"][stage], 0.0)
             progress = jnp.where(taking & cache & (left <= 0.0), _DONE, progress)
-            own = {**own, "cache_health": jnp.where(left <= 0.0, CACHE_HEALTH, left)}
+            own, core = (
+                {**own, "cache_health": jnp.where(left <= 0.0, CACHE_HEALTH, left)},
+                # The explosives hook plays the blast of the cache.
+                {**core, "cache_blast": jnp.where(taking & cache & (left <= 0.0), stage, -1).astype(jnp.int32)},
+            )
         countering = live & (phase == _COUNTER)
         progress = jnp.where(countering, jnp.clip(progress + retake_step, 0.0, 1.0), progress)
 
@@ -3465,6 +3470,7 @@ class JaxEngagement:
         state |= self._listed_guns(batch, rounds)
         held = state[_GUN + "kit"]
         batch.state["gun_row"] = np.array(held, np.int32)
+        batch.state["kit_used"] = np.zeros(held.shape, bool)
         batch.state["ammo_estimate"] = state[_GUN + "estimate"].astype(np.float32)
         batch.state["magazine_size"] = np.asarray(self._guns.magazine)[held].astype(np.int32)
         return state
@@ -3526,10 +3532,19 @@ class JaxEngagement:
         in_zone = core.get("in_spawn_zone", jnp.asarray(False))
         return switch_guns(self._guns, g, jnp.where(may, to, -1), in_zone=in_zone)
 
+    def _kit_used(self, core: State, after: State) -> Any:
+        """Which agents a resupply would give rounds or another gun (`mapgen.sim.jaxresupply`)."""
+        assert self._guns is not None
+        g = {k[len(_GUN) :]: v for k, v in after.items() if k.startswith(_GUN)}
+        rows = core["kit_guns"] if self.kit_table is not None else g.get("issued", g["kit"][:, None])
+        return kit_used(self._guns, g, rows)
+
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
         core, after = self._fight(batch, core, own, sight=sight, key=key, tick=tick)
         if self.drops:
             core, after = self._drops(batch, core, own, after)
+        if self._guns is not None:
+            core = {**core, "kit_used": self._kit_used(core, after)}
         if self.health_noise is not None:
             core, reading = self._health_reading(core, own, jax.random.fold_in(key, 3))
             after = {**after, **reading}

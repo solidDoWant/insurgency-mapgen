@@ -1195,6 +1195,8 @@ class Level2Env:
                 # The explosives and the engagement read the kit of the life that begins in this tick.
                 *(() if self.kits is None else (JaxKits(self.kits),)),
                 *self._explosive_hooks(explosive_tables, [a.team for a in agents]),
+                # The game's bots never ask for a resupply: only the bots of a commander, who stand for players, do.
+                JaxResupply(who=[a.team == self.attack_team or self._defenders_commanded for a in agents]),
                 engage,
                 self.rules,
                 JaxSpawnProtection(self.settings),
@@ -1503,8 +1505,7 @@ class Level2Env:
         return mine.reported
 
     def _explosive_hooks(self, tables: ExplosiveTables | None, teams: Sequence[int]) -> tuple[Any, ...]:
-        """The explosives hook, with the fixed kit for every agent, and the resupply of what it used; none when no
-        kind is on."""
+        """The explosives hook, with the fixed kit for every agent; none when no kind is on."""
         if not self._throws or tables is None:
             return ()
         kit = {kind: count for kind, count in self.config.kit if kind in self.explosives.kinds()}
@@ -1518,8 +1519,6 @@ class Level2Env:
                 launcher_spread=INTERIM_LAUNCHER_SPREAD if self.explosives.launcher else None,
                 game_settings=self.settings,
             ),
-            # The game's bots never ask for a resupply: only the bots of a commander, who stand for players, do.
-            JaxResupply(when_missing=True, who=[t == self.attack_team or self._defenders_commanded for t in teams]),
         )
 
     def _motor(self, hull_field: HullField | None) -> Level0Hook:
