@@ -9,8 +9,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import stamina, theater_values
-from mapgen.sim.jaxmotor import MotorState, idle_intents, motor_state, motor_step, with_stamina
+from mapgen.sim import bullet_hits, stamina, theater_values
+from mapgen.sim.jaxmotor import MotorState, hit_model, idle_intents, motor_state, motor_step, with_stamina
 from mapgen.sim.level1heads import SPRINT, head_masks
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from tests.sim.test_level1_heads import _env, _obs
@@ -32,7 +32,9 @@ def _intent(speed: float, **fields: Any) -> Any:
     )
 
 
-def _run(state: MotorState, ticks: int, intent: Any, start: int = 0) -> tuple[list[MotorState], list[float]]:
+def _run(
+    state: MotorState, ticks: int, intent: Any, start: int = 0, **paths: Any
+) -> tuple[list[MotorState], list[float]]:
     """The states of `ticks` steps, and the speed of each, with a target to aim at that is always straight ahead."""
     states, speeds = [], []
     for i in range(start, start + ticks):
@@ -47,6 +49,7 @@ def _run(state: MotorState, ticks: int, intent: Any, start: int = 0) -> tuple[li
             jnp.zeros(3, jnp.float32),
             jnp.bool_(False),
             jax.random.key(0),
+            **paths,
         )
         speeds.append(float(jnp.linalg.norm(new.position - state.position)) / DT)
         states.append(new)
@@ -106,6 +109,22 @@ def test_a_sprinting_bot_does_not_fire() -> None:
     assert not any(bool(s.fired) for s in states)
     states, _ = _run(_bot(60.0), 20, _intent(RUN_SPEED, fire=jnp.bool_(True)))
     assert all(bool(s.fired) for s in states)
+
+
+@pytest.mark.parametrize("path", ["bullet", "pellets", "melee"])
+def test_a_sprinting_bot_lands_no_hit(path: str) -> None:
+    weapon = "weapon_m4a1"
+    paths: dict[str, Any] = {"hits": hit_model(weapon)}
+    if path == "pellets":
+        paths["hits"] = paths["hits"]._replace(pellet_mask=jnp.ones(2, jnp.bool_))
+        paths["pellet_punch"] = jnp.zeros((2, 2), jnp.float32)
+    if path == "melee":
+        paths = {"melee": jnp.asarray([1000.0, 50.0], jnp.float32)}
+    states, _ = _run(_bot(60.0), 5, _intent(SPRINT_SPEED, fire=jnp.bool_(True)), **paths)
+    assert [int(s.landing[0]) for s in states] == [bullet_hits.MISS] * 5
+    assert [float(s.landing[1]) for s in states] == [0.0] * 5
+    states, _ = _run(_bot(60.0), 5, _intent(RUN_SPEED, fire=jnp.bool_(True)), **paths)
+    assert all(int(s.landing[0]) != bullet_hits.MISS and float(s.landing[1]) > 0.0 for s in states)
 
 
 def test_a_bot_with_an_empty_bar_runs_and_fires() -> None:

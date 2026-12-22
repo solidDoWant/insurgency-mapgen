@@ -1042,7 +1042,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         shot_error = error if intent.view_change is not None else jnp.zeros(2, jnp.float32)
         touched = melee_hits(_wrap(yaw + shot_error[0] - yaw_t), pitch + shot_error[1] - pitch_t, distance, melee[0])
         on_target = turning & touched
-        swinging = intent.fire & ~sliding & ~jnp.asarray(climbing, jnp.bool_) & (kind != AIM_NONE)
+        swinging = intent.fire & ~sliding & ~banned & ~jnp.asarray(climbing, jnp.bool_) & (kind != AIM_NONE)
         chest = jnp.float32(bullet_damage.HIT_GROUPS.index("chest"))
         landed = jnp.stack([jnp.where(touched, chest, -1.0), jnp.where(touched, melee[1], 0.0)])
         landing = jnp.where(swinging, landed, jnp.array([float(-1), 0.0])).astype(jnp.float32)
