@@ -637,11 +637,11 @@ def test_the_light_heads_open_only_for_what_the_bot_has() -> None:
 def test_an_order_of_level_1_switches_the_light_and_the_goggles_until_the_next_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def lit(*args: Any, **kwargs: Any) -> list[Any]:
+    def with_lights(*args: Any, **kwargs: Any) -> list[Any]:
         return [replace(gun, flashlight=True) for gun in kit_guns(*args, **kwargs)]
 
     # The fixed class kits have no light on any gun.
-    monkeypatch.setattr("mapgen.sim.level1env.kit_guns", lit)
+    monkeypatch.setattr("mapgen.sim.level1env.kit_guns", with_lights)
     env = _env(contract=True, combat=True)
     env.batch.state["night_vision_gear"] = np.ones_like(np.asarray(env.batch.state["night_vision_gear"]))
     env.play(None, seconds=0.3)
@@ -661,8 +661,8 @@ def test_an_order_of_level_1_switches_the_light_and_the_goggles_until_the_next_o
         assert not light[:, ~mine].any()
         assert not goggles[:, ~mine].any()
         own = np.asarray(env.observation().own_lights)
-        read = (float(own[..., OWN_FIELDS.index(name)].mean()) for name in ("siderail_on", "goggles_on"))
-        return bool(light[:, mine].all()), bool(goggles[:, mine].all()), *read
+        lit, worn = (float(own[..., OWN_FIELDS.index(name)].mean()) for name in ("siderail_on", "goggles_on"))
+        return bool(light[:, mine].all()), bool(goggles[:, mine].all()), lit, worn
 
     assert on(siderail=1, night_vision=1) == (True, True, 1.0, 1.0)
     assert on(siderail=1) == (True, False, 1.0, 0.0)

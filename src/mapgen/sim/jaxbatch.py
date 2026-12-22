@@ -178,6 +178,7 @@ from mapgen.sim.settings import (
     Darkness,
     EngagementParams,
     GameSettings,
+    Glare,
     HealthNoise,
     PositionNoise,
     TrainingWaves,
