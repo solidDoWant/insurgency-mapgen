@@ -2162,6 +2162,20 @@
       "tolerance": 0.0
     },
     {
+      "expected": 1.0,
+      "name": "maxrange.weapon_toz.hit_share_1400",
+      "reason": "60 of 60 shots hit at 1400 units, under the TUG theater (maxrange 1500), one shotgun tested; operator run of builder image sha-1af3048f3a88; the standard engine check has no step for it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
+      "expected": 0.0,
+      "name": "maxrange.weapon_toz.hit_share_1600",
+      "reason": "0 of 60 shots hit at 1600 units, under the TUG theater (maxrange 1500), one shotgun tested; operator run of builder image sha-1af3048f3a88; the standard engine check has no step for it",
+      "status": "pending",
+      "tolerance": 0.0
+    },
+    {
       "expected": "yes",
       "name": "pickup.weapon_m4a1.weapon_m4a1.clip_kept",
       "status": "measured"
@@ -3088,6 +3102,20 @@
       "tolerance": 0.0
     },
     {
+      "expected": 0.203,
+      "name": "sprint_release_throw.accepted_seconds",
+      "reason": "a press this long after the sprint release threw, 30 of 30 tries; operator run of builder image sha-1af3048f3a88; the standard engine check has no step for it",
+      "status": "pending",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 0.109,
+      "name": "sprint_release_throw.refused_seconds",
+      "reason": "a press this long after the sprint release was refused, 30 of 30 tries; operator run of builder image sha-1af3048f3a88; the standard engine check has no step for it",
+      "status": "pending",
+      "tolerance": 0.016
+    },
+    {
       "expected": 17,
       "name": "stance_ticks.weapon_m249.crouch.prone.ticks",
       "status": "measured",
@@ -3368,6 +3396,34 @@
       "reason": "theater-derived, not measured: the standing angle times sway_radius_crouch_frac (0.4); the puppet's sway is measured standing only",
       "status": "pending",
       "tolerance": 0.01
+    },
+    {
+      "expected": 1.656,
+      "name": "underbarrel_reload.weapon_akm.seconds",
+      "reason": "reload press to loaded launcher, 3 tries; operator run of builder image sha-1af3048f3a88; the standard engine check has no step for it",
+      "status": "pending",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 4.156,
+      "name": "underbarrel_reload.weapon_enfield.seconds",
+      "reason": "reload press to loaded launcher, 3 tries; operator run of builder image sha-1af3048f3a88; the standard engine check has no step for it",
+      "status": "pending",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 2.843,
+      "name": "underbarrel_reload.weapon_m16a4.seconds",
+      "reason": "reload press to loaded launcher, 3 tries; operator run of builder image sha-1af3048f3a88; the standard engine check has no step for it",
+      "status": "pending",
+      "tolerance": 0.016
+    },
+    {
+      "expected": 2.843,
+      "name": "underbarrel_reload.weapon_m4a1.seconds",
+      "reason": "reload press to loaded launcher, 3 tries; operator run of builder image sha-1af3048f3a88; the standard engine check has no step for it",
+      "status": "pending",
+      "tolerance": 0.016
     }
   ],
   "weapons": {

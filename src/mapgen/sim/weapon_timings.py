@@ -12,8 +12,8 @@ weapon's view model (and the models it ``$includemodel``s, read by `mapgen.sim.m
 
 An underbarrel launcher is drawn and loaded with its host rifle's view model, so its times are per host rifle
 (``underbarrel`` in the table, launcher then host): ``empty``, the fill event of ``ACT_VM_RELOADEMPTY_GLSETUP``,
-and ``draw``, the length of ``ACT_VM_DRAW_GLSETUP``, both at rate 1. These are unverified: the sequence name does
-not show whether it is the launcher's reload or the rifle's reload with the launcher set up.
+and ``draw``, the length of ``ACT_VM_DRAW_GLSETUP``, both at rate 1. The reload times of the
+M4A1, M16A4, AKM and Enfield launchers match the engine; the other launchers and hosts follow the same rule.
 
 A rate the theater leaves unset is 1. Each time is rounded up to the next server tick, the way the engine acts on
 it. When an activity is on several sequences, the first in file order wins (the model first, then its includes in

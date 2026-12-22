@@ -106,6 +106,7 @@ def test_numpy_and_jax_give_the_same_groups_and_damage() -> None:
         distances=jnp.asarray(table.distances, f),
         damages=jnp.asarray(table.damages, f),
         factors=jnp.asarray(table.factors, f),
+        max_ranges=jnp.asarray(table.max_ranges, f),
         **{k: jnp.asarray(v, f if v.dtype.kind == "f" else jnp.int32) for k, v in args.items()},
     )
     assert (group != bh.MISS).sum() > n // 10

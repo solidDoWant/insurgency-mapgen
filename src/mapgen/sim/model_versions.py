@@ -8,19 +8,19 @@ each model's source files and fails when a file changes without its number.
 from typing import Final
 
 # Walking, running, jumping, crouching, stairs and slopes.
-MOVEMENT_VERSION: Final = 25
+MOVEMENT_VERSION: Final = 26
 # The gun's fire rate, magazine, reload and ammunition rules.
-GUN_VERSION: Final = 31
+GUN_VERSION: Final = 32
 # Recoil, aim punch and weapon spread.
 RECOIL_VERSION: Final = 7
 # Where a bullet lands and what it hits.
-HIT_MODEL_VERSION: Final = 30
+HIT_MODEL_VERSION: Final = 31
 # Climbing and leaving ladders.
 LADDERS_VERSION: Final = 2
 # The turn and aim limits of a human player (`turning.py`, `limits.py`, `theater_values.json`).
 TURN_AIM_LIMITS_VERSION: Final = 12
 # The weapon lowered near a wall, and the time until it is ready.
-WEAPON_LOWERING_VERSION: Final = 19
+WEAPON_LOWERING_VERSION: Final = 20
 # Which dropped item a use press picks up (`jaxdrops.py`): the reach, the aim rule, the item's box and the sight test
 # from the eye that the engagement hook plays; and how long a picked-up gun waits before it fires.
 PICKUP_VERSION: Final = 5
@@ -34,7 +34,7 @@ MODEL_SOURCES: Final = {
         "kinematics.py",
         "../../../tests/fixtures/engine_golden.json",
     ),
-    "gun": ("jaxguns.py", "guns.py", "level0guns.py", "weapon_stats.json"),
+    "gun": ("jaxguns.py", "guns.py", "level0guns.py", "weapon_stats.json", "theater_reads.json"),
     "recoil": ("level0recoil.py", "theater_reads.json"),
     "hit_model": (
         "jaxmotor.py",

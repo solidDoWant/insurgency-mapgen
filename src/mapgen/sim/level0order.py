@@ -46,6 +46,9 @@ PICKUP_NONE, PICKUP_UNDER_WAY, PICKUP_DONE, PICKUP_NOT_FOUND = 0, 1, 2, 3
 # commonest rifle's). Fire comes back a draw time after the grenade leaves the hand; the caller sets
 # `OrderContext.draw_ready_at` from it.
 DRAW_SECONDS: Final = 0.7187
+# A throw is refused until this long after the sprint key is released (the engine refused a press after 0.109 s and
+# took one after 0.203 s).
+SPRINT_THROW_SECONDS: Final = 0.2
 # The speed cap while a reload runs in a sprint, under a theater with `allow_reload_sprint 1` (units per second).
 RELOAD_SPRINT_SPEED: Final = 216.0
 
@@ -119,6 +122,8 @@ class OrderContext(NamedTuple):
     # The theater's `allow_reload_sprint`. False (the engine default, no key in any stock theater): a reload pressed in
     # a sprint is dropped. True: it runs, and the speed is capped at `RELOAD_SPRINT_SPEED` until it ends.
     allow_reload_sprint: Any = False
+    # The sprint was released less than `SPRINT_THROW_SECONDS` ago, so the engine refuses a throw.
+    sprint_released: Any = False
 
 
 def ordered_speed(order: Order) -> Any:
@@ -147,6 +152,7 @@ def order_context(
     throw_area: Any,
     carried_throw_point: Any,
     allow_reload_sprint: Any = False,
+    sprint_released: Any = False,
 ) -> OrderContext:
     """The context the rows read, from what the bot knows (`throw_point`: the point of the area the order throws at,
     the bot's position with no throw) and the carry (`throwing`, its kind and area, where it goes, and when the gun
@@ -164,6 +170,7 @@ def order_context(
         throw_area=throw_area,
         reloading=reloading,
         allow_reload_sprint=allow_reload_sprint,
+        sprint_released=sprint_released,
     )
 
 
@@ -429,10 +436,9 @@ def row_19(order: Order, _ctx: OrderContext) -> tuple[Order, Any]:
 
 
 def row_20(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
-    """Sprint + throw: a throw in a sprint is refused and the speed stays the sprint's; the throw needs the sprint
-    to stop first. A throw already pressed stays (`row_28`). The delay between the end of the sprint and the throw
-    is not measured: the throw then takes the grenade's draw and throw times from a stand-still."""
-    applies = _sprint(order) & _throws(order) & ~ctx.throwing
+    """Sprint + throw: a throw in a sprint, or within `SPRINT_THROW_SECONDS` of its release, is refused and the
+    speed stays the order's. A throw already pressed stays (`row_28`)."""
+    applies = (_sprint(order) | ctx.sprint_released) & _throws(order) & ~ctx.throwing
     return _no_throw(order, applies), _flag(applies, DROPPED)
 
 

@@ -414,6 +414,8 @@ class HitModel(NamedTuple):
     pellet_counts: Any = None
     pellet_axis: Any = None
     pellet_mask: Any = None
+    # W: the distance past which each weapon row's round misses (inf without one); None: no row has a limit.
+    max_ranges: Any = None
 
 
 def hit_model(
@@ -445,6 +447,7 @@ def hit_model(
         jnp.int32(bullet_hits.STANCES.index(stance)),
         jnp.float32(hit_map.middle(stance, aim_group)),
         jnp.asarray([armour_values.group_factor(armour, g) for g in bullet_damage.HIT_GROUPS], jnp.float32),
+        max_ranges=jnp.asarray(table.max_ranges, jnp.float32),
         armours=None
         if armours is None
         else jnp.asarray(
@@ -474,6 +477,7 @@ def landing_damage(model: HitModel, yaw_offset: Any, pitch_offset: Any, distance
         yaw_error=jnp.radians(jnp.asarray(yaw_offset, jnp.float32))[None],
         pitch_error=jnp.radians(jnp.asarray(pitch_offset, jnp.float32))[None],
         damage_factor=None if model.damage_factor is None else model.damage_factor[None],
+        max_ranges=model.max_ranges,
     )
     return jnp.stack([group[0].astype(jnp.float32), lost[0] * model.armour[jnp.maximum(group[0], 0)]])
 

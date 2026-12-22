@@ -242,7 +242,8 @@ def hit_lost(index: Any, damage_factor: Any, group: str, distance: Any, armour: 
     g = bullet_damage.HIT_GROUPS.index(group)
     curve = jnp.interp(distance, jnp.asarray(cat.distances)[index], jnp.asarray(cat.damages)[index])
     uncapped = curve * jnp.asarray(cat.factors)[index, g]
-    return jnp.floor(level0draw.scale_damage(uncapped, damage_factor) + 0.5) * armour[g]
+    lost = jnp.floor(level0draw.scale_damage(uncapped, damage_factor) + 0.5) * armour[g]
+    return jnp.where(distance > jnp.asarray(cat.guns.cutoff)[index], 0.0, lost)
 
 
 def own_vector(index: Any, factors: Any, played: tuple[str, ...], armours: tuple[str, ...]) -> Any:

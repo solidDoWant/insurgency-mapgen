@@ -59,6 +59,7 @@ from mapgen.sim.jaxbatch import JaxBatch, JaxPolicies, State
 from mapgen.sim.jaxdrops import PICKUP_RANGE
 from mapgen.sim.jaxmotor import (
     CROUCH_EYE_HEIGHT,
+    SLACK,
     STAND_EYE_HEIGHT,
     IntentArrays,
     MotorState,
@@ -95,6 +96,7 @@ from mapgen.sim.level0order import (
     PICKUP_NONE,
     PICKUP_NOT_FOUND,
     PICKUP_UNDER_WAY,
+    SPRINT_THROW_SECONDS,
     Order,
     fire_flags,
     order_context,
@@ -142,6 +144,7 @@ class Level0Carry(NamedTuple):
     throw_area: Any
     throw_point: Any
     draw_ready_at: Any
+    sprinted_at: Any  # the last step the bot had sprinted up to (the sprint's release), -1 before any
     pickup_status: Any
     pickup_point: Any
     pickup_since: Any
@@ -169,6 +172,7 @@ def level0_carry(net: Any = (), *, pickups: bool = False) -> Level0Carry:
         throw_area=jnp.int32(-1),
         throw_point=jnp.zeros(3, jnp.float32),
         draw_ready_at=jnp.float32(-1.0),
+        sprinted_at=jnp.float32(-1.0),
         pickup_status=jnp.int32(PICKUP_NONE),
         pickup_point=jnp.zeros(3, jnp.float32),
         pickup_since=jnp.float32(-1.0),
@@ -190,6 +194,7 @@ def under_order_rules(level0: Level0, *, allow_reload_sprint: bool = False) -> L
 
     def ruled(params: Any, carry: Level0Carry, own: Level0Input, order: Order) -> tuple[IntentArrays, Any]:
         now = jnp.asarray(own.now, jnp.float32)
+        sprinted_at = jnp.where(jnp.asarray(own.sprint_time) > 0, now, carry.sprinted_at)
         ctx = order_context(
             now=now,
             position=own.position,
@@ -204,6 +209,7 @@ def under_order_rules(level0: Level0, *, allow_reload_sprint: bool = False) -> L
             throw_area=carry.throw_area,
             carried_throw_point=carry.throw_point,
             allow_reload_sprint=allow_reload_sprint,
+            sprint_released=(sprinted_at >= 0) & (now - sprinted_at < SPRINT_THROW_SECONDS - SLACK),
         )
         status, since = pickup_progress(carry, order, own)
         applied, flag, row = resolve(order, ctx)
@@ -223,6 +229,7 @@ def under_order_rules(level0: Level0, *, allow_reload_sprint: bool = False) -> L
             pickup_status=status,
             pickup_point=jnp.asarray(order.pickup_point, jnp.float32),
             pickup_since=since,
+            sprinted_at=sprinted_at.astype(jnp.float32),
             flag=jnp.asarray(flag, jnp.int32),
             row=row,
         )

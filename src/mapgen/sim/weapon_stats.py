@@ -57,6 +57,7 @@ from mapgen.sim.guns import (
     TABLE_SHA256,
     TUG_TIMES,
     Gun,
+    max_range,
     table_row,
     with_upgrade,
 )
@@ -730,12 +731,14 @@ def vector(doc: Mapping[str, Any], weapon: str, upgrades: Sequence[str] = ()) ->
     played = gun(doc, configured)
     raw = raw_values(doc, configured)
     out: dict[str, float] = {f"class_{c}": _flag(configured.weapon_class == c) for c in CLASSES}
+    # A round past the weapon's `maxrange` does no damage.
+    reach = max_range(weapon) or math.inf
     for armour, item in ARMOUR_ITEMS:
         for distance in DAMAGE_RANGES:
-            lost = _damage(doc, configured.ammo, "chest", distance, item)
+            lost = _damage(doc, configured.ammo, "chest", distance, item) if distance <= reach else 0.0
             out[f"damage_chest_{armour}_{distance}"] = min(lost, FULL_HEALTH) / FULL_HEALTH * 2 - 1
     for distance in HEAD_RANGES:
-        lost = _damage(doc, configured.ammo, "head", distance, None)
+        lost = _damage(doc, configured.ammo, "head", distance, None) if distance <= reach else 0.0
         out[f"damage_head_{distance}"] = min(lost, FULL_HEALTH) / FULL_HEALTH * 2 - 1
     for name, value in raw.items():
         if configured.weapon_class != MELEE_CLASS or name in _MELEE_VALUES:
@@ -818,8 +821,8 @@ def kit_vector(
 
 
 def _underbarrel_vector(doc: Mapping[str, Any], host: str, launcher: str) -> np.ndarray:
-    """`vector` of `launcher`, with the reload it has under `host` where the timing table holds one (unverified,
-    `mapgen.sim.weapon_timings`) in place of the stand-in's."""
+    """`vector` of `launcher`, with the reload it has under `host` where the timing table holds one
+    (`mapgen.sim.weapon_timings`) in place of the stand-in's."""
     out = vector(doc, launcher)
     seconds = _UNDERBARREL.get(launcher, {}).get(host, {}).get("empty")
     if seconds is not None:
