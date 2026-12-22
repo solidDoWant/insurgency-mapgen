@@ -51,11 +51,12 @@ Point = tuple[float, float, float]
 
 @dataclass(frozen=True)
 class Trace:
-    """What one world did over a situation: the learner's position after each step (steps x 3) and the health it
-    had lost by then (steps)."""
+    """What one world did over a situation: the learner's position after each step (steps x 3), the health it
+    had lost by then (steps) and, from a plain walk, the yaw it looked at (steps)."""
 
     positions: np.ndarray[Any, Any]
     lost: np.ndarray[Any, Any]
+    yaws: np.ndarray[Any, Any] | None = None
 
     def walked(self, start: Point) -> float:
         """The flat distance from `start` to the last position."""
@@ -248,7 +249,7 @@ def run_level0(
             decision_noise=jnp.zeros_like(state.decision_noise),
         )
     stepper = jax.jit(level0env.step)
-    positions, lost = [], []
+    positions, lost, yaws = [], [], []
     for k in range(steps):
         # No aim target, as at the other levels: with one, the learner would own its view and walk back more slowly.
         action = level0env.walking_policy(obs, jax.random.key(k))
@@ -269,7 +270,8 @@ def run_level0(
         state, obs = result.state, result.observation
         positions.append(np.asarray(state.motors.position)[0, 0])
         lost.append(float(np.asarray(state.fall_lost)[0, 0]))
-    return Trace(np.asarray(positions), np.asarray(lost))
+        yaws.append(float(np.asarray(state.motors.yaw)[0, 0]))
+    return Trace(np.asarray(positions), np.asarray(lost), np.asarray(yaws))
 
 
 def _walk_order(order: Any, goal: Point, gait: Gait) -> Any:
@@ -397,12 +399,13 @@ def run_level1(source: RegionSource, start: Point, goal: Point, steps: int, *, j
     """The learner of level 1's world walking from `start` to the area of `goal` under a `MOVE_TO` goal."""
     env = level1_env(source, start, jumping=jumping)
     goto = move_to_area(env, nearest_area(source, goal))
-    positions, lost = [], []
+    positions, lost, yaws = [], [], []
     for _ in range(steps):
         env.step(goto)
         positions.append(np.asarray(env.batch.positions)[0, 0].copy())
         lost.append(100.0 - float(np.asarray(env.batch.state["health"])[0, 0]))
-    return Trace(np.asarray(positions), np.asarray(lost))
+        yaws.append(float(np.asarray(env.batch.state["view"])[0, 0, 0]))
+    return Trace(np.asarray(positions), np.asarray(lost), np.asarray(yaws))
 
 
 def run_level1_opponent(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
@@ -417,12 +420,13 @@ def run_level1_opponent(source: RegionSource, start: Point, goal: Point, steps: 
     batch.state["area_index"] = np.asarray(batch.area_at(jnp.asarray(places)))
     stay = move_to_area(env, nearest_area(source, (SIDE * SPACING, SIDE * SPACING, 0.0)))
     go = move_to_area(env, nearest_area(source, goal))
-    positions, lost = [], []
+    positions, lost, yaws = [], [], []
     for _ in range(steps):
         env.step(stay, go)
         positions.append(np.asarray(batch.positions)[0, 1].copy())
         lost.append(100.0 - float(np.asarray(batch.state["health"])[0, 1]))
-    return Trace(np.asarray(positions), np.asarray(lost))
+        yaws.append(float(np.asarray(batch.state["view"])[0, 1, 0]))
+    return Trace(np.asarray(positions), np.asarray(lost), np.asarray(yaws))
 
 
 GUN_NO_ERROR = {
@@ -557,12 +561,13 @@ def run_level2(
     """The bot of `side` in level 2's world walking from the area of `start` to the area of `goal`."""
     env = level2_env(source, start, goal, side, jumping=jumping)
     bot = 0 if side == "attack" else 1
-    positions, lost = [], []
+    positions, lost, yaws = [], [], []
     for _ in range(steps):
         env.tick()
         positions.append(np.asarray(env.batch.positions)[0, bot].copy())
         lost.append(100.0 - float(np.asarray(env.batch.state["health"])[0, bot]))
-    return Trace(np.asarray(positions), np.asarray(lost))
+        yaws.append(float(np.asarray(env.batch.state["view"])[0, bot, 0]))
+    return Trace(np.asarray(positions), np.asarray(lost), np.asarray(yaws))
 
 
 def run_level2_across(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:

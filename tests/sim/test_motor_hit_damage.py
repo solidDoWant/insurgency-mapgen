@@ -11,10 +11,7 @@ import pytest
 
 from mapgen.sim import bullet_damage, bullet_hits, theater_values
 from mapgen.sim.jaxmotor import (
-    AIM_AGENT,
-    AIM_NONE,
     MotorState,
-    body_yaw,
     hit_model,
     idle_intents,
     motor_state,
@@ -172,34 +169,3 @@ def test_a_round_beside_a_prone_target_hits_its_leg_only_when_the_leg_lies_there
     model = hit_model(WEAPON, stance="prone")._replace(facing=jnp.float32(facing))
     landing = np.asarray(_step(model, off_the_chest_to_the_leg()).landing)
     assert int(landing[0]) == (bullet_hits.MISS if group is None else bullet_damage.HIT_GROUPS.index(group))
-
-
-@pytest.mark.parametrize(
-    ("aims", "walks", "prone", "body", "faces"),
-    [
-        ((True, True), True, False, 45.0, 90.0),
-        # Its target died in this step: its body does not turn to its way while it still looks there.
-        ((True, False), True, False, 90.0, 90.0),
-        ((False, False), True, False, 90.0, 0.0),
-        # It stands: its body stays as it was. Before its first step it faced where it looks.
-        ((False, False), False, False, 45.0, 45.0),
-        ((False, False), False, False, np.nan, 90.0),
-        ((False, False), False, True, 45.0, 30.0),
-    ],
-)
-def test_a_body_turns_with_an_aim_or_on_a_walk_and_else_stays(
-    aims: tuple[bool, bool], walks: bool, prone: bool, body: float, faces: float
-) -> None:
-    # `aims`: in the step before and in this one. The bot looks north, its last move went east, and when prone it lies
-    # at 30 degrees.
-    before = motor_state([0.0, 0.0, 0.0])._replace(
-        yaw=jnp.float32(90.0),
-        aim_kind=jnp.int32(AIM_AGENT if aims[0] else AIM_NONE),
-        stance=jnp.int32(bullet_hits.STANCES.index("prone" if prone else "stand")),
-        prone_yaw=jnp.float32(30.0),
-    )
-    after = before._replace(
-        aim_kind=jnp.int32(AIM_AGENT if aims[1] else AIM_NONE),
-        position=jnp.asarray([17.0 * walks, 0.0, 0.0], jnp.float32),
-    )
-    assert float(body_yaw(after, before, jnp.float32(body))) == pytest.approx(faces)

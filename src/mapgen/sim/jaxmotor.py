@@ -65,6 +65,7 @@ from mapgen.sim.limits import (
 )
 from mapgen.sim.motorconstants import (
     CORNER_RADIUS,
+    LOOK_AHEAD_MIN,
     PEEK_HOLD,
     PEEK_OFFSET,
     PIE_SWEEP,
@@ -532,22 +533,9 @@ class HitModel(NamedTuple):
     pierce: Any = None
 
 
-def body_yaw(state: MotorState, before: MotorState, body: Any) -> Any:
-    """The yaw (degrees) a bot's body faces after a step from `before` to `state`, when it faced `body` before it (NaN:
-    the way it looked). It faces where the bot looks, or the way it lies while prone (`aimed_body_yaw`), as long as it
-    aims at something and for one step more: a bot whose target died still looks there. The motor does not turn the
-    view of a bot with no aim along its path, so such a bot faces its way while it walks, and stays as it is while it
-    stands."""
-    path = jnp.degrees(jnp.arctan2(state.heading[1], state.heading[0]))
-    stood = jnp.all(state.position[:2] == before.position[:2])
-    lies = jnp.bool_(False) if state.stance is None else state.stance == _PRONE
-    aims = (state.aim_kind != AIM_NONE) | (before.aim_kind != AIM_NONE) | (stood & lies)
-    kept = jnp.where(jnp.isnan(body), before.yaw, body)
-    return jnp.where(aims, aimed_body_yaw(state), jnp.where(stood, kept, path))
-
-
-def aimed_body_yaw(state: MotorState) -> Any:
-    """The yaw (degrees) the body of a bot that turns its own view faces: its view, or the way it lies while prone."""
+def body_yaw(state: MotorState) -> Any:
+    """The yaw (degrees) a bot's body faces: its view, which a walk with no aim turns along the way, or the way it lies
+    while prone."""
     if state.prone_yaw is None or state.stance is None:
         return state.yaw
     return jnp.where(state.stance == _PRONE, state.prone_yaw, state.yaw)
@@ -1505,8 +1493,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         return jnp.where(deployed, near[0], yaw), jnp.where(deployed, near[1], pitch)
 
     speed = jnp.where(pinned, 0.0, speed)
-    # Only a bot that owns its view (an aim target, or a view change it ordered) walks by the view: the motor does
-    # not turn the view of any other bot toward its path, so its view says nothing about where it goes.
+    # Only a bot that owns its view (an aim target, or a view change it ordered) walks by the view. Any other bot
+    # turns its view toward its way, and keeps its full speed while it does.
     owns_view = (intent.aim_at >= 0) & present[jnp.maximum(intent.aim_at, 0)]
     owns_view = owns_view | intent.has_aim_point | (intent.primitive == PEEK) | (intent.primitive == STRAFE_SHOOT)
     owns_view = owns_view | (intent.view_change is not None)
@@ -1688,6 +1676,14 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         dpitch = jnp.clip(pitch_l + error[1] - state.pitch, -limit[1], limit[1])
         yaw = jnp.where(turning, state.yaw + turned(dyaw), state.yaw)
         pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
+        # A bot with nothing to aim at looks level along its way, as the game's path follower makes it. It keeps its
+        # view when it has nowhere to go.
+        ahead = goal - new
+        walks = has_goal & ~on_primitive & ~pinned & (speed > 0.0) & (jnp.linalg.norm(ahead[:2]) > LOOK_AHEAD_MIN)
+        along = (kind == AIM_NONE) & walks
+        way_yaw = jnp.degrees(jnp.arctan2(ahead[1], ahead[0]))
+        yaw = jnp.where(along, state.yaw + turned(jnp.clip(_wrap(way_yaw - state.yaw), -limit[0], limit[0])), yaw)
+        pitch = jnp.where(along, state.pitch + jnp.clip(-state.pitch, -limit[1], limit[1]), pitch)
         yaw, pitch = held(yaw, pitch)
         # A pie-corner with nothing to aim at looks along the way.
         path_yaw, _ = look_at(pos, new)
