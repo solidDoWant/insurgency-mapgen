@@ -210,7 +210,7 @@ def _starts(walls: tuple[float, float], throws: int) -> tuple[np.ndarray, np.nda
         prone=np.zeros(throws, np.bool_),
         velocity=np.zeros((throws, 3)),
     )
-    points = grenadeenv.start_points(ep, Action(zeros, zeros, np.zeros(throws, np.bool_), zeros), meshes)  # type: ignore[arg-type]
+    points = grenadeenv.start_points(ep, Action(zeros, zeros, np.zeros(throws, np.bool_), zeros), meshes)  # ty: ignore[invalid-argument-type]
     gap = np.array(walls)[ep.map_id] - eyes[:, 0]
     return points[:, 0] - eyes[:, 0], gap, [mesh.calls for mesh in meshes.values()]
 
