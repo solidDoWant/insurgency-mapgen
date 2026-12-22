@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim.level2env import CommanderObs, Level2Env
+from mapgen.sim.level2env import LEVEL2_STAGES, CommanderObs, Level2Env
 from mapgen.sim.level2policy import HOST_FIELDS, Masks, Net, features, masks_of
 from tests.sim.test_level2_sightings import CONFIG, SEED, _sim
 
@@ -88,8 +88,8 @@ def test_an_enemy_that_nobody_reported_changes_no_input() -> None:
 
 
 def test_the_stage_clock_starts_at_the_tick_the_stage_changes() -> None:
-    sim = _sim()
-    env = Level2Env(replace(sim, stages=(sim.stages[0], replace(sim.stages[0], index=1))), CONFIG, SEED)
+    sim, config = _sim(), replace(CONFIG, stage=LEVEL2_STAGES[2])
+    env = Level2Env(replace(sim, stages=(sim.stages[0], replace(sim.stages[0], index=1))), config, SEED)
     for _ in range(3):
         env.tick()
     # The rules keep the stage: the next tick shows it.
