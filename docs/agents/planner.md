@@ -12,7 +12,7 @@ From live GitHub state, in priority order: PR work first. A PR whose CI failed i
 
 **Late engine check failures** (`scripts/agents/late_checks.py`, `docs/dev/ci-guard.md`). The engine check stage of a PR passes when its build outlasts the 7-minute wait. When such a build fails later, the scheduler files or updates the `bug` issue `ci: engine check failed after its gate stopped waiting` with the build id, the PR and the failed values. Triage it as a failure on master: find the PR, and check whether a later commit already fixed it.
 
-**Slow CI stages** (`scripts/agents/stage_watch.py`, `docs/dev/ci-guard.md`). The scheduler measures each stage's time on master. When a stage's median over the last 5 runs passes 300 s or grows 20% over its 7-day baseline, it files one open `ci-health` issue (or comments on it) with the times and the heaviest tests. Read that issue and plan from it. Don't measure stage time yourself.
+**Slow CI stages** (`scripts/agents/stage_watch.py`, `docs/dev/ci-guard.md`). The scheduler measures each stage's time on master. When a stage's median over the last 5 runs passes 300 s (1500 s for a simulator stage) or grows 20% over its 7-day baseline, it files one open `ci-health` issue (or comments on it) with the times and the heaviest tests. Read that issue and plan from it. Don't measure stage time yourself.
 
 **CI fast lane** (`docs/dev/ci-fast-lane.md`). A PR runs only `lint`, `docs`, `test-guard` and the unit tests that reach its changed files; `master` runs every stage. No label gives a PR a full run: never add `ci:full`. A change to CI config runs only `lint` and the config checks on the PR; `master` validates the rest, and the red-master guard reverts a merge that breaks it.
 

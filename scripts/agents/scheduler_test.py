@@ -4892,7 +4892,8 @@ def watch_run(sha_n, hours_ago, stages, text=""):
     run = f"insurgency-mapgen-push-{sha_n}"
     runs = [dict(push_run(1, "success", run), completed_at=done)]
     for i, (name, secs) in enumerate(stages.items()):
-        check = stage_run(10 + i, name, "success", text if name == "unit" else "", run)
+        table = f"::: stage-table: {name} wall {secs} s, cpu 1.0 s, peak 700 MiB, queued 0 s\n"
+        check = stage_run(10 + i, name, "success", text if name == "unit" else table, run)
         check["output"]["title"] = f"{name} passed in {secs}s"
         runs.append(check)
     return runs
@@ -4933,11 +4934,11 @@ class StageWatchTest(unittest.TestCase):
         self.assertIsNone(s.stage_watch.stage_times(runs))
 
     def test_slow_stage_is_found_when_the_newest_runs_are_superseded(self):
-        w, _ = self.watch([(100, 710)] * 5)
+        w, _ = self.watch([(100, 1710)] * 5)
         shas = [f"{i:040x}" for i in range(10)]
         runs = {}
         for i, sha in enumerate(shas):
-            full = watch_run(i, 1 + 12 * i, {"unit": 100, "sim": 710})
+            full = watch_run(i, 1 + 12 * i, {"unit": 100, "sim": 1710})
             if i < 5:
                 for r in full[1:]:
                     r["conclusion"] = "skipped"
@@ -4946,10 +4947,10 @@ class StageWatchTest(unittest.TestCase):
         self.gh.master, self.gh.runs = shas, runs
         w.step()
         self.assertEqual(len(self.filed), 1)
-        self.assertIn("Stage `sim`: median 710 s", self.filed[0][1])
+        self.assertIn("Stage `sim`: median 1710 s", self.filed[0][1])
 
     def test_a_selective_stage_is_not_compared_with_full_stage_times(self):
-        w, _ = self.watch([(100, 710)] * 5, text="")
+        w, _ = self.watch([(100, 1710)] * 5, text="")
         for sha in w.gh.master:
             for r in w.gh.runs[sha]:
                 if r["name"] == "stage: sim":
@@ -4958,9 +4959,42 @@ class StageWatchTest(unittest.TestCase):
         self.assertEqual(self.filed, [])
 
     def test_a_full_stage_over_the_limit_is_still_reported_beside_a_selective_one(self):
-        w, _ = self.watch([(100, 710)] * 5)
+        w, _ = self.watch([(100, 1710)] * 5)
         w.step()
         self.assertEqual(len(self.filed), 1)
+
+    def test_the_time_a_stage_waited_for_the_others_is_not_its_own_time(self):
+        table = "::: stage-table: unit wall 900 s, cpu 350.5 s, peak 700 MiB, queued {} s\n"
+        w, _ = self.watch([(902, 100)] * 5, text=table.format(602))
+        w.step()
+        self.assertEqual(self.filed, [])
+        w, _ = self.watch([(902, 100)] * 5, text=table.format(601))
+        w.step()
+        self.assertIn("Stage `unit`: median 301 s (over 300 s)", self.filed[0][1])
+
+    def test_a_stage_that_queues_is_left_out_while_its_wait_is_unknown(self):
+        w, _ = self.watch([(100, 6000)] * 5)
+        for runs in self.gh.runs.values():
+            for check in runs:
+                if check["name"] == "stage: sim":
+                    check["output"]["text"] = ""
+        w.step()
+        self.assertEqual(self.filed, [])
+
+    def test_a_simulator_stage_has_the_limit_of_a_stage_that_runs_every_90_minutes(self):
+        w, _ = self.watch([(100, 1500)] * 5)
+        w.step()
+        self.assertEqual(self.filed, [])
+        w, _ = self.watch([(100, 1501)] * 5)
+        w.step()
+        self.assertIn("Stage `sim`: median 1501 s (over 1500 s)", self.filed[0][1])
+
+    def test_times_read_before_the_wait_was_taken_off_are_read_again(self):
+        old = {f"{i:040x}": {"at": "2026-01-01T00:00:00Z", "stages": {"unit": 9000}} for i in range(5)}
+        w, state = self.watch([(100, 100)] * 5, state={"runs": old})
+        w.step()
+        self.assertEqual(self.filed, [])
+        self.assertNotIn("runs", state)
 
     def test_a_median_of_exactly_300_seconds_is_not_slow(self):
         w, _ = self.watch([(300, 100)] * 5)
