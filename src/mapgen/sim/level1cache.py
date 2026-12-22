@@ -43,6 +43,24 @@ def cache_sites(sim: SimMap) -> tuple[int, ...]:
     return tuple(sorted(a.id for a, some in zip(sim.areas, (sees & far).any(axis=0), strict=True) if some))
 
 
+def is_cache_stage(config: Level1Config) -> bool:
+    """Whether every round of the stage of `config` is about a cache."""
+    return config.stage.features.objectives == "cache"
+
+
+def area_rounds(config: Level1Config) -> Level1Config:
+    """`config` for rounds whose goal is an area: in a stage with a cache they are played without one."""
+    if not is_cache_stage(config):
+        return config
+    features = replace(config.stage.features, objectives="none")
+    return replace(config, stage=replace(config.stage, features=features))
+
+
+def with_sites(sims: Sequence[SimMap]) -> list[SimMap]:
+    """The regions of `sims` that a cache can stand in, in their order."""
+    return [sim for sim in sims if cache_sites(sim)]
+
+
 def attacks_cache(task: Task) -> bool:
     """Whether the side with `task` must destroy the cache."""
     return task.cache and task.kind == "take"
@@ -82,4 +100,13 @@ def cache_round(sim: SimMap, config: Level1Config, tasks: Sequence[Task]) -> tup
     )
 
 
-__all__ = ["SPAWN_SHARE", "attacks_cache", "cache_round", "cache_sites", "cache_stage"]
+__all__ = [
+    "SPAWN_SHARE",
+    "area_rounds",
+    "attacks_cache",
+    "cache_round",
+    "cache_sites",
+    "cache_stage",
+    "is_cache_stage",
+    "with_sites",
+]

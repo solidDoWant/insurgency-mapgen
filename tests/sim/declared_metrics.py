@@ -45,6 +45,7 @@ NOT_DESIGNED = {
     "level1-2-many-v-many",
     "level1-3-many-v-many-respawns",
     "level1-4-many-v-many-fire",
+    "level1-5-weapon-cache",
     "level2-many-v-many-respawns",
     "level2-one-checkpoint",
     "level2-several-checkpoints",

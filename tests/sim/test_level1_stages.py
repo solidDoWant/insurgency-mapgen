@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from mapgen.sim.climbs import ClimbFeatures
 from mapgen.sim.curriculum import CURRICULUM, curriculum_json
 from mapgen.sim.doors import DoorFeatures
@@ -61,6 +63,13 @@ def test_fire_stage_is_the_respawn_stage_with_fire_and_launchers_switched_on() -
     assert not _features("level1-3-many-v-many-respawns").explosives.fire
 
 
+def test_the_cache_stage_is_the_fire_stage_with_a_cache() -> None:
+    fire, cache = _features("level1-4-many-v-many-fire"), _features("level1-5-weapon-cache")
+    assert cache.objectives == "cache"
+    assert cache.explosives.launcher
+    assert replace(cache, objectives="none") == fire
+
+
 def test_curriculum_json_lists_level1_stages_after_level0() -> None:
     stages = curriculum_json()["stages"]
     assert isinstance(stages, list)
@@ -70,17 +79,18 @@ def test_curriculum_json_lists_level1_stages_after_level0() -> None:
         "level1-2-many-v-many",
         "level1-3-many-v-many-respawns",
         "level1-4-many-v-many-fire",
+        "level1-5-weapon-cache",
     ]
-    assert stages[-4:] == level1
+    assert stages[-5:] == level1
     assert level1[0]["starts_from"] == "level0-5-grenades"
 
 
 def test_the_fire_stage_throws_fire_from_a_scripted_opponent() -> None:
-    from mapgen.sim.curriculum import LEVEL1  # noqa: PLC0415
+    from mapgen.sim.curriculum import LEVEL1_FIRE  # noqa: PLC0415
     from mapgen.sim.level1env import Level1Config, Level1Env  # noqa: PLC0415
     from tests.sim.test_level1env import _region_map, _tables  # noqa: PLC0415
 
-    config = Level1Config(stage=LEVEL1[-1].stage, learners=2, opponents_count=2, rounds=2, episode_seconds=30.0)
+    config = Level1Config(stage=LEVEL1_FIRE.stage, learners=2, opponents_count=2, rounds=2, episode_seconds=30.0)
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
     held = env.held_explosives()
     assert held.shape[-1] == len(config.stage.features.explosives.kinds())

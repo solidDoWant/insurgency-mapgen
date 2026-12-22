@@ -1254,8 +1254,8 @@ LEVEL0: Final[tuple[StageDeclaration, ...]] = (
 
 # Level 1 teaches engaging, taking cover, clearing a room and holding an angle on regions of the stock maps, so
 # every level-1 stage has doors, glass, ladders, surfaces, frags, smoke and flash. Counterattacks
-# belong to level 2, so they stay off, and so do objectives: training turns a weapon cache on in a share of its rounds
-# (`mapgen.sim.level1cache`). Doors use the measured opening times.
+# belong to level 2, so they stay off, and so do objectives but the weapon cache: training turns one on in a share of
+# the rounds, and the last stage in all of them (`mapgen.sim.level1cache`). Doors use the measured opening times.
 _LEVEL1_FEATURES: Final = Features(
     respawns=False,
     counterattacks=False,
@@ -1309,7 +1309,21 @@ LEVEL1_FIRE: Final = _level1(
     ),
 )
 
-LEVEL1: Final[tuple[StageDeclaration, ...]] = (LEVEL1_1V1, LEVEL1_MANY_V_MANY, LEVEL1_RESPAWNS, LEVEL1_FIRE)
+# The fire stage with a weapon cache in every round (`mapgen.sim.level1cache`): one team must destroy it, the other
+# keeps it. Only explosives and fires damage a cache, so the attackers also carry a launcher round.
+LEVEL1_CACHE: Final = _level1(
+    "level1-5-weapon-cache",
+    LEVEL1_FIRE.name,
+    replace(LEVEL1_FIRE.stage.features, objectives="cache"),
+)
+
+LEVEL1: Final[tuple[StageDeclaration, ...]] = (
+    LEVEL1_1V1,
+    LEVEL1_MANY_V_MANY,
+    LEVEL1_RESPAWNS,
+    LEVEL1_FIRE,
+    LEVEL1_CACHE,
+)
 
 CURRICULUM: Final[tuple[StageDeclaration, ...]] = (*LEVEL0, *LEVEL1)
 

@@ -32,6 +32,7 @@ from mapgen.sim.breakage import attached
 from mapgen.sim.curriculum import LEVEL1_1V1, LEVEL1_MANY_V_MANY
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.level0tables import map_world, region_world
+from mapgen.sim.level1cache import cache_round
 from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config, Level1Env, Level1Episode
 from mapgen.sim.level1exam import PolicyFactory
 from mapgen.sim.level1observations import Recorder, Recording
@@ -111,8 +112,7 @@ def measure(
         )
         require_walls(sim_map)
         env = Level1Env(
-            sim_map,
-            replace(config, opponents="goals"),
+            *cache_round(sim_map, replace(config, opponents="goals"), tasks),
             group_seed,
             episode=Level1Episode(knobs, config.settings),
             explosive_tables=tables_for(sim_map),

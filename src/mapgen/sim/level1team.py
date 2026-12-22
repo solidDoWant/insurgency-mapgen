@@ -40,6 +40,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim import fingerprint, level1exam
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.level1areanet import AreaNet
+from mapgen.sim.level1cache import cache_round
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
     OPPONENT_TEAM,
@@ -236,7 +237,7 @@ def play_team_game(  # noqa: PLR0917
     and of the other team. With `swapped` the learner has the second seat's goal and team."""
     config = replace(config, opponents="goals")
     require_walls(sim_map)
-    env = Level1Env(sim_map, config, seed, episode=episode, explosive_tables=tables)
+    env = Level1Env(*cache_round(sim_map, config, tasks), seed, episode=episode, explosive_tables=tables)
     first, second = (other, learner) if swapped else (learner, other)
     own, enemy = first(env, tasks[0]), second(env, tasks[1])
     outcome = Outcome(env, *tasks)
@@ -476,13 +477,14 @@ def run(
     learners, opponents = config.team_sizes()
     jobs: list[tuple[int, bool, Level1Episode, int, tuple[Task, Task], float]] = []
     for group in range(math.ceil(games / (2 * config.rounds))):
-        _map, tasks, group_seed = level1exam.group_inputs(regions, config, group, seed)
+        sim_map, tasks, group_seed = level1exam.group_inputs(regions, config, group, seed)
+        region = next(i for i, r in enumerate(regions) if r is sim_map)
         for swapped in (False, True):
             mine = level1exam.skill_knobs(skill, opponents if swapped else learners, group_seed)
             theirs = level1exam.skill_knobs("mid", learners if swapped else opponents, group_seed + 1)
             knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
             episode = Level1Episode(knobs, settings)
-            jobs.append((group % len(regions), swapped, episode, group_seed, tasks, window_seconds))
+            jobs.append((region, swapped, episode, group_seed, tasks, window_seconds))
     pooled = workers > 1 and shipped is not None
     progress = Progress(len(jobs), beat=not pooled)
     played: list[Game | None]

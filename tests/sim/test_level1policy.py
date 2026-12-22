@@ -10,12 +10,11 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level1order
-from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.jaxskills import CLEAR_ROOM, FALL_BACK, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO
 from mapgen.sim.level1env import Action, Level1Env, Level1EnvError, Observation, no_action
 from mapgen.sim.level1order import GoalOrder
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
-from tests.sim.test_level1env import _config, _env, _region_map, _tables
+from tests.sim.test_level1env import AREA_STAGES, _config, _env, _region_map, _tables
 
 
 def _run(index: int, policy: Level1Policy | None = None, seed: int = 3) -> tuple[bytes, Level1Env]:
@@ -25,7 +24,7 @@ def _run(index: int, policy: Level1Policy | None = None, seed: int = 3) -> tuple
     return b"".join(np.asarray(leaf).tobytes() for leaf in (*obs, env.batch.positions)), env
 
 
-@pytest.mark.parametrize("index", range(len(LEVEL1)))
+@pytest.mark.parametrize("index", AREA_STAGES)
 def test_scripted_policy_plays_each_stage_with_the_same_bytes_twice(index: int) -> None:
     first, env = _run(index)
     assert first == _run(index)[0]
@@ -47,7 +46,7 @@ def test_a_learned_policy_replaces_the_scripted_one_without_other_changes() -> N
         kind = jnp.full((rounds, learners), HOLD_ANGLE, jnp.int32)
         return Action(kind, *(jnp.broadcast_to(x, (rounds, *x.shape)) for x in base[1:] if x is not None))
 
-    for index in range(len(LEVEL1)):
+    for index in AREA_STAGES:
         scripted_env, learned_env = _env(index), _env(index)
         scripted_env.play(ScriptedLevel1Policy(scripted_env), seconds=0.5)
         learned_env.play(learned, seconds=0.5)
