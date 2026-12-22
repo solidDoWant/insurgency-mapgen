@@ -68,7 +68,7 @@ The scheduler (`scripts/agents/scheduler.py`) launches you as a top-level headle
      - names and comments cite no issue or PR numbers, scenario IDs, phase numbers or sections;
      - re-read the issue comments and the decision-log comments since your issue was created, and follow every operator rule comment from `app/ghgate`; put the rules under `## Operator rules` in the PR body, one line each, with how the diff follows it.
 
-     Fix anything you find. Never arm auto-merge or merge: the operator merges after a static review, without waiting for PR CI. Don't wait on PR CI before handing back `pr-ready`. List the self-check in the PR body.
+     Fix anything you find. Never arm auto-merge or merge: the operator merges after a static review, once the PR CI run on that head has passed. Don't wait on PR CI before handing back `pr-ready`. List the self-check in the PR body.
 10. **Hand back** with your handoff report: PR number, status of each acceptance criterion, verification run/skipped, open questions, and anything the planner should log as a decision; last line `HANDOFF: pr-ready` (or `question`/`blocked`/`incomplete`). If any step or criterion is undone, never hand back `pr-ready`: post the question on the issue and hand back `question` (`blocked` for an operator step). A PR whose `## Not done` section lists anything but `Nothing` is not ready for the operator.
 
 ## Rules
