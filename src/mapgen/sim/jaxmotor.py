@@ -89,6 +89,16 @@ _PRONE = STANCES.index("prone")
 _TURN_STATES = (*STANCES, "sprint", "crawl")
 TURN_LIMITS = tuple((lim.yaw, lim.pitch) for lim in (turning.turn_limit(state) for state in _TURN_STATES))
 _SPRINT_ROW, _CRAWL_ROW = len(STANCES), len(STANCES) + 1
+# The view of a prone player that lies still: how far it turns from the body each way, over how much of that the turn
+# slows down (degrees), and the share of a turn that is left at the end.
+_PRONE_LIMIT = turning.prone_limit()
+PRONE_YAW_LIMIT: Final = (
+    _PRONE_LIMIT.yaw_amount or 80.0,
+    _PRONE_LIMIT.yaw_approach or 20.0,
+    _PRONE_LIMIT.fraction or 0.0,
+)
+# A prone player that goes faster than this (units a second) turns its body with its view.
+CRAWL_TURNS_BODY_ABOVE: Final = 1.0
 # Times are float32: a wait is over when it is within this many seconds of its length.
 SLACK = 1e-3
 
@@ -427,6 +437,9 @@ class MotorState(NamedTuple):
     prone_ready_at: Any = None
     # With `stance`: the seconds the bot has crawled without a break (`CRAWL_LOWER_SECONDS`).
     crawl_time: Any = None
+    # With `stance` (None: no limit): the way a prone bot's body points, in degrees. A bot that lies still turns its
+    # view only within a range around it (`prone_yaw_change`).
+    prone_yaw: Any = None
     # With a bipod weapon in play (None without it): the stance the bipod was deployed in (an index into `STANCES`),
     # -1 while it is folded.
     bipod_stance: Any = None
@@ -483,9 +496,16 @@ class HitModel(NamedTuple):
 
 def body_yaw(state: MotorState) -> Any:
     """The yaw (degrees) a bot's body faces: its view while it aims at something, else the way it last moved, because
-    the motor does not turn the view of a bot with no aim along its path."""
+    the motor does not turn the view of a bot with no aim along its path. A prone body does not turn with the view."""
     path = jnp.degrees(jnp.arctan2(state.heading[1], state.heading[0]))
-    return jnp.where(state.aim_kind != AIM_NONE, state.yaw, path)
+    return jnp.where(state.aim_kind != AIM_NONE, aimed_body_yaw(state), path)
+
+
+def aimed_body_yaw(state: MotorState) -> Any:
+    """The yaw (degrees) the body of a bot that turns its own view faces: its view, or the way it lies while prone."""
+    if state.prone_yaw is None or state.stance is None:
+        return state.yaw
+    return jnp.where(state.stance == _PRONE, state.prone_yaw, state.yaw)
 
 
 def hit_model(
@@ -999,6 +1019,22 @@ def view_limit(stance: Any, moving: Any, sprinting: Any, turn_rate: Any, dt: flo
     return result
 
 
+def prone_yaw_change(change: Any, offset: Any) -> jax.Array:
+    """The part of the yaw `change` (degrees) that the view of a prone, still bot makes, when the view is `offset`
+    degrees from the way its body points. The view stays within the theater's prone range of the body. Over the last
+    part of the range each bit of a turn away from the body counts for less, down to `fraction` of it at the end. The
+    game does this in each rendered frame, so this is the sum over many small turns."""
+    amount, approach, fraction = PRONE_YAW_LIMIT
+    side = jnp.where(change < 0.0, -1.0, 1.0)
+    asked, start = jnp.abs(change), side * offset
+    free = jnp.clip(amount - approach - start, 0.0, asked)
+    past, loss = jnp.maximum(start + free - (amount - approach), 0.0), (1.0 - fraction) / approach
+    slowed_part = (1.0 / loss - past) * (1.0 - jnp.exp(-loss * (asked - free)))
+    end = jnp.clip(start + free + slowed_part, -amount, amount)
+    result: jax.Array = (side * (end - start)).astype(jnp.float32)
+    return result
+
+
 def _next_bipod(
     stance: Any, intent: IntentArrays, ordered: Any, *, moves: Any, changing: Any, surface: Any
 ) -> jax.Array:
@@ -1106,7 +1142,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     prone = jnp.bool_(False) if intent.prone is None else jnp.asarray(intent.prone, jnp.bool_)
     ordered_stance = jnp.where(prone, _PRONE, jnp.where(intent.crouch, _CROUCH, 0))
     stance_until, stance_from, stance_held = state.stance_until, state.stance_from, jnp.bool_(False)
-    prone_ready_at, change_left = state.prone_ready_at, 0.0
+    prone_ready_at, change_left, goes_down = state.prone_ready_at, 0.0, jnp.bool_(False)
     if state.stance is not None and prone_ready_at is not None:
         # The game refuses a stand-up or a crouch for a while after going prone, and then a stand-up for a while after
         # the player left prone for a crouch.
@@ -1289,6 +1325,14 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     if crawl_time is not None:
         crawl_time = jnp.where(prone & ~stance_held & (step_length > 0.0), crawl_time + dt, 0.0).astype(jnp.float32)
         crawls = crawl_time > CRAWL_LOWER_SECONDS + SLACK
+    # A bot that goes prone lies the way it looks, and a crawl turns the body with the view.
+    prone_yaw, lies_still = state.prone_yaw, prone & ~stance_held & (step_length <= CRAWL_TURNS_BODY_ABOVE * dt)
+
+    def turned(change: Any) -> Any:
+        if prone_yaw is None:
+            return change
+        return jnp.where(lies_still, prone_yaw_change(change, _wrap(state.yaw - prone_yaw)), change)
+
     # No weapon fires in a sprint, a prone change (after its crouch) or a crawl, with or without the lowering switch.
     banned = (sprinting & ~jnp.asarray(sprint_shoot, jnp.bool_)) | (stance_held & ~crouches_down) | crawls
     heading = jnp.where(~sliding & (step_length > 0.0), (new - pos)[:2] / jnp.maximum(step_length, 1e-9), state.heading)
@@ -1326,7 +1370,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         yaw_t, pitch_t = look_at(new, target)
         dyaw = jnp.clip(_wrap(yaw_l + error[0] - state.yaw), -limit[0], limit[0])
         dpitch = jnp.clip(pitch_l + error[1] - state.pitch, -limit[1], limit[1])
-        yaw = jnp.where(turning, state.yaw + dyaw, state.yaw)
+        yaw = jnp.where(turning, state.yaw + turned(dyaw), state.yaw)
         pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
         yaw, pitch = held(yaw, pitch)
         off = jnp.stack([_wrap(yaw_t - yaw), pitch_t - pitch])
@@ -1343,7 +1387,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         change = jnp.clip(jnp.asarray(intent.view_change, jnp.float32), -limit, limit)
         reacting = (kind != AIM_NONE) & ~turning
         change = jnp.where(reacting, 0.0, change)
-        yaw, pitch = held(*clamp_view(state.yaw + change[0], state.pitch + change[1]))
+        yaw, pitch = held(*clamp_view(state.yaw + turned(change[0]), state.pitch + change[1]))
         off = jnp.stack([_wrap(yaw_t - (yaw + error[0])), pitch_t - (pitch + error[1])])
     lean, lean_offsets = None, None
     if state.lean is not None:
@@ -1373,6 +1417,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     on_target = turning & jnp.any(in_box & pellets_fired, axis=1)
     if passed is not None:
         on_target = on_target & (passed > 0.0)
+    if prone_yaw is not None:
+        prone_yaw = jnp.where(lies_still | (stance_held & prone & ~goes_down), prone_yaw, yaw)
     landing = None
     if melee is not None:
         from mapgen.sim import bullet_damage  # noqa: PLC0415
@@ -1463,6 +1509,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         stance_from=stance_from,
         prone_ready_at=prone_ready_at,
         crawl_time=crawl_time,
+        prone_yaw=prone_yaw,
         bipod_stance=bipod_stance,
         bipod_ready_at=bipod_ready_at,
         bipod_yaw=None

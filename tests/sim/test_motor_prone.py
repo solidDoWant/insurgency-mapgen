@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -69,6 +70,7 @@ def _prone_state() -> MotorState:
         stance_from=jnp.int32(0),
         prone_ready_at=jnp.float32(NEVER),
         crawl_time=jnp.float32(0.0),
+        prone_yaw=jnp.float32(0.0),
     )
 
 
@@ -296,12 +298,13 @@ SHOOTS = {
 MOVES = {"has_move_point": jnp.bool_(True), "move_point": jnp.asarray(FAR, jnp.float32)}
 
 
-def test_no_bot_fires_while_it_goes_prone_or_gets_up() -> None:
+def test_no_bot_fires_while_it_goes_down_from_the_crouch_to_prone_or_gets_up() -> None:
+    # In the game a standing player that goes prone with the trigger held fires on in the crouch part of the change.
     state, fired = _shooter(_prone_state()), []
     for i in range(31):
         state = _step(state, i * DT, _intent(**SHOOTS))
         fired.append(bool(state.fired))
-    assert fired == [False] * 30 + [True]
+    assert fired == [True] * 13 + [False] * 17 + [True]
     up = _step(state, 2.0, _intent(**{**SHOOTS, "prone": jnp.bool_(False)}))
     assert not bool(up.fired)
     assert bool(_step(up, 2.0 + 46 * DT, _intent(**{**SHOOTS, "prone": jnp.bool_(False)})).fired)
@@ -348,3 +351,53 @@ def test_an_order_to_fire_reaches_a_prone_bot_whose_weapon_is_lowered() -> None:
     assert bool(played.fire)
     standing = level0order.resolve(order._replace(prone=jnp.bool_(False)), context)[0]
     assert not bool(standing.fire)
+
+
+def test_a_prone_bot_that_lies_still_turns_its_view_only_near_its_body() -> None:
+    amount, approach = _theater("turning/prone_yaw_limit_amount"), _theater("turning/prone_yaw_limit_approach")
+    assert (amount, approach) == (80.0, 20.0)
+
+    def turn(state: MotorState, by: float, ticks: int, start: int, **fields: Any) -> MotorState:
+        view = jnp.asarray([by, 0.0], jnp.float32)
+        for i in range(start, start + ticks):
+            state = _step(state, i * DT, _intent(prone=jnp.bool_(True), view_change=view, **fields))
+        return state
+
+    # It lies the way it looked when it went down.
+    lying = turn(_prone_state()._replace(yaw=jnp.float32(30.0)), 0.0, 200, 0)
+    assert float(lying.prone_yaw) == pytest.approx(30.0)
+    # The turn is free up to the last part of the range, then slows down, and never passes the end.
+    assert float(turn(lying, 4.0, 15, 200).yaw) == pytest.approx(30.0 + amount - approach, abs=1e-3)
+    slowed = float(turn(lying, 4.0, 20, 200).yaw)
+    assert slowed == pytest.approx(30.0 + amount - approach * math.exp(-1.0), abs=1e-2)
+    for side in (-1.0, 1.0):
+        end = turn(lying, side * 4.0, 200, 200)
+        assert float(end.yaw) == pytest.approx(30.0 + side * amount, abs=0.1)
+        # The way back is not slowed.
+        assert float(turn(end, side * -4.0, 1, 400).yaw) == pytest.approx(float(end.yaw) - side * 4.0, abs=1e-3)
+        # The body stays where it lies, so a shooter sees another side of it.
+        assert float(jaxmotor.aimed_body_yaw(end)) == pytest.approx(30.0)
+    # A crawl turns the body with the view, so nothing holds the view.
+    ask = {"has_move_point": jnp.bool_(True), "move_point": jnp.asarray(FAR, jnp.float32)}
+    crawling = turn(lying, 2.0, 60, 200, **ask)
+    assert float(crawling.yaw) == pytest.approx(150.0, abs=1e-2)
+    assert float(crawling.prone_yaw) == pytest.approx(150.0, abs=1e-2)
+
+
+def test_getting_up_and_going_prone_from_a_crouch_cover_the_measured_ways() -> None:
+    # The game's player held forward for 80 ticks from the press on.
+    golden, ticks = _golden(), 80
+    lying = _walk(2.0, _running(), prone=jnp.bool_(True))
+    still = lying.walk._replace(velocity=jnp.zeros(2, jnp.float32))
+    lying = lying._replace(walk=still)
+    risen = _walk(ticks * DT, lying, start=2.0)
+    way = float(risen.position[0] - lying.position[0])
+    assert way == pytest.approx(golden["movement.weapon_m4a1.rise.distance"], abs=5.0)
+    crouched = _walk(1.0, _running(), crouch=jnp.bool_(True))
+    down = _walk(ticks * DT, crouched, start=1.0, prone=jnp.bool_(True))
+    way = float(down.position[0] - crouched.position[0])
+    assert way == pytest.approx(golden["movement.weapon_m4a1.prone_from_crouch.distance"], abs=3.0)
+    assert (
+        pytest.approx(golden["movement.weapon_m4a1.rise.crouch_ticks"], abs=2.0)
+        == jaxmotor.PRONE_TO_CROUCH_SECONDS / DT
+    )
