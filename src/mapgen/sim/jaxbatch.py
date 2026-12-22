@@ -1590,8 +1590,8 @@ class JaxBatch:
     def shot_walls(self, s: State, lines: Any, off: Any) -> Any:
         """A x A: the power the walls between two agents take from a round (`mapgen.sim.wall_penetration`), inf where no
         round gets through. `off` (A x A, degrees) is how far each agent is off the line of a round that leaves this
-        tick, inf for the agents that fire none. On an open line (`lines`: `shot_lines`) only glass that does not break
-        takes any.
+        tick, inf for the agents that fire none. On an open line (`lines`: `shot_lines`) only glass takes any: what does
+        not break, and a whole pane, from the rounds of the tick that breaks it.
 
         Reading the walls of a line costs much more than a sight test. So one tick reads at most `WALL_LINES` shut lines
         and, on a map with such glass, as many open ones: those of the agents nearest to a line of fire. Every other
@@ -1600,7 +1600,22 @@ class JaxBatch:
         if self._wall_materials is None or self._wall_grid is None:
             return power
         power = self._solids_read(s, power, off, ~lines, shut=True)
-        return self._solids_read(s, power, off, lines, shut=False) if self._clear_solids else power
+        if self._clear_solids:
+            power = self._solids_read(s, power, off, lines, shut=False)
+        return power if self._breaking is None else self._panes_read(s, power, off)
+
+    def _panes_read(self, s: State, power: Any, off: Any) -> Any:
+        """`power` (A x A) with what the whole panes take from the round that breaks them (`breakage.pane_use`), on the
+        `WALL_LINES` lines nearest to a line of fire (`off`) that a round gets along."""
+        table, taken = self._breaking, s["breaking_taken"]
+        assert table is not None
+        count, eyes = off.shape[0], self._eyes(s)
+        near = jnp.where(jnp.isfinite(power) & (off < WALL_ANGLE), off, jnp.inf).reshape(-1)
+        found, pick = jax.lax.top_k(-near, min(WALL_LINES, near.shape[0]))
+        pays = jax.vmap(lambda a, b: breakage.pane_use(table, 0, taken, a, b, self._wall_costs[0]))(
+            eyes[pick // count], eyes[pick % count]
+        )
+        return power.reshape(-1).at[pick].add(jnp.where(jnp.isfinite(found), pays, 0.0)).reshape(count, count)
 
     def _solids_read(self, s: State, power: Any, off: Any, asked: Any, *, shut: bool) -> Any:
         """`power` (A x A) with what the solids take on the `WALL_LINES` lines of `asked` (A x A) nearest to a line of

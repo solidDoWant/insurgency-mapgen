@@ -268,6 +268,14 @@ def _shot_through(level: str, *, glass: bool = False) -> float:
     return kept
 
 
+def _shot_through_pane(level: str) -> float:
+    """The same share behind a window as thick, for the round that breaks it, plus 10 times that of a later one."""
+    first, later = (world.pane_factor(level, broken=broken) for broken in (False, True))
+    assert 0.0 < first < 1.0
+    assert later == 1.0
+    return first + 10.0 * later
+
+
 def _shot_off_chest(level: str) -> float:
     """The health a round 1 degree off the chest takes from a target in light armour: it lands on another hit group."""
     return _shot(level, "sec_light_armor", 1.0)
@@ -682,6 +690,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "shot_damage_far": (_shot_far, 0.01),
     "shot_damage_through_wall": (_shot_through, 0.001),
     "shot_damage_through_glass": (functools.partial(_shot_through, glass=True), 0.001),
+    "shot_damage_through_pane": (_shot_through_pane, 0.001),
     "shot_damage_through_terrain_sheet": (_shot_through_sheet, 0.0),
     "hit_off_aim": (_hit_two_degrees_off, 0.0),
     "shot_damage_off_chest": (_shot_off_chest, 0.01),
@@ -901,7 +910,7 @@ SQUAD_RULES = (
 )
 PICKUP_RULES = ("pickup_search", "ordered_pickup")
 OTHER_FILES: dict[str, tuple[str, ...]] = {
-    "test_breakage.py": ("window_walk", "sight_board"),
+    "test_breakage.py": ("window_walk", "sight_board", "shot_damage_through_pane"),
     "test_parity_squads.py": SQUAD_RULES,
     "test_parity_moves.py": MOVE_RULES,
     "test_parity_pickup.py": PICKUP_RULES,

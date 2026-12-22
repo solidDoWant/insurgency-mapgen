@@ -18,11 +18,12 @@ import pytest
 
 import tests.sim.parity_world as world
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import breakage, grenadeperception, hullfield, jumping, launcher_flight, roundfield
+from mapgen.sim import breakage, bullet_pierce, grenadeperception, hullfield, jumping, launcher_flight, roundfield
 from mapgen.sim.breakage import Breakables, Fact
 from mapgen.sim.constants import TICK
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import JaxBatch
+from mapgen.sim.level0env import _pierce_rows
 from mapgen.sim.level0tables import map_world
 from mapgen.sim.level1env import Level1Env
 from mapgen.sim.map import SimDoor
@@ -284,6 +285,21 @@ def test_a_round_flies_where_a_board_broke_and_meets_the_wall_beside_it(
     assert not open_line(beside, np.inf)
 
 
+@pytest.mark.parametrize("which", ["first", "later"])
+@pytest.mark.parametrize("weapon", ["weapon_m4a1", "weapon_m9"])
+def test_the_round_that_breaks_a_pane_keeps_what_the_game_measured(weapon: str, which: str) -> None:
+    """Behind a pane 4 units thick."""
+    source = world.walled_yard(4.0, glass=True, breaks=True)
+    table = jax.tree.map(jnp.asarray, breakage.of_field(world.field_of(source)))
+    start, end = (jnp.asarray(p) for p in world.WALL_SHOT)
+    taken = jnp.full(table.health.shape[1], 0.0 if which == "first" else jnp.inf)
+    costs = roundfield.costs(bullet_pierce.wall_costs())[0]
+    used = breakage.pane_use(table, 0, taken, start, end, costs)
+    left = bullet_pierce.factor_after(used, 120.0, tuple(rows[0] for rows in _pierce_rows([weapon])))
+    golden = next(v for v in GOLDEN["values"] if v["name"] == f"pane_share.breakable_glass.{weapon}.{which}")
+    assert float(left) == pytest.approx(golden["expected"], abs=golden["tolerance"])
+
+
 @pytest.mark.parametrize("level", world.LEVELS)
 def test_a_bot_walks_through_a_broken_window_and_not_through_a_whole_one(level: str) -> None:
     assert world.window_walk(level, broken=False) < WALL
@@ -297,7 +313,7 @@ def test_a_broken_board_no_longer_hides_who_is_behind_it(level: str) -> None:
     assert world.board_sight(level, broken=True) == 1.0
 
 
-@pytest.mark.parametrize(("rule", "level"), cases(("window_walk", "sight_board")))
+@pytest.mark.parametrize(("rule", "level"), cases(("window_walk", "sight_board", "shot_damage_through_pane")))
 def test_a_level_gives_the_outcome_level_0_gives_for_the_same_situation(rule: str, level: str) -> None:
     check(rule, level)
 

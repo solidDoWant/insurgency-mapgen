@@ -565,6 +565,15 @@ def past_boards(  # noqa: PLR0917
     return _PAST(needed & through, (m, taken, start, end, field[1]), (table, field[0]))
 
 
+def pane_use(table: Breakables, m: Any, taken: Any, start: Any, end: Any, costs: Any) -> Any:  # noqa: PLR0917
+    """The power that the whole panes from `start` to `end` take from the round that breaks them: their thickness along
+    the line times the cost of their material, from the power that a unit of each code takes (`costs`,
+    `roundfield.costs` for a shut line). The field for rounds leaves these panes out, and holds the boards."""
+    way, _ = on_line(table, m, start, end)
+    pays = table.glass[m] & ~broken(table, m, taken)
+    return jnp.where(pays, way * jnp.asarray(costs, jnp.float32)[table.cost[m]], 0.0).sum()
+
+
 # The most whole breakables that the rounds of one shooter break in a step. The nearest go first.
 STRUCK: Final = 4
 
@@ -812,6 +821,7 @@ __all__ = [
     "on_line",
     "open_patch",
     "opened",
+    "pane_use",
     "past_boards",
     "read_facts",
     "shot",

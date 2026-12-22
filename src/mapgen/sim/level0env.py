@@ -3039,7 +3039,8 @@ _WALL_USE: Final = for_some(_walls_along, 0.0)
 
 def _through(state: Level0State, model: Any) -> dict[str, Any]:
     """The `through` argument of `motor_step` for a shooter whose hit model is `model` (None without one): the walls
-    on the way of its rounds. On a line that is open in the sight field only glass that no round breaks takes some.
+    on the way of its rounds. On a line that is open in the sight field only glass takes some: what no round breaks,
+    and a whole pane, which all the rounds of the step that breaks it pay for.
     Empty where no map has a field."""
     if state.round_materials is None:
         return {}
@@ -3054,6 +3055,9 @@ def _through(state: Level0State, model: Any) -> dict[str, Any]:
         shut &= ~_past_boards(state, start, end, fires)
         clear = fires & (False if state.round_clear is None else state.round_clear)
         used = _WALL_USE(shut | clear, (start, end, (state.map_id, state.round_origin), shut), field)
+        if state.breaking is not None:
+            panes = breakage.pane_use(state.breaking, state.map_id, state.breaking_taken, start, end, _wall_costs()[0])
+            used = used + jnp.where(fires, panes, 0.0)
         if model is None or model.pierce is None:
             factor = (used <= 0.0).astype(jnp.float32)
         else:

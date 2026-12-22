@@ -180,7 +180,7 @@ def test_two_panes_in_one_cell_are_both_paid() -> None:
 
 
 # The panes of the engine runs, by the marks that the collision mesh gives them. A solid brush that looks like a grate
-# is a wall. The first round through a pane that breaks (`breakable_glass.*.first`) pays in the game and not here.
+# is a wall. The field leaves out a pane that breaks: `mapgen.sim.breakage.pane_use` charges the first round for it.
 # Each pane is 4 units thick and the leaf of the door 8.
 PANES: dict[str, tuple[float, tuple[str, ...]]] = {
     "solid_glass": (4.0, ("glass_faces",)),

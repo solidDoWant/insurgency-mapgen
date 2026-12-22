@@ -560,9 +560,10 @@ WALL_SHOT_AT = 251.0
 
 
 @functools.cache
-def walled_yard(thick: float, *, glass: bool = False) -> RegionSource:
+def walled_yard(thick: float, *, glass: bool = False, breaks: bool = False) -> RegionSource:
     """The yard with a wall `thick` units thick between the ends of `WALL_SHOT`, of the material of every brush. With
-    `glass` it is glass that no round breaks. A thickness of 0 gives an upright sheet of terrain."""
+    `glass` it is glass that no round breaks, and with `breaks` too a window that the first one does. A thickness of 0
+    gives an upright sheet of terrain."""
     from mapgen.geometry.materials import NAMES  # noqa: PLC0415
     from mapgen.sim.wall_penetration import BRUSH_MATERIAL  # noqa: PLC0415
 
@@ -578,8 +579,14 @@ def walled_yard(thick: float, *, glass: bool = False) -> RegionSource:
         face_materials=np.full(len(faces), code, np.uint8),
         sheet_faces=(np.arange(len(faces)) >= len(ground.faces)) & (thick == 0.0),
         glass_faces=(np.arange(len(faces)) >= len(ground.faces)) & glass,
+        pane_faces=(np.arange(len(faces)) >= len(ground.faces)) & breaks,
     )
-    return RegionSource(open_yard.sim, mesh)
+    if not breaks:
+        return RegionSource(open_yard.sim, mesh)
+    low, high = (WALL_SHOT_AT, -60.0, 0.0), (WALL_SHOT_AT + thick, 60.0, 130.0)
+    source = RegionSource(replace(open_yard.sim, doors=(replace(WINDOW, mins=low, maxs=high),)), mesh)
+    _fields[id(source)] = (source, _field_with_breakables(source))
+    return source
 
 
 def wall_factor_level0(source: RegionSource) -> float:
@@ -596,7 +603,8 @@ def wall_factor_level0(source: RegionSource) -> float:
     )
     state, _ = level0env.reset(jax.random.key(3), config)
     assert np.asarray(state.has_hull)[0]
-    own = ("round_origin", "round_clear", "map_id", "sight_origin", "has_target", "has_hull")
+    own = ["round_origin", "round_clear", "map_id", "sight_origin", "has_target", "has_hull"]
+    own += [] if state.breaking is None else ["breaking_taken"]
     one = state._replace(**{name: getattr(state, name)[0] for name in own})._replace(has_target=jnp.bool_(True))
     shooter = jax.tree.map(lambda leaf: leaf[0, 0], state.motors)
     start, end = (jnp.asarray(p, jnp.float32) for p in WALL_SHOT)
@@ -1139,13 +1147,24 @@ def window_yard(*doors: SimDoor) -> RegionSource:
 @functools.cache
 def window_field(*doors: SimDoor) -> HullField:
     """The field of `window_yard` as level 2 builds it, with its breakables."""
+    return _field_with_breakables(window_yard(*doors))
+
+
+def _field_with_breakables(source: RegionSource) -> HullField:
     from mapgen.sim.level0tables import map_world  # noqa: PLC0415
 
-    source = window_yard(*doors)
     assert source.mesh is not None
     built = map_world(source.sim, source.mesh).hull_field
     assert built is not None
     return built
+
+
+def pane_factor(level: str, *, broken: bool) -> float:
+    """The share of its damage that a round keeps at `level` behind a window 4 units thick."""
+    source = walled_yard(4.0, glass=True, breaks=True)
+    with _breakables(broken=broken):
+        read = {"level0": wall_factor_level0, "level1": wall_factor_level1, "level2": wall_factor_level2}[level]
+        return read(source)
 
 
 @contextmanager
