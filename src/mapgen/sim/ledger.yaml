@@ -673,14 +673,14 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#4314, #4025, #3925"
   - id: door.bullets
-    rule: A bullet goes through a closed door.
+    rule: A bullet goes through a closed door and loses the damage of its thickness.
     source: measured
-    value: "all 10 shots at each of the four measured doors hit the target behind it. No level plays it yet: no level traces a bullet through a wall, and a closed door hides the target behind it, so no bot shoots at it. The field for such a bullet is ready (`HullField.passage`, and `Passage` at level 0): it leaves out the doors that a player opens."
-    implemented_at: []
-    engine_check: none
+    value: "all 10 shots at each of the four measured doors hit the target behind it. Behind a closed brush door 8 units thick (`func_door_rotating`) a round of the m4a1 keeps 0.107 of its damage, and nothing of the m9 comes through; the wall rule gives 0.10 and 0. Every level charges a closed door by the material and thickness of its faces, like a wall (`w37.penetration`). A door that stands open is still charged there, because the field of a bullet does not change during a round; the sight line to a target behind it is shut too."
+    implemented_at: [mapgen.sim.roundfield.round_field]
+    engine_check: "tests/sim/test_roundfield.py::test_a_pane_or_a_door_leaves_a_round_what_the_game_measured"
     parity_case: unguarded
     used_by: [level0, level1, level2]
-    owner: "#4314"
+    owner: "#4314, #4058"
   - id: collision.breakable
     rule: A `func_breakable` and `func_breakable_surf` block players until shots break them. Nothing breaks in the simulator, so they stay solid.
     source: measured
@@ -747,10 +747,10 @@ rows:
   - id: collision.glass
     rule: People see and shoot through intact glass, and it blocks movement. The first bullet breaks it, and then a player can walk through it.
     source: measured
-    value: "One bullet breaks a pane (health 5 in the engine check, 0 to 10 on the 13 stock maps, which have 603 panes). In the simulator bots see through each pane and hit what they see behind it. A pane blocks movement for the whole round, because no pane breaks, and routes avoid it (`glass_blocks` at levels 1 and 2). Our bots do not jump, so they could not climb through a window either. Not played: a broken pane is hard to see through until its pieces fall, and breaking glass is loud. A blast behind a pane does no damage. A static read of the stock bots' sight ray shows that it passes brushes marked window or grate, and the owner says that people see through glass. World brushes of glass (598 on the stock maps) and glass of other entities (89) are see-through too. A round is not traced against walls at any level, so it passes all glass and loses nothing. Measured in the game with glass 4 units thick: one round of any gun breaks a pane. That round keeps 0.10 of its damage from the m4a1 and does not come through from the m9; later rounds pass in full. Glass that never breaks takes the same from every round. So the simulator gives too much damage: for the first round through a pane, and for every round through other glass (#4058). `CollisionMesh.pane_faces` tells the two apart. The game's sight ray passed both kinds."
+    value: "One bullet breaks a pane (health 5 in the engine check, 0 to 10 on the 13 stock maps, which have 603 panes). In the simulator bots see through each pane and hit what they see behind it. A pane blocks movement for the whole round, because no pane breaks, and routes avoid it (`glass_blocks` at levels 1 and 2). Our bots do not jump, so they could not climb through a window either. Not played: a broken pane is hard to see through until its pieces fall, and breaking glass is loud. A blast behind a pane does no damage. A static read of the stock bots' sight ray shows that it passes brushes marked window or grate, and the owner says that people see through glass. World brushes of glass (598 on the stock maps) and glass of other entities (89) are see-through too. Measured in the game with glass 4 units thick: one round of any gun breaks a pane. That round keeps 0.10 of its damage from the m4a1 and does not come through from the m9; later rounds pass in full. Glass that never breaks takes the same from every round. Every level charges glass that never breaks by its thickness, with the material of every brush: at 4 units that gives 0.10 for the m4a1 and 0 for the m9. A pane that breaks costs nothing there, a simplification: the first round through it does too much damage. `CollisionMesh.pane_faces` tells the two apart. The game's sight ray passed both kinds."
     implemented_at: [mapgen.geometry.collision.is_glass]
-    engine_check: none
-    parity_case: unguarded
+    engine_check: "tests/sim/test_roundfield.py::test_a_pane_or_a_door_leaves_a_round_what_the_game_measured"
+    parity_case: shot_damage_through_glass
     used_by: [level0, level1, level2]
     owner: "#4314, #3921"
   - id: collision.grate
@@ -1324,10 +1324,10 @@ rows:
     owner: "#3928, #50: signed as a model choice"
   - id: w31.bullet_damage_model
     rule: "With `combat` on, level 1 plays each round with an aim error and a spread, and takes health by the hit group. Level 2 always does."
-    source: model_choice
-    value: "same TUG hit-group map and damage function as level 0: every factor (distance, bodies, hit group, armour) before the cap at full health, then one rounding for each bullet. Disc spread and pellets as level 0, an optional heavy-tailed human aim error. A shooter that stands for a puppet has no aim punch on its bullets (row `w8.recoil_aim_punch`). All rounds of a step count together at levels 1 and 2, so two bots can kill each other in one step. Level 0 plays them in order (row `w40.target_shoots_back`). A bot whose level 0 holds its trigger fires along its view, with or without an enemy in sight. A round can hit every player with an open line from the eye of its shooter. Smoke, fog and a flash do not stop it."
+    source: theater
+    value: "same TUG hit-group map and damage function as level 0: every factor (distance, bodies, hit group, armour) before the cap at full health, then one rounding for each bullet. Disc spread and pellets as level 0. The aim error has a row of its own (`w32.aim_error`). A shooter that stands for a puppet has no aim punch on its bullets (row `w8.recoil_aim_punch`). All rounds of a step count together at levels 1 and 2, so two bots can kill each other in one step. Level 0 plays them in order (row `w40.target_shoots_back`). A bot whose level 0 holds its trigger fires along its view, with or without an enemy in sight. A round can hit every player with an open line from the eye of its shooter. Smoke, fog and a flash do not stop it."
     implemented_at: [mapgen.sim.jaxbullets.BulletHits, mapgen.sim.jaxmotor.landing_damage]
-    engine_check: none
+    engine_check: tests/sim/test_trigger_and_hits.py::test_the_bullets_of_the_levels_take_the_health_the_engine_measured
     parity_case: shot_damage_no_armour
     used_by: [level1, level2]
     owner: "#3928"
@@ -1379,12 +1379,12 @@ rows:
   - id: w37.penetration
     rule: "A round goes through thin walls and bodies and loses damage."
     source: engine
-    value: "levels 1 and 2: a round along a line hits every living player on it, teammates too, nearest first (at most 4), and loses power in every wall between. Each hit takes the ammo penetration power at its distance minus the penetration value P. At 0 or less the round stops. Damage is scaled by the ammo penetration-damage curve read at P, before the cap at full health and the rounding. A body adds its cost 35 (TUG 3.9) times its thickness 16 (an assumed width) to P. Level 0 has one opposing body, so a round has nothing behind it. `mapgen.sim.wall_penetration` plays the wall rule for a list of surfaces. Levels 1 and 2 play the wall rule on the hull field by the same function (cells of 8 units, so a thinner wall counts as 8 units). They read at most 2 lines through walls in one tick, those of the players nearest to a line of fire. A closed door that a player opens is no wall for a round (`door.bullets`). Glass and grates count as solid walls. A wall of unknown material stops the round. A teammate behind a wall loses nothing. The engine confirms the wall rule: 10 bullets each of 5.45 and 7.62x51 behind no wall, 4.06 and 12.08 units of wall took 244/0/0 and 478/48/48, as the rule gives at 50 a unit. In the running game every brush face and displacement has the default surface property (447 traced points, all index 0: walls, wood, glass, grate, sand, displacement), so its cost is 50 and never halved, whatever the texture's file says. The trace read the index, not the name, and no static prop. Rule: the bullet-penetration page of the developer docs. Walls, level 0: `mapgen.sim.bullet_pierce.solid_on_line` adds up the solid on the line of a round times the cost of its material, and the share of the damage follows from the sum. A wall of unknown material or a too thick one stops the round, and so does every wall for a launcher's round. The rounds of one step share one line. `mapgen.sim.wall_penetration` states the same rule for a list of surfaces."
-    implemented_at: [mapgen.sim.bullet_pierce.chain_factors]
+    value: "levels 1 and 2: a round along a line hits every living player on it, teammates too, nearest first (at most 4), and loses power in every wall between. Each hit takes the ammo penetration power at its distance minus the penetration value P. At 0 or less the round stops. Damage is scaled by the ammo penetration-damage curve read at P, before the cap at full health and the rounding. A body adds its cost 35 (TUG 3.9) times its thickness 16 (an assumed width) to P. Level 0 has one opposing body, so a round has nothing behind it. `mapgen.sim.wall_penetration` plays the wall rule for a list of surfaces. Every level plays the wall rule on a field of its own (`mapgen.sim.roundfield`): a cell of 8 units holds each solid with the share of the cell that it fills, so a thin wall has its true thickness. Known deviation: on `contact_coop` 19% of 231 random lines through 0.5 to 12 units of solid read as empty, and the wall then stops the round. The median error of these lines is 2.5 units. Levels 1 and 2 read at most 2 lines through walls in one tick, those of the players nearest to a line of fire, and on a map with glass that does not break 2 lines that are open to sight. `mapgen sim play` still reads its walls without their material, so every wall stops a round there. A closed door costs its thickness (`door.bullets`), and so does glass that does not break (`collision.glass`). Fences, grates and player clip cost nothing, and neither does a pane that breaks. A wall of unknown material stops the round, and so does a wall that only the sight field holds (a sheet with no thickness, or a wall over a drop). A teammate behind a wall loses nothing. The engine confirms the wall rule: 10 bullets each of 5.45 and 7.62x51 behind no wall, 4.06 and 12.08 units of wall took 244/0/0 and 478/48/48, as the rule gives at 50 a unit. In the running game every brush face and displacement has the default surface property (447 traced points, all index 0: walls, wood, glass, grate, sand, displacement), so its cost is 50 and never halved, whatever the texture's file says. The trace read the index, not the name, and no static prop. Rule: the bullet-penetration page of the developer docs. `mapgen.sim.bullet_pierce.solid_on_line` adds up the solid on the line of a round times the cost of its material, and the share of the damage follows from the sum. A wall of unknown material or a too thick one stops the round, and so does every wall for a launcher's round. At level 0 the rounds of one step share one line."
+    implemented_at: [mapgen.sim.bullet_pierce.chain_factors, mapgen.sim.bullet_pierce.line_use]
     engine_check: "tests/sim/test_wall_penetration.py::test_a_target_behind_a_brush_wall_loses_what_the_engine_measured"
-    parity_case: through_a_body
+    parity_case: shot_damage_through_wall
     used_by: [level0, level1, level2]
-    owner: "#4045: walls at level 0 #4058. No run measured the thickness of a body"
+    owner: "#4045. No run measured the thickness of a body"
   - id: w38.damage_falloff
     rule: "Damage falls with distance. The `maxrange` key can stop a bullet."
     source: theater

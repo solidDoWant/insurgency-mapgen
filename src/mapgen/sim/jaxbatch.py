@@ -84,6 +84,7 @@ from mapgen.sim import (
     jaxcache,
     jaxsuppression,
     level0recoil,
+    roundfield,
     stepperception,
     turning,
     water,
@@ -1105,16 +1106,18 @@ class JaxBatch:
         self._solid_grid = None if hull_field is None else solid_grid_of(hull_field)
         # What stops a blast (`mapgen.sim.jaxexplosives`).
         self._hull_grid = None
-        # What stops a round: a bullet passes a closed door that a player opens.
+        # What takes the power of a round, closed doors too.
         self._wall_grid = None
         self._wall_materials = None
+        self._clear_solids = False
         if hull_field is not None:
             self._hull_grid = tuple(jnp.asarray(x) for x in (hull_field.floors, hull_field.free, hull_field.origin))
-            walls = hull_field if hull_field.passage is None else hull_field.passage
+            walls = roundfield.solids_of(hull_field)
             self._wall_grid = tuple(jnp.asarray(x) for x in (walls.floors, walls.free, walls.origin))
             if walls.materials is not None:
                 self._wall_materials = jnp.asarray(walls.materials)
-                self._wall_costs = jnp.asarray(bullet_pierce.wall_costs())
+                self._wall_costs = tuple(jnp.asarray(c) for c in roundfield.costs(bullet_pierce.wall_costs()))
+                self._clear_solids = roundfield.has_clear(walls)
 
     # -- host helpers ----------------------------------------------------
 
@@ -1487,29 +1490,35 @@ class JaxBatch:
         return lines & apart & s["alive"][:, None] & s["alive"][None, :]
 
     def shot_walls(self, s: State, lines: Any, off: Any) -> Any:
-        """A x A: the power the walls between two agents take from a round (`mapgen.sim.wall_penetration`): 0 on an open
-        line (`lines`: `shot_lines`), inf where no round gets through. `off` (A x A, degrees) is how far each agent is
-        off the line of a round that leaves this tick, inf for the agents that fire none.
+        """A x A: the power the walls between two agents take from a round (`mapgen.sim.wall_penetration`), inf where no
+        round gets through. `off` (A x A, degrees) is how far each agent is off the line of a round that leaves this
+        tick, inf for the agents that fire none. On an open line (`lines`: `shot_lines`) only glass that does not break
+        takes any.
 
-        Reading the walls of a line costs much more than a sight test. So one tick reads at most `WALL_LINES` of them,
-        those of the agents nearest to a line of fire, and every other wall stops the round."""
-        closed = jnp.where(lines, 0.0, jnp.inf)
+        Reading the walls of a line costs much more than a sight test. So one tick reads at most `WALL_LINES` shut lines
+        and, on a map with such glass, as many open ones: those of the agents nearest to a line of fire. Every other
+        shut line stops the round, and every other open one costs it nothing."""
+        power = jnp.where(lines, 0.0, jnp.inf)
         if self._wall_materials is None or self._wall_grid is None:
-            return closed
+            return power
+        power = self._solids_read(s, power, off, ~lines, shut=True)
+        return self._solids_read(s, power, off, lines, shut=False) if self._clear_solids else power
+
+    def _solids_read(self, s: State, power: Any, off: Any, asked: Any, *, shut: bool) -> Any:
+        """`power` (A x A) with what the solids take on the `WALL_LINES` lines of `asked` (A x A) nearest to a line of
+        fire (`off`), which are `shut` to sight or open (`bullet_pierce.line_use`)."""
         grid, codes = self._wall_grid, self._wall_materials
+        assert grid is not None
         count = off.shape[0]
         alive = s["alive"][:, None] & s["alive"][None, :] & ~jnp.eye(count, dtype=jnp.bool_)
-        near = jnp.where(~lines & alive & (off < WALL_ANGLE), off, jnp.inf).reshape(-1)
+        near = jnp.where(asked & alive & (off < WALL_ANGLE), off, jnp.inf).reshape(-1)
         found, pick = jax.lax.top_k(-near, min(WALL_LINES, near.shape[0]))
         eyes = self._eyes(s)
-
         shooter, body = pick // count, pick % count
-        use = functools.partial(
-            bullet_pierce.wall_use, grid, materials=codes, costs=self._wall_costs, longest=bullet_pierce.longest_way()
-        )
+        use = functools.partial(bullet_pierce.line_use, grid, materials=codes, costs=self._wall_costs, shut=shut)
         taken = jax.vmap(use)(eyes[shooter], eyes[body])
-        taken = jnp.where(jnp.isfinite(found), taken, jnp.inf)
-        return closed.reshape(-1).at[pick].min(taken).reshape(count, count)
+        flat = power.reshape(-1)
+        return flat.at[pick].set(jnp.where(jnp.isfinite(found), taken, flat[pick])).reshape(count, count)
 
     def shot_end(self, s: State, target: Any, line: Any) -> Any:
         """A x 3: where a round of each agent ends when it hits no player: at the first wall along `line` (A x 2, the

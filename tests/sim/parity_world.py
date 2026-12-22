@@ -17,12 +17,12 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives, level0env, level0guns, level0weapons
+from mapgen.sim import explosives, level0env, level0guns, level0weapons, roundfield
 from mapgen.sim import sight as sightrule
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import DEFAULT_SMOKE_LIFE_TICKS
 from mapgen.sim.guns import Gun
-from mapgen.sim.hullfield import PAD, HullField, build_field
+from mapgen.sim.hullfield import PAD, HullField, build_field, mesh_triangles
 from mapgen.sim.jaxguns import gun_state, gun_tables
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.kits import attacker_weapons
@@ -178,7 +178,10 @@ def field_of(source: RegionSource) -> HullField:
         box = np.concatenate([corners[:, :2].min(axis=0) - PAD, corners[:, :2].max(axis=0) + PAD])
         span = (float(corners[:, 2].min()) - 4 * PAD, float(corners[:, 2].max()) + 4 * PAD)
         assert source.mesh is not None
-        _fields[id(source)] = (source, build_field(source.mesh, box, span))
+        # As `level0tables` builds the field of a region and of a map.
+        triangles = mesh_triangles(source.mesh, materials=source.mesh.face_materials)
+        rounds = roundfield.round_field(roundfield.round_triangles(source.mesh), box, span)
+        _fields[id(source)] = (source, roundfield.with_rounds(build_field(triangles, box, span), rounds))
     return _fields[id(source)][1]
 
 
@@ -520,6 +523,84 @@ def side_shot_level1(yaw_degrees: float, armour: str) -> float:
 def side_shot_level2(yaw_degrees: float, armour: str) -> float:
     """The same round in level 2's world."""
     return _shot_in("level 2", _shot_env2(), armour, yaw_degrees, SHOT_DISTANCE, target_yaw=90.0)
+
+
+# A wall between a shooter and a target on the floor of the yard, both at eye height.
+WALL_SHOT_WEAPON = "weapon_m4a1"
+WALL_SHOT: tuple[Point, Point] = ((192.0, 0.0, 64.0), (320.0, 0.0, 64.0))
+WALL_SHOT_AT = 251.0
+
+
+@functools.cache
+def walled_yard(thick: float, *, glass: bool = False) -> RegionSource:
+    """The yard with a wall `thick` units thick between the ends of `WALL_SHOT`, of the material of every brush. With
+    `glass` it is glass that no round breaks. A thickness of 0 gives an upright sheet of terrain."""
+    from mapgen.geometry.materials import NAMES  # noqa: PLC0415
+    from mapgen.sim.wall_penetration import BRUSH_MATERIAL  # noqa: PLC0415
+
+    open_yard = yard(sees=True)
+    ground, wall = open_yard.mesh, _box_mesh([(WALL_SHOT_AT, -60.0, 0.0, WALL_SHOT_AT + (thick or 4.0), 60.0, 130.0)])
+    assert ground is not None
+    sides = wall.faces if thick else wall.faces[(wall.vertices[wall.faces][:, :, 0] == WALL_SHOT_AT).all(axis=1)]
+    faces = np.concatenate([ground.faces, sides + len(ground.vertices)])
+    code = next(code for code, name in NAMES.items() if name == BRUSH_MATERIAL)
+    mesh = CollisionMesh(
+        np.concatenate([ground.vertices, wall.vertices]),
+        faces,
+        face_materials=np.full(len(faces), code, np.uint8),
+        sheet_faces=(np.arange(len(faces)) >= len(ground.faces)) & (thick == 0.0),
+        glass_faces=(np.arange(len(faces)) >= len(ground.faces)) & glass,
+    )
+    return RegionSource(open_yard.sim, mesh)
+
+
+def wall_factor_level0(source: RegionSource) -> float:
+    """The share of its damage that a round keeps from one end of `WALL_SHOT` to the other, by level 0's own walls."""
+    config = level0env.Level0Config(
+        batch=2,
+        knob_ranges=GUN_NO_ERROR,
+        guns="full",
+        weapon=WALL_SHOT_WEAPON,
+        target_health=True,
+        region_count=1,
+        held_out=(),
+        region_sources={"parity_coop": source},
+    )
+    state, _ = level0env.reset(jax.random.key(3), config)
+    assert np.asarray(state.has_hull)[0]
+    own = ("round_origin", "round_clear", "map_id", "sight_origin", "has_target", "has_hull")
+    one = state._replace(**{name: getattr(state, name)[0] for name in own})._replace(has_target=jnp.bool_(True))
+    shooter = jax.tree.map(lambda leaf: leaf[0, 0], state.motors)
+    start, end = (jnp.asarray(p, jnp.float32) for p in WALL_SHOT)
+    shooter = shooter._replace(position=start.at[2].set(0.0))
+    return float(level0env._through(one, state.hit_model)["through"](shooter, end, jnp.bool_(True)))
+
+
+def wall_factor_level1(source: RegionSource) -> float:
+    """The same share in level 1's world, by its batch's own walls."""
+    return _wall_factor_in(level1_env(source, FLOOR_START))
+
+
+def wall_factor_level2(source: RegionSource) -> float:
+    """The same share in level 2's world."""
+    return _wall_factor_in(level2_env(source, FLOOR_START, FLOOR_START))
+
+
+def _wall_factor_in(env: Any) -> float:
+    from mapgen.sim import bullet_pierce  # noqa: PLC0415
+
+    core = {name: jnp.asarray(leaf[0]) for name, leaf in env.batch.state.items()}
+    ends = jnp.asarray(WALL_SHOT, jnp.float32)
+    core |= {
+        "positions": ends.at[:, 2].set(0.0),
+        "eye_offset": ends * jnp.array([0.0, 0.0, 1.0]),
+        "alive": jnp.ones(2, jnp.bool_),
+        "motor_driven": jnp.ones(2, jnp.bool_),
+    }
+    off = jnp.array([[jnp.inf, 0.0], [jnp.inf, jnp.inf]])
+    used = env.batch.shot_walls(core, env.batch.shot_lines(core), off)[0, 1]
+    curves = tuple(rows[0] for rows in level0env._pierce_rows([WALL_SHOT_WEAPON]))
+    return float(bullet_pierce.factor_after(used, ends[1, 0] - ends[0, 0], curves))
 
 
 def held_weapon(env: Any) -> str:

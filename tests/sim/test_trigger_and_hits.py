@@ -329,12 +329,12 @@ RIFLE = "weapon_m14"
 
 @pytest.mark.parametrize("level", ["level1", "level2"])
 @pytest.mark.parametrize(
-    ("material", "cells", "door"),
-    [(WOOD, 1, False), (BRICK, 12, False), (BRICK, 12, True)],
-    ids=["thin_wood", "thick_brick", "closed_door"],
+    ("material", "cells"),
+    [(WOOD, 1), (BRICK, 12)],
+    ids=["thin_wood", "thick_brick"],
 )
 def test_a_round_goes_through_a_thin_wall_and_loses_damage(
-    level: str, material: int, cells: int, door: bool, monkeypatch: pytest.MonkeyPatch
+    level: str, material: int, cells: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for side in ("attacker", "defender"):
         monkeypatch.setattr(f"mapgen.sim.{level}env.{side}_weapons", lambda n: [RIFLE] * n, raising=False)
@@ -353,14 +353,13 @@ def test_a_round_goes_through_a_thin_wall_and_loses_damage(
     solid = field.sight.solid.copy()
     low, high = ((260.0 + CELL * k - field.sight.origin[0]) / field.sight.origin[3] for k in (0, cells))
     solid[round(low) : round(high)] = 0xFFFFFFFF
-    # A door that a player opens is not in the field without the doors, and a round passes it.
     walled = replace(
         field,
         floors=floors,
         free=free,
         materials=codes,
         sight=replace(field.sight, solid=solid),
-        passage=replace(field, materials=codes) if door else None,
+        rounds=None,
     )
     env, step = _held_fire(level, source, walled, [place], monkeypatch)
     lost = []
@@ -370,7 +369,7 @@ def test_a_round_goes_through_a_thin_wall_and_loses_damage(
         if int(np.asarray(env.batch.state["shots_fired"])[0, 0]) == 1:
             lost.append(1e6 - float(np.asarray(env.batch.state["health"])[0, 1]))
     assert lost
-    if material == BRICK and not door:
+    if material == BRICK:
         assert max(lost) == 0.0
         assert float(np.asarray(env.batch.state["suppression"]).max()) == 0.0
         return
@@ -378,7 +377,7 @@ def test_a_round_goes_through_a_thin_wall_and_loses_damage(
     # The line falls from the plateau, so it is a little longer in the wall than the wall is thick.
     way = Surface("char_tex_wood", away / 2, CELL * cells * away / (place[0] - UP[0]))
     rule = {
-        min(health_lost_behind(theater_values.load(), RIFLE, group, away, [] if door else [way]), 100)
+        min(health_lost_behind(theater_values.load(), RIFLE, group, away, [way]), 100)
         for group in bullet_damage.HIT_GROUPS
     }
     hits = {x for x in lost if x > 0.0}

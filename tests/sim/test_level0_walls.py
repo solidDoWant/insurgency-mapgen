@@ -12,7 +12,7 @@ import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.geometry.materials import NAMES
-from mapgen.sim import bullet_damage, bullet_pierce, theater_values, wall_penetration
+from mapgen.sim import bullet_damage, bullet_pierce, roundfield, theater_values, wall_penetration
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import HullField, build_field, pack_fields, walls_on_line
 from mapgen.sim.jaxmotor import idle_intents
@@ -138,6 +138,19 @@ def test_a_wall_that_sight_passes_takes_nothing_off_the_round() -> None:
     # A player clip stops only bodies: the hull field has it and the sight field does not.
     state, _ = _scene((-20.0, -200.0, 0.0, 20.0, 200.0, 200.0), seen=False)
     assert _lost(state) == (100.0, 100.0)
+
+
+def test_only_glass_that_no_round_breaks_takes_damage_on_an_open_line() -> None:
+    shut, _ = _scene(WALL)
+    state, _ = _scene(WALL, seen=False)
+    glass = state._replace(
+        round_materials=state.round_materials | roundfield.CLEAR,
+        round_clear=jnp.ones(CONFIG.batch, jnp.bool_),
+    )
+    assert _lost(state) == (100.0, 100.0)
+    dealt, taken = _lost(glass)
+    assert dealt == _lost(shut)[0]
+    assert 0.0 < taken < 100.0
 
 
 @pytest.mark.parametrize("box", [WALL, (-20.0, -200.0, 0.0, 20.0, 200.0, 200.0)])
