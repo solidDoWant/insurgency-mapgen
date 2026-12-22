@@ -534,7 +534,7 @@ rows:
     implemented_at: [mapgen.sim.weaponlights.siderail_kind]
     engine_check: tests/sim/test_weaponlights.py::test_a_laser_changes_no_shot_and_an_order_without_an_accessory_lights_nothing
     parity_case: none
-    used_by: [level2]
+    used_by: [level1, level2]
     owner: "#4506"
   - id: bot.notices_light
     rule: "A stock bot notices the spot where an enemy's flashlight or laser falls."
