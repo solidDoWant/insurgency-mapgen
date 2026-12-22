@@ -284,6 +284,32 @@ def test_a_bipod_learner_in_the_environment_deploys_and_takes_less_recoil() -> N
     assert rested[down].sum() < 0.6 * free[down].sum()
 
 
+def test_only_a_bot_that_draws_a_bipod_weapon_takes_the_bipod_order() -> None:
+    config = Level0Config(
+        batch=64,
+        episode_seconds=3.0,
+        guns="full",
+        orders=True,
+        order_stage="aim",
+        episode_loadout=True,
+        weapon_draw=True,
+        target_health=True,
+        crouch=True,
+    )
+    state, _ = reset(jax.random.key(0), config)
+    has = np.asarray(state.drawn_recoil_table.has_bipod, bool)
+    assert has.any()
+    assert not has.all()
+    yes, no = jnp.ones(config.batch, jnp.bool_), jnp.zeros(config.batch, jnp.bool_)
+    lying = state.order._replace(bipod=yes, prone=yes, crouch=no, has_move_point=no, has_aim_point=no)
+    now, down = with_order(state, lying), np.zeros(config.batch, bool)
+    for _ in range(25):
+        now = step(now, idle_intents(config.batch)).state
+        down |= np.asarray(now.motors.bipod_stance)[:, 0] >= 0
+    assert down[has].any()
+    assert not down[~has].any()
+
+
 def test_a_learner_without_a_bipod_weapon_has_no_bipod_state() -> None:
     config = Level0Config(batch=2, guns="aim", orders=True)
     state, _ = reset(jax.random.key(1), config)
