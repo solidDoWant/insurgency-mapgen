@@ -1362,6 +1362,8 @@ class Level2Env:
                 cache_reach=jnp.asarray(cache_reach(self.sim_map, explosive_tables, self.explosives.enabled())),
                 area_ids=jnp.asarray(sorted(a.id for a in self.sim_map.areas), jnp.int32),
             )
+        # From which area a throw lands in which other one; None: without explosives.
+        self._throw_matrix = None if explosive_tables is None else explosive_tables.throw
         return explosive_tables
 
     def _start_kit_reports(self) -> None:
@@ -1674,6 +1676,8 @@ class Level2Env:
                 features=self.explosives,
                 policy_throws=True,
                 charge_hold=True,
+                uncooked=[False] * self.config.attackers + [self.config.stock_defenders] * self.config.defenders,
+                bots_flee=self.config.stock_defenders,
                 launcher_spread=INTERIM_LAUNCHER_SPREAD if self.explosives.launcher else None,
                 game_settings=self.settings,
             ),
@@ -1760,7 +1764,7 @@ class Level2Env:
         )
         stock_targets: list[int] = []
         if self.config.stock_defenders:
-            stock = stock_tables(sim)
+            stock = stock_tables(sim, self._throw_matrix)
             scripted = JaxTeam(stock_defenders(stock), stock_state, stock_params(self.config.stock_settings))
             # Without a walk to it a bot stands where it is and keeps the goal it cannot reach.
             stock_targets = named_areas(stock)

@@ -12,6 +12,7 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import C4, FRAG, KINDS, LAUNCHER, SMOKE, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
@@ -171,6 +172,23 @@ def test_one_utility_order_makes_each_member_throw_once_at_the_area() -> None:
     assert (np.asarray(env.batch.hook_state[1]["command_state"]) > 0).sum() == thrown.sum()
 
 
+def test_a_grenade_that_is_not_cooked_lies_there_for_the_rest_of_its_fuse() -> None:
+    env = _env(ExplosiveFeatures(frag=True), kit=(("frag", 1),))
+    hook = env.batch.hooks[1]
+    assert isinstance(hook, JaxExplosives)
+    hook.uncooked = (True, False, False) * 2
+    env.set_orders(_utility_orders(env, FRAG_ORDER, _reachable_area(env)))
+    env.tick()
+    own = env.batch.hook_state[1]
+    throws = slice(hook._static_slots, hook._static_slots + 3)
+    release = np.asarray(own["land_release"])[0, throws]
+    lies = np.asarray(own["blast_tick"])[0, throws] - release - np.asarray(own["land_air"])[0, throws] / TICK
+    # The cook of the other two ends with the flight.
+    assert release[0] < release[1] == release[2]
+    assert lies[0] > 20
+    assert (np.abs(lies[1:]) <= 1.0).all()
+
+
 def test_a_launcher_order_in_a_stage_with_launchers_fires_a_round_that_flies() -> None:
     env = _env(ExplosiveFeatures(frag=True, smoke=True, launcher=True), kit=(("launcher", 1),))
     without_resupply(env)
@@ -210,3 +228,45 @@ def test_an_order_for_a_charge_lays_it_and_sets_it_off_once_the_bot_is_out_of_it
     own["charge_at"][:, 0] = np.asarray(env.batch.positions)[:, 0] + np.asarray([5000.0, 0.0, 0.0])
     _play_a_decision(env)
     assert np.asarray(env.batch.hook_state[1]["charge_state"])[:, :3].tolist() == [[SET_OFF, LYING, LYING]] * 2
+
+
+def test_a_stock_team_learns_where_a_thrown_grenade_lies_until_it_goes_off() -> None:
+    config = replace(_config(ExplosiveFeatures(frag=True), (("frag", 1),)), stock_defenders=True)
+    env = Level2Env(_sim(), config, 4, explosive_tables=_tables())
+    # A cooked grenade goes off as it lands.
+    hook = env.batch.hooks[1]
+    assert isinstance(hook, JaxExplosives)
+    hook.uncooked = (True,) * 6
+    area = _reachable_area(env)
+    env.set_orders(_utility_orders(env, FRAG_ORDER, area))
+    lies = []
+    for _ in range(80):
+        env.tick()
+        lies.append(np.asarray(env.batch.state["danger_at"])[0, :3])
+    there = ~np.isnan(np.stack(lies)[:, :, 0])
+    # Each of the three attackers' grenades lies there for some ticks, and none is left at the end.
+    assert there.any(axis=0).all()
+    assert not there[-1].any()
+    # Two lie in the asked area. The third thrower has a teammate in the line of the throw: it lies at their feet.
+    centre = np.asarray(next(a.center for a in env.sim_map.areas if a.id == area)[:2])
+    places = np.nanmedian(np.stack(lies)[..., :2], axis=0)
+    short = np.linalg.norm(places - centre, axis=-1) > 1.0
+    assert short.tolist() == [True, False, False]
+    assert np.linalg.norm(places[0] - np.asarray(env.batch.positions)[0, 2, :2]) < 40.0
+
+
+def test_a_stock_team_learns_where_a_dying_thrower_drops_its_grenade() -> None:
+    features = ExplosiveFeatures(frag=True, fuse_timing=True)
+    config = replace(_config(features, (("frag", 1),)), stock_defenders=True)
+    env = Level2Env(_sim(), config, 4, explosive_tables=_tables())
+    env.set_orders(_utility_orders(env, FRAG_ORDER, _reachable_area(env)))
+    for _ in range(5):
+        env.tick()
+    # Still in the hand.
+    assert np.isnan(np.asarray(env.batch.state["danger_at"])[0, :3]).all()
+    fell = np.asarray(env.batch.state["positions"])[0, 0]
+    alive = np.array(env.batch.state["alive"])
+    alive[0, 0] = False
+    env.batch.state["alive"] = jnp.asarray(alive)
+    env.tick()
+    np.testing.assert_allclose(np.asarray(env.batch.state["danger_at"])[0, 0, :2], fell[:2], atol=30.0)

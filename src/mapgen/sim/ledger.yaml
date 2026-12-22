@@ -1686,8 +1686,8 @@ rows:
     owner: "#4377"
   - id: stock_bot.chase
     rule: "A stock bot that lost its enemy goes to where it last knew them."
-    source: model_choice
-    value: "3 s after it lost sight. The game waits a few seconds; the 3 is our choice."
+    source: engine
+    value: "5 s after it lost sight, at the difficulties 0 and 1 (3 s at 2 and 2 s at 3; static read of `CINSBotCombat::OnStart` and `UpdateInternalInfo`). The exam and the training play difficulty 1."
     implemented_at: [mapgen.sim.jaxstock.CHASE_AFTER]
     engine_check: none
     parity_case: none
@@ -1695,36 +1695,45 @@ rows:
     owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4377"
   - id: stock_bot.lost_target_fire
     rule: "A stock bot goes on firing at the place where it lost its target."
-    source: not_modelled
-    value: "The bot stops when it loses sight. In the game (`ins_bot_suppressing_fire_duration`, `ins_bot_suppress_visible_requirement`) it fires until 2 s after, if it saw the target for 1 s (our servers: 5 s and 0.25 s)."
-    implemented_at: []
+    source: engine
+    value: "Static read of `CINSBotCombat::Update`, `CINSNextBot::ShouldSuppressThreat` and `CINSBotSuppressTarget`. A bot with an SMG, an LMG or a rifle of the class `rifle_automatic_fire` begins within 2 s after the loss, if it knew the target for 1 s and saw it for 1 s in all (game and our servers: `ins_bot_suppressing_fire_duration` 2, 5 and `ins_bot_suppress_visible_requirement` 1, 0.25). In the first 3 s the place must be beyond the hip-fire range of the gun: 300, 200 and 480 units. With less than a fifth of its magazine left it begins at any time in the fight. It stands still and fires for 3 to 6 s, until an enemy is in sight for more than 1 s or the gun is nearly empty. Its aim swings 32 units to the side (3.5 radians a second) and 16 units up (0.75), with 5 units of noise, and it fires while it points within 15 units of there. The game keeps the last known position; whether that is at the feet or the middle of the body was not read, and the simulator aims level. A bot with its rocket launcher in its hands, or putting it away, does not fire at such a place: this is our reading of how the two rules meet, not looked up in the library and not checked in the engine. Fire at the weapon cache is not played. Not measured in the engine."
+    implemented_at: [mapgen.sim.jaxstock.SUPPRESS_SECONDS]
     engine_check: none
     parity_case: none
     used_by: [level2]
-    owner: "#4377: to be built"
+    owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4377"
   - id: stock_bot.grenades
-    rule: "A stock bot throws a grenade at a lost target, at a contested point or at a point in a counterattack."
-    source: not_modelled
-    value: "No stock bot throws. In the game `CINSBotThrowGrenade::CanIThrowGrenade` allows a throw up to `ins_bot_max_grenade_range`, thought of each `ins_bot_grenade_think_time`."
-    implemented_at: []
+    rule: "A stock bot throws a grenade at a place where its team lost an enemy, and smoke at the point in a counterattack."
+    source: engine
+    value: "Static read of `CINSBotCombat::Update`, `CINSBotTacticalMonitor::Update`, `CINSBotThrowGrenade` and `CINSNextBotManager`. A bot that lost its enemy 3 to 5 s ago names the place to its team for 10 s, with a radius of 100 units, for a frag, a flash or fire. In a counterattack the areas of the point are named every 40 s with a radius of 250 units, for smoke alone. No place is named within twice the radius of another. Every bot that saw no enemy for 3 s looks once a second. It throws when the place is within 900 units (`ins_bot_max_grenade_range`, the same on our servers) plus the radius, no living teammate is within the radius plus 32 units and the throw reaches. One bot throws at each place, and none again within 3 s. It presses the button for 0.85 s, so the grenade leaves uncooked and lies there for the rest of its fuse. It stands still for the throw (2.2 s here; the game's bot goes on when the grenade has left). The simulator throws at the middle of the nav area, the game at the last known position. On a whole map the simulator can aim a throw only at the areas of the objectives, because a table of every pair of areas takes gigabytes: at an enemy lost elsewhere no stock bot throws. Which grenade a bot takes when it holds more than one kind is a choice (frag, molotov, incendiary, flash). Not played: a bot that patrols names what it sees far away, a bot that dies names a place, and the throw at a cache. A throw stops the fire at a lost enemy's place (`stock_bot.lost_target_fire`), as in the library, where the action of the throw suspends the fight; in the game that fire goes on after the throw if its time is not over, here it ends. A rocket that is due during a throw is not fired, and the bot waits for its next try. A bot whose magazine is almost empty can leave for cover while its throw is under way; in the game the throw ends first. How often the game's bots throw was not measured."
+    implemented_at: [mapgen.sim.jaxstock.NAME_AFTER]
     engine_check: none
     parity_case: none
     used_by: [level2]
-    owner: "#4377: to be built"
+    owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4377"
   - id: stock_bot.grenade_flight
     rule: "A stock bot runs to cover from a live grenade or C4 that it sees within its damage radius."
-    source: not_modelled
-    value: "No simulated bot runs. In the game (`CINSBotTacticalMonitor::OnSight`, a static read, not measured) a bot that catches sight of a detonator with damage above 0, nearer than its damage radius, runs to cover for up to 15 s. The detonator must be in its view cone. The test comes once each time it comes into view (`IVision::UpdateKnownEntities`), after the bot's time to recognize it, so a bot that walks up to a C4 it already sees does not run. No team is tested. Thrown grenades and thrown C4 enter the list that its sight reads. Not read: a planted C4, and what `ins_bot_grenade_hearing_range` does."
-    implemented_at: []
+    source: engine
+    value: "Static read of `CINSBotTacticalMonitor::OnSight`, `IVision::UpdateKnownEntities`, `CINSBotRetreatToCover` and `CINSNextBotManager`; not measured in the engine. A bot that catches sight of a detonator with damage above 0, nearer than its damage radius, runs to cover for up to 15 s and does not fight on the way. The detonator must be in its view cone (`sight.enemy_fov`). The test comes once each time it comes into view, after the bot's time to recognize it, so a bot that walks up to a C4 it already sees does not run. No team is tested. The cover is that of `stock_bot.cover`; without a known enemy the nearest spot will do. So the bot runs from an uncooked grenade and from a C4, and has no time to run from a cooked one, which goes off as it lands. Differences: the simulator starts when the grenade has touched the ground, while the game's bot can see it in the air; the line to it is that of the nav areas; it reads thrown grenades, charges and fire bombs, not rockets; without a spot near an objective the simulated bot does not run. The run comes before a throw, a rocket, a fight with the knife and the fire at a lost enemy's place. That it also interrupts a throw under way is a reading of how the engine's bot actions work, not read in the library. Not read: a planted C4, and what `ins_bot_grenade_hearing_range` does."
+    implemented_at: [mapgen.sim.jaxstock.FLEE_WITHIN]
     engine_check: none
     parity_case: none
     used_by: [level2]
-    owner: "#4377: to be built"
+    owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4377"
 
   - id: stock_bot.cover
-    rule: "A stock bot goes to cover with little ammunition, when it is hurt and under fire, and to reload."
+    rule: "A fighting stock bot with an almost empty magazine runs to cover and reloads there."
+    source: engine
+    value: "Static read of `CINSBotAttack::Update`, `CINSBotCombat::Update`, `CINSBotRetreatToCover` and `CINSNextBot::UpdateCover`, `GetHidingCover`. With less than 10% of the magazine left the bot leaves the fight. Cover is the nearest of the 20 nearest nav hiding spots within 2,000 units that is nearer than the enemy and that the enemy cannot see from where the bot last knew them. It sprints there, for at most 15 s, and then reloads. The game measures the 2,000 units along the path and traces a line from the spot; the simulator takes the straight distance and the visibility of the nav areas. It also knows only the spots near an objective (`mapgen.sim.jaxstock.REACH`). Without such a spot the game's bot moves out of sight first; the simulated one reloads where it stands. Seen in one engine run (12 calm bots with an AKM, 300 units from their enemy): all 12 fired the magazine where they stood, 345 of 361 rounds, and then went to cover and reloaded. Which spot they chose, and the 15 s, were not compared."
+    implemented_at: [mapgen.sim.jaxstock.LOW_ROUNDS]
+    engine_check: none
+    parity_case: none
+    used_by: [level2]
+    owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4377"
+  - id: stock_bot.retreat
+    rule: "A stock bot retreats when it is hurt and under fire, on fire or afraid."
     source: not_modelled
-    value: "The bot fights where it stands and reloads there. In the game the search goes up to `ins_bot_retreat_to_cover_range` (256 units, our servers 512)."
+    value: "The bot fights where it stands. In the game the bot's body decides (`Retreating to Cover BC Scared`), and the search for cover goes up to `ins_bot_retreat_to_cover_range` (256 units, our servers 512)."
     implemented_at: []
     engine_check: none
     parity_case: none
@@ -1931,7 +1940,7 @@ rows:
   - id: c4.seen
     rule: "A bot of either team sees a charge that lies in its view, and a teammate calls it out."
     source: model_choice
-    value: "level 1, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash, darkness by row `sight.darkness`). Distance does not count, as for a grenade. The age stays 0 and the row does not name the owner, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. A scripted bot flees neither a grenade nor a charge. The game's own bots do: one that catches sight of a grenade or a charge within its damage radius runs to cover for at most 15 s (static read of `CINSBotTacticalMonitor::OnSight`). That is not played here yet."
+    value: "level 1, with `live_grenades`: a seen row of kind `c4`, by the sight test of a lying grenade (walls on the line from the eye, field of view, smoke, flash, darkness by row `sight.darkness`). Distance does not count, as for a grenade. The age stays 0 and the row does not name the owner, because a player can tell neither. The landing is heard like that of a grenade. Level 0 has no rows for grenades or charges: level 1 orders it away. A scripted bot flees neither a grenade nor a charge. A stock bot does (row `stock_bot.grenade_flight`)."
     implemented_at: [mapgen.sim.level1env.Level1Env.charges_seen]
     engine_check: none
     parity_case: none

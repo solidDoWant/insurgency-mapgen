@@ -95,6 +95,7 @@ from mapgen.sim.jaxmotor import (
     command,
     idle_intents,
     lagged_point,
+    look_at,
     low_stance,
     motor_state,
     motor_step,
@@ -104,6 +105,7 @@ from mapgen.sim.jaxmotor import (
     with_jump,
     with_stamina,
 )
+from mapgen.sim.jaxstock import SUPPRESS_WIDE
 from mapgen.sim.jumplinks import RUN_BACK, TAKE_OFF_ROOM, JumpEdge
 from mapgen.sim.keepapart import push_of, pushed
 from mapgen.sim.level0env import (
@@ -985,10 +987,11 @@ class Level0Hook:
         driven[:, players] = True
         batch.state["motor_driven"] = driven
         batch.state["fire_hold"] = np.zeros(batch.alive.shape, bool)
-        # The bots whose level 0 pulls the trigger: a learner's gun fires when it says so, whatever the bot sees. A
-        # scripted bot fires at an enemy it has seen for its reaction time.
-        # Without a learner there is no such entry, and the fight then works out no line of fire that nothing reads.
-        if len(learners):
+        # The bots that pull the trigger themselves: a learner's gun fires when its level 0 says so, whatever the bot
+        # sees. A scripted bot fires at an enemy it has seen for its reaction time, or at a place it was told.
+        # Without a learner and a bot of the game there is no such entry, and the fight then works out no line of fire
+        # that nothing reads.
+        if len(learners) or self.policies._stock_teams:
             triggers = np.zeros(batch.alive.shape, bool)
             triggers[:, learners] = True
             batch.state["own_trigger"] = triggers
@@ -1418,6 +1421,12 @@ class Level0Hook:
         if moved.bipod_ready_at is not None:
             lowered = lowered | (moved.bipod_ready_at > now + jnp.float32(TICK))
         hold = jnp.zeros(core["alive"].shape, jnp.bool_).at[p].set(~intents.fire | lowered | (climb_link >= 0))
+        # A scripted bot that fires at a place has no enemy there: it pulls the trigger itself, once it points there.
+        pulls = {}
+        if "own_trigger" in core:
+            told = ~jnp.isnan(self._fire_places(rest, core["alive"].shape[0])[p, 0])
+            at_place = live & told & intents.fire & self._points_there(moved, intents)
+            pulls = {"own_trigger": core["own_trigger"].at[p[count:]].set(at_place[count:])}
         shot, head = jax.vmap(leaned_points)(moved)
         head_from = positions.at[p].set(head)
         view = core["view"].at[p].set(jnp.stack([moved.yaw, moved.pitch], axis=-1))
@@ -1427,6 +1436,7 @@ class Level0Hook:
             "climbing": core["climbing"].at[p].set(climb_link >= 0),
             "shot_from": positions.at[p].set(shot),
             "fire_hold": hold,
+            **pulls,
             "view": view,
             "kick_ahead": ahead,
             "body_yaw": core["body_yaw"].at[p].set(body_yaw(moved)),
@@ -1655,7 +1665,7 @@ class Level0Hook:
             prone=None if intents.prone is None else intents.prone & ~near,
         )
 
-    def _route_intents(self, batch: JaxBatch, core: State, own: State, sight: Any, tick: Any) -> IntentArrays:  # noqa: PLR0915
+    def _route_intents(self, batch: JaxBatch, core: State, own: State, sight: Any, tick: Any) -> IntentArrays:
         """The scripted bots' intents this tick (the scripted level 0's order): go to the next area of the walk
         their policy chose (or of the route the host set, `JaxBatch.set_route`), read from the area they stand in,
         and to the goal once there. The stance and the aimed agent are the policy's orders (`TeamOrders`, in the
@@ -1685,8 +1695,6 @@ class Level0Hook:
         stance, aimed = jnp.zeros(agents, jnp.int32), jnp.full(agents, -1, jnp.int32)
         fires = jnp.zeros(agents, jnp.bool_)
         errors = jnp.zeros((agents, 3), jnp.float32)
-        looks = jnp.zeros((agents, 4), jnp.float32)
-        own_rule = jnp.zeros(agents, jnp.bool_)
         for team in self.scripted_teams:
             players = jnp.asarray(self.policies._players[team])
             stance = stance.at[players].set(own[f"stance.{team}"].astype(jnp.int32))
@@ -1695,9 +1703,6 @@ class Level0Hook:
             if f"aim_error.{team}" in own:
                 given = jnp.concatenate([jnp.ones((players.shape[0], 1)), own[f"aim_error.{team}"]], axis=1)
                 errors = errors.at[players].set(given)
-            if f"look.{team}" in own:
-                looks = looks.at[players].set(own[f"look.{team}"])
-                own_rule = own_rule.at[players].set(True)
         first_seen = jnp.where(seen.any(axis=-1), jnp.argmax(seen, axis=-1), -1)
         fast = batch.hurries(core)[s] if "hurry_over" in core else jnp.bool_(False)
         idles = idle_intents(s.shape[0])
@@ -1722,31 +1727,17 @@ class Level0Hook:
             foot = self._ladder_aims[jnp.argmax(rows, axis=-1)]
             takes = rows.any(axis=-1)
             idles = idles._replace(has_move_point=takes, move_point=jnp.where(takes[:, None], foot, 0.0))
-        # Its own rule of this kind, which its policy orders, comes in the next lines for a bot of the game.
-        turned = (core["turn_until"] >= tick) & ~own_rule
-        eyes = core["turn_point"][s] + jnp.asarray([0.0, 0.0, STAND_EYE_HEIGHT], jnp.float32)
-        idles = idles._replace(
-            has_aim_point=idles.has_aim_point | turned[s],
-            aim_point=jnp.where(turned[s][:, None], eyes, idles.aim_point),
-        )
-        # A stock bot's own rule says where it looks; the view memory is for the others.
-        turns = looks[s, 0] > 0.0
-        errors = jnp.where((looks[:, 0] > 0.0)[:, None], errors.at[:, 1:].set(0.0), errors)
-        idles = idles._replace(
-            has_aim_point=turns | idles.has_aim_point,
-            aim_point=jnp.where(
-                turns[:, None], looks[s, 1:] + jnp.asarray([0.0, 0.0, STAND_EYE_HEIGHT], jnp.float32), idles.aim_point
-            ),
-        )
+        idles, looks_there, placed = self._places_to_look(core, own, idles, tick)
         intents = idles._replace(
             speed=jnp.where(fast, SPRINT_SPEED, idles.speed),
             # No area is -1, which as an index would read the last row.
             move_to=jnp.where(area >= 0, self.policies._ids[jnp.maximum(area, 0)], -1).astype(jnp.int32),
             crouch=stance[s] == STANCES.index("crouch"),
             prone=stance[s] == STANCES.index("prone"),
-            aim_at=jnp.where(aimed[s] >= 0, aimed[s], first_seen).astype(jnp.int32),
-            fire=fires[s],
-            aim_error=errors[s],
+            aim_at=jnp.where(placed, -1, jnp.where(aimed[s] >= 0, aimed[s], first_seen)).astype(jnp.int32),
+            fire=fires[s] | placed,
+            # A look at a place has no error.
+            aim_error=errors[s].at[:, 1:].set(jnp.where(looks_there[:, None], 0.0, errors[s, 1:])),
         )
         if "plant_request" not in core:
             return intents
@@ -1754,6 +1745,40 @@ class Level0Hook:
         asks = {"plant": core["plant_request"][s], "take_back": core["take_back_request"][s]}
         intents = jax.vmap(with_charge)(intents._replace(**asks), self._charge_places(batch, core, s))
         return intents._replace(plant=None, take_back=None)
+
+    def _fire_places(self, own: State, agents: int) -> Any:
+        """A x 3: the place each bot fires at with no enemy there, by the order of its policy, NaN for none."""
+        places = jnp.full((agents, 3), jnp.nan, jnp.float32)
+        for team in self.scripted_teams:
+            if f"suppress_at.{team}" in own:
+                places = places.at[jnp.asarray(self.policies._players[team])].set(own[f"suppress_at.{team}"])
+        return places
+
+    def _places_to_look(self, core: State, own: State, idles: IntentArrays, tick: Any) -> tuple[IntentArrays, Any, Any]:
+        """The scripted bots' `idles` with the place each one turns to while it aims at nobody, which bots turn there by
+        the order of their policy, and which ones fire at a place. A bot of the game follows its own rule, which its
+        policy orders; `core` holds the place of any other (`turn_point`)."""
+        s, agents = self._players[self._learners :], core["alive"].shape[0]
+        looks, places = jnp.zeros((agents, 4), jnp.float32), self._fire_places(own, agents)
+        own_rule = jnp.zeros(agents, jnp.bool_)
+        for team in self.scripted_teams:
+            players = jnp.asarray(self.policies._players[team])
+            if f"look.{team}" in own:
+                looks = looks.at[players].set(own[f"look.{team}"])
+                own_rule = own_rule.at[players].set(True)
+        up = jnp.asarray([0.0, 0.0, STAND_EYE_HEIGHT], jnp.float32)
+        turned = ((core["turn_until"] >= tick) & ~own_rule)[s]
+        turns, placed = looks[s, 0] > 0.0, ~jnp.isnan(places[s, 0])
+        point = jnp.select(
+            [placed[:, None], turns[:, None], turned[:, None]],
+            [places[s], looks[s, 1:] + up, core["turn_point"][s] + up],
+            idles.aim_point,
+        )
+        return (
+            idles._replace(has_aim_point=idles.has_aim_point | turned | turns | placed, aim_point=point),
+            turns,
+            placed,
+        )
 
     @staticmethod
     def _charge_places(batch: JaxBatch, core: State, players: Any) -> ChargePlaces:
@@ -2180,6 +2205,18 @@ class Level0Hook:
         pushes = push_of(at, positions, self._stock_mates & present)
         speed = jnp.where(jnp.isnan(intents.speed), RUN_SPEED, intents.speed)
         return pushed(intents, at, walk_to, has_walk, jnp.where((live & ~climbs)[:, None], pushes, 0.0), speed, TICK)
+
+    @staticmethod
+    def _points_there(moved: MotorState, intents: IntentArrays) -> Any:
+        """P: whether each bot was told a place to aim at (and no player) and its view is within `SUPPRESS_WIDE` units
+        of the line it should aim along there, its given error (yaw and pitch, degrees) included."""
+        yaw, pitch = jax.vmap(look_at)(moved.position, intents.aim_point)
+        line = jnp.stack([yaw, pitch], axis=-1)
+        if intents.aim_error is not None:
+            line = line + jnp.where(intents.aim_error[:, :1] > 0, intents.aim_error[:, 1:], 0.0)
+        off = (jnp.stack([moved.yaw, moved.pitch], axis=-1) - line + 180.0) % 360.0 - 180.0
+        wide = jnp.radians(jnp.linalg.norm(off, axis=-1)) * jnp.linalg.norm(intents.aim_point - moved.position, axis=-1)
+        return intents.has_aim_point & (intents.aim_at < 0) & (wide <= SUPPRESS_WIDE)
 
     def _taught(self, intents: IntentArrays) -> IntentArrays:
         """Level 0's intents with what its switches leave out taken out, as its own environment does: no lean

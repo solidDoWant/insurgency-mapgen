@@ -12,9 +12,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level2exam, level2stage
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import explosives, level2env, level2exam, level2stage
 from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.explosive_use import FRAG, ExplosiveFeatures
+from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules
+from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxscripted import defend_tables
 from mapgen.sim.jaxstock import GUARD, StockState, named_areas, stock_params, stock_tables
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, draw_defenders
@@ -247,3 +251,45 @@ def test_how_many_defenders_a_round_plays_does_not_depend_on_the_rounds_beside_i
     many = draw_defenders(config, 1)
     assert many is not None
     assert draw_defenders(replace(config, rounds=2), 1) == many[:2]
+
+
+def test_a_stock_defender_throws_at_the_place_where_it_lost_an_enemy(monkeypatch: pytest.MonkeyPatch) -> None:
+    features = replace(LEVEL2_STAGES[1].features, explosives=ExplosiveFeatures(frag=True, smoke=True))
+    config = Level2Config(
+        stage=CurriculumStage("test", features),
+        attackers=4,
+        defenders=4,
+        rounds=8,
+        kit=(("frag", 1),),
+        stock_defenders=True,
+    )
+    tables = explosives.build_tables(_sim(), CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
+    given: list[Any] = []
+    build = level2env.stock_tables
+    monkeypatch.setattr(level2env, "stock_tables", lambda sim, throw=None: given.append(throw) or build(sim, throw))
+    env = Level2Env(_sim(), config, SEED, explosive_tables=tables)
+    assert given[0] is tables.throw  # a bot throws only where its throw lands
+    hook = next(i for i, h in enumerate(env.batch.hooks) if isinstance(h, JaxExplosives))
+    attacks = np.arange(8) < 4
+    thrown = np.zeros(8, np.int64)
+    held = np.asarray(env.batch.hook_state[hook]["count"])[..., FRAG]
+    for tick in range(100):
+        if tick == 10:
+            # From now on the attackers stand in a cloud of smoke, which no stock bot sees into.
+            state = env.batch.state
+            centre = next(a.center for a in env.sim_map.areas if a.id == 5)
+            clouds, until = np.array(state["smoke_center"]), np.array(state["smoke_until"])
+            clouds[:, 0], until[:, 0] = centre, tick + 150
+            state["smoke_center"], state["smoke_until"] = jnp.asarray(clouds), jnp.asarray(until)
+        if tick >= 10:
+            env.batch.place(np.tile(attacks, (8, 1)), np.full((8, 8), 5))
+        # Nobody dies: the attackers would kill the defenders before anyone is out of sight for long enough.
+        env.batch.state["health"] = jnp.full((8, 8), 1e6, jnp.float32)
+        env.tick()
+        left = np.asarray(env.batch.hook_state[hook]["count"])[..., FRAG]
+        thrown += (left < held).sum(axis=0)
+        assert tick > 10 or thrown.sum() == 0
+        held = left
+    # The attackers have no order to throw, so only the stock bots' own rule throws.
+    assert thrown[attacks].sum() == 0
+    assert thrown[~attacks].sum() > 0

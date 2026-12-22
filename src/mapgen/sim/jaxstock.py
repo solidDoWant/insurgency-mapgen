@@ -58,7 +58,7 @@ import numpy as np
 from mapgen.model.nav import HidingSpotFlag
 from mapgen.sim import bullet_damage, bullet_hits, live_classes
 from mapgen.sim.climbs import stock_bot_policy
-from mapgen.sim.explosive_use import LAUNCHER
+from mapgen.sim.explosive_use import FIRE, FLASH, FRAG, INCENDIARY, LAUNCHER, SMOKE
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.jaxbatch import STAND_EYE_HEIGHT, JaxPolicies, JaxTeam, bodies_beside_lines
 from mapgen.sim.jaxguns import BODY_RADIUS, DRAW_SECONDS
@@ -91,8 +91,55 @@ HURRY_CHASE: Final = 2600.0
 REACH: Final = 4000.0
 # Seconds without news after which a bot forgets an enemy.
 FORGET: Final = 30.0
-# Seconds after a bot lost sight of its enemy at which it goes after them. The game waits "a few seconds".
-CHASE_AFTER: Final = 3.0
+# Seconds after a bot lost sight of its enemy at which it goes after them, at the difficulties 0 and 1 (3 s at 2 and
+# 2 s at 3; `CINSBotCombat::OnStart`).
+CHASE_AFTER: Final = 5.0
+# Seconds without sight of its enemy after which a bot counts as calm.
+CALM: Final = 3.0
+# With less than this share of its magazine left a bot leaves the fight to reload (`CINSBotAttack::Update`).
+LOW_ROUNDS: Final = 0.1
+# A bot that lost an enemy fires at the place where it last saw them for a time drawn from `SUPPRESS_SECONDS`, unless it
+# sees an enemy for longer than `SUPPRESS_BREAK` (`CINSBotCombat::Update`, `CINSNextBot::ShouldSuppressThreat`,
+# `CINSBotSuppressTarget`). It knew the enemy for `SUPPRESS_KNOWN` before that. In the first `CALM` seconds it does so
+# only beyond the hip-fire range of its gun. Its aim swings around the place: units and radians a second to the side and
+# up, and `SWING_NOISE` units at random. It fires while it points within `SUPPRESS_WIDE` units of there.
+SUPPRESS_SECONDS: Final = (3.0, 6.0)
+SUPPRESS_BREAK: Final = 1.0
+SUPPRESS_KNOWN: Final = 1.0
+SUPPRESS_WIDE: Final = 15.0
+LAST_ROUNDS: Final = 0.2
+SWING: Final = ((32.0, 3.5), (16.0, 0.75))
+SWING_NOISE: Final = 5.0
+# Grenades (`CINSBotCombat::Update`, `CINSBotTacticalMonitor::Update`, `CINSBotThrowGrenade`). A bot that lost its enemy
+# this many seconds ago names the place to its whole team. The name lasts `NAMED_FOR` seconds and covers `NAMED_RADIUS`
+# units. In a counterattack the areas of the point are named every `POINT_FOR` seconds, for smoke alone.
+NAME_AFTER: Final = 3.0
+NAMED_FOR: Final = 10.0
+NAMED_RADIUS: Final = 100.0
+POINT_FOR: Final = 40.0
+POINT_RADIUS: Final = 250.0
+# A bot looks once a second for a named place to throw at, unless it saw its enemy in the last `CALM` seconds. The place
+# is at most this far away plus its radius, and no living teammate is within its radius and `MATE_MARGIN` units.
+THINK_EVERY: Final = 1.0
+THROW_RANGE: Final = 900.0
+MATE_MARGIN: Final = 32.0
+# After it began a throw a bot begins no other for this long. It stands still and holds its fire until the grenade
+# left: the longest time from the press to the release (`mapgen.sim.grenadeenv.RELEASES`). It presses the button for
+# 0.85 s, so it never cooks a grenade.
+THROW_AGAIN: Final = 3.0
+THROW_SECONDS: Final = 2.2
+# With less than `LOW_ROUNDS` of its magazine left a fighting bot goes to reload in cover, for at most `COVER_FOR` s
+# (`CINSBotAttack::Update`, `CINSBotCombat::Update`, `CINSBotRetreatToCover`). Cover is the nearest of its `COVER_TRIES`
+# nearest nav hiding spots within `COVER_SEARCH` units that is nearer than the enemy and out of the enemy's sight
+# (`CINSNextBot::UpdateCover`, `GetHidingCover`).
+COVER_FOR: Final = 15.0
+COVER_SEARCH: Final = 2000.0
+COVER_TRIES: Final = 20
+# A bot runs from a grenade or a charge on the ground that comes into its view nearer than this share of its damage
+# radius (`CINSBotTacticalMonitor::OnSight`, `IVision::UpdateKnownEntities`), to cover, for up to `COVER_FOR`.
+FLEE_WITHIN: Final = 1.0
+# The kinds a bot throws at a place where it lost an enemy. Which one it takes when it holds more is a choice.
+LOST_KINDS: Final = (FRAG, FIRE, INCENDIARY, FLASH)
 # How long the voice line of a first sighting takes. The length of the lines is not read; this is a choice.
 VOICE_SECONDS: Final = 1.5
 # Units within which a bot that is hit knows who shot it.
@@ -228,6 +275,8 @@ class StockSettings(NamedTuple):
     share_unseen: Any  # units: any other teammate does
     silenced: Any  # the part of a gun's hearing radius that a silencer leaves
     death_radius: Any  # units within which it notices a teammate die unseen
+    suppress_seen: Any  # seconds it must have seen an enemy in all to fire at the place where it lost them
+    suppress_for: Any  # seconds after the loss in which it begins to
 
 
 # The game's default of each setting (server library) and the value of our servers (`mapgen.build.bot_settings`).
@@ -249,6 +298,8 @@ STOCK_SETTINGS: Final[dict[str, tuple[float, float]]] = {
     "share_unseen": (1300.0, 975.0),
     "silenced": (0.35, 0.65),
     "death_radius": (100.0, 200.0),
+    "suppress_seen": (1.0, 0.25),
+    "suppress_for": (2.0, 5.0),
 }
 # The game's name of each setting. `share_unseen` is 0.65 times the same setting as `share_seen`.
 STOCK_CVARS: Final[dict[str, str]] = {
@@ -268,6 +319,8 @@ STOCK_CVARS: Final[dict[str, str]] = {
     "share_seen": "ins_bot_enemy_seen_notify_distance",
     "share_unseen": "ins_bot_enemy_seen_notify_distance",
     "silenced": "ins_bot_silenced_weapon_sound_reduction",
+    "suppress_seen": "ins_bot_suppress_visible_requirement",
+    "suppress_for": "ins_bot_suppressing_fire_duration",
     "death_radius": "ins_bot_friendly_death_hearing_distance",
 }
 SettingsChoice = Literal["default", "server", "drawn"]
@@ -311,7 +364,9 @@ class StockTables(NamedTuple):
     defenders' spawn areas and the zone's areas (`Places`), the objective's position (S x 3) and its nav-area
     rectangles (S x Z x 4: min x, min y, max x, max y; empty rows have min above max). `reach` (H) is every area within
     `REACH` of an objective that the stage's defender spawn reaches: a bot follows an attacker or a sound there and
-    nowhere else."""
+    nowhere else. `ids` (V) and `centers` (V x 3) are all areas of the map, `cover` (V x K) the areas with a hiding
+    spot near each one, nearest first (-1 padded), `sees` (V x W) the rows of the map's visibility in packed bits,
+    and `throws` (V x W) the areas that a grenade thrown in each one can land in, all in the order of `ids`."""
 
     spots: Places
     holds: Places
@@ -320,6 +375,11 @@ class StockTables(NamedTuple):
     objective: Any
     zone: Any
     reach: Any
+    ids: Any
+    centers: Any
+    cover: Any
+    sees: Any
+    throws: Any
 
     def padded(self, pad: Callable[[Any, Any, Sequence[int]], Any]) -> StockTables:
         """The tables with their places, zone rectangles and reach padded by `pad` (`JaxBatch.padded`): no padded
@@ -333,6 +393,11 @@ class StockTables(NamedTuple):
             self.objective,
             np.concatenate([pad(zone[..., :2], np.inf, (1,)), pad(zone[..., 2:], -np.inf, (1,))], axis=-1),
             pad(self.reach, np.iinfo(np.int32).max, (0,)),
+            pad(self.ids, np.iinfo(np.int32).max, (0,)),
+            pad(self.centers, 0.0, (0,)),
+            pad(self.cover, -1, (0,)),
+            pad(self.sees, 0, (0, 1)),
+            pad(self.throws, 0, (0, 1)),
         )
         padded: StockTables = jax.tree_util.tree_map(jnp.asarray, tables)
         return padded
@@ -382,6 +447,23 @@ class StockState(NamedTuple):
     rocket_since: Any
     rocket_up: Any
     rocket_busy: Any
+    lost_who: Any  # the enemy it saw last, -1 for none
+    lost_at: Any  # P x 3: where that enemy was then
+    known_since: Any  # P x A: when it last came to know of each agent, NaN for an agent it does not know of
+    sees_since: Any  # since when it sees an enemy, NaN while it sees none
+    suppress_until: Any  # when it stops firing at a lost enemy's place, -inf when it does not
+    # 2P: the places the team is to throw at, first each bot's own lost enemy, then areas of the point.
+    named: Any  # the area, -1 for none
+    named_until: Any
+    thrown: Any  # bool: a bot has thrown at it
+    point_at: Any  # scalar: when the areas of the point are named again
+    think_at: Any  # when it looks for a place to throw at again
+    throw_at: Any  # when its last throw began
+    cover: Any  # the area it goes to for a reload, -1 for none
+    cover_until: Any  # when it reloads wherever it is, -inf outside a retreat
+    danger_since: Any  # P x 2A: since when it has each grenade and charge on the ground in view, inf without
+    flee_to: Any  # the area it runs to from one of them, -1 for none
+    flee_until: Any  # when it gives that up, -inf when it does not run
 
 
 def stock_state(players: int, agents: int | None = None) -> StockState:
@@ -427,6 +509,22 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         rocket_since=jnp.full(players, -jnp.inf, jnp.float32),
         rocket_up=jnp.zeros(players, jnp.bool_),
         rocket_busy=jnp.full(players, -jnp.inf, jnp.float32),
+        lost_who=jnp.full(players, -1, jnp.int32),
+        lost_at=jnp.zeros((players, 3), jnp.float32),
+        known_since=jnp.full((players, count), jnp.nan, jnp.float32),
+        sees_since=jnp.full(players, jnp.nan, jnp.float32),
+        suppress_until=jnp.full(players, -jnp.inf, jnp.float32),
+        named=jnp.full(2 * players, -1, jnp.int32),
+        named_until=jnp.full(2 * players, -jnp.inf, jnp.float32),
+        thrown=jnp.zeros(2 * players, jnp.bool_),
+        point_at=jnp.float32(-jnp.inf),
+        think_at=jnp.full(players, -jnp.inf, jnp.float32),
+        throw_at=jnp.full(players, -jnp.inf, jnp.float32),
+        cover=jnp.full(players, -1, jnp.int32),
+        cover_until=jnp.full(players, -jnp.inf, jnp.float32),
+        danger_since=jnp.full((players, 2 * count), jnp.inf, jnp.float32),
+        flee_to=jnp.full(players, -1, jnp.int32),
+        flee_until=jnp.full(players, -jnp.inf, jnp.float32),
     )
 
 
@@ -503,7 +601,34 @@ def _places(weights: Sequence[dict[int, int]]) -> Places:
     return Places(areas, running, total)
 
 
-def stock_tables(sim_map: SimMap) -> StockTables:
+def _cover_tables(sim_map: SimMap, reach: Sequence[int]) -> tuple[Any, Any]:
+    """`StockTables.cover` and `StockTables.sees`: the hiding spots count where a bot can go (`reach`)."""
+    order = np.argsort([a.id for a in sim_map.areas], kind="stable")
+    count = len(order)
+    areas = [sim_map.areas[i] for i in order]
+    centers = np.array([a.center for a in areas], np.float32).reshape(count, 3)
+    near = np.full((count, COVER_TRIES), -1, np.int32)
+    spots = np.array([i for i, a in enumerate(areas) if a.hiding_spots and a.id in set(reach)], np.int64)
+    if len(spots):
+        ids = np.array([areas[i].id for i in spots], np.int32)
+        for i, center in enumerate(centers):
+            far = np.linalg.norm(centers[spots] - center, axis=1)
+            best = np.argsort(far, kind="stable")[:COVER_TRIES]
+            best = best[far[best] <= COVER_SEARCH]
+            near[i, : len(best)] = ids[best]
+    return near, _by_id(sim_map, sim_map.visibility)
+
+
+def _by_id(sim_map: SimMap, packed: Any) -> Any:
+    """A matrix of area pairs in packed bits, with its rows and columns in the order of the area ids."""
+    order = np.argsort([a.id for a in sim_map.areas], kind="stable")
+    count = len(order)
+    rows = np.unpackbits(np.asarray(packed), axis=1, count=count) if count else np.zeros((0, 0), np.uint8)
+    return np.packbits(rows[np.ix_(order, order)], axis=1)
+
+
+def stock_tables(sim_map: SimMap, throw: Any = None) -> StockTables:
+    """The tables of a map. `throw` is the throw matrix of its explosive tables; without one every throw lands."""
     by_id = {a.id: a for a in sim_map.areas}
     zones = [list(st.objective_areas) for st in sim_map.stages]
     # The game picks among the spots of the point's areas, and among the areas when they have none.
@@ -530,6 +655,10 @@ def stock_tables(sim_map: SimMap) -> StockTables:
         objective,
         zone,
         np.array(reach or [-1], np.int32),
+        np.array(sorted(by_id), np.int32),
+        np.array([by_id[a].center for a in sorted(by_id)], np.float32),
+        *_cover_tables(sim_map, reach),
+        _by_id(sim_map, np.full_like(np.asarray(sim_map.visibility), 0xFF) if throw is None else throw),
     )
     built: StockTables = jax.tree_util.tree_map(jnp.asarray, tables)
     return built
@@ -668,6 +797,9 @@ def no_facts(obs: TeamObservations) -> StockFacts:
         lit_time=jnp.full(players, -1.0, jnp.float32),
         lit_user=jnp.full(players, -1, jnp.int32),
         kit_class=jnp.full(players, -1, jnp.int32),
+        gun_suppresses=jnp.full(agents, jnp.nan, jnp.float32),
+        danger_seen=jnp.zeros((players, 2 * agents), jnp.bool_),
+        danger_away=jnp.full((players, 2 * agents), jnp.inf, jnp.float32),
     )
 
 
@@ -1008,6 +1140,211 @@ def _learn(  # noqa: PLR0917 - the pieces of one call
     )
 
 
+class _Lost(NamedTuple):
+    """The fields of `StockState` for the enemy a bot lost."""
+
+    lost_who: Any
+    lost_at: Any
+    known_since: Any
+    sees_since: Any
+    suppress_until: Any
+
+
+def _suppress(  # noqa: PLR0917 - the pieces of one call
+    obs: TeamObservations,
+    facts: StockFacts,
+    state: StockState,
+    settings: StockSettings,
+    know: _Knowledge,
+    fights: Any,
+    threat: Any,
+    busy: Any,
+    key: Any,
+) -> tuple[Any, Any, _Lost]:
+    """The place each bot fires at with no enemy in sight (P x 3, NaN for none) and how many degrees its aim swings off
+    it (P x 2, yaw and pitch)."""
+    now, count = obs.time, obs.alive.shape[0]
+    mine = jnp.arange(count)
+    seen = obs.enemies & facts.agent_alive[None, :] & obs.alive[:, None]
+    sees = seen.any(axis=1)
+    nearest = jnp.where(seen, obs.squared_distance, jnp.inf).argmin(axis=1)
+    who = jnp.where(sees, nearest, state.lost_who).astype(jnp.int32)
+    at = jnp.where(sees[:, None], obs.positions[nearest], state.lost_at)
+    unknown = jnp.isneginf(know.known_at)
+    known_since = jnp.where(unknown, jnp.nan, jnp.where(jnp.isnan(state.known_since), now, state.known_since))
+    sees_since = jnp.where(sees, jnp.where(jnp.isnan(state.sees_since), now, state.sees_since), jnp.nan)
+
+    away = jnp.linalg.norm(at - obs.positions[obs.players], axis=-1)
+    share = jnp.ones(count)
+    if obs.ammo_estimate is not None and obs.magazine_size is not None:
+        share = jnp.round(obs.ammo_estimate) / obs.magazine_size
+    # A bot that is busy with its launcher has no gun in its hands.
+    loaded = (share >= LOW_ROUNDS) & ~busy
+    if obs.reloading is not None:
+        loaded &= ~obs.reloading
+    ago, hip = now - know.last_seen, facts.gun_suppresses[obs.players]
+    wants = fights & ~sees & (who >= 0) & (threat == who) & loaded & ~jnp.isnan(hip)
+    wants &= (now - known_since[mine, who] >= SUPPRESS_KNOWN - _SLACK) & (
+        know.seen_for[mine, who] >= settings.suppress_seen - _SLACK
+    )
+    wants &= (ago >= CALM - _SLACK) | (away >= hip)
+    wants &= (ago < settings.suppress_for - _SLACK) | (share < LAST_ROUNDS)
+    draws = jax.random.uniform(jax.random.fold_in(key, 3), (3, count))
+    going = (now < state.suppress_until - _SLACK) & obs.alive & obs.active & loaded
+    going &= ~(now - sees_since > SUPPRESS_BREAK + _SLACK)
+    until = jnp.where(
+        going, state.suppress_until, jnp.where(wants, now + _between(SUPPRESS_SECONDS, draws[0]), -jnp.inf)
+    )
+    fires = going | wants
+    # While it fires the place stays the one it began with.
+    who = jnp.where(going, state.lost_who, who).astype(jnp.int32)
+    at = jnp.where(going[:, None], state.lost_at, at)
+    (side, turn), (up, nod) = SWING
+    noise = SWING_NOISE * (2.0 * draws[1:] - 1.0)
+    swing = jnp.stack([side * jnp.sin(turn * now) + noise[0], up * jnp.cos(nod * now) + noise[1]], axis=-1)
+    off = jnp.degrees(
+        jnp.arctan(swing / jnp.maximum(jnp.linalg.norm(at - obs.positions[obs.players], axis=-1), 1.0)[:, None])
+    )
+    return (
+        jnp.where(fires[:, None], at, jnp.nan),
+        off,
+        _Lost(who, at, known_since, sees_since, until),
+    )
+
+
+def _row(tables: StockTables, area: Any) -> Any:
+    """The row of each area id in the tables."""
+    return jnp.clip(jnp.searchsorted(tables.ids, area), 0, tables.ids.shape[0] - 1)
+
+
+def _bit(packed: Any, row: Any, column: Any) -> Any:
+    """Whether the packed matrix has the bit of each row and column."""
+    return (packed[row, column >> 3] & (0x80 >> (column & 7)).astype(jnp.uint8)) != 0
+
+
+def _hiding_spot(tables: StockTables, obs: TeamObservations, enemy_at: Any) -> Any:
+    """The cover each bot runs to (P, -1 for none). `enemy_at` (P) is the area each bot last knew its enemy in, -1 for
+    no enemy: then the nearest spot will do."""
+    near = tables.cover[_row(tables, obs.nav_area)]
+    enemy, column = _row(tables, enemy_at), _row(tables, near)
+    away = jnp.linalg.norm(tables.centers[column] - obs.positions[obs.players][:, None], axis=-1)
+    threat = jnp.linalg.norm(tables.centers[enemy] - obs.positions[obs.players], axis=-1)
+    open_to = _bit(tables.sees, enemy[:, None], column)
+    fits = (near >= 0) & ((enemy_at < 0)[:, None] | ((away < threat[:, None]) & ~open_to))
+    return jnp.where(fits.any(axis=1), near[jnp.arange(near.shape[0]), fits.argmax(axis=1)], -1)
+
+
+def _flee(  # noqa: PLR0917 - the pieces of one call
+    tables: StockTables,
+    obs: TeamObservations,
+    facts: StockFacts,
+    state: StockState,
+    settings: StockSettings,
+    enemy_at: Any,
+) -> tuple[Any, Any, Any]:
+    """Which grenades and charges on the ground each bot has in view since when, where it runs to from one of them (P,
+    -1 for nowhere), and until when. It decides once for each time one comes into view."""
+    now, live = obs.time, obs.alive & obs.active
+    since = jnp.where(live[:, None] & facts.danger_seen, jnp.minimum(state.danger_since, now), jnp.inf)
+    before = jnp.where(jnp.isnan(state.time), -jnp.inf, state.time)
+    knows = now - since >= settings.recognise - _SLACK
+    new = knows & ~(before - state.danger_since >= settings.recognise - _SLACK)
+    runs = (new & (facts.danger_away < FLEE_WITHIN)).any(axis=1)
+    going = live & (now < state.flee_until - _SLACK) & (obs.nav_area != state.flee_to)
+    to = jnp.where(runs, _hiding_spot(tables, obs, enemy_at), jnp.where(going, state.flee_to, -1))
+    until = jnp.where(runs, now + COVER_FOR, jnp.where(going, state.flee_until, -jnp.inf))
+    return since, to.astype(jnp.int32), jnp.where(to >= 0, until, -jnp.inf)
+
+
+def _take_cover(
+    tables: StockTables, obs: TeamObservations, state: StockState, fights: Any, enemy_at: Any
+) -> tuple[Any, Any, Any]:
+    """Where each bot goes to reload (P, -1 for nowhere), until when, and who reloads now. `enemy_at` (P) is the area
+    each bot last knew its enemy in."""
+    now = obs.time
+    rounds = jnp.round(obs.ammo_estimate)
+    low = obs.alive & obs.active & (rounds < LOW_ROUNDS * obs.magazine_size) & (obs.magazines > 0)
+    going = low & (state.cover_until > -jnp.inf)
+    starts = low & ~going & fights & ~obs.reloading
+    found = _hiding_spot(tables, obs, enemy_at)
+    cover = jnp.where(starts, found, jnp.where(going, state.cover, -1)).astype(jnp.int32)
+    until = jnp.where(starts, now + COVER_FOR, jnp.where(going, state.cover_until, -jnp.inf))
+    ready = (cover < 0) | (obs.nav_area == cover) | (now >= until - _SLACK)
+    return cover, until, (starts | going) & ready & ~obs.reloading
+
+
+class _Throws(NamedTuple):
+    """The throws of this call (`kind` and `area`, -1 for none) and the `StockState` fields of the same names."""
+
+    named: Any
+    named_until: Any
+    thrown: Any
+    point_at: Any
+    think_at: Any
+    throw_at: Any
+
+
+def _throw(  # noqa: PLR0917 - the pieces of one call
+    tables: StockTables, obs: TeamObservations, state: StockState, stage: Any, lost: Any, calm: Any, key: Any
+) -> tuple[Any, Any, _Throws]:
+    """The kind and the area of each bot's throw, -1 for none. `lost` (P) is the area each bot names for its lost enemy,
+    -1 for none, and `calm` says who saw no enemy lately."""
+    now, count = obs.time, obs.alive.shape[0]
+    live = obs.alive & obs.active
+
+    def center(area: Any) -> Any:
+        return tables.centers[_row(tables, area)]
+
+    def apart(a: Any, b: Any) -> Any:
+        return jnp.linalg.norm(a[:, None] - b[None, :], axis=-1)
+
+    draws = jax.random.uniform(jax.random.fold_in(key, 4), (2, count))
+    radius = jnp.repeat(jnp.asarray([NAMED_RADIUS, POINT_RADIUS], jnp.float32), count)
+    points = obs.counterattack & live.any() & (now >= state.point_at - _SLACK)
+    new = jnp.concatenate([lost, jnp.where(points, _pick(tables.zone_areas, stage, draws[0]), -1)])
+    # A place within twice the radius of one that is still named is not named again. A point is named again as its time
+    # ends, so a name does not stand in the way in its last moment.
+    stands = (state.named >= 0) & (now < state.named_until - _SLACK)
+    near = (stands[None, :] & (apart(center(new), center(state.named)) < 2.0 * radius)).any(axis=1)
+    twice = jnp.tril((new >= 0)[None, :] & (apart(center(new), center(new)) < 2.0 * radius), -1).any(axis=1)
+    adds = (new >= 0) & ~near & ~twice
+    named = jnp.where(adds, new, state.named)
+    until = jnp.where(
+        adds, now + jnp.repeat(jnp.asarray([NAMED_FOR, POINT_FOR], jnp.float32), count), state.named_until
+    )
+    thrown = state.thrown & ~adds
+
+    think_at = jnp.where(live & jnp.isneginf(state.think_at), now + draws[1] * THINK_EVERY, state.think_at)
+    think_at = jnp.where(live, think_at, -jnp.inf)
+    thinks = live & calm & (now >= think_at - _SLACK) & (now >= state.throw_at + THROW_AGAIN - _SLACK)
+    held = jnp.zeros((count, INCENDIARY + 1), jnp.bool_).at[:, : obs.explosives.shape[1]].set(obs.explosives > 0)
+    lethal = held[:, jnp.asarray(LOST_KINDS)]
+    kinds = jnp.where(lethal.any(axis=1), jnp.asarray(LOST_KINDS)[lethal.argmax(axis=1)], -1)
+    has = jnp.stack([kinds >= 0, held[:, SMOKE]], axis=1)[:, jnp.repeat(jnp.arange(2), count)]
+    away = apart(obs.positions[obs.players], center(named))
+    clear = (~live[:, None] | (away >= radius + MATE_MARGIN)).all(axis=0)
+    lands = _bit(tables.throws, _row(tables, obs.nav_area)[:, None], _row(tables, named)[None, :])
+    fits = (named >= 0) & (now <= until) & ~thrown & clear & has & lands & (away <= THROW_RANGE + radius)
+    # Each bot takes the oldest place, and of the bots that take the same one the first throws.
+    which = jnp.where(fits, until - radius / POINT_RADIUS * (POINT_FOR - NAMED_FOR), jnp.inf).argmin(axis=1)
+    throws = thinks & fits.any(axis=1)
+    throws &= ~jnp.tril(throws[None, :] & (which[:, None] == which[None, :]), -1).any(axis=1)
+    kind = jnp.where(throws, jnp.where(which < count, kinds, SMOKE), -1).astype(jnp.int32)
+    area = jnp.where(throws, named[which], -1).astype(jnp.int32)
+    return (
+        kind,
+        area,
+        _Throws(
+            named,
+            until,
+            thrown.at[jnp.where(throws, which, 2 * count)].set(True, mode="drop"),
+            jnp.where(points, now + POINT_FOR, state.point_at),
+            jnp.where(thinks, now + THINK_EVERY, think_at),
+            jnp.where(throws, now, jnp.where(live, state.throw_at, -jnp.inf)),
+        ),
+    )
+
+
 def _stand_flashed(
     obs: TeamObservations, facts: StockFacts, state: StockState, orders: TeamOrders, new: StockState
 ) -> tuple[TeamOrders, StockState]:
@@ -1030,6 +1367,7 @@ def _stand_flashed(
         throw_kind=held(orders.throw_kind, -1),
         throw_area=held(orders.throw_area, -1),
         look=None if orders.look is None else jnp.where(off[:, None], 0.0, orders.look),
+        suppress_at=None if orders.suppress_at is None else jnp.where(off[:, None], jnp.nan, orders.suppress_at),
     )
     task = ("mode", "area", "stage", "leave_at", "called", "counter_since", "look_after")
     new = new._replace(
@@ -1178,30 +1516,79 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         jnp.concatenate([draws[:, 7:9], jax.random.uniform(jax.random.fold_in(key, 2), (count, 2))], axis=1),
     )
     rockets, busy, rocket = _fire_rocket(obs, facts, state, foes, sees, threat)
-    # With the launcher in its hands a bot stands and fires no gun. It still looks at its enemy.
-    area, fires = jnp.where(busy, -1, area), fires & ~busy
     calm = jnp.ones(count, jnp.bool_) if obs.suppression is None else obs.suppression < STANDS_FROM
+    enemy_at = jnp.where(fights, know.where[jnp.arange(count), threat], -1)
+    danger_since, flee_to, flee_until = _flee(tables, obs, facts, state, settings, enemy_at)
+    flees = flee_to >= 0
+    # With the launcher in its hands a bot stands and fires no gun. It still looks at its enemy.
+    stands, fires = busy, fires & ~busy
+    throws = jnp.zeros(count, jnp.bool_)
+    throw_kind = throw_area = None
+    nades = _Throws(*(getattr(state, name) for name in _Throws._fields))
+    if obs.explosives is not None:
+        ago = now - know.last_seen
+        names = fights & ~sees & (ago >= NAME_AFTER - _SLACK) & (ago < CHASE_AFTER - _SLACK)
+        lost_at = jnp.where(names, know.where[jnp.arange(count), threat], -1)
+        # Nor does one begin a throw on its way to cover, or with the launcher in its hands.
+        quiet = ~flees & ~busy & jnp.isneginf(state.cover_until) & (~fights | (~sees & (ago >= CALM - _SLACK)))
+        # A bot that a flash stops begins no throw, so it takes no place from another bot.
+        quiet = quiet if facts.flashed is None else quiet & ~facts.flashed
+        # A bot that throws or runs away fires no rocket.
+        rockets &= ~flees & ~(now < state.throw_at + THROW_SECONDS)
+        throw_kind, throw_area, nades = _throw(tables, obs, state, stage, lost_at, quiet, key)
+        throw_kind = jnp.where(rockets, LAUNCHER, throw_kind).astype(jnp.int32)
+        throw_area = jnp.where(rockets, facts.agent_area[threat], throw_area).astype(jnp.int32)
+        # A bot that throws stops where it stands.
+        throws = live & (now < nades.throw_at + THROW_SECONDS)
+        stands, fires, target = stands | throws, fires & ~throws, jnp.where(throws, -1, target)
+    reload, cover, until = scripted_reload(obs, share=0.0), state.cover, state.cover_until
+    hurry = jnp.where(
+        sees, jnp.inf, jnp.select([mode == RETAKE, mode == COMBAT], [HURRY_RETAKE, HURRY_CHASE], HURRY_OVER)
+    )
+    away = jnp.zeros(count, jnp.bool_)
+    if reload is not None:
+        cover, until, now_reloads = _take_cover(tables, obs, state, fights, know.where[jnp.arange(count), threat])
+        away = until > -jnp.inf
+        # A bot on its way to cover runs all the way, and one without cover stands. In a retreat only it decides about
+        # the reload.
+        area, hurry = jnp.where(away, cover, area), jnp.where(away & (cover >= 0), 0.0, hurry)
+        stands = jnp.where(away, (cover < 0) | busy, stands)
+        reload = jnp.where(away, now_reloads, reload)
+    # A bot that fires at a lost enemy's place stands still, and fires on there when an enemy shows up for a moment. A
+    # throw, the way to cover and the run from a grenade come first.
+    suppress_at, swing, lost_enemy = _suppress(
+        obs, facts, state, settings, know, fights, threat, busy | throws | away | flees, key
+    )
+    suppresses = ~jnp.isnan(suppress_at[:, 0])
+    stands, fires = stands | suppresses, fires & ~suppresses
+    target, error = jnp.where(suppresses, -1, target), jnp.where(suppresses[:, None], swing, error)
+    # It runs all the way and does nothing else. After that it goes on with its task, at the place of that task.
+    task_area = area
+    area, hurry = jnp.where(flees, flee_to, area), jnp.where(flees, 0.0, hurry)
+    fires, target = fires & ~flees, jnp.where(flees, -1, target)
+    reload = None if reload is None else reload & ~flees
+    halt = obs.nav_area if facts.halt is None else facts.halt
+    goal = jnp.where(stands & ~flees, halt, jnp.where(area >= 0, area, obs.nav_area))
     fights_in = attack_stance(jnp.where(calm, aim.posture, 0), area, obs.nav_area)
     orders = TeamOrders(
-        move_area=jnp.where(live, jnp.where(area >= 0, area, obs.nav_area), -1).astype(jnp.int32),
-        stance=jnp.where(live, jnp.where(sees, fights_in, settled * _CROUCH), 0).astype(jnp.int32),
+        move_area=jnp.where(live, goal, -1).astype(jnp.int32),
+        stance=jnp.where(live, jnp.where(sees, fights_in, (settled & ~flees) * _CROUCH), 0).astype(jnp.int32),
         aim_agent=target.astype(jnp.int32),
         fire=fires,
-        reload=scripted_reload(obs, share=0.0),
-        hurry_over=jnp.where(
-            sees, jnp.inf, jnp.select([mode == RETAKE, mode == COMBAT], [HURRY_RETAKE, HURRY_CHASE], HURRY_OVER)
-        ),
+        reload=reload,
+        hurry_over=hurry,
         aim_error=error,
         aim_group=jnp.full(count, GUT, jnp.int32),
-        look=jnp.concatenate([(live & ~sees & (now < look.look_until - _SLACK))[:, None], look.look_at], axis=1),
-        throw_kind=None if obs.explosives is None else jnp.where(rockets, LAUNCHER, -1).astype(jnp.int32),
-        throw_area=None
-        if obs.explosives is None
-        else jnp.where(rockets, facts.agent_area[threat], -1).astype(jnp.int32),
+        look=jnp.concatenate(
+            [(live & ~sees & ~suppresses & (now < look.look_until - _SLACK))[:, None], look.look_at], axis=1
+        ),
+        throw_kind=throw_kind,
+        throw_area=throw_area,
+        suppress_at=suppress_at,
     )
     new = StockState(
         mode=mode.astype(jnp.int32),
-        area=area.astype(jnp.int32),
+        area=task_area.astype(jnp.int32),
         stage=jnp.broadcast_to(stage, (count,)).astype(jnp.int32),
         leave_at=leave_at,
         called=called,
@@ -1210,6 +1597,13 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         **aim._asdict(),
         **look._asdict(),
         **rocket._asdict(),
+        **lost_enemy._asdict(),
+        **nades._asdict(),
+        cover=cover,
+        cover_until=until,
+        danger_since=danger_since,
+        flee_to=flee_to,
+        flee_until=flee_until,
         drawn=drawn,
         look_after=look_after,
         health=facts.health,
@@ -1218,7 +1612,9 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         positions=obs.positions,
         time=now,
     )
-    return _stand_flashed(obs, facts, state, armed_orders(obs, orders, busy=busy), new)
+    # Nor does a bot that throws, or runs from a grenade, change its weapon or go at an enemy with its knife.
+    armed = armed_orders(obs, orders, busy=busy | throws | flees)
+    return _stand_flashed(obs, facts, state, armed, new)
 
 
 # The routes and the stock tables depend on the map and on the route limits alone, never on a fit candidate, and

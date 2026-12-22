@@ -737,6 +737,10 @@ class StockFacts(NamedTuple):
     lit_time: Any  # P: when the player last noticed an enemy's weapon light or laser, below 0 before the first
     lit_user: Any  # P: the agent whose light that was, or -1
     kit_class: Any  # P: the class of the player's kit (`mapgen.sim.live_classes.names`), -1 without drawn kits
+    gun_suppresses: Any  # A: the hip-fire range of a gun a bot fires at a lost enemy's place, NaN for any other gun
+    # P x 2A: each agent's last grenade, then each agent's charge, while it lies on the ground.
+    danger_seen: Any  # whether the player has a line to it and it lies in the view cone
+    danger_away: Any  # the units to it as a share of its damage radius
     flashed: Any = None  # P: a flash stops the player; None in a world without flashbangs
     # P: the move order that ends the player's walk where it stands: none (-1) for a player that a motor moves, which
     # else goes on to the centre of its area, and that area for any other player, which walks on with -1.
@@ -848,6 +852,8 @@ class TeamOrders(NamedTuple):
     # P x 4: 1 and the place on the ground the head turns to while the bot aims at nobody, or 0. Only a stock-bot policy
     # sets it.
     look: Any = None
+    # P x 3, NaN for none: a place the bot fires at with no enemy there. Only a stock-bot policy sets it.
+    suppress_at: Any = None
     plant: Any = None
     take_back: Any = None
 
