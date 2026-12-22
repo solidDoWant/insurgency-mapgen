@@ -1,5 +1,5 @@
 """The cases of the parity guard for a grenade that meets water or a player: a molotov that breaks in a puddle, one that
-breaks on dry ground, and a smoke grenade that hits an enemy or a teammate.
+breaks on dry ground, a smoke grenade that hits an enemy or a teammate, and a frag that deafens the enemy it hurts.
 
 Each `Scene` is one round of level 1's world and of level 2's, and all play together. The first bot throws once, the way
 its level throws. Nobody walks or shoots. Level 0 plays no grenade that lands near a player."""
@@ -15,8 +15,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import explosives
-from mapgen.sim.explosive_use import FIRE, SMOKE, ExplosiveFeatures
+from mapgen.sim import deafness, explosives
+from mapgen.sim.constants import TICK
+from mapgen.sim.explosive_use import FIRE, FRAG, SMOKE, ExplosiveFeatures
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1Episode
@@ -31,8 +32,8 @@ from tests.sim.parity_world import SPACING, Point
 # it does not matter that each bot draws whether its order waits a step less.
 STEPS = 200
 FOE: Final = 2
-KIT: Final = (("smoke", 1), ("fire", 1))
-SWITCHES: Final = ExplosiveFeatures(smoke=True, fire=True, fuse_timing=True)
+KIT: Final = (("frag", 1), ("smoke", 1), ("fire", 1))
+SWITCHES: Final = ExplosiveFeatures(frag=True, smoke=True, fire=True, fuse_timing=True)
 SERVER: Final = GameSettings(round_time=60.0, counterattack_disable=True)
 # Nobody dies of a fire, so the enemy shows all that it takes.
 TOUGH = 10000.0
@@ -40,6 +41,8 @@ PUDDLE: Point = (2 * SPACING, 3 * SPACING, 0.0)
 GROUND: Point = (4 * SPACING, 2 * SPACING, 0.0)
 # The puddle is 5 units deep and ends before the enemy beside it.
 HALF, DEPTH, BESIDE = 40.0, 5.0, 60.0
+# The frag hurts the enemy from here and does not touch it.
+NEAR = 200.0
 
 
 class Scene(NamedTuple):
@@ -51,8 +54,8 @@ class Scene(NamedTuple):
     who: int = FOE
 
 
-def _beside(place: Point) -> Point:
-    return place[0] + BESIDE, place[1], place[2]
+def _beside(place: Point, away: float = BESIDE) -> Point:
+    return place[0] + away, place[1], place[2]
 
 
 SCENES: Final[dict[str, Scene]] = {
@@ -60,6 +63,7 @@ SCENES: Final[dict[str, Scene]] = {
     "on_land": Scene(FIRE, GROUND, _beside(GROUND)),
     "at_an_enemy": Scene(SMOKE, GROUND, GROUND),
     "at_a_teammate": Scene(SMOKE, GROUND, GROUND, who=MATE),
+    "near_a_frag": Scene(FRAG, GROUND, _beside(GROUND, NEAR)),
 }
 
 
@@ -86,10 +90,12 @@ def _asked() -> Asked:
 
 
 class Outcome(NamedTuple):
-    """The health that the bot of a scene lost, and how far from it along the ground the grenade came down."""
+    """The health that the bot of a scene lost, how far from it along the ground the grenade came down, and the seconds
+    of hearing it lost: how long it was deafened times the part of its range that was gone."""
 
     lost: float
     away: float
+    unheard: float
 
 
 def _play(env: Any, step: Callable[[], None]) -> dict[str, Outcome]:
@@ -108,9 +114,11 @@ def _play(env: Any, step: Callable[[], None]) -> dict[str, Outcome]:
     places = np.asarray([[HERE, FAR_AWAY, FAR_AWAY, FAR_AWAY]] * len(scenes), np.float32)
     places[rows, who] = [scene.place for scene in scenes]
     areas = np.asarray(batch.area_at(jnp.asarray(places)))
+    unheard = np.zeros(len(scenes))
     for _ in range(STEPS):
         batch.state["positions"], batch.state["area_index"] = places.copy(), areas.copy()
         step()
+        unheard += (1.0 - deafness.hearing(np, batch.state, int(batch.tick))[rows, who]) * TICK
     own = next(s for s, hook in zip(batch.hook_state, batch.hooks, strict=True) if isinstance(hook, JaxExplosives))
     left = np.asarray(own["count"])[rows, THROWER, kinds]
     assert (left == 0).all(), "every scene throws its grenade"
@@ -120,7 +128,7 @@ def _play(env: Any, step: Callable[[], None]) -> dict[str, Outcome]:
     slot = thrown.argmax(axis=1)
     lies = np.asarray(own["land_point"])[rows, slot]
     away = np.linalg.norm((lies - places[rows, who])[:, :2], axis=-1)
-    return {name: Outcome(float(a), float(b)) for name, a, b in zip(SCENES, lost, away, strict=True)}
+    return {name: Outcome(*map(float, row)) for name, *row in zip(SCENES, lost, away, unheard, strict=True)}
 
 
 @functools.cache
@@ -213,12 +221,21 @@ def _direct_hit_teammate(level: str) -> float:
     return _of("at_a_teammate", level).away
 
 
+def _deafened(level: str) -> float:
+    """The seconds of hearing that a frag takes from an enemy it hurts."""
+    outcome = _of("near_a_frag", level)
+    assert outcome.lost > 0.0, "the frag hurts the enemy"
+    assert outcome.unheard > 0.0
+    return outcome.unheard
+
+
 RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | None]] = {
     "fire_in_water": (_fire_in_water, 0.0),
     "fire_on_land": (_fire_on_land, 0.01),
     "direct_hit": (_direct_hit, 0.01),
     "direct_hit_place": (_direct_hit_place, 0.01),
     "direct_hit_teammate": (_direct_hit_teammate, 0.01),
+    "deafened": (_deafened, 0.01),
 }
 # Its throws have a target and no player near it.
 NO_LEVEL_0: tuple[str, ...] = (
@@ -227,5 +244,6 @@ NO_LEVEL_0: tuple[str, ...] = (
     "direct_hit",
     "direct_hit_place",
     "direct_hit_teammate",
+    "deafened",
 )
 NO_LEVEL_2: dict[str, str] = {}
