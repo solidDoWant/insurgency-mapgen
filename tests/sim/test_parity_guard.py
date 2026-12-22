@@ -335,6 +335,13 @@ def _lean_crouched(level: str) -> float:
     return float(_gun(level, "leaning_crouched").leaned[-1])
 
 
+def _lean_moving(level: str) -> float:
+    """How far a walking bot holding a right lean moves its shot start: less than a standing one."""
+    leaned = float(_gun(level, "leaning_on_the_move").leaned[-1])
+    assert 0.0 < leaned < 0.7 * _lean_standing(level), "the lean of a walking bot is not the shorter one"
+    return leaned
+
+
 def _lean_waits(level: str) -> float:
     """The steps that a lean waits when the bot goes into a crouch at the same time, after the same bot standing."""
     crouched, standing = (_first_step(_gun(level, name).leaned > 0.01) for name in ("leaning_crouched", "leaning"))
@@ -572,6 +579,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "recoil_aim_punch": (_recoil_punch, 0.0),
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
+    "lean_shot_start_moving": (_lean_moving, 0.01),
     "lean_waits_for_crouch": (_lean_waits, 0.0),
     "sight": (_sight, 0.0),
     "sight_closed_door": (_sight_door, 0.0),
@@ -648,6 +656,7 @@ NO_LEVEL_2 = (
     "recoil_aim_punch",
     "lean_shot_start_standing",
     "lean_shot_start_crouched",
+    "lean_shot_start_moving",
     "lean_waits_for_crouch",
 )
 
@@ -697,6 +706,7 @@ PUPPET_RULES = (
     "recoil_aim_punch",
     "lean_shot_start_standing",
     "lean_shot_start_crouched",
+    "lean_shot_start_moving",
     "lean_waits_for_crouch",
 )
 SIGHT_RULES = (
