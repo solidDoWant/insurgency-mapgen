@@ -74,6 +74,7 @@ tests/sim/test_water.py::test_a_burning_player_who_steps_into_water_is_out_and_t
 tests/sim/test_water.py::test_water_slows_a_player_by_its_depth_and_the_stance: "static read of `CINSGameMovement::CheckWater` and `GetStanceMaxSpeed`: 12 and 42 units, 0.72"
 tests/sim/test_weaponlights.py::test_a_laser_changes_no_shot_and_an_order_without_an_accessory_lights_nothing: "static read: no spread, recoil or aim code of the server calls `IsLasersightsOn`"
 tests/sim/test_weaponlights.py::test_a_stock_bot_notices_the_spot_of_a_light_within_its_range: "static read of `CINSPlayer::PostThink`: 500 units for a flashlight, 300 for a laser"
+tests/sim/test_teammate_in_line.py::test_our_bots_hold_exactly_where_the_plugin_does: "the plugin's own rule (`line_of_fire_blocker`), played beside the simulator's for 200 places of a teammate"
 tests/sim/test_trigger_and_hits.py::test_the_bullets_of_the_levels_take_the_health_the_engine_measured: "MEASURED_LOSS and MEASURED_ARMOURED_LOSS of tests/sim/test_bullet_damage.py: health lost by one round on the game server"
 tests/sim/test_view_cone.py::test_the_cones_are_the_ones_read_from_the_game: "static read of the defaults of `bot_vis_fov_attack_base` and `bot_vis_fov_idle_base`: 90 and 150 (tests/fixtures/perception_reads.json)"
 tests/sim/test_dust.py::test_an_at4_hides_a_standing_target_for_as_long_as_in_the_game: "measured on a game server: a stock bot sees again 1.70 to 1.97 s after an AT4 hits the floor halfway to its target, 8 tries"

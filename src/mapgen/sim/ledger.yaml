@@ -1550,10 +1550,10 @@ rows:
     owner: "#4255: bullets"
   - id: friendly_fire.bots_hold
     rule: "One of our bots does not fire while a teammate is near the line to its target or the way its rounds leave."
-    source: model_choice
+    source: engine
     value: "the check of the plugin that drives our bots in the game (`docs/dev/puppet-protocol.md`, Line of fire), for scripted and learned bots: 32 units, or 64 with a shotgun, from the feet, the eyes and the point between to the line, as far as the target. A bot that aims at no enemy is not checked, as in the plugin. Unlike there, a teammate behind a wall does not count, nor does one that overlaps the shooter, which no round hits here. Throws and launchers, which fire by a throw order, are not checked, and the plugin does not check them either. The check runs in every world of `Level1Env` and `Level2Env`, whose bots all move by a level 0, the scripted one when none is named. It does not run in the rounds of `mapgen sim play` and of the calibration, where a shot hits only its target at a fitted rate, nor in a bare `JaxBatch` without a level 0."
     implemented_at: [mapgen.sim.jaxbatch.JaxEngagement]
-    engine_check: none
+    engine_check: tests/sim/test_teammate_in_line.py::test_our_bots_hold_exactly_where_the_plugin_does
     parity_case: teammate_in_line
     used_by: [level1, level2]
     owner: "#4255"
@@ -1598,7 +1598,7 @@ rows:
     source: engine
     value: "Static read of `CINSNextBot::FireActiveWeapon`, which asks `CINSBotVision::IsLineOfFireClear` right before each shot: one thin trace from the eye to the last known place of the enemy. It passes through enemies and stops at teammates (`INSVisionTraceFilterIgnoreTeam`). Here the line ends at the eye of the target, and the body of a teammate is 16 units around its feet, its eyes and the point between."
     implemented_at: [mapgen.sim.jaxbatch.JaxEngagement]
-    engine_check: none
+    engine_check: tests/sim/test_teammate_in_line.py::test_a_bot_of_the_game_holds_only_for_a_teammate_on_the_thin_line
     parity_case: none
     used_by: [level2]
     owner: "#4255"

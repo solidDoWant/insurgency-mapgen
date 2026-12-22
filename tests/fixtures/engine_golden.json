@@ -6459,6 +6459,22 @@
       "note": "Units and factors of the aim error of a stock bot: the range of the far settings, the factors of the error and its time in a nav area without light, and the floor that a moving head keeps."
     },
     {
+      "name": "stock_bot.line_of_fire",
+      "expected": {
+        "stops_at_teammates": true,
+        "stops_at_walls": true,
+        "passes_enemies": true,
+        "width": 0
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x75ef2f",
+        "0x759c60",
+        "0x6fba80"
+      ],
+      "note": "CINSNextBot::FireActiveWeapon asks CINSBotVision::IsLineOfFireClear right before each shot (0x75ef2f) and does not fire when it says no. It traces one line without width (0x759c60) from the eye. Its filter, INSVisionTraceFilterIgnoreTeam (0x6fba80), passes the players of the other team and stops at the bot's own."
+    },
+    {
       "name": "stock_bot.fire",
       "expected": {
         "steady": [
