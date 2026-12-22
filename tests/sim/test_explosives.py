@@ -97,7 +97,9 @@ def test_the_throw_matrix_holds_exactly_the_pairs_of_the_landing_table(mesh: Col
         assert landing is not None
         assert matrix is not None
         reach = np.unpackbits(matrix, axis=1, count=len(CENTERS)).astype(bool)
-        assert (landing.valid == reach[..., None]).all()
+        # The matrix is that of the five grenades with one throw speed. What is thrown less far, as a charge is, has its
+        # own column that says where it lands.
+        assert (landing.grenades()[..., :5] == reach[..., None]).all()
 
 
 def test_the_tables_are_the_same_bytes_twice(tmp_path: Path) -> None:
