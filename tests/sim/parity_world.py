@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import itertools
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 
@@ -32,6 +33,7 @@ from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, Op
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource
+from mapgen.sim.settings import GameSettings
 from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh
 
 TICK = 0.1  # a decision step: level 0's step and level 1's
@@ -360,25 +362,31 @@ def level2_env(
     rounds: int = 1,
     tables: Any = None,
     walks: bool = True,
+    zone: Sequence[int] = (),
+    server: GameSettings | None = None,
     **config: Any,
 ) -> Any:
     """Level 2's world with one bot of `side` spawned in the area of `start`, ordered aggressively to the area of `goal`
     by its commander. The enemy stands in the far corner.
 
-    `stage` (else the one-checkpoint stage), `size` (bots on each side), `rounds`, the explosive `tables` and `config`
-    (other fields of `Level2Config`) make other worlds. Without `walks` nobody has an order."""
+    `stage` (else the one-checkpoint stage), `size` (bots on each side), `rounds`, the explosive `tables`, the `server`
+    settings and `config` (other fields of `Level2Config`) make other worlds. Without `walks` nobody has an order.
+    `zone`: more areas of the objective. A bot can be ordered only to an area that the stage's plans name, and these
+    are named."""
     from mapgen.sim.level2env import (  # noqa: PLC0415
         UTILITY_NONE,
+        CommanderKnobs,
         Level2Config,
         Level2Env,
         Orders,
+        sample_episode,
     )
     from mapgen.sim.map import SimObjective, SimStage, SimZone  # noqa: PLC0415
     from mapgen.sim.ordercontract import GOAL_TAKE  # noqa: PLC0415
     from tests.sim.test_level2env import ONE  # noqa: PLC0415
 
     nav = source.sim
-    origin, target, other = nearest_area(source, start), nearest_area(source, goal), SIDE * SIDE - 1
+    origin, target, other = nearest_area(source, start), nearest_area(source, goal), nav.areas[-1].id
     attack, defend = (origin, other) if side == "attack" else (other, origin)
 
     def centre(area: int) -> Point:
@@ -386,14 +394,18 @@ def level2_env(
 
     zones = SimStage(
         0,
-        SimObjective("capture_zone", centre(target), (target,)),
+        SimObjective("capture_zone", centre(target), tuple({target, *(int(area) for area in zone)})),
         SimZone("attack", 2, (centre(attack),), (attack,)),
         SimZone("defend", 3, (centre(defend),), (defend,)),
     )
+    settings = Level2Config(stage=stage or ONE, attackers=size, defenders=size, rounds=rounds, learner=side, **config)  # ty: ignore[invalid-argument-type]
+    # The commander hears every report at once: no order is late or refused by chance.
+    drawn = replace(sample_episode(settings, 3), knobs=CommanderKnobs())
     env = Level2Env(
         replace(nav, attacking_team=2, stages=(zones,)),
-        Level2Config(stage=stage or ONE, attackers=size, defenders=size, rounds=rounds, learner=side, **config),  # ty: ignore[invalid-argument-type]
+        settings,
         3,
+        episode=drawn if server is None else replace(drawn, settings=server),
         hull_field=field_of(source),
         explosive_tables=tables,
     )

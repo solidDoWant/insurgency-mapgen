@@ -1,0 +1,477 @@
+"""Two bots on each side of an open yard: the grenades, the dropped items and the end of a round of the parity guard.
+
+Each `Scene` is one round of level 1's world and of level 2's, and all of them play together, so each level compiles one
+world. The first bot throws the way its level throws: a level 1 bot because its level 0 asks for it, a level 2 bot
+because its commander orders it. Nobody walks or shoots, and nobody comes back to life."""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Callable
+from types import SimpleNamespace
+from typing import Any, Final, NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from mapgen.geometry.collision import CollisionMesh
+from mapgen.model.spawnsafety import EYE_HEIGHT
+from mapgen.sim import explosives, jaxdrops
+from mapgen.sim.bullet_damage import HIT_GROUPS
+from mapgen.sim.explosive_use import FRAG, LAUNCHER, ExplosiveFeatures
+from mapgen.sim.features import CurriculumStage, Features
+from mapgen.sim.grenadeenv import RELEASE
+from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxguns import TACTICAL
+from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1Episode
+from mapgen.sim.settings import GameSettings, Level0Knobs
+from tests.sim import parity_world as world
+from tests.sim.parity_world import SPACING, Point
+
+STEPS = 100
+KIT: Final = (("frag", 2), ("smoke", 1), ("launcher", 1))
+# A short round clock.
+SERVER: Final = GameSettings(round_time=8.0, counterattack_disable=True)
+SWITCHES: Final = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fuse_timing=True)
+THROWER, MATE, FOE, ARMOURED_FOE = range(4)
+HERE: Point = (2 * SPACING, 0.0, 0.0)
+# Nobody throws from a spawn area, where a teammate takes no damage.
+SPAWN: Point = (0.0, 0.0, world.PLATEAU)
+THERE: Point = (2 * SPACING, 3 * SPACING, 0.0)
+# An area with walls and a roof around it, for the throw tables only: no throw gets in.
+SHED: Point = (4 * SPACING, 4 * SPACING, 0.0)
+
+# Farther from the blast than a frag kills, and equally far for all.
+SAFE = 290.0
+NEAR_HERE: Point = (HERE[0] + SAFE, 0.0, 0.0)
+LETS_GO = round(RELEASE[0] / world.TICK) - 1
+FAR_AWAY: Point = (0.0, 3 * SPACING, world.PLATEAU)
+NOTHING = -1
+# The rounds in the gun of each bot that dies before the first step, and in the gun that the teammate picks up.
+LOADED = 7
+FOUND = 9
+USE = 3
+RUN = 200.0  # units a second
+LAUNCHES = 16
+
+
+class Scene(NamedTuple):
+    """One round. `kind` and `target`: what the thrower asks for, at every step. `carries`: how many of the kind it
+    has. `others`: where its teammate and its two enemies stand. `dies_after`: the steps after the throw began at which
+    the thrower dies. `runs`: from the step before the grenade leaves its hand, the thrower runs along +x. `dead`: the
+    bots that die before the first step. `crowded`: as many items as the world holds lie there from the start. `uses`:
+    the teammate presses use at step `USE`, with a gun of its own kind in its view. `reborn`: the step at which the
+    thrower lives again. `asks_gun`: from the start, the thrower waits for the gun that its enemies carry."""
+
+    kind: int = FRAG
+    target: Point = THERE
+    carries: int = 1
+    others: tuple[Point, Point, Point] = (FAR_AWAY, FAR_AWAY, FAR_AWAY)
+    dies_after: int | None = None
+    runs: bool = False
+    dead: tuple[int, ...] = ()
+    crowded: bool = False
+    uses: bool = False
+    reborn: int | None = None
+    asks_gun: bool = False
+
+
+def _around(distance: float) -> tuple[Point, Point, Point]:
+    """Three places at one distance from the blast. Nobody stands on the line to another one: a body takes a part of
+    the damage off."""
+    turns = np.radians([-35.0, 0.0, 35.0])
+    x, y = THERE[0] + distance * np.cos(turns), THERE[1] + distance * np.sin(turns)
+    return (float(x[0]), float(y[0]), 0.0), (float(x[1]), float(y[1]), 0.0), (float(x[2]), float(y[2]), 0.0)
+
+
+SCENES: Final[dict[str, Scene]] = {
+    "frag": Scene(others=_around(SAFE)),
+    "two_frags": Scene(carries=2),
+    "running": Scene(runs=True, others=_around(SAFE)),
+    "at_the_shed": Scene(target=SHED),
+    # The fuse is lit 1.39 s after the press and the grenade leaves the hand after 1.81 s.
+    "dies_with_it": Scene(dies_after=16, others=(NEAR_HERE, NEAR_HERE, NEAR_HERE)),
+    "dies_before": Scene(dies_after=5, others=(NEAR_HERE, NEAR_HERE, NEAR_HERE)),
+    "reborn": Scene(dies_after=16, reborn=60),
+    "new_gun": Scene(dies_after=16, reborn=60, asks_gun=True),
+    "quiet": Scene(kind=NOTHING),
+    "attackers_die": Scene(kind=NOTHING, dead=(THROWER, MATE)),
+    "defenders_die": Scene(kind=NOTHING, dead=(FOE, ARMOURED_FOE)),
+    "crowded": Scene(kind=NOTHING, dead=(FOE,), crowded=True),
+    "picks_up": Scene(kind=NOTHING, uses=True),
+    **{f"launcher_{k}": Scene(kind=LAUNCHER, others=_around(SAFE)) for k in range(LAUNCHES)},
+}
+NAMES: Final = tuple(SCENES)
+LAUNCHER_ROUNDS: Final = tuple(name for name in NAMES if name.startswith("launcher_"))
+
+
+class Played(NamedTuple):
+    """What one round showed after each step (steps x ...): the health of the four bots, the items of the thrown kind
+    the thrower still has, and where the last blast that struck each bot went off (NaN before one did). `began` is the
+    step at which the thrower's count fell, or `STEPS` when it never did."""
+
+    health: np.ndarray[Any, Any]
+    left: np.ndarray[Any, Any]
+    blast_from: np.ndarray[Any, Any]
+    over: np.ndarray[Any, Any]
+    items: dict[str, np.ndarray[Any, Any]]  # steps x places for items
+    guns: dict[str, np.ndarray[Any, Any]]  # steps x bots
+
+    @property
+    def began(self) -> int:
+        used = np.diff(self.left) < 0
+        return int(np.argmax(used)) + 1 if used.any() else STEPS
+
+    def lost(self) -> np.ndarray[Any, Any]:
+        """The health each bot lost in the round."""
+        return np.asarray(self.health[0] - self.health[-1])
+
+    def went_off(self) -> float:
+        """The steps from the start of the throw to the first health lost to a blast."""
+        struck = np.isfinite(self.blast_from).all(axis=-1).any(axis=-1)
+        return float(np.argmax(struck) - self.began) if struck.any() else float(STEPS)
+
+
+@functools.cache
+def _yard_tables() -> Any:
+    source = world.yard(sees=True)
+    assert source.mesh is not None
+    (x, y, _), out, high = SHED, 40.0, 100.0
+    boxes: list[tuple[float, ...]] = [
+        (x - out - 8.0, y - out - 8.0, 0.0, x - out, y + out + 8.0, high),
+        (x + out, y - out - 8.0, 0.0, x + out + 8.0, y + out + 8.0, high),
+        (x - out, y - out - 8.0, 0.0, x + out, y - out, high),
+        (x - out, y + out, 0.0, x + out, y + out + 8.0, high),
+        (x - out - 8.0, y - out - 8.0, high, x + out + 8.0, y + out + 8.0, high + 8.0),
+    ]
+    yard, shed = source.mesh, world._box_mesh(boxes)
+    mesh = CollisionMesh(
+        np.concatenate([yard.vertices, shed.vertices]), np.concatenate([yard.faces, shed.faces + len(yard.vertices)])
+    )
+    return explosives.build_tables(source.sim, mesh)
+
+
+def _area(point: Point) -> int:
+    return world.nearest_area(world.yard(sees=True), point)
+
+
+def _hook(env: Any) -> dict[str, Any]:
+    """The state of `env`'s explosives hook."""
+    index = next(i for i, h in enumerate(env.batch.hooks) if isinstance(h, JaxExplosives))
+    return env.batch.hook_state[index]
+
+
+GUN_FIELDS = ("clip", "mags", "wait", "kit", "racked", "kind")
+
+
+def _set_up(env: Any) -> None:
+    """The kits, the guns and the items at the start of every scene."""
+    scenes, rows = list(SCENES.values()), np.arange(len(SCENES))
+    own, guns = _hook(env), world._held_guns(env)
+    count = np.asarray(own["count"]).copy()
+    count[rows, THROWER, [max(t.kind, 0) for t in scenes]] = [t.carries for t in scenes]
+    own["count"] = count
+    clip, health = np.zeros_like(np.asarray(guns["gun_clip"])), np.asarray(env.batch.state["health"]).copy()
+    alive = np.asarray(env.batch.state["alive"]).copy()
+    places, kind = np.asarray(guns["item_pos"]).copy(), np.asarray(guns["item_kind"]).copy()
+    held = np.asarray(guns["item_count"]).copy()
+    for r, scene in enumerate(scenes):
+        for bot in scene.dead:
+            clip[r, bot], health[r, bot], alive[r, bot] = LOADED, 0.0, False
+        if scene.crowded:
+            kind[r], held[r], places[r] = jaxdrops.GRENADE, 1, HERE
+    env.batch.state["health"], env.batch.state["alive"] = health, alive
+    asks: Any = np.asarray([t.asks_gun for t in scenes])
+    pending = np.asarray(guns["gun_pending"]).copy()
+    pending[asks, THROWER] = np.asarray(guns["gun_kit"])[asks, FOE]
+    guns["gun_pending"] = pending
+    guns |= {"gun_clip": clip, "gun_mags": np.zeros_like(np.asarray(guns["gun_mags"]))}
+    guns |= {"item_pos": places, "item_kind": kind, "item_count": held}
+
+
+def _press_use(env: Any) -> None:
+    """The teammate of each scene that `uses` presses use: a gun of its own kind lies on the line of its view."""
+    guns, state = world._held_guns(env), env.batch.state
+    scenes: Any = np.asarray([t.uses for t in SCENES.values()])
+    yaw, pitch = np.radians(np.asarray(state["view"], np.float64)[scenes, MATE]).T
+    along = np.stack([np.cos(pitch) * np.cos(yaw), np.cos(pitch) * np.sin(yaw), np.sin(pitch)], axis=-1)
+    eye = np.asarray(state["positions"])[scenes, MATE] + np.array([0.0, 0.0, EYE_HEIGHT])
+    found = {
+        "pos": eye + 40.0 * along,
+        "kind": jaxdrops.FIREARM,
+        "rounds": FOUND,
+        "gun": np.asarray(guns["gun_kit"])[scenes, MATE],
+        "area": np.asarray(state["area_index"])[scenes, MATE],
+    }
+    for name, value in found.items():
+        column = np.asarray(guns[f"item_{name}"]).copy()
+        column[scenes, 0] = value
+        guns[f"item_{name}"] = column
+    # It is in the middle of a reload.
+    for name, value in (("gun_kind", TACTICAL), ("gun_reload", 5.0)):
+        column = np.asarray(guns[name]).copy()
+        column[scenes, MATE] = value
+        guns[name] = column
+    press = np.zeros_like(np.asarray(state["use_press"]))
+    press[scenes, MATE] = True
+    state["use_press"] = press
+
+
+def _play(env: Any, step: Callable[[], None]) -> dict[str, Played]:
+    """Play every scene in `env`, one `step` at a time, with the bots held where they stand and their guns empty."""
+    batch, scenes = env.batch, list(SCENES.values())
+    places = np.asarray([[HERE, *t.others] for t in scenes], np.float32)
+    areas = np.asarray(batch.area_at(jnp.asarray(places)))
+    kinds: Any = np.asarray([max(t.kind, 0) for t in scenes])
+    rows = np.arange(len(scenes))
+    dies = np.asarray([STEPS if t.dies_after is None else t.dies_after for t in scenes])
+    runs: Any = np.asarray([t.runs for t in scenes])
+    began = np.full(len(scenes), -1)
+    seen: list[Any] = []
+    batch.state["positions"], batch.state["area_index"] = places.copy(), areas.copy()
+    _set_up(env)
+
+    def read() -> None:
+        state, guns = batch.state, world._held_guns(env)
+        now = {
+            "health": state["health"],
+            "left": np.asarray(_hook(env)["count"])[rows, THROWER, kinds],
+            "blast_from": state["blast_from"],
+            "over": state["round_over"],
+            "items": {name: guns[f"item_{name}"] for name in jaxdrops.ItemTables._fields},
+            "guns": {name: guns[f"gun_{name}"] for name in GUN_FIELDS},
+        }
+        seen.append(jax.tree.map(lambda leaf: np.asarray(leaf).copy(), now))
+
+    read()
+    for k in range(STEPS):
+        now: Any = places.copy()
+        now[runs, THROWER, 0] += RUN * world.TICK * np.asarray(np.maximum(k - began - LETS_GO, 0))[runs]
+        batch.state["positions"], batch.state["area_index"] = now, areas.copy()
+        dying = (began >= 0) & (k - began == dies)
+        if dying.any():
+            health, alive = np.asarray(batch.state["health"]).copy(), np.asarray(batch.state["alive"]).copy()
+            health[dying, THROWER], alive[dying, THROWER] = 0.0, False
+            batch.state["health"], batch.state["alive"] = health, alive
+        if k == USE:
+            _press_use(env)
+        new = np.asarray([t.reborn == k for t in scenes])
+        state = batch.state
+        state["health"] = np.where(new[:, None] & (np.arange(4) == THROWER), 100.0, state["health"]).astype(np.float32)
+        state["alive"] = np.asarray(state["alive"]) | (new[:, None] & (np.arange(4) == THROWER))
+        state["respawns"] = np.asarray(state["respawns"]) + (new[:, None] & (np.arange(4) == THROWER))
+        step()
+        if k == USE:
+            batch.state["use_press"] = np.zeros_like(np.asarray(batch.state["use_press"]))
+        read()
+        began = np.where((began < 0) & (seen[-1]["left"] < seen[-2]["left"]), k, began)
+    every = jax.tree.map(lambda *column: np.stack(column), *seen)
+    return {name: Played(**jax.tree.map(lambda leaf, r=r: leaf[:, r], every)) for r, name in enumerate(NAMES)}
+
+
+class Asked(NamedTuple):
+    """What a level 1 thrower's level 0 asks for: the carry of `_throws`."""
+
+    kind: Any
+    area: Any
+
+
+def _throws(params: Any, asked: Asked, own: Any, order: Any) -> tuple[Any, Any]:
+    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
+
+    del params, own
+    return to_intents(order)._replace(
+        throw_kind=asked.kind,
+        throw_area=asked.area,
+        fire=jnp.bool_(False),
+        crouch=jnp.bool_(False),
+        move_to=jnp.int32(-1),
+        has_move_point=jnp.bool_(False),
+    ), asked
+
+
+def _asked() -> Asked:
+    """Rounds x learners: the thrower asks for its throw, its teammate for nothing."""
+    kinds = np.asarray([[t.kind, NOTHING] for t in SCENES.values()], np.int32)
+    return Asked(kinds, np.asarray([[_area(t.target), -1] for t in SCENES.values()], np.int32))
+
+
+@functools.cache
+def _env_level1() -> Level1Env:
+    source, asked = world.yard(sees=True), _asked()
+    features = Features(respawns=True, counterattacks=False, objectives="none", drops=True, explosives=SWITCHES)
+    env = Level1Env(
+        source.sim,
+        Level1Config(
+            stage=CurriculumStage("parity-squads", features),
+            learners=2,
+            opponents_count=2,
+            rounds=len(NAMES),
+            episode_seconds=60.0,
+            kit=KIT,
+            armour_classes=True,
+            contract=True,
+        ),
+        3,
+        episode=Level1Episode((Level0Knobs(),) * 4, SERVER),
+        explosive_tables=_yard_tables(),
+        level0=Level0Plug(_throws, carry=Asked(jnp.int32(-1), jnp.int32(-1))),
+        hull_field=world.field_of(source),
+    )
+    world.set_carry(env, asked)
+    _dress(env)
+    return env
+
+
+@functools.cache
+def level1() -> dict[str, Played]:
+    """What level 1's squads do."""
+    env = _env_level1()
+    return _play(env, lambda: env.step() and None)
+
+
+@functools.cache
+def _env_level2() -> Any:
+    source = world.yard(sees=True)
+    features = Features(
+        respawns=True, counterattacks=False, objectives="capture", stages=1, drops=True, explosives=SWITCHES
+    )
+    env = world.level2_env(
+        source,
+        SPAWN,
+        THERE,
+        walks=False,
+        stage=CurriculumStage("parity-squads", features),
+        size=2,
+        rounds=len(NAMES),
+        kit=KIT,
+        armour_classes=True,
+        tables=_yard_tables(),
+        server=SERVER,
+        # Only the round clock ends a round.
+        time_limit=60.0,
+    )
+    _dress(env)
+    return env
+
+
+@functools.cache
+def level2() -> dict[str, Played]:
+    """What level 2's squads do."""
+    from mapgen.sim.level2env import UTILITY_NONE, no_orders  # noqa: PLC0415
+
+    env, asked = _env_level2(), _asked()
+    idle = jax.tree.map(
+        lambda leaf: np.broadcast_to(np.asarray(leaf), (len(NAMES), 2)).copy(),
+        no_orders(2),
+    )
+    orders = idle._replace(
+        utility=np.where(asked.kind >= 0, asked.kind + 1, UTILITY_NONE).astype(np.int32), utility_area=asked.area
+    )
+
+    def step() -> None:
+        env.set_orders(orders)
+        env.tick()
+
+    return _play(env, step)
+
+
+def _dress(env: Any) -> None:
+    """Nobody wears armour but `ARMOURED_FOE`, who wears the heavy one."""
+    from mapgen.sim.level0loadout import ARMOUR_ITEMS  # noqa: PLC0415
+    from mapgen.sim.level1env import ARMOUR_FACTORS  # noqa: PLC0415
+
+    worn = np.full((len(NAMES), 4), ARMOUR_ITEMS.index("none"))
+    worn[:, ARMOURED_FOE] = np.argmin([sum(factors) for factors in ARMOUR_FACTORS])
+    engagement = next(s for s in env.batch.hook_state if "gun_clip" in s)
+    engagement["armour_groups"] = np.asarray(ARMOUR_FACTORS, np.float32)[worn]
+
+
+def health_behind(level: str) -> tuple[float, float]:
+    """The health that one round of the teammate takes from an enemy straight ahead and from the enemy behind it, by the
+    level's own engagement. The teammate's gun is a rifle: its rounds go through a body. Nobody wears armour, and the
+    round has no error."""
+    env = _env_level1() if level == "level1" else _env_level2()
+    engagement = world.level1_engagement(env)
+    core = {name: jnp.asarray(leaf[0]) for name, leaf in env.batch.state.items()}
+    places = jnp.asarray([(x, y, 0.0) for x, y in ((0.0, 200.0), (0.0, 0.0), (150.0, 0.0), (210.0, 0.0))], jnp.float32)
+    nobody, everybody = jnp.zeros(4, jnp.int32), jnp.ones(4, jnp.bool_)
+    core |= {
+        "positions": places,
+        "shot_from": places,
+        "view": jnp.asarray([(0.0, 0.0) if bot == MATE else (np.nan, np.nan) for bot in range(4)], jnp.float32),
+        "health": jnp.full(4, 1000.0, jnp.float32),
+        "alive": everybody,
+        "round_over": jnp.bool_(False),
+        **{name: jnp.zeros(4, jnp.bool_) for name in ("crouched", "prone", "protected") if name in core},
+        **{name: jnp.zeros_like(core[name]) for name in ("aim_punch", "kick_ahead") if name in core},
+    }
+    after, *_ = engagement._bullet_hits(
+        core,
+        {
+            "aim_group": jnp.full(4, HIT_GROUPS.index("chest"), jnp.int32),
+            "armour_groups": jnp.ones((4, len(HIT_GROUPS)), jnp.float32),
+        },
+        key=jax.random.key(0),
+        guns={"shots": nobody.at[MATE].set(1)},
+        tables=SimpleNamespace(
+            spread_tan=jnp.zeros(4, jnp.float32),
+            spread_pitch=jnp.ones(4, jnp.float32),
+            pellets=jnp.ones(4, jnp.int32),
+        ),
+        has=jnp.arange(4) == MATE,
+        target=nobody + FOE,
+        distance=jnp.full(4, 150.0, jnp.float32),
+    )
+    lost = 1000.0 - np.asarray(after["health"])
+    return float(lost[FOE]), float(lost[ARMOURED_FOE])
+
+
+class Reference(NamedTuple):
+    """A throw of level 0: where the grenade goes off, and the steps from the press to the blast."""
+
+    blast: np.ndarray[Any, Any]
+    steps: int
+    damage: float  # of a target `SAFE` from the blast
+
+
+@functools.cache
+def level0(velocity: float = 0.0) -> Reference:
+    """Level 0's own thrower, who cooks a frag from `HERE` to `THERE` and leaves it at `velocity` along +x."""
+    from mapgen.sim import grenadeenv  # noqa: PLC0415
+    from mapgen.sim.explosives import LAND_HEIGHT  # noqa: PLC0415
+
+    source = world.yard(sees=True)
+    assert source.mesh is not None
+    eye, aim = np.array([[*HERE[:2], grenadeenv.EYE_HEIGHT]]), np.array([[*THERE[:2], LAND_HEIGHT]])
+    zero = np.zeros(1, np.int64)
+    line = (aim - eye)[0]
+    episode = grenadeenv.Episode(
+        zero,
+        zero,
+        zero,
+        eye,
+        aim,
+        np.arctan2(line[1:2], line[:1]),
+        np.hypot(line[:1], line[1:2]),
+        line[2:],
+        False,
+        np.array([[velocity, 0.0, 0.0]]),
+    )
+    action = grenadeenv.scripted_policy(episode, 0)
+    flown = grenadeenv.fly(episode, action, {0: source.mesh})
+    held = float(grenadeenv.press_seconds(episode.grenade, action.underhand, action.cook)[0])
+    # A player at the target, `SAFE` from the blast.
+    near = np.array([[THERE[0] + SAFE, THERE[1], LAND_HEIGHT]])
+    share = grenadeenv.blast_share(episode._replace(target=near), aim, 0.0, {0: source.mesh})
+    return Reference(
+        flown.blast[0],
+        round((held + float(flown.flight[0])) / world.TICK),
+        grenadeenv.FRAG_DAMAGE * float(share[0]),
+    )
+
+
+def of(level: str) -> dict[str, Played]:
+    """The rounds of `level`."""
+    return level1() if level == "level1" else level2()
