@@ -368,7 +368,7 @@ def _throws(params: Any, asked: Asked, own: Any, order: Any) -> tuple[Any, Any]:
 
     del params, own
     return to_intents(order)._replace(
-        throw_kind=asked.kind,
+        throw_kind=jnp.where(asked.plants, -1, asked.kind),
         throw_area=asked.area,
         fire=jnp.bool_(False),
         detonate=jnp.bool_(True),
@@ -393,7 +393,6 @@ def _asked(step: int = 0) -> Asked:
     plants = np.asarray([[t.plants, False] for t in SCENES.values()])
     targets = [THERE if frag else t.target for t, frag in zip(SCENES.values(), frags, strict=True)]
     areas = np.asarray([[_area(target), -1] for target in targets], np.int32)
-    # A bot that plants does not throw.
     return Asked(kinds, areas, plants)
 
 

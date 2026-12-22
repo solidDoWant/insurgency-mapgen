@@ -68,6 +68,7 @@ def shelter_areas(sim: SimMap) -> np.ndarray[Any, Any]:
             continue
         at = ids.index(stage.objective_areas[0])
         sees = (np.asarray(sim.ray_visibility)[:, at >> 3] & (0x80 >> (at & 7))) > 0
+        sees[at] = True  # an area is not in its own row
         far = np.linalg.norm(centers - np.asarray(stage.objective.position), axis=1) > radius
         way = np.linalg.norm(centers - centers[ids.index(int(homes[s]))], axis=1)
         safe = np.flatnonzero(far | ~sees)

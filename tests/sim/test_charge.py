@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+from dataclasses import replace
 from typing import Any
 
 import jax.numpy as jnp
@@ -36,7 +37,8 @@ def _started(
     boxes: tuple[tuple[float, ...], ...] = (), hold: bool = False, smoke: bool = False
 ) -> tuple[JaxBatch, dict[str, Any], dict[str, Any]]:
     """The owner of one C4, a mate and an enemy on the strip of nav areas, after the first tick."""
-    sim: SimMap = _strip()
+    # Only the attackers can plant a charge.
+    sim: SimMap = replace(_strip(), attacking_team=THROWER)
     agents = [AgentSpec(THROWER, ((0,),)), AgentSpec(THROWER, ((5,),)), AgentSpec(ENEMY, ((5,),))]
     hook = JaxExplosives(
         explosives.build_tables(sim, _box_mesh([FLOOR])),

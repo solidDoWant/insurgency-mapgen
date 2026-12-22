@@ -94,6 +94,7 @@ IMPORTED_NOT_PLAYED: Final[dict[tuple[str, str], str]] = {
     ("round.capture_progress", "level1"): "every level 1 map has one stage, and its objective is None",
     ("round.capture_respawn", "level1"): "every level 1 map has one stage, and its objective is None",
     ("round.capture_heal", "level1"): "every level 1 map has one stage, and its objective is None",
+    ("c4.take_back", "level2"): "level 2 has no order for it",
     ("sight.flashlight", "level2"): "darkness hides nobody there: level 2 has no position noise",
     ("sight.night_vision", "level2"): "darkness hides nobody there: level 2 has no position noise",
     (

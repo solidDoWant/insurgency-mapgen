@@ -31,6 +31,7 @@ from mapgen.sim.level2policy import RESUPPLY_SLOT, decode_orders, encode_orders,
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
 from tests.sim.jax_support import without_resupply
+from tests.sim.test_hull_clip import _box_mesh
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CACHE_STAGE = LEVEL2_STAGES[3]
@@ -53,13 +54,28 @@ def _tables() -> explosives.ExplosiveTables:
     return explosives.build_tables(_sim(), NO_MESH)
 
 
-def _env(*, guarded: bool = False, seconds: float | None = None, rounds: int = 1, **settings: Any) -> Level2Env:
+@functools.cache
+def _tables_with_a_floor() -> explosives.ExplosiveTables:
+    """A charge lies where it lands, so its world needs a ground: a flat one, at the height of the lowest area."""
+    low = min(area.center[2] for area in _sim().areas)
+    return explosives.build_tables(_sim(), _box_mesh([(-9000.0, -9000.0, low - 20.0, 9000.0, 9000.0, low)]))
+
+
+def _env(
+    *, guarded: bool = False, seconds: float | None = None, rounds: int = 1, floor: bool = False, **settings: Any
+) -> Level2Env:
     knobs = {**KNOB_RANGES, "report_delay": (0.0, 0.0), "report_drop": (0.0, 0.0), "latency": (0.0, 0.0)}
     knobs["replan_interval"] = (1.0, 1.0)
     config = Level2Config(
-        stage=CACHE_STAGE, attackers=PLAYERS, defenders=1, rounds=rounds, knob_ranges=knobs, time_limit=seconds, **settings
+        stage=CACHE_STAGE,
+        attackers=PLAYERS,
+        defenders=1,
+        rounds=rounds,
+        knob_ranges=knobs,
+        time_limit=seconds,
+        **settings,
     )
-    env = Level2Env(_sim(), config, 4, explosive_tables=_tables())
+    env = Level2Env(_sim(), config, 4, explosive_tables=_tables_with_a_floor() if floor else _tables())
     if not guarded:
         alive = np.array(env.batch.state["alive"])
         alive[:, PLAYERS:] = False
@@ -163,7 +179,7 @@ def test_the_scripted_commander_destroys_the_cache_also_after_its_team_used_up_i
 
 
 def test_the_scripted_commander_destroys_the_cache_with_charges_alone() -> None:
-    env = _env(seconds=60.0, kit=(("c4", 1),))
+    env = _env(seconds=60.0, floor=True, kit=(("c4", 1),))
     # Every area of the fixture is in the blast, so the bots do not wait here until they are out of it.
     next(hook for hook in env.batch.hooks if isinstance(hook, JaxExplosives)).charge_hold = False
     env.play(scripted_commander(env.sim_map, tables=env.tables), seconds=60.0)

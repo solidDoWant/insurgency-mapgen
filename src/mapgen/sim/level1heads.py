@@ -101,7 +101,7 @@ HEAD_SIZES: Final = {
     # `Level1Config.contract`
     "siderail": 2,
     "night_vision": 2,
-    # nothing, or set off the own lying charge; only with `Level1Config.contract`
+    # nothing, set the own charge off, plant one, or take it back; only with `Level1Config.contract`
     "charge": 4,
     # keep the sights down, or raise them and keep them up; only with `Level1Config.contract`
     "sights": 2,
