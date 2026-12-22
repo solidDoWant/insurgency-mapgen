@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level1env, level1exam, level1progress, level1route, level1utility
-from mapgen.sim.explosive_use import KINDS
+from mapgen.sim.explosive_use import GONE_OFF, KINDS
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxskills import MOVE_TO
 from mapgen.sim.level1env import (
@@ -87,12 +87,14 @@ def _blast_tick(env: Level1Env) -> int:
     return int(np.asarray(own["blast_tick"])[0, slot])
 
 
-def _blasts_in(env: Level1Env, area: int) -> int:
-    """The number of rounds in which the learner's own item went off in `area`, read from the explosives hook."""
+def _throws(env: Level1Env, area: int) -> tuple[int, int]:
+    """In how many rounds the learner's own item left its hand and went off, and in how many of them it did so in
+    `area`, read from the explosives hook. An item that a dead learner dropped is not in it."""
     own = next(o for h, o in zip(env.batch.hooks, env.batch.hook_state, strict=True) if isinstance(h, JaxExplosives))
     slot = np.asarray(own["command_state"]).shape[1] - len(env.batch.team) + int(env._players[0])
     where = np.asarray(own["command_target"])[:, slot] == [a.id for a in env.sim_map.areas].index(area)
-    return int(np.count_nonzero(where & (np.asarray(own["blast_tick"])[:, slot] > 0)))
+    flew = (np.asarray(own["command_state"])[:, slot] == GONE_OFF) & ~np.asarray(own["local"])[:, slot]
+    return int(np.count_nonzero(flew)), int(np.count_nonzero(flew & where))
 
 
 def test_a_scripted_utility_order_is_done_when_its_smoke_goes_off_in_y() -> None:
@@ -203,20 +205,21 @@ def _forget_kept() -> Iterator[None]:
 
 
 def test_the_exam_reports_the_share_of_utility_orders_done_and_the_time_to_done() -> None:
-    # A thrower who runs gives the item its speed, which can carry it past a small area, so not every order need be done
-    # (the test below has throwers who stand). The hook that flies the items says in which area each went off.
-    went_off: list[Callable[[], int]] = []
+    # A thrower who runs gives the item its speed, and its aim leads for that: each item that leaves the hand does its
+    # order. A thrower can be shot while it still holds the item, and then the order is not done (the test below has
+    # throwers who stand, out of sight). The hook that flies the items says in which area each went off.
+    went_off: list[Callable[[], tuple[int, int]]] = []
 
     def watched(env: Level1Env, task: Task) -> Level1Policy:
-        went_off.append(functools.partial(_blasts_in, env, task.area))
+        went_off.append(functools.partial(_throws, env, task.area))
         return scripted_benchmark(env, task)
 
     report = _report(policy=watched)
-    done = sum(count() for count in went_off)
+    flew, done = np.sum([count() for count in went_off], axis=0).tolist()
     assert report["orders"] == 4
     assert report["done"] == done
     assert report["share_done"] == done / 4
-    assert done >= 3
+    assert done == flew >= 1
     assert report["deadline"] == UTILITY_DEADLINE
     seconds = report["seconds_to_done"]
     assert 0.0 < seconds["median"] <= UTILITY_DEADLINE

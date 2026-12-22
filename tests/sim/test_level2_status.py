@@ -62,7 +62,15 @@ def _sim() -> SimMap:
 
 @functools.cache
 def _tables() -> ExplosiveTables:
-    return explosives.build_tables(_sim(), CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
+    """The tables of the fixture map, with its last area out of reach of every throw: without walls a throw reaches all
+    of this small map."""
+    tables = explosives.build_tables(_sim(), CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
+    assert tables.landing is not None
+    valid = tables.landing.valid.copy()
+    valid[:, -1] = False
+    throw = np.unpackbits(tables.throw, axis=1, count=len(valid))
+    throw[:, -1] = 0
+    return replace(tables, landing=tables.landing._replace(valid=valid), throw=np.packbits(throw, axis=1))
 
 
 def _env(
@@ -208,7 +216,10 @@ def test_a_take_is_done_with_a_living_enemy_in_the_area_that_the_bot_has_not_see
 
 def test_a_take_is_done_in_the_area_where_the_bot_saw_its_enemy_die() -> None:
     env = _env()
-    # Play until bot 0 of a round sees the defender in the tick it dies.
+    # Bot 0 outlives the fight. Play until it sees the defender in the tick it dies.
+    health = np.asarray(env.batch.state["health"]).copy()
+    health[:, 0] = 1e6
+    env.batch.state["health"] = health
     for _ in range(300):
         env.tick()
         seen_dying = np.asarray(env.batch.sight)[:, 0, 3] & ~np.asarray(env.batch.state["alive"])[:, 3]
