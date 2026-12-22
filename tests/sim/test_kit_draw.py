@@ -1,5 +1,6 @@
 """Live classes and the seeded draw of legal kits (`mapgen.sim.live_classes`, `mapgen.sim.kit_draw`)."""
 
+import json
 import re
 from collections import Counter
 from dataclasses import replace
@@ -62,6 +63,31 @@ def test_every_drawn_kit_is_legal_and_within_its_budget(rounds: Rounds) -> None:
         for kit in (*sides[0], *sides[1]):
             assert problems(POOL, kit, budgets[0]) == []
             assert kit.cost == kit_cost(POOL, kit) <= budgets[0]
+
+
+def test_every_drawn_kit_keeps_the_prices_the_access_and_the_counts_of_the_theater(rounds: Rounds) -> None:
+    """The same rules, read here from the values of the live theater and not through the functions that draw."""
+    theater = json.loads(live_classes.CLASSES_FILE.read_text())
+    for (budget, _), sides in rounds:
+        for kit in (*sides[0], *sides[1]):
+            counts = dict(kit.explosives)
+            bought = [
+                *(("weapon", g.weapon) for g in kit.guns),
+                *(("weapon_upgrade", u) for g in kit.guns for u in g.upgrades),
+                *(("weapon", name) for name in counts),
+                *(("gear", name) for name in kit.gear),
+            ]
+            allowed = {entry["value"] for entry in theater["classes"][kit.template]["allowed_items"]}
+            price = 0
+            for kind, name in bought:
+                row = theater["items"][kind][name]
+                price += row["cost"]["value"] if row["cost"] else 0
+                assert row["teams"] is None or kit.team in row["teams"]["value"], name
+                assert not (row["restricted"] and row["restricted"]["value"]) or f"{kind}:{name}" in allowed, name
+            assert price <= budget
+            for name, count in counts.items():
+                # The theater counts the rounds in reserve; a launcher has one in the tube and none in reserve.
+                assert 1 <= count <= max(theater["carry"][name]["value"], 1), name
 
 
 def test_both_sides_have_the_same_kits_and_a_richer_side_shows(rounds: Rounds) -> None:

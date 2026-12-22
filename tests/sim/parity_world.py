@@ -892,7 +892,7 @@ def _hold_and_correct(params: Any, carry: Any, own: Any, order: Any) -> tuple[An
 def corrected_level1(ticks: int, steps: int = 20) -> np.ndarray[Any, Any]:
     """`corrected_level0` in level 1's world."""
     source = yard(sees=True)
-    env = level1_env(source, FLOOR_START, functools.partial(_hold_and_correct))
+    env = level1_env(source, FLOOR_START, functools.partial(_hold_and_correct), ahead=True)
     hook = _even_recoil(env)
     hook.recoil_tables = hook.recoil_tables._replace(
         cycle=jnp.full_like(hook.recoil_tables.cycle, CORRECTED_CYCLES[ticks])
@@ -1053,7 +1053,7 @@ def _kicks_level0(stance: str) -> np.ndarray:
 def _kicks_level1(stance: str) -> np.ndarray:
     """`_kicks_level0` of level 1's learner in its default world."""
     source = yard(sees=True)
-    env = level1_env(source, FLOOR_START, _in_stance(stance), sights=stance == "sights")
+    env = level1_env(source, FLOOR_START, _in_stance(stance), sights=stance == "sights", ahead=True)
     stay = move_to_area(env, nearest_area(source, FLOOR_START))
     pitches = []
     for _ in range(STANCE_TICKS):

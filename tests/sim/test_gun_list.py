@@ -7,7 +7,6 @@ from typing import Any
 import numpy as np
 import pytest
 
-from mapgen.sim import bullet_damage
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxdrops import FIREARM
@@ -25,8 +24,11 @@ GUNS = 1
 
 
 def _batch(*guns: DrawnGun, floor: DrawnGun = PISTOL) -> JaxBatch:
-    """A shooter with the kit `guns` and a target that never fires. `floor` lies at the shooter's feet, loaded."""
-    kits = [DrawnKit(CLASS, "security", guns=guns), DrawnKit(CLASS, "security", guns=(floor,))]
+    """A shooter with the kit `guns` and a target that never fires. `floor` lies at the shooter's feet, loaded.
+    The hit draws depend on the guns of the batch (the most pellets, the rounds of one tick), so the target carries
+    the guns that the shooter has not, and every batch has the same."""
+    rest = tuple(g for g in (RIFLE, SHOTGUN, PISTOL) if g not in (*guns, floor))
+    kits = [DrawnKit(CLASS, "security", guns=guns), DrawnKit(CLASS, "security", guns=(floor, *rest))]
     dealt = table(POOL, kits, np.asarray([[[0], [1]]]), np.zeros((1, 2)))
     engage = JaxEngagement(["rifle"] * 2, reactions=[REACTION, 99.0], kit_table=dealt, drops=True)
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((3,),))]
@@ -68,32 +70,38 @@ def _gun(batch: JaxBatch) -> dict[str, Any]:
     return {k[4:]: np.asarray(v)[0, 0] for k, v in batch.hook_state[GUNS].items() if k.startswith("gun_")}
 
 
-def _first_shot(batch: JaxBatch) -> tuple[str, float]:
-    """The gun in hand at the first shot, and the health that the shot took."""
+def _burst(batch: JaxBatch) -> tuple[str, list[float]]:
+    """The gun in hand while the shooter fires, and the health that a target that outlives it has lost after each tick.
+    The first rounds of a burst can miss, so one shot says nothing."""
     dealt = batch.hooks[0]
     assert isinstance(dealt, JaxKits)
-    kits = dealt.table
-    while not np.asarray(batch.state["shots_fired"])[0, 0]:
+    full = 1e5
+    health = np.array(batch.state["health"])
+    health[0, 1] = full
+    batch.state["health"] = health
+    lost = []
+    while int(np.asarray(batch.tick)) < READY + 40:
         batch.step()
-        assert int(np.asarray(batch.tick)) < 2 * READY + 100, "no shot"
+        lost.append(full - float(np.asarray(batch.state["health"])[0, 1]))
     row = int(np.asarray(batch.state["gun_row"])[0, 0])
-    return kits.names[row].weapon, bullet_damage.FULL_HEALTH - float(np.asarray(batch.state["health"])[0, 1])
+    # The ways to get the gun take a different number of ticks before the first round.
+    return dealt.table.names[row].weapon, lost[-40:]
 
 
 @pytest.mark.parametrize(("gun", "other", "place"), [(SHOTGUN, RIFLE, 1), (RIFLE, SHOTGUN, 0)])
-def test_a_shot_is_the_same_from_the_kit_after_a_switch_and_after_a_pickup(
+def test_a_burst_is_the_same_from_the_kit_after_a_switch_and_after_a_pickup(
     gun: DrawnGun, other: DrawnGun, place: int
 ) -> None:
-    from_kit = _first_shot(_batch(gun))
+    from_kit = _burst(_batch(gun))
     switched = _batch(RIFLE, SHOTGUN)
     _switch(switched, 1)
     _switch(switched, place)
     picked = _batch(other, floor=gun)
     _pick_up(picked)
     assert from_kit[0] == gun.weapon
-    assert from_kit[1] > 0
-    assert _first_shot(switched) == from_kit
-    assert _first_shot(picked) == from_kit
+    assert max(from_kit[1]) > 0
+    assert _burst(switched) == from_kit
+    assert _burst(picked) == from_kit
 
 
 def test_every_gun_keeps_its_own_state_through_the_switches() -> None:
