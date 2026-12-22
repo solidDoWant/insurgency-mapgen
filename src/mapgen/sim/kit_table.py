@@ -137,7 +137,7 @@ def padded(t: KitTable, pellets: int) -> KitTable:
     return replace(
         t,
         guns=(*t.guns, *more),
-        names=(*t.names, *([DrawnGun("none")] * len(more))),
+        names=(*t.names, *([DrawnGun(kit_values.NO_WEAPON)] * len(more))),
         ammo=(*t.ammo, *([t.ammo[0]] * len(more))),
         bullets=replace(
             bullets,
@@ -274,14 +274,15 @@ def armour_factors(pool: Pool, gear: Sequence[str]) -> list[float]:
 
 def kit_weight(kit: DrawnKit) -> float:
     """What a kit weighs in the checkpoint theater, counted as `mapgen.sim.kit_values.kit_weight` counts it: each weapon
-    and explosive `WEAPON_WEIGHT_COUNT` times, each upgrade and each gear item once. An item with no weight has 0."""
+    and explosive `WEAPON_WEIGHT_COUNT` times, each upgrade and each gear item once. An upgrade or a gear
+    item with no weight has 0; a weapon with none is an error."""
     reads = theater_reads.load()
 
     def of(cells: Mapping[str, Any], name: str) -> float:
         return float(cells[name]["value"]) if name in cells else 0.0
 
     held = [*(g.weapon for g in kit.guns), *(name for name, _ in kit.explosives)]
-    weapons = sum(of(reads["weapons"].get(name, {}), "weapon_weight") for name in held)
+    weapons = sum(kit_values.weapon_weight(name) for name in held)
     upgrades = sum(of(reads["upgrade_weights"], u) for g in kit.guns for u in g.upgrades)
     return kit_values.WEAPON_WEIGHT_COUNT * weapons + upgrades + sum(of(reads["gear_weights"], g) for g in kit.gear)
 
@@ -316,7 +317,7 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
                 raise kit_draw.KitDrawError(f"no rule for the explosive {name!r}")
     return KitTable(
         guns=tuple(guns),
-        names=(DrawnGun("none"), *(gun for gun, _ in rows)),
+        names=(DrawnGun(kit_values.NO_WEAPON), *(gun for gun, _ in rows)),
         ammo=tuple(ammo),
         bullets=bullet_rows(pool.stats, ammo, [g.cutoff for g in guns]),
         kits=tuple(kits),

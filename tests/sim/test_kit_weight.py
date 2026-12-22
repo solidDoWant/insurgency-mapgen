@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from mapgen.sim import kit_values, theater_reads
+from mapgen.sim import kit_table, kit_values, live_classes, theater_reads
+from mapgen.sim.kit_draw import DrawnGun, DrawnKit
 
 
 def _report() -> dict[str, object]:
@@ -88,8 +89,37 @@ def test_each_weighted_upgrade_adds_its_weight_to_the_kit() -> None:
 def test_a_weapon_no_stock_class_carries_weighs_itself() -> None:
     doc = kit_values.document(_report())
     assert kit_values.carried_weight(doc, "weapon_rifle") == 130 + 64 + 128
-    assert kit_values.carried_weight(doc, "weapon_m9") == 64
-    assert kit_values.carried_weight(doc, "weapon_unknown") == 0
+    # The server's theater decides, not the stock report: it gives the m9 a 0 of its own, and the m1911 64. The game
+    # counts the weight of a weapon twice.
+    reads = theater_reads.load()["weapons"]
+    assert reads["weapon_m9"]["weapon_weight"]["value"] == 0
+    assert kit_values.carried_weight(doc, "weapon_m9") == 0
+    assert reads["weapon_m1911seriespistol"]["weapon_weight"]["value"] == 64
+    assert kit_values.carried_weight(doc, "weapon_m1911seriespistol") == 2 * 64
+
+
+def test_a_weapon_without_a_weight_is_an_error_and_not_weightless() -> None:
+    with pytest.raises(kit_values.KitValuesError, match="weapon_unknown"):
+        kit_values.carried_weight(kit_values.document(_report()), "weapon_unknown")
+    with pytest.raises(kit_values.KitValuesError, match="weapon_unknown"):
+        kit_table.kit_weight(DrawnKit("template_a", "security", guns=(DrawnGun("weapon_unknown"),)))
+
+
+def test_the_empty_hand_weighs_nothing() -> None:
+    assert kit_values.carried_weight(kit_values.load(), kit_values.NO_WEAPON) == 0
+
+
+def test_every_weapon_that_a_kit_can_hold_has_a_weight_in_the_theater() -> None:
+    sold = live_classes.load()["items"]["weapon"]
+    assert len(sold) > 100
+    # The theater writes `weapon_M107`, the classes `weapon_m107`: the engine compares names without case.
+    assert "weapon_m107" in sold
+    assert "weapon_m107" not in theater_reads.load()["weapons"]
+    assert {n for n in sold if kit_values.weapon_weight(n) > 0} == {
+        "weapon_m1014",
+        "weapon_m1911seriespistol",
+        "weapon_rifle_grenade",
+    }
 
 
 def test_the_primary_and_secondary_of_a_kit_follow_the_slots_of_the_theater() -> None:

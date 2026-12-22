@@ -47,6 +47,8 @@ WEIGHT_KEYS: Final = {"weapon": "weapon_weight", "gear": "gear_weight"}
 # How often the game adds the weight of a weapon to its carrier. A player with the m1014 (weight 160) stops from a run
 # in the ticks and the distance of a weight of 320, and no other weight fits both (the engine run of the movement step).
 WEAPON_WEIGHT_COUNT: Final = 2
+# The name of the empty hand among the guns of a batch.
+NO_WEAPON: Final = "none"
 CARRIED_KINDS: Final = (*WEIGHT_KEYS, "weapon_upgrade")
 
 
@@ -201,11 +203,22 @@ def weapon_kit_weight(values: Mapping[str, object], weapon: str) -> float:
 
 
 @functools.cache
-def _theater_weight(weapon: str) -> float:
-    """The `weapon_weight` that the server's theater gives `weapon`, 0 when it gives none."""
+def _theater_weights() -> dict[str, float]:
+    """The `weapon_weight` of every weapon of the server's theater, by its name in lower case, as the engine compares
+    names. Most weapons have a 0 of their own there."""
     reads = json.loads(READS_FILE.read_text(encoding="utf-8"))["weapons"]
-    cell = reads.get(weapon, {}).get("weapon_weight")
-    return 0.0 if cell is None else float(cell["value"])
+    return {n.lower(): float(row["weapon_weight"]["value"]) for n, row in reads.items() if "weapon_weight" in row}
+
+
+def weapon_weight(weapon: str) -> float:
+    """The `weapon_weight` that the server's theater gives `weapon`, and 0 for `NO_WEAPON`. Raises KitValuesError when it
+    gives none: a weapon that weighs nothing because its weight is missing would make its bearer too fast."""
+    if weapon == NO_WEAPON:
+        return 0.0
+    weights = _theater_weights()
+    if weapon.lower() not in weights:
+        raise KitValuesError(f"the server's theater gives {weapon!r} no weapon_weight")
+    return weights[weapon.lower()]
 
 
 def carried_weight(values: Mapping[str, object], weapon: str) -> float:
@@ -213,7 +226,7 @@ def carried_weight(values: Mapping[str, object], weapon: str) -> float:
     try:
         return weapon_kit_weight(values, weapon)
     except KitValuesError:
-        return WEAPON_WEIGHT_COUNT * _theater_weight(weapon)
+        return WEAPON_WEIGHT_COUNT * weapon_weight(weapon)
 
 
 def to_bytes(values: Mapping[str, object]) -> bytes:
@@ -245,6 +258,7 @@ if __name__ == "__main__":
 
 
 __all__ = [
+    "NO_WEAPON",
     "VALUES_FILE",
     "WEAPON_KEYS",
     "WEIGHT_KEYS",
@@ -255,4 +269,5 @@ __all__ = [
     "load",
     "to_bytes",
     "weapon_kit_weight",
+    "weapon_weight",
 ]
