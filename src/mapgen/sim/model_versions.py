@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Final
 
 # Walking, running, jumping, crouching, stairs and slopes.
-MOVEMENT_VERSION: Final = 30
+MOVEMENT_VERSION: Final = 31
 # The gun's fire rate, magazine, reload and ammunition rules.
 GUN_VERSION: Final = 39
 # Recoil, aim punch (and whose bullets follow it) and weapon spread.

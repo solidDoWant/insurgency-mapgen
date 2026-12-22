@@ -14,7 +14,8 @@
 // - The plugin then puts the bot on the damage lane, the try's distance south of the puppet and turned to it,
 //   and starts the clock. For BOT_FIRE_WATCH seconds it counts the bot's weapon_fire events (one bot_shot line
 //   each), the bullets of the bot that hurt the puppet, and the bot's stance at each tick, then writes the
-//   bot_fire line.
+//   bot_fire line. A gun that stays empty for BOT_FIRE_DRY seconds without a reload gets a full magazine, so
+//   the rounds per second are those of a bot that pauses about as long as a reload.
 //
 // The bots of our servers play with changed settings. The run hands them over in a file, as for the stock-fire
 // tries (mapgen.build.bot_settings). The first try sets them, reads each back from the game and writes it as a
@@ -48,6 +49,7 @@
 #define BOT_FIRE_REST 32.0
 #define BOT_FIRE_BOT_WAIT 20.0
 #define BOT_FIRE_HEALTH 10000
+#define BOT_FIRE_DRY 4.0
 #define BOT_FIRE_DRIFT 16.0
 #define BOT_FIRE_ROUNDS 2
 #define BOT_FIRE_TARGET "measure_damage_target"
@@ -72,6 +74,8 @@ float g_botFireRestAt = -1.0;
 float g_botFireStart = -1.0;
 float g_botFireNextSwitch = 0.0;
 bool g_botFireReloading = false;
+// Since when the gun has been empty with no reload running, -1 when it is not.
+float g_botFireDryAt = -1.0;
 // What the watch saw so far.
 int g_botFireShots = 0;
 int g_botFireHits = 0;
@@ -272,6 +276,7 @@ void BotFireReset()
     g_botFireRestAt = -1.0;
     g_botFireStart = -1.0;
     g_botFireReloading = false;
+    g_botFireDryAt = -1.0;
     g_botFireShots = 0;
     g_botFireHits = 0;
     g_botFireFirst = -1.0;
@@ -422,6 +427,22 @@ void BotFireSample(int bot, int gun)
         AmmoLoad(bot, gun);
     }
     g_botFireReloading = reloading;
+    // A held bot mostly does not reload in the open: it stands with an empty gun for the rest of the watch.
+    float now = GetGameTime();
+    if (reloading || MeasureClip(gun) != 0)
+    {
+        g_botFireDryAt = -1.0;
+    }
+    else if (g_botFireDryAt < 0.0)
+    {
+        g_botFireDryAt = now;
+    }
+    else if (now - g_botFireDryAt >= BOT_FIRE_DRY)
+    {
+        AmmoLoad(bot, gun);
+        SetEntProp(gun, Prop_Send, "m_iClip1", MeasureMaxClip(gun));
+        g_botFireDryAt = -1.0;
+    }
 }
 
 // One command of a bot-fire try that acts. Steps: 0 finds and arms the bot, 1 is its rest, 2 is the watch.
