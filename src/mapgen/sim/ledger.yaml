@@ -467,7 +467,7 @@ rows:
   - id: sight.enemy_fov
     rule: A bot sees another player only inside its view cone. The cone is narrower while the bot remembers an enemy it saw.
     source: engine
-    value: "The cone is 90 degrees wide in an attack and 150 degrees at rest, to both sides of the view that level 0 turns. Height does not count. Source: the cvars `bot_vis_fov_attack_base` and `bot_vis_fov_idle_base` in the game library. The game has factors for easy (0.95), hard (1.05) and impossible (1.1). Our servers set difficulty 1, which is taken to be normal: it has no factor. Not read from the game, and a choice: a bot is in an attack for 10 seconds after it last saw an enemy (`VIEW_MEMORY`). A bot that no motor drives looks to all sides. Level 0 plays no cone: its target comes from the order."
+    value: "The cone is 90 degrees wide in an attack and 150 degrees at rest, to both sides of the view that level 0 turns. Height does not count. Source: the cvars `bot_vis_fov_attack_base` and `bot_vis_fov_idle_base` in the game library. The game has factors for easy (0.95), hard (1.05) and impossible (1.1). Our servers set difficulty 1, which is taken to be normal: it has no factor. Not read from the game, and a choice: a bot is in an attack for 10 seconds after it last saw an enemy (`VIEW_MEMORY`). A bot that no motor drives looks to all sides. Level 0 plays no cone: its target comes from the order. A scripted bot starts a life with its view to the side of its living enemies (a choice of the model: a spawn point faces the map), and with nobody in sight it looks to where it last saw an enemy or heard fire in the last 10 s."
     implemented_at: [mapgen.sim.jaxbatch.JaxBatch._sight]
     engine_check: none
     parity_case: unguarded

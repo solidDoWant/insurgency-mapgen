@@ -49,6 +49,7 @@ from mapgen.sim import bipod, kit_values, level0recoil, viewpunch, weightmotion
 from mapgen.sim import rays as ray_ring
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import walk_through
+from mapgen.sim.explosive_use import VIEW_MEMORY, positions_to, remembered_view_point
 from mapgen.sim.guns import GUNS
 from mapgen.sim.hullfield import (
     STANCE_HEIGHTS,
@@ -719,6 +720,9 @@ class Level0Hook:
         placed_at = jnp.asarray(positions, jnp.float32)
         motors = jax.tree.map(lambda leaf: jnp.broadcast_to(leaf, (rounds, *leaf.shape)), one_round)
         motors = motors._replace(position=placed_at, origin=placed_at, slide_origin=placed_at)
+        where, up = jnp.asarray(batch.state["positions"]), jnp.asarray(batch.state["alive"])
+        facing = jax.vmap(self._first_view, in_axes=(None, 0, 0))(batch, where, up)
+        motors = motors._replace(yaw=facing.astype(jnp.float32))
         # Where each agent's rounds start: its position, or a learner's leaned shot start.
         batch.state["shot_from"] = np.asarray(batch.state["positions"]).copy()
         # Where each agent's eye is from where it stands, which the batch's sight looks from (`mapgen.sim.sight`):
@@ -780,6 +784,15 @@ class Level0Hook:
             )
         return own
 
+    def _first_view(self, batch: JaxBatch, positions: Any, alive: Any) -> Any:
+        """P: the yaw (degrees) each bot starts a life with. A scripted bot looks to the side of its living enemies,
+        as a spawn point faces the map. A learner gets no such hint: it looks along x."""
+        enemies = batch._enemies[self._players] & alive
+        count = enemies.sum(axis=-1)
+        middle = (enemies[..., None] * positions[None]).sum(axis=1) / jnp.maximum(count, 1)[:, None]
+        yaw = jnp.degrees(positions_to(jnp, positions[self._players], middle))
+        return jnp.where((jnp.arange(count.shape[0]) >= self._learners) & (count > 0), yaw, 0.0)
+
     def _script_queue(self) -> Any:
         """One scripted bot's queue of intents on their way before the first step: idle ones."""
         idle = idle_intents(1)._replace(aim_error=jnp.zeros((1, 3), jnp.float32))
@@ -831,7 +844,7 @@ class Level0Hook:
         p, count = self._players, self._learners
         learners = p[:count]
         positions = core["positions"]
-        mine = self._renew(mine, core["respawned"][p], positions[p])
+        mine = self._renew(mine, core["respawned"][p], positions[p], self._first_view(batch, positions, core["alive"]))
         present = core["alive"] & ~core["round_over"]
         ahead = core["kick_ahead"]
         if "recoil" in mine:
@@ -841,7 +854,7 @@ class Level0Hook:
         centers = batch._centers
         ids = self.policies._ids
         intents, carry, queue, move_to = (
-            self._route_intents(batch, core, rest, sight),
+            self._route_intents(batch, core, rest, sight, tick),
             mine["carry"],
             mine["queue"],
             None,
@@ -1128,13 +1141,14 @@ class Level0Hook:
         )
         return jnp.where(live[:, None], new, positions), new_link, new_time
 
-    def _route_intents(self, batch: JaxBatch, core: State, own: State, sight: Any) -> IntentArrays:
+    def _route_intents(self, batch: JaxBatch, core: State, own: State, sight: Any, tick: Any) -> IntentArrays:
         """The scripted bots' intents this tick (the scripted level 0's order): go to the next area of the walk
         their policy chose (or of the route the host set, `JaxBatch.set_route`), read from the area they stand in,
         and to the goal once there. The stance and the aimed agent are the policy's orders (`TeamOrders`, in the
-        policies' state `own`); with no aimed agent a bot looks at the first enemy it sees. A scripted bot fires
-        when its policy says so (a passive opponent never does); the engagement's own rule (an enemy in sight past
-        the reaction time) then decides each round."""
+        policies' state `own`); with no aimed agent a bot looks at the first enemy it sees, and with none in sight to
+        where it last saw one or heard fire (`remembered_view_point`), when level 1 keeps those. A scripted bot fires
+        when its policy says so (a passive opponent never does); the engagement's own rule (an enemy in sight past the
+        reaction time) then decides each round."""
         s = self._players[self._learners :]
         here = batch.area_at(core["positions"][s])
         walk = core["walk"][s]
@@ -1166,9 +1180,21 @@ class Level0Hook:
                 errors = errors.at[players].set(given)
         first_seen = jnp.where(seen.any(axis=-1), jnp.argmax(seen, axis=-1), -1)
         fast = batch.hurries(core)[s] if "hurry_over" in core else jnp.bool_(False)
-        intents = idle_intents(s.shape[0])
-        return intents._replace(
-            speed=jnp.where(fast, SPRINT_SPEED, intents.speed),
+        idles = idle_intents(s.shape[0])
+        if "view_memory_tick" in core:
+            point, remembered = remembered_view_point(
+                jnp,
+                tick,
+                VIEW_MEMORY,
+                seen_tick=core["view_memory_tick"],
+                seen_point=core["view_memory_point"],
+                heard_tick=core.get("view_heard_tick"),
+                heard_point=core.get("view_heard_point"),
+            )
+            eyes = point[s] + jnp.asarray([0.0, 0.0, STAND_EYE_HEIGHT], jnp.float32)
+            idles = idles._replace(has_aim_point=remembered[s], aim_point=eyes)
+        return idles._replace(
+            speed=jnp.where(fast, SPRINT_SPEED, idles.speed),
             # No area is -1, which as an index would read the last row.
             move_to=jnp.where(area >= 0, self.policies._ids[jnp.maximum(area, 0)], -1).astype(jnp.int32),
             crouch=stance[s] == STANCES.index("crouch"),
@@ -1409,12 +1435,13 @@ class Level0Hook:
 
         return jax.vmap(ahead)(motors, reaches)
 
-    def _renew(self, mine: dict[str, Any], back: Any, positions: Any) -> dict[str, Any]:
-        """A bot that came back to life starts over: a fresh motor where it stands, no memory, no order on its
-        way. `back`: the batch's mark of the new lives (``respawned``), also for a bot that died and came back within
+    def _renew(self, mine: dict[str, Any], back: Any, positions: Any, facing: Any = 0.0) -> dict[str, Any]:
+        """A bot that came back to life starts over: a fresh motor where it stands, with its first view
+        `facing`, no memory, no order on its way.
+        `back`: the batch's mark of the new lives (``respawned``), also for a bot that died and came back within
         one tick."""
         motor0, carry0, queue0 = self._fresh
-        motor0 = motor0._replace(position=positions)
+        motor0 = motor0._replace(position=positions, yaw=motor0.yaw * 0.0 + facing)
 
         def renew_of(came_back: Any) -> Callable[[Any, Any], Any]:
             def renew(fresh: Any, old: Any) -> Any:
