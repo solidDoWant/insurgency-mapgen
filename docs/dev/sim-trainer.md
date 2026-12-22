@@ -522,6 +522,8 @@ A curriculum run writes `heartbeat.json` in the run folder every 5 seconds (time
 
 `trainer/run.sh` restarts the trainer after a crash. The operator page [Run the trainer unattended](../admin/trainer-restarts.md) has the exit codes and limits.
 
+A run on a GPU needs a **preflight**. `mapgen sim preflight --run-dir RUN_DIR` plays the checks of `mapgen.sim.preflight.CHECKS` on the CPU and writes `checks.json` in the run folder: the commit, the checks and whether they passed. `mapgen sim train` (and so `trainer/run.sh`) refuses a device other than the CPU when that file is missing, holds a failure, names another commit or lacks a check, or when a tracked file has changed since the commit. It exits with the code of a bad input, so `trainer/run.sh` does not start it again. A run that goes on with newer code needs a new preflight. When the run may start, it prints the ledger's rules with a guessed value (`placeholder`) that its levels play. A run on the CPU needs no preflight.
+
 `mapgen sim train end-stage --run-dir RUN_DIR [--stage NAME]` ends a stuck stage without stopping the run. It writes `end_stage.json` in the run folder. At its next checkpoint the trainer removes the file and ends the stage as if it reached its cap: it picks the best checkpoint, runs the retention exam, and hands on (or stops, when `advance_on_fail` is off and the stage failed). The stage's `result` ends with `ended by request`, its entry has `ended_by_request: true`, and the dashboard says "ended by request". With `--stage`, a stage with another name ignores the request, and the file stays. The stage page shows the command while the stage trains.
 
 The JSON endpoints are `/api/progress`, `/api/metrics` and `/api/stages`.
