@@ -574,11 +574,11 @@ def with_use(intents: IntentArrays, order: Order, position: Any) -> IntentArrays
 
 
 def with_charge(order: Any, at: ChargePlaces) -> Any:
-    """One bot's `order` (or the intents of a scripted bot) with what its `plant` and its `take_back` mean for the body.
-    To plant, the bot stands still and looks at the surface. To take its charge back it goes to the charge, and stands
-    still and looks at it once the hand reaches it. Both win over the fire, the reload, the throw, the primitive and the
-    pickup of the order: they need the hands. An order that cannot be carried out here (no charge in the kit, no surface
-    near, no charge lying) is dropped, and the rest of the order stands."""
+    """One bot's `order` (or the intents of a scripted bot) with what its `plant` and its `take_back` mean for the
+    body. To plant, the bot stands still and looks at the surface. To take its charge back it goes to the charge, and
+    stands still and looks at it once the hand reaches it. Both win over the fire, the sights, the reload, the throw,
+    the primitive and the pickup of the order: they need the hands. An order that cannot be carried out here (no
+    charge in the kit, no surface near, no charge lying) is dropped, and the rest of the order stands."""
     if order.plant is None or order.take_back is None:
         return order
     plant = jnp.asarray(order.plant, jnp.bool_) & at.can_plant
@@ -601,6 +601,7 @@ def with_charge(order: Any, at: ChargePlaces) -> Any:
         throw_kind=_pick(either, -1, order.throw_kind),
         throw_area=_pick(either, -1, order.throw_area),
         **({"has_pickup": _pick(either, False, order.has_pickup)} if isinstance(order, Order) else {}),
+        **({} if order.sights is None else {"sights": _pick(either, False, order.sights)}),
     )
 
 

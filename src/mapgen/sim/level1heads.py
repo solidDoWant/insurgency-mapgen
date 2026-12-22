@@ -338,9 +338,9 @@ def _gun_masks(obs: Observation, shape: tuple[int, ...]) -> dict[str, Any]:
     back only while its charge lies, and planting only at a surface with a charge in the kit. Without these fields in
     the observation only the first choice is possible.
 
-    To plant and to take back win over the aim, the fire, the reload, the throw, the primitive, the pickup and the
-    move of the same decision (`mapgen.sim.level0order.with_charge`). Those heads stay open, and their choice does not
-    count."""
+    To plant and to take back win over the aim, the fire, the sights, the reload, the throw, the primitive, the pickup
+    and the move of the same decision (`mapgen.sim.level0order.with_charge`). Those heads stay open, and their choice
+    does not count."""
     first = jnp.broadcast_to(jnp.arange(len(ORDERED_FIRE_MODES)) == 0, (*shape, len(ORDERED_FIRE_MODES)))
     none = jnp.zeros(shape, jnp.bool_)
     lights = None if obs.own_lights is None else jnp.asarray(obs.own_lights) > 0.0  # `weaponlights.OWN_FIELDS`
