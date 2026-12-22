@@ -29,6 +29,7 @@ from mapgen.sim.curriculum import (
     LEVEL0_POSITIONAL,
     MIN_RATE_EPISODES,
     StageDeclaration,
+    move_and_shoot_stage,
     movement_stage,
 )
 from mapgen.sim.curriculum_trainer import CurriculumRun, CurriculumTrainer, StageEnvironment
@@ -54,13 +55,12 @@ def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
         LEVEL0_MOVE_AND_SHOOT.name: config.shoot_iterations,
         LEVEL0_POSITIONAL.name: config.positional_iterations,
     }
-    return tuple(
-        replace(s, step_cap=caps.get(s.name, s.step_cap))
-        for s in (
-            movement_stage(config.ladder_training, config.falling) if s.name == LEVEL0_MOVEMENT.name else s
-            for s in CURRICULUM
-        )
-    )
+    by_config = {
+        LEVEL0_MOVEMENT.name: movement_stage(config.ladder_training, config.falling),
+        LEVEL0_MOVE_AND_SHOOT.name: move_and_shoot_stage(config.orders),
+    }
+    stages = (by_config.get(s.name, s) for s in CURRICULUM)
+    return tuple(replace(s, step_cap=caps.get(s.name, s.step_cap)) for s in stages)
 
 
 # The flat terrain kind is the smallest share of the movement hold-out (about 7% on the stock maps), and a rate rule
