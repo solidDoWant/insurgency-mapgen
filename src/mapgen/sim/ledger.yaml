@@ -777,13 +777,14 @@ rows:
     owner: "#4314, #3925"
   - id: door.opens_on_capture
     rule: "A door that a captured point opens is shut until the capture and open after it."
-    source: not_modelled
-    value: "such a door stays a wall for the whole round, for a walk, for sight and for bullets. Read from the files of the 13 checkpoint maps: siege has five, a shop front that opens 0.5 to 2 s after security takes `cp_5`. On the next stage the attackers walk 4,688 units from `cp_5` to the cache instead of 2,583, over the nav links. On every other stage the way is the same within 20 units. Sinjar has one, and no nav link crosses it. No door of these maps opens when a player only comes near."
-    implemented_at: []
-    engine_check: none
-    parity_case: not_modelled
+    source: engine
+    value: "Static read of the entity lists of the 13 checkpoint maps. Siege has five such doors (`func_door`), a shop front that the outputs of `cp_5` open when security takes it (`OnCapturedBySecurity`). Sinjar has one, opened by `cachepoint_f`, and no nav link crosses it. No door of these maps opens when a player only comes near. Played like a wall that an objective breaks (`collision.breakable`): until the capture nobody walks, sees or shoots through, and from then on everybody does, in that round only. The new round starts with it shut. Different from the game: here the door is gone at once and whole. In the game it slides up in about 3 s, starting 0.5, 1.1 or 2 s after the capture, and the top 26 to 34 units of the doorway stay closed. Not played: the way through the open doors is not planned. The walks are the same for the whole round, and a link across a standing door is cut where an objective has another way, as on siege. So after the capture the planned way from `cp_5` to the cache stays 4,688 units long instead of 2,583, over the nav links. No area of siege has its way into a shut door, but only because those links are cut. A map export needs its file of breakables written again for it; with an older file the doors stay shut. Levels 0 and 1 play no objectives, so there the doors stay shut."
+    implemented_at: [mapgen.sim.breakage.walls_of_objectives]
+    engine_check: tests/sim/test_breakage.py::test_the_outputs_of_an_objective_name_the_doors_that_it_opens
+    parity_case: none
     used_by: [level2]
-    owner: "#4824: open"
+    owner: "#4824: open, the planned way through the open doors"
+
   - id: door.times
     rule: A door opens and closes in a time. A player opens it by touch, by use or by coming near.
     source: engine
