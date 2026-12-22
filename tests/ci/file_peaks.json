@@ -124,7 +124,7 @@
   "tests/sim/test_movement_reward_ranking.py": 1240,
   "tests/sim/test_movement_route_orders.py": 1118,
   "tests/sim/test_movement_stop_distance.py": 1247,
-  "tests/sim/test_movement_target_obstacle.py": 1116,
+  "tests/sim/test_movement_target_obstacle.py": 1448,
   "tests/sim/test_movementexam_orders.py": 1373,
   "tests/sim/test_nvml.py": 877,
   "tests/sim/test_observation_knowledge.py": 1147,
