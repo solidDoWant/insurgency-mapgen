@@ -87,7 +87,7 @@ from mapgen.sim.jaxbatch import (
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxguns import capacity
-from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents
+from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents, scripted_command
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
 from mapgen.sim.jaxskills import (
     NO_GOAL,
@@ -1151,7 +1151,7 @@ def _opponents(
     if not shoot:
         return command(idle_intents(players)), state
     intents, state = skills(obs, no_goals(players, 1), state, params, key)
-    return command(intents), state
+    return scripted_command(intents, obs), state
 
 
 # The policy functions are shared objects, one for each kind, so envs on other regions name the same trace and can

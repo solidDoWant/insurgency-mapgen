@@ -5021,6 +5021,13 @@
       "unit": "units"
     },
     {
+      "name": "stock_bot.reload.rounds",
+      "expected": 1,
+      "source": "server_library",
+      "key": "CINSNextBot::ShouldReload",
+      "note": "The most rounds in the magazine at which a stock bot with no threat in sight reloads (CINSBotTacticalMonitor::Update). It must also pass ins_bot_attack_reload_ratio (0.1 of the magazine), which one round of a rifle does."
+    },
+    {
       "name": "suppression.blast.amount_blast_flag",
       "expected": 100.0,
       "source": "server_library",

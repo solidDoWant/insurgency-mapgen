@@ -68,7 +68,7 @@ from mapgen.sim.motorconstants import (
     TRACK_HISTORY,
 )
 from mapgen.sim.movement import BACK_MOVE_FRACTION, PRONE_SPEED, SIDE_MOVE_FRACTION
-from mapgen.sim.policy import STANCES, TeamOrders
+from mapgen.sim.policy import STANCES, TeamObservations, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
 
 jaxcache.configure()
@@ -314,6 +314,30 @@ def command(intents: IntentArrays, *, requests: bool = False) -> TeamOrders:
         aim_group=None if intents.aim_group is None else intents.aim_group.astype(jnp.int32),
         **extra,
     )
+
+
+# Our scripted bots with no enemy in sight reload a gun with this share of its magazine or less. The game's own bots do
+# so only when one round or none is left (`CINSNextBot::ShouldReload`).
+LOW_MAGAZINE: Final = 0.5
+
+
+def scripted_reload(obs: TeamObservations, share: float = LOW_MAGAZINE) -> Any:
+    """Which bots of a scripted team order a reload now (P), or None where the guns reload by themselves.
+
+    A bot reloads a gun it believes dry, and with no enemy in sight one that has `share` of its magazine or less, or its
+    last round of several. It goes by its own count of the
+    rounds, as a learned bot does; a gun that clicks empty sets the count to 0. It asks for none during a reload: the
+    order would start another one as soon as the full gun has fired a round."""
+    if obs.magazine_size is None:
+        return None
+    rounds = jnp.round(obs.ammo_estimate)
+    low = (rounds <= share * obs.magazine_size) | ((rounds <= 1) & (obs.magazine_size > 1))
+    return ((rounds <= 0) | (low & ~obs.enemies.any(axis=1))) & ~obs.reloading
+
+
+def scripted_command(intents: IntentArrays, obs: TeamObservations) -> TeamOrders:
+    """`command` for a scripted team, with the reloads that it orders."""
+    return command(intents)._replace(reload=scripted_reload(obs))
 
 
 class MotorState(NamedTuple):

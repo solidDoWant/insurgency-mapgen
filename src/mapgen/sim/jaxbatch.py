@@ -724,6 +724,8 @@ class JaxBatch:
             # gun and the magazines it carries (zero without guns).
             "ammo_estimate": np.zeros((rounds, count), dtype=np.float32),
             "magazines": np.zeros((rounds, count), dtype=np.int32),
+            # Published by the engagement model: the rounds a full magazine of the gun in hand holds.
+            "magazine_size": np.zeros((rounds, count), dtype=np.int32),
             # Published by the engagement model with racking on: who waits for its gun's rack.
             "racking": np.zeros((rounds, count), dtype=bool),
             # Published by the engagement model: who has a reload under way, and whose gun loads one round at a
@@ -2631,6 +2633,7 @@ class JaxEngagement:
             "picked_kind": taken,
             "ammo_estimate": g["estimate"],
             "magazines": magazines_carried(tables, g),
+            "magazine_size": tables.magazine.astype(jnp.int32),
             "racking": racking_now(g),
             "round_by_round": jnp.asarray(tables.by_round, jnp.bool_),
             "draw_seconds": tables.draw,
@@ -2714,6 +2717,7 @@ class JaxEngagement:
                 **core,
                 "ammo_estimate": guns["estimate"],
                 "magazines": magazines_carried(tables, guns),
+                "magazine_size": tables.magazine.astype(jnp.int32),
                 "racking": racking_now(guns),
                 "reloading": guns["kind"] != NO_RELOAD,
                 "round_by_round": jnp.asarray(tables.by_round, jnp.bool_),
@@ -3109,6 +3113,7 @@ class JaxPolicies:
             tuple((team, fn) for team, (fn, _) in self._fns.items()),
             self.fire_perception,
             self._mates_under_fire,
+            self._reloads_on_order,
             self.recent_fire,
             *(() if self.position_noise is None else (self.position_noise,)),
         )
@@ -3235,6 +3240,8 @@ class JaxPolicies:
             own[f"event_time.{team}"] = np.zeros((rounds, p, EVENT_HISTORY), dtype=np.float32)
             own[f"event_position.{team}"] = np.full((rounds, p, EVENT_HISTORY, 3), np.nan, dtype=np.float32)
             own[f"event_source.{team}"] = np.full((rounds, p, EVENT_HISTORY), -1, dtype=np.int32)
+        # Where no gun reloads by itself, scripted teams order their reloads and read the size of a magazine for it.
+        self._reloads_on_order = any(isinstance(h, JaxEngagement) and h.level0_guns for h in batch.hooks)
         self._publish_requests(batch, rounds)
         return {
             **own,
@@ -3426,6 +3433,8 @@ class JaxPolicies:
             counterattack=core["counterattack"],
             ammo_estimate=core["ammo_estimate"][players],
             magazines=core["magazines"][players],
+            magazine_size=core["magazine_size"][players] if self._reloads_on_order else None,
+            reloading=core["reloading"][players] if self._reloads_on_order else None,
             racking=core["racking"][players],
             suppression=core["suppression"][players] if "suppression" in core else None,
             event_kind=events.get("event_kind"),

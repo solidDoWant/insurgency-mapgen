@@ -19,7 +19,7 @@ from typing import Any, NamedTuple
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim.jaxmotor import PEEK, PIE_CORNER, SLACK, IntentArrays, idle_intents
+from mapgen.sim.jaxmotor import PEEK, PIE_CORNER, SLACK, IntentArrays, idle_intents, scripted_reload
 from mapgen.sim.limits import DECISION_NOISE, MIN_REACTION, RUN_SPEED, SHARE_DELAY
 from mapgen.sim.policy import DECISION_STEP, TeamObservations
 from mapgen.sim.skill_params import BOUNDS, SkillParams
@@ -339,6 +339,9 @@ def skills(  # noqa: PLR0915
     lateness = jax.random.normal(key, (players,)) * DECISION_NOISE
     new_decision = jnp.where(due, now + DECISION_STEP + lateness, st.next_decision)
     out = _pick(due, decided, st.last)
+    reload = scripted_reload(obs)
+    if reload is not None:
+        out = out._replace(reload=reload)
     new = SkillState(
         goal=goals,
         pointer=jnp.where(due, decided_pointer, pointer),
