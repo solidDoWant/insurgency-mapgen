@@ -296,7 +296,7 @@ rows:
     rule: "The eye of a player on a ladder is 69 units above the feet for the whole climb, also when the player presses crouch."
     source: measured
     value: "69 units, which is also the standing eye height. A crouch pressed during the climb changes neither the eye, the stance nor the speed (119.9); the eye goes to 44 only on leaving the ladder. A player who held crouch from the start did not get onto the ladder, in one try."
-    implemented_at: [mapgen.sim.jaxmotor.standing_on_ladder, mapgen.sim.jaxmotor.next_eye]
+    implemented_at: [mapgen.sim.jaxmotor.standing_on_ladder]
     engine_check: tests/sim/test_engine_rule_checks.py::test_the_eye_of_a_climbing_bot_is_at_the_measured_height
     parity_case: none
     used_by: [sight, level0]
