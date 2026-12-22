@@ -22,6 +22,7 @@ import types
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True  # no __pycache__ in the checkout
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1973,6 +1974,59 @@ class SchedulerTest(unittest.TestCase):
         )
         (wt / "Makefile").write_text("precheck:\n\t@echo 'PASS: a'\n")
         self.assertEqual(s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)}), [])
+
+    SLICE_KILL = (
+        "pytest-capped: the run was killed for memory, but not by its own cap of 4G: the shared slice of all capped "
+        "runs (8G) was full. Re-run; this is not your test's size."
+    )
+
+    def precheck_with_outputs(self, *outputs):
+        """(FAIL lines, runs, seconds waited between runs) of a precheck whose nth run prints the nth output."""
+        wt = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        for n, text in enumerate(outputs, 1):
+            (wt / f"out{n}").write_text(text + "\n")
+        (wt / "Makefile").write_text(
+            "precheck:\n\t@echo x >>runs; n=$$(grep -c x runs); cat out$$n && ! grep -q ^FAIL out$$n\n"
+        )
+        waits = []
+        # Only the scheduler gets the fake: subprocess also sleeps while it waits for a process.
+        fake_time = types.SimpleNamespace(**{**vars(time), "sleep": waits.append})
+        with mock.patch.object(s, "time", fake_time):
+            lines = s.Scheduler.precheck_failures(self.sched, {"key": "k", "worktree": str(wt)})
+        return lines, len((wt / "runs").read_text().split()), waits
+
+    def test_a_precheck_killed_by_the_full_memory_slice_runs_again(self):
+        killed = f"PASS: a\nFAIL: changed test files (14) - ....{self.SLICE_KILL}\nPASS: b"
+        self.assertEqual(self.precheck_with_outputs(killed, "PASS: a"), ([], 2, [120]))
+        self.assertEqual(self.events("precheck_error"), [])
+        self.assertEqual(len(self.events("precheck_retry")), 1)
+        self.assertEqual(self.precheck_with_outputs(killed, "FAIL: b - why"), (["FAIL: b - why"], 2, [120]))
+
+    def test_a_memory_slice_kill_is_found_on_a_later_line_of_the_failed_check(self):
+        killed = f"FAIL: changed test files (14) - ....\n.......\n{self.SLICE_KILL}\nPASS: b"
+        self.assertEqual(self.precheck_with_outputs(killed, "PASS: a"), ([], 2, [120]))
+
+    def test_a_precheck_that_the_full_memory_slice_kills_every_time_could_not_run(self):
+        killed = f"FAIL: changed test files (14) - ....{self.SLICE_KILL}"
+        self.assertEqual(self.precheck_with_outputs(killed, killed, killed), ([], 3, [120, 120]))
+        self.assertIn("memory", self.events("precheck_error")[0]["error"])
+
+    def test_a_real_failure_next_to_a_memory_slice_kill_goes_to_the_worker_at_once(self):
+        output = f"FAIL: ruff - x.py\nFAIL: changed test files (14) - ....{self.SLICE_KILL}"
+        self.assertEqual(self.precheck_with_outputs(output), (["FAIL: ruff - x.py"], 1, []))
+
+    def test_the_failed_tests_that_pytest_names_reach_the_worker(self):
+        output = "FAIL: changed test files (1) - ..F\nE  assert 1\nFAILED tests/test_a.py::test_b\nPASS: b"
+        lines = ["FAIL: changed test files (1) - ..F", "FAILED tests/test_a.py::test_b"]
+        self.assertEqual(self.precheck_with_outputs(output), (lines, 1, []))
+
+    def test_a_precheck_that_passes_its_own_memory_cap_fails(self):
+        line = "FAIL: changed test files (2) - ..pytest-capped: the run was killed for memory: it passed its own cap of 4G."
+        self.assertEqual(self.precheck_with_outputs(line), ([line], 1, []))
+
+    def test_the_memory_slice_mark_is_in_the_message_the_capped_run_prints(self):
+        self.assertIn(s.SLICE_FULL_MARK, self.SLICE_KILL)
+        self.assertIn(s.SLICE_FULL_MARK, s.SCRIPT.with_name("run-capped-inner.sh").read_text())
 
     def start_slow_precheck(self):
         """Ends a worker whose precheck runs until the returned event is set."""
