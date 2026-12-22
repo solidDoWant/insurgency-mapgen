@@ -1,11 +1,13 @@
 """The raised sights at level 2 against level 0: how far a bot walks, and what share of its kick a gun keeps.
 
 No order of level 2 raises the sights: a rule does (`mapgen.sim.level0order.sights_wanted`, played in
-`test_sights_hook.py`). These cases hold its answer, so they compare what raised sights do and not who raises them. The
-commander's own bots have no kick, so the kick is that of a stock bot, which stands for a bot of the game."""
+`test_sights_hook.py`). A bot that only runs keeps them down, so the walk holds the rule's answer. The commander's own
+bots have no kick, so the kick is that of a stock bot, which stands for a bot of the game."""
 
 from __future__ import annotations
 
+import math
+from collections.abc import Generator
 from typing import Any
 
 import jax.numpy as jnp
@@ -13,7 +15,10 @@ import numpy as np
 import pytest
 
 from mapgen.sim import level0hook, level2env
-from mapgen.sim.jaxbatch import JaxEngagement
+from mapgen.sim.constants import TICK
+from mapgen.sim.jaxbatch import JaxEngagement, clear_loop_cache
+from mapgen.sim.level0hook import latency_steps
+from mapgen.sim.level0order import ORDER_LATENCY
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, attacker_weapons
 from tests.sim import parity_cases_sights
 from tests.sim import parity_world as world
@@ -24,29 +29,43 @@ WALK_STEPS = 15
 KICK_STEPS = 60
 
 
-def _hold_sights(monkeypatch: pytest.MonkeyPatch, *, up: bool) -> None:
-    monkeypatch.setattr(level0hook, "sights_wanted", lambda order: jnp.full(jnp.shape(order.fire), up))
+@pytest.fixture
+def held_sights(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
+    """Every bot without an order for its sights raises them. The rule is compiled into the step, and worlds share a
+    compiled step, so none from before is used and none of these is left."""
+    with monkeypatch.context() as patch:
+        patch.setattr(level0hook, "sights_wanted", lambda order: jnp.ones(jnp.shape(order.fire), jnp.bool_))
+        clear_loop_cache()
+        yield
+    clear_loop_cache()
 
 
-def test_a_bot_of_level_2_walks_as_far_with_its_sights_up_as_at_level_0(monkeypatch: pytest.MonkeyPatch) -> None:
-    _hold_sights(monkeypatch, up=True)
+@pytest.mark.usefixtures("held_sights")
+def test_a_bot_of_level_2_walks_as_far_with_its_sights_up_as_at_level_0() -> None:
     source, start = world.yard(), parity_cases_sights.START
     env = world.level2_env(source, start, parity_cases_sights.GOAL, sights=True)
     # The rack of a fresh gun keeps its sights down, and level 0's walk starts after it.
     world._ready_guns(env)
-    for _ in range(WALK_STEPS):
+    # A bot plays whole steps.
+    delay = math.ceil(latency_steps(ORDER_LATENCY, TICK))
+    places = [np.asarray(start[:2])]
+    for _ in range(delay + WALK_STEPS):
         env.tick()
+        places.append(np.asarray(env.batch.positions)[0, 0, :2].copy())
     assert np.asarray(env.batch.state["sights"])[0, 0] == 1.0
-    walked = float(np.linalg.norm(np.asarray(env.batch.positions)[0, 0, :2] - np.asarray(start[:2])))
+    # The order to walk comes late at level 2 (row `latency.order`), and level 0's case has none.
+    idle = int(np.argmax(np.linalg.norm(np.diff(places, axis=0), axis=1) > 0.0))
+    assert idle <= delay
+    walked = float(np.linalg.norm(places[idle + WALK_STEPS] - places[0]))
     measure, tolerance = parity_cases_sights.RULES["sights_distance"]
     reference = measure("level0")
     assert walked == pytest.approx(reference, abs=tolerance), f"level0 {reference}, level2 {walked}"
 
 
-def _stock_kicks(monkeypatch: pytest.MonkeyPatch, *, up: bool) -> dict[str, np.ndarray[Any, Any]]:
+def _stock_kicks(*, sights: bool) -> dict[str, np.ndarray[Any, Any]]:
     """What each step's rounds of a stock bot do to its aim (degrees; steps x rounds), each step from a gun at rest, and
-    how many rounds they were, how the bot stood and how far its sights were up."""
-    _hold_sights(monkeypatch, up=up)
+    how many rounds they were, how the bot stood and how far its sights were up. Without `sights` its gun has none, so
+    the rule that raises them for each shot raises nothing."""
     config = Level2Config(
         stage=LEVEL2_STAGES[1],
         attackers=1,
@@ -71,6 +90,8 @@ def _stock_kicks(monkeypatch: pytest.MonkeyPatch, *, up: bool) -> dict[str, np.n
             rounds = np.array(guns[name])
             rounds[:, 0] = 0
             guns[name] = rounds
+        if not sights:
+            batch.state["sights_seconds"] = np.zeros_like(np.asarray(batch.state["sights_seconds"]))
         batch.step()
         seen["kick"].append(np.asarray(batch.hook_state[slot]["punch.pitch"])[:, 1].copy())
         for name, key in (("shots", "shots_fired"), ("crouched", "crouched"), ("prone", "prone"), ("sights", "sights")):
@@ -84,7 +105,7 @@ def test_raised_sights_leave_a_stock_bot_of_level_2_the_share_of_the_kick_of_lev
     # The gun of level 0's case: the share is the weapon's own.
     gun = attacker_weapons(1)[0]
     monkeypatch.setattr(level2env, "defender_weapons", lambda count: [gun] * count)
-    hip, aimed = _stock_kicks(monkeypatch, up=False), _stock_kicks(monkeypatch, up=True)
+    hip, aimed = _stock_kicks(sights=False), _stock_kicks(sights=True)
     assert hip["sights"].max() == 0.0
     # The two runs have the same random key, so a step in which both fire the same rounds has the same draws.
     same = (hip["shots"] > 0) & (aimed["sights"] == 1.0)
