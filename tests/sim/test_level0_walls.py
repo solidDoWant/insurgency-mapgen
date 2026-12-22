@@ -40,12 +40,15 @@ WALL = (-3.0, -200.0, 0.0, 3.0, 200.0, 200.0)
 LOW_WALL = (-40.0, -200.0, 0.0, 40.0, 200.0, 32.0)
 
 
-def _scene(*boxes: Any, material: str | None = BRUSH_MATERIAL, seen: bool = True) -> tuple[Level0State, Any]:
+def _scene(
+    *boxes: Any, material: str | None = BRUSH_MATERIAL, seen: bool = True, felt: bool = True
+) -> tuple[Level0State, Any]:
     """The bots on open ground on both sides of `boxes`, in areas that see each other, each looking at the other. Nobody
-    dies and no gun kicks. Without `seen` sight passes the boxes. Also the hull field as `walls_on_line` reads it."""
+    dies and no gun kicks. Without `seen` sight passes the boxes, and without `felt` the hull field
+    lacks them. Also the hull field as `walls_on_line` reads it."""
     state, _ = reset(jax.random.key(0), CONFIG)
-    field = _field(*boxes)
-    view = (field if seen else _field()).sight
+    walled, bare = _field(*boxes), _field()
+    field, view = walled if felt else bare, (walled if seen else bare).sight
     assert view is not None
     heights, corners = pack_fields(field.floors[None], field.free[None], np.asarray(field.origin, np.float32)[None])
     codes = jnp.where(jnp.isfinite(jnp.asarray(field.floors[None])), 0 if material is None else CODE[material], 0)
@@ -157,3 +160,9 @@ def test_a_launchers_round_ends_at_the_first_wall() -> None:
 def test_a_grate_takes_nothing_off_the_round() -> None:
     state, _ = _scene((-20.0, -200.0, 0.0, 20.0, 200.0, 200.0), material="char_tex_grate")
     assert _lost(state)[0] == 100.0
+
+
+def test_a_wall_that_only_the_sight_field_has_stops_the_round() -> None:
+    # A sheet with no thickness hides the target, and the hull field has no wall there.
+    state, _ = _scene((-20.0, -200.0, 0.0, 20.0, 200.0, 200.0), felt=False)
+    assert _lost(state) == (0.0, 0.0)
