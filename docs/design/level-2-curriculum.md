@@ -53,7 +53,7 @@ Every stage has `teammates` on. `doors` is on in every stage with the measured o
 - **Opponents.** In each episode the other side is one of these, with the stated share:
   - 50%: the current model, on the other side (self-play).
   - 20%: a past checkpoint from the hall of fame (as `mapgen.sim.evolve` does with `HALL_SHARE`). A checkpoint joins the hall of fame every 50 updates.
-  - 30%: a fixed benchmark. For the attackers' opponent: the scripted defenders or the stock-defender policy, half each. The values of the stock-defender policy are placeholders until a measurement sets them. Training reads them from one place, `jaxstock.STOCK_VALUES`. For the defenders' opponent: the scripted attack commander.
+  - 30%: a fixed benchmark. For the attackers' opponent: the scripted defenders or the stock-defender policy at its fitted values, half each. The stock bots' settings are drawn for each round between the game's default and our servers' value. For the defenders' opponent: the scripted attack commander.
 
   The benchmarks of the exam are in the training mix, but never on the exam's maps.
 - **Knobs and settings.** Every episode samples the skill knobs per agent, the team skill composition (item 10), the commander knobs of each side and the server settings (item 11). All of them are model inputs.
@@ -75,7 +75,7 @@ The commander gives orders to groups. It never picks a named tactic (item 10). O
 4. **Utility (optional).** One group uses smoke or an explosive at a candidate area. This head is masked off when the stage's explosives switch is off, or when no member of the group carries one. With the contract on, the mask reads the last delivered `kit` report of each member.
 5. **Class mix (L2-f only).** At each respawn, the class of each bot that respawns, within the game's class and squad slot limits. The change applies at the respawn, as in the game (item D). This head is masked off in every other stage, and when loadout variety is off.
 
-**Candidate areas.** The goal and utility areas are picked from a list of at most 64 nav areas, made fresh at each decision by a fixed rule: the areas of the active objective, the hold candidates of the stock-defender rule (within `HOLD_MAX` of the objective, the 24 nearest), the waypoints of each considered route, the last known positions of enemies, and the team's spawn areas. The list is sorted by area id. The model points at one entry. The list is a primitive: it names places, not plans.
+**Candidate areas.** The goal and utility areas are picked from a list of at most 64 nav areas, made fresh at each decision by a fixed rule: the areas of the active objective, the areas within 4,000 units of the objective that the defenders reach (the 24 nearest), the waypoints of each considered route, the last known positions of enemies, and the team's spawn areas. The list is sorted by area id. The model points at one entry. The list is a primitive: it names places, not plans.
 
 **What level 2 tells level 1.** Level 2 gives each bot an order with these fields: a goal kind (none, move, take, hold or leave), a goal area, an urgency (0, 0.5 or 1), a route and an optional watch. The field tables are in [`level-contract.md`](level-contract.md). No order names a room-clearing tactic, and no watch default exists. Level 1 reports a goal status and sighting events back to level 2 (see the contract page).
 
@@ -164,7 +164,7 @@ Each stage has one exam. It runs with the stage's switches (item A) on the 4 hel
 
 **The benchmarks.**
 
-- Attack: the checkpoint and the scripted attack commander each play against the scripted defenders and against the stock-defender policy at its placeholder values. The exam does not play the stock-defender policy yet.
+- Attack: the checkpoint and the scripted attack commander each play against the scripted defenders and against the stock-defender policy with our servers' settings. A second result, with the game's default settings, stands beside it and is not a pass rule.
 - Defend: the checkpoint and the scripted defend commander each play against the scripted attack commander.
 
 Both benchmarks and the checkpoint use the same frozen levels 0 and 1.

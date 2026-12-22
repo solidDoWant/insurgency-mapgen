@@ -782,7 +782,8 @@ class Level0Hook:
 
     def _script_queue(self) -> Any:
         """One scripted bot's queue of intents on their way before the first step: idle ones."""
-        return order_queue(jax.tree.map(lambda leaf: leaf[0], idle_intents(1)), math.ceil(self.latency))
+        idle = idle_intents(1)._replace(aim_error=jnp.zeros((1, 3), jnp.float32))
+        return order_queue(jax.tree.map(lambda leaf: leaf[0], idle), math.ceil(self.latency))
 
     def learners_now(self, own: State) -> dict[str, Any]:
         """What the hook's state `own` holds of the learners' bodies and level 0 (R x L leaves): their `motor`, the
@@ -1154,11 +1155,15 @@ class Level0Hook:
         agents = core["alive"].shape[0]
         stance, aimed = jnp.zeros(agents, jnp.int32), jnp.full(agents, -1, jnp.int32)
         fires = jnp.zeros(agents, jnp.bool_)
+        errors = jnp.zeros((agents, 3), jnp.float32)
         for team in self.scripted_teams:
             players = jnp.asarray(self.policies._players[team])
             stance = stance.at[players].set(own[f"stance.{team}"].astype(jnp.int32))
             aimed = aimed.at[players].set(own[f"aim_agent.{team}"].astype(jnp.int32))
             fires = fires.at[players].set(own[f"fire.{team}"].astype(jnp.bool_))
+            if f"aim_error.{team}" in own:
+                given = jnp.concatenate([jnp.ones((players.shape[0], 1)), own[f"aim_error.{team}"]], axis=1)
+                errors = errors.at[players].set(given)
         first_seen = jnp.where(seen.any(axis=-1), jnp.argmax(seen, axis=-1), -1)
         fast = batch.hurries(core)[s] if "hurry_over" in core else jnp.bool_(False)
         intents = idle_intents(s.shape[0])
@@ -1169,6 +1174,7 @@ class Level0Hook:
             crouch=stance[s] == STANCES.index("crouch"),
             aim_at=jnp.where(aimed[s] >= 0, aimed[s], first_seen).astype(jnp.int32),
             fire=fires[s],
+            aim_error=errors[s],
         )
 
     def _orders(self, state: Any, own: State) -> Order:

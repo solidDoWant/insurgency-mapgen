@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import concurrent.futures
 import hashlib
-import inspect
 import json
 import math
 import os
@@ -79,7 +78,7 @@ from mapgen.sim.jaxbatch import (
 )
 from mapgen.sim.jaxcache import cache_summary, count_cache_events
 from mapgen.sim.jaxplay import KillLog, Played, SampleLog, kills_of, play_together, prepare, ray_map
-from mapgen.sim.jaxstock import EXPECTED_RANGES, FIT_PARAMETERS, FitInputs, fit_inputs, stock_params, stock_policies
+from mapgen.sim.jaxstock import EXPECTED_RANGES, FIT_PARAMETERS, FitInputs, fit_inputs, stock_policies
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import FLAGS, RoundFlags, compared_stages, flags_block
 from mapgen.sim.settings import EngagementParams
@@ -1786,17 +1785,12 @@ def neutral_vector() -> list[float]:
     """The parameters of a report with no fit, in `PARAMETERS` order.
 
     The correction and `defender_rate_scale` are 1.0. The rest are what the simulator uses when nothing is
-    fitted: `defender_reaction` is the shared `EngagementParams.reaction_time`, and the hold values and
-    `hunt_chance` are the defaults of `stock_params`.
+    fitted: `defender_reaction` is the shared `EngagementParams.reaction_time`.
     """
-    stock = inspect.signature(stock_params).parameters
     given = {
         "engagement_correction": 1.0,
         "defender_rate_scale": 1.0,
         "defender_reaction": EngagementParams().reaction_time,
-        "hold_scale": stock["hold_scale"].default,
-        "hold_seconds": stock["hold_seconds"].default,
-        "hunt_chance": stock["hunt_chance"].default,
     }
     return [float(given[name]) for name, _, _ in PARAMETERS]
 

@@ -4,25 +4,27 @@ In the engine, the defenders of a calibration round are the game's stock Insurge
 
 The policy is in `mapgen.sim.jaxstock`. It is a pure JAX function with the same contract as the JAX scripted policies (`TeamObservations` in, `TeamOrders` out). `stock_policies` builds the policy hook of the JAX core with the scripted attackers and the stock defenders.
 
-## Hold areas
+## What a bot does
 
-The candidate hold areas of a stage are the nav areas that obey two rules:
+The rules are the game's own, read from the server library (`CINSBotActionCheckpoint` and the actions it starts). The numbers are constants of `mapgen.sim.jaxstock`; those that our server changes are in `StockParams`. The first rule that applies counts:
 
-1. The x-y distance from the objective is at most `HOLD_MAX` (4,000 units).
-2. The defender spawn of the stage reaches the area on the graph of the stock bots. That graph has no ladder or surface edge that the nav leaves out (`SimMap.graph("stock_bot")`).
+1. **Fight.** The bot knows an attacker, because it saw them, was hit by them, or a teammate told it. It stops, crouches in 46 of 83 fights, and fires at the nearest one it sees. 3 seconds after it lost sight, it walks to where it last knew them. It forgets them when it finds nobody there, or after 30 seconds without news.
+2. **Look.** Something caught its attention, and it walks there. A shot it hears within 1,000 units does so with a chance of 67%, and then not again for 10 seconds. Footsteps are tested every half second: the range is 800 units at a full run and less at a lower speed, and the bot follows them once in 4 to 7 seconds. Half of the deaths of teammates that it sees, or that happen near it, also draw it.
+3. **Counterattack.** The bot goes from hiding spot to hiding spot inside the zone, 1 to 5 seconds each. At each pick it may go for the attacker nearest to the point instead. That chance grows from 0 at 20 seconds to 1 at 60 seconds.
+4. **Contested point.** With attackers in the zone, the bot goes to a random area of the zone. A bot on guard leaves within 8 seconds.
+5. **Guard.** The bot stands still. In about a third of the 4-second slots it goes to a spawn point of its team and guards it for 5 to 15 seconds.
 
-`hold_candidates` lists them. The bots pick in agent order. Each bot picks a candidate with the weight `exp(-d / hold_scale)`, where `d` is the distance from the objective. A bot does not pick an area that a living teammate holds or walks to, unless no other candidate is free. When a bot arrives, it holds the area for a random time. The time has an exponential distribution with the mean `hold_seconds`. Then the bot picks a new area, but not its current area.
+A bot that sees its first enemy calls it out. When the line ends, the teammates in range know the enemy. The range is larger for a teammate that the speaker sees.
 
-## Hunts
+When the active stage changes, every bot drops its task. A dead bot forgets everything.
 
-Two events start a hunt:
+## What it does not play
 
-1. The team comes to know an attacker. This is `SHARE_DELAY` seconds after the first sighting.
-2. An attacker enters the nav areas of the active objective.
+- The "defensive" bots, which guard hiding spots around the point. That is the sharpshooter class, and no defender of the simulator carries its weapon.
+- The retreat to cover, throws, and the bots' lines other than the sighting.
+- Arousal. In the library it changes only how fast a bot turns its head, how it tracks and how fast it notices. The parts for the aim penalty, the tolerance and the attack delay are computed and never read.
 
-At each event, each living bot that holds an area and sees no attacker hunts with the chance `hunt_chance`. For a sighting, it walks to the candidate area nearest to the last known attacker. For a capture, it walks to the objective. The game tells the whole team about a capture, so the capture event does not need sight. The hunt ends after `HUNT_LIMIT` (30 seconds). It also ends when the bot is at its target and saw no attacker for `calm_seconds` since the hunt started. Then the bot picks a hold area again.
-
-When the active stage changes, every bot picks a hold area of the new stage.
+The length of the sighting line is not read. The simulator uses 1.5 seconds, and that is a choice. "A few seconds" before a bot goes after a lost enemy is 3 seconds here, also a choice.
 
 ## Reaction and aim
 
@@ -30,8 +32,8 @@ When the active stage changes, every bot picks a hold area of the new stage.
 
 ## Fit vector
 
-`FIT_PARAMETERS` lists the 10 fitted parameters and their bounds, in vector order. `fit_inputs` turns a vector into the engagement params, the attackers' params, the defenders' params and the reaction and rate multiplier of each side. The defenders' params are inputs of the compiled loop, so one compiled loop plays every vector.
+`FIT_PARAMETERS` lists the 3 fitted parameters and their bounds, in vector order. `fit_inputs` turns a vector into the engagement params, the attackers' params, the defenders' params and the reaction and rate multiplier of each side. The defenders' params are inputs of the compiled loop, so one compiled loop plays every vector.
 
 ## Cost
 
-The design allows the policy at most 3 times the simulator time of the scripted defenders on the speed workload. The stock bots walk much more than the scripted defenders, and the core pays for each walking agent. The hold weights of all stages depend only on the tables and the params, so the policy computes them once per tick for all rounds of a batch.
+The design allows the policy at most 3 times the simulator time of the scripted defenders on the speed workload. The bots' tables hold a few places for each stage, so a decision costs little beside the sight tests.

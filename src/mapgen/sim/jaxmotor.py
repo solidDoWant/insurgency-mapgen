@@ -265,6 +265,9 @@ class IntentArrays(NamedTuple):
     # True where the stage's `slide` switch is off: no slide starts, neither one asked for nor a crouch from a
     # sprint. `None` (no leaves): slides allowed, the same compiled code as before.
     slide_off: Any = None
+    # 3: 1 where the bot's policy decides how far its aim is off (a stock bot's), then the yaw and pitch of that error
+    # in degrees; 0 where the motor draws it. `None` (no leaves): the motor draws it for every bot.
+    aim_error: Any = None
     # The bot asks to put its launcher away or take it out again (`Level0Config.launcher`); `None` (no leaves): no
     # switch asked, the same compiled code as before.
     switch: Any = None
@@ -1356,6 +1359,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     fresh = aim_error(aim_noise(key, (2,)), jnp.stack([yaw_spread, pitch_spread]))
     aim_since = jnp.where(same_aim, state.aim_since, now)
     error = jnp.where(same_aim, state.error, fresh)
+    if intent.aim_error is not None:
+        error = jnp.where(intent.aim_error[0] > 0, intent.aim_error[1:], error)
     # The target's positions, newest first; a new target starts a new history.
     kept_times = jnp.where(same_aim, jnp.roll(state.track_times, 1), jnp.nan)
     track_times = kept_times.at[0].set(jnp.where(kind != AIM_NONE, now, jnp.nan))

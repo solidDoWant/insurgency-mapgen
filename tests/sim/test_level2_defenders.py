@@ -7,13 +7,14 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level2stage
-from mapgen.sim.jaxstock import STOCK_VALUES
-from mapgen.sim.level2env import Level2Env
+from mapgen.sim import level2exam, level2stage
+from mapgen.sim.jaxstock import stock_params
+from mapgen.sim.level2env import Level2Config, Level2Env
 from mapgen.sim.level2stage import Level2Environment, scripted_defend_commander
 from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_TAKE
 from mapgen.sim.routes import DEFAULT_PARAMS
@@ -73,10 +74,38 @@ def test_a_learned_attacker_trains_against_the_scripted_defenders_of_the_exam(
     assert not env.config.stock_defenders
 
 
-def test_the_stock_defenders_play_the_values_of_the_configuration() -> None:
-    assert Level2Env(_sim(), replace(CONFIG, stock_defenders=True), SEED).config.stock_values == STOCK_VALUES
-    values = replace(STOCK_VALUES, hold_scale=77.0)
-    env = Level2Env(_sim(), replace(CONFIG, stock_defenders=True, stock_values=values), SEED)
+def test_training_draws_the_stock_bots_settings_and_an_environment_has_our_servers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = Level2Env(_sim(), replace(CONFIG, stock_defenders=True), SEED)
     params: Any = env.policies.teams[env.defend_team].params
-    assert float(params.hold_scale) == 77.0
-    assert float(params.hold_seconds) == STOCK_VALUES.hold_seconds
+    assert jax.tree.all(jax.tree.map(lambda a, b: (a == b).all(), params, stock_params("server")))
+    stage = Level2Environment(_config(tmp_path), tmp_path, 1)
+    monkeypatch.setattr(Level2Environment, "_kind", lambda *_: "stock")
+    monkeypatch.setattr(level2stage, "MID_SHARE", 0.0)
+    env, _ = stage._episode(load_world(BSP), "attack", 3, stage.start(None), 0, 0)
+    assert env.config.stock_settings == "drawn"
+
+
+def test_the_attack_exam_plays_the_stock_bots_with_our_servers_and_the_games_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    played: list[Level2Config] = []
+
+    def cell(_sim: Any, config: Level2Config, commander: Any, *_: Any, **__: Any) -> dict[str, float]:
+        played.append(config)
+        # The policy beats the benchmark, but not against the stock bots of our servers.
+        ours = config.stock_defenders and config.stock_settings == "server"
+        value = 0.4 if commander == "policy" and ours else 0.8 if commander == "policy" else 0.5
+        return {"objective_success": value, "win_rate": 0.0, "lives_ratio": 0.0, "measure": value}
+
+    monkeypatch.setattr(level2exam, "play_cell", cell)
+    run: Any = level2exam.run
+    report = run(
+        "policy", maps={"fixture": _sim()}, inference_p99_ms=0.5, config=CONFIG, benchmark=lambda _: "benchmark"
+    )
+    assert {c.stock_settings for c in played if c.stock_defenders} == {"server", "default"}
+    assert not all(c.stock_defenders for c in played)
+    assert report["rules"]["beats_benchmark"]
+    assert not report["rules"]["beats_benchmark_against_stock_bots"]
+    assert sum("stock" in line for line in level2exam.card_lines(report)) == 2

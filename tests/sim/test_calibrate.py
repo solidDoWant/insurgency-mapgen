@@ -100,8 +100,9 @@ def build(root: Path, names: tuple[str, ...] = NAMES) -> list[MapInput]:
     return maps
 
 
-# The smallest search: one candidate for each parameter. Each candidate costs about 0.1 s to prepare, whatever it plays.
-POPULATION = 1
+# The smallest search: SciPy wants 5 candidates or more, and this is a number for each of the 3 parameters. Each
+# candidate costs about 0.1 s to prepare, whatever it plays.
+POPULATION = 2
 # The fit plays them all in one batch, so a test that only needs a fit does not compile a one-candidate loop first to
 # size the batch (the batch sizing tests do).
 FIT_CHUNK = POPULATION * len(PARAMETERS)
@@ -430,8 +431,9 @@ def test_the_simulated_defenders_follow_the_stock_defender_parameters(tmp_path: 
     item = build(tmp_path)[1]
     names = [name for name, _, _ in PARAMETERS]
     near, far = list(MIDDLE), list(MIDDLE)
-    near[names.index("hold_scale")], far[names.index("hold_scale")] = 100.0, 4000.0
-    near[names.index("hunt_chance")], far[names.index("hunt_chance")] = 0.0, 1.0
+    reaction, rate = names.index("defender_reaction"), names.index("defender_rate_scale")
+    near[reaction], far[reaction] = 0.1, 1.5
+    near[rate], far[rate] = 5.0, 0.2
     assert _records_bytes(item, near) != _records_bytes(item, far)
 
 
@@ -446,7 +448,7 @@ def test_the_report_header_names_the_stock_defender_policy_and_the_fit_cost(repo
 
 def test_a_vector_of_the_older_ten_parameters_is_refused(tmp_path: Path) -> None:
     item = build(tmp_path)[1]
-    with pytest.raises(CalibrationError, match="6 values"):
+    with pytest.raises(CalibrationError, match="3 values"):
         simulate(item, [1.0, 1.0, 0.3, 0.5, 0.5, 0.3, 1.0, 1000.0, 30.0, 0.3], rounds=1, seed=1)
 
 
@@ -679,7 +681,6 @@ def test_the_neutral_vector_is_inside_every_bound_and_names_the_documented_value
     for name in ("engagement_correction", "defender_rate_scale"):
         assert vector[name] == 1.0
     assert vector["defender_reaction"] == 0.3
-    assert (vector["hold_scale"], vector["hold_seconds"], vector["hunt_chance"]) == (1000.0, 30.0, 0.3)
 
 
 @pytest.mark.xdist_group("calibrate_report")

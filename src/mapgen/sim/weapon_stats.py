@@ -706,6 +706,19 @@ def _kit_values(values: Mapping[str, Any]) -> dict[str, Any]:
     return {key: {"value": value} for key, value in values.items()}
 
 
+# What the sights leave of a round's kick (`recoil_ironsight_frac`): the same number for every weapon that sets it.
+SIGHTED_KICK: Final = 0.6
+
+
+def bot_recoil(weapon: str) -> level0recoil.RecoilTable:
+    """The recoil of a weapon in the hands of one of the game's own bots, with the stance curves of an unloaded player.
+    These bots fire with their sights up at every range, which the table's factor of a deployed bipod stands for: they
+    deploy none."""
+    values = load()["weapons"][weapon]["values"]
+    table = level0recoil.table_of(weapon, {"weapons": {weapon: _kit_values(values)}}, weight=0.0)
+    return table._replace(bipod=np.float32(SIGHTED_KICK))
+
+
 def _recoil(values: Mapping[str, Any], weapon: str) -> dict[str, float]:
     """The recoil and spread values of a weapon, through `mapgen.sim.level0recoil`."""
     items = ((k, tuple(v) if isinstance(v, list) else v) for k, v in values.items())
