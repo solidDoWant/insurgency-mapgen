@@ -28,7 +28,7 @@ from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0hook import Level0Switches, scripted_level0
 from mapgen.sim.level0recoil import kick_before_shot
 from mapgen.sim.level0tables import region_world
-from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, no_action
+from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, Opponents, no_action
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource
@@ -185,9 +185,11 @@ def level1_env(
     carry: Any = (),
     rounds: int = 1,
     field: HullField | None = None,
+    opponents: Opponents = "passive",
 ) -> Level1Env:
-    """A level-1 world of one learner and one standing opponent on `source`, the learner moved to `start`. `carry` is
-    what one bot's `level0` starts with, and `field` the hull field of `source`, built here unless given."""
+    """A level-1 world of one learner and one opponent on `source`, the learner moved to `start`. The opponent stands
+    unless `opponents` says otherwise. `carry` is what one bot's `level0` starts with, and `field` the hull field of
+    `source`, built here unless given."""
     nav = source.sim
     ids = tuple(a.id for a in nav.areas)
     region = Region(
@@ -201,6 +203,7 @@ def level1_env(
         opponents_count=1,
         rounds=rounds,
         episode_seconds=60.0,
+        opponents=opponents,
     )
     env = Level1Env(
         sim_map,
@@ -476,22 +479,20 @@ def _shot_in(level: str, env: Any, armour: str, yaw_degrees: float, distance: fl
 
 
 def run_level1_opponent(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
-    """The opponent of level 1's world, a scripted bot, walking from `start` to the centre of the area of `goal` on a
-    walk of the policies' next-hop table (the way a scripted team's policy sends it), the learner standing in the far
-    corner. A route the host sets ends on entering the area, and a bot with no walk stays where it stands."""
-    env = level1_env(source, start)
+    """The opponent of level 1's world, a scripted bot, walking from `start` to the centre of the area of `goal` under
+    a `MOVE_TO` goal, the learner standing in the far corner."""
+    env = level1_env(source, start, opponents="goals")
     batch = env.batch
     places = np.asarray(batch.state["positions"]).copy()
     places[:, 0], places[:, 1] = places[:, 1].copy(), np.asarray(start, np.float32)
     batch.state["positions"] = places
     batch.state["shot_from"] = places.copy()
     batch.state["area_index"] = np.asarray(batch.area_at(jnp.asarray(places)))
-    area = nearest_area(source, goal)
+    stay = move_to_area(env, nearest_area(source, (SIDE * SPACING, SIDE * SPACING, 0.0)))
+    go = move_to_area(env, nearest_area(source, goal))
     positions, lost = [], []
     for _ in range(steps):
-        batch.state["walk"][0, 1] = batch.geometry.index[area]
-        batch.state["goal"][0, 1] = batch.geometry.index[area]
-        env.step(move_to_area(env, nearest_area(source, (SIDE * SPACING, SIDE * SPACING, 0.0))))
+        env.step(stay, go)
         positions.append(np.asarray(batch.positions)[0, 1].copy())
         lost.append(100.0 - float(np.asarray(batch.state["health"])[0, 1]))
     return Trace(np.asarray(positions), np.asarray(lost))
