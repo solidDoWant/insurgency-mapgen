@@ -33,7 +33,7 @@ level1:
   # It hears the steps of the others.
   footsteps: true
   fire_rows: true
-  # Bots raise their sights to fire and to hold an angle: less kick, a slower walk.
+  # Each bot chooses when to raise its sights: less kick, a slower walk.
   sights: true
   # The scoreboard and the kill feed.
   team_counts: true
