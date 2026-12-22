@@ -695,7 +695,9 @@ def _hold_trigger(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, A
     from mapgen.sim.level0order import to_intents  # noqa: PLC0415
 
     del params, own
-    return to_intents(order)._replace(fire=jnp.bool_(True), view_change=jnp.zeros(2, jnp.float32)), carry
+    # Level 1's order asks for a reload where level 0's does not, and a gun that reloads fires nothing.
+    turn = jnp.zeros(2, jnp.float32)
+    return to_intents(order)._replace(fire=jnp.bool_(True), reload=jnp.bool_(False), view_change=turn), carry
 
 
 def _even_recoil(env: Level1Env) -> Any:
@@ -752,7 +754,7 @@ def _hold_and_correct(params: Any, carry: Any, own: Any, order: Any) -> tuple[An
 
     del params
     turn = jnp.stack([jnp.float32(0.0), -own.view[1]])
-    return to_intents(order)._replace(fire=jnp.bool_(True), view_change=turn), carry
+    return to_intents(order)._replace(fire=jnp.bool_(True), reload=jnp.bool_(False), view_change=turn), carry
 
 
 def corrected_level1(ticks: int, steps: int = 20) -> np.ndarray[Any, Any]:
