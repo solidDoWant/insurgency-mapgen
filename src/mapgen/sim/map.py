@@ -57,9 +57,18 @@ from srctools.vmf import VMF, Entity
 from mapgen.analyze.climbs import MAX_JUMP_HEIGHT, match_nav_ladders, reachable_surfaces
 from mapgen.analyze.doors import crossing_connections, read_items, read_ladders
 from mapgen.analyze.output import dumps
-from mapgen.geometry.collision import BrushPlanes, CollisionMesh, OutsideWorld, hurt_volumes, load_collision_mesh
+from mapgen.corpus import default_corpus_dir
+from mapgen.geometry.collision import (
+    BrushPlanes,
+    CollisionMesh,
+    OutsideWorld,
+    hurt_volumes,
+    load_collision_mesh,
+    solid_prop_count,
+)
 from mapgen.hashing import file_sha256
 from mapgen.model.bsp_entities import merge_script_entities, read_bsp_entities
+from mapgen.model.bsp_file import open_bsp
 from mapgen.model.exposure import CROUCH_EYE_HEIGHT
 from mapgen.model.mapscript import read_map_script
 from mapgen.model.nav import AreaAttribute, NavMesh, Vec3, read_nav
@@ -75,12 +84,13 @@ from mapgen.model.objectives import VERTICAL_TOLERANCE, ObjectiveGraph, SpawnZon
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import walks
 from mapgen.sim.breaks import bsp_brush_reader, stage_broken_areas
+from mapgen.sim.builderhash import running_builder
 from mapgen.sim.fog import FogController, FogVolume, area_fog_volume, read_fog
 from mapgen.sim.lighting import LightSource, area_lighting
 from mapgen.sim.movement import RUN_SPEED, area_speed
 
 SCHEMA_NAME: Final = "sim_map"
-SCHEMA_VERSION: Final = 13
+SCHEMA_VERSION: Final = 14
 # Older map files are refused: their edge times are at the old speeds, so they need a
 # rebuild with `mapgen sim map`.
 _READABLE_VERSIONS: Final = (SCHEMA_VERSION,)
@@ -131,6 +141,13 @@ class SimArea:
     glare: tuple[LightSource, ...] = ()
     # The index into the map's `fog_volumes` of the first volume that holds the area's center; None when none does.
     fog_volume: int | None = None
+    # The nav's hiding spots in the area, in its order: the places the game's bots pick to hold.
+    hiding_spots: tuple[Vec3, ...] = ()
+    # The light the nav holds for each corner, in the order of `corners` (`NavArea.light_intensity`): what the
+    # game's bots read. 1.0 is full light, as in a nav that no light was baked into.
+    corner_light: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
+    # The nav's flags of each hiding spot (`mapgen.model.nav.HidingSpotFlag` bits), in the order of `hiding_spots`.
+    hiding_spot_flags: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -496,12 +513,20 @@ class SimMap:
     ) -> CollisionMesh:
         """The BSP's sight-blocking geometry, for exact ray checks.
 
-        `models_root` is the folder that holds the `models/` tree of static props (the props' model names start
-        with `models/`); without it props are left out. `player_clip` adds the player clip a player stands on
-        (`load_collision_mesh`). `game_dir` is the game install the faces' material codes are read from."""
+        The static props are part of it, with the models of the folder `models_folder` finds. A map with solid
+        props and none in the mesh is refused: every ray would go through them. `player_clip` adds the player clip
+        a player stands on (`load_collision_mesh`). `game_dir` is the game install the faces' material codes are
+        read from."""
         if self.bsp_path is None:
             raise SimMapError(f"simulator map {self.map_name!r} was not built from a BSP")
-        return load_collision_mesh(self.bsp_path, models_root, player_clip=player_clip, game_dir=game_dir)
+        models = models_folder(self.bsp_path, models_root)
+        mesh = load_collision_mesh(self.bsp_path, models, player_clip=player_clip, game_dir=game_dir)
+        if not mesh.prop_faces.any() and (props := solid_prop_count(open_bsp(self.bsp_path))):
+            raise SimMapError(
+                f"{self.bsp_path.name}: the map has {props} solid props, but the collision mesh has none: no model "
+                f"of them is in the map or in {models or 'the corpus'}"
+            )
+        return mesh
 
     def ray_sees(self, mesh: CollisionMesh, source: int, target: int) -> bool:
         """Whether a ray links the two areas: some sample eye of `source` sees a sample point of `target`."""
@@ -583,11 +608,18 @@ class SimMap:
         )
 
 
+def models_folder(bsp_path: Path, models_root: Path | None = None) -> Path | None:
+    """The folder whose `models/` tree gives a map's static props their shapes (the props' model names start with
+    `models/`): `models_root`, or by default the folder above the map's own (the corpus layout), else the usual
+    corpus, which has the models a generated map takes from the game. None when that folder has no `models/`."""
+    roots = [bsp_path.parent.parent, default_corpus_dir()] if models_root is None else [models_root]
+    return next((root for root in roots if (root / "models").is_dir()), None)
+
+
 def build_sim_map(
     bsp_path: Path,
     nav_path: Path | None = None,
     script_path: Path | None = None,
-    infer_walk_links: bool | None = None,
     *,
     models_root: Path | None = None,
 ) -> SimMap:
@@ -595,20 +627,19 @@ def build_sim_map(
 
     The nav (`<name>.nav`) and the map script (`<name>.txt`) sit next to the BSP unless
     `nav_path` or `script_path` names them. `models_root` is the folder that holds the static props' `models/`
-    tree; without it the BSP's grandparent folder is used when it holds `models/` (the corpus layout).
-    `infer_walk_links` adds walk links between touching areas the nav leaves unlinked
-    (`mapgen.sim.inferlinks`); None follows `MAPGEN_INFER_WALK_LINKS`, which is off by default."""
+    tree; without it `models_folder` finds one. Walk links are added between touching areas the nav leaves
+    unlinked (`mapgen.sim.inferlinks`)."""
     name = bsp_path.stem
     nav_bytes = (bsp_path.with_suffix(".nav") if nav_path is None else nav_path).read_bytes()
     nav = read_nav(nav_bytes)
     script = read_map_script(bsp_path.with_suffix(".txt") if script_path is None else script_path, name)
     entities = merge_script_entities(read_bsp_entities(bsp_path, name), script)
     objectives = build_objective_graph(entities, script, nav)
-    # The corpus folder: it holds the `models/` tree, and the props' model names start with `models/`.
-    corpus = bsp_path.parent.parent if models_root is None else models_root
     from mapgen.sim.ground import snap_to_ground  # noqa: PLC0415 - ground builds on this module
 
-    clip_mesh = load_collision_mesh(bsp_path, corpus if (corpus / "models").is_dir() else None, player_clip=True)
+    # The ground, the added links and the sight of a stand-in area: players walk on props and player clip, and
+    # props stop sight (player clip does not).
+    clip_mesh = load_collision_mesh(bsp_path, models_folder(bsp_path, models_root), player_clip=True)
     grounded, _ = snap_to_ground(
         sim_map_from_parts(name, nav, objectives, bsp_path, hashlib.sha256(nav_bytes).hexdigest()), clip_mesh
     )
@@ -617,18 +648,18 @@ def build_sim_map(
         objectives,
         *bsp_brush_reader(bsp_path),
     )
-    mesh = load_collision_mesh(bsp_path)
     ladders = read_ladders(bsp_path)
     match_nav_ladders(ladders, nav)
-    lit = with_fog(replace(with_lighting(sim, BSP(bsp_path), mesh), doors=read_doors(bsp_path, nav)), bsp_path)
-    from mapgen.sim.inferlinks import inference_enabled, with_inferred_walk_links  # noqa: PLC0415 - builds on this module
+    # Light is cast without the props (see `mapgen.sim.lighting`).
+    lit = with_lighting(sim, BSP(bsp_path), load_collision_mesh(bsp_path))
+    lit = with_fog(replace(lit, doors=read_doors(bsp_path, nav)), bsp_path)
+    from mapgen.sim.inferlinks import with_inferred_walk_links  # noqa: PLC0415 - builds on this module
     from mapgen.sim.reach import with_reachable_objectives  # noqa: PLC0415 - reach builds on this module
 
-    if infer_walk_links if infer_walk_links is not None else inference_enabled():
-        lit = with_inferred_walk_links(lit, mesh)
+    linked = with_inferred_walk_links(lit, clip_mesh)
     world = BSP(bsp_path)
     surfaces = reachable_surfaces(clip_mesh, nav, hurt_volumes(world), OutsideWorld(world.vis_tree()))
-    return with_climbs(with_reachable_objectives(lit, mesh), ladders, surfaces)
+    return with_climbs(with_reachable_objectives(linked, clip_mesh), ladders, surfaces)
 
 
 def _finite(values: object, size: int) -> tuple[float, ...] | None:
@@ -845,7 +876,16 @@ def sim_map_from_parts(
     """Join an already read nav mesh and objective graph."""
     graph = build_nav_graph(nav, speed=area_speed)
     areas = tuple(
-        SimArea(a.id, area_center(a), a.attributes, a.corners, nav.place_name(a))
+        SimArea(
+            a.id,
+            area_center(a),
+            a.attributes,
+            a.corners,
+            nav.place_name(a),
+            hiding_spots=tuple(spot.position for spot in a.hiding_spots),
+            corner_light=a.light_intensity,
+            hiding_spot_flags=tuple(spot.flags for spot in a.hiding_spots),
+        )
         for a in sorted(nav.areas, key=lambda a: a.id)
     )
     edges = _ladders_over_deadly_drops(
@@ -915,6 +955,9 @@ def sim_map_document(sim: SimMap) -> dict[str, object]:
             "light": a.light,
             "glare": [{"kind": g.kind, "position": list(g.position), "light": g.light} for g in a.glare],
             "fog_volume": a.fog_volume,
+            "hiding_spots": [list(p) for p in a.hiding_spots],
+            "corner_light": list(a.corner_light),
+            "hiding_spot_flags": list(a.hiding_spot_flags),
         }
 
     def edge(e: SimEdge) -> object:
@@ -1056,6 +1099,9 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
         def vec(v: list[float]) -> Vec3:
             return (v[0], v[1], v[2])
 
+        def corner_light(v: list[float]) -> tuple[float, float, float, float]:
+            return (float(v[0]), float(v[1]), float(v[2]), float(v[3]))
+
         def zone(z: dict[str, Any] | None) -> SimZone | None:
             if z is None:
                 return None
@@ -1071,6 +1117,9 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
                 float(a["light"]),
                 tuple(LightSource(g["kind"], vec(g["position"]), float(g["light"])) for g in a["glare"]),
                 None if a["fog_volume"] is None else int(a["fog_volume"]),
+                tuple(vec(p) for p in a["hiding_spots"]),
+                corner_light(a["corner_light"]),
+                tuple(int(flags) for flags in a["hiding_spot_flags"]),
             )
 
         def edge(e: dict[str, Any]) -> SimEdge:
@@ -1157,29 +1206,28 @@ def read_sim_map(path: Path, bsp_path: Path | None = None) -> SimMap:
         raise SimMapError(f"{path}: not a simulator map file ({error!r})") from error
 
 
-def _source_stamp_path(target: Path) -> Path:
+def source_stamp_path(target: Path) -> Path:
+    """The file beside the map file `target` that holds its `source_stamp`."""
     return target.with_suffix(".simsrc.json")
 
 
-# Changes with every change to how `build_sim_map` makes a map (its edges, areas, doors), so a map kept by an
-# older build is built again instead of read.
-BUILD_REVISION: Final = "fog-in-map"
+# A word for the way `build_sim_map` makes a map. The stamp also holds the hash of the builder's code
+# (`mapgen.sim.builderhash`), which notices a change that leaves this word as it is.
+BUILD_REVISION: Final = "inferred-links-props"
 
 
 def source_stamp(bsp_path: Path, models_root: Path | None = None) -> dict[str, str]:
     """What a kept simulator map must match to be read back: the hashes of the BSP and the nav now on disk, the
-    build revision, and the models folder and the inferred-link switch when they apply."""
+    build revision and the hash of the builder's code, and the models folder when it applies."""
     sources = {
         "bsp_sha256": file_sha256(bsp_path),
         "nav_sha256": file_sha256(bsp_path.with_suffix(".nav")),
         "heights": "mesh-ground-props-clip-lod-bbox",
         "build": BUILD_REVISION,
+        "builder": running_builder(),
     }
     if models_root is not None:
         sources["models_root"] = str(models_root.resolve())
-    if os.environ.get("MAPGEN_INFER_WALK_LINKS") == "1":
-        # A map built with inferred links must not be read as one built without them, nor the reverse.
-        sources["inferred_walk_links"] = "on"
     return sources
 
 
@@ -1188,12 +1236,12 @@ def cached_sim_map(
 ) -> tuple[SimMap, bool]:
     """The simulator map of `bsp_path` with its ray visibility, and whether it came from `cache`.
 
-    A cached map is used only when its stamp holds the sha256 of the BSP and of the `.nav` now on disk;
+    A cached map is used only when its stamp (`source_stamp`) fits the BSP and the `.nav` now on disk and this code;
     otherwise `build` makes it, the rays are added, the files are written to `cache` and read back.
     `models_root`, when the caller's `build` uses one other than the BSP's corpus folder, goes into the stamp,
     so a map built with other models is not reused."""
     target = cache / f"{bsp_path.stem}{_MAP_SUFFIX}"
-    stamp = _source_stamp_path(target)
+    stamp = source_stamp_path(target)
     sources = source_stamp(bsp_path, models_root)
     try:
         if json.loads(stamp.read_text(encoding="utf-8")) == sources:
@@ -1203,7 +1251,7 @@ def cached_sim_map(
     except (OSError, ValueError, SimMapError):
         pass
     sim = build(bsp_path)
-    sim = sim.with_ray_visibility(sim.collision_mesh())
+    sim = sim.with_ray_visibility(sim.collision_mesh(models_root))
     write_sim_map(sim, cache)
     stamp.write_bytes(dumps(sources))
     # The files round every float, so the map is read back: a run that built it plays the same map, with the

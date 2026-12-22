@@ -1962,5 +1962,5 @@ def write_site(
         written.append(out / asset)
     written.extend(write_icons(out))
     if maps_dir is not None:
-        written += map3d.write_viewer(maps_dir, out, dashboard=True)
+        written += map3d.write_viewer(maps_dir, out, dashboard=True, allow_stale=True)
     return sorted(set(written))

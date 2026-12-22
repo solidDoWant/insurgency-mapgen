@@ -43,10 +43,12 @@ import networkx as nx
 import numpy as np
 import numpy.typing as npt
 
+from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
 from mapgen.corpus.roles import STOCK_MAPS, WORKSHOP_MAPS
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import setuptiming
+from mapgen.sim.builderhash import running_builder
 from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.hullroutes import (
     export_pool,
@@ -66,6 +68,8 @@ from mapgen.sim.map import (
     ray_visibility_path,
     read_sim_map,
     sim_cache_dir,
+    source_stamp,
+    source_stamp_path,
     visibility_path,
     write_sim_map,
 )
@@ -1053,7 +1057,9 @@ def _export_one(
     map_path = write_sim_map(sim, out)
     write_mesh(mesh_path, mesh)
     check_path.write_text(json.dumps(report, sort_keys=True, indent=1) + "\n", encoding="utf-8")
-    written = [map_path, visibility_path(map_path), mesh_path, check_path]
+    stamp_path = source_stamp_path(map_path)
+    write_bytes_atomic(stamp_path, dumps(source_stamp(bsp)))
+    written = [map_path, visibility_path(map_path), mesh_path, check_path, stamp_path]
     lap("write map files")
     if hull_links:
         with_hull_links(apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh, out)
@@ -1135,8 +1141,9 @@ def export_sources(
     `load_exported_sources` reads into `out`: the simulator map files
     (`<map>.simmap.json`, `<map>.simvis.npy`, `<map>.simray.npy`) and the collision mesh with the static
     props applied (`<map>.simmesh.npz`, with a mark on each face that comes from a prop), the links the hull
-    cannot pass (`<map>.simhull.json`), and the export check's report (`<map>.simcheck.json`,
-    `mapgen.sim.export_check`). Copies no file of the corpus or of the maps. Returns the files written, sorted.
+    cannot pass (`<map>.simhull.json`), the export check's report (`<map>.simcheck.json`,
+    `mapgen.sim.export_check`), and the hashes of the BSP, the nav and the builder's code
+    (`<map>.simmap.simsrc.json`). Copies no file of the corpus or of the maps. Returns the files written, sorted.
 
     Each path in `maps` is a BSP with its nav (`<name>.nav`) and map script (`<name>.txt`) next to it, in any
     folder; its name is the BSP's file stem, and its static props take their models from the corpus's `models/`.
@@ -1236,9 +1243,31 @@ def _read_exported(map_path: Path, mesh_path: Path) -> tuple[SimMap, CollisionMe
     return apply_climbs(sim, ClimbFeatures(ladders=True, surfaces=True)), mesh
 
 
-def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> dict[str, RegionSource]:
+def refuse_stale_export(folder: Path, names: Collection[str]) -> None:
+    """Raise `RegionError` when other code than this process's built a map of the export in `folder`, or when the
+    export does not say which code did."""
+    stale = []
+    for name in sorted(names):
+        try:
+            stamp = json.loads(source_stamp_path(_map_file(folder, name, MAP_SUFFIX)).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            stamp = None
+        if not isinstance(stamp, dict) or stamp.get("builder") != running_builder():
+            stale.append(name)
+    if stale:
+        raise RegionError(
+            f"{folder}: other code built the export of {', '.join(stale)}, so it can differ from the maps of this "
+            f"code. Write it again, on a machine with the maps: mapgen sim export-regions --out <new folder> "
+            f"--game-dir <game install> --maps {' '.join(stale)} (--map <bsp> for a map outside the corpus)"
+        )
+
+
+def load_exported_sources(
+    folder: Path, names: Collection[str] = STOCK_MAPS, *, allow_stale: bool = False
+) -> dict[str, RegionSource]:
     """The region sources of the maps in `names` from a folder `export_sources` wrote, with no BSP, nav or
-    models: the same sources `load_sources` gives from the corpus."""
+    models: the same sources `load_sources` gives from the corpus. An export that other code wrote is refused
+    (`refuse_stale_export`), unless `allow_stale` (for a measurement or a picture; training and exams never set it)."""
     loaded = {}
     files = {}
     for name in sorted(names):
@@ -1247,11 +1276,14 @@ def load_exported_sources(folder: Path, names: Collection[str] = STOCK_MAPS) -> 
         for path in (map_path, mesh_path):
             if not path.is_file():
                 raise RegionError(f"{path}: missing from the exported region files")
+        files[name] = (map_path, mesh_path)
+    if not allow_stale:
+        refuse_stale_export(folder, names)
+    for name, (map_path, mesh_path) in files.items():
         with setuptiming.timed("map_read", name):
             loaded[name] = _read_exported(map_path, mesh_path)
         if loaded[name][0].map_name != name:
             raise RegionError(f"{map_path}: holds map {loaded[name][0].map_name!r}")
-        files[name] = (map_path, mesh_path)
     with setuptiming.timed("hull_links"):
         swept = with_hull_links_many(loaded, folder, files=files, load=_read_exported)
     return {name: RegionSource(swept[name], loaded[name][1]) for name in sorted(loaded)}
@@ -1281,6 +1313,7 @@ __all__ = [
     "load_exported_sources",
     "load_sources",
     "read_mesh",
+    "refuse_stale_export",
     "sample_long_regions",
     "sample_regions",
     "shared_sources",

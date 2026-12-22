@@ -632,6 +632,9 @@ class TrainConfig(BaseModel):
     # rounds and seconds, and the PPO iterations of each stage (`level2_iterations`).
     level2_train_maps: tuple[str, ...] = ()
     level2_holdout_maps: tuple[str, ...] = ()
+    # The stages (from 0) without a route to the objective that this run accepts, by map name. Any other such stage
+    # of a training or hold-out map stops the run.
+    level2_routeless_stages: dict[str, tuple[int, ...]] = Field(default_factory=dict)
     level2_attackers: int = Field(default=6, ge=1)
     level2_defenders: int = Field(default=6, ge=1)
     # The most bots a level-2 team may have. 16 is the team of the inference budget; the owner's servers run up

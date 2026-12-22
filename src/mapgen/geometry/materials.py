@@ -180,7 +180,8 @@ class MaterialReader:
             surface = material.apply_patches(self._files).get("$surfaceprop", "")
         except _UNREADABLE:
             return UNKNOWN
-        return self._surfaces.get(surface.casefold(), UNKNOWN)
+        # The game gives a material that names no surface property the one called "default".
+        return self._surfaces.get(surface.casefold() or "default", UNKNOWN)
 
     def model_code(self, model: str, models_root: Path | None) -> int:
         """The code of a model's surface property. `models_root` (the folder that holds ``models/``) wins over the
