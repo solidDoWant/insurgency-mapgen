@@ -221,6 +221,37 @@ def test_the_reader_knows_every_case_and_phase_the_plugin_plays() -> None:
     assert all(cases[value] == name for name, value in numbers.items())
 
 
+def _function(name: str) -> str:
+    """The body of a plugin function without its comments."""
+    body = re.search(rf"^\w+ {name}\([^)]*\)\n\{{\n(.*?)^\}}", _source(), re.S | re.M)
+    assert body is not None, name
+    return re.sub(r"\s*//[^\n]*", "", body[1])
+
+
+def test_a_hit_try_aims_at_the_next_group_before_the_command_that_fires() -> None:
+    # The view of a command is set before the try acts in it: a bullet fired in the command that changes the
+    # planned group still goes to the old group.
+    act = _function("MoveHitAct")
+    change = "g_damageGroup = MOVE_HIT_GROUPS[g_moveHitNext];\n        g_damageGroupAt = now;"
+    assert act.count("g_damageGroup = ") == act.count(change) == 1
+    held = re.search(r"if \(now - g_damageGroupAt < MOVE_HIT_AIM\)\s*\{\s*return;\s*\}", act)
+    assert held is not None
+    # The change comes before the wait after a hit, so the aim is on the next group during that wait.
+    assert act.index(change) < act.index("MOVE_HIT_RECOVER") < held.start() < act.index("INS_ATTACK1")
+    aim = re.search(r"#define MOVE_HIT_AIM ([\d.]+)", _source())
+    assert aim is not None
+    assert float(aim[1]) >= 2 * TICK
+
+
+def test_the_runner_of_a_hit_try_goes_back_to_where_it_stood() -> None:
+    start, cleanup = _function("MoveStartPrepare"), _function("MoveCleanup")
+    home = start.index("GetClientAbsOrigin(g_damageVictim, g_moveRunnerHome);")
+    assert start.index("g_damageVictim = GrenadeTeammate(client);") < home
+    # The reset forgets the runner.
+    back = cleanup.index("TeleportEntity(g_damageVictim, g_moveRunnerHome, NULL_VECTOR, still);")
+    assert back < cleanup.index("DamageReset();")
+
+
 def test_a_step_line_of_the_movement_step_is_read_for_a_weapon_outside_the_class_table() -> None:
     measure = (SOURCEMOD / "mapgen_measure.inc").read_text()
     names = re.search(r"char MEASURE_STEP_NAMES\[\]\[\] = \{([^}]*)\};", measure)

@@ -462,7 +462,7 @@ The puppet stands 400 units north of `measure_damage_3000` and looks north. Each
 - `sprint_side` and `sprint_back`: sprint with only left, or with only back.
 - `prone`: forward (`run`), then one press of prone with forward still held (`prone`).
 - `crawl_fire`: the puppet lies down and waits 1 second. Then it holds forward (`crawl`), and then forward and fire (`fire`).
-- `hit`: a second puppet of the team runs toward the measuring puppet from 1500 units (`run`). The measuring puppet shoots it in the leg (`leg`), and 3 seconds later in the chest (`chest`). The plugin raises the health of the runner first. If a bullet hits another part of the body, the phase is `stray`, and the puppet shoots again after 3 seconds.
+- `hit`: a second puppet of the team runs toward the measuring puppet from 1500 units (`run`). The measuring puppet shoots it in the leg (`leg`), and 3 seconds later in the chest (`chest`). It aims at the chest from the command after the leg hit. The plugin raises the health of the runner first. If a bullet hits another part of the body, the phase is `stray`, and the puppet shoots again after 3 seconds. After the try, the plugin puts the runner back where it stood before.
 
 Each command of a phase writes a `measure move` line. A try that played all its phases writes a `measure move_end` line ([puppet protocol](../../../docs/dev/puppet-protocol.md#measurement-lines)). A try fails with `stance` when the puppet does not lie down or get up, and with `not_short` when its magazine stays full. A `hit` try fails with `no_teammate`, `target_gone`, or `no_hit` when the runner came too near before both hits.
 

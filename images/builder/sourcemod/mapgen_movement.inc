@@ -58,12 +58,15 @@ float MOVE_SECONDS[MOVE_COUNT][2] = {
 #define MOVE_PREPARE_SECONDS 5.0
 #define MOVE_REST_SECONDS 1.0
 // The hit case: how far ahead the runner starts, the closest it may come, the seconds the sights take, the
-// seconds from a hit to the next bullet (a slow-down is over by then) and from a miss to the next bullet.
+// seconds from a hit to the next bullet (a slow-down is over by then), from a miss to the next bullet, and from a
+// new planned group to the next bullet. The view of a command is set before the try acts in it, and its bullet
+// leaves along the view of the command before, so a bullet in the command that changes the group goes to the old one.
 #define MOVE_HIT_DISTANCE 1500.0
 #define MOVE_HIT_CLOSEST 150.0
 #define MOVE_HIT_SIGHTS 1.0
 #define MOVE_HIT_RECOVER 3.0
 #define MOVE_HIT_GAP 0.5
+#define MOVE_HIT_AIM 0.5
 // The planned groups of the hit case, as indexes of MEASURE_DAMAGE_GROUP_NAMES: the right leg, then the chest.
 int MOVE_HIT_GROUPS[] = {6, 1};
 
@@ -88,6 +91,8 @@ bool g_moveOver = false;
 // The hit case: the planned group (an index of MOVE_HIT_GROUPS) and the time of the last bullet (-1 before).
 int g_moveHitNext = 0;
 float g_moveShotAt = -1.0;
+// Where the runner stood before the hit try, out of the way of the other cases.
+float g_moveRunnerHome[3];
 
 void MoveCreateConVars()
 {
@@ -242,7 +247,7 @@ void MoveHurt(int victim, int attacker, int hitgroup)
     g_moveHitNext++;
 }
 
-// Puts back what a hit try changed: the runner's health and the friendly fire of the server.
+// Puts back what a hit try changed: the place and the health of the runner, and the friendly fire of the server.
 void MoveCleanup()
 {
     g_movePhase[0] = '\0';
@@ -257,6 +262,8 @@ void MoveCleanup()
             SetEntProp(g_damageVictim, Prop_Data, "m_iMaxHealth", MEASURE_DAMAGE_SPAWN_HEALTH);
         }
         SetEntityHealth(g_damageVictim, MEASURE_DAMAGE_SPAWN_HEALTH);
+        float still[3] = {0.0, 0.0, 0.0};
+        TeleportEntity(g_damageVictim, g_moveRunnerHome, NULL_VECTOR, still);
     }
     DamageReset();
     DamageRestore();
@@ -389,11 +396,13 @@ bool MoveStartPrepare(int client, float now, int weapon)
             MeasureFail(client, "no_teammate");
             return false;
         }
+        GetClientAbsOrigin(g_damageVictim, g_moveRunnerHome);
         g_damageTarget = g_tryStation[t];
         g_damageTarget[1] += MOVE_HIT_DISTANCE;
         g_moveHitNext = 0;
         g_moveShotAt = -1.0;
         g_damageGroup = MOVE_HIT_GROUPS[0];
+        g_damageGroupAt = now;
         DamageFriendlyFireOn(client);
         DamageRaiseHealth();
     }
@@ -409,6 +418,12 @@ void MoveHitAct(int client, int &buttons, float now, int weapon, const char[] ma
         return;
     }
     buttons |= INS_AIM;
+    // The aim goes to the next group at once after a hit, so it is there long before the next bullet.
+    if (g_moveHitNext < sizeof(MOVE_HIT_GROUPS) && g_damageGroup != MOVE_HIT_GROUPS[g_moveHitNext])
+    {
+        g_damageGroup = MOVE_HIT_GROUPS[g_moveHitNext];
+        g_damageGroupAt = now;
+    }
     // The first phase is the run-up; the later ones each follow a hit.
     bool hit = !StrEqual(g_movePhase, MOVE_PHASES[MOVE_HIT][0]);
     if (now - g_movePhaseAt < (hit ? MOVE_HIT_RECOVER : MOVE_SECONDS[MOVE_HIT][0]))
@@ -429,7 +444,10 @@ void MoveHitAct(int client, int &buttons, float now, int weapon, const char[] ma
         MeasureFail(client, "no_hit");
         return;
     }
-    g_damageGroup = MOVE_HIT_GROUPS[g_moveHitNext];
+    if (now - g_damageGroupAt < MOVE_HIT_AIM)
+    {
+        return;
+    }
     if ((g_moveShotAt >= 0.0 && now - g_moveShotAt < MOVE_HIT_GAP) || !WeaponReady(weapon) || InReload(weapon))
     {
         return;
