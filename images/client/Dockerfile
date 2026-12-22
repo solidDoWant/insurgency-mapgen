@@ -18,6 +18,9 @@ ARG VIRTUALGL32_SHA256=7dc63ecb47d7ab9cb486bb21a9a968dee853380da760cc7f36f616d09
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
+# A new revision runs the package step again instead of taking it from the layer cache.
+ARG IMAGE_REVISION
+
 RUN <<EOT
 dpkg --add-architecture i386
 printf '%s\n' 'Types: deb' 'URIs: http://archive.ubuntu.com/ubuntu' \
