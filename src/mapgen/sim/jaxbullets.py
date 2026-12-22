@@ -138,6 +138,31 @@ class BulletHits:
         # A gun fires at most every cycle that starts inside a tick.
         self.rounds = math.floor(TICK / min([*cycles, *spare_cycles])) + 1
 
+    def put_rows(self, at: Any, rows: BulletRows, cycles: Sequence[float]) -> None:
+        """Changes the rows `at` of a gun catalogue to `rows`, or all of them with None. `cycles`
+        are the cycles of these guns: a gun that fires
+        more rounds in a tick than the hit test has places for is refused."""
+        if math.floor(TICK / min(cycles)) + 1 > self.rounds:
+            raise ValueError(f"a gun with a cycle of {min(cycles)} s fires more than {self.rounds} rounds in a tick")
+
+        def put(old: Any, values: Any) -> Any:
+            if at is None:
+                return jnp.asarray(values, old.dtype)
+            table = np.array(old)
+            table[at] = values
+            return jnp.asarray(table)
+
+        for name, values in (
+            ("distances", rows.damage.distances),
+            ("damages", rows.damage.damages),
+            ("factors", rows.damage.factors),
+            ("max_ranges", rows.damage.max_ranges),
+        ):
+            setattr(self, name, put(getattr(self, name), values))
+        self.pierce = {k: put(v, getattr(rows.pierce, k)) for k, v in self.pierce.items()}
+        if self.suppression is not None:
+            self.suppression.increment = put(self.suppression.increment, rows.suppression)
+
     def inner_owners(self) -> tuple[object, ...]:
         """The objects whose device arrays are inputs of the compiled loop: the tables of the guns, and those of the
         suppression."""

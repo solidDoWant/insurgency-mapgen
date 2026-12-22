@@ -397,7 +397,7 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     """The layout of a level-2 commander checkpoint trained with `config`: the width of a bot's token and, with
     `kit_stats`, the kit layout and the columns the simulator plays, so a checkpoint without them reads `retrain`.
     With the saved `params`, it also records the token width the network really has."""
-    from mapgen.sim import level2policy, weapon_stats  # noqa: PLC0415
+    from mapgen.sim import kit_items, level2policy, weapon_stats  # noqa: PLC0415
     from mapgen.sim.level2env import SETTING_NAMES  # noqa: PLC0415
     from mapgen.sim.sightings import KNOWN_ENEMY_SLOTS  # noqa: PLC0415
     from mapgen.sim.soundreport import SOUND_KINDS, SOUND_SLOTS  # noqa: PLC0415
@@ -429,6 +429,12 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     # Whose kits the bots play: a checkpoint trained on the fixed guns is retrained.
     if config.drawn_kits:
         layout["kits"] = "drawn"
+    # The weights of the kit head are in every checkpoint, whether or not its stage trains them. What it reads of the
+    # commander is under `observation`.
+    layout["kit_head"] = {
+        "item": list(kit_items.FIELDS),
+        "choices": "class, then items",
+    }
     if params is not None:
         layout["input_width"] = _rows(_network(params), "Dense_1")
     # The bots play every rule of the simulator, so a change to any of them means re-examining the checkpoint.

@@ -9,6 +9,9 @@
 * for each round, bot and life the kit's row. A bot that lives more often than the table has lives starts again at the
   first one.
 
+A model that chooses kits needs kits that `plan` did not draw. `with_room` adds empty rows to a table, and `write` puts
+chosen kits into them. The compiled step takes the table as an input, so new rows need no new compile.
+
 A class keeps its squad slot for the whole round, and each life gets a new kit of that class. The kits come from cells,
 one for each pair of supply points and class, with `CELL_KITS` draws each, so that a batch of thousands of rounds does
 not draw millions of kits. A round takes any kit of its cell, and no kit costs more than the round's points.
@@ -128,8 +131,9 @@ def padded(t: KitTable, pellets: int) -> KitTable:
     carried = max((g.spares or 0 for g in t.guns if not g.round_by_round), default=0)
     if carried > MOST_MAGAZINES or t.most_pellets() > pellets:
         raise kit_draw.KitDrawError(f"a drawn gun has {carried} magazines and up to {t.most_pellets()} pellets")
-    # The first filler gun has the largest counts; the others are empty hands.
-    largest = replace(EMPTY_HAND, magazine=1, spares=MOST_MAGAZINES, pellets=pellets)
+    # The first filler gun has the largest counts and the shortest cycle, so a kit that a model
+    # chooses later fits the compiled step; the others are empty hands.
+    largest = replace(EMPTY_HAND, magazine=1, spares=MOST_MAGAZINES, pellets=pellets, cycle=fastest_cycle())
     more = (largest, *([EMPTY_HAND] * guns))
 
     def rows(values: Any, count: int) -> np.ndarray[Any, Any]:
@@ -155,8 +159,159 @@ def padded(t: KitTable, pellets: int) -> KitTable:
         armour=rows(t.armour, kits),
         capacity=rows(t.capacity, kits),
         kit_class=np.concatenate([t.kit_class, np.full(kits, -1, np.int32)]),
+        weights=rows(t.weights, kits),
+        night_vision=rows(t.night_vision, kits),
         padded=True,
     )
+
+
+# The fields of `KitTable` by what one row of them is. A field that is in none of the three stops `write`.
+_GUN_FIELDS: Final = ("guns", "names", "ammo", "bullets", "slots")
+_KIT_FIELDS: Final = (
+    "kits",
+    "kit_guns",
+    "explosives",
+    "launchers",
+    "armour",
+    "weights",
+    "night_vision",
+    "kit_class",
+    "capacity",
+)
+_OTHER_FIELDS: Final = ("lives", "budgets", "padded")
+
+
+def _bullet_leaves(rows: BulletRows) -> tuple[BulletRows, list[str], list[str]]:
+    return rows, [f.name for f in fields(DamageTable)], [f.name for f in fields(PierceTable)]
+
+
+def _gun_rows(t: KitTable, at: Any) -> dict[str, Any]:
+    """The values of `_GUN_FIELDS` at the catalogue rows `at`."""
+    rows = [int(i) for i in at]
+    bullets, damage, pierce = _bullet_leaves(t.bullets)
+    return {
+        "guns": tuple(t.guns[i] for i in rows),
+        "names": tuple(t.names[i] for i in rows),
+        "ammo": tuple(t.ammo[i] for i in rows),
+        "slots": t.slots[rows],
+        "bullets": BulletRows(
+            damage=DamageTable(**{k: getattr(bullets.damage, k)[rows] for k in damage}),
+            pierce=PierceTable(**{k: getattr(bullets.pierce, k)[rows] for k in pierce}),
+            suppression=tuple(bullets.suppression[i] for i in rows),
+        ),
+    }
+
+
+def of_guns(t: KitTable, at: Any) -> KitTable:
+    """`t` with the catalogue rows `at` only. Its kits still name the rows of `t`."""
+    return replace(t, **_gun_rows(t, at))
+
+
+def of_kits(t: KitTable, at: Any) -> KitTable:
+    """`t` with the kits `at` only."""
+    rows = [int(i) for i in at]
+    return replace(
+        t, kits=tuple(t.kits[i] for i in rows), **{k: getattr(t, k)[rows] for k in _KIT_FIELDS if k != "kits"}
+    )
+
+
+def with_room(t: KitTable, kits: int, guns: int) -> KitTable:
+    """`t` with at least that many more rows for kits and for guns, each filled up to a power of two. The new rows
+    repeat row 0 until `write` fills them, and no life has one."""
+    # `padded` leaves the lists without a row on the device as they were.
+    k_have, g_have = len(t.kits), len(t.guns)
+    k_size, g_size = len(t.kit_guns) + kits, g_have + guns
+    k_size, g_size = k_size + _filler(k_size), g_size + _filler(g_size)
+    rows = {k: _fill(getattr(t, k), k_size) for k in _KIT_FIELDS if k != "kits"}
+    whole = replace(t, **rows, kits=(*t.kits, *[t.kits[0]] * (k_size - k_have)))
+    return of_guns(whole, [*range(g_have), *[0] * (g_size - g_have)])
+
+
+def _fill(rows: np.ndarray[Any, Any], size: int) -> np.ndarray[Any, Any]:
+    return np.concatenate([rows, np.repeat(rows[:1], size - len(rows), axis=0)])
+
+
+def write(t: KitTable, new: KitTable, kit_at: Sequence[int], gun_at: Sequence[int]) -> KitTable:
+    """`t` with the kits of `new` (the output of `table`) in its rows `kit_at` and the guns of `new` in its catalogue
+    rows `gun_at`, one row for each row of `new`."""
+    known = {*_GUN_FIELDS, *_KIT_FIELDS, *_OTHER_FIELDS}
+    if unknown := {f.name for f in fields(KitTable)} - known:
+        raise kit_draw.KitDrawError(f"no rule to write the kit table's {min(unknown)!r}")
+    k_rows, g_rows = np.asarray(kit_at, np.int64), np.asarray(gun_at, np.int64)
+    out: dict[str, Any] = {}
+    for name in ("kits", "guns", "names", "ammo"):
+        values = list(getattr(t, name))
+        for i, value in zip(k_rows if name == "kits" else g_rows, getattr(new, name), strict=True):
+            values[int(i)] = value
+        out[name] = tuple(values)
+
+    def put(old: Any, rows: np.ndarray[Any, Any], values: Any) -> np.ndarray[Any, Any]:
+        array = np.array(old)
+        array[rows] = values
+        return array
+
+    for name in _KIT_FIELDS:
+        if name not in ("kits", "kit_guns"):
+            out[name] = put(getattr(t, name), k_rows, getattr(new, name))
+    out["kit_guns"] = put(t.kit_guns, k_rows, np.where(new.kit_guns >= 0, g_rows[np.maximum(new.kit_guns, 0)], -1))
+    out["slots"] = put(t.slots, g_rows, new.slots)
+    bullets, damage, pierce = _bullet_leaves(t.bullets)
+    rise = list(bullets.suppression)
+    for i, value in zip(g_rows, new.bullets.suppression, strict=True):
+        rise[int(i)] = value
+
+    def merged(old: Any, values: Any, names: Sequence[str]) -> dict[str, Any]:
+        return {k: put(getattr(old, k), g_rows, getattr(values, k)) for k in names}
+
+    out["bullets"] = BulletRows(
+        damage=DamageTable(**merged(bullets.damage, new.bullets.damage, damage)),
+        pierce=PierceTable(**merged(bullets.pierce, new.bullets.pierce, pierce)),
+        suppression=tuple(rise),
+    )
+    return replace(t, **out)
+
+
+class Wardrobe:
+    """A kit table that takes chosen kits while the batch runs. Rows are only added: a dropped gun on the ground still
+    names the row it had. Without room left the table doubles, which costs one compile."""
+
+    def __init__(self, pool: Pool, t: KitTable, *, room: int) -> None:
+        self.pool = pool
+        self._kits, self._guns = len(t.kit_guns), len(t.guns)
+        self._gun_at = {key: i for i, key in reversed(list(enumerate(zip(t.names, t.guns, strict=True))))}
+        self._kit_at: dict[DrawnKit, int] = {}
+        # A gun and its upgrades take about two and a half rows for each kit.
+        self.table = with_room(t, room, 5 * room // 2)
+
+    def add(self, kits: Sequence[DrawnKit]) -> tuple[list[int], list[int], list[int]]:
+        """Writes the kits that have no row yet. Returns the row of each kit, then the rows of kits and the catalogue
+        rows that are new."""
+        more = [kit for kit in dict.fromkeys(kits) if kit not in self._kit_at]
+        fresh: list[int] = []
+        if more:
+            none = np.zeros((1, 1, 1), np.int32)
+            new, g_at = table(self.pool, more, none, none[0]), []
+            for key in zip(new.names, new.guns, strict=True):
+                if key not in self._gun_at:
+                    self._gun_at[key] = self._guns + len(fresh)
+                    fresh.append(self._gun_at[key])
+                g_at.append(self._gun_at[key])
+            self._kit_at.update({kit: self._kits + i for i, kit in enumerate(more)})
+            self._kits, self._guns = self._kits + len(more), self._guns + len(fresh)
+            if self._kits > len(self.table.kits) or self._guns > len(self.table.guns):
+                self.table = with_room(self.table, len(self.table.kits), len(self.table.guns))
+            self.table = write(self.table, new, [self._kit_at[kit] for kit in more], g_at)
+        return [self._kit_at[kit] for kit in kits], [self._kit_at[kit] for kit in more], fresh
+
+
+@cache
+def fastest_cycle() -> float:
+    """The seconds between two rounds of the fastest gun of the theater, with the upgrades that make a gun faster."""
+    doc = Pool.live().stats
+    key = "rounds_per_minute"
+    values = [w["values"] for w in doc["weapons"].values()]
+    values += [m["values"] for u in doc["upgrades"].values() for m in u["mods"].values()]
+    return 60.0 / max(float(v[key]) for v in values if key in v)
 
 
 def _filler(count: int) -> int:
@@ -492,15 +647,22 @@ __all__ = [
     "CELL_KITS",
     "KIND_OF",
     "LIVES",
+    "NIGHT_VISION",
     "KitTable",
+    "Wardrobe",
     "armour_classes",
     "armour_factors",
+    "fastest_cycle",
     "gun_stats",
     "holders",
     "kit_blocks",
     "kit_weight",
     "most_carried",
+    "of_guns",
+    "of_kits",
     "padded",
     "plan",
     "table",
+    "with_room",
+    "write",
 ]

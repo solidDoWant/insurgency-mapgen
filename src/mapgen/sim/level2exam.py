@@ -30,6 +30,10 @@ The stage shows learning when all of these hold (`pass_rules` lists them with th
   `SWEEP_FLOOR` of the success at the centre (no collapse);
 - the inference benchmark of `mapgen.sim.inferbench` found p99 per tick under the budget.
 
+In the stage where the commander chooses kits, the `kits/` cells play its own kits, and the `drawn/` cells play the same
+rounds with drawn kits. The report gives the difference at each number of supply points (`kits`), and how long the team
+played a cache stage with no explosive that destroys a cache. No rule reads them.
+
 Every seed and map is fixed, so the same commander gives the same bytes.
 """
 
@@ -52,7 +56,9 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import startup
+from mapgen.sim.cacheattack import CACHE_KINDS
 from mapgen.sim.examcache import ScriptedReference, context_digest
+from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
 from mapgen.sim.jaxbatch import IGNORED_GOALS
 from mapgen.sim.jaxstock import SettingsChoice
@@ -98,6 +104,8 @@ SWEEP_NUMERIC: Final = (
 # The cells with other kits: one for each budget of `kit_draw.EXAM_BUDGETS`. No pass rule reads them. Every other cell
 # plays the budget that checkpoint gives a player.
 KITS_PREFIX: Final = "kits/"
+# The same cells for a commander that chooses kits, with drawn kits in place of its own.
+DRAWN_PREFIX: Final = "drawn/"
 EXAM_BUDGET: Final = max(EXAM_BUDGETS)
 BENCHMARK_MARGIN: Final = 0.05
 CELL_SLACK: Final = 0.15
@@ -161,6 +169,8 @@ def cells(config: Level2Config) -> dict[str, tuple[str, str, GameSettings]]:
     out |= {f"{STOCK_CELL}{settings}": ("mid", "mid", centre) for settings in ("server", "default")}
     if config.drawn_kits:
         out |= {f"{KITS_PREFIX}{points}": ("strong", "mid", centre) for points in EXAM_BUDGETS}
+    if config.choose_kits:
+        out |= {f"{DRAWN_PREFIX}{points}": ("strong", "mid", centre) for points in EXAM_BUDGETS}
     return out
 
 
@@ -168,8 +178,10 @@ def cell_config(config: Level2Config, name: str) -> Level2Config:
     """The environment of a cell: `config`, with drawn kits at the cell's supply points, and with the stock bots as the
     defenders in the cells named after them. Those bots keep the kits that the server gives them."""
     if config.drawn_kits:
-        points = int(name.removeprefix(KITS_PREFIX)) if name.startswith(KITS_PREFIX) else EXAM_BUDGET
+        points = int(name.rpartition("/")[2]) if name.startswith((KITS_PREFIX, DRAWN_PREFIX)) else EXAM_BUDGET
         config = replace(config, kit_budget=points)
+    if name.startswith(DRAWN_PREFIX):
+        config = replace(config, choose_kits=False)
     if not name.startswith(STOCK_CELL):
         return config
     settings = cast(SettingsChoice, name.removeprefix(STOCK_CELL))
@@ -178,6 +190,34 @@ def cell_config(config: Level2Config, name: str) -> Level2Config:
 
 def _episode(config: Level2Config, tier: str, skill: str, settings: GameSettings, seed: int) -> Episode:
     return Episode(f"{skill}_attackers", _skills(skill, config, seed), settings, tier_knobs(tier, config.knob_ranges))
+
+
+class _CacheKits:
+    """How long the attackers played a stage with a cache while no living bot of theirs wore a kit with an explosive
+    that destroys one. The kit counts, not what is left of it: a resupply fills it."""
+
+    def __init__(self, env: Level2Env) -> None:
+        self.env, self.seconds, self.without = env, 0, 0
+        on = [i in CACHE_KINDS and kind in env.explosives.kinds() for i, kind in enumerate(ALL_KINDS)]
+        self.kinds = np.flatnonzero(on)
+
+    def look(self) -> None:
+        env, state = self.env, self.env.batch.state
+        if env.kits is None:
+            return
+        stage = np.clip(np.asarray(state["stage"]), 0, len(env._is_cache) - 1)
+        plays = env._is_cache[stage] & ~np.asarray(state["round_over"])
+        p = slice(None, env.config.attackers)
+        worn = env.kits.explosives[np.asarray(state["kit_row"])[:, p]][..., self.kinds].sum(-1) > 0
+        has = (worn & np.asarray(state["alive"])[:, p]).any(1)
+        self.seconds += int(plays.sum())
+        self.without += int((plays & ~has).sum())
+
+    def result(self) -> dict[str, float]:
+        """The two counts; nothing with fixed kits."""
+        if self.env.kits is None:
+            return {}
+        return {"cache_seconds": float(self.seconds), "cache_seconds_without_explosive": float(self.without)}
 
 
 def play_cell(
@@ -196,10 +236,12 @@ def play_cell(
     env = Level2Env(sim_map, config, seed, episode=_episode(config, tier, skill, settings, seed))
     limit = math.inf if config.time_limit is None else config.time_limit
     taken = lost = 0.0
+    cache = _CacheKits(env)
     rounds = deaths.start_cell(config.rounds) if deaths is not None else []
     while not env.done and env.time < limit - 1e-6:
         before = np.asarray(env.batch.state["stages_done"]).copy()
         env.step(commander)
+        cache.look()
         credit = env.member_credit()
         if deaths is not None:
             deaths.observe(env, rounds, credit.lost, before)
@@ -216,6 +258,7 @@ def play_cell(
             "lives_ratio": ratio,
             "measure": ratio,
             IGNORED_GOALS: ignored,
+            **cache.result(),
         }
     done = np.asarray(env.batch.state["stages_done"], np.float64)
     success = float(np.mean(done / env._objectives))
@@ -225,6 +268,7 @@ def play_cell(
         "lives_ratio": taken / max(lost, 1.0),
         "measure": success,
         IGNORED_GOALS: ignored,
+        **cache.result(),
     }
 
 
@@ -252,7 +296,7 @@ def _commander(who: str, sim_name: str, cache: bool) -> CommanderPolicy:
 def _play_cell_job(who: str, cell: str, sim_name: str) -> tuple[dict[str, float], DeathLog | None]:
     w = _WORKER
     # The log reads the cells of the pass rules only.
-    own = DeathLog() if w["deaths"] and who == "policy" and not cell.startswith(KITS_PREFIX) else None
+    own = DeathLog() if w["deaths"] and who == "policy" and not cell.startswith((KITS_PREFIX, DRAWN_PREFIX)) else None
     commander = _commander(who, sim_name, who == "benchmark")
     config = cell_config(w["config"], cell)
     return play_cell(w["maps"][sim_name], config, commander, w["cells"][cell], w["seed"], deaths=own), own
@@ -350,7 +394,7 @@ def _exam_context(
 def _results(
     who: str, jobs: _Jobs, maps: Mapping[str, SimMap], config: Level2Config, deaths: DeathLog | None = None
 ) -> dict[str, dict[str, float]]:
-    table = cells(config)
+    table = {n: c for n, c in cells(config).items() if who == "policy" or not n.startswith(DRAWN_PREFIX)}
     order = sorted(maps)
     played = jobs.play(_play_cell_job, [(who, name, m) for name in table for m in order], f"{who} exam cells played")
     out: dict[str, dict[str, float]] = {}
@@ -360,10 +404,29 @@ def _results(
             per_map.append(result)
             if deaths is not None and own is not None:
                 deaths.extend(own)
-        out[name] = {
-            k: float(np.mean([p[k] for p in per_map]))
-            for k in ("objective_success", "win_rate", "lives_ratio", "measure", IGNORED_GOALS)
-        }
+        out[name] = {k: float(np.mean([p[k] for p in per_map])) for k in per_map[0]}
+    # The scripted commander chooses no kit, so its cells with drawn kits are those it has.
+    return {n: out[n.replace(DRAWN_PREFIX, KITS_PREFIX)] for n in cells(config)} if config.choose_kits else out
+
+
+def kit_effect(results: Mapping[str, Mapping[str, float]]) -> dict[str, dict[str, float]]:
+    """For each number of supply points: the measure with the commander's own kits and with drawn ones, the difference,
+    and the share of the time in cache stages that its team had no explosive for a cache."""
+    out = {}
+    for name in results:
+        if name.startswith(DRAWN_PREFIX):
+            points = name.removeprefix(DRAWN_PREFIX)
+            own, drawn = results[KITS_PREFIX + points], results[name]
+            out[points] = {
+                "chosen": own["measure"],
+                "drawn": drawn["measure"],
+                "gain": own["measure"] - drawn["measure"],
+                **{
+                    f"no_cache_explosive_{who}": cell["cache_seconds_without_explosive"]
+                    / max(cell["cache_seconds"], 1.0)
+                    for who, cell in (("chosen", own), ("drawn", drawn))
+                },
+            }
     return out
 
 
@@ -443,6 +506,12 @@ def card_lines(report: dict[str, Any]) -> list[str]:
         f"objectives: takes {_percent(mean)}% of the objectives against fixed defenders, "
         f"the scripted commander {_percent(before)}%",
         *_stock_lines(report),
+        *(
+            f"kits at {points} supply points: takes {_percent(k['chosen'])}% with its own, "
+            f"{_percent(k['drawn'])}% with drawn ones; "
+            f"{_percent(k['no_cache_explosive_chosen'])}% of its time at caches with nothing to destroy one"
+            for points, k in report.get("kits", {}).items()
+        ),
         f"exam {verdict}",
     ]
 
@@ -523,6 +592,8 @@ def run(
         "passed": all(rules.values()),
     }
     report["deaths"] = deaths.classify()
+    if config.choose_kits:
+        report["kits"] = kit_effect(results["policy"])
     return report
 
 
@@ -545,6 +616,7 @@ __all__ = [
     "ExamError",
     "card_lines",
     "cells",
+    "kit_effect",
     "mean_cross",
     "pass_rules",
     "report_bytes",
@@ -602,7 +674,7 @@ def run_defend(
         config or Level2Config(stage=LEVEL2_STAGES[stage_index], drawn_kits=True), rounds=rounds, time_limit=seconds
     )
     # The stock bots are defenders, so this exam has no cell against them.
-    cross = {n: c for n, c in cells(config).items() if n.startswith(("cross/", KITS_PREFIX))}
+    cross = {n: c for n, c in cells(config).items() if n.startswith(("cross/", KITS_PREFIX, DRAWN_PREFIX))}
     results: dict[str, dict[str, float]] = {"policy": {}, "benchmark": {}}
     order = sorted(maps)
     keys = [(name, who) for name in cross for who in ("policy", "benchmark")]

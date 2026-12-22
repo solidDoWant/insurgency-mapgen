@@ -88,10 +88,10 @@ def friendly_factor(team: Any, in_spawn: Any, factors: Any, attacker: Any) -> An
 class JaxResupply:
     """The resupply hook: `delay` seconds between two refreshes of one agent, after the quick ones of a new life. An
     agent asks for one while it misses health (when a resupply heals it), an explosive of its kit or as many rounds as a
-    magazine holds, or while a kit change waits, and only while it sees no enemy: a refresh makes its gun rack again, so
-    an agent that waits in its zone with a full kit is left alone. It goes after the explosives hook. `who` says for
-    each agent whether it can resupply (default: all): the game's own bots never do, because only a client command
-    calls it."""
+    magazine holds, or while a kit change waits (``kit_next``), and only while it sees no enemy: a refresh makes its gun
+    rack again, so an agent that waits in its zone with a full kit is left alone. It goes after the explosives hook.
+    `who` says for each agent whether it can resupply (default: all): the game's own bots never do, because only a
+    client command calls it."""
 
     def __init__(self, delay: float = RESUPPLY_DELAY, *, who: Sequence[bool] | None = None) -> None:
         if not delay > 0:
@@ -133,6 +133,9 @@ class JaxResupply:
             missing = missing | (held < full).any(axis=-1)
         if "kit_used" in core:
             missing = missing | core["kit_used"]
+        if "kit_next" in core:
+            # Another kit waits for the player.
+            missing = missing | (core["kit_next"] >= 0)
         if "health" in core:
             missing = missing | (old & (core["health"] < FULL_HEALTH))
         return missing
@@ -148,7 +151,11 @@ class JaxResupply:
         next_tick = own["last_tick"] + delay
         live = core["alive"] & ~core["round_over"]
         old = age > HEALTH_AFTER
-        now = live & self._who & inside & (tick >= next_tick) & self._missing(core, own, old) & ~sight.any(axis=-1)
+        calm = ~sight.any(axis=-1)
+        if "kit_next" in core:
+            # The guns of the first kit come at the start of the round, whoever is in sight.
+            calm = calm | ((core["kit_next"] >= 0) & (tick <= 1))
+        now = live & self._who & inside & (tick >= next_tick) & self._missing(core, own, old) & calm
         core = {**core, "resupplied": now, "in_spawn_zone": inside}
         if "health" in core:
             core["health"] = jnp.where(now & old, jnp.asarray(FULL_HEALTH, core["health"].dtype), core["health"])

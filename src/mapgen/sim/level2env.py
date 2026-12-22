@@ -47,7 +47,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 
-from mapgen.sim import breakage, kit_table, kit_values, level1guns, weapon_stats
+from mapgen.sim import breakage, kit_draw, kit_table, kit_values, level1guns, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.cacheattack import cache_needs, cache_plan, cache_reach, resupply_areas
 from mapgen.sim.climbs import ClimbFeatures
@@ -60,7 +60,7 @@ from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import IGNORED_GOALS, JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam, peek
 from mapgen.sim.jaxexplosives import JaxExplosives
-from mapgen.sim.jaxkits import JaxKits
+from mapgen.sim.jaxkits import JaxKitChange, JaxKits
 from mapgen.sim.jaxlayered import (
     LayeredParams,
     LayeredState,
@@ -99,7 +99,8 @@ from mapgen.sim.jaxstock import (
 )
 from mapgen.sim.jumplinks import without_jumps
 from mapgen.sim.kit_draw import Pool
-from mapgen.sim.kit_table import KitTable
+from mapgen.sim.kit_items import MAX_CHOICES, Shop, live
+from mapgen.sim.kit_table import LIVES, KitTable, Wardrobe
 from mapgen.sim.kitreport import COMMANDER, REPORTED_KINDS, KitReports, kit_stats, reported_counts
 from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, defender_weapons, insurgent_vest, kit_guns
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD
@@ -159,7 +160,7 @@ _DOORS: Final = DoorFeatures(doors=True, glass_blocks=True)
 _CLIMBS: Final = ClimbFeatures(ladders=True, surfaces=True)
 # Only the attackers' explosives and fires destroy a cache, so every stage with one plays them.
 _EXPLOSIVES: Final = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True, fuse_timing=True)
-LEVEL2_STAGES: Final = (
+_TAUGHT: Final = (
     CurriculumStage(
         "level2-many-v-many-respawns",
         Features(respawns=True, counterattacks=False, objectives="none", drops=True, doors=_DOORS, climbs=_CLIMBS),
@@ -207,6 +208,10 @@ LEVEL2_STAGES: Final = (
         ),
     ),
 )
+# The last stage: the commander also picks the class and the kit of each of its bots (`Level2Config.choose_kits`).
+# Before it, every kit is drawn.
+KIT_STAGE: Final = "level2-kits"
+LEVEL2_STAGES: Final = (*_TAUGHT, replace(_TAUGHT[-1], name=KIT_STAGE))
 
 COMPOSITIONS: Final = ("all_low", "all_high", "mixed", "strong_attackers", "strong_defenders")
 SETTING_NAMES: Final = (
@@ -411,6 +416,9 @@ class Level2Config:
     drawn_kits: bool = False
     # The supply points of both teams in every round, as an exam fixes them. None: each round draws its own.
     kit_budget: int | None = None
+    # A commander that has a policy for kits (`mapgen.sim.level2kits.KitCommander`) picks the class and the kit of each
+    # bot of its side, within the supply points of the round. Every other side keeps the drawn kits.
+    choose_kits: bool = False
 
     def __post_init__(self) -> None:
         if self.learner not in SIDES:
@@ -428,6 +436,8 @@ class Level2Config:
             and not 1 <= self.defender_range[0] <= self.defender_range[1] <= self.defenders
         ):
             raise Level2EnvError("defender_range must be (fewest, most), from 1 up to `defenders`")
+        if self.choose_kits and not (self.drawn_kits and any(self.stage.features.explosives.enabled())):
+            raise Level2EnvError("choose_kits needs the drawn kits and a stage with explosives")
         if sorted(self.knob_ranges) != sorted(KNOB_NAMES):
             raise Level2EnvError(f"knob_ranges must name exactly {list(KNOB_NAMES)}")
 
@@ -1046,6 +1056,20 @@ def _no_status(shape: tuple[int, int], agents: int) -> dict[str, np.ndarray[Any,
     }
 
 
+# What a side keeps of its chosen kits, in the order of a saved state.
+_KIT_FIELDS: Final = ("kit_class", "kit_dead", "kit_sent")
+
+
+@dataclass(frozen=True)
+class KitRequest:
+    """What the environment asks a policy for kits: R rounds, P bots, C classes of the shop."""
+
+    inputs: CommanderObs
+    budget: np.ndarray[Any, Any]  # R x P supply points
+    ask: np.ndarray[Any, Any]  # R x P: who gets a new kit
+    free: np.ndarray[Any, Any]  # R x C: the squad slots that the bots not asked leave free
+
+
 @dataclass
 class _SideState:
     """What the environment keeps for one side's commander."""
@@ -1069,6 +1093,11 @@ class _SideState:
     # What the bots heard at each tick; None with `recent_fire` off.
     sounds: SoundReports | None = None
     decided_at: float = -math.inf
+    # Of the kits that the commander chose, R x P: the class (a row of the shop, -1 before the first choice), whether
+    # the dead bot has its next kit, and whether the bot is on its way to a resupply that it has a kit for.
+    kit_class: np.ndarray[Any, Any] = field(default_factory=lambda: np.zeros((0, 0), np.int32))
+    kit_dead: np.ndarray[Any, Any] = field(default_factory=lambda: np.zeros((0, 0), bool))
+    kit_sent: np.ndarray[Any, Any] = field(default_factory=lambda: np.zeros((0, 0), bool))
 
 
 @dataclass
@@ -1198,10 +1227,11 @@ class Level2Env:
             hooks=(
                 self._motor(hull_field),
                 # The explosives and the engagement read the kit of the life that begins in this tick.
-                *(() if self.kits is None else (JaxKits(self.kits),)),
+                *(() if self._kit_hook is None else (self._kit_hook,)),
                 *self._explosive_hooks(explosive_tables, [a.team for a in agents]),
                 # The game's bots never ask for a resupply: only the bots of a commander, who stand for players, do.
                 JaxResupply(who=[a.team == self.attack_team or self._defenders_commanded for a in agents]),
+                *(() if self._kit_hook is None or not config.choose_kits else (JaxKitChange(self._kit_hook),)),
                 engage,
                 self.rules,
                 JaxSpawnProtection(self.settings),
@@ -1240,6 +1270,9 @@ class Level2Env:
                 sightings=SightingQueue(config.rounds, len(players), seed, int(side == "defend"))
                 if commanded
                 else None,
+                kit_class=np.full((config.rounds, len(players)), -1, np.int32),
+                kit_dead=np.zeros((config.rounds, len(players)), bool),
+                kit_sent=np.zeros((config.rounds, len(players)), bool),
             )
         self._start_kit_reports()
         # What each agent's own actions did, over the last step; the kill counts the engagement hook has seen.
@@ -1328,13 +1361,17 @@ class Level2Env:
         for name, side in self._sides.items():
             if side.commanded:
                 side.kit_reports = KitReports(self.seed, int(name == "defend"), config.rounds, len(side.players))
+        self._read_kits()
+        self._kit_respawns = peek(self.batch.state, "respawns").copy()
+
+    def _read_kits(self) -> None:
+        """What the kit reports tell of each gun and each kit."""
         names = self.weapons if self.kits is None else [gun.weapon for gun in self.kits.names]
         # The class of each bot's gun, or of each row of the drawn guns; -1 for a gun with none.
         self._engagement = np.asarray(
             [ENGAGEMENT_CLASSES.index(c) if (c := engagement_class(w)) else -1 for w in names]
         )
         self._kit_armour = None if self.kits is None else kit_table.armour_classes(self.kits)
-        self._kit_respawns = peek(self.batch.state, "respawns").copy()
 
     def _send_kit_reports(self) -> None:
         """Queue the `kit` report events of this tick: each spawn, each resupply and each pickup that changed a kit."""
@@ -1378,6 +1415,17 @@ class Level2Env:
                 stock_sides=(1,) if config.stock_defenders else (),
                 needs={0: needs} if needs else {},
             )
+        # What the commander chooses kits from; None in a stage where all kits are drawn.
+        self.shop: Shop | None = None
+        self._wardrobe: Wardrobe | None = None
+        # The classes and choices of the chosen kits, in the order they came, to build the table again (`load`).
+        self._chosen: list[tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]] = []
+        self._drawn = self.kits
+        if self.kits is not None and config.choose_kits:
+            self.shop = live(self.explosives.kinds())
+            self._wardrobe = Wardrobe(Pool.live(), self.kits, room=self._kit_room(len(agents)))
+            self.kits = self._wardrobe.table
+        self._kit_hook = None if self.kits is None else JaxKits(self.kits, changes=config.choose_kits)
         vests = _vests(self.weapons, config.attackers)
         guns = kit_guns(self.weapons, vests=vests) if self.kits is None else None
         # The kit block of each bot, or of each row of the kit table.
@@ -1389,6 +1437,101 @@ class Level2Env:
             else None
         )
         return guns
+
+    def _kit_room(self, agents: int) -> int:
+        """How many chosen kits the first table has room for."""
+        return self.config.rounds * agents * LIVES // 2
+
+    def _choose_kits(self, side: Side, commander: CommanderPolicy | None) -> None:
+        """Ask the commander of `side` for the kits of the bots that need one: before the first spawn, after each death,
+        and when a bot is sent to the place where its side resupplies. A commander with no policy for kits is not
+        asked."""
+        policy = getattr(commander, "kits", None)
+        mine = self._sides[side]
+        if self.shop is None or policy is None or not mine.commanded:
+            return
+        state, p = self.batch.state, mine.players
+        dead = ~np.asarray(state["alive"])[:, p]
+        stage = np.clip(np.asarray(state["stage"]), 0, len(self.sim_map.stages) - 1)
+        target = np.asarray(self.tables.resupply)[stage, int(side == "defend")][:, None]
+        orders = self.standing_orders(side)
+        goes = (np.asarray(orders.area) == target) & (np.asarray(orders.goal_kind) != GOAL_LEAVE) & (target >= 0)
+        sent = goes & ~dead
+        ask = (mine.kit_class < 0) | (dead & ~mine.kit_dead) | (sent & ~mine.kit_sent)
+        ask &= ~np.asarray(state["round_over"])[:, None]
+        # A bot that the round plays without never spawns, so it takes no squad slot.
+        rules = self.batch.hook_state[self.batch.hooks.index(self.rules)]
+        if "present" in rules:
+            ask &= np.asarray(rules["present"])[:, p]
+        mine.kit_dead, mine.kit_sent = dead & (mine.kit_dead | ask), sent
+        if not ask.any():
+            return
+        assert self.kits is not None
+        shop = self.shop
+        own = np.asarray([team == kit_draw.TEAMS[int(side == "defend")] for team, _ in shop.classes])
+        kept = np.where(ask, -1, mine.kit_class)
+        taken = (kept[..., None] == np.arange(len(own))).sum(1)
+        chosen = policy(
+            KitRequest(
+                inputs=self.observation(side),
+                budget=np.asarray(self.kits.budgets[:, p], np.int32),
+                ask=ask,
+                free=np.maximum(np.where(own, np.asarray(shop.items.seats), 0) - taken, 0).astype(np.int32),
+            )
+        )
+        klass, choices = np.asarray(chosen.klass)[ask], np.asarray(chosen.choices)[ask]
+        rows = np.asarray(self._add_kits(klass, choices), np.int32)
+        for k, points in zip(rows, self.kits.budgets[:, p][ask], strict=True):
+            kit = self.kits.kits[int(k)]
+            if wrong := kit_draw.problems(Pool.live(), kit, int(points)):
+                raise Level2EnvError(f"the commander chose a kit that breaks a rule: {wrong[0]}")
+        mine.kit_class = np.where(ask, np.asarray(chosen.klass), mine.kit_class).astype(np.int32)
+        r, a = np.nonzero(ask)
+        assert self._kit_hook is not None
+        waits, own_state = np.array(state["kit_next"]), self.batch.hook_state[self.batch.hooks.index(self._kit_hook)]
+        lives = np.array(own_state["rows"])
+        waits[r, p[a]], lives[r, p[a]] = rows, rows[:, None]
+        state["kit_next"], own_state["rows"] = waits, lives
+        if self.batch.tick == 0:
+            self._wear_first_kits(ask, p, rows)
+
+    def _wear_first_kits(self, ask: np.ndarray[Any, Any], players: np.ndarray[Any, Any], rows: Any) -> None:
+        """Before the first tick the bots wear their first kit at once, so that nobody throws an item of the drawn one.
+        The guns come with the resupply of the first tick."""
+        assert self._kit_hook is not None
+        state, (r, a) = self.batch.state, np.nonzero(ask)
+        row = np.array(state["kit_row"])
+        row[r, players[a]] = rows
+        worn = self._kit_hook.worn({}, jnp.asarray(row))
+        state.update({name: np.array(value, np.asarray(state[name]).dtype) for name, value in worn.items()})
+        own = self.batch.hook_state[next(i for i, h in enumerate(self.batch.hooks) if isinstance(h, JaxExplosives))]
+        for held, name in ((own, "count"), (state, "explosive_count")):
+            count = np.array(held[name])
+            count[r, players[a]] = np.asarray(state["kit_explosives"])[r, players[a], : count.shape[-1]]
+            held[name] = count
+
+    def _add_kits(self, klass: np.ndarray[Any, Any], choices: np.ndarray[Any, Any]) -> list[int]:
+        """The rows of the kits of these choices. New ones go into the tables of the running batch."""
+        assert self.shop is not None
+        assert self._wardrobe is not None
+        assert self._kit_hook is not None
+        kits = [self.shop.kit(int(c), row.tolist()) for c, row in zip(klass, choices, strict=True)]
+        rows, new, guns = self._wardrobe.add(kits)
+        self._chosen.append((np.asarray(klass, np.int32), np.asarray(choices, np.int32)))
+        if new:
+            self.kits = self._wardrobe.table
+            engage = self.batch.hooks[self._engage]
+            assert isinstance(engage, JaxEngagement)
+            self._kit_hook.refill(self.kits)
+            engage.refill(self.kits, guns)
+            self.policies.refill(engage.gun_names)
+            self._read_kits()
+            if self._kits is not None:
+                blocks = kit_table.kit_blocks(kit_table.of_kits(self.kits, new))
+                more = len(self.kits.kit_guns) - len(self._kits)
+                self._kits = np.concatenate([self._kits, np.zeros((more, *self._kits.shape[1:]), self._kits.dtype)])
+                self._kits[new] = blocks
+        return rows
 
     def _kit_classes(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         """The engagement class and the armour class of each bot (A, or R x A), as its kit report tells them. The gun is
@@ -2018,6 +2161,9 @@ class Level2Env:
         commanded; a commanded side with no policy keeps its standing orders. The reward is the outcomes of that
         second, the attackers' and the defenders' (the opposite): `StepReward.of(side)` is a side's own."""
         other: Side = "defend" if self.config.learner == "attack" else "attack"
+        # The orders are for bots that have their kits.
+        self._choose_kits(self.config.learner, commander)
+        self._choose_kits(other, opponent)
         asked_learner = self._ask(self.config.learner, commander)
         if self._ask(other, opponent) or asked_learner:
             self._decisions += 1
@@ -2051,9 +2197,12 @@ class Level2Env:
         arrays["env.before_area"], arrays["env.before_stage"] = (a.copy() for a in self._before)
         arrays["env.last_stage"], arrays["env.stage_began"] = self._last_stage.copy(), self._stage_began.copy()
         arrays["env.kit_respawns"] = self._kit_respawns.copy()
+        arrays |= self._saved_kits()
         sides: dict[str, Any] = {}
         for name, side in self._sides.items():
             arrays[f"side.{name}.ordered_stage"] = side.ordered_stage.copy()
+            for field_name in _KIT_FIELDS:
+                arrays[f"side.{name}.{field_name}"] = getattr(side, field_name).copy()
             for i, (_, report) in enumerate(side.snapshots):
                 for field_name, value in zip(REPORT_FIELDS, report, strict=True):
                     arrays[f"side.{name}.snapshot.{i}.{field_name}"] = value
@@ -2091,6 +2240,34 @@ class Level2Env:
         }
         return RoundState(meta, arrays)
 
+    def _saved_kits(self) -> dict[str, np.ndarray[Any, Any]]:
+        """The chosen kits of a saved round, one batch of choices after the other: the rows of the tables depend on the
+        order. Nothing without a choice of kits."""
+        if self.shop is None:
+            return {}
+        classes, choices = [c for c, _ in self._chosen], [c for _, c in self._chosen]
+        return {
+            "env.chosen.sizes": np.asarray([len(c) for c in classes], np.int32),
+            "env.chosen.classes": np.concatenate([np.zeros(0, np.int32), *classes]),
+            "env.chosen.choices": np.concatenate([np.zeros((0, MAX_CHOICES), np.int32), *choices]),
+        }
+
+    def _load_kits(self, arrays: Mapping[str, np.ndarray[Any, Any]]) -> None:
+        """Put the chosen kits of a saved round into the tables, in the order in which they came."""
+        if self.shop is None:
+            return
+        assert self._drawn is not None
+        self._wardrobe = Wardrobe(Pool.live(), self._drawn, room=self._kit_room(len(self.weapons)))
+        self._chosen = []
+        if self._kits is not None:
+            self._kits = self._kits[: len(self._wardrobe.table.kit_guns)]
+        ends = np.cumsum(arrays["env.chosen.sizes"])[:-1]
+        for klass, choices in zip(
+            np.split(arrays["env.chosen.classes"], ends), np.split(arrays["env.chosen.choices"], ends), strict=True
+        ):
+            if len(klass):
+                self._add_kits(klass, choices)
+
     def load(self, saved: RoundState) -> None:
         """Go on from a saved state. This environment must be built as the saved one was: the same map, stage,
         seed, rounds and episode."""
@@ -2122,9 +2299,12 @@ class Level2Env:
         self._before = (arrays["env.before_area"].copy(), arrays["env.before_stage"].copy())
         self._last_stage, self._stage_began = arrays["env.last_stage"].copy(), arrays["env.stage_began"].copy()
         self._kit_respawns = arrays["env.kit_respawns"].copy()
+        self._load_kits(arrays)
         for name, side in self._sides.items():
             info = meta["sides"][name]
             side.ordered_stage = arrays[f"side.{name}.ordered_stage"].copy()
+            for field_name in _KIT_FIELDS:
+                setattr(side, field_name, arrays[f"side.{name}.{field_name}"].copy())
             side.next_replan = float(info["next_replan"])
             side.snapshots = [
                 (float(t), self._load_report(arrays, f"side.{name}.snapshot.{i}"))
@@ -2222,6 +2402,7 @@ __all__ = [
     "GOAL_MOVE",
     "GOAL_NONE",
     "GOAL_TAKE",
+    "KIT_STAGE",
     "KNOB_NAMES",
     "LEVEL2_STAGES",
     "MAX_GROUPS",
@@ -2237,6 +2418,7 @@ __all__ = [
     "CommanderOwn",
     "CommanderPolicy",
     "Episode",
+    "KitRequest",
     "Level2Config",
     "Level2Env",
     "Level2EnvError",

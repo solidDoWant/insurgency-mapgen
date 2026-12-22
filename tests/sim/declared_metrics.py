@@ -51,6 +51,7 @@ NOT_DESIGNED = {
     "level2-several-checkpoints",
     "level2-caches",
     "level2-counterattacks",
+    "level2-kits",
 }
 DESIGNED = [name for name in STAGES if name not in NOT_DESIGNED]
 # The stages whose exams each test file plays, so that no file takes too long. A new stage must be put here.

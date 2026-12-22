@@ -2253,7 +2253,7 @@ rows:
   - id: w64.resupply
     rule: "A player in the spawn zone of its team gets its whole kit again, with what it threw, 15 s after its last resupply. The first four resupplies of a life need only 0.5 s between them while the life or the round is younger than 15 s, or 30 s when the player has not left the zone. The health comes back only in a life older than 60 s."
     source: engine
-    value: "Static read of `CINSPlayer::GetResupplyDelay`, `CINSPlayer::CanResupplyNow` and `CINSPlayer::Resupply`. The owner's server config sets the delay base and maximum to 15 s and the penalty to 0. The grace times of 15 s and 30 s are defaults that it does not set. The last resupply counts across a death, so the first one of the round works at once. A kit change that waits comes with it, it costs no supply points and the player may move. Only the client commands `inventory_resupply` and `inventory_confirm` call it, so the game's own bots get none: in the calibration path only the attackers have it, at level 2 only the bots of a commander, at level 1 every bot of a round with a weapon cache or a supply place (`mapgen.sim.level1supply`; the other rounds have no spawn zone). When a player asks is a model choice: with no enemy in sight, while it misses health that a resupply gives, an explosive of its kit or as many rounds as a magazine holds. The rule was not watched in a running game. Not modelled: the ammo cache (`resupply.ammo_caches`)."
+    value: "Static read of `CINSPlayer::GetResupplyDelay`, `CINSPlayer::CanResupplyNow` and `CINSPlayer::Resupply`. The owner's server config sets the delay base and maximum to 15 s and the penalty to 0. The grace times of 15 s and 30 s are defaults that it does not set. The last resupply counts across a death, so the first one of the round works at once. A kit change that waits comes with it, it costs no supply points and the player may move. Only the client commands `inventory_resupply` and `inventory_confirm` call it, so the game's own bots get none: in the calibration path only the attackers have it, at level 2 only the bots of a commander, at level 1 every bot of a round with a weapon cache or a supply place (`mapgen.sim.level1supply`; the other rounds have no spawn zone). When a player asks is a model choice: with no enemy in sight, while it misses health that a resupply gives, an explosive of its kit or as many rounds as a magazine holds, or while a chosen kit waits (row `kit.commander_choice`). The rule was not watched in a running game. Not modelled: the ammo cache (`resupply.ammo_caches`)."
     implemented_at: [mapgen.sim.jaxresupply.JaxResupply]
     engine_check: tests/sim/test_jax_resupply.py::test_the_times_of_a_resupply_are_the_games
     parity_case: unguarded
@@ -2286,6 +2286,15 @@ rows:
     parity_case: kit_class_access
     used_by: [level1, level2]
     owner: "#4346"
+  - id: kit.commander_choice
+    rule: "In the last stage of level 2 the commander picks the class and the kit of each of its bots, within the squad slots, the class rules and the supply points of the round."
+    source: model_choice
+    value: "Asked before the first spawn, at each death for the next life, and when the bot is sent to the area where its side resupplies. The bot wears the kit at its next spawn or resupply and keeps it in later lives. The guns of the first choice come with a resupply at the start of the round, which counts as one of the four quick ones of that life (row `w64.resupply`). The kits before that stage, those of the scripted sides and those of the server's bots are drawn. The exam plays the same rounds with drawn kits beside it and reports the difference; no pass rule reads it. Not trained yet."
+    implemented_at: [mapgen.sim.level2kits.choose]
+    engine_check: none
+    parity_case: none
+    used_by: [level2]
+    owner: "#3963: an operator decision (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7960985928)"
   - id: kit.placed_charges
     rule: "A player can carry a Geballte Ladung or an M79 grenade launcher in an explosive place."
     source: not_modelled
