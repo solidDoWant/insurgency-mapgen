@@ -65,6 +65,7 @@ What goes into the mesh:
 
 from __future__ import annotations
 
+import functools
 import itertools
 import struct
 import weakref
@@ -72,7 +73,7 @@ import zipfile
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 import trimesh
@@ -1047,6 +1048,23 @@ def _marks(marks: ArrayLike | None, count: int, name: str) -> NDArray[np.bool_]:
     return flags
 
 
+# What a ray stands for. World brushes, props and displacements stop each of these, and player clip stops none. A view
+# passes glass and grates, a blast passes grates, and a thrown grenade passes neither.
+Stops = Literal["view", "blast", "grenade"]
+
+
+class Hits(NamedTuple):
+    """Where each of N segments first meets the mesh. Without a hit the point is the end of the segment, the normal is 0
+    and the material is unknown."""
+
+    hit: NDArray[np.bool_]
+    points: NDArray[np.float64]
+    normals: NDArray[np.float64]  # unit normals of the faces, turned against the segments
+    materials: NDArray[np.uint8]
+    pane: NDArray[np.bool_]  # whether the face is one of a pane that breaks
+    inside: NDArray[np.bool_]  # whether the segment meets the face from inside the solid
+
+
 class CollisionMesh:
     """A triangle mesh of the world's sight-blocking geometry, with segment visibility tests.
 
@@ -1076,7 +1094,8 @@ class CollisionMesh:
         bounds a closed solid and faces out of it. `inside_solid` leaves them out.
         `no_floor_faces` marks faces that stop sight but that a player falls through: `floor_below` skips them.
         `glass_faces` marks glass and `grate_faces` marks fences and grates: sight passes both (`see_through_faces`),
-        and everything else finds them solid. `pane_faces` marks the glass that a round breaks.
+        a blast passes a grate and no glass (`open_many`), and everything else finds them solid.
+        `pane_faces` marks the glass that a round breaks.
         `face_materials` holds a material code per face (``mapgen.geometry.materials``), unknown when left out."""
         self.vertices = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
         self.faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
@@ -1167,36 +1186,63 @@ class CollisionMesh:
         """For an array of N segments (shape (N, 2, 3): start and end), whether each is `visible`."""
         return self._clear_many(segments, self._intersector)
 
-    def first_hits(
-        self, segments: ArrayLike
-    ) -> tuple[NDArray[np.bool_], NDArray[np.float64], NDArray[np.float64], NDArray[np.uint8]]:
-        """For an array of N segments (shape (N, 2, 3)): whether each meets the mesh, the point where it first does (its
-        end when it does not), the unit normal of the face there, turned against the segment (0 when it does not), and
-        the material code of that face (unknown when it does not)."""
+    def open_many(self, segments: ArrayLike, what: Stops) -> NDArray[np.bool_]:
+        """For an array of N segments (shape (N, 2, 3)), whether each crosses no part of the mesh that stops `what`."""
+        return self._clear_many(segments, self._caster(what)[0])
+
+    @functools.cached_property
+    def _casters(self) -> dict[str, tuple[Any, NDArray[np.int64]]]:
+        """What `_caster` built so far."""
+        return {}
+
+    def _caster(self, what: Stops) -> tuple[Any, NDArray[np.int64]]:
+        """The ray caster of the faces that stop `what`, and the index in `faces` of each of its faces."""
+        if what not in self._casters:
+            passes = {
+                "view": self.see_through_faces,
+                "blast": self.grate_faces,
+                "grenade": np.zeros(len(self.faces), dtype=np.bool_),
+            }[what]
+            own = np.flatnonzero(~self.clip_faces & ~passes)
+            caster = self._intersector
+            if len(own) != len(self._sight_faces):
+                part = trimesh.Trimesh(self.vertices, self.faces[own], process=False, validate=False)
+                caster = trimesh.ray.ray_pyembree.RayMeshIntersector(part)
+            self._casters[what] = (caster, own)
+        return self._casters[what]
+
+    def first_hits(self, segments: ArrayLike, what: Stops = "grenade") -> Hits:
+        """Where each of N segments (shape (N, 2, 3)) first meets a face that stops `what`."""
         pairs = np.asarray(segments, dtype=np.float64).reshape(-1, 2, 3)
-        hit = np.zeros(len(pairs), dtype=np.bool_)
-        points = pairs[:, 1].copy()
-        normals = np.zeros((len(pairs), 3))
-        codes = np.full(len(pairs), UNKNOWN, dtype=np.uint8)
+        count = len(pairs)
+        found = Hits(
+            np.zeros(count, dtype=np.bool_),
+            pairs[:, 1].copy(),
+            np.zeros((count, 3)),
+            np.full(count, UNKNOWN, dtype=np.uint8),
+            np.zeros(count, dtype=np.bool_),
+            np.zeros(count, dtype=np.bool_),
+        )
         deltas = pairs[:, 1] - pairs[:, 0]
         lengths = np.linalg.norm(deltas, axis=1)
         rays = np.flatnonzero(lengths > 0)
-        if self._intersector is None or not len(rays):
-            return hit, points, normals, codes
+        caster, own = self._caster(what)
+        if caster is None or not len(rays):
+            return found
         ways = deltas[rays] / lengths[rays, None]
-        faces, of, places = self._intersector.intersects_id(
-            pairs[rays, 0], ways, multiple_hits=False, return_locations=True
-        )
+        faces, of, places = caster.intersects_id(pairs[rays, 0], ways, multiple_hits=False, return_locations=True)
         near = np.einsum("ij,ij->i", places - pairs[rays[of], 0], ways[of]) <= lengths[rays[of]]
-        faces, of, places = faces[near], of[near], places[near]
+        faces, of, places = own[faces[near]], of[near], places[near]
         rows = rays[of]
-        corners = self.vertices[self._sight_faces[faces]]
+        corners = self.vertices[self.faces[faces]]
         across = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
         across /= np.maximum(np.linalg.norm(across, axis=1, keepdims=True), 1e-12)
-        hit[rows], points[rows] = True, places
-        normals[rows] = across * -np.sign(np.einsum("ij,ij->i", across, ways[of]))[:, None]
-        codes[rows] = self.face_materials[~self.clip_faces][faces]
-        return hit, points, normals, codes
+        along = np.einsum("ij,ij->i", across, ways[of])
+        found.hit[rows], found.points[rows] = True, places
+        found.normals[rows] = across * -np.sign(along)[:, None]
+        found.materials[rows] = self.face_materials[faces]
+        found.pane[rows], found.inside[rows] = self.pane_faces[faces], along > 0
+        return found
 
     def walkable(self, a: ArrayLike, b: ArrayLike) -> bool:
         """Whether a player can move along the segment from a to b without meeting a wall: like `visible`, but

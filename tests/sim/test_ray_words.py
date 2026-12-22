@@ -324,7 +324,7 @@ def _bipod_rest(barrier: str) -> bool:
 PLAYS: Final[dict[str, Callable[[str], Any]]] = {
     "visible_many": lambda b: _mesh(b).visible_many(_segments())[0],
     "walkable_many": lambda b: _mesh(b).walkable_many(_segments())[0],
-    "first_hits": lambda b: not _mesh(b).first_hits(_segments())[0][0],
+    "sim/grenadebounce.py settle.cast first_hits": lambda b: not _mesh(b).first_hits(_segments(), "view").hit[0],
     "ray_sees_pairs": lambda b: _sim(b).ray_sees_pairs(_mesh(b), [(1, 2)])[0],
     "grid_sees": lambda b: RegionSource(_sim(b), _mesh(b)).grid_sees(1, 2).all(),
     **dict.fromkeys(("ray_visibility", "_vis", "items_in_sight", "JaxExplosives._sight"), _areas),
