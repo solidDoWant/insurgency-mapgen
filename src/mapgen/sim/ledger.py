@@ -96,7 +96,6 @@ SWITCHED_OFF: Final[dict[tuple[str, str], str]] = {
     ("w24.aimed_zoom", "level1"): "decided: it zooms with every sight, and only magnified optics zoom",
     ("w23.launcher_switch", "level0"): "open: rockets and grenade launchers",
     ("w55.launcher_level0", "level0"): "open: rockets and grenade launchers",
-    ("w54.launcher_flight", "level1"): "open: rockets and grenade launchers",
     **dict.fromkeys(
         [
             (f"c4.{r}", level)

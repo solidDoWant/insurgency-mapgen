@@ -26,10 +26,6 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
             *("rehearsal_own_lengths", "force_pass", "run_to_cap", "stop_on_collapse"),
         ),
         "each stage sets its own gun": ("guns",),
-        "open: the bot's own armour and weight as inputs, which a run with orders refuses (`ORDER_REFUSED_SWITCHES`)": (
-            "own_armour",
-            "own_weight",
-        ),
         "one launcher for a whole run, which excludes the mix": ("launcher",),
         "open: rockets and grenade launchers": ("launcher_mix", "launcher_share"),
         "the positional stage turns it on for itself": ("target_fires",),
@@ -59,10 +55,6 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "one fixed gun or armour for tests; each episode draws its own": ("gun", "target_armour"),
         "the gait and stance come from the order": ("crouch",),
         "stock guns have no barrel length in the theater": ("weapon_reach",),
-        "open: the bot's own armour and weight as inputs, which a run with orders refuses (`ORDER_REFUSED_SWITCHES`)": (
-            "own_armour",
-            "own_weight",
-        ),
         "one launcher for a whole run, which excludes the mix": ("launcher",),
         "open: rockets and grenade launchers": ("launcher_mix", "launcher_share"),
         "open: the slide": ("stage.features.slide",),
