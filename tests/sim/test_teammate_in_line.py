@@ -88,6 +88,20 @@ def test_a_bot_of_the_game_holds_only_for_a_teammate_on_the_thin_line(beside: fl
     assert not _holds(RIFLE, (300.0, 200.0, 0.0), own=False, stock=True)
 
 
+@pytest.mark.parametrize(("beside", "fires"), [(0.0, False), (100.0, True)])
+def test_a_scripted_bot_holds_its_fire_in_a_world_without_learners_and_walls(beside: float, fires: bool) -> None:
+    engagement, batch, core, own, lines = _scene(RIFLE, (300.0, beside, 0.0))
+    del core["own_trigger"]
+    core |= {name: jnp.zeros(3, jnp.bool_) for name in ("climbing", "fire_hold")}
+    core |= {"under_water": jnp.zeros(3, jnp.float32), "motor_driven": jnp.ones(3, jnp.bool_)}
+    assert not batch.reads_walls
+    ready = jnp.zeros((3, 3), jnp.bool_).at[0, 2].set(True)
+    squared = jnp.sum((core["positions"][:, None] - core["positions"][None]) ** 2, axis=-1)
+    has, nearest, _ = engagement._triggers(batch, core, own, ready, lines=lines, squared=squared)
+    assert int(nearest[0]) == 2
+    assert bool(has[0]) is fires
+
+
 def test_a_teammate_off_the_way_of_the_round_does_not_hold_the_fire() -> None:
     assert not _holds(RIFLE, (ENEMY + 100.0, 0.0, 0.0))  # behind the enemy
     assert not _holds(RIFLE, (-100.0, 0.0, 0.0))  # behind the shooter
