@@ -110,7 +110,6 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
     "level2": {
         "level 1 trains with it": ("stage.features.training_waves",),
         "every checkpoint of the map is played": ("stage.features.stages",),
-        "open: rockets and grenade launchers": ("stage.features.explosives.launcher",),
         "a rule of a server plugin, not of the game": ("stage.features.explosives.player_burn",),
         "the old kill-rate path, which only the calibration plays": (
             *("stage.features.loadout_variety",),
@@ -121,9 +120,8 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         ),
         "the trainer and the exam set it for each game": ("opponent_commanded", "stock_defenders"),
         "open: no input of the network reads it": ("recent_fire",),
-        "open: the explosives of the last stages": (
-            *("stage.features.explosives.frag", "stage.features.explosives.smoke", "stage.features.explosives.flash"),
-            *("stage.features.explosives.fire", "stage.features.explosives.fuse_timing", "stage.features.flash"),
+        "open: the flash and the time of the fuse": (
+            *("stage.features.explosives.flash", "stage.features.explosives.fuse_timing", "stage.features.flash"),
         ),
         "open: the C4 and the IED": ("stage.features.explosives.c4",),
         "open: the slide": ("stage.features.slide",),
