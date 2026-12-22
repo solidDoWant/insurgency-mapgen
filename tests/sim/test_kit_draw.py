@@ -1,5 +1,6 @@
 """Live classes and the seeded draw of legal kits (`mapgen.sim.live_classes`, `mapgen.sim.kit_draw`)."""
 
+import re
 from collections import Counter
 from dataclasses import replace
 
@@ -164,8 +165,14 @@ _THEATER = """
 """
 
 
+def _theater() -> bytes:
+    """`_THEATER` with one name or brace on each line, as the parser wants it."""
+    pairs = re.sub(r'("[^"]*" "[^"]*")', r"\1\n", _THEATER)
+    return re.sub(r"([{}])", r"\n\1\n", pairs).encode()
+
+
 def test_the_reader_keeps_access_costs_and_lists_a_name_with_no_definition() -> None:
-    doc, again = (live_classes.document(load(lambda name: _THEATER.encode(), "made_up.theater")) for _ in range(2))
+    doc, again = (live_classes.document(load(lambda name: _theater(), "made_up.theater")) for _ in range(2))
     assert dumps(doc) == dumps(again)
     assert doc["classes"]["guard"]["undefined"] == ["weapon:ghost"]
     assert live_classes.may_buy(doc, "security", "guard", "weapon", "gun")
