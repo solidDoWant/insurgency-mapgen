@@ -1,7 +1,7 @@
 """The skill knobs: every rule of the simulator that adds noise or models human behaviour has one name here.
 
 A knob has one name, a default and the ledger row (`mapgen.sim.ledger`) that says where the default comes from. The
-defaults read the constants the rules already use, so a run that sets no knob plays as before. Training always uses
+defaults read the constants the rules use, except the callout habits, which are picked here. Training always uses
 the default of `damage.bot_scale`, 1: bots learn one damage model, so they play the same against bots and against
 players. The server's own bot damage scale is never read into training.
 """

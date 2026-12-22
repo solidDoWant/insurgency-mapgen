@@ -19,7 +19,7 @@ class TeamChannels:
     position_period: float  # a teammate's place is called out once in this many seconds
     position_delay: float  # and reaches the others this long after
     position_sigma: float  # standard deviation (units) of the error on each coordinate of a called-out place
-    sighting_delay: float  # a teammate's sighting reaches the others this long after
+    sighting_delay: float  # a teammate's "grenade!" reaches the others this long after it saw one
     kill_feed_delay: float  # a kill reaches the kill feed, and so the enemy alive count, this long after
     kill_feed_show: float  # a kill stays on the kill feed this long
     # What a player notices of an enemy (`mapgen.sim.enemyevents`): a hit it landed or a reload it saw is noticed
