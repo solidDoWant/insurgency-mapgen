@@ -91,9 +91,9 @@ def _off(weapon: str, held: float) -> float:
 
 @pytest.mark.parametrize("late", [-0.2, 0.2])
 def test_a_wrong_release_shows_in_the_distance(late: float, monkeypatch: pytest.MonkeyPatch) -> None:
-    """All grenades share one release, so the check above sees a wrong one when any of them leaves its tolerance. The two
-    with the shortest fuse can: they are still under way when they go off. The AN-M14 alone does not show a release that
-    is 0.2 s early (5 % off)."""
+    """All grenades share one release, so the check above sees a wrong one when any of them leaves its tolerance. The
+    two with the shortest fuse can: they are still under way when they go off. The AN-M14 alone does not show a release
+    that is 0.2 s early (5 % off)."""
     short = ("m84", "anm14")
     monkeypatch.setattr(grenadeenv, "RELEASES", tuple((over + late, under) for over, under in grenadeenv.RELEASES))
     assert max(_off(weapon, 0.0) for weapon in short) > 0.06
