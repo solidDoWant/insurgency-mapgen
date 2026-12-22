@@ -37,6 +37,7 @@ tests/sim/test_motor_prone.py::test_the_prone_eye_is_the_engine_view_height_and_
 tests/sim/test_motor_side_back_speed.py::test_straight_forward_side_and_back_walk_at_the_measured_speeds: "the measured speeds, stated in the test"
 tests/sim/test_motor_stamina.py::test_a_long_sprint_empties_the_bar_and_goes_on: "static read: `CINSPlayer::CanSprint` does not read the stamina"
 tests/sim/test_second_gun.py::test_a_switch_takes_the_measured_holster_and_draw_of_the_two_guns: "operator engine check of the weapon switch: holster and draw of four guns, stated in the test"
+tests/sim/test_spawn_protection.py::test_a_shot_hurts_only_after_the_thirty_seconds: "`mp_spawnprotectontime` 30, and a recorded round prints 30 s"
 tests/sim/test_stance_room.py::test_a_body_passes_the_measured_gap_of_its_stance_and_not_a_lower_one: "measured: standing passes 76 and not 72, crouched 52 and not 48, prone 28 and not 24"
 tests/sim/test_stance_room.py::test_a_prone_bot_gets_up_as_far_as_the_ceiling_lets_it: "static read of `CheckStance`: a taller stance only where its body fits, tried again while the order stays"
 tests/sim/test_stuckguard.py::test_the_stuck_start_jump_side_and_end_follow_the_plugins_guard: "the plugin's own guard, played beside the simulator"
