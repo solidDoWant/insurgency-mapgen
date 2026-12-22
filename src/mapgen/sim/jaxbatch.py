@@ -162,6 +162,7 @@ from mapgen.sim.settings import (
     TrainingWaves,
 )
 from mapgen.sim.sight import Fire, Flash, Fog, Obscurants, Smoke, pair_sight
+from mapgen.sim.sightfield import grid_of
 
 jaxcache.configure()
 
@@ -991,6 +992,8 @@ class JaxBatch:
                 jnp.asarray(self.padded(np.asarray(table, bool), False, (0, 1))),
                 jnp.asarray(self.padded(np.asarray(bounds, np.float32), 0.0, (0,))),
             )
+        self._sight_grid = None if hull_field is None else grid_of(hull_field)
+        # What stops a blast (`mapgen.sim.jaxexplosives`).
         self._hull_grid = None
         if hull_field is not None:
             self._hull_grid = tuple(jnp.asarray(x) for x in (hull_field.floors, hull_field.free, hull_field.origin))
@@ -1211,7 +1214,7 @@ class JaxBatch:
         feet = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None]], axis=-1)
         seen = pair_sight(
             self._sight_table,
-            self._hull_grid,
+            self._sight_grid,
             area,
             s["positions"],
             self._eyes(s),

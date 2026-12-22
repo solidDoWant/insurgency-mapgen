@@ -9,8 +9,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import level0env
-from mapgen.sim.hullfield import hull_sight
 from mapgen.sim.jaxmotor import EYE_HEIGHT
+from mapgen.sim.sightfield import grid_of
 from tests.sim import parity_world as world
 
 # The plateau's edge hides a bot on the floor from one that stands back on the plateau.
@@ -25,7 +25,7 @@ def test_a_hit_needs_an_open_line_between_the_eyes() -> None:
     # Every area of the yard sees every other one, so only the line from eye to eye hides the target.
     source = world.yard(sees=True)
     field = world.field_of(source)
-    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    grid = grid_of(field)
     config = level0env.Level0Config(
         batch=2,
         episode_seconds=12.0,
@@ -72,7 +72,7 @@ def test_a_hit_needs_an_open_line_between_the_eyes() -> None:
         )
 
     _, (hit, places) = jax.jit(lambda now: jax.lax.scan(play, now, jnp.asarray(PATH)))((start[0], start[1]))
-    free = jax.vmap(lambda pair: hull_sight(grid, pair[0], pair[1]))(places.reshape(-1, 2, 3) + EYE)
+    free = jax.vmap(lambda pair: level0env.sight_clear(grid, pair[0], pair[1]))(places.reshape(-1, 2, 3) + EYE)
     hit, free = np.asarray(hit).reshape(-1), np.asarray(free)
     assert 0 < free.sum() < len(free)
     assert hit.any()

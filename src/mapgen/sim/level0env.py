@@ -68,6 +68,7 @@ from mapgen.sim import (
     level0recoil,
     level0weapons,
     rays,
+    sightfield,
     target_styles,
     weightmotion,
 )
@@ -865,6 +866,9 @@ class Level0State(NamedTuple):
     # codes of each layer side by side (`hullfield.pack_fields`)
     hull_heights: Any
     hull_origin: Any  # 2 or 3: the corner of the episode's map's field, and the base height of a packed one
+    # M x X x Y x W: what stops a view on each map (`mapgen.sim.sightfield`), 32 boxes of a column per word (shared)
+    sight_solid: Any
+    sight_origin: Any  # 4: the corner, the bottom and the cell size of the episode's map's sight field
     has_hull: Any  # the episode's map has a field: the hull moves against the mesh, else on the nav ground
     has_target: Any  # the episode has a target (else it is parked, unseen and unhittable)
     ray_dist: Any  # N: the ring's last values (`mapgen.sim.rays`), N = 0 without a ring
@@ -1013,6 +1017,7 @@ SHARED_FIELDS: Final = (
     "links",
     "link_floors",
     "hull_heights",
+    "sight_solid",
     "gun_table",
     "target_hit_model",
     "recoil_table",
@@ -1651,7 +1656,7 @@ def eye_height(motor: MotorState) -> jax.Array:
 
 
 def sight_clear(grid: tuple[Any, ...], from_eye: jax.Array, to_eye: jax.Array) -> jax.Array:
-    """Whether the line between two eyes stays in open space of the hull field `grid`: a bot that crouches
+    """Whether the line between two eyes stays in open space of the sight field `grid`: a bot that crouches
     behind low cover is hidden from an eye that sees over it standing."""
     return sightrule.eye_line_clear(grid, from_eye, to_eye)
 
@@ -1688,11 +1693,10 @@ def _in_sight(state: Level0State, obscurants: sightrule.Obscurants | None = None
     learner, _ = leaned_points(mine)
     target = state.motors.position[TARGET]
     by_area = seen_from(state, area_of(state, learner), target)
-    # The area table is coarser than the walls: the eye line must also stay in open space of the hull field.
     up = jnp.array([0.0, 0.0, 1.0])
     seen = sightrule.sees(
         by_area,
-        (state.hull_heights, None, state.hull_origin, state.map_id),
+        (state.sight_solid, state.sight_origin, state.map_id),
         learner + up * eye_height(mine),
         target + up * EYE_HEIGHT,
         state.has_hull,
@@ -1764,20 +1768,20 @@ EXPOSURE_HEIGHTS: Final = (0.1, 0.3, 0.5, 0.7, 0.9)
 
 
 def _exposure(state: Level0State) -> jax.Array:
-    """The share of the target's body points the learner's eye sees now. The area table must show the target,
-    and where the map has a hull field each point's line must also stay in open space; without a field the
-    share is 0 or 1. A leaning learner looks from where its shots start."""
+    """The share of the target's body points the learner's eye sees now: those whose line stays in open space of the
+    map's sight field. On a map without one the area table decides, so the share is 0 or 1. A leaning learner looks
+    from where its shots start."""
     mine = jax.tree.map(lambda a: a[LEARNER], state.motors)
     learner, _ = leaned_points(mine)
     target = state.motors.position[TARGET]
     by_area = seen_from(state, area_of(state, learner), target)
     eye = jnp.array([0.0, 0.0, 1.0]) * eye_height(mine)
     heights = jnp.asarray(EXPOSURE_HEIGHTS, jnp.float32) * hullfield.STANCE_HEIGHTS[0]
-    grid = (state.hull_heights, None, state.hull_origin, state.map_id)
+    grid = (state.sight_solid, state.sight_origin, state.map_id)
     # The body points stand on one vertical, so their lines cross the same cells: one read serves them all.
-    clear = hullfield.hull_sights(grid, learner + eye, target + jnp.array([0.0, 0.0, 1.0]) * heights[:, None])
-    share = jnp.where(state.has_hull, clear.mean(), 1.0)
-    result: jax.Array = jnp.where(state.has_target & by_area, share, 0.0).astype(jnp.float32)
+    clear = sightfield.lines_clear(grid, learner + eye, target + jnp.array([0.0, 0.0, 1.0]) * heights[:, None])
+    share = jnp.where(state.has_hull, clear.mean(), by_area)
+    result: jax.Array = jnp.where(state.has_target, share, 0.0).astype(jnp.float32)
     return result
 
 
@@ -2479,19 +2483,19 @@ def _with_bipod(motors: MotorState, bipod_in_play: bool) -> MotorState:
 
 def _bipod_surface(state: Level0State, motor: MotorState, prone: Any) -> jax.Array:
     """Whether the learner can deploy its bipod where it stands (`mapgen.sim.bipod.can_deploy`)."""
-    grid = (state.hull_heights, None, state.hull_origin, state.map_id)
+    grid = (state.sight_solid, state.sight_origin, state.map_id)
     can = bipod.can_deploy(grid, motor.position, motor.yaw, False if prone is None else prone)
     result: jax.Array = state.has_hull & _recoil_table_of(state).has_bipod.astype(jnp.bool_) & can
     return result
 
 
 def _wall_ahead(state: Level0State, motor: MotorState) -> jax.Array:
-    """Whether a wall of the hull field is within the weapon's reach of the bot's eye along its view."""
+    """Whether a wall of the sight field is within the weapon's reach of the bot's eye along its view."""
     yaw, pitch = jnp.radians(motor.yaw), jnp.radians(motor.pitch)
     direction = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)])
     eye = motor.position + jnp.array([0.0, 0.0, 1.0]) * eye_height(motor)
     clear = sight_clear(
-        (state.hull_heights, None, state.hull_origin, state.map_id),
+        (state.sight_solid, state.sight_origin, state.map_id),
         eye,
         eye + direction * (state.wall_reach + WEAPON_HALF_WIDTH),
     )
@@ -3152,10 +3156,10 @@ def _play_step(  # noqa: PLR0915
         charged = wasted + (NEEDLESS_RELOAD_WEIGHT - 1.0) * jnp.where(
             _needless_reload(state, gun, before_clip), state.dt, 0.0
         )
-    # The area table is coarser than the walls: the target's eye must also have a clear line to the learner's eye
-    # in the hull field, whatever the stance switches, so a bot behind cover in a seen area is not hit.
+    # The target's eye must have a clear line to the learner's eye, whatever the stance switches, so a bot behind cover
+    # in a seen area is not hit. On a map without a sight field the area table decides.
     up = jnp.array([0.0, 0.0, 1.0])
-    grid = (state.hull_heights, None, state.hull_origin, state.map_id)
+    grid = (state.sight_solid, state.sight_origin, state.map_id)
     # `targets` is the batch-wide flag (not mapped by the episode map), so the branch stays a real branch and a
     # step with no target in any episode traces no eye line.
     target_clear = jax.lax.cond(
@@ -3163,8 +3167,7 @@ def _play_step(  # noqa: PLR0915
         lambda: sight_clear(grid, target.position + up * EYE_HEIGHT, head + up * eye_height(learner)),
         lambda: jnp.zeros((), jnp.bool_),
     )
-    open_line = target_clear | ~state.has_hull
-    in_sight = visible & state.has_target & open_line
+    in_sight = state.has_target & jnp.where(state.has_hull, target_clear, visible)
     hit = learner.fired & in_sight
     if gun is not None:
         # A bullet past the gun's `maxrange` does nothing, also where no hit model lands the round.
@@ -3194,8 +3197,8 @@ def _play_step(  # noqa: PLR0915
         near = jnp.where(state.turns, view_on_point(learner, state.order.aim_point), near)
     reached_now = near & ~state.reached
     fell = _fallen(state, before.position, learner.position, route_now, state.route[heads_for])
-    exposed = state.has_target & seen_from(state, area_of(state, target.position), head)
-    exposed = exposed & open_line
+    by_area = seen_from(state, area_of(state, target.position), head)
+    exposed = state.has_target & jnp.where(state.has_hull, target_clear, by_area)
     target_gun, taken = _target_round(state, target, key, exposed, jnp.linalg.norm(learner.position - target.position))
     # The hit term pays the hit count; with target health it pays the health removed, as a share of a full health.
     paid = hit.astype(jnp.float32) if target_health is None else removed / bullet_damage.FULL_HEALTH
@@ -3489,6 +3492,7 @@ TABLE_FIELDS: Final = {
     "link_floors": "link_floors",
     "sight": "sight",
     "hull_heights": "hull_heights",
+    "sight_solid": "sight_solid",
     "ladder_ends": "ladder_ends",
 }
 
@@ -3949,6 +3953,8 @@ def _draw(
         style_timing=timing,
         hull_heights=hull_heights,
         hull_origin=hull_origin[map_id],
+        sight_solid=t.sight_solid,
+        sight_origin=t.sight_origin[map_id],
         has_hull=has_hull[map_id],
         has_target=jnp.full(batch, config.with_target, jnp.bool_),
         ray_dist=jnp.zeros((batch, config.rays), jnp.float32),

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -232,15 +233,21 @@ def map_world(sim: SimMap, mesh: CollisionMesh) -> SimMap:
     return replace(sim, hull_field=field)
 
 
+# The words of a column of the shared sight field are a multiple of this (1024 units), so that the maps of two draws
+# share the compiled step.
+SIGHT_WORDS: Final = 8
+
+
 def _hull_arrays(
     maps: tuple[MicroMap | Region, ...],
     sources: Mapping[str, RegionSource] | None,
     honour_no_hull: bool = False,
     min_cells: tuple[int, int] | None = None,
     low_cover: bool = False,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """For each map, its hull field padded to the largest (floors -inf past its end), its corner, and whether
-    it has one: a region whose source has a collision mesh does, a micro-map does not."""
+    it has one: a region whose source has a collision mesh does, a micro-map does not. Then its sight field, padded
+    with open space to the same cells and to a multiple of `SIGHT_WORDS` words, and that field's origin."""
     fields = [
         region_hull_field(m, None if sources is None else sources[m.map_name], honour_no_hull, low_cover)
         if isinstance(m, Region)
@@ -255,12 +262,20 @@ def _hull_arrays(
     free = np.zeros((len(maps), nx, ny, hullfield.LAYERS), np.float32)
     origin = np.zeros((len(maps), 2), np.float32)
     has = np.zeros(len(maps), np.bool_)
-    for i, f in enumerate(fields):
-        if f is not None:
+    views = [None if f is None else f.sight for f in fields]
+    words = max([v.solid.shape[2] for v in views if v is not None], default=1)
+    words = SIGHT_WORDS * math.ceil(words / SIGHT_WORDS) if any(v is not None for v in views) else 1
+    solid = np.zeros((len(maps), nx, ny, words), np.uint32)
+    sight_origin = np.zeros((len(maps), 4), np.float32)
+    sight_origin[:, 3] = hullfield.CELL
+    for i, (f, v) in enumerate(zip(fields, views, strict=True)):
+        if f is not None and v is not None:
+            solid[i, : v.solid.shape[0], : v.solid.shape[1], : v.solid.shape[2]] = v.solid
+            sight_origin[i] = v.origin
             floors[i, : f.floors.shape[0], : f.floors.shape[1]] = f.floors
             free[i, : f.free.shape[0], : f.free.shape[1]] = f.free
             origin[i], has[i] = f.origin, True
-    return floors, free, origin, has
+    return floors, free, origin, has, solid, sight_origin
 
 
 # The nav links a standing hull passes on each region's field, by region name, its areas and a digest of the field
@@ -289,7 +304,7 @@ def route_links(
     only the links `hullroutes.passable_links` keeps; the others become -1. A route needs the motor to follow it, and
     the motor cannot jump. With `ladders` (`Level0Config.ladder_training`) a ladder link stays: the bot climbs it
     (`level0env`), it does not walk it, so the hull walk does not judge it. Without, it goes."""
-    floors, free, origin, has = hulls
+    floors, free, origin, has = hulls[:4]
     out = neighbors.copy()
     for i, m in enumerate(maps):
         if not has[i]:
@@ -393,6 +408,8 @@ class MapTables(NamedTuple):
     link_floors: Any  # M x A x D x LINK_SAMPLES
     hull_heights: Any  # M x X x Y x L x 2: the packed hull fields (`hullfield.pack_fields`)
     hull_origin: Any  # M x 3
+    sight_solid: Any  # M x X x Y x W: what stops a view (`mapgen.sim.sightfield`)
+    sight_origin: Any  # M x 4
     has_hull: Any  # M
     routes: Any  # M x A x D: `links` with only the links a route may take (`route_links`)
     edge_table: Any  # the links of each terrain kind (`_edge_table`)
@@ -451,6 +468,8 @@ def map_tables(config: Level0Config) -> MapTables:
             link_floors=link_floors,
             hull_heights=hull_heights,
             hull_origin=hull_origin,
+            sight_solid=hulls[4],
+            sight_origin=hulls[5],
             has_hull=hulls[3],
             routes=routes,
             edge_table=table,

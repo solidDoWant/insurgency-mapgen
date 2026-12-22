@@ -24,8 +24,8 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim import theater_reads
-from mapgen.sim.hullfield import hull_sight
 from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, PRONE_EYE_HEIGHT, STAND_EYE_HEIGHT
+from mapgen.sim.sightfield import line_clear
 
 SOURCE_SHA256: Final = "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483"
 # Constants of the engine function: the step down the gun heights and the depth of the trace for a surface.
@@ -45,19 +45,19 @@ def _gun_heights() -> list[float]:
 
 
 def can_deploy(grid: tuple[Any, ...], feet: Any, yaw: Any, prone: Any) -> jax.Array:
-    """Whether a bot with its feet at `feet` (3) that looks along `yaw` degrees can deploy a bipod on the hull field
-    `grid` (as `hullfield.hull_sight` takes it)."""
+    """Whether a bot with its feet at `feet` (3) that looks along `yaw` degrees can deploy a bipod on the sight field
+    `grid` (as `sightfield.line_clear` takes it)."""
     turn = jnp.radians(yaw)
     forward = jnp.stack([jnp.cos(turn), jnp.sin(turn), jnp.zeros_like(turn)])
     up = jnp.array([0.0, 0.0, 1.0])
 
     def clear_ahead(height: Any) -> jax.Array:
         gun = feet + up * height
-        return hull_sight(grid, gun, gun + forward * 2.0 * LENGTH)
+        return line_clear(grid, gun, gun + forward * 2.0 * LENGTH)
 
     def rests(height: Any) -> jax.Array:
         over = feet + up * height + forward * LENGTH
-        return clear_ahead(height) & ~hull_sight(grid, over, over - up * TRACE_DOWN)
+        return clear_ahead(height) & ~line_clear(grid, over, over - up * TRACE_DOWN)
 
     ledge = jnp.any(jax.vmap(rests)(jnp.asarray(_gun_heights(), jnp.float32)))
     return jnp.where(prone, clear_ahead(PRONE_EYE_HEIGHT - HEIGHT), ledge)

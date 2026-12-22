@@ -15,7 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import hullfield
+from mapgen.sim import hullfield, sightfield
 from mapgen.sim.level0env import LEARNER, Level0Config, Level0State, reset, scripted_policy, step
 from tests.sim.test_level0_device_loops import CONFIG as REGION_CONFIG
 
@@ -30,7 +30,7 @@ def _counted_step(config: Level0Config, monkeypatch: pytest.MonkeyPatch) -> tupl
     """The number of bots of each hull move and the number of eye lines traced, over `STEPS` steps."""
     moved: list[int] = []
     sights: list[int] = []
-    hull_moves, hull_sight = hullfield.hull_moves, hullfield.hull_sight
+    hull_moves, line_clear = hullfield.hull_moves, sightfield.line_clear
 
     def counted_moves(*args: Any) -> Any:
         bots = args[4].shape[0]
@@ -39,11 +39,11 @@ def _counted_step(config: Level0Config, monkeypatch: pytest.MonkeyPatch) -> tupl
 
     def counted_sight(*args: Any) -> Any:
         jax.debug.callback(lambda: sights.append(1))
-        return hull_sight(*args)
+        return line_clear(*args)
 
     state, obs = reset(jax.random.key(0), config)
     monkeypatch.setattr(hullfield, "hull_moves", counted_moves)
-    monkeypatch.setattr(hullfield, "hull_sight", counted_sight)
+    monkeypatch.setattr(sightfield, "line_clear", counted_sight)
     # The step is jitted: trace it again with the counting movers, and drop that trace afterwards.
     jax.clear_caches()  # type: ignore[no-untyped-call]
     stepper = jax.jit(_step)

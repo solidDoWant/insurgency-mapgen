@@ -216,21 +216,16 @@ def test_a_bot_crouched_behind_low_cover_is_hidden_and_is_seen_when_it_stands(na
 
 
 @pytest.mark.parametrize("height", [level1route.SAFE_HEIGHT, level1route.DAMAGING_HEIGHT])
-def test_nobody_sees_anybody_on_the_ledge_of_the_route_choice_exam(height: float) -> None:
+def test_the_wall_of_the_route_choice_exam_hides_its_opponent(height: float) -> None:
     order = Task("move", level1route.GOAL, 0.5)
     config = _config(contract=True, opponents="goals")
     env = _captured(lambda keep: level1route.play_case(config, keep, height, order, 3, settings=GameSettings()))
     centers = {a.id: a.center[:2] for a in env.sim_map.areas}
     start, aside = centers[level1route.START], centers[level1route.ASIDE]
-    beside = (start[0] + 30.0, start[1])
-    assert _sees(env, (start, aside), floor=height) == (False, False)
-    assert _sees(env, (start, beside), floor=height) == (False, False)
-    # The line between them is open: on the same map without its sight table, the hull field alone decides, never the
-    # map's area matrix, in which no area sees another.
-    bare = replace(level1route.ledge_map(height), region=None)
-    tables, field = build_tables(bare, _box_mesh([FLOOR])), level1route.ledge_field(height)
-    open_env = Level1Env(bare, config, 3, episode=_episode(), explosive_tables=tables, hull_field=field)
-    assert _sees(open_env, (start, aside), floor=height) == (True, True)
+    for place in (start, (4.0, 4.0), (level1route.SIDE - 4.0, 4.0)):
+        assert _sees(env, (place, aside), floor=height) == (False, False)
+    # On one side of the wall the eye line is open, and it decides: the map's own table has no area see another.
+    assert _sees(env, (start, (start[0] + 30.0, start[1])), floor=height) == (True, True)
 
 
 @pytest.mark.parametrize("pinned", [False, True])
@@ -246,8 +241,9 @@ def test_a_training_region_gives_its_world_walls_with_and_without_a_plugged_leve
     assert sim.region is not None
     expected = region_hull_field(sim.region, source)
     assert expected is not None
-    assert env.batch._hull_grid is not None
-    assert np.array_equal(np.asarray(env.batch._hull_grid[0]), expected.floors)
+    assert env.batch._sight_grid is not None
+    assert expected.sight is not None
+    assert np.array_equal(np.asarray(env.batch._sight_grid[0]), expected.sight.solid)
     # The motor stops at the same walls.
     hook = env.batch.hooks[0]
     assert isinstance(hook, Level0Hook)

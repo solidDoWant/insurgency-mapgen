@@ -20,6 +20,7 @@ from mapgen.sim.hullfield import (
     tile_hits,
     walls_on_line,
 )
+from mapgen.sim.sightfield import grid_of, line_clear
 from tests.sim.test_hull_clip import _box_mesh
 
 BOX = np.array([-150.0, -100.0, 150.0, 100.0])
@@ -53,8 +54,11 @@ def _grid(field: HullField) -> tuple[jnp.ndarray, ...]:
 
 
 def _sees(field: HullField, z: float = EYE, y: float = 0.0) -> bool:
+    """Whether both fields leave the line open: the one for the mover and the one for sight."""
     ends = jnp.array([[-90.0, y, z], [90.0, y, z]])
-    return bool(hull_sight(_grid(field), ends[0], ends[1]))
+    clear = bool(line_clear(grid_of(field), ends[0], ends[1]))
+    assert bool(hull_sight(_grid(field), ends[0], ends[1])) is clear
+    return clear
 
 
 def _walks_across(field: HullField, y: float = 0.0) -> bool:

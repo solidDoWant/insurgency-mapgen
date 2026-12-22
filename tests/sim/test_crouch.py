@@ -22,6 +22,7 @@ from mapgen.sim.jaxmotor import (
     motor_step,
 )
 from mapgen.sim.level0env import Level0Config, eye_height, reset, rollout, scripted_policy, sight_clear, step
+from mapgen.sim.sightfield import grid_of
 from tests.sim.test_hullfield import _field
 
 DT = 1 / 64
@@ -73,7 +74,7 @@ def test_a_bot_without_an_eye_state_keeps_none_when_it_crouches() -> None:
 # does not.
 def _wall_grid() -> tuple[Any, ...]:
     field = _field((-10.0, -200.0, 0.0, 10.0, 200.0, 58.0))
-    return (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    return grid_of(field)
 
 
 @pytest.mark.parametrize(("height", "seen"), [(STAND_EYE_HEIGHT, True), (CROUCH_EYE_HEIGHT, False)])

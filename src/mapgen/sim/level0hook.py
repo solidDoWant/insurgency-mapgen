@@ -55,7 +55,6 @@ from mapgen.sim.hullfield import (
     fall_damage,
     fall_step,
     hull_move_substeps,
-    hull_sight,
     players_fall,
     players_move,
 )
@@ -118,6 +117,7 @@ from mapgen.sim.level0orderinput import with_area_move_point
 from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.policy import STANCES, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
+from mapgen.sim.sightfield import grid_of, line_clear
 from mapgen.sim.stuckguard import guard_state, guard_step, recovery_direction
 
 # The outputs of a learned level 0: the level-0 trainer's action without the lean and crouch choices
@@ -1253,26 +1253,26 @@ class Level0Hook:
         players = motors.yaw.shape[0]
         if motors.bipod_stance is None or self.field is None:
             return jnp.zeros(players, jnp.bool_)
-        grid = (jnp.asarray(self.field.floors), jnp.asarray(self.field.free), jnp.asarray(self.field.origin))
+        grid = grid_of(self.field)
         prone = jnp.zeros(players, jnp.bool_) if intents.prone is None else intents.prone
         can = jax.vmap(lambda at, yaw, down: bipod.can_deploy(grid, at, yaw, down))(motors.position, motors.yaw, prone)
         has = jnp.zeros(players, jnp.bool_).at[: self._learners].set(self.recoil_tables.has_bipod)
         return can & has
 
     def _wall_ahead(self, motors: MotorState) -> Any:
-        """Whether a wall of the hull field is within the weapon's reach of each learner's eye along its view
+        """Whether a wall of the sight field is within the weapon's reach of each learner's eye along its view
         (False without the weapon-lowering switch or a hull field)."""
         count = motors.yaw.shape[0]
         if motors.weapon_ready_at is None or self.field is None:
             return jnp.zeros(count, jnp.bool_)
-        grid = (jnp.asarray(self.field.floors), jnp.asarray(self.field.free), jnp.asarray(self.field.origin))
+        grid = grid_of(self.field)
         reach = jnp.float32(self.switches.weapon_reach + WEAPON_HALF_WIDTH)
 
         def ahead(motor: MotorState) -> Any:
             yaw, pitch = jnp.radians(motor.yaw), jnp.radians(motor.pitch)
             direction = jnp.stack([jnp.cos(pitch) * jnp.cos(yaw), jnp.cos(pitch) * jnp.sin(yaw), jnp.sin(pitch)])
             eye = motor.position + jnp.array([0.0, 0.0, 1.0]) * eye_height(motor)
-            return ~hull_sight(grid, eye, eye + direction * reach)
+            return ~line_clear(grid, eye, eye + direction * reach)
 
         return jax.vmap(ahead)(motors)
 

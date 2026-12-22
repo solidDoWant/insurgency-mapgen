@@ -341,8 +341,8 @@ rows:
   - id: sight.walls
     rule: If no wall, floor or cover is on the line between their eyes, two players see each other. The nav area they stand in does not matter.
     source: model_choice
-    value: "The line runs from eye to eye, each at the height of its stance, through the hull field (8-unit cells) of the collision mesh. Levels 0 and 1 also read a table cast from the centre of the viewer's area to 5 x 5 points of the target's area. Level 2 has no table. A solid taller than the field and an upright terrain wall block the line too (`collision.walls`)."
-    implemented_at: [mapgen.sim.sight.pair_sight]
+    value: "The line runs from eye to eye, each at the height of its stance, through the sight field of the collision mesh: 8-unit cells, each a column of 4-unit boxes that are solid or open. Player clip is not in it, and terrain that only the mover walks through is. The line is the same in both directions. A solid taller than the field and an upright terrain wall block it too (`collision.walls`). No table decides. Measured against rays on the exported mesh for standing pairs in 78 random regions of 13 stock maps: it shows 5.8% of the hidden pairs and misses 2.0% of the visible ones."
+    implemented_at: [mapgen.sim.sight.pair_sight, mapgen.sim.sightfield.lines_clear]
     engine_check: none
     parity_case: sight_same_area
     used_by: [sight, level0, level1, level2]

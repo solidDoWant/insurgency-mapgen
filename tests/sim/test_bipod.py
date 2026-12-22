@@ -26,6 +26,7 @@ from mapgen.sim.jaxmotor import (
 from mapgen.sim.level0env import Level0Config, reset, step
 from mapgen.sim.level0hook import Level0Hook, _order_of
 from mapgen.sim.level1env import Level1Env, _with_orders, carry_out_throw, no_orders
+from mapgen.sim.sightfield import grid_of
 from tests.sim import parity_world
 from tests.sim.test_hullfield import _boxes, _field
 
@@ -39,7 +40,7 @@ def _ledge(top: float) -> tuple[Any, ...]:
 
 
 def _grid(field: HullField) -> tuple[Any, ...]:
-    return (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    return grid_of(field)
 
 
 def _can(grid: tuple[Any, ...], prone: bool = False, yaw: float = 0.0) -> bool:

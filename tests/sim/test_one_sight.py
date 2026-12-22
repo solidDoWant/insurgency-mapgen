@@ -18,6 +18,7 @@ from mapgen.sim.hullfield import PAD, HullField, build_field
 from mapgen.sim.jaxbatch import JaxBatch, device_tree
 from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
+from mapgen.sim.sightfield import grid_of
 from tests.sim.test_hull_clip import _box_mesh
 
 SPACING = 96.0
@@ -48,7 +49,7 @@ def _field(boxes: list[tuple[float, ...]]) -> HullField:
 
 
 def _grid(field: HullField) -> tuple[Any, ...]:
-    return (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    return grid_of(field)
 
 
 def _batch(sim: SimMap, field: HullField | None, **options: Any) -> JaxBatch:
@@ -132,8 +133,10 @@ def test_a_floor_between_two_storeys_hides_a_bot_on_the_roof_from_one_crouched_u
 
 def test_without_the_coarse_step_the_eye_line_alone_decides() -> None:
     blind_matrix = _strip(sees=False)
-    # The ray matrix sees nothing, so a world that reads it as the coarse table sees nothing either.
-    assert not _seen(_batch(blind_matrix, _field([])))
+    # The ray matrix sees nothing, so a world that reads it as the coarse table sees nothing either. A world with a
+    # field reads no table, also when it has one.
+    assert not _seen(_batch(blind_matrix, None))
+    assert _seen(_batch(blind_matrix, _field([])))
     assert _seen(_batch(blind_matrix, _field([]), coarse_sight=False))
     assert not _seen(_batch(blind_matrix, _field([WALL]), coarse_sight=False))
 

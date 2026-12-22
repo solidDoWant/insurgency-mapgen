@@ -1434,8 +1434,8 @@ class Level1Env:
             bucket=next_power_of_two,
             sight_table=None if region is None else region_table(region, [a.id for a in self.sim_map.areas]),
             hull_field=hull_field,
-            # With a hull field but no cast table the eye line decides alone, never the area matrix.
-            coarse_sight=region is not None or hull_field is None,
+            # With a hull field the eye line decides alone, never a table.
+            coarse_sight=hull_field is None,
         )
         if play_seed is not None:
             self.batch.keys = round_keys(play_seed, first_round, config.rounds)
