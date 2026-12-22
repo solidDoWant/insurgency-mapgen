@@ -76,7 +76,9 @@ def _fires_only_when_aligned(obs: Observation, key: jax.Array) -> IntentArrays:
 
 def test_a_head_aim_kills_faster_than_a_chest_aim_against_heavy_chest_armour() -> None:
     def time_to_kill(group: str) -> float:
-        played = rollout(jax.random.key(3), _config(target_armour=HEAVY, aim_group=group), _fires_only_when_aligned)
+        # The times of single episodes differ by seconds: a walking target's head is easy to miss.
+        config = _config(target_armour=HEAVY, aim_group=group, batch=128)
+        played = rollout(jax.random.key(3), config, _fires_only_when_aligned)
         return kill_scores(played, 0.1)["time_to_kill"]
 
     assert time_to_kill("head") < time_to_kill("chest")
