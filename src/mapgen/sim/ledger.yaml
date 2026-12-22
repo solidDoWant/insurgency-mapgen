@@ -947,12 +947,12 @@ rows:
   - id: w37.penetration
     rule: "A round goes through thin walls and bodies and loses damage."
     source: engine
-    value: "bodies only, level 1 bullet model: a round along a line hits every opponent on it, nearest first. Each hit takes the ammo penetration power at its distance minus the penetration value P. At 0 or less the round stops. Damage is scaled by the ammo penetration-damage curve read at P. A body adds its cost 35 (TUG 3.9) times its thickness 16 (an assumed width) to P. Level 0 has one opposing body, so a round has nothing behind it. `mapgen.sim.wall_penetration` plays the wall rule for a list of surfaces. Level 0 and level 1 do not call it yet. So a wall stops every round there (walls: #4058). Rule: the bullet-penetration page of the developer docs."
+    value: "bodies only, level 1 bullet model: a round along a line hits every opponent on it, nearest first. Each hit takes the ammo penetration power at its distance minus the penetration value P. At 0 or less the round stops. Damage is scaled by the ammo penetration-damage curve read at P. A body adds its cost 35 (TUG 3.9) times its thickness 16 (an assumed width) to P. Level 0 has one opposing body, so a round has nothing behind it. `mapgen.sim.wall_penetration` plays the wall rule for a list of surfaces. Level 0 and level 1 do not call it yet. So a wall stops every round there (walls: #4058). The live run of the wall rule failed: 0 of 10 bullets of 5.45 hurt the target behind 4 units of wood. The target was a teammate, and the game does not hurt a teammate behind a wall while `bullet_ff_through_walls` is 0, its default. The run did not set or log that variable. So it says nothing about the rule, and the rule has no proof from a live run yet (#4332). Rule: the bullet-penetration page of the developer docs."
     implemented_at: [mapgen.sim.bullet_pierce.chain_factors]
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1]
-    owner: "#4045: bodies #4057, walls #4058, and the thickness and the stock cost wait for #4066"
+    owner: "#4045: bodies #4057, walls #4058, the live run of the wall rule #4332. No run measured the thickness of a body"
   - id: w38.damage_falloff
     rule: "Damage falls with distance. The `maxrange` key can stop a bullet."
     source: placeholder

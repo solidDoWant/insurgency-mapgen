@@ -2,6 +2,8 @@
 
 This page states how the game server lets a bullet go through a body or a wall, and the numbers that rule uses. The simulator plays the rule for bodies only. Level 1 plays it with `combat` on. A bullet then hits every living player of the other team on its line, nearest first (`mapgen.sim.bullet_pierce`, `mapgen.sim.jaxbullets.BulletHits`). A body costs 35, the TUG 3.9 value. Its thickness is 16 units, which I assumed. The operator run below measures both. Level 0 has one opposing body, so a bullet has nothing behind it. `mapgen.sim.wall_penetration` plays the wall part for a list of surfaces. Level 0 and level 1 do not call it yet. So a wall still stops every bullet. I read the rule from the dedicated server library by static analysis. The file is (`server/insurgency/bin/server_srv.so`, sha256 `5d7fa541…d67b483`), the same file as the engine defaults in `theater_values.json`. All offsets below are in that file. The theater values are in the table of `docs/design/game-mechanics.md`.
 
+The wall part has no proof from an engine run yet. The first run fired 5.45 at a teammate behind a wood wall, and no bullet hurt the teammate. The rule for teammates below explains this result. A new run must show that this explanation is right. See "One case for each rule".
+
 ## The rule
 
 The function is `TraceBullet` (`0x212210`). It runs for each bullet. It keeps two numbers:
@@ -9,13 +11,15 @@ The function is `TraceBullet` (`0x212210`). It runs for each bullet. It keeps tw
 - the **penetration value** `P` (stack slot `-0x3a0`). It starts at 0 and only grows.
 - the **trace count** (a counter that starts at 12). The loop ends at 0. It also ends at the end of the round's range, and at a surface that stops the round.
 
-At each hit, in this order:
+One rule comes first, for a hit on a player of the shooter's team. If the round already hit something, for example a wall or another player, it stops there. The teammate then loses no health (`0x2129b8` to `0x2129c3`). The server variable `bullet_ff_through_walls` turns this rule off (`0x2142d0`). Its default is 0, which keeps the rule on. The variable `mp_friendlyfire` does not change this. The rule never applies to a player of the other team.
+
+At each hit, the engine then does these steps, in this order:
 
 1. **Armour.** A target can wear armour on the hit group (`CINSPlayer::GetArmorForHitgroup`, `0x296a60`). The engine adds the armour's `penetration_power_loss` (object offset `0x4c8`) to `P` at `0x2129fe`. The theater can leave the loss unset. Then the engine uses 0 (`gearDefinition_t::Clear()`, `0x2c735f`). Both theaters leave it unset on every armour item.
 2. **Power left.** The ammo `PenetrationPower` curve is read at the distance from the shooter to the hit. The curve is flat before its first point and after its last, and it is linear between points. The power left is that value minus `P`. A power left of 0 or less stops the round. For an armoured body the engine then calls `CINSPlayer::HitArmorPlating` (`0x68b470`) (`0x212c2e`, `0x213b71`).
 3. **Damage.** The damage of the hit is the product of three numbers. The first is the ammo `Damage` curve at the distance. The second is the ammo `PenetrationDamage` curve read at `P` (1 for an ammo without that curve, `0x212e10`). The third is the hit group factor. So a round that has gone through a wall hurts less. Both curves are scaled by the weapon's range factor (object offset `0x34`).
-4. **Cost of the surface.** `CTheaterPlayerSettings::GetRequiredPenetrationPowerPerInch` (`0x2c8ab0`) gives a cost per unit of distance for the material of the surface that was hit. It is the entry of the player block `damage/BulletPenetrationPower` for that material. A material not in the table gets `damage/default_penetration_power`. A wood surface gets half of its cost (constant 0.5, `0x21456e`). For armour, the cost is at least the armour's `penetration_power_required` (offset `0x4cc`, `0x212c3c`). An unset key is 0.
-5. **Thickness.** The engine looks for the exit of the surface. The thickness is the distance from the entry point to the exit point (`0x213f10` to `0x213f4f`). The engine steps by 6.0 units, and compares with `damage/max_penetration_distance` (`0x2133aa`).
+4. **Cost of the surface.** `CTheaterPlayerSettings::GetRequiredPenetrationPowerPerInch` (`0x2c8ab0`) gives a cost per unit of distance for the material of the surface that was hit. It is the entry of the player block `damage/BulletPenetrationPower` for that material. A material not in the table gets `damage/default_penetration_power`. A wood or metal surface gets half of its cost (constant 0.5, `0x21456e`). The entry and the exit must have the same material for this (`0x213ee4`). For armour, the cost is at least the armour's `penetration_power_required` (offset `0x4cc`, `0x212c3c`). An unset key is 0.
+5. **Thickness.** The engine looks for the exit of the surface. The thickness is the distance from the entry point to the exit point (`0x213f10` to `0x213f4f`). For a world surface, the engine looks at points 12.0 units apart along the line, up to `damage/max_penetration_distance` (`0x213c80`). At the first point outside a solid, it traces back to find the exit. For a player or a prop, it traces back from a point 6.0 units behind the entry. It doubles this distance until the point is outside (`0x2133aa` to `0x2134f4`). A round that finds no exit within the maximum distance stops (`0x2135d0`).
 6. **Use.** The use is cost times thickness (`0x213f53`). A use above the power left stops the round. Otherwise the engine adds the use to `P` (`0x213fc0`). The round goes on from the exit point, and the same steps run for the next hit.
 
 The same steps run for a body and for a world surface. A body is a hit on a player, and step 3 writes its damage record. The loss of the armour (step 1) is the only part that only a body has.
@@ -33,8 +37,8 @@ Cost per unit of distance in the TUG 3.9 player block. The stock value is not re
 | Material | Cost | Material | Cost |
 |---|---|---|---|
 | `CHAR_TEX_CARDBOARD`, `CHAR_TEX_SHEETROCK` | 5 | `CHAR_TEX_PLASTER`, `CHAR_TEX_BRICK`, `CHAR_TEX_CONCRETE` | 50 |
-| `CHAR_TEX_GLASS` | 2 | `CHAR_TEX_METAL`, `CHAR_TEX_ROCK`, `CHAR_TEX_SAND`, `CHAR_TEX_GRASS` | 60 |
-| `CHAR_TEX_VENT`, `CHAR_TEX_RUBBER` | 8 | `CHAR_TEX_WOOD` | 30 (15 after the wood factor) |
+| `CHAR_TEX_GLASS` | 2 | `CHAR_TEX_METAL` (30 after the factor), `CHAR_TEX_ROCK`, `CHAR_TEX_SAND`, `CHAR_TEX_GRASS` | 60 |
+| `CHAR_TEX_VENT`, `CHAR_TEX_RUBBER` | 8 | `CHAR_TEX_WOOD` | 30 (15 after the factor) |
 | `CHAR_TEX_PLASTIC` | 10 | `CHAR_TEX_FLESH` | 35 |
 | `CHAR_TEX_SLOSH` | 12 | `CHAR_TEX_DIRT` | 40 |
 | `CHAR_TEX_TILE` | 13 | `CHAR_TEX_FOLIAGE` | 30 |
@@ -72,6 +76,7 @@ For a brush face or a displacement, the material comes from the `$surfaceprop` o
 `mapgen.sim.hullfield.walls_on_line` gives the walls on a line from a shooter to a target. For each wall it gives the material code, the distance to the entry and the thickness. It gives at most 4 walls. It also gives the distance where the bullet stops: the first wall of unknown material, or the fifth wall. No level calls it yet.
 
 - The cells set the accuracy. A wall thinner than a cell reads as at least 8 units thick.
+- The engine can join two walls with a gap of less than 12 units, because it looks at points 12 units apart. The space between them then counts as thickness. If a free cell is between such walls, the field keeps them apart.
 - Two materials that touch make one wall. It has the material at its entry. If one part of it is unknown, the whole wall is unknown.
 
 ## One case for each rule, for an operator run
@@ -79,12 +84,21 @@ For a brush face or a displacement, the material comes from the `$surfaceprop` o
 Each case shoots one round and reads the health lost (`engine-check.md` describes the test setup).
 
 1. **Wall use.** Fire 5.45 at a 4 unit thick wood wall from 10 units. Expect the round to come out with 0.7 of the damage that it does with no wall. A 12 unit wood wall (use 180, more than the 150 left) must stop the round. The engine check measures this case with `"damage_walls": true` (see "Damage through a wall" in [`engine-check.md`](engine-check.md)). The eye of its shooter is 26 units from the wall, because a player is 32 units wide. The power is 149.9 there, so the expected results are the same.
-2. **Body.** Two unarmoured players in a line, one 7.62x51 round. Expect both to be hit, the second with the `PenetrationDamage` factor read at the use of the first body (thickness times 35). With 5.45 (power 150, body cost 35), a first body thicker than 4.28 units must stop the round before the second.
+
+   The first run was the build `build-01MADWCN45Q5JM7374TY187F35`. It fired `weapon_ak74` at the chest from 200 units, 10 bullets for each wall. The loss was 244 with no wall, 0 behind 4.06 units and 0 behind 12.08 units. The target was a teammate, and the plugin did not set `bullet_ff_through_walls`. The run did not log the variable, and its default is 0. With that value, a teammate loses nothing behind any wall, so this run says nothing about the use. The damage tries now set the variable to 1. `tests/sim/test_wall_penetration.py` compares the rule with the three measured rows.
+
+   A new run must fire `545x39` and 7.62x51. The table gives the expected loss for each bullet, at the measured thickness. If the loss behind 4 units is different, the material of the wall is not `CHAR_TEX_WOOD` or the rule is wrong.
+
+   | Weapon | No wall | 4.06 units | 12.08 units |
+   |---|---|---|---|
+   | `weapon_ak74` (`545x39`) | 244 | 170 | 0 |
+   | `weapon_fal` (`762x51_box_20rnd`) | 478 | 333 | 84 |
+
+2. **Body.** Two unarmoured players in a line, one 7.62x51 round. Both players must be opponents of the shooter, or `bullet_ff_through_walls` must be 1. Expect both to be hit, the second with the `PenetrationDamage` factor read at the use of the first body (thickness times 35). With 5.45 (power 150, body cost 35), a first body thicker than 4.28 units must stop the round before the second.
 3. **Armour.** A target with heavy armour behind one with none: same result as case 2 plus the hit group factor of the armour, because the loss is 0.
 
 ## What is not read
 
 - The `penetration_power_required` key and the other armour offsets are read from `gearDefinition_t::Clear()` and the order of the key names. The key name for offset `0x4cc` is the one that follows `penetration_power_loss` in the string table.
-- Two virtual calls on a global object at `0x2132ef` and `0x213f83` (a value of 1 or 3 skips the use test). They look like a game mode check. Which modes they test is not read.
+- The material code of `maps/floor/ir_floor_wood_dm`, the material of the fixture walls. Its material file is not on the development VM.
 - The stock theater's player block values: the committed theater report of the stock theater is older than these keys. The table shows `not read` for them. An operator run gives the stock values.
-- What stops a round that finds no exit inside `max_penetration_distance`.

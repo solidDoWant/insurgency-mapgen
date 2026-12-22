@@ -31,7 +31,10 @@
 //   MEASURE_DAMAGE_SPAWN_HEALTH, the health that a spawn gives, as the game would at full health. The
 //   target is a teammate, so the try sets mp_friendlyfire to 1 and mp_friendlyfire_damage (the factor the
 //   game puts on a teammate's damage: a measured run's arm and chest hits were a quarter of the theater's)
-//   to 1 for the step and puts both back after; the damage_setup line logs the values the step runs with.
+//   to 1 for the step. It also sets bullet_ff_through_walls to 1. While that cvar is 0, the game's default,
+//   a bullet that has already hit something (a wall or another player) stops at a teammate and does nothing
+//   to it, so every wall try would read 0 (TraceBullet, 0x2129b8 and 0x2142d0 of the server_srv.so named
+//   below). All three go back after the step; the damage_setup line logs the values the step runs with.
 // - Armour: the plugin removes all of the target's gear (CINSPlayer::RemoveAllGear). For an armour try it
 //   then equips the item with the game's give_gear command, which takes a theater gear name. The game
 //   runs a command that a client sends only when the command has FCVAR_GAMEDLL_FOR_REMOTE_CLIENTS
@@ -110,8 +113,8 @@ char g_tryAmmo[MEASURE_MAX_TRIES][64];
 char g_tryArmour[MEASURE_MAX_TRIES][64];
 float g_damageTarget[3];
 // The running damage try: its target, the planned group, the bullets fired at it, the time of the last
-// bullet, whether a hit of that bullet came, and the game's mp_friendlyfire and mp_friendlyfire_damage
-// before the step.
+// bullet, whether a hit of that bullet came, and the game's mp_friendlyfire, mp_friendlyfire_damage and
+// bullet_ff_through_walls before the step.
 int g_damageVictim = 0;
 int g_damageGroup = 0;
 int g_damageShots = 0;
@@ -132,6 +135,7 @@ float g_damageGap = 0.0;
 float g_damageThickness = 0.0;
 int g_damageFriendlyFire = -1;
 float g_damageFriendlyScale = 1.0;
+int g_damageFriendlyWalls = 0;
 
 void DamageCreateConVars()
 {
@@ -423,8 +427,8 @@ void DamageView(int client, float angles[3])
     angles[1] = view[1];
 }
 
-// Turns friendly fire on at full damage for a step that hurts a teammate, once; DamageRestore puts the
-// game's values back after it.
+// Turns friendly fire on at full damage, also behind a wall, for a step that hurts a teammate, once;
+// DamageRestore puts the game's values back after it.
 void DamageFriendlyFireOn(int client)
 {
     if (g_damageFriendlyFire != -1)
@@ -433,8 +437,10 @@ void DamageFriendlyFireOn(int client)
     }
     ConVar friendly = FindConVar("mp_friendlyfire");
     ConVar scale = FindConVar("mp_friendlyfire_damage");
+    ConVar walls = FindConVar("bullet_ff_through_walls");
     g_damageFriendlyFire = friendly == null ? 0 : friendly.IntValue;
     g_damageFriendlyScale = scale == null ? 1.0 : scale.FloatValue;
+    g_damageFriendlyWalls = walls == null ? 0 : walls.IntValue;
     if (friendly != null)
     {
         friendly.IntValue = 1;
@@ -443,8 +449,13 @@ void DamageFriendlyFireOn(int client)
     {
         scale.FloatValue = 1.0;
     }
-    LogToGame("mapgen_puppet measure_damage_setup uid=%d friendlyfire=%d friendlyfire_damage=%.4f",
-        GetClientUserId(client), friendly == null ? -1 : friendly.IntValue, scale == null ? -1.0 : scale.FloatValue);
+    if (walls != null)
+    {
+        walls.IntValue = 1;
+    }
+    LogToGame("mapgen_puppet measure_damage_setup uid=%d friendlyfire=%d friendlyfire_damage=%.4f ff_through_walls=%d",
+        GetClientUserId(client), friendly == null ? -1 : friendly.IntValue, scale == null ? -1.0 : scale.FloatValue,
+        walls == null ? -1 : walls.IntValue);
 }
 
 // Clears the running damage try.
@@ -551,7 +562,7 @@ void DamageRaiseHealth()
     SetEntityHealth(g_damageVictim, MEASURE_DAMAGE_HEALTH);
 }
 
-// Puts mp_friendlyfire and mp_friendlyfire_damage back once the damage tries are over.
+// Puts mp_friendlyfire, mp_friendlyfire_damage and bullet_ff_through_walls back once the damage tries are over.
 void DamageRestore()
 {
     if (g_damageFriendlyFire == -1)
@@ -567,6 +578,11 @@ void DamageRestore()
     if (scale != null)
     {
         scale.FloatValue = g_damageFriendlyScale;
+    }
+    ConVar walls = FindConVar("bullet_ff_through_walls");
+    if (walls != null)
+    {
+        walls.IntValue = g_damageFriendlyWalls;
     }
     g_damageFriendlyFire = -1;
 }

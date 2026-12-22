@@ -59,3 +59,36 @@ def test_a_surface_thicker_than_the_longest_penetration_stops_the_round() -> Non
     ammo = {"penetrationpower/10": 1000.0}
     assert wp.pass_through(ammo, player, [Surface("char_tex_glass", 10, 300)]).stopped_at is None
     assert wp.pass_through(ammo, player, [Surface("char_tex_glass", 10, 301)]).stopped_at == 0
+
+
+def test_metal_pays_half_its_cost_as_wood_does() -> None:
+    # Metal costs 60 * 0.5 = 30 a unit: 5 units use exactly 150 and pass, 6 units stop.
+    assert run(Surface("CHAR_TEX_METAL", 10, 5)).stopped_at is None
+    assert run(Surface("CHAR_TEX_METAL", 10, 6)).stopped_at == 0
+
+
+# Health lost by a teammate of the shooter with no armour, hit in the chest, 200 units away, 10 bullets a row,
+# all alike. Measured in the engine by the operator's wall run on the TUG theater, which left bullet_ff_through_walls
+# as the server had it (0 is the default): the measured thickness of the wood wall, 26 units from the eye (0: no
+# wall), and the health lost.
+MEASURED_TEAMMATE_LOSS = [(0.0, 244), (4.06, 0), (12.08, 0)]
+
+
+@pytest.mark.parametrize(("thickness", "lost"), MEASURED_TEAMMATE_LOSS)
+def test_a_teammate_behind_a_wall_loses_what_the_engine_measured(thickness: float, lost: int) -> None:
+    walls = [Surface("CHAR_TEX_WOOD", 26, thickness)] if thickness else []
+    assert wp.health_lost_behind(tv.load(), WEAPON, "chest", 200, walls, teammate=True) == lost
+
+
+@pytest.mark.parametrize(
+    ("thickness", "lost"),
+    [
+        # 81.24 at 200 units, times 3 for the chest: 243.7. The use 4.06 * 15 = 60.9 leaves 0.6955 of it.
+        (4.06, 170),
+        # The use 12.08 * 15 = 181.2 is above the 5.45 power.
+        (12.08, 0),
+    ],
+)
+def test_an_opponent_behind_a_wood_wall_loses_the_damage_the_round_has_left(thickness: float, lost: int) -> None:
+    walls = [Surface("CHAR_TEX_WOOD", 26, thickness)]
+    assert wp.health_lost_behind(tv.load(), WEAPON, "chest", 200, walls) == lost
