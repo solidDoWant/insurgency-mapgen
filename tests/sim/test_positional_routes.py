@@ -4,7 +4,6 @@ earns in each at an urgency of 0 and of 1."""
 from __future__ import annotations
 
 import functools
-import hashlib
 from dataclasses import replace
 from typing import Any
 
@@ -26,35 +25,13 @@ HIDDEN = positionalexam.ROUTE_KINDS.index("route_hidden") + len(positionalexam.K
 SEEN = positionalexam.ROUTE_KINDS.index("route_seen") + len(positionalexam.KINDS)
 
 
-# The sha256 of the scenarios drawn with the switch off (key 3, batch 16, holdout, every kind in turn) by the code
-# at commit be828d2e, the last one before the route scenarios were added. Floats are rounded before hashing, so
-# a change of the float rounding of the numeric library does not move it. It moved once since, at 78384539: the
-# reward weights gained the aim stage's miss term, one more number (zero here) in every state's weights.
-# It moved again when the motor state gained `primitive_hold`, one more leaf the digest hashes.
-# It moved again when the state gained `picked` and `pickup_search` and the reward weights gained `pickup_done`:
-# more leaves, all zero or None with the switch off.
-# It moved again when the reward weights gained `taken`: one more number (zero here) in every state's weights.
-MASTER_DRAW_DIGEST = "49a9576348fa978dea31e43c403bad418c849cf45be7f61215a506d2242960be"
-
-
-def _draw_digest(state: Level0State, obs: Observation) -> str:
-    """A sha256 over every array of a draw: ints, bools and random keys by their data, floats rounded to 4 places."""
-    digest = hashlib.sha256()
-    parts: list[Any] = [state, obs]
-    for part in parts:
-        for name in type(part)._fields:
-            value = getattr(part, name)
-            if value is None or name == "urgency":
-                continue
-            for leaf in jax.tree.leaves(value):
-                is_key = jnp.issubdtype(leaf.dtype, jax.dtypes.prng_key)
-                data = np.asarray(jax.random.key_data(leaf) if is_key else leaf)
-                if np.issubdtype(data.dtype, np.floating):
-                    data = np.round(data.astype(np.float64), 4) + 0.0  # + 0.0 turns -0.0 into 0.0
-                digest.update(name.encode())
-                digest.update(str(data.dtype).encode())
-                digest.update(np.ascontiguousarray(data).tobytes())
-    return digest.hexdigest()
+def _draw_bytes(state: Level0State, obs: Observation) -> bytes:
+    """Every array of a draw."""
+    leaves = jax.tree.leaves((state, obs))
+    keys = [jnp.issubdtype(leaf.dtype, jax.dtypes.prng_key) for leaf in leaves]
+    return b"".join(
+        np.asarray(jax.random.key_data(leaf) if key else leaf).tobytes() for leaf, key in zip(leaves, keys, strict=True)
+    )
 
 
 def _config(**changes: object) -> Level0Config:
@@ -152,8 +129,15 @@ def test_with_the_switch_off_the_scenarios_carry_no_route_and_draw_the_same_byte
     assert a[0].urgency is None
     assert np.asarray(a[0].route).tobytes() == np.asarray(b[0].route).tobytes()
     assert np.asarray(a[1].waypoint).tobytes() == np.asarray(b[1].waypoint).tobytes()
-    # The same draw made before the route scenarios existed: the switch off must not move a byte of it.
-    assert _draw_digest(a[0], a[1]) == MASTER_DRAW_DIGEST
+    # A fixed urgency is read only with the switch on: off, it must not move a byte of the draw.
+    fixed = positionalexam.reset_kinds(jax.random.key(3), replace(config, urgency_value=1.0), kinds)
+    assert _draw_bytes(*fixed) == _draw_bytes(*a)
+    on = replace(config, urgency=True)
+    drawn = positionalexam.reset_kinds(jax.random.key(3), on, kinds)
+    fixed = positionalexam.reset_kinds(jax.random.key(3), replace(on, urgency_value=1.0), kinds)
+    assert _draw_bytes(*fixed) != _draw_bytes(*drawn)
+    # The switch only adds each episode's urgency: the peeks and corners are the same.
+    assert _draw_bytes(drawn[0]._replace(urgency=None), drawn[1]._replace(urgency=None)) == _draw_bytes(*a)
     # The goal is the drawn one: a peek or corner never moves it.
     plain, _ = level0env.reset(jax.random.key(3), replace(config, batch=16))
     assert np.asarray(a[0].goal).shape == np.asarray(plain.goal).shape

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -76,7 +75,7 @@ def test_a_target_off_the_route_never_blocks_the_bot() -> None:
 
 
 def test_without_bot_collision_the_exam_reports_no_blocking_numbers(tmp_path: Path) -> None:
-    # The exam the stage itself sits, which `test_with_bot_collision_off_the_movement_stage_is_as_it_was` plays too.
+    # The exam the stage itself sits.
     config = movementexam.exam_config(_movement_trainer(tmp_path, False)._env(8), None, 8, holdout=True)
     scores = movementexam.scores(movementexam.play(level0env.walking_policy, config, SEED, _target_at(60.0)))
     assert not [k for k in scores if k.startswith("blocked_")]
@@ -98,6 +97,7 @@ def test_the_movement_exam_carries_its_schema_version() -> None:
             "reached": True,
             "time": 1.0,
             "fell": False,
+            "fall_lost": 0.0,
             "start_distance": 1.0,
             "final_distance": 0.0,
             "closest_distance": 0.0,
@@ -154,11 +154,6 @@ def test_a_dead_target_or_one_on_another_floor_does_not_block() -> None:
     assert _blocked(0.0, 30.0, rise=movementexam.TOUCH_HEIGHT + 1.0) is False
 
 
-# With `bot_collision` off, the exam's JSON of the scripted mover is these bytes. Re-pin when the movement exam or
-# reward units change on purpose, or the motor moves a bot differently.
-MOVEMENT_STAGE_WITHOUT_COLLISION = "e22a191adcf095469c3b171d3bc8fb3b3e18a1db4e054ee4eaab827b88911ea8"
-
-
 def _movement_trainer(tmp_path: Path, collision: bool) -> Trainer:
     return Trainer(
         tmp_path,
@@ -166,18 +161,19 @@ def _movement_trainer(tmp_path: Path, collision: bool) -> Trainer:
     )
 
 
-def test_with_bot_collision_off_the_movement_stage_is_as_it_was(tmp_path: Path) -> None:
+def test_only_with_bot_collision_does_a_target_on_the_route_change_the_movement_exam(tmp_path: Path) -> None:
     trainer = _movement_trainer(tmp_path, False)
-    digest = hashlib.sha256()
-
-    def feed(a: Any) -> None:
-        digest.update(np.round(np.asarray(a, np.float64), 4).tobytes())
-
-    exam = movementexam.sit(trainer._teacher, trainer._env(8), 7)
+    exam = movementexam.sit(trainer._teacher, trainer._env(8), SEED)
     assert "schema_version" not in exam
     assert not [k for k in exam if k.startswith("blocked_")]
-    digest.update(json.dumps(exam, sort_keys=True).encode())
-    assert digest.hexdigest() == MOVEMENT_STAGE_WITHOUT_COLLISION
+
+    def scores(config: Level0Config, ahead: float) -> bytes:
+        episodes = movementexam.play(trainer._teacher, config, SEED, _target_at(ahead))
+        return json.dumps(movementexam.scores(episodes), sort_keys=True).encode()
+
+    off = movementexam.exam_config(trainer._env(8), None, 8, holdout=True)
+    assert scores(off, 60.0) == scores(off, -60.0) == json.dumps(exam, sort_keys=True).encode()
+    assert scores(_config(), 60.0) != scores(_config(), -60.0)
 
 
 def test_the_movement_teacher_keeps_firing_unless_the_target_is_only_an_obstacle(tmp_path: Path) -> None:

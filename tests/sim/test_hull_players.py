@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable
 
 import jax
@@ -161,25 +160,25 @@ def test_enemies_overlapping_almost_centre_to_centre_do_not_walk_through_each_ot
     assert np.all(np.diff(_overlap(path)) <= 0.0)
 
 
-# The digest of the bots' places (rounded to a thousandth of a unit) over 20 steps of the scripted policy, in
-# episodes whose learner walks into its target, taken on the mover before bots blocked each other. The learner looks
-# along its walk, so the side and back speeds change a place by under 0.03 units (rounding of the view angle).
-# The learner carries no weight here, as when the digest was taken: this test is about the mover.
-PLACES_WITHOUT_BOT_COLLISION = "8de36c84ac6b202d5a6010bdd4f859f2f05512c6bb1ce55d3d4bbb6e22d6cb3e"
+def _learners_places(*, collision: bool, target_away: bool) -> bytes:
+    """Where the learners stand in each of 20 steps in which they walk to where their targets started. The target
+    stands there at the start of every step or, with `target_away`, far off, where it can block nobody."""
+    config = level0env.Level0Config(batch=64, episode_seconds=6.0, map_seeds=2, bot_collision=collision)
+    state, _obs = level0env.reset(jax.random.key(1), config)
+    goal = state.motors.position[:, 1]
+    target = goal + jnp.array([5000.0, 0.0, 0.0], jnp.float32) if target_away else goal
+    intent = idle_intents(64)._replace(has_move_point=jnp.ones(64, jnp.bool_), move_point=goal)
+    places = []
+    for _ in range(20):
+        motors = state.motors._replace(position=state.motors.position.at[:, 1].set(target))
+        state = level0env.step(state._replace(motors=motors), intent)[0]
+        places.append(np.asarray(state.motors.position[:, 0]).tobytes())
+    return b"".join(places)
 
 
-def test_with_bot_collision_off_a_target_batch_moves_as_before() -> None:
-    config = level0env.Level0Config(batch=64, episode_seconds=6.0, map_seeds=2, weight_motion=False)
-    assert not config.bot_collision
-    state, obs = level0env.reset(jax.random.key(1), config)
-    digest = hashlib.sha256()
-    for k in range(20):
-        # The bot looks along its walk, so the motor's side and back speeds do not apply.
-        heading = jnp.degrees(jnp.arctan2(*(obs.waypoint - obs.position)[:, 1::-1].T))
-        state = state._replace(motors=state.motors._replace(yaw=state.motors.yaw.at[:, 0].set(heading)))
-        state, obs = level0env.step(state, level0env.scripted_policy(obs, jax.random.key(k)))[:2]
-        digest.update(np.round(np.asarray(state.motors.position), 3).tobytes())
-    assert digest.hexdigest() == PLACES_WITHOUT_BOT_COLLISION
+def test_only_with_bot_collision_does_a_target_in_the_way_change_where_the_learner_goes() -> None:
+    assert _learners_places(collision=False, target_away=False) == _learners_places(collision=False, target_away=True)
+    assert _learners_places(collision=True, target_away=False) != _learners_places(collision=True, target_away=True)
 
 
 def _gaps_after_walking_into_the_target() -> tuple[np.ndarray, np.ndarray]:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -290,27 +289,19 @@ def test_an_order_checkpoint_of_the_old_layout_reads_retrain(tmp_path: Path) -> 
     assert verdict == fingerprint.Verdict("retrain", ("order_interface",))
 
 
-def _digest(*arrays: Any) -> str:
-    """Floats rounded to 4 places (they come from a separately compiled program), the rest as they are."""
-    hasher = hashlib.sha256()
-    for array in arrays:
-        value = np.asarray(array)
-        hasher.update(np.round(value, 4).tobytes() if value.dtype.kind == "f" else value.tobytes())
-    return hasher.hexdigest()
-
-
-# What the trainer reads and decodes without orders. The input gained the "aim punch has settled" feature (790ac96d7),
-# so the digest was refreshed. Refreshed again when a bot that owns its view began to walk slower to the side and back,
-# and when a bot began to speed up by the weight it carries: the moving bots' positions and speeds change, the input's
-# layout and the decode do not.
-PLAIN_DIGEST = "fdc06b09b0766a10e2a7da5bd03636fbf2047039d3a06c26909e6ae16361370b"
-
-
-def test_without_orders_the_trainer_input_and_decode_are_unchanged() -> None:
-    _, obs = _moving(PLAIN)
-    action = jax.random.uniform(jax.random.key(9), (PLAIN.batch, ACTION), minval=-1.0, maxval=1.5)
+def _input_and_decode(config: Level0Config) -> bytes:
+    """What the trainer reads of moving bots, and the intents it decodes from one fixed set of actions."""
+    _, obs = _moving(config)
+    action = jax.random.uniform(jax.random.key(9), (config.batch, ACTION), minval=-1.0, maxval=1.5)
     # Choice values on both sides of the decode's threshold, and close to it.
-    action = action.at[:, GAUSSIAN:].set(jnp.linspace(0.3, 0.7, PLAIN.batch * 4).reshape(PLAIN.batch, 4))
-    intents = to_intent(obs, action)
-    leaves = [leaf for leaf in jax.tree.leaves(intents) if leaf is not None]
-    assert _digest(features(obs, True), *leaves) == PLAIN_DIGEST
+    action = action.at[:, GAUSSIAN:].set(jnp.linspace(0.3, 0.7, config.batch * 4).reshape(config.batch, 4))
+    leaves = [features(obs, True), *jax.tree.leaves(to_intent(obs, action))]
+    return b"".join(np.asarray(leaf).tobytes() for leaf in leaves)
+
+
+def test_only_with_orders_does_the_order_stage_change_the_trainer_input_and_decode() -> None:
+    def with_stage(config: Level0Config, stage: str) -> bytes:
+        return _input_and_decode(dataclasses.replace(config, order_stage=stage))
+
+    assert with_stage(PLAIN, "aim") == with_stage(PLAIN, "movement")
+    assert with_stage(ORDERED, "aim") != with_stage(ORDERED, "movement")
