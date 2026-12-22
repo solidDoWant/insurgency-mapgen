@@ -41,6 +41,9 @@ PUDDLE: Point = (2 * SPACING, 3 * SPACING, 0.0)
 GROUND: Point = (4 * SPACING, 2 * SPACING, 0.0)
 # The puddle is 5 units deep and ends before the enemy beside it.
 HALF, DEPTH, BESIDE = 40.0, 5.0, 60.0
+# Where the enemy beside the fire on dry ground stands. Its area is level 2's objective, so in a counterattack level 2's
+# defender is where it wants to go and does not walk.
+POST: Point = (GROUND[0], GROUND[1] + BESIDE, 0.0)
 # The frag hurts the enemy from here and does not touch it.
 NEAR = 200.0
 
@@ -60,7 +63,7 @@ def _beside(place: Point, away: float = BESIDE) -> Point:
 
 SCENES: Final[dict[str, Scene]] = {
     "in_water": Scene(FIRE, PUDDLE, _beside(PUDDLE)),
-    "on_land": Scene(FIRE, GROUND, _beside(GROUND)),
+    "on_land": Scene(FIRE, GROUND, POST),
     "at_an_enemy": Scene(SMOKE, GROUND, GROUND),
     "at_a_teammate": Scene(SMOKE, GROUND, GROUND, who=MATE),
     "near_a_frag": Scene(FRAG, GROUND, _beside(GROUND, NEAR)),
@@ -114,14 +117,20 @@ def _play(env: Any, step: Callable[[], object]) -> dict[str, Outcome]:
     places = np.asarray([[HERE, FAR_AWAY, FAR_AWAY, FAR_AWAY]] * len(scenes), np.float32)
     places[rows, who] = [scene.place for scene in scenes]
     areas = np.asarray(batch.area_at(jnp.asarray(places)))
+    # Level 1's opponent is a passive one here: it has no orders and stands. Level 2's scripted defender crouches when
+    # it holds a place and sees the thrower, and a fire takes more from the lower eye. In a counterattack that defender
+    # does not hold, so it stands as well.
+    burns = np.asarray([scene.kind == FIRE for scene in scenes], np.bool_)
     unheard = np.zeros(len(scenes))
     for _ in range(STEPS):
         batch.state["positions"], batch.state["area_index"] = places.copy(), areas.copy()
+        batch.state["counterattack"] = burns.copy()
         step()
         unheard += (1.0 - deafness.hearing(np, batch.state, int(batch.tick))[rows, who]) * TICK
     own = next(s for s, hook in zip(batch.hook_state, batch.hooks, strict=True) if isinstance(hook, JaxExplosives))
     left = np.asarray(own["count"])[rows, THROWER, kinds]
     assert (left == 0).all(), "every scene throws its grenade"
+    assert not np.asarray(batch.state["crouched"])[:, FOE][burns].any(), "the enemy beside a fire stands"
     lost = TOUGH - np.asarray(batch.state["health"])[rows, who]
     thrown = np.asarray(own["land_release"]) >= 0
     assert (thrown.sum(axis=1) == 1).all(), "each scene has one throw"
@@ -162,7 +171,7 @@ def _level2() -> dict[str, Outcome]:
     env = world.level2_env(
         _yard(),
         SPAWN,
-        PUDDLE,
+        POST,
         walks=False,
         stage=CurriculumStage("parity-effects", features),
         size=2,
@@ -198,6 +207,11 @@ def _fire_in_water(level: str) -> float:
     return _lost("in_water", level)
 
 
+def _fire_on_land(level: str) -> float:
+    """The health that the whole fire of a molotov takes from an enemy that stands beside its middle."""
+    return _lost("on_land", level)
+
+
 def _direct_hit(level: str) -> float:
     """The health that a smoke grenade takes from the enemy that it hits."""
     lost = _lost("at_an_enemy", level)
@@ -226,6 +240,7 @@ def _deafened(level: str) -> float:
 
 RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | None]] = {
     "fire_in_water": (_fire_in_water, 0.0),
+    "fire_on_land": (_fire_on_land, 0.01),
     "direct_hit": (_direct_hit, 0.01),
     "direct_hit_place": (_direct_hit_place, 0.01),
     "direct_hit_teammate": (_direct_hit_teammate, 0.01),
@@ -234,6 +249,7 @@ RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | No
 # Its throws have a target and no player near it.
 NO_LEVEL_0: tuple[str, ...] = (
     "fire_in_water",
+    "fire_on_land",
     "direct_hit",
     "direct_hit_place",
     "direct_hit_teammate",
