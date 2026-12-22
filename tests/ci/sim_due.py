@@ -30,8 +30,8 @@ SWITCH = "SIM_STAGES_PERIODIC"
 REASON = "not tested in this run: a later push run tests these, some hours after the last one that did"
 API = "https://api.github.com/repos/solidDoWant/insurgency-mapgen"
 LOOKBACK = 60
-# A run of the stages takes about 1.5 hours, so on a busy master they end about every 6.5 hours.
-MAX_AGE_S = 5 * 3600
+# A run of the stages takes about 1.5 hours, so on a busy master they end about every 3 hours.
+MAX_AGE_S = 90 * 60
 
 
 def stages() -> list[str]:
