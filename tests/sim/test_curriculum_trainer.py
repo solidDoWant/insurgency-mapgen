@@ -387,21 +387,24 @@ def test_a_batched_stage_stops_at_each_logged_step_and_logs_its_samples_per_seco
 def _aim_exam(
     policy: dict[str, float],
     *,
-    scripted: float = 0.75,
-    spread: float = 0.005,
+    scripted: float = 60.0,
+    spread: float = 0.5,
     ret: float = -5.0,
     episodes: float = 64.0,
 ) -> Any:
+    """An exam of the aim stage: the health points removed from each kind of target, by default the scripted bot's."""
     kinds = ("static", "moving", "above", "below")
+    removed = {k: policy.get(k, scripted) for k in kinds}
+    keys = ("health_removed", *(f"health_removed_{k}" for k in kinds))
     return {
         "holdout": {
             "policy": {
-                **{f"hit_rate_in_sight_{k}": policy.get(k, scripted) for k in kinds},
+                "health_removed": sum(removed.values()) / len(kinds),
+                **{f"health_removed_{k}": removed[k] for k in kinds},
                 **{f"episodes_{k}": episodes for k in kinds},
-                "path_error": 10.0,
             },
-            "scripted": {**{f"hit_rate_in_sight_{k}": scripted for k in kinds}, "path_error": 10.0},
-            "spread": {**{f"hit_rate_in_sight_{k}": spread for k in kinds}, "path_error": 1.0},
+            "scripted": dict.fromkeys(keys, scripted),
+            "spread": dict.fromkeys(keys, spread),
         },
         "training": {"policy": {"return": ret}, "scripted": {"return": -6.0}},
     }
@@ -414,19 +417,21 @@ def test_aim_stage_that_equals_a_warm_start_meeting_every_rule_passes() -> None:
 
 
 def test_aim_stage_short_of_the_scripted_benchmark_by_more_than_the_spread_does_not_pass() -> None:
-    warm = _aim_exam({"moving": 0.5}, episodes=1000.0)
-    assert not LEVEL0_AIM.passes(_aim_exam({"moving": 0.55}, ret=-4.0, episodes=1000.0), warm)
+    warm = _aim_exam({"moving": 40.0}, episodes=1000.0)
+    exam = _aim_exam({"moving": 44.0}, ret=-4.0, episodes=1000.0)
+    assert LEVEL0_AIM.learned(exam, warm)
+    assert not LEVEL0_AIM.passes(exam, warm)
 
 
 def test_aim_stage_that_learned_and_ties_the_benchmark_within_the_spread_passes() -> None:
-    warm = _aim_exam({"moving": 0.6, "static": 0.745})
-    exam = _aim_exam({"moving": 0.752, "static": 0.746}, ret=-4.0)
+    warm = _aim_exam({"moving": 48.0, "static": 59.6})
+    exam = _aim_exam({"moving": 60.2, "static": 59.7}, ret=-4.0)
     assert LEVEL0_AIM.passes(exam, warm)
 
 
 def test_aim_stage_improvement_inside_the_spread_is_not_learning() -> None:
-    warm = _aim_exam({"moving": 0.75}, spread=0.01)
-    exam = _aim_exam({"moving": 0.755}, spread=0.01, ret=-4.0)
+    warm = _aim_exam({"moving": 60.0}, spread=1.0)
+    exam = _aim_exam({"moving": 62.0}, spread=1.0, ret=-4.0)
     assert not LEVEL0_AIM.learned(exam, warm)
     # The warm start already met every rule and the exam holds its level, so the stage passes all the same.
     assert LEVEL0_AIM.passes(exam, warm)
