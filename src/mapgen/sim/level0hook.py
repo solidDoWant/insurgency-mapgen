@@ -833,11 +833,21 @@ class Level0Hook:
         wall = self._wall_ahead(motors)
         intents = self._bipod_in_hand(core, intents)
         surface = self._bipod_surface(motors, intents)
-        moved = jax.vmap(
+        step = jax.vmap(
             lambda m, i, w, h, k, a, c, s: motor_step(
                 m, i, now, TICK, positions, present, w, h, k, a, climbing=c, bipod_surface=s
             )
-        )(motors, intents, walk_to, has_walk, keys, wall, mine["climb_link"] >= 0, surface)
+        )
+        bots = (motors, intents, walk_to, has_walk, keys, wall, mine["climb_link"] >= 0, surface)
+        if intents.view_change is None or count == p.shape[0]:
+            moved = step(*bots)
+        else:
+            # The learners turn their own views; the motor turns the scripted bots' views to their targets.
+            first, second = (
+                jax.tree.map(lambda leaf, at=at: leaf[at], bots) for at in (slice(count), slice(count, None))
+            )
+            scripted = (second[0], second[1]._replace(view_change=None), *second[2:])
+            moved = jax.tree.map(lambda a, b: jnp.concatenate([a, b]), step(*first), step(*scripted))
         live = present[p]
         target = jnp.where(live[:, None], moved.position, positions[p])
         crouched = _crouched(moved, intents)
