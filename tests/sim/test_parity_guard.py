@@ -29,6 +29,7 @@ from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from mapgen.sim.regions import RegionSource
 from tests.sim import parity_course as course
+from tests.sim import parity_orders as orders
 from tests.sim import parity_puppets as puppets
 from tests.sim import parity_squads as squads
 from tests.sim import parity_world as world
@@ -506,6 +507,42 @@ def _players_block(level: str) -> float:
     return _walked(level, "blocked", 6)
 
 
+def _draw_after_throw(level: str) -> float:
+    """The steps from the start of a throw until the thrower's gun can fire again."""
+    played = squads.of(level)["frag"]
+    waits = played.guns["wait"][played.began :, squads.THROWER] > 0.0
+    assert waits[0], "the gun of a thrower does not wait"
+    return float(np.argmin(waits)) if not waits.all() else float(len(waits))
+
+
+def _no_waves(level: str) -> float:
+    """The bots alive at the end of the scene in which all defenders die."""
+    return float((squads.of(level)["defenders_die"].health[-1] > 0.0).sum())
+
+
+def _frag_damage(bot: int, level: str) -> float:
+    """The health that a frag takes from `bot`, who stands `squads.SAFE` from it."""
+    return squads.level0().damage if level == "level0" else float(squads.of(level)["frag"].lost()[bot])
+
+
+def _impact_fuse(level: str) -> float:
+    """The steps from the press until a molotov, which has no fuse, goes off."""
+    if level == "level0":
+        return float(squads.level0(grenade="molotov").steps)
+    played = squads.of(level)["molotov"]
+    return float(played.first_loss() - played.began)
+
+
+def _fire_area(level: str) -> float:
+    """The health that a molotov takes from an enemy when it goes off, plus 1000 times what its fire takes in the next
+    2 s, plus 1e6 times the steps until the fire takes the first of it."""
+    played = squads.of(level)["molotov"]
+    health, first = played.health[:, squads.FOE], played.first_loss()
+    burnt = health[first] - health[first:]
+    assert health[first + 20] > 0.0, "the enemy is dead"
+    return float(100.0 - health[first] + 1e3 * burnt[20] + 1e6 * np.argmax(burnt > 0.0))
+
+
 # Rounds at the chest of a standing target. At the rifle's distances a bit under half of the rounds hit, so a wider or a
 # narrower error changes the share.
 SPREAD_CASE = world.RoundCase("weapon_m4a1", 8000.0, 0.0, True)
@@ -615,6 +652,14 @@ def _launcher_flight(level: str) -> Samples:
     rounds = [squads.of(level)[name] for name in squads.LAUNCHER_ROUNDS]
     aside = [float(np.nanmax(np.abs(shot.blast_from[-1][:, 0] - squads.HERE[0]))) for shot in rounds]
     return np.asarray([off + 10.0 * shot.went_off() for off, shot in zip(aside, rounds, strict=True)])
+
+
+def _areas_seen(level: str) -> float:
+    """Which areas of a yard with a shed see each other, one bit for each ordered pair."""
+    seen = squads.areas_seen(level)
+    assert any(seen), "no area sees another one"
+    assert not all(seen), "the shed hides nothing"
+    return float(sum(2**k for k, bit in enumerate(seen) if bit))
 
 
 def _drop_on_death(level: str) -> float:
@@ -851,10 +896,19 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "armed_grenade_at_death": (_armed_grenade_at_death, 0.0),
     "frag_damage_own_side": (_own_side_damage, 0.01),
     "launcher_flight": (_launcher_flight, None),
+    "areas_seen": (_areas_seen, 0.0),
     "drop_on_death": (_drop_on_death, 0.0),
     "item_limit": (_item_limit, 0.0),
     "pickup": (_pickup, 1e-4),
     "round_end": (_round_end, 0.0),
+    "frag_damage": (functools.partial(_frag_damage, squads.FOE), 0.1),
+    "frag_damage_armoured": (functools.partial(_frag_damage, squads.ARMOURED_FOE), 0.1),
+    "no_waves": (_no_waves, 0.0),
+    "draw_after_throw": (_draw_after_throw, 0.0),
+    "impact_fuse": (_impact_fuse, 0.0),
+    "fire_area": (_fire_area, 0.1),
+    "order_wait": (orders.order_wait, None),
+    "route_links": (orders.route_links, 0.0),
     "through_a_body": (_through_a_body, 0.01),
     "aim_error_hold": (_aim_error_hold, None),
     "charge_blast": (_charge_blast, 0.01),
@@ -873,6 +927,7 @@ NO_LEVEL_0: tuple[str, ...] = (
     "armed_grenade_at_death",
     "frag_damage_own_side",
     "launcher_flight",
+    "areas_seen",
     "drop_on_death",
     "item_limit",
     "pickup",
@@ -887,6 +942,9 @@ NO_LEVEL_0: tuple[str, ...] = (
     "one_charge",
     "charge_set_off_by_blast",
     "charge_hold",
+    "no_waves",
+    "draw_after_throw",
+    "fire_area",
 )
 GUN_RULES = (
     "fired_under_water",
@@ -1025,6 +1083,8 @@ SIGHT_RULES = (
     "own_health_unhurt",
     "own_health_one_point_hurt",
     "own_health_nearly_dead",
+    "order_wait",
+    "route_links",
 )
 SQUAD_RULES = (
     "explosives_used",
@@ -1034,6 +1094,7 @@ SQUAD_RULES = (
     "armed_grenade_at_death",
     "frag_damage_own_side",
     "launcher_flight",
+    "areas_seen",
     "drop_on_death",
     "item_limit",
     "pickup",
@@ -1047,6 +1108,12 @@ SQUAD_RULES = (
     "one_charge",
     "charge_set_off_by_blast",
     "charge_hold",
+    "frag_damage",
+    "frag_damage_armoured",
+    "no_waves",
+    "draw_after_throw",
+    "impact_fuse",
+    "fire_area",
 )
 PICKUP_RULES = ("pickup_search", "ordered_pickup")
 OTHER_FILES: dict[str, tuple[str, ...]] = {
