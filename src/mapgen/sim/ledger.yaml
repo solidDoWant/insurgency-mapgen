@@ -875,7 +875,7 @@ rows:
   - id: w15.round_by_round_reload
     rule: "A tube or bolt gun loads in three phases: a start, one round per interval, and an end. A pump or semi-automatic tube shotgun that is dry chambers one round in the start, so it ends one round above the tube. Another gun ends there only if a round was in the chamber. A fire press ends the load after the round under way. On a dry gun only a new press does, and a bolt rifle ended in its start holds no round and fires no shot."
     source: measured
-    value: "measured in the game for 14 shotguns and bolt rifles: the first round, each next one, the time from the press to the shot, and for the m590, m1014, m1897 and m40a1 the end phase. The end phase of the others comes from their models. The m590 loads 9 rounds when dry in 8.78 s. The presses during a load are the `ammo_hold.*` golden values. The dry start of the m1014 and the m1897 is the m590's (stand-in). Unmeasured weapons are left out of the level 0 draw."
+    value: "measured in the game for 14 shotguns and bolt rifles: the first round, each next one, the time from the press to the shot, and for the m590, m1014, m1897 and m40a1 the end phase. The end phase of the others comes from their models. The m590 loads 9 rounds when dry in 8.78 s. The presses during a load are the `ammo_hold.*` golden values. The dry start of the m1014 and the m1897 is the m590's (stand-in). The cobra, which no run measured, takes its times from its model by a rule that fits 13 measured guns. Level 0 does not draw pistols and unmeasured pump shotguns."
     implemented_at: [mapgen.sim.jaxguns.gun_tick]
     engine_check: tests/sim/test_reload_phases.py::test_a_dry_load_ends_and_fires_as_measured
     parity_case: round_by_round_reload
@@ -1478,7 +1478,7 @@ rows:
   - id: w66.weapon_draw_and_vector
     rule: "Each level 0 episode draws a weapon and an armour class, and the network sees the gun as a stat vector."
     source: placeholder
-    value: "110 weapons from the TUG theater. Timings are measured, with interim stand-ins for the weapons that have none. Production feeds theater values, so a vector column that only a measurement fills is a gap. The magazine column holds what the gun plays (row `w11.magazines`). The ammo draw leaves out shotguns and bolt rifles."
+    value: "110 weapons from the TUG theater. The times of every firearm are measured or read from its view model. Single-shot launchers and melee weapons still take times of another weapon (stand-in). Production feeds theater values, so a vector column that only a measurement fills is a gap. The magazine column holds what the gun plays (row `w11.magazines`). The ammo draw leaves out shotguns and bolt rifles."
     implemented_at: [mapgen.sim.level0draw.draw]
     engine_check: none
     parity_case: none
