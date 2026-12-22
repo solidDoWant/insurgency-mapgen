@@ -14,10 +14,10 @@ does not matter.
 
 The damage is what the blast took off each victim (`command_damage` of the explosives hook; a death takes the health
 left). Units are health points. Friendly damage is the damage to teammates of the thrower other than the thrower. A
-throw is a thrown grenade that goes off as a blast (`jaxexplosives.blasting`): smoke, fire and incendiary are not,
-a flash is. The friendly damage of a grenade counts only when the grenade is a counted throw: one that goes off in
-the hand, before it landed, is no throw, and its damage to teammates is left out. Launcher rounds, dud hits
-included, are no throws and add no friendly damage.
+throw is a thrown grenade that goes off as a blast (`jaxexplosives.blasting`): smoke and flash are not, as they do no
+damage. A fire grenade is one by the hit it does as it goes off. The friendly damage of a grenade counts only when the
+grenade is a counted throw: one that goes off in the hand, before it landed, is no throw, and its damage to teammates
+is left out. Launcher rounds, dud hits included, are no throws and add no friendly damage.
 
 Two things the tally does on purpose: damage a bot does to itself counts as unperceived (a bot cannot have been told
 of its own grenade in time), and the tally uses the full seen and heard masks of the env, not only the 4 + 4 slots the

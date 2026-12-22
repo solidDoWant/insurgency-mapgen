@@ -1,13 +1,16 @@
 """Fire of a thrown molotov or incendiary: a burning area with a lifetime, a spread and damage in ticks.
 
 The simulator plays fire only behind `ExplosiveFeatures.fire` (off by default; `mapgen.sim.jaxexplosives`). A
-fire starts where its grenade goes off and burns for `FireValues.lifetime` seconds. Its radius starts at
-`start_radius` and grows in a straight line to `radius` over `spread_seconds`. Every `tick_seconds` it deals
+fire starts where its grenade goes off and burns for `FireValues.lifetime` seconds. The grenade first hits once like
+a blast (`burst_damage`, `burst_radius`), as burn damage. Its radius starts at `start_radius` and grows in a straight
+line to `radius` over `spread_seconds`. Every `tick_seconds`, the first time one period after the start, it deals
 `damage * (1 - d / r)` to each living agent at distance d inside the current radius r (nothing at r and beyond;
-armour does not reduce it), on the floor level, in the areas the blast table of the grenade reaches from the
-fire's area. Fires of different grenades add up. The detonation hit is separate and not played for fire.
+armour does not reduce it). The game deals both with `CINSRules::RadiusDamage`, as it does a blast. So d goes from
+1 unit above the fire to the agent's eye, and cover protects as it does from a blast. Fires of different grenades
+add up.
 
-A player the fire hurts also burns, by the rules of the server's `gg2_burn` plugin (the constants below): each hit
+With `ExplosiveFeatures.player_burn` (off by default, and off at every level: the simulator plays the game and no
+server plugin) a player the fire hurts also burns, by the rules of the server's `gg2_burn` plugin: each hit
 adds a flame that lasts `FLAME_SECONDS`; every flame deals `FLAME_DAMAGE` each `FLAME_TICK_SECONDS`, also after
 the player has left the fire; going prone puts every flame out at once; and every `SPREAD_SECONDS` a burning
 player sets every other living player within `SPREAD_RADIUS` that is not prone alight (another flame each).
@@ -16,8 +19,7 @@ Armour has no effect. Who gets a flame kill is not in the plugin, so it is credi
 The values come from the TUG theater the server runs, through the committed values of
 `mapgen.sim.theater_values` (`area_damage_facts`: each value with its theater file and key). The rules come
 from the operator's reading of the server (the issue comment on the fire mechanics of the explosives: spread,
-damage, armour and hearing). The sound level and the height are not from the theater: `SOURCES` says what each
-one is.
+damage, armour and hearing). The sound level is not from the theater: `SOURCES` says what each one is.
 """
 
 from __future__ import annotations
@@ -53,7 +55,8 @@ OPERATOR: Final = "the operator's reading of the server (the fire mechanics comm
 SOURCES: Final = {
     **{name: f"{THEATER}: explosives/<definition>/{key}" for name, key in AREA_DAMAGE_KEYS.items()},
     "sound_db": f"{OPERATOR}: the fire loop is 75 dB, the level of its DetonateSound",
-    "height": "interim estimate: how far above or below the floor the fire started on an agent still burns",
+    "burst_damage": "the theater's DetonateDamage of the explosive, dealt once when it goes off (static read)",
+    "burst_radius": "the theater's DetonateDamageRadius of the explosive",
 }
 
 
@@ -98,8 +101,9 @@ class FireValues:
     damage: float
     # The sound level of the burning, dB, which sets how far a player hears it.
     sound_db: float = 75.0
-    # An agent is burnt only within this many units of the floor the fire started on.
-    height: float = 64.0
+    # The one hit when the grenade goes off: its damage at the centre and its radius (0: no hit).
+    burst_damage: float = 0.0
+    burst_radius: float = 0.0
 
     def radius_at(self, seconds: float) -> float:
         """The radius `seconds` after ignition: the start radius at once, then a straight line to the full one."""
@@ -126,12 +130,14 @@ def area_damage_facts(values: Mapping[str, object] | None = None) -> dict[str, d
     return result
 
 
-def fire_values(facts: Mapping[str, Fact], **override: float) -> FireValues:
-    """The fire values of one definition's `area_damage_facts` entry, with any value replaced by a keyword."""
+def fire_values(facts: Mapping[str, Fact], blast: Mapping[str, Fact] | None = None, **override: float) -> FireValues:
+    """The fire values of one definition's `area_damage_facts` entry, with any value replaced by a keyword. `blast` is
+    the definition's entry of `explosive_facts`, for the hit when the grenade goes off (None: no such hit)."""
     missing = sorted(set(AREA_DAMAGE_KEYS) - set(facts))
     if missing:
         raise ValueError(f"the theater holds no {', '.join(AREA_DAMAGE_KEYS[m] for m in missing)} for this fire")
-    return FireValues(**{**{name: facts[name].value for name in AREA_DAMAGE_KEYS}, **override})
+    burst = {} if blast is None else {"burst_damage": blast["damage"].value, "burst_radius": blast["radius"].value}
+    return FireValues(**{**{name: facts[name].value for name in AREA_DAMAGE_KEYS}, **burst, **override})
 
 
 def flame_places(tick_seconds: float) -> int:

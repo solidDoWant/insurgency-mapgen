@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import FIRE, FRAG, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.fire import FireValues
 from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT
 from mapgen.sim.level1env import Level1Env
 from mapgen.sim.level1exam import sweep_plan
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env
@@ -99,7 +101,10 @@ def _losses(
     return [1000.0 - float(v) for v in np.asarray(batch.state["health"])[0]]
 
 
-FULL = DAMAGE * (1.0 - OFFSET / RADIUS)
+# From 1 unit above the grenade to a standing eye.
+EYE_UP = STAND_EYE_HEIGHT - 1.0
+AWAY = math.hypot(OFFSET, EYE_UP)
+FULL = DAMAGE * (1.0 - AWAY / RADIUS)
 
 
 def test_a_teammate_loses_a_quarter_of_what_the_enemy_and_the_thrower_lose() -> None:
@@ -130,7 +135,7 @@ def test_the_teammates_loss_agrees_with_the_loss_measured_in_the_game() -> None:
 
 def test_a_teammate_loses_a_quarter_of_the_fire_too() -> None:
     thrower, mate, enemy = _losses(_ring(), "fire")
-    full = 40.0 * (1.0 - OFFSET / 240.0)
+    full = 40.0 * (1.0 - AWAY / 240.0)
     assert [thrower, mate, enemy] == pytest.approx([full, full / 4, full], abs=0.01)
 
 
@@ -187,7 +192,7 @@ def _centre_losses(
         lost = 1000.0 - np.asarray(env.batch.state["health"])[0]
         if (lost > 0.0).any():
             break
-    away = np.linalg.norm((np.asarray(env.batch.state["positions"])[0] - spot)[:, : 3 if kind == FRAG else 2], axis=-1)
+    away = np.linalg.norm(np.asarray(env.batch.state["positions"])[0] - spot + [0.0, 0.0, EYE_UP], axis=-1)
     return [float(lost[agent] / (1.0 - away[agent] / radius)) for agent in others]
 
 
@@ -205,9 +210,9 @@ def test_level_1_plays_the_factor_of_its_settings_also_where_every_area_is_a_res
 def test_level_1_burns_a_teammate_a_quarter_as_much() -> None:
     fire_stage = next(i for i, s in enumerate(LEVEL1) if s.stage.features.explosives.fire)
     env = Level1Env(_region_map(), _config(fire_stage), 3, explosive_tables=_region_tables())
-    # A molotov takes 18 health at its centre each time it burns, and its radius starts at 240 units.
+    # A molotov first takes 100 health at its centre, inside 240 units.
     mate, enemy = _centre_losses(env, 2, (3, 0), kind=FIRE, radius=240.0)
-    assert [mate, enemy] == pytest.approx([18.0 / 4, 18.0], rel=0.01)
+    assert [mate, enemy] == pytest.approx([100.0 / 4, 100.0], rel=0.01)
 
 
 @pytest.mark.parametrize("factor", [0.25, 0.5])

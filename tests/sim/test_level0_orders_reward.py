@@ -3,6 +3,7 @@ way."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 import jax
@@ -64,6 +65,10 @@ def test_seconds_on_the_ground_cost_nothing_and_are_still_reported() -> None:
     after = grenadeenv.throw(ep, aimed(ep, 0), replace(config, orders=True))
     assert float(before.dwell[0]) > 0.0
     assert float(after.dwell[0]) == float(before.dwell[0])
-    damage = max(1.0 - float(after.error[0]) / grenadeenv.SCORE_RADIUS, 0.0)
-    assert float(after.reward[0]) == pytest.approx(damage)
-    assert float(before.reward[0]) == pytest.approx(damage)
+    # The blast is on the ground, so the eye of the standing target is 68 units above its start.
+    ran = grenadeenv.RUN_SPEED * max(float(after.dwell[0]) - grenadeenv.REACTION_SECONDS, 0.0)
+    blast = grenadeenv.fly(ep, aimed(ep, 0), grenadeenv._meshes(config)).blast[0]
+    across = math.hypot(*(ep.target[0] - blast)[:2]) + ran
+    damage = max(1.0 - math.hypot(across, 68.0) / grenadeenv.SCORE_RADIUS, 0.0)
+    assert float(after.reward[0]) == pytest.approx(damage, abs=1e-4)
+    assert float(before.reward[0]) == pytest.approx(damage, abs=1e-4)

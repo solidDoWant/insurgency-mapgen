@@ -307,10 +307,16 @@ def test_explosives_switched_off_play_the_same_bytes_as_a_batch_without_them(bac
 
 
 def _frag_damage(damage: float) -> dict[str, dict[str, explosives.Fact]]:
-    """The stock facts with the frag's `detonatedamage` set to `damage`."""
+    """The stock facts with a frag that takes `damage` from a player standing on it: the distance goes to its eye."""
     facts = explosives.explosive_facts()
     frag = facts["grenade_m67"]
-    return {**facts, "grenade_m67": {**frag, "damage": replace(frag["damage"], value=damage)}}
+    return {
+        **facts,
+        "grenade_m67": {
+            **frag,
+            "damage": replace(frag["damage"], value=damage / (1.0 - (EYE_HEIGHT - 1.0) / frag["radius"].value)),
+        },
+    }
 
 
 def _health_after(backend: str, damage: float, frags: int, ticks: int) -> tuple[float, bool]:
@@ -325,13 +331,13 @@ def _health_after(backend: str, damage: float, frags: int, ticks: int) -> tuple[
 
 
 def test_a_blast_of_40_at_the_agent_leaves_it_alive_with_60_health(backend: str) -> None:
-    assert _health_after(backend, 40.0, 1, FRAG_FUSE + 2) == (60.0, True)
+    assert _health_after(backend, 40.0, 1, FRAG_FUSE + 2) == (pytest.approx(60.0, abs=1e-3), True)
 
 
 def test_blasts_add_up_and_an_agent_dies_when_its_health_reaches_0(backend: str) -> None:
-    # Two blasts of 50 take the defender's health to exactly 0; two of 49.5 leave it 1.
-    assert _health_after(backend, 50.0, 2, FRAG_FUSE + 3) == (0.0, False)
-    assert _health_after(backend, 49.5, 2, FRAG_FUSE + 3) == (1.0, True)
+    # Two blasts of just over 50 take the defender's health to exactly 0; two of 49.5 leave it 1.
+    assert _health_after(backend, 50.01, 2, FRAG_FUSE + 3) == (0.0, False)
+    assert _health_after(backend, 49.5, 2, FRAG_FUSE + 3) == (pytest.approx(1.0, abs=1e-3), True)
 
 
 def test_a_respawn_sets_the_health_back_to_full(backend: str) -> None:
@@ -340,7 +346,7 @@ def test_a_respawn_sets_the_health_back_to_full(backend: str) -> None:
     batch, _ = _batch(backend, sim, (1, 6), [{"frag": 1}, {}], commands, features=ALL_ON, facts=_frag_damage(40.0))
     for _ in range(FRAG_FUSE + 2):
         batch.step()
-    assert float(np.asarray(batch.health)[0, 1]) == 60.0
+    assert float(np.asarray(batch.health)[0, 1]) == pytest.approx(60.0, abs=1e-3)
     assert float(np.asarray(batch.health)[0, 0]) < 100.0, "the thrower is in the blast too"
     batch.place(np.array([[True, True]]), np.array([[1, 6]]))
     assert [float(v) for v in np.asarray(batch.health)[0]] == [100.0, 100.0]

@@ -1269,11 +1269,11 @@ rows:
     used_by: [level0]
     owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: w48.blast_damage
-    rule: "A blast does its damage times one minus distance over radius, to living agents in areas the blast table reaches."
-    source: model_choice
-    value: "m67: damage 160, radius 750 units. The linear falloff shape is the simulator's model. Two code comments disagree whether it is the engine's. A blast is decided per area, not per line. A teammate takes the factor of `friendly_fire.damage_factor`."
+    rule: "A blast does its damage times one minus distance over radius to each living player that its line reaches."
+    source: engine
+    value: "The distance goes from 1 unit above the explosion to the eye of the player's stance (static read of `CINSRules::RadiusDamage`). m67: damage 160, radius 750 units. One line goes to each eye. A wall that the line enters farther from the blast than the penetration radius stops all damage (m67 and rifle grenades 40, RPG-7 200, flash and fire 0). Not measured: how much damage is left behind a nearer wall. The simulator leaves all of it. Another player on the line takes a quarter off. The game takes off the share of the body's mass, or a quarter for a body without a physics object. A teammate takes the factor of `friendly_fire.damage_factor`. The walls are those of the hull field, as for sight. A world without a hull field has walls only between areas. Level 0's grenade stage scores a frag by the same rule on the mesh."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
-    engine_check: none
+    engine_check: tests/sim/test_friendly_damage.py::test_the_teammates_loss_agrees_with_the_loss_measured_in_the_game
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#4344"
@@ -1314,32 +1314,32 @@ rows:
     used_by: []
     owner: "#3916"
   - id: w50.flashbang
-    rule: "A flashbang blinds each living agent that sees the blast, by distance and angle. Its blast damages like a frag."
-    source: placeholder
-    value: "measured strength and duration. The fade is an assumption: a straight line from the strength to 0 over the duration. The viewer's yaw is a stand-in."
-    implemented_at: [mapgen.sim.flash.flash_strength]
-    engine_check: none
+    rule: "A flashbang blinds each living player that its line reaches, by distance and side of the view. It does no damage."
+    source: engine
+    value: "8.57 s times one minus distance over 3000 units, up to 1500 units. In front (below 60 degrees off the view) all of it, beside 0.75, behind (above 120 degrees) 0.6. A second flash adds the time that is left of the first and keeps the stronger strength. Its theater damage of 6 takes no health (`grenade_death.weapon_m84.teammate_damage` is 0). The shape of the fade is not known: a straight line from the strength to 0. It needs a capture of the screen of a client. The yaw of a viewer without a view of its own is a stand-in."
+    implemented_at: [mapgen.sim.explosive_use.flash_blinds]
+    engine_check: tests/sim/test_blast_cover.py::test_a_flash_blinds_as_measured_in_the_game
     parity_case: none
     used_by: [level1]
-    owner: "#4045: bodies #4057, walls #4058"
+    owner: "#4242"
   - id: w51.fire_area
-    rule: "A molotov or incendiary fire burns for its lifetime. Its radius grows to a full radius, and each tick takes damage times one minus distance over radius."
-    source: placeholder
-    value: "theater values and a measured linear rule. The height band of 64 units is an interim estimate. At most 4 fires per throw slot. A teammate takes the factor of `friendly_fire.damage_factor`."
-    implemented_at: [mapgen.sim.fire.fire_values]
-    engine_check: none
-    parity_case: none
-    used_by: [level1]
-    owner: "#4045: bodies #4057, walls #4058"
+    rule: "A fire grenade hits once when it goes off, and its fire then burns for its lifetime. Each hit takes damage times one minus distance over radius."
+    source: engine
+    value: "The first hit has damage 100 and radius 240 (theater). It is burn damage, so it suppresses nobody. The fire hits one period later for the first time, then each period (molotov 18 health each 0.44 s, AN-M14 76 each 0.38 s). Its radius grows to a full radius. Distance and cover are those of `w48.blast_damage`, as the game uses one function for both (static read of `CAOEGrenade::DoAreaDamage`), with a penetration radius of 0. At most 4 fires per throw slot. A teammate takes the factor of `friendly_fire.damage_factor`."
+    implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
+    engine_check: tests/sim/test_blast_cover.py::test_a_teammate_beside_a_fire_loses_what_the_game_took
+    parity_case: unguarded
+    used_by: [level1, level2]
+    owner: "#4241"
   - id: w52.burning_players
-    rule: "A fire hit adds a flame of 7 s to a player. Each flame takes 0.5 health per flame tick, also after leaving the fire. Going prone puts it out."
-    source: placeholder
-    value: "read from the plugin source. The flame tick of 0.5 s is not measured. A flame does full damage to a teammate: whether the game scales it is not measured."
-    implemented_at: [mapgen.sim.fire.FLAME_TICK_SECONDS]
+    rule: "A server plugin lets a player that a fire hurt go on burning, and spreads the flames to players near it."
+    source: not_modelled
+    value: "The rule is that of the plugin `gg2_burn`, not of the game. The simulator plays the game only, so no level plays it. The code stays behind `ExplosiveFeatures.player_burn`."
+    implemented_at: []
     engine_check: none
-    parity_case: none
-    used_by: [level1]
-    owner: "#4045: bodies #4057, walls #4058"
+    parity_case: not_modelled
+    used_by: []
+    owner: "#4036: later, with the server plugins"
   - id: explosives.fire_out
     rule: "Water and some grenades put out a fire."
     source: not_modelled
@@ -1397,7 +1397,7 @@ rows:
   - id: w57.suppression_from_blasts
     rule: "Explosions, flashbangs and passing rockets raise suppression. Suppression changes bot aim."
     source: measured
-    value: "a blast raises the suppression of each player it reaches by 100, with a hold time of 0. The theater's resistance does not apply (static read, `suppression.blast.*` in `static_reads`). A blast suppresses each agent that the area blast table reaches. A passing rocket adds none beyond its blast."
+    value: "a blast raises the suppression of each player it reaches by 100, with a hold time of 0. The theater's resistance does not apply (static read, `suppression.blast.*` in `static_reads`). A flashbang adds 100 times one minus distance over 1500 units, times 1 in front, 0.7 beside and 0.4 behind the player. The hit of a fire adds none. A blast or flash suppresses each player that its line reaches. A passing rocket adds none beyond its blast."
     implemented_at: [mapgen.sim.jaxsuppression.step]
     engine_check: tests/sim/test_blast_suppression.py::test_a_blast_has_no_hold_so_the_level_falls_at_once
     parity_case: none
@@ -1541,7 +1541,7 @@ rows:
   - id: armour.blasts
     rule: "Armour can change damage from a blast."
     source: measured
-    value: "no effect. The game reads the gear hit-group factor only on the bullet trace path (static read, `armour.applies_to_blasts`). Armour applies to bullets only. The simulator's blast damage ignores it, as in the game."
+    value: "no effect. The game does multiply blast damage by the `explosive_damage_frac` of each worn gear, but no gear of the theater sets that key, so it is 1. A theater that sets it would need the rule."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_blast_suppression.py::test_an_armoured_and_an_unarmoured_agent_take_the_same_blast_damage
     parity_case: unguarded

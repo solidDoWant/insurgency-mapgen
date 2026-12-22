@@ -38,11 +38,11 @@ Rules, for each command at its tick (ticks count from 1, as `JaxBatch` ticks do)
 * A smoke grenade makes a cloud of `smoke_radius`, centred on the point where it goes off. From the tick after
   it goes off, for `smoke_seconds`, two agents do not see each other when the line between their
   eyes passes through the cloud.
-* A flashbang is thrown like a frag, and its blast damages like one. It also blinds each living agent that the
-  blast's area sees (the ray matrix): `flash_blinds` gives the strength and duration from the measured curve
+* A flashbang is thrown like a frag, and it does no damage. It blinds and suppresses each living agent that its line
+  reaches (`mapgen.sim.jaxexplosives`): `flash_blinds` gives the strength and duration
   (`mapgen.sim.flash`), by the distance from the agent's eye and the angle off its view. The view is a stand-in
-  (`stand_in_yaw`): toward the nearest enemy the agent sees, else its last move. A flash stronger than an
-  agent's current one replaces it, and `blind_strength` gives the strength at a tick.
+  (`stand_in_yaw`): toward the nearest enemy the agent sees, else its last move. A second flash adds its time to
+  what is left of the first, and `blind_strength` gives the strength at a tick.
 
 Parameters the theater does not hold, each with its default and where it comes from:
 
@@ -69,7 +69,8 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosives import ExplosiveTables, Fact, explosive_facts
 from mapgen.sim.fire import FireValues, area_damage_facts
 from mapgen.sim.fire import fire_values as fire_values_of
-from mapgen.sim.flash import flash_peaks
+from mapgen.sim.flash import FLASH_RADIUS, facing_side, flash_peaks
+from mapgen.sim.jaxsuppression import FLASH_RISE, FLASH_SIDE_SHARES
 from mapgen.sim.launcher_flight import (
     fly,
     round_values,
@@ -119,6 +120,9 @@ class ExplosiveFeatures:
     # A thrown molotov (`grenade_molotov`) or incendiary (`grenade_anm14`) starts a burning area (`mapgen.sim.fire`);
     # JAX core only.
     fire: bool = False
+    # A player the fire hurts goes on burning, and sets others alight (`mapgen.sim.fire`). That is a rule of a server
+    # plugin and not of the game, so no level plays it. It needs `fire`.
+    player_burn: bool = False
     # Off: a thrown grenade goes off its fuse after the command's tick. On, the command is the press of the throw
     # and the fuse starts where the game starts it (`JaxExplosives` only): see `mapgen.sim.jaxexplosives`.
     fuse_timing: bool = False
@@ -255,24 +259,38 @@ def positions_to(xp: Any, positions: Any, point: Any) -> Any:
     return xp.arctan2(gap[:, 1], gap[:, 0])
 
 
-def flash_blinds(xp: Any, eyes: Any, yaw: Any, centre: Any, sees: Any, *, tick: Any, blind: Any) -> Any:
-    """The blind state (`blind_peak`, `blind_from`, `blind_ticks`, each A) after a flash at `centre` this tick.
-    `eyes` is A x 3, `yaw` A (radians) and `sees` A (whether the blast sees each agent). A flash that is stronger
-    now than an agent's current one replaces it."""
-    peak0, start0, length0 = blind
+def seen_from(xp: Any, eyes: Any, yaw: Any, centre: Any) -> tuple[Any, Any]:
+    """The distance from each eye (A x 3) to `centre`, and the angle (degrees) between the view (`yaw`, radians) and
+    `centre`. The angle is in the horizontal plane, as the view of an agent is a yaw."""
     line = centre[None, :] - eyes
-    distance = xp.sqrt((line**2).sum(-1))
-    # The angle is in the horizontal plane, as the view of an agent is a yaw.
     flat = xp.sqrt((line[:, :2] ** 2).sum(-1))
     cos = (line[:, 0] * xp.cos(yaw) + line[:, 1] * xp.sin(yaw)) / xp.maximum(flat, 1e-6)
     angle = xp.where(flat > 1e-6, xp.degrees(xp.arccos(xp.clip(cos, -1.0, 1.0))), 0.0)
+    return xp.sqrt((line**2).sum(-1)), angle
+
+
+def flash_rise(xp: Any, eyes: Any, yaw: Any, centre: Any, sees: Any) -> Any:
+    """A: the suppression a flash at `centre` adds to each player it `sees`: `FLASH_RISE`, less with the distance, times
+    the share of the side the player sees it from."""
+    distance, angle = seen_from(xp, eyes, yaw, centre)
+    share = xp.asarray(FLASH_SIDE_SHARES, xp.float32)[facing_side(xp, angle)]
+    return xp.where(sees, FLASH_RISE * xp.maximum(1.0 - distance / FLASH_RADIUS, 0.0) * share, 0.0)
+
+
+def flash_blinds(xp: Any, eyes: Any, yaw: Any, centre: Any, sees: Any, *, tick: Any, blind: Any) -> Any:
+    """The blind state (`blind_peak`, `blind_from`, `blind_ticks`, each A) after a flash at `centre` this tick.
+    `eyes` is A x 3, `yaw` A (radians) and `sees` A (whether the blast sees each agent). A flash on a blinded agent
+    lasts its own time plus what is left of the first, at the stronger of the two strengths."""
+    peak0, start0, length0 = blind
+    distance, angle = seen_from(xp, eyes, yaw, centre)
     peak, seconds = flash_peaks(xp, distance, angle, sees)
     length = xp.round(seconds / TICK).astype(xp.int32)
-    stronger = (length > 0) & (peak > blind_strength(xp, peak0, start0, length0, tick))
+    hit = length > 0
+    left = xp.maximum(start0 + length0 - tick, 0)
     return (
-        xp.where(stronger, peak, peak0).astype(xp.float32),
-        xp.where(stronger, tick, start0).astype(xp.int32),
-        xp.where(stronger, length, length0).astype(xp.int32),
+        xp.where(hit, xp.where(left > 0, xp.maximum(peak, peak0), peak), peak0).astype(xp.float32),
+        xp.where(hit, tick, start0).astype(xp.int32),
+        xp.where(hit, length + left, length0).astype(xp.int32),
     )
 
 
@@ -383,15 +401,26 @@ class ExplosiveSettings:
                 self.fire_values = {kind: fire_values[kind] for kind in FIRE_KINDS}
             else:
                 area = area_damage_facts()
-                self.fire_values = {kind: fire_values_of(area[definitions[kind]]) for kind in FIRE_KINDS}
+                self.fire_values = {
+                    kind: fire_values_of(area[definitions[kind]], known[definitions[kind]]) for kind in FIRE_KINDS
+                }
         # The engine's default of `Cookable` is 1, so a grenade whose theater leaves it unset is cookable.
         self.cookable = tuple(f["cookable"].value != 0 if "cookable" in f else True for f in fact)
         self.fuse = tuple(f["fuse"].value if "fuse" in f else 0.0 for f in fact)
         self.radius = tuple(f["radius"].value if "radius" in f else 0.0 for f in fact)
         self.damage = tuple(f["damage"].value if "damage" in f else 0.0 for f in fact)
+        # A wall nearer to a blast than this does not stop it.
+        self.penetration = tuple(f["penetration_radius"].value if "penetration_radius" in f else 0.0 for f in fact)
+        if self.features.fire:
+            burst = [self.fire_values[kind] for kind in FIRE_KINDS]
+            self.radius = (*self.radius[:FIRE], *(v.burst_radius for v in burst))
+            self.damage = (*self.damage[:FIRE], *(v.burst_damage for v in burst))
         wanted = {kind: self.radius[kind] for kind in (FRAG, LAUNCHER, FLASH)}
         if self.features.fire:
-            wanted |= {FIRE: self.fire_values["fire"].radius, INCENDIARY: self.fire_values["incendiary"].radius}
+            wanted |= {
+                kind: max(self.fire_values[name].radius, self.fire_values[name].burst_radius)
+                for kind, name in ((FIRE, "fire"), (INCENDIARY, "incendiary"))
+            }
         for kind, radius in wanted.items():
             if radius > 0 and radius not in tables.radii:
                 raise SimCoreError(f"the blast tables hold no radius {radius} for {self.kinds[kind]}")
@@ -486,10 +515,11 @@ class ExplosiveSettings:
 
     def blast_matrices(self, areas: int) -> np.ndarray[Any, np.dtype[np.bool_]]:
         """K x N x N: whether a blast of each kind's radius in area i reaches area j (none for smoke). A fire kind
-        uses its full-size radius, the farthest its fire burns."""
+        uses its full-size radius or that of its first hit, the farther one."""
         radii = list(self.radius)
         if self.features.fire:
-            radii[FIRE], radii[INCENDIARY] = (self.fire_values[k].radius for k in FIRE_KINDS)
+            values = (self.fire_values[k] for k in FIRE_KINDS)
+            radii[FIRE], radii[INCENDIARY] = (max(v.radius, v.burst_radius) for v in values)
         return np.stack(
             [
                 np.unpackbits(self.tables.blast[self.tables.radii.index(r)], axis=1, count=areas).astype(bool)

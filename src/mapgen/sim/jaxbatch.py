@@ -127,7 +127,7 @@ from mapgen.sim.jaxguns import (
 from mapgen.sim.jaxguns import (
     NONE as NO_RELOAD,
 )
-from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
+from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, PRONE_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.map import Movement, SimMap, crouch_only
 from mapgen.sim.movement import GAIT_SPEEDS
 from mapgen.sim.policy import (
@@ -1129,6 +1129,8 @@ class JaxBatch:
             return s["positions"] + s["eye_offset"]
         crouched = s["crouched"] if "crouched" in s else jnp.zeros(s["alive"].shape, jnp.bool_)
         height = jnp.where(crouched, jnp.float32(CROUCH_EYE_HEIGHT), jnp.float32(STAND_EYE_HEIGHT))
+        if "prone" in s:
+            height = jnp.where(s["prone"], jnp.float32(PRONE_EYE_HEIGHT), height)
         return jnp.concatenate([s["positions"][:, :2], (s["eye_z"] + height)[:, None]], axis=-1)
 
     def _lines_of_sight(self, s: State, tick: Any) -> Any:
@@ -2758,7 +2760,9 @@ class JaxEngagement:
                     jnp.where(alive, own["suppression_hold"], 0.0),
                     jnp.where(alive, gained, 0.0),
                     TICK,
-                    blast=alive & (struck > own["blast_seen"]),
+                    blast=jnp.where(alive & (struck > own["blast_seen"]), core["blast_rise"], 0.0)
+                    if "blast_rise" in core
+                    else None,
                 )
                 after["blast_seen"] = jnp.maximum(own["blast_seen"], struck)
                 core = {**core, "suppression": level}

@@ -20,7 +20,7 @@ from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import new_batch
 from tests.sim.test_explosive_use import _tables
 
-FIRE_ON = ExplosiveFeatures(frag=True, smoke=True, fire=True)
+FIRE_ON = ExplosiveFeatures(frag=True, smoke=True, fire=True, player_burn=True)
 # A fire 240 units wide that burns for half a second and takes 1 health a tick, so what the flames add is clear.
 SMALL = FireValues(radius=240.0, start_radius=240.0, spread_seconds=0.1, lifetime=0.5, tick_seconds=0.1, damage=1.0)
 # The flames: 7 s each, 0.5 health per flame every 0.5 s (the interim rate), spread every 1 s within 95 units.

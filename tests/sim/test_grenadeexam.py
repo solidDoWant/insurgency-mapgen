@@ -237,3 +237,26 @@ def test_damaged_saved_throws_are_built_again(tmp_path: Path) -> None:
     second, built = _throws(tmp_path, FLOOR, WALL)
     assert built == 1
     assert _bytes(second) == _bytes(first)
+
+
+def test_a_frag_behind_a_wall_does_not_reach_a_target_inside_its_radius() -> None:
+    ep = _episode(_config(FLOOR), OPEN, 0, 1)
+    ran = np.zeros(1)
+    # 150 units past the target's place, then with a wall 260 units high between the two.
+    blast = ep.target + np.array([[150.0, 0.0, -8.0]])
+    open_ground = grenadeenv.blast_share(ep, blast, ran, {0: _mesh(FLOOR)})
+    assert float(open_ground[0]) == np.float64(1.0 - np.hypot(150.0, 68.0) / 750.0)
+    far_wall = _box((440.0, -400.0, 0.0), (460.0, 400.0, 260.0))
+    assert float(grenadeenv.blast_share(ep, blast, ran, {0: _mesh(FLOOR, far_wall)})[0]) == 0.0
+    # The line enters this wall 30 units from the blast: inside the frag's penetration radius of 40.
+    near_wall = _box((500.0, -400.0, 0.0), (520.0, 400.0, 260.0))
+    assert float(grenadeenv.blast_share(ep, blast, ran, {0: _mesh(FLOOR, near_wall)})[0]) == float(open_ground[0])
+    low_wall = _box((440.0, -400.0, 0.0), (460.0, 400.0, 30.0))
+    assert float(grenadeenv.blast_share(ep, blast, ran, {0: _mesh(FLOOR, low_wall)})[0]) == float(open_ground[0])
+
+
+def test_a_smoke_scores_by_where_it_is_and_not_by_cover() -> None:
+    config = _config(FLOOR, WALL)
+    ep = _episode(config, OPEN, 0, 1, SMOKE)
+    out = grenadeenv.throw(ep, aimed(ep, 0), config)
+    assert float(out.reward[0]) == float(1.0 - out.error[0] / grenadeenv.SCORE_RADIUS)
