@@ -53,7 +53,7 @@ from mapgen.sim.cacheattack import cache_plan, cache_reach, resupply_areas
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
 from mapgen.sim.explosive_use import GONE_OFF, KINDS, LAUNCHER, PENDING, ExplosiveFeatures
-from mapgen.sim.explosives import ExplosiveTables, build_tables
+from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
@@ -101,7 +101,7 @@ from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS
 from mapgen.sim.level0order import ORDER_LATENCY
 from mapgen.sim.level1env import ARMOUR_FACTORS, carry_out_throw
 from mapgen.sim.loadout import ENGAGEMENT_CLASS
-from mapgen.sim.map import SimMap
+from mapgen.sim.map import SimMap, sim_cache_dir
 from mapgen.sim.ordercontract import (
     GOAL_HOLD,
     GOAL_KINDS,
@@ -127,6 +127,7 @@ from mapgen.sim.settings import EXAM_LOW_LIGHT, LOW_LIGHT, ROUND_SERVER, Darknes
 from mapgen.sim.sightings import KnownEnemies, SightingQueue
 from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
+from mapgen.sim.throwcache import saved_tables
 from mapgen.sim.utilityorder import ordered_item_went_off
 from mapgen.sim.walks import WalkGraph, walk_graph
 from mapgen.sim.weapon_stats import KIT_WIDTH
@@ -1021,7 +1022,7 @@ def _map_explosives(shared: _MapTables) -> ExplosiveTables:
         index = {a.id: i for i, a in enumerate(sim.areas)}
         zones = np.unique(np.asarray(shared.tables.zone))
         targets = np.asarray([index[int(a)] for a in zones if a >= 0], np.int64)
-        shared.explosives = build_tables(sim, sim.collision_mesh(), targets=targets)
+        shared.explosives = saved_tables(sim, sim.collision_mesh(), targets, sim_cache_dir())
     return shared.explosives
 
 

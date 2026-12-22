@@ -225,6 +225,7 @@ NO_RULE: Final = {
     "somerows": "runs a function for part of a batch, with the same result",
     "startup": "prints progress",
     "workload": "the speed bench",
+    "throwcache": "keeps built throw tables in a file, with the same result",
 }
 
 
