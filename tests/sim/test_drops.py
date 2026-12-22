@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import jax.numpy as jnp
@@ -196,7 +198,6 @@ def test_who_could_see_an_item_is_the_union_of_the_nav_and_the_rays_both_ways() 
     nav[0, 1] = rays[2, 1] = 1
     seen = could_see(np.packbits(nav, axis=1), np.packbits(rays, axis=1))
     assert seen.tolist() == [[True, True, False], [True, True, True], [False, True, True]]
-    assert ITEM_SECONDS == 45.0
 
 
 def test_drops_are_off_by_default_and_the_default_run_keeps_its_bytes() -> None:
@@ -334,6 +335,15 @@ def test_the_nearer_of_two_items_on_the_view_line_is_taken() -> None:
 def test_items_on_the_same_line_at_equal_distance_go_by_slot() -> None:
     same = (-10.0, 0.0, 0.0)
     assert _two_items_on_one_line(same, same, same) == (True, False)
+
+
+def test_the_life_and_the_number_of_the_items_and_the_grenades_of_a_death_are_the_games() -> None:
+    golden = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
+    reads = {r["name"]: r["expected"] for r in golden["static_reads"]}
+    assert reads["item.seconds_until_removed_unseen"] == ITEM_SECONDS
+    assert reads["item.most_in_the_world"] == ITEM_LIMIT == no_items().kind.shape[0]
+    items, _ = _drop_one()
+    assert int(items.count.sum()) == reads["item.grenades_of_a_kind_left_by_a_death"]
 
 
 def test_a_dying_agent_drops_one_item_per_grenade_kind_held_with_its_kind() -> None:
