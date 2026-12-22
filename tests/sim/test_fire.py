@@ -13,7 +13,7 @@ import pytest
 from mapgen.sim import explosives
 from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import NEAREST_ENEMY, ExplosiveCommand, ExplosiveFeatures
+from mapgen.sim.explosive_use import KINDS, NEAREST_ENEMY, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.fire import AREA_DAMAGE_KEYS, SOURCES, FireValues, area_damage_facts, fire_values
 from mapgen.sim.grenadeenv import BLAST_RISE, REST_HEIGHT
 from mapgen.sim.jaxmotor import PRONE_EYE_HEIGHT
@@ -110,7 +110,7 @@ def test_a_fire_command_does_nothing_with_the_switch_off() -> None:
         )
     batch, hook = _batch("jax", corridor_map(), (1, 6), [{"frag": 1}, {}], [command], features=ALL_ON)
     assert "fire_start" not in batch.state
-    assert np.asarray(batch.hook_state[batch.hooks.index(hook)]["count"]).shape[-1] == 4
+    assert np.asarray(batch.hook_state[batch.hooks.index(hook)]["count"]).shape[-1] == len(KINDS)
 
 
 def test_the_switch_changes_nothing_for_a_round_that_throws_no_fire() -> None:
