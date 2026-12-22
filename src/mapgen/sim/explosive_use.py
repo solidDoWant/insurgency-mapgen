@@ -40,8 +40,9 @@ Rules, for each command at its tick (ticks count from 1, as `JaxBatch` ticks do)
   eyes passes through the cloud.
 * A flashbang is thrown like a frag, and it does no damage. It blinds and suppresses each living agent that its line
   reaches (`mapgen.sim.jaxexplosives`): `flash_blinds` gives the strength and duration
-  (`mapgen.sim.flash`), by the distance from the agent's eye and the angle off its view. The view is a stand-in
-  (`stand_in_yaw`): toward the nearest enemy the agent sees, else its last move. A second flash adds its time to
+  (`mapgen.sim.flash`), by the distance from the agent's eye and the angle off its view. The view is the one
+  the agent's motor turns (`driven_yaw`). An agent without a motor has a stand-in (`stand_in_yaw`): toward the
+  nearest enemy it sees, else its last move. A second flash adds its time to
   what is left of the first, and `blind_strength` gives the strength at a tick.
 
 Parameters the theater does not hold, each with its default and where it comes from:
@@ -216,6 +217,14 @@ def stand_in_yaw(xp: Any, yaw: Any, last: Any, positions: Any, sight: Any) -> An
     nearest = xp.argmin(far, axis=1)
     to_enemy = xp.take_along_axis(gap, nearest[:, None, None], axis=1)[:, 0]
     return xp.where(sight.any(axis=1), xp.arctan2(to_enemy[:, 1], to_enemy[:, 0]), yaw)
+
+
+def driven_yaw(xp: Any, view: Any, stand_in: Any) -> Any:
+    """The yaw (radians, A) each agent looks along: the view its motor turns (`view`, A x 2 in degrees, NaN for an
+    agent no motor drives), else `stand_in` (A). `view` is None in a world without a motor."""
+    if view is None:
+        return stand_in
+    return xp.where(xp.isfinite(view[:, 0]), xp.radians(view[:, 0]), stand_in)
 
 
 def turned_view(

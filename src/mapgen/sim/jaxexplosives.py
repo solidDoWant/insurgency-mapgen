@@ -49,6 +49,7 @@ from mapgen.sim.explosive_use import (
     WAITING,
     ExplosiveSettings,
     defer_launches,
+    driven_yaw,
     flash_blinds,
     flash_rise,
     remembered_view_point,
@@ -590,6 +591,7 @@ class JaxExplosives(ExplosiveSettings):
                 )
             else:
                 yaw = stand_in_yaw(jnp, core["view_yaw"], core["view_from"], positions, sight)
+            yaw = driven_yaw(jnp, core.get("view"), yaw)
             blind = (core["blind_peak"], core["blind_from"], core["blind_ticks"])
         timing = self.features.fuse_timing
         local, release = own.get("local"), own.get("release")
