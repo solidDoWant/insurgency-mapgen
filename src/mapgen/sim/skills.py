@@ -2,14 +2,14 @@
 its level-0 intents (`mapgen.sim.motor`) out, on every decision step.
 
 Follow a route. The bot waits until its departure time, then walks the route's waypoints. Once it has
-seen an enemy for `reaction` seconds it fires, and either keeps walking (chance `aggression`) or stops
+seen an enemy for `reaction` seconds it either keeps walking (chance `aggression`) or stops
 where it is and crouches until no enemy has been in view for `calm_seconds`. On the objective's nav
 areas it stays and captures.
 
 Hold an area or move to one. The bot walks there; on a hold it crouches while an enemy is in view.
 
-Every bot aims at its nearest visible enemy (ties to the lower id) and, except on a route, fires while it
-sees one.
+Every bot aims at its nearest visible enemy (ties to the lower id) and orders fire while it sees one. The
+engagement model holds back the first shot for its reaction time.
 """
 
 from __future__ import annotations
@@ -69,14 +69,16 @@ class FollowRouteSkill:
         if st.stopped and o.time - st.last_seen >= p.calm_seconds:
             st.stopped = False
         aim = _nearest(o)
+        # The engagement model alone times the first shot, as for the defenders; an order that waits for `reaction` too
+        # comes one decision late.
         if st.stopped:
-            return Intent(move_to=o.nav_area, crouch=True, aim_at=aim, fire=engaged)
+            return Intent(move_to=o.nav_area, crouch=True, aim_at=aim, fire=bool(o.enemies))
         points = goal.waypoints
         if o.time < goal.depart_at or not points:
-            return Intent(move_to=o.nav_area, aim_at=aim, fire=engaged)
+            return Intent(move_to=o.nav_area, aim_at=aim, fire=bool(o.enemies))
         while st.pointer < len(points) - 1 and o.nav_area == points[st.pointer]:
             st.pointer += 1
-        return Intent(move_to=points[st.pointer], aim_at=aim, fire=engaged)
+        return Intent(move_to=points[st.pointer], aim_at=aim, fire=bool(o.enemies))
 
 
 def go_to(o: Observation, goal: Goal | None) -> Intent:
@@ -130,7 +132,7 @@ class BatchFollowRouteSkill:
         if rng.random() >= self.params.aggression:
             self.stopped[r, i] = True
 
-    def intents(self, step: TeamStep, live: Bools, engaged: Bools, orders: RouteOrders) -> TeamIntents:
+    def intents(self, step: TeamStep, live: Bools, orders: RouteOrders) -> TeamIntents:
         now = step.time
         self.stopped &= ~(self.stopped & (now - self.last_seen >= self.params.calm_seconds))
         table, lengths = orders.waypoints, orders.lengths
@@ -145,7 +147,7 @@ class BatchFollowRouteSkill:
             move_to=np.where(walking, current, step.nav_area),
             crouch=live & self.stopped,
             aim_at=nearest_enemy(step),
-            fire=engaged & live,
+            fire=step.enemies.any(axis=2) & live,
         )
 
 
