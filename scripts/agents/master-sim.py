@@ -198,14 +198,17 @@ class Tick:
 
     def add_range(self, result, line):
         """Notes which merges can have broken the newest failures: `base` is the newest older result in which these
-        files (`new`) did not fail, and `merges` are the commits after it. A file that was red before is not among
-        them, so an old failure never blames a new merge."""
+        files (`new`) did not fail, and `merges` are the commits after it. A file that failed in the full result
+        before this one is not among them, so an old failure never blames a new merge."""
         below = line[line.index(result["commit"]) + 1 :]
         bases = {}
         for name in by_state(result, "failed"):
             for i, sha in enumerate(below):
                 older = self.full(sha)
-                if older and older["files"].get(name, {}).get("state") in ("passed", "proved", "flaky"):
+                state = older["files"].get(name, {}).get("state") if older else None
+                if state == "failed":
+                    break
+                if state in ("passed", "proved", "flaky"):
                     bases[name] = i
                     break
         if not bases:

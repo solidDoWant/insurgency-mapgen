@@ -211,6 +211,18 @@ class Steps(unittest.TestCase):
         copy = json.loads((self.folder / "results" / f"{C}.json").read_text())
         self.assertEqual((copy["new"], copy["base"], copy.get("culprit")), ([], None, None))
 
+    def test_a_file_that_is_still_red_is_not_searched_again(self):
+        self.line = [D, C, B, A]
+        self.results = [
+            result(D, "failure", x=failed("x")),
+            result(B, "failure", x=failed("x")),
+            result(A, x="passed"),
+        ]
+        self.step()
+        self.assertEqual(self.started, [])
+        copy = json.loads((self.folder / "results" / f"{D}.json").read_text())
+        self.assertEqual((copy["new"], copy["base"], copy["merges"]), ([], None, []))
+
     def test_a_search_without_results_ends(self):
         self.line = [A]
         self.results = [result(A, x="passed")]

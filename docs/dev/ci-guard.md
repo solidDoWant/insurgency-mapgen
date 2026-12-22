@@ -107,7 +107,7 @@ Only the newest commit gets a run, so many commits have no status. The result of
 
 A red result can cover several merges. The step then searches the one that broke the newly failed files:
 
-1. It takes the newest older result in which these files passed. A file that was red before is left out, so an old failure never blames a new merge.
+1. It takes the newest older result in which these files passed. A file that already failed in the full result before this one is left out, so an old failure never blames a new merge.
 2. It runs up to 3 of the files on a commit half way, and goes on in the half with the change. No other run starts meanwhile.
 3. If a commit gives no result after 3 attempts, the search ends without an answer.
 
