@@ -11,7 +11,7 @@ import unittest
 SCRIPT = pathlib.Path(__file__).resolve().parent / "prepare.sh"
 PYTHON = shutil.which("python3") or "/usr/bin/python3"
 
-# `uv sync` makes a venv whose python does nothing (FAKE_UV_FAIL=1: it fails); `python3 -m tests.ci.select_tests --plan`
+# `uv sync` makes a venv whose python only logs its calls to compiles.log (FAKE_UV_FAIL=1: it fails); `python3 -m tests.ci.select_tests --plan`
 # writes FAKE_PLAN ("stage=file stage= ...") into the plan folder (FAKE_PLAN_FAIL=1: it fails); `--empty-stages` prints
 # FAKE_EMPTY (the stages whose files are all paused); any other python3 call is the real one.
 FAKE_UV = """\
@@ -20,7 +20,7 @@ case "$1" in
   sync)
     [ -z "$FAKE_UV_FAIL" ] || exit 1
     mkdir -p "$UV_PROJECT_ENVIRONMENT/bin" "$UV_PROJECT_ENVIRONMENT/lib"
-    printf '#!/bin/sh\\nexit 0\\n' >"$UV_PROJECT_ENVIRONMENT/bin/python"
+    printf '#!/bin/sh\\necho "$*" >>"%s"\\n' "$FAKE_COMPILES" >"$UV_PROJECT_ENVIRONMENT/bin/python"
     chmod +x "$UV_PROJECT_ENVIRONMENT/bin/python" ;;
 esac
 """
@@ -44,13 +44,19 @@ def run(
     event: str, **fakes: str
 ) -> tuple[subprocess.CompletedProcess[str], pathlib.Path, tempfile.TemporaryDirectory[str]]:
     tmp = tempfile.TemporaryDirectory()
-    root = pathlib.Path(tmp.name)
+    result, shared = run_in(pathlib.Path(tmp.name), event, **fakes)
+    return result, shared, tmp
+
+
+def run_in(root: pathlib.Path, event: str, **fakes: str) -> tuple[subprocess.CompletedProcess[str], pathlib.Path]:
     bin_dir = root / "bin"
-    bin_dir.mkdir()
+    bin_dir.mkdir(exist_ok=True)
     for name, body in (("uv", FAKE_UV), ("python3", FAKE_PYTHON)):
         (bin_dir / name).write_text(f"#!/bin/sh\n{body}")
         (bin_dir / name).chmod(0o755)
+    # Each run gets an empty shared folder; the cache stays, as the golden cache does.
     shared = root / "shared"
+    shutil.rmtree(shared, ignore_errors=True)
     shared.mkdir()
     env = {
         **os.environ,
@@ -58,6 +64,7 @@ def run(
         "CI_SHARED_DIR": str(shared),
         "CI_EVENT": event,
         "FAKE_CACHE": str(root / "cache"),
+        "FAKE_COMPILES": str(root / "compiles.log"),
         "FAKE_PLAN": "unit=tests/ci scripts= sim=tests/sim/test_a.py sim-2= solve=",
         "FAKE_UV_FAIL": "",
         "FAKE_PLAN_FAIL": "",
@@ -65,7 +72,7 @@ def run(
         **fakes,
     }
     result = subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
-    return result, shared, tmp
+    return result, shared
 
 
 class Prepare(unittest.TestCase):
@@ -118,6 +125,40 @@ class Prepare(unittest.TestCase):
             self.assertFalse((shared / "venv").exists())
             self.assertFalse((shared / "venv.ready").exists())
             self.assertTrue((shared / "skip").is_file())
+
+    def test_a_second_run_uses_the_kept_environment_and_compiles_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for _ in range(2):
+                result, shared = run_in(root, "push")
+                self.assertTrue((shared / "venv.ready").is_file(), result.stderr)
+                self.assertTrue((shared / "venv" / "bin" / "python").is_file())
+            self.assertIn("using the kept environment", result.stdout)
+            self.assertEqual(len((root / "compiles.log").read_text().splitlines()), 1)
+
+    def test_an_environment_of_another_lock_file_or_a_half_built_one_is_replaced(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            run_in(root, "push")
+            (kept,) = (root / "cache" / "run-venvs").iterdir()
+            other = kept.with_name("0" * 16)
+            (other / "lib").mkdir(parents=True)
+            (kept / "compiled").unlink()
+            (kept / "left-over").touch()
+            result, shared = run_in(root, "push")
+            self.assertTrue((shared / "venv.ready").is_file(), result.stderr)
+            self.assertEqual([kept], list(kept.parent.iterdir()))
+            self.assertFalse((kept / "left-over").exists())
+            self.assertTrue((kept / "compiled").is_file())
+
+    def test_a_kept_environment_that_no_longer_syncs_is_dropped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            run_in(root, "push")
+            result, shared = run_in(root, "push", FAKE_UV_FAIL="1")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((shared / "venv.ready").exists())
+            self.assertFalse((root / "cache" / "run-venvs").exists())
 
 
 if __name__ == "__main__":

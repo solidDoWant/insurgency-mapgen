@@ -2,9 +2,9 @@
 # The CI run's prepare command (ci.yaml `prepare`). ci-tools runs it once, before any stage starts, with
 # CI_SHARED_DIR writable; every stage then sees that folder read-only. It does, once, two things every
 # stage used to do for itself:
-#   - The Python environment: `$CI_SHARED_DIR/venv`, synced from uv.lock with its bytecode compiled
-#     (the stages cannot write it), then `$CI_SHARED_DIR/venv.ready`. The Makefile uses it when that file
-#     is there, and never syncs (UV_NO_SYNC).
+#   - The Python environment, synced from uv.lock with its bytecode compiled, kept on the cache volume from
+#     run to run. `$CI_SHARED_DIR/venv` links to it, then `$CI_SHARED_DIR/venv.ready` says it is usable. The
+#     Makefile uses it when that file is there, and never syncs (UV_NO_SYNC). No stage may change it.
 #   - On a pull request, the fast lane's plan: every stage's test files (tests/ci/select_tests.py --plan)
 #     in `$CI_SHARED_DIR/plan/<stage>`, which scripts/ci/fast-lane.sh reads, and a `skip` line for each
 #     stage that has nothing to run, so ci-tools starts no container for it.
@@ -21,18 +21,33 @@ shared=${CI_SHARED_DIR:?CI_SHARED_DIR must name the shared folder of the run}
 cd "$(dirname "$0")/../.." || exit 0
 
 environment() {
-  local venv="$shared/venv"
-  if ! UV_PROJECT_ENVIRONMENT=$venv UV_LINK_MODE=symlink ./scripts/ci/timed.sh "uv sync (shared venv)" ./scripts/ci/uv-sync.sh; then
+  local venv="$shared/venv" all kept key
+  # The environment stays on the cache volume, beside uv's cache, so the golden cache of the last good
+  # master run carries it. The key holds what its compiled files depend on besides uv's own checks.
+  all="$(uv cache dir)/run-venvs"
+  key=$( { cat uv.lock; readlink -f "$(command -v python3)"; } | sha256sum | cut -c1-16)
+  kept="$all/$key"
+  if [ -f "$kept/compiled" ]; then
+    echo "prepare: using the kept environment $kept"
+  else
+    echo "prepare: no kept environment for this uv.lock and Python; building $kept"
+    rm -rf "$all"
+  fi
+  # Always sync: it installs this repository's own packages, and does nothing for what is already there.
+  if ! UV_PROJECT_ENVIRONMENT=$kept UV_LINK_MODE=hardlink ./scripts/ci/timed.sh "uv sync (shared venv)" ./scripts/ci/uv-sync.sh; then
     echo "prepare: the shared environment did not build; each stage syncs its own" >&2
-    rm -rf "$venv" "$venv.uv-tmp"
+    rm -rf "$all"
     return 0
   fi
-  # uv compiles only the files it copies, and a symlinked venv has none; Python would otherwise compile
-  # every module again in each process, since it cannot write the read-only venv. Some packages ship
-  # files that are not valid Python 3 (test data), so compileall's status is not the build's.
-  # shellcheck disable=SC2016 # the inner shell expands $1 and $2
-  ./scripts/ci/timed.sh "compile bytecode (shared venv)" sh -c '"$1" -m compileall -q -j 0 "$2" >/dev/null 2>&1 || true' sh "$venv/bin/python" "$venv/lib"
-  rm -rf "$venv.uv-tmp"
+  rm -rf "$kept.uv-tmp"
+  if [ ! -f "$kept/compiled" ]; then
+    # uv does not compile what it links. Python would otherwise compile every module again in each run.
+    # Some packages ship files that are not valid Python 3 (test data), so compileall's status is not the build's.
+    # shellcheck disable=SC2016 # the inner shell expands $1 and $2
+    ./scripts/ci/timed.sh "compile bytecode (shared venv)" sh -c '"$1" -m compileall -q -j 0 "$2" >/dev/null 2>&1 || true' sh "$kept/bin/python" "$kept/lib"
+    touch "$kept/compiled"
+  fi
+  ln -s "$kept" "$venv"
   touch "$shared/venv.ready"
 }
 
