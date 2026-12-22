@@ -1742,8 +1742,23 @@ class BuildActivities:
             magazine.check_theater(
                 [record.name for record in sections["weapons"]], [record.name for record in sections["weapon_upgrades"]]
             )
+        reload_press = None
+        if request.measure_steps:
+            reload_press = ec.ReloadPressWork(
+                tuple(request.measure_steps), tuple(request.measure_grenades), tuple(request.measure_weapons)
+            )
+            if found is None:
+                raise ec.EngineCheckError("the measure steps need the server's theater, and the server has none")
+            reload_press.check_theater([record.name for record in th.records(found)["weapons"]])
         lanes = ec.plan(
-            request.weapons, slots, work, magazine, request.light_rounds, cache=request.cache, burst=request.burst
+            request.weapons,
+            slots,
+            work,
+            magazine,
+            request.light_rounds,
+            cache=request.cache,
+            burst=request.burst,
+            reload_press=reload_press,
         )
         nav = self._engine_nav(request.map_name, folder) if any(run.bots for lane in lanes for run in lane) else None
         return lanes, found, nav

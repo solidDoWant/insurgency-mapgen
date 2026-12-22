@@ -554,6 +554,9 @@ ENGINE_CHECK_OPTION_KEYS: Final = frozenset(
         "light_rounds",
         "cache",
         "burst",
+        "measure_steps",
+        "measure_grenades",
+        "measure_weapons",
     }
 )
 
@@ -588,6 +591,11 @@ class EngineCheckInput:
     cache: bool = False
     # Add the burst run (``mapgen.build.engine_check.plan``).
     burst: bool = False
+    # Add the sprint-throw and underbarrel runs (``mapgen.build.engine_check.ReloadPressWork``): the steps,
+    # the throwables of the one and the rifles of the other; no step, no run.
+    measure_steps: list[str] = field(default_factory=list)
+    measure_grenades: list[str] = field(default_factory=list)
+    measure_weapons: list[str] = field(default_factory=list)
     # The ``options.json`` keys the upload set, and the builder image tag of the gateway that took it. A worker
     # refuses a key it does not know; the workflow fails the build when the worker's tag differs.
     option_keys: list[str] = field(default_factory=list)
