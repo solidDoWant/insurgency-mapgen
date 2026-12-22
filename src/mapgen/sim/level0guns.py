@@ -133,7 +133,6 @@ def launcher_recoil(table: Any, row: str) -> Any:
         lateral=jnp.zeros_like(table.lateral),
         aim_punch=jnp.zeros_like(table.aim_punch),
         spread=jnp.float32(launcher_values(row)["spread_angle"]),
-        by_weight=None,
     )
 
 

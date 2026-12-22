@@ -681,6 +681,80 @@ def climb_level1(ticks: int = CLIMB_TICKS) -> float:
     return (float(np.asarray(env.batch.state["view"])[0, 0, 1]) - start) / max(fired, 1)
 
 
+STANCE_TICKS = 30
+KICK_EPISODES = 8
+
+
+def _in_stance(stance: str) -> Any:
+    """The level 0 policy that holds the trigger and a stance and asks for no turn."""
+
+    def policy(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+        intents, carry = _hold_trigger(params, carry, own, order)
+        return intents._replace(crouch=jnp.bool_(stance == "crouch"), prone=jnp.bool_(stance == "prone")), carry
+
+    return policy
+
+
+@functools.cache
+def _kicks_level0(stance: str) -> np.ndarray:
+    """How far the view of a level 0 learner that holds the trigger in `stance` climbs in each step (steps x episodes,
+    degrees). An episode that has ended climbs no more."""
+    config = level0env.Level0Config(
+        batch=KICK_EPISODES,
+        episode_seconds=STANCE_TICKS * TICK + 2.0,
+        knob_ranges=GUN_NO_ERROR,
+        guns="aim",
+        weapon=attacker_weapons(1)[0],
+        crouch=True,
+        orders=True,
+        map_seeds=1,
+    )
+    state, _ = level0env.reset(jax.random.key(3), config)
+    assert state.order is not None
+    order = state.order._replace(
+        crouch=jnp.full(KICK_EPISODES, stance == "crouch"),
+        prone=jnp.full(KICK_EPISODES, stance == "prone"),
+        fire=jnp.ones(KICK_EPISODES, jnp.bool_),
+        move_to=jnp.full(KICK_EPISODES, -1, jnp.int32),
+        has_move_point=jnp.zeros(KICK_EPISODES, jnp.bool_),
+        aim_at=jnp.full(KICK_EPISODES, -1, jnp.int32),
+        has_aim_point=jnp.zeros(KICK_EPISODES, jnp.bool_),
+    )
+    stepper = jax.jit(level0env.step)
+    pitches = []
+    hold = idle_intents(KICK_EPISODES)._replace(fire=jnp.ones(KICK_EPISODES, jnp.bool_))
+    for _ in range(STANCE_TICKS):
+        state = stepper(state._replace(order=order), hold).state
+        pitches.append(np.asarray(state.motors.pitch)[:, 0])
+    return np.diff(np.stack(pitches), axis=0)
+
+
+@functools.cache
+def _kicks_level1(stance: str) -> np.ndarray:
+    """`_kicks_level0` of level 1's learner in its default world."""
+    source = yard(sees=True)
+    env = level1_env(source, FLOOR_START, _in_stance(stance))
+    stay = move_to_area(env, nearest_area(source, FLOOR_START))
+    pitches = []
+    for _ in range(STANCE_TICKS):
+        health = np.asarray(env.batch.state["health"]).copy()
+        health[:, 1] = UNKILLABLE
+        env.batch.state["health"] = health
+        env.step(stay)
+        pitches.append(float(np.asarray(env.batch.state["view"])[0, 0, 1]))
+    return np.diff(pitches)
+
+
+def kick_share(level: str, stance: str) -> float:
+    """The kick of a round fired in `stance`, as a share of the same round's standing. Both runs have the same random
+    key, so a step in which both fire has the same draws."""
+    kicks = {"level0": _kicks_level0, "level1": _kicks_level1}[level]
+    standing, other = kicks("stand")[STANCE_TICKS // 2 :], kicks(stance)[STANCE_TICKS // 2 :]
+    both = (standing > 0.0) & (other > 0.0)
+    assert both.sum() >= 5
+    return float(np.median(other[both] / standing[both]))
+
+
 # Pairs of standing points (viewer, target) on the plain yard: the plateau's edge looking across the yard, the
 # plateau's back looking down at the foot of its cliff (the plateau hides it), and across open ground.
 SIGHT_PAIRS: tuple[tuple[Point, Point], ...] = (

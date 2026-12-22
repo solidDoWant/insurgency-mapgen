@@ -52,8 +52,6 @@ def test_a_launcher_mix_with_the_loadout_and_the_weapon_draw_loads_and_steps() -
 
 def test_the_mix_still_refuses_what_it_has_no_rows_for() -> None:
     with pytest.raises(Level0EnvError):
-        _config(recoil_by_weight=True)
-    with pytest.raises(Level0EnvError):
         Level0Config(guns="full", launcher_mix=ROWS, launcher_share=0.5, target_health=True)
 
 

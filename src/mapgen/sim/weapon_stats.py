@@ -140,7 +140,7 @@ _WEAPON_KEYS: Final = (
     "recoil/recoil_lateral_range",
     "recoil/recoil_aim_punch",
     *level0recoil.NUMBER_DEFAULTS,
-    "recoil/recoilcrouchfracbyweight/",
+    *level0recoil.CURVES_BY_WEIGHT,
     # The playback rates of the weapon's model sequences (`mapgen.sim.weapon_timings`).
     *RATE_KEYS,
 )
@@ -985,8 +985,8 @@ def kit_fingerprint(doc: Mapping[str, Any]) -> str:
 
 
 # The kit-value keys that the stat table holds for a weapon: its rows replace them in the kit document. Other keys
-# of a kit row (``ballistics/maxrange``, the base, move, stand and max recoil curves) stay as the stock report gave
-# them, because the table does not read them.
+# of a kit row (``ballistics/maxrange``, the recoil curves of the sights, the lean and low stamina) stay as the stock
+# report gave them, because the table does not read them.
 _KIT_TABLE_KEYS: Final = (
     "ammo_clip/ammo_type",
     "ammo_clip/clip_max_rounds",
@@ -997,7 +997,7 @@ _KIT_TABLE_KEYS: Final = (
     "recoil/recoil_aim_punch",
     *level0recoil.NUMBER_DEFAULTS,
 )
-_KIT_TABLE_PREFIXES: Final = ("recoil/recoilcrouchfracbyweight/",)
+_KIT_TABLE_PREFIXES: Final = level0recoil.CURVES_BY_WEIGHT
 
 
 def _plain(value: Any) -> Any:

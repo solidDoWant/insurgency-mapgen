@@ -11,9 +11,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level0draw, level0weapons
+from mapgen.sim import level0draw, level0weapons, weapon_stats
 from mapgen.sim import level0recoil as lr
 from mapgen.sim.guns import Gun
+from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0env import Level0Config, reset, scripted_policy, step
 
 KEY = jax.random.key(0)
@@ -294,8 +295,16 @@ def test_the_table_of_a_weapon_takes_the_time_between_rounds_from_its_cycle() ->
     assert float(after.played) == pytest.approx(0.1 - 5 / 64)
 
 
-def _factors(base: float = 1.0, move: float = 1.5, stand: float = 1.0, crouch: float = 0.75, cap: float = 2.0) -> Any:
-    return lr.WeightFactors(base=F(base), move=F(move), stand=F(stand), crouch=F(crouch), cap=F(cap))
+def _factors(
+    *,
+    base: float = 1.0,
+    move: float = 1.5,
+    stand: float = 1.0,
+    crouch: float = 0.75,
+    prone: float = 0.4,
+    cap: float = 2.0,
+) -> Any:
+    return lr.WeightFactors(base=F(base), move=F(move), stand=F(stand), crouch=F(crouch), prone=F(prone), cap=F(cap))
 
 
 @pytest.mark.parametrize(
@@ -311,6 +320,22 @@ def _factors(base: float = 1.0, move: float = 1.5, stand: float = 1.0, crouch: f
 )
 def test_the_recoil_scale_follows_speed_and_stance(crouched: bool, speed: float, expected: float) -> None:
     assert float(lr.recoil_scale(_factors(), crouched, speed)) == pytest.approx(expected)
+
+
+def test_the_prone_curve_counts_whatever_the_crouch_says() -> None:
+    for crouched in (False, True):
+        assert float(lr.recoil_scale(_factors(), crouched, 0.0, prone=True)) == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize("level", ["level0", "level1"])
+@pytest.mark.parametrize("stance", ["crouch", "prone"])
+def test_a_burst_kicks_by_the_theaters_stance_value_in_each_levels_default_config(level: str, stance: str) -> None:
+    from tests.sim import parity_world  # noqa: PLC0415
+
+    values = weapon_stats.load()["weapons"][attacker_weapons(1)[0]]["values"]
+    points = {s: values[f"recoil/recoil{s}fracbyweight/0"] for s in ("stand", stance)}
+    assert points["stand"] != points[stance]
+    assert parity_world.kick_share(level, stance) == pytest.approx(points[stance] / points["stand"], abs=1e-3)
 
 
 def test_the_recoil_scale_is_capped_by_the_max_curve_and_starts_from_the_base_curve() -> None:
@@ -344,7 +369,6 @@ def test_a_curve_is_linear_between_points_flat_past_the_ends_and_one_when_unset(
 
 
 def test_the_table_reads_the_stock_recoil_curves_at_the_carried_weight() -> None:
-    assert lr.table_of("weapon_m4a1").by_weight is None
     factors = lr.table_of("weapon_m4a1", weight=350.0).by_weight
     assert factors is not None
     # Stock m4a1: move 1.6 at 60 and 1.4 at 640, base 1.01 and 0.97, crouch 0.75, stand 1, max 2.
@@ -377,19 +401,20 @@ def test_a_still_crouched_stock_bot_hits_far_more_than_a_moving_one_with_the_cur
     still = _burst_hits(table, crouched=True, speed=0.0, half_height=half)
     moving = _burst_hits(table, crouched=False, speed=200.0, half_height=half)
     assert still > 1.5 * moving  # 110 and 54 of 200 rounds
-    plain = lr.table_of("weapon_m4a1")
+    plain = table._replace(by_weight=None)
     assert _burst_hits(plain, True, 0.0, half) == _burst_hits(plain, False, 200.0, half)
 
 
-def test_the_level0_switch_gives_the_table_the_curves_at_the_kit_weight() -> None:
-    off, _ = reset(jax.random.key(3), CONFIG)
-    assert off.recoil_table.by_weight is None
-    on, _ = reset(jax.random.key(3), replace(CONFIG, recoil_by_weight=True))
+def test_level0_plays_the_curves_at_the_kit_weight() -> None:
+    state, _ = reset(jax.random.key(3), CONFIG)
     # The m4a1 is the demolitions class's primary, a kit of 387 (light armour 64, carrier 128, knife 1, M9 64, m4a1
     # 130): move 1.6 - 0.2 x 327 / 580.
-    assert float(on.recoil_table.by_weight.move) == pytest.approx(1.6 - 0.2 * 327 / 580)
-    plain, kicked = _hits(None), _hits(on.recoil_table)
-    assert plain[1].tobytes() != kicked[1].tobytes()
+    assert float(state.recoil_table.by_weight.move) == pytest.approx(1.6 - 0.2 * 327 / 580)
+    # A drawn weapon has its own curves, at the weight of its class's kit or, with no class, of the default kit.
+    drawn = level0weapons.catalogue().recoil.by_weight
+    assert drawn is not None
+    assert drawn.prone.shape == drawn.base.shape == (len(level0weapons.catalogue_weapons()),)
+    assert np.asarray(drawn.prone).max() < 1.0
 
 
 @pytest.mark.parametrize(

@@ -48,12 +48,11 @@ WEAPON_DRAW: Final = "damage_only"
 # Only a drawn gun (`Level0Config.weapon_draw`) starts unracked and waits its rack time
 # (`level0weapons.gun_start`), so ``rack`` is played only with the draw; `level0guns.initial` starts the fixed gun
 # racked. The aimed zoom and the weapon class are never played: level 0 does not model them; the fire modes are played
-# only with `_BURST_COLUMNS`. The crouch curve of the recoil is played only with `Level0Config.recoil_by_weight`, which
-# no training run turns on, so it is left out too.
+# only with `_BURST_COLUMNS`.
 _AIM_COLUMNS: Final = (
     "fire_cycle",
     "spread",
-    *(n for n in weapon_stats.LAYOUT if n.startswith("recoil_") and not n.startswith("recoil_crouch_at_")),
+    *(n for n in weapon_stats.LAYOUT if n.startswith("recoil_")),
 )
 _FULL_COLUMNS: Final = (
     "magazine",
