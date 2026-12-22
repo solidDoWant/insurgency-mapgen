@@ -33,7 +33,7 @@ from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, Op
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource
-from mapgen.sim.settings import GameSettings
+from mapgen.sim.settings import Concealment, GameSettings, PositionNoise
 from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh
 
 TICK = 0.1  # a decision step: level 0's step and level 1's
@@ -1137,6 +1137,7 @@ OBSCURED_VIEWER: Point = (240.0, 0.0, 0.0)
 OBSCURED_TARGET: Point = (240.0, 300.0, 0.0)
 SMOKE_CENTRE: Point = (240.0, 150.0, 64.0)
 SMOKE_RADIUS = 60.0
+DENSE_SMOKE = Concealment(miss_per_depth=10.0)
 FIRE_CENTRE: Point = (240.0, 150.0, 0.0)
 FIRE_RADIUS = 50.0
 FOG = (100.0, 200.0, 1.0)  # start, end and density: nothing hidden before 100 units, everything from 200
@@ -1152,12 +1153,15 @@ def _obscured_pairs(kind: str) -> tuple[tuple[Point, Point], ...]:
 
 
 def _obscurants(kind: str, xp: Any = jnp) -> sightrule.Obscurants:
-    if kind == "smoke":
+    if kind in ("smoke", "stock_smoke"):
         until = OBSCURANT_TICK + DEFAULT_SMOKE_LIFE_TICKS // 2
         smoke = sightrule.Smoke(
             xp.asarray([SMOKE_CENTRE], xp.float32), xp.asarray([until]), SMOKE_RADIUS, DEFAULT_SMOKE_LIFE_TICKS
         )
-        return sightrule.Obscurants(smoke=smoke)
+        # Our bots miss a target by the depth of the line in the cloud, here at a rate that makes it certain. To a
+        # stock bot the cloud is solid.
+        viewers = sightrule.Viewers(stock=True) if kind == "stock_smoke" else sightrule.Viewers(cover=DENSE_SMOKE)
+        return sightrule.Obscurants(smoke=smoke, viewers=viewers)
     if kind == "fire":
         fire = sightrule.Fire(
             xp.asarray([FIRE_CENTRE], xp.float32),
@@ -1197,7 +1201,11 @@ def _obscured_batch(batch: Any, kind: str) -> float:
 
     rounds, agents = np.asarray(batch.state["alive"]).shape
     extra: dict[str, Any] = {}
-    if kind == "smoke":
+    if kind in ("smoke", "stock_smoke"):
+        if kind == "smoke":
+            batch._noise = PositionNoise(concealment=DENSE_SMOKE)
+        else:
+            batch._stock_viewers = jnp.ones(agents, jnp.bool_)
         batch.smoke_radius, batch.smoke_life_ticks = SMOKE_RADIUS, DEFAULT_SMOKE_LIFE_TICKS
         extra["smoke_center"] = np.broadcast_to(np.asarray(SMOKE_CENTRE, np.float32), (rounds, 1, 3)).copy()
         extra["smoke_until"] = np.full((rounds, 1), OBSCURANT_TICK + DEFAULT_SMOKE_LIFE_TICKS // 2, np.int32)

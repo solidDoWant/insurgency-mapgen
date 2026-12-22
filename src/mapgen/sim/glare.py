@@ -28,6 +28,7 @@ def strength(
     source: Any,
     beam: Any,
     brightness: Any,
+    xp: Any = np,
 ) -> Any:
     """How strongly each light blinds each viewer, 0..1, before the position of any target.
 
@@ -35,16 +36,16 @@ def strength(
     beam directions (zeros for a light that shines every way), `brightness` (...) 0..1 shares of a full light. The
     arrays broadcast against each other."""
     to_light = source - viewer
-    distance = np.linalg.norm(to_light, axis=-1)
-    unit = to_light / np.maximum(distance, 1e-9)[..., None]
-    yaw = np.radians(view_yaw_deg)
-    facing = unit[..., 0] * np.cos(yaw) + unit[..., 1] * np.sin(yaw)
-    looking = facing >= np.cos(np.radians(glare.view_cone / 2.0))
+    distance = xp.linalg.norm(to_light, axis=-1)
+    unit = to_light / xp.maximum(distance, 1e-9)[..., None]
+    yaw = xp.radians(view_yaw_deg)
+    facing = unit[..., 0] * xp.cos(yaw) + unit[..., 1] * xp.sin(yaw)
+    looking = facing >= xp.cos(xp.radians(glare.view_cone / 2.0))
     # The beam's cosine to the viewer: the viewer sits at -unit from the light.
-    aimed = np.clip(-(unit * beam).sum(axis=-1), 0.0, 1.0)
-    shape = np.where(np.linalg.norm(beam, axis=-1) > 0.0, aimed**glare.beam_power, 1.0)
+    aimed = xp.clip(-(unit * beam).sum(axis=-1), 0.0, 1.0)
+    shape = xp.where(xp.linalg.norm(beam, axis=-1) > 0.0, aimed**glare.beam_power, 1.0)
     near = 1.0 / (1.0 + (distance / glare.range) ** 2)
-    return np.clip(glare.scale * looking * shape * near * np.clip(brightness, 0.0, 1.0), 0.0, 1.0)
+    return xp.clip(glare.scale * looking * shape * near * xp.clip(brightness, 0.0, 1.0), 0.0, 1.0)
 
 
 def miss_chance(
@@ -57,6 +58,7 @@ def miss_chance(
     beam: Any,
     brightness: Any,
     own: Any = None,
+    xp: Any = np,
 ) -> Any:
     """The chance that a viewer misses a target because of the lights, 0..1.
 
@@ -65,19 +67,19 @@ def miss_chance(
     whose bearer is the target: it never hides it."""
     viewer_l = viewer[..., None, :]
     blind = strength(
-        glare, viewer_l, np.asarray(view_yaw_deg)[..., None], source=source, beam=beam, brightness=brightness
+        glare, viewer_l, xp.asarray(view_yaw_deg)[..., None], source=source, beam=beam, brightness=brightness, xp=xp
     )
     to_target = target[..., None, :] - viewer_l
     to_light = source - viewer_l
     t = to_target[..., :2]
     s = to_light[..., :2]
-    cos = (t * s).sum(axis=-1) / np.maximum(np.linalg.norm(t, axis=-1) * np.linalg.norm(s, axis=-1), 1e-9)
-    off = np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
-    near_light = np.clip(1.0 - off / glare.hide_cone, 0.0, 1.0)
+    cos = (t * s).sum(axis=-1) / xp.maximum(xp.linalg.norm(t, axis=-1) * xp.linalg.norm(s, axis=-1), 1e-9)
+    off = xp.degrees(xp.arccos(xp.clip(cos, -1.0, 1.0)))
+    near_light = xp.clip(1.0 - off / glare.hide_cone, 0.0, 1.0)
     hide = blind * near_light
     if own is not None:
-        hide = np.where(own, 0.0, hide)
-    return 1.0 - np.prod(1.0 - hide, axis=-1)
+        hide = xp.where(own, 0.0, hide)
+    return 1.0 - xp.prod(1.0 - hide, axis=-1)
 
 
 def lit_light(glare: Glare, level: Any, lit: Any, full_light: float, xp: Any = np) -> Any:

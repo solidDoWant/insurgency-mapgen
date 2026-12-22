@@ -10,12 +10,15 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from mapgen.cli import main
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import fingerprint, level1run, level2pin
+from mapgen.sim.jaxbatch import device_tree
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
     OPPONENT_TEAM,
@@ -139,22 +142,24 @@ def _enemy_error(config: Level1Config) -> float:
 
 
 def _sees_beside(config: Level1Config, *, smoke: bool = False) -> bool:
-    """Whether learner 0 sees an enemy 60 units ahead, beside another enemy that looks at the learner; the map holds
-    no light, and with `smoke` a cloud covers the enemy."""
+    """Whether learner 0 sees an enemy 60 units ahead in any round, beside another enemy that looks at the learner. It
+    asks the batch's own sight, which the memory, the gun and the observation read. With `smoke` a cloud covers the
+    enemy."""
     env = _env(config)
     seen, bearer = (int(a) for a in np.flatnonzero(env.batch.team != LEARNER_TEAM))
-    _forget(env)
     _stand(env, 0, SPOT, 0.0, 0)
-    _stand(env, bearer, _offset(SPOT, 60.0), 180.0, 0)
-    _set_state(env, "alive", {bearer: True, 0: True})
+    for enemy in (seen, bearer):
+        _stand(env, enemy, _offset(SPOT, 60.0), 180.0, 0)
+    _set_state(env, "alive", {bearer: True, seen: True, 0: True})
+    _set_state(env, "look_yaw", {0: 0.0, seen: 180.0, bearer: 180.0})
     if smoke:
         center, until = np.asarray(env.batch.state["smoke_center"]).copy(), env.batch.state["smoke_until"]
         center[:, 0] = _offset(SPOT, 60.0)
         until = np.asarray(until).copy()
         until[:, 0] = env.batch.tick + 100
         env.batch.state["smoke_center"], env.batch.state["smoke_until"] = center, until
-    _look(env, 0, seen, tuple(_offset(SPOT, 60.0)), tick=env.batch.tick)
-    return bool(np.asarray(env.observation().enemy_in_sight)[:, 0].any())
+    see = jax.vmap(env.batch.pair_sight, in_axes=(0, None))
+    return bool(np.asarray(see(device_tree(dict(env.batch.state)), jnp.int32(env.batch.tick)))[:, 0, seen].any())
 
 
 def _hears_a_reload(config: Level1Config) -> bool:
@@ -186,7 +191,8 @@ def _hears_of_a_sighting(config: Level1Config) -> bool:
     return False
 
 
-DARK = {"position_noise": {**EXACT, "darkness": {"per_dark": 0.0, "miss_dark": 1.0}}}
+# No area of the map is as bright as this full light, so everything is in the dark.
+DARK = {"position_noise": {**EXACT, "darkness": {"per_dark": 0.0, "miss_dark": 1.0, "full_light": 1e9}}}
 SMOKED = {"position_noise": {**EXACT, "concealment": {"per_depth": 0.0, "miss_per_depth": 1.0}}}
 DAZZLED = {"position_noise": {**EXACT, "glare": {"range": 1e9, "lit": [3]}}}
 

@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import turning, weapon_stats, weaponlights
+from mapgen.sim import turning, weapon_stats
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
@@ -843,12 +843,9 @@ def _seen_now(noise: PositionNoise, *, smoke: bool, seed: int) -> Any:
     return env.observation()
 
 
-def test_smoke_over_a_seen_enemy_adds_error_to_its_remembered_position_and_may_hide_it_from_sight() -> None:
+def test_smoke_over_a_seen_enemy_adds_error_to_its_remembered_position() -> None:
     cover = PositionNoise(
         near=1.0, per_range=0.0, per_second_unseen=0.0, concealment=Concealment(per_depth=0.5, miss_per_depth=0.0)
-    )
-    hidden = PositionNoise(
-        near=1.0, per_range=0.0, per_second_unseen=0.0, concealment=Concealment(per_depth=0.0, miss_per_depth=1.0)
     )
 
     def spread(noise: PositionNoise, smoke: bool) -> float:
@@ -864,8 +861,6 @@ def test_smoke_over_a_seen_enemy_adds_error_to_its_remembered_position_and_may_h
 
     assert spread(cover, smoke=False) < 1.5  # no cloud: only the 1-unit error
     assert spread(cover, smoke=True) > 5.0  # the cloud adds half a unit for each unit of depth
-    assert np.asarray(_seen_now(hidden, smoke=False, seed=1).enemy_in_sight)[:, 0].any()
-    assert not np.asarray(_seen_now(hidden, smoke=True, seed=1).enemy_in_sight)[:, 0].any()
 
 
 def _remembered_in_light(noise: PositionNoise, light: float, seed: int) -> Any:
@@ -877,7 +872,7 @@ def _remembered_in_light(noise: PositionNoise, light: float, seed: int) -> Any:
     return env.observation()
 
 
-def test_a_remembered_enemy_in_the_dark_has_more_position_error_and_may_be_missed() -> None:
+def test_a_remembered_enemy_in_the_dark_has_more_position_error() -> None:
     def noise(per_dark: float, miss_dark: float) -> PositionNoise:
         dark = Darkness(full_light=100.0, per_dark=per_dark, miss_dark=miss_dark)
         return PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, darkness=dark)
@@ -895,22 +890,6 @@ def test_a_remembered_enemy_in_the_dark_has_more_position_error_and_may_be_misse
 
     assert spread(100.0) < 1.5  # full light: only the 1-unit error
     assert spread(0.0) > 5.0
-    assert np.asarray(_remembered_in_light(noise(0.0, 1.0), 100.0, 1).enemy_in_sight)[:, 0].any()
-    assert not np.asarray(_remembered_in_light(noise(0.0, 1.0), 0.0, 1).enemy_in_sight)[:, 0].any()
-
-
-def test_a_remembered_enemy_with_a_lit_flashlight_is_not_hidden_by_the_dark() -> None:
-    probe = _env(MANY, 1)
-    enemy = int(np.flatnonzero(probe.batch.team != LEARNER_TEAM)[0])
-    dark = Darkness(full_light=100.0, per_dark=0.0, miss_dark=1.0)
-
-    def in_sight(glare: Glare) -> Any:
-        noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, darkness=dark, glare=glare)
-        return np.asarray(_remembered_in_light(noise, 0.0, 1).enemy_in_sight)[:, 0].any(axis=-1)
-
-    # No glare: the lamps of the map would dazzle the learner in about half of the rounds.
-    assert in_sight(Glare(scale=0.0, lit=(enemy,), flashlight_light=1.0)).all()
-    assert not in_sight(Glare(scale=0.0, lit=(), flashlight_light=1.0)).any()
 
 
 def test_a_learner_reads_the_weapon_lights_that_are_on_and_its_own_night_vision() -> None:
@@ -944,39 +923,3 @@ def test_a_learner_reads_the_weapon_lights_that_are_on_and_its_own_night_vision(
     assert missing(light_shows=(enemy, 0)) == 1.0  # the player's lamp faces it
     assert missing(night_vision_order=(0,), night_vision_gear=(0,)) == 0.0
     assert missing(night_vision_order=(0,)) == 1.0
-
-
-def _glare_scene(glare: Glare | None, aimed_at_learner: bool, seed: int, switched_on: bool = False) -> Any:
-    """A learner at the origin looks along +x at an enemy seen beside another enemy's lit flashlight 60 units ahead."""
-    noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, glare=glare)
-    env = _after_play(seed, noise)
-    enemies = np.flatnonzero(env.batch.team != LEARNER_TEAM)
-    seen, bearer = int(enemies[0]), int(enemies[1])
-    _forget(env)
-    state = env.batch.state
-    where = np.asarray(state["positions"]).copy()
-    where[:, 0], where[:, bearer] = (0.0, 0.0, 0.0), (60.0, 0.0, 0.0)
-    state["positions"] = where
-    state["alive"] = np.ones_like(np.asarray(state["alive"]))
-    if switched_on:
-        on = np.zeros_like(np.asarray(state["siderail_on"]))
-        on[:, bearer] = True
-        state["siderail_on"], state["siderail_kind"] = on, np.where(on, weaponlights.FLASHLIGHT, 0)
-    own = env.batch.hook_state[0]
-    yaw = np.asarray(own["perceived.view_yaw"]).copy()
-    yaw[:, 0], yaw[:, bearer] = 0.0, np.pi if aimed_at_learner else 0.0
-    own["perceived.view_yaw"] = yaw
-    _look(env, 0, seen, (60.0, 0.0, 0.0), tick=env.batch.tick)
-    return np.asarray(env.observation().enemy_in_sight)[:, 0], bearer
-
-
-def test_a_lit_flashlight_aimed_at_a_learner_hides_the_enemy_beside_it_and_not_when_aimed_away() -> None:
-    probe, bearer = _glare_scene(None, True, seed=1)
-    lit = Glare(lit=(bearer,), range=1e9)  # full strength at any range, so the hiding is certain
-    aimed = np.concatenate([_glare_scene(lit, True, seed=s)[0].ravel() for s in range(4)])
-    away = np.concatenate([_glare_scene(lit, False, seed=s)[0].ravel() for s in range(4)])
-    assert probe.any()
-    assert not aimed.any()
-    assert away.sum() == probe.sum() * 4  # aimed away: seen as often as with no light at all
-    # A flashlight that its bearer switched on hides the enemy as one that the settings light.
-    assert not _glare_scene(Glare(range=1e9), True, seed=1, switched_on=True)[0].any()

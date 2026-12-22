@@ -173,6 +173,7 @@ from mapgen.sim.settings import (
     ROUND_SERVER,
     TRAINING_WAVE_RANGES,
     AmmoNoise,
+    Darkness,
     EngagementParams,
     GameSettings,
     Glare,
@@ -183,13 +184,19 @@ from mapgen.sim.settings import (
 from mapgen.sim.sight import (
     ATTACK_CONE,
     IDLE_CONE,
+    POINT_SEED,
     Fire,
     Flash,
     Fog,
     Obscurants,
     Smoke,
+    Viewers,
+    clear_of,
+    cover_chance,
     eye_line_clear,
     grid_seen,
+    held_draws,
+    in_cone,
     pair_sight,
     smoke_hides,
 )
@@ -618,6 +625,10 @@ def next_power_of_two(n: int) -> int:
     return 1 << max(n - 1, 0).bit_length()
 
 
+# What `JaxBatch._eyes` reads of the state.
+_EYE_KEYS: Final = frozenset({"positions", "eye_offset", "alive", "crouched", "prone", "eye_z"})
+
+
 def round_keys(seed: int, first_round: int, rounds: int) -> np.ndarray[Any, np.dtype[np.uint32]]:
     """The JAX key of each round, R x 2: the round's NumPy child seed, as two 32-bit words."""
     return np.array([s.generate_state(2, np.uint32) for s in _round_seeds(seed, first_round, rounds)], dtype=np.uint32)
@@ -723,7 +734,8 @@ class JaxBatch:
         the map (`sight`, A x A x G x G, and `bounds`, A x 4, in the order of the map's areas), or None for the
         map's ray matrix, one cell per area. `hull_field`: the field each pair's eye line is checked in, or None
         for no eye-line check. `coarse_sight` False skips the coarse step, so the eye line is the only wall test
-        (it needs a hull field)."""
+        (it needs a hull field). What makes an agent miss a target is the `position_noise` of the batch's
+        hooks."""
         if not coarse_sight and hull_field is None:
             raise SimCoreError("sight without the coarse step needs a hull field")
         _check_settings(seed, rounds, first_round, time_limit, agents)
@@ -764,7 +776,7 @@ class JaxBatch:
         self.paths = [[options[a][int(c)] for a, c in enumerate(row)] for row in chosen]
 
         self._tables(sim_map, sight_table if coarse_sight else False, hull_field)
-        self._enemies = jnp.asarray(self.team[:, None] != self.team[None, :])
+        self._set_viewers()
 
         longest = self.size(max([len(p) - 1 for row in self.paths for p in row] + [1]))
         route_edges = np.zeros((rounds, count, longest), dtype=np.int32)
@@ -810,6 +822,10 @@ class JaxBatch:
             # eye height above it): the area's surface, or the height on the ladder while it climbs.
             "climbing": np.zeros((rounds, count), dtype=bool),
             "eye_z": np.zeros((rounds, count), dtype=np.float32),
+            # The key of the round's sight draws (`mapgen.sim.sight.held_draws`).
+            "sight_key": np.asarray(self.keys, np.uint32).copy(),
+            # Published by the policies' fire perception: each agent's view yaw in degrees, which glare reads.
+            "look_yaw": np.zeros((rounds, count), dtype=np.float32),
             "area_index": np.zeros((rounds, count), dtype=np.int32),
             # Published by the checkpoint rules for the policies: the active stage and its counterattack.
             "stage": np.zeros(rounds, dtype=np.int32),
@@ -1005,6 +1021,16 @@ class JaxBatch:
         )
         # An input, not a constant of the trace, so maps of other sizes in the same bucket share a program.
         self._real_areas = jnp.asarray(len(g.centers), jnp.int32)
+        # The light in each area and its strongest lamps, positions and brightness 0 to 1 (`_viewers`).
+        slots = self.size(max([len(a.glare) for a in sim_map.areas] + [1]))
+        lamps, brightness = np.zeros((n, slots, 3), np.float32), np.zeros((n, slots), np.float32)
+        for area in sim_map.areas:
+            for j, lamp in enumerate(area.glare):
+                lamps[g.index[area.id], j], brightness[g.index[area.id], j] = lamp.position, min(1.0, lamp.light)
+        self._lamps = (jnp.asarray(self.padded(lamps, 0.0, (0,))), jnp.asarray(self.padded(brightness, 0.0, (0,))))
+        light = np.zeros(n, np.float32)
+        light[[g.index[a.id] for a in sim_map.areas]] = [a.light for a in sim_map.areas]
+        self._light = jnp.asarray(self.padded(light, 0.0, (0,)))
         self._area_grid = shared_table(
             sim_map, ("area_grid", self.bucket), lambda: areagrid.area_grid(g.rects, g.heights, self.size)
         )
@@ -1044,6 +1070,21 @@ class JaxBatch:
             self._hull_grid = tuple(jnp.asarray(x) for x in (hull_field.floors, hull_field.free, hull_field.origin))
 
     # -- host helpers ----------------------------------------------------
+
+    def _set_viewers(self) -> None:
+        """Who sees how (`mapgen.sim.sight.Viewers`), from the batch's hooks, and who is whose enemy."""
+        self._enemies = jnp.asarray(self.team[:, None] != self.team[None, :])
+        # The game's own bots see otherwise than ours: the teams whose policy is a model of one.
+        stock = {t for h in self._owners()[1:] for t, m in getattr(h, "movements", {}).items() if m == "stock_bot"}
+        self._stock_viewers = jnp.asarray(np.isin(self.team, sorted(stock)), jnp.bool_)
+        # What makes our bots miss a target (`_viewers`), from the hook that gives them their observation.
+        noises = [n for h in self._owners()[1:] if (n := getattr(h, "position_noise", None)) is not None]
+        self._noise: PositionNoise | None = noises[0] if noises else None
+
+    def rekey(self, keys: np.ndarray[Any, np.dtype[np.uint32]]) -> None:
+        """Play the rounds with other keys, before the first tick."""
+        self.keys = keys
+        self.state["sight_key"] = np.asarray(keys, np.uint32).copy()
 
     def _seconds(self, route_edges: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
         g = self.geometry
@@ -1248,6 +1289,10 @@ class JaxBatch:
         }
         return self._place(s), left
 
+    def eyes(self) -> np.ndarray[Any, np.dtype[np.float32]]:
+        """Each agent's eye at the batch's tick, R x A x 3, at the height of its stance."""
+        return np.asarray(jax.vmap(self._eyes)({k: jnp.asarray(v) for k, v in self.state.items() if k in _EYE_KEYS}))
+
     def _eyes(self, s: State) -> Any:
         """A x 3: each agent's eye. A hook that moves bots publishes where their eyes are from where they stand,
         leaned and at the height of their stance (``eye_offset``); without it an agent looks from the eye of its
@@ -1260,23 +1305,19 @@ class JaxBatch:
             height = jnp.where(s["prone"], jnp.float32(PRONE_EYE_HEIGHT), height)
         return jnp.concatenate([s["positions"][:, :2], (s["eye_z"] + height)[:, None]], axis=-1)
 
-    def _lines_of_sight(self, s: State, tick: Any) -> Any:
-        """A x A: the pairs of living agents, of any team, whose line of sight is open this tick."""
+    def _lines_of_sight(self, s: State, tick: Any) -> tuple[Any, Any]:
+        """A x A each: the pairs of living agents, of any team, with no wall between them this tick, and those where
+        the row sees the column."""
         area = s["area_index"]
         living = s["alive"][:, None] & s["alive"][None, :]
         feet = jnp.concatenate([s["positions"][:, :2], s["eye_z"][:, None]], axis=-1)
-        seen = pair_sight(
-            self._sight_table,
-            self._sight_grid,
-            area,
-            s["positions"],
-            self._eyes(s),
-            self._obscurants(s, tick),
-            feet=feet,
-            tick=tick,
-            views=(s["view"][:, 0], s["view_cone"]) if "view" in s else None,
-        )
-        return seen & living & ~s["round_over"]
+        eyes = self._eyes(s)
+        line = pair_sight(self._sight_table, self._sight_grid, area, s["positions"], eyes)
+        line = line & living & ~s["round_over"]
+        seen = line & clear_of(feet, s["positions"], tick, self._obscurants(s, tick), eyes)
+        if "view" in s:
+            seen = seen & in_cone(s["view"][:, 0], s["view_cone"], eyes)
+        return line, seen
 
     def _obscurants(self, s: State, tick: Any) -> Obscurants:
         """The smoke clouds, fires, fog and flash blindness of this round at `tick`, for `mapgen.sim.sight`."""
@@ -1295,25 +1336,98 @@ class JaxBatch:
         flash = None
         if "blind_peak" in s:
             flash = Flash(s["blind_peak"], s["blind_from"], s["blind_ticks"])
-        return Obscurants(smoke=smoke, fire=fire, fog=fog, flash=flash)
+        return Obscurants(smoke=smoke, fire=fire, fog=fog, flash=flash, viewers=self._viewers(s))
+
+    def _viewers(self, s: State) -> Viewers:
+        """How the agents of this round see: their draws' key, who is a stock bot, and what darkness, glare and cover
+        hide from the others."""
+        noise = self._noise
+        viewers = Viewers(key=s["sight_key"], stock=self._stock_viewers)
+        if noise is None:
+            return viewers
+        if noise.concealment is not None:
+            still = jnp.where(s["holding"], 1.0, noise.concealment.moving_scale)
+            viewers = viewers._replace(cover=noise.concealment, hidden=still)
+        if noise.darkness is None and noise.glare is None:
+            return viewers
+        seen: Any = jnp.ones((), jnp.float32)
+        if noise.darkness is not None:
+            seen = seen * (1.0 - noise.darkness.miss_dark * self._dark_share(s, noise, noise.darkness))
+        if noise.glare is not None:
+            seen = seen * (1.0 - self._dazzled(s, noise.glare))
+        return viewers._replace(miss=1.0 - seen)
+
+    def _dark_share(self, s: State, noise: PositionNoise, dark: Darkness) -> Any:
+        """A x A: the share (0 to 1) of missing light of each agent for each viewer (`Darkness`). A lit flashlight adds
+        light to its bearer and to those in its beam, and a lamp that faces the viewer is as easy to see as in full
+        light (`mapgen.sim.weaponlights`, as of the tick before). A viewer with night vision goggles on misses none."""
+        light = self._light[s["area_index"]]
+        if noise.glare is not None:
+            light = glare_module.lit_light(noise.glare, light, self._lit(noise.glare), dark.full_light, jnp)
+        shows: Any = jnp.zeros((light.shape[0], light.shape[0]), jnp.bool_)
+        if "beam_light" in s:
+            light, shows = light + dark.full_light * s["beam_light"], s["light_shows"]
+        goggles = s["night_vision_order"] & s["night_vision_gear"]
+        return weaponlights.dark_share(light, dark.full_light, shows, goggles)
+
+    def _lit(self, glare: Glare) -> Any:
+        """A: who has a lit flashlight. A number past the last agent (an exam may seat fewer) has none."""
+        lit = np.zeros(len(self.agents), bool)
+        lit[[a for a in glare.lit if a < len(self.agents)]] = True
+        return jnp.asarray(lit)
+
+    def _dazzled(self, s: State, glare: Glare) -> Any:
+        """A x A: the chance that each agent misses each other one because a light shines at it: a flashlight that is on
+        (switched on by its bearer, or lit by the settings), aimed along its bearer's view, or one of the strongest
+        lamps of the viewer's area, which shine every way."""
+        count = len(self.agents)
+        eyes = self._eyes(s)
+        yaw = jnp.radians(s["look_yaw"])
+        beam = jnp.stack([jnp.cos(yaw), jnp.sin(yaw), jnp.zeros_like(yaw)], axis=-1)
+        others = ~jnp.eye(count, dtype=jnp.bool_)
+        lit = self._lit(glare) | (s["siderail_on"] & (s["siderail_kind"] == weaponlights.FLASHLIGHT))
+        shines = jnp.where(lit & s["alive"] & others, 1.0, 0.0)
+        lamps, brightness = self._lamps[0][s["area_index"]], self._lamps[1][s["area_index"]]
+        every = (count, count, 3)
+        source = jnp.concatenate([jnp.broadcast_to(eyes[None], every), lamps], axis=1)
+        beams = jnp.concatenate([jnp.broadcast_to(beam[None], every), jnp.zeros_like(lamps)], axis=1)
+        # A flashlight never hides its own bearer.
+        own = jnp.concatenate([jnp.eye(count, dtype=jnp.bool_), jnp.zeros((count, lamps.shape[1]), jnp.bool_)], axis=1)
+        missed: Any = glare_module.miss_chance(
+            glare,
+            eyes[:, None],
+            s["look_yaw"][:, None],
+            target=eyes[None],
+            source=source[:, None],
+            beam=beams[:, None],
+            brightness=jnp.concatenate([shines, brightness], axis=1)[:, None],
+            own=own[None],
+            xp=jnp,
+        )
+        return missed
 
     def pair_sight(self, s: State, tick: Any) -> Any:
         """A x A: the pairs of living agents, of any team, where the row sees the column this tick."""
-        return self._lines_of_sight(s, tick)
+        return self._lines_of_sight(s, tick)[1]
 
     def teammate_sight(self, s: State, tick: Any) -> Any:
         """A x A: the teammates each agent sees, by the test that gives the enemies it sees; never itself."""
         mates = ~self._enemies & ~jnp.eye(self._enemies.shape[0], dtype=jnp.bool_)
-        return self._lines_of_sight(s, tick) & mates
+        return self._lines_of_sight(s, tick)[1] & mates
 
     def point_sight(self, s: State, points: Any, areas: Any, tick: Any) -> Any:
         """A x S: the agents that see each of `points` (S x 3, in the areas `areas`) this tick, by the walls, the eye
         line and the smoke that decide which players they see."""
-        clear, eyes = self.no_wall(s, points, areas), self._eyes(s)
+        clear = self.no_wall(s, points, areas)
         smoke = self._obscurants(s, tick).smoke
         if smoke is not None:
+            # Smoke is a solid ball to a stock bot, and our bots see into it by depth, as with players.
+            eyes, viewers = self._eyes(s), self._viewers(s)
             count = eyes.shape[0]
-            clear = clear & ~smoke_hides(jnp, jnp.concatenate([eyes, points]), smoke, tick)[:count, count:]
+            solid = smoke_hides(jnp, jnp.concatenate([eyes, points]), smoke, tick)[:count, count:]
+            look = held_draws(viewers.key, POINT_SEED, clear.shape, tick)
+            partly = look < cover_chance(eyes, points, tick, smoke, cover=viewers.cover)
+            clear = clear & jnp.where(self._stock_viewers[:, None], ~solid, partly)
         return clear & s["alive"][:, None]
 
     def no_wall(self, s: State, points: Any, areas: Any) -> Any:
@@ -1361,7 +1475,8 @@ class JaxBatch:
         # A bot is in an attack while it remembers an enemy it saw, and its cone is narrower then.
         attacks = (s["enemy_tick"] >= 0) & (tick - s["enemy_tick"] <= round(VIEW_MEMORY / TICK))
         s = {**s, "view_cone": jnp.where(attacks, jnp.float32(ATTACK_CONE), jnp.float32(IDLE_CONE))}
-        sight = self._lines_of_sight(s, tick) & self._enemies
+        line, sight = self._lines_of_sight(s, tick)
+        sight = sight & self._enemies
         enemy_tick = jnp.where(sight.any(axis=1), tick, s["enemy_tick"])
         s["enemy_tick"] = jnp.where(s["alive"], enemy_tick, -1).astype(jnp.int32)
         new = sight.any(axis=1) & (s["seen_tick"] < 0)
@@ -1370,6 +1485,8 @@ class JaxBatch:
         s = {**s, "seen_tick": seen_tick, "seen_enemy": seen_enemy}
         if "sight" in s:
             s["sight"] = sight
+        if "open_line" in s:
+            s["open_line"] = line
         return s, sight
 
     def _sense(self, s: State, tick: Any, passes: int | None = None) -> tuple[State, Any, Any]:
@@ -1551,6 +1668,8 @@ class JaxBatch:
             type(self),
             self.ends_on_arrival,
             self._fog,
+            self._noise,
+            tuple(np.asarray(self._stock_viewers).tolist()),
             tuple(statics),
             recorded,
             chunked,
@@ -3809,9 +3928,10 @@ class JaxPolicies:
         tick: Any,
         smoke_radius: float | None = None,
         smoke_life: int = DEFAULT_SMOKE_LIFE_TICKS,
-    ) -> tuple[Any, Any, Any]:
+    ) -> tuple[Any, Any]:
         """The team's positions of the agents it sees, with the error of `position_noise`, and the squared
-        distance from each player to each agent as those positions give it. The error of an agent grows with
+        distance from each player to each agent as those positions give it. What hides an agent altogether is
+        decided in the batch's sight (`JaxBatch._viewers`), before this. The error of an agent grows with
         its distance from the nearest player of the team that sees it; an agent no player sees, and the
         team's own players, keep their true positions (nothing reads an unseen position)."""
         noise = self.position_noise
@@ -3820,14 +3940,10 @@ class JaxPolicies:
         seen_by = sight[players]
         away = jnp.where(seen_by, jnp.sqrt(squared[players]), jnp.inf).min(axis=0)
         sd = jnp.where(jnp.isfinite(away), noise.near + noise.per_range * away, 0.0)
-        missed = jnp.zeros_like(seen_by)
         if noise.concealment is not None:
             depth = self._concealment_depth(core, players, smoke_radius, tick, smoke_life)
             nearest = jnp.argmin(jnp.where(seen_by, squared[players], jnp.inf), axis=0)
             sd = sd + noise.concealment.per_depth * depth[nearest, jnp.arange(depth.shape[1])]
-            missed = jax.random.uniform(jax.random.fold_in(key, 11), depth.shape) < 1.0 - jnp.exp(
-                -noise.concealment.miss_per_depth * depth
-            )
         if noise.darkness is not None:
             dark = noise.darkness
             light = self._light[core["area_index"]]
@@ -3842,13 +3958,11 @@ class JaxPolicies:
             share = weaponlights.dark_share(light, dark.full_light, shows, goggles[players])
             # The team places a target as well as the player that sees it best in the dark.
             sd = sd + jnp.where(jnp.isfinite(away), dark.per_dark * jnp.where(seen_by, share, 1.0).min(axis=0), 0.0)
-            missed = missed | (jax.random.uniform(jax.random.fold_in(key, 12), seen_by.shape) < dark.miss_dark * share)
         noisy = positions + sd[:, None] * jax.random.normal(key, positions.shape, jnp.float32)
         mine = jnp.zeros(positions.shape[0], jnp.bool_).at[players].set(True)
         shown = jnp.where(mine[:, None], positions, noisy)
         delta = shown[None, :, :] - positions[players][:, None, :]
-        seen = seen_by & ~missed
-        return shown, jnp.where(seen, (delta * delta).sum(axis=-1), squared[players]), seen
+        return shown, jnp.where(seen_by, (delta * delta).sum(axis=-1), squared[players])
 
     def _concealment_depth(
         self, core: State, players: Any, smoke_radius: float | None, tick: Any, smoke_life: int
@@ -3897,7 +4011,7 @@ class JaxPolicies:
         positions, squared_seen = core["positions"], squared[players]
         enemies = sight[players]
         if self.position_noise is not None and key is not None:
-            positions, squared_seen, enemies = self._noisy_enemies(
+            positions, squared_seen = self._noisy_enemies(
                 core, sight, players, squared, key, tick=tick, smoke_radius=smoke_radius, smoke_life=smoke_life
             )
         stage = core["stage"]
@@ -4188,7 +4302,12 @@ class JaxPolicies:
             # Where each agent last heard fire, for the view of the explosives hook.
             heard_point, heard_tick = self._heard_points(new_core, {**new_own, **fire})
             new_core = {**new_core, "view_heard_point": heard_point, "view_heard_tick": heard_tick}
-        return new_core, {**new_own, **fire, **kept, **area_fire, **shots}
+        return {**new_core, **self._look(fire)}, {**new_own, **fire, **kept, **area_fire, **shots}
+
+    @staticmethod
+    def _look(fire: State) -> State:
+        """The view yaw that the fire perception gave each agent in this tick, in degrees, for glare."""
+        return {"look_yaw": jnp.degrees(fire[f"{_FIRE}view_yaw"]).astype(jnp.float32)} if fire else {}
 
     def _shine(self, batch: JaxBatch, core: State, own: State, *, sight: Any, tick: Any) -> State:
         """What the weapon lights and lasers that are on do in this tick: the light they throw on each agent, who sees
@@ -4204,9 +4323,9 @@ class JaxPolicies:
         glare = (noise.glare if noise is not None else None) or Glare()
         out: State = {
             "beam_light": weaponlights.beam_light(
-                glare, eyes, yaw, pitch, sight=sight, lit=on & (kind == weaponlights.FLASHLIGHT)
+                glare, eyes, yaw, pitch, sight=core["open_line"], lit=on & (kind == weaponlights.FLASHLIGHT)
             ),
-            "light_shows": sight & weaponlights.shows_to(eyes, yaw, pitch, kind, on),
+            "light_shows": core["open_line"] & weaponlights.shows_to(eyes, yaw, pitch, kind, on),
         }
         centers, area = batch._centers, core["area_index"]
         spot = weaponlights.spot_area(positions, yaw, centers, batch._vis[area], area)
@@ -4241,6 +4360,8 @@ class JaxPolicies:
         shape = (rounds, len(team))
         batch.state["beam_light"] = np.zeros(shape, dtype=np.float32)
         batch.state["light_shows"] = np.zeros((*shape, len(team)), dtype=bool)
+        # Lights are seen and fall along open lines: a target that is missed in the dark can still light up.
+        batch.state["open_line"] = np.zeros((*shape, len(team)), dtype=bool)
         batch.state["light_noticed_tick"] = np.full(shape, -1, dtype=np.int32)
         batch.state["light_noticed_user"] = np.full(shape, -1, dtype=np.int32)
 

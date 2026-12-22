@@ -6,55 +6,58 @@ from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
+import pytest
 
 from mapgen.sim.jaxsightmemory import NEVER
 from mapgen.sim.level1env import Level1Env, _call_draws
-from mapgen.sim.settings import Concealment, Darkness, Glare, PositionNoise
+from mapgen.sim.settings import PositionNoise
 from mapgen.sim.skillknobs import TeamSkills
 
 BOTS = 4  # two on each team
 NOW = 7
 
 
-def _remembered(rounds: int, team: int, noise: PositionNoise) -> dict[str, Any]:
-    """What `team`'s two players know of the two enemies, all seen now, when a miss of each kind has an even chance."""
+def _remembered(rounds: int, team: int, noise: PositionNoise, now: int = NOW) -> dict[str, Any]:
+    """What `team`'s two players know of the two enemies, all seen at the tick `now`."""
     shape = (rounds, BOTS, BOTS)
     memory = {
-        "last_tick": np.full(shape, NOW),
+        "last_tick": np.full(shape, now),
         "last_position": np.zeros((*shape, 3)),
     }
     hook = object()
-    half = np.full((rounds, 2, 2), 0.5)
     env: Any = SimpleNamespace(
         seed=3,
         config=SimpleNamespace(position_noise=noise, team_skills=TeamSkills()),
         batch=SimpleNamespace(
             hooks=(hook,),
             hook_state=[memory],
-            tick=NOW,
+            tick=now,
             team=np.asarray([0, 0, 1, 1]),
             state={"positions": np.zeros((rounds, BOTS, 3))},
         ),
         _memory=hook,
+        # No teammate has called an enemy out.
         _told_tick=np.full(shape, NEVER),
         _told_position=np.zeros((*shape, 3)),
-        _remembered_cover=lambda *_: half,
-        _glare_miss=lambda *_: half,
-        _dark_share=lambda *_: half,
     )
     players = np.flatnonzero(env.batch.team == team)
     return Level1Env._remembered(env, players, env.batch.team != team)
 
 
-def test_a_round_draws_the_same_errors_and_misses_in_a_batch_of_any_size() -> None:
-    noise = PositionNoise(concealment=Concealment(miss_per_depth=1.0), darkness=Darkness(), glare=Glare())
-    few, many = (_remembered(rounds, 0, noise) for rounds in (3, 60))
-    for name in ("enemy_position", "enemy_in_sight"):
-        assert np.array_equal(np.asarray(few[name]), np.asarray(many[name])[:3]), name
-    seen = np.asarray(many["enemy_in_sight"])
-    assert seen.any()
-    assert not seen.all()
+def test_a_round_draws_the_same_errors_and_callouts_in_a_batch_of_any_size() -> None:
+    few, many = (np.asarray(_remembered(rounds, 0, PositionNoise())["enemy_position"]) for rounds in (3, 60))
+    assert np.array_equal(few, many[:3])
     assert np.array_equal(_call_draws(3, NOW, (3, 4, 5)), _call_draws(3, NOW, (6, 4, 5))[:, :3])
+
+
+def test_ten_looks_at_a_still_enemy_place_it_not_much_better_than_one() -> None:
+    readings = np.stack([np.asarray(_remembered(400, 0, PositionNoise(), t)["enemy_position"]) for t in range(40, 50)])
+    one, ten = readings[0].std(), readings.mean(axis=0).std()
+    assert one == pytest.approx(PositionNoise().near, rel=0.1)
+    assert ten > 0.75 * one  # ten errors of their own would leave 0.32
+    # The error does change: later looks are of another draw.
+    later = np.asarray(_remembered(400, 0, PositionNoise(), 90)["enemy_position"])
+    assert abs(np.corrcoef(readings[0].ravel(), later.ravel())[0, 1]) < 0.1
 
 
 def test_the_same_slot_of_the_two_teams_has_errors_of_its_own() -> None:

@@ -20,11 +20,11 @@ from tests.sim.test_position_noise import SHOOTER, TARGET, _record
 EAST, WEST = 0.0, 180.0
 
 
-def _batch(**accessory: bool) -> JaxBatch:
-    """64 rounds of one attacker (agent 0) and one defender (agent 1) that see each other, in total darkness. A dark
-    target is missed nine times in ten."""
+def _batch(*, lit_areas: tuple[int, ...] = (), **accessory: bool) -> JaxBatch:
+    """64 rounds of one attacker (agent 0) and one defender (agent 1) that see each other, in total darkness but for
+    `lit_areas`, which are in full light. A dark target is missed nine times in ten."""
     base = corridor_map(sight=4)
-    sim_map = replace(base, areas=tuple(replace(a, light=0.0) for a in base.areas))
+    sim_map = replace(base, areas=tuple(replace(a, light=100.0 if a.id in lit_areas else 0.0) for a in base.areas))
     agents = [AgentSpec(ATTACK, ((TARGET,),)), AgentSpec(DEFEND, ((SHOOTER,),))]
     init = lambda players: jnp.zeros((2, 3), jnp.float32)  # noqa: E731
     teams = {t: JaxTeam(_record, init, jnp.float32(0)) for t in (ATTACK, DEFEND)}
@@ -68,7 +68,7 @@ def test_a_flashlight_shows_a_target_in_the_dark_and_a_laser_does_not() -> None:
         ("flashlight", {"flashlight": True}, ("siderail_order",)),
         ("laser", {"laser": True}, ("siderail_order",)),
     ):
-        batch = _batch(**accessory)
+        batch = _batch(lit_areas=(), **accessory)
         for order in orders:
             _order(batch, order, 0)
         seen[name] = _seen(batch)
@@ -94,14 +94,15 @@ def test_night_vision_goggles_show_a_target_in_the_dark_to_their_wearer_alone() 
 
 
 def test_a_lit_lamp_shows_its_user_in_the_dark() -> None:
-    dark, lit = _batch(flashlight=True), _batch(flashlight=True)
-    # The defender looks at the attacker, so its lamp faces them.
+    # The attacker stands in light, so the defender sees them and looks at them, and its lamp faces them.
+    dark, lit = (_batch(lit_areas=(TARGET,), flashlight=True) for _ in range(2))
     _order(lit, "siderail_order", 1)
     assert _seen(dark) < _seen(lit) == 64
 
 
 def test_a_laser_changes_no_shot_and_an_order_without_an_accessory_lights_nothing() -> None:
-    plain, laser = _batch(), _batch(laser=True)
+    # In full light: in the dark the laser shows its user, who is then shot at more.
+    plain, laser = _batch(lit_areas=(TARGET, SHOOTER)), _batch(lit_areas=(TARGET, SHOOTER), laser=True)
     for batch in (plain, laser):
         _order(batch, "siderail_order", 0)
         for _ in range(20):

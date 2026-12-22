@@ -1,8 +1,8 @@
-"""Concealment as perception noise: how deep a line of sight runs through cover that hides without blocking.
+"""Concealment: how deep a line of sight runs through cover that hides without blocking.
 
 The cover is a set of balls: the smoke clouds the grenade model keeps in the core state, and the foliage volumes
-of `mapgen.sim.settings.Concealment`. Only the observation layer reads the result; the simulation's sight, shots
-and hits never do.
+of `mapgen.sim.settings.Concealment`. `mapgen.sim.sight` turns the depth into the chance that one of our
+bots sees a target, and the observation layer into an error of its position. Shots and hits do not read it.
 """
 
 from __future__ import annotations
