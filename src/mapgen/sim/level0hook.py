@@ -928,9 +928,11 @@ class Level0Hook:
         batch.state["fire_hold"] = np.zeros(batch.alive.shape, bool)
         # The bots whose level 0 pulls the trigger: a learner's gun fires when it says so, whatever the bot sees. A
         # scripted bot fires at an enemy it has seen for its reaction time.
-        triggers = np.zeros(batch.alive.shape, bool)
-        triggers[:, learners] = True
-        batch.state["own_trigger"] = triggers
+        # Without a learner there is no such entry, and the fight then works out no line of fire that nothing reads.
+        if len(learners):
+            triggers = np.zeros(batch.alive.shape, bool)
+            triggers[:, learners] = True
+            batch.state["own_trigger"] = triggers
         # The aim error (yaw and pitch, degrees) of a bot that turns its own view: it is on its bullets, not on its
         # view.
         batch.state["shot_error"] = np.zeros((*batch.alive.shape, 2), np.float32)
