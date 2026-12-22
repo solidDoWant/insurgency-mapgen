@@ -62,7 +62,7 @@ bool g_watchStatesDue = false;
 int g_watchRequests = 0;
 bool g_usePress[MAXPLAYERS + 1];
 // How long one press of use lasts in user commands. The game takes an item no sooner than the second command of a
-// press, and a whole press can take nothing. It is shorter than a decision step, so a door gets one press for each answer.
+// press, and a press with the view beside the item takes nothing. It is shorter than a decision step, so a door gets one press for each answer.
 #define USE_PRESS_COMMANDS 5
 int g_useLeft[MAXPLAYERS + 1];
 // The weapons at the start of the press, and whether the order that stands has taken an item: a further press would

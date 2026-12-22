@@ -129,6 +129,16 @@ def test_an_empty_launcher_is_put_away_and_every_launcher_is_known() -> None:
     assert "OrderIsLauncher(held)" in swap
 
 
+def test_a_launcher_that_has_fired_is_put_away_without_a_wait() -> None:
+    source = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    swap = source[source.index("bool OrderSwap") :]
+    swap = swap[: swap.index("\n}\n")]
+    # The only wait for the weapon is that of a weapon which is not an empty launcher.
+    assert swap.count("WeaponReady(") == 1
+    assert "if (!spent && !WeaponReady(held))" in swap
+    assert "bool spent = OrderIsLauncher(held) && MeasureClip(held) == 0 && !InReload(held);" in swap
+
+
 def test_the_brain_presses_use_only_while_the_policy_does() -> None:
     assert _command(use=True).use
     assert not _command(use=False).use

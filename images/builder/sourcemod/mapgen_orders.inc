@@ -162,11 +162,17 @@ int OrderLauncherFind(int client)
 }
 
 // Takes the other gun out: with `launcher` the launcher or the gun before it, else the secondary or the primary.
-// False while the hands are busy, so that the order waits.
+// False while the hands are busy, so that the order waits. A launcher that has fired its round is not busy: the game puts
+// it away in the next command, 0.7 to 1.7 s before it could fire again.
 bool OrderSwap(int client, bool launcher)
 {
     int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
-    if (g_throwState[client] != THROW_NONE || held <= 0 || !IsValidEntity(held) || !WeaponReady(held))
+    if (g_throwState[client] != THROW_NONE || held <= 0 || !IsValidEntity(held))
+    {
+        return false;
+    }
+    bool spent = OrderIsLauncher(held) && MeasureClip(held) == 0 && !InReload(held);
+    if (!spent && !WeaponReady(held))
     {
         return false;
     }
