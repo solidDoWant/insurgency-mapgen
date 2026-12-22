@@ -62,8 +62,8 @@ class Scene(NamedTuple):
     has. `others`: where its teammate and its two enemies stand. `dies_after`: the steps after the throw began at which
     the thrower dies. `runs`: from the step before the grenade leaves its hand, the thrower runs along +x. `dead`: the
     bots that die before the first step. `crowded`: as many items as the world holds lie there from the start. `uses`:
-    the teammate is ordered to take a gun of its own kind at step `USE`, which lies in its view. `reborn`: the step at which the
-    thrower lives again. `asks_gun`: from the start, the thrower waits for the gun that its enemies carry."""
+    the teammate is ordered to take a gun of its own kind at step `USE`, which lies in its view. `reborn`: the step at
+    which the thrower lives again. `asks_gun`: from the start, the thrower waits for the gun that its enemies carry."""
 
     kind: int = FRAG
     target: Point = THERE
