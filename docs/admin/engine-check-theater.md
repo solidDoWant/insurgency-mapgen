@@ -104,10 +104,10 @@ Download `measure.json` from the build. Each number has the value of every try (
 - `ammo_dry`: the number of shots (`shots`) that empty the clip and the chamber of a full gun.
 - `ammo_reload`: the time of the reload of that empty gun (`seconds`). `clip_before` and `chambered_before` must be 0.
 - `ammo_spares`: the rounds of a shotgun that the puppet buys with the default vest: the tube (`clip`), the chamber (`chambered`) and the reserve (`reserve`).
-- `ammo_hold`: a load round by round with the trigger held. `last` is the time of the last round in, `shot` is the time of the first shot, and `after_last` is the time between them. In the rows with `press` = `start`, the puppet holds the trigger from the start of the load. In the rows with `press` = `full`, it holds the trigger from the time that the gun is full.
+- `ammo_hold`: a load round by round with the trigger held. `last` is the time of the last round in, `shot` is the time of the first shot, and `after_last` is the time between them. In the rows with `press` = `start`, the puppet holds the trigger from the start of the load. In the rows with `press` = `full`, it holds the trigger from the time that the gun is full. `loaded` is the number of rounds that went in, with the round in the chamber. If the press stopped the load before a round was in, the gun is empty. Then `loaded` is 0, and `shot` is null.
 - `ammo_pickup`: a gun that the puppet picks up while it carries only magazines of another gun (`carried`). `loaded` is 1 for a try in which the reload loaded a round, and 0 for the other tries.
 
-If a try failed, `engine-ammo.log` has a `measure_failed` line with the reason.
+If a try failed, `engine-ammo.log` has a `measure_failed` line with the reason. Return the line `measure_ammo_state` or `measure_pickup_no_drop` before it too, and the last `measure_pickup_death` line. They show the state of the gun.
 
 ## Measure the slow-down of a hit, the spawn protection and the bot damage
 

@@ -13,8 +13,9 @@ A time is in game seconds and is -1 when the thing did not happen.
   ``ready`` to the gun being able to fire.
 - ``ammo_hold``: the puppet reloaded a dry gun and held the trigger, from the reload press (``press=start``) or from
   the moment the gun was full (``press=full``), until the first shot. ``last`` (the last round in), ``hold`` (the
-  fire press), ``end`` (the end of the reload) and ``shot`` run from the reload press. ``loaded`` is the clip after
-  the last round went in, ``clip_shot`` and ``chambered_shot`` the gun after the shot.
+  fire press), ``end`` (the end of the reload) and ``shot`` run from the reload press. ``loaded`` is the number of
+  rounds that went in, the one in the chamber too, ``clip_shot`` and ``chambered_shot`` the gun after the shot. A
+  press that stops the load before a round is in leaves an empty gun: that line has no shot, and gives the empty gun.
 - ``ammo_spares``: the puppet bought the ``vest`` and the gun and resupplied. The ``_given`` values are those of the
   hand-out, the others those of the drawn gun. ``worn`` is the number of gear items the puppet wore.
 - ``ammo_pickup``: the puppet picked up ``weapon`` with only full magazines of ``carried`` in its inventory, and
@@ -144,10 +145,10 @@ class Ammo:
         values |= {name: _seconds(name, fields[name]) for name in _TIMES.get(kind, ())}
         if kind == "ammo_hold":
             last, shot = values["last"], values["shot"]
-            if shot is None:
-                raise AmmoError("an ammo_hold line needs the time of its shot")
+            if shot is None and (values["end"] is None or values["clip_shot"] or values["chambered_shot"]):
+                raise AmmoError("an ammo_hold line without a shot must give the end of the load and an empty gun")
             # A shot before the last round went in ended the load, so its time after that round is negative.
-            values["after_last"] = None if last is None else round(shot - last, 3)
+            values["after_last"] = None if last is None or shot is None else round(shot - last, 3)
         if kind in _LISTS:
             self.lists.setdefault(key, []).append({name: _magazines(name, fields[name]) for name in _LISTS[kind]})
         self.numbers[kind].setdefault(key, []).append(values)

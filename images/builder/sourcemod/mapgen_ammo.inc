@@ -14,7 +14,10 @@
 // - ammo_hold (at measure_reload): empties the gun the same way, presses reload and holds fire until the
 //   first shot. Press "start" holds from the command after the reload press; press "full" from the first
 //   command that sees the clip full. A press in the middle of a load can stop it, so only "full" is sure to
-//   show the time from the last round of a full load to the shot.
+//   show the time from the last round of a full load to the shot. The rounds are counted in the clip and the
+//   chamber: a gun with the theater's tacticalreload key puts its first round into the chamber. A gun without
+//   it has no round in yet when an early press stops the load, so the load ends with an empty gun and the held
+//   trigger fires nothing. The line then has no shot (-1), AMMO_QUIET_SECONDS after the end of the load.
 // - ammo_spares (in the Security spawn zone): sells the kit, buys the vest of
 //   mapgen_puppet_measure_ammo_vest and the gun, and resupplies as a player does, so the game's own kit
 //   hand-out sets the reserve. It logs the values at the hand-out and again once the gun is drawn and can fire.
@@ -22,7 +25,10 @@
 //   the magazines of its spawn kit and of the tries before, and they would load as the carried ones do. So
 //   the try empties the magazines of the item's ammo type and of the carried gun's, and then gives
 //   MEASURE_ADD_MAGAZINES full magazines of the carried gun. Its line gives the magazine list of the item's
-//   ammo type before and after the reload.
+//   ammo type before and after the reload. The teammate drops the gun just before it dies (PickupRelease),
+//   because the game keeps a gun of the secondary slot at a death.
+//
+// A dry or hold try that fails logs the state of its gun first (AmmoFail).
 
 #define AMMO_TRIES 3
 #define AMMO_DRY 0
@@ -43,7 +49,8 @@ Handle g_removeMagazines = null;
 
 // The running try: the clip and the flag before the first shot, the shots since, when the last one left, the
 // clip and the flag at the reload press, whether the reload was seen, the seconds from the press to its end
-// (-1 before), the clip of the last command, and the last round and the fire press of a hold try.
+// (-1 before), and for a hold try the rounds in the gun at the last command, the rounds that went in, the last
+// of them and the fire press.
 int g_ammoClipStart = -1;
 int g_ammoChamberStart = -1;
 int g_ammoShots = 0;
@@ -52,8 +59,8 @@ int g_ammoClipBefore = -1;
 int g_ammoChamberBefore = -1;
 bool g_ammoInReload = false;
 float g_ammoEnd = -1.0;
-int g_ammoLastClip = -1;
-int g_ammoLoaded = -1;
+int g_ammoLastRounds = 0;
+int g_ammoLoaded = 0;
 float g_ammoLastRound = -1.0;
 float g_ammoHoldAt = -1.0;
 // The hand-out of a spares try, and the inventory of a pickup try at its reload press.
@@ -221,6 +228,22 @@ void AmmoWeaponFire(int client)
     }
 }
 
+// The rounds in a gun with clip `clip` and chambered-round flag `chambered`.
+int AmmoRounds(int clip, int chambered)
+{
+    return clip + (chambered == 1 ? 1 : 0);
+}
+
+// Fails a dry or hold try and logs the gun as it is then, so the log says why the try has no value.
+void AmmoFail(int client, int weapon, const char[] reason)
+{
+    LogToGame("mapgen_puppet measure_ammo_state uid=%d weapon=%s step=%d elapsed=%.3f clip=%d chambered=%d reserve=%d in_reload=%d ready=%d shots=%d reload_seen=%d loaded=%d hold=%.3f end=%.3f",
+        GetClientUserId(client), g_tryWeapon[g_measureTry], g_measureStep, GetGameTime() - g_measureSince, MeasureClip(weapon),
+        MagazineChambered(weapon), MeasureReserve(client, weapon), InReload(weapon), WeaponReady(weapon), g_ammoShots,
+        g_ammoInReload, g_ammoLoaded, g_ammoHoldAt, g_ammoEnd);
+    MeasureFail(client, reason);
+}
+
 // One command of a dry or hold try. Step 0 waits for the drawn gun, 1 fires it dry, 2 presses reload, 3 watches
 // the reload.
 void AmmoAct(int client, int &buttons, float now, const char[] map, int uid)
@@ -249,13 +272,17 @@ void AmmoAct(int client, int &buttons, float now, const char[] map, int uid)
             g_ammoChamberStart = chambered;
             g_ammoShots = 0;
             g_ammoShotAt = now;
+            g_ammoInReload = false;
+            g_ammoLoaded = 0;
+            g_ammoHoldAt = -1.0;
+            g_ammoEnd = -1.0;
             g_measureTriggerDown = false;
             g_measureSince = now;
             g_measureStep = 1;
         }
         else if (elapsed >= MEASURE_RELOAD_SECONDS)
         {
-            MeasureFail(client, "not_ready");
+            AmmoFail(client, weapon, "not_ready");
         }
         return;
     }
@@ -274,7 +301,7 @@ void AmmoAct(int client, int &buttons, float now, const char[] map, int uid)
         }
         else if (elapsed >= MEASURE_DRY_SECONDS)
         {
-            MeasureFail(client, "not_dry");
+            AmmoFail(client, weapon, "not_dry");
         }
         else if (!g_measureTriggerDown && ready)
         {
@@ -291,17 +318,13 @@ void AmmoAct(int client, int &buttons, float now, const char[] map, int uid)
     {
         if (!AmmoLoad(client, weapon))
         {
-            MeasureFail(client, "no_magazines");
+            AmmoFail(client, weapon, "no_magazines");
             return;
         }
         g_ammoClipBefore = clip;
         g_ammoChamberBefore = chambered;
-        g_ammoInReload = false;
-        g_ammoEnd = -1.0;
-        g_ammoLastClip = clip;
-        g_ammoLoaded = clip;
+        g_ammoLastRounds = AmmoRounds(clip, chambered);
         g_ammoLastRound = -1.0;
-        g_ammoHoldAt = -1.0;
         g_measureFireAt = -1.0;
         g_measureFiredAt = -1.0;
         buttons |= INS_RELOAD;
@@ -313,13 +336,13 @@ void AmmoAct(int client, int &buttons, float now, const char[] map, int uid)
     {
         g_ammoInReload = true;
     }
-    else if (g_ammoInReload && g_ammoEnd < 0.0 && clip > 0)
+    else if (g_ammoInReload && g_ammoEnd < 0.0 && (clip > 0 || g_tryVariant[t] == AMMO_HOLD))
     {
         g_ammoEnd = elapsed;
     }
     if (!g_ammoInReload && elapsed >= MAGAZINE_START_SECONDS)
     {
-        MeasureFail(client, "no_reload");
+        AmmoFail(client, weapon, "no_reload");
         return;
     }
     if (g_tryVariant[t] == AMMO_HOLD)
@@ -335,35 +358,40 @@ void AmmoAct(int client, int &buttons, float now, const char[] map, int uid)
     }
     else if (elapsed >= MEASURE_RELOAD_SECONDS)
     {
-        MeasureFail(client, "reload_timeout");
+        AmmoFail(client, weapon, "reload_timeout");
     }
 }
 
 // The reload of a hold try: notes each round that goes in, holds fire from the try's press on and ends at the
-// first shot (MeasureWeaponFire notes it once g_measureFireAt is set).
+// first shot (MeasureWeaponFire notes it once g_measureFireAt is set), or when an early press ended the load, the
+// gun is empty and the held trigger gave no shot.
 void AmmoHoldAct(int client, int &buttons, int weapon, int clip, int chambered, float elapsed, const char[] map, int uid)
 {
     int t = g_measureTry;
     int magazine = MeasureMaxClip(weapon);
-    if (g_measureFiredAt >= 0.0)
+    int rounds = AmmoRounds(clip, chambered);
+    // Only an early press can stop a load before its first round: a full load that leaves the gun empty is a failure.
+    bool stopped = g_tryHeight[t] == AMMO_PRESS_START && g_ammoEnd >= 0.0 && !InReload(weapon) && rounds == 0
+        && elapsed - g_ammoEnd >= AMMO_QUIET_SECONDS;
+    if (g_measureFiredAt >= 0.0 || stopped)
     {
         LogToGame("mapgen_puppet measure ammo_hold map=%s uid=%d weapon=%s press=%s magazine=%d loaded=%d last=%.3f hold=%.3f end=%.3f shot=%.3f clip_shot=%d chambered_shot=%d",
             map, uid, g_tryWeapon[t], AMMO_PRESSES[g_tryHeight[t]], magazine, g_ammoLoaded, g_ammoLastRound, g_ammoHoldAt,
-            g_ammoEnd, g_measureFiredAt - g_measureSince, clip, chambered);
+            g_ammoEnd, g_measureFiredAt >= 0.0 ? g_measureFiredAt - g_measureSince : -1.0, clip, chambered);
         MeasureNext(client);
         return;
     }
     if (elapsed >= MEASURE_RELOAD_SECONDS)
     {
-        MeasureFail(client, "no_shot");
+        AmmoFail(client, weapon, "no_shot");
         return;
     }
-    if (clip > g_ammoLastClip)
+    if (rounds > g_ammoLastRounds)
     {
         g_ammoLastRound = elapsed;
-        g_ammoLoaded = clip;
+        g_ammoLoaded += rounds - g_ammoLastRounds;
     }
-    g_ammoLastClip = clip;
+    g_ammoLastRounds = rounds;
     // A load that ends short of full has had its last round too.
     bool press = g_tryHeight[t] == AMMO_PRESS_START || clip >= magazine || g_ammoEnd >= 0.0;
     if (g_ammoHoldAt < 0.0 && press)

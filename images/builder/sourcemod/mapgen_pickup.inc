@@ -13,6 +13,9 @@
 // MEASURE_PICKUP_AHEAD units down the lane and kills it (ForcePlayerSuicide). The dropped item is the
 // entity of the item's classname that has no owner, nearest to the body, found within
 // MEASURE_PICKUP_DROP_SECONDS of the death; the try then waits for it to come to rest (PickupAtRest).
+// The game drops no gun of the theater's secondary slot at a death, and no gun with an empty clip
+// (CINSWeaponBallistic::CanBeDropped, read from server_srv.so): such an item fails with no_drop. Only an
+// ammo_pickup try (mapgen_ammo.inc) has the teammate drop its gun first.
 //
 // - pickup: the puppet holds the held weapon. It is put MEASURE_PICKUP_DISTANCES units short of the item
 //   (on the lane, at the station's height), looks at the item and holds use for at most
@@ -463,6 +466,23 @@ bool PickupArmTeammate(int client, int t)
     return true;
 }
 
+// Logs what the teammate holds as it dies, after it dropped its gun when `drop` is set. The slot and the clip
+// tell whether the game drops the gun at the death.
+void PickupRelease(int teammate, bool drop)
+{
+    int t = g_measureTry;
+    char active[64];
+    MeasureActiveWeapon(teammate, active, sizeof(active));
+    int weapon = MeasureOwned(teammate, g_tryWeapon[t]);
+    LogToGame("mapgen_puppet measure_pickup_death uid=%d weapon=%s active=%s slot=%d clip=%d chambered=%d dropped=%d",
+        GetClientUserId(g_measureClient), g_tryWeapon[t], active, weapon == -1 ? -1 : MeasureWeaponSlot(teammate, weapon),
+        MeasureClip(weapon), weapon == -1 ? -1 : MagazineChambered(weapon), drop && weapon != -1);
+    if (drop && weapon != -1)
+    {
+        SDKHooks_DropWeapon(teammate, weapon, NULL_VECTOR, NULL_VECTOR);
+    }
+}
+
 // Finds the item the teammate dropped; false while it is not there yet, and the try failed after
 // MEASURE_PICKUP_DROP_SECONDS.
 bool PickupFindDrop(int client, float now)
@@ -476,6 +496,15 @@ bool PickupFindDrop(int client, float now)
     {
         if (now - g_pickupDeathAt >= MEASURE_PICKUP_DROP_SECONDS)
         {
+            // An entity that is left still has an owner; with none left, the game removed the item.
+            int left = 0;
+            int entity = -1;
+            while ((entity = FindEntityByClassname(entity, g_tryWeapon[t])) != -1)
+            {
+                left++;
+            }
+            LogToGame("mapgen_puppet measure_pickup_no_drop uid=%d weapon=%s teammate_alive=%d entities=%d",
+                GetClientUserId(client), g_tryWeapon[t], IsClientInGame(g_pickupTeammate) && IsPlayerAlive(g_pickupTeammate), left);
             PickupRespawnTeammate();
             MeasureFail(client, "no_drop");
         }
@@ -551,9 +580,7 @@ void PickupAct(int client, int &buttons, float now, const char[] map, int uid)
     {
         if (now - g_pickupSince >= MEASURE_PICKUP_DRAW_SECONDS)
         {
-            char active[64];
-            MeasureActiveWeapon(g_pickupTeammate, active, sizeof(active));
-            LogToGame("mapgen_puppet measure_pickup_death uid=%d weapon=%s active=%s", uid, g_tryWeapon[t], active);
+            PickupRelease(g_pickupTeammate, AmmoPickupTry(t));
             g_pickupDeathAt = now;
             ForcePlayerSuicide(g_pickupTeammate);
             g_measureStep = 2;

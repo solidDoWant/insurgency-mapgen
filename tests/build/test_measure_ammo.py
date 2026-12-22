@@ -38,8 +38,20 @@ def _reload(seconds: float, chambered_before: int = 0) -> str:
     return _line("ammo_reload", "weapon_mp5", 0, chambered_before, seconds, seconds + 0.1, 29, 1)
 
 
+def _function(source: str, name: str) -> str:
+    """The body of the plugin function ``name``."""
+    found = re.search(rf"^(?:void|bool|int|float) {name}\(.*?^}}", source, re.M | re.S)
+    assert found is not None, name
+    return found[0]
+
+
 def _hold(press: str, last: float, shot: float) -> str:
-    return _line("ammo_hold", "weapon_m590", press, 8, 8, last, 5.01, 5.5, shot, 7, 0)
+    return _line("ammo_hold", "weapon_m590", press, 8, 9, last, 5.01, 5.5, shot, 8, 0)
+
+
+def _stopped(clip: int = 0, chambered: int = 0, end: float = 1.125) -> str:
+    """A load that the press stopped before a round was in: the gun is empty and never fires."""
+    return _line("ammo_hold", "weapon_m40a1", "start", 5, 0, -1, 0.015, end, -1, clip, chambered)
 
 
 def _spares(chambered: int = 1) -> str:
@@ -86,6 +98,21 @@ def test_a_held_load_gives_the_seconds_from_the_last_round_to_the_shot_for_each_
     assert full["after_last"] == {"values": [0.75, 0.5, None], "median": 0.625}
     # The shot stopped this load before the time given for its last round.
     assert start["after_last"]["values"] == [-4.25]
+
+
+def test_a_load_that_the_press_stopped_before_its_first_round_gives_a_row_without_a_shot() -> None:
+    (row,) = _rows([_stopped(), _stopped(chambered=-1)], "ammo_hold")
+    assert (row["weapon"], row["press"], row["tries"]) == ("weapon_m40a1", "start", 2)
+    assert row["loaded"] == {"values": [0, 0], "median": 0}
+    assert row["end"] == {"values": [1.125, 1.125], "median": 1.125}
+    for name in ("last", "shot", "after_last"):
+        assert row[name] == {"values": [None, None], "median": None}
+
+
+@pytest.mark.parametrize("line", [_stopped(clip=1), _stopped(chambered=1), _stopped(end=-1)])
+def test_a_held_load_without_a_shot_is_refused_unless_the_load_ended_with_an_empty_gun(line: str) -> None:
+    with pytest.raises(MeasureError, match="without a shot"):
+        read_measurements([line], {})
 
 
 def test_a_kit_reserve_gives_tube_chamber_and_reserve_at_the_hand_out_and_of_the_drawn_gun() -> None:
@@ -142,7 +169,7 @@ def test_the_same_lines_give_the_same_bytes_and_rows_do_not_depend_on_the_order_
         (_reload(3.0), "seconds=3.000", "seconds=60.1", "seconds must be"),
         (_reload(3.0), "seconds=3.000", "seconds=x", "seconds is not a number"),
         (_hold("full", 5.0, 5.7), "press=full", "press=half", "press must be"),
-        (_hold("full", 5.0, 5.7), "shot=5.700", "shot=-1", "needs the time of its shot"),
+        (_hold("full", 5.0, 5.7), "shot=5.700", "shot=-1", "without a shot"),
         (_pickup("weapon_mk18", 1, "30", "13"), "loaded=1", "loaded=2", "loaded must be"),
         (_pickup("weapon_mk18", 1, "30", "13"), "before=30", "before=" + "_".join(["30"] * 9), "more than 8"),
         (_pickup("weapon_mk18", 1, "30", "13"), "before=30", "before=30_x", "magazines_before must be"),
@@ -199,6 +226,55 @@ def test_the_plugin_writes_the_presses_that_the_reader_knows() -> None:
 def test_every_ammunition_step_makes_three_tries() -> None:
     assert re.search(r"^#define AMMO_TRIES 3$", _source(), re.M)
     assert _source().count("i < AMMO_TRIES") == 2
+
+
+def test_a_held_load_counts_the_round_in_the_chamber_as_a_round_that_went_in() -> None:
+    hold = _function(_source(), "AmmoHoldAct")
+    assert "int rounds = AmmoRounds(clip, chambered);" in hold
+    assert "return clip + (chambered == 1 ? 1 : 0);" in _function(_source(), "AmmoRounds")
+    assert "if (rounds > g_ammoLastRounds)" in hold
+    assert "g_ammoLoaded += rounds - g_ammoLastRounds;" in hold
+
+
+def test_an_early_press_that_leaves_an_empty_gun_writes_its_line_and_does_not_fail() -> None:
+    act = _function(_source(), "AmmoAct")
+    # A held load ends with the reload, also when no round is in the clip.
+    assert "g_ammoEnd < 0.0 && (clip > 0 || g_tryVariant[t] == AMMO_HOLD)" in act
+    hold = _function(_source(), "AmmoHoldAct")
+    stopped = re.search(r"bool stopped = ([^;]*);", hold)
+    assert stopped is not None
+    assert set(re.split(r"\s*&&\s*", stopped[1])) == {
+        "g_tryHeight[t] == AMMO_PRESS_START",
+        "g_ammoEnd >= 0.0",
+        "!InReload(weapon)",
+        "rounds == 0",
+        "elapsed - g_ammoEnd >= AMMO_QUIET_SECONDS",
+    }
+    line = hold.index("measure ammo_hold ")
+    assert hold.index("if (g_measureFiredAt >= 0.0 || stopped)") < line < hold.index('"no_shot"')
+    assert "g_measureFiredAt >= 0.0 ? g_measureFiredAt - g_measureSince : -1.0" in hold
+
+
+def test_a_failed_dry_or_held_try_logs_the_state_of_its_gun() -> None:
+    fail = _function(_source(), "AmmoFail")
+    assert fail.index("measure_ammo_state ") < fail.index("MeasureFail(client, reason)")
+    for name in ("AmmoAct", "AmmoHoldAct"):
+        body = _function(_source(), name)
+        assert set(re.findall(r'MeasureFail\(client, "(\w+)"\)', body)) <= {"weapon_gone"}
+        assert "AmmoFail(client, weapon, " in body
+
+
+def test_the_teammate_of_an_ammunition_pickup_drops_its_gun_before_it_dies() -> None:
+    # The game keeps a gun of the secondary slot at a death, so the death alone gives no item.
+    source = (SOURCEMOD / "mapgen_pickup.inc").read_text()
+    act = _function(source, "PickupAct")
+    release = act.index("PickupRelease(g_pickupTeammate, AmmoPickupTry(t))")
+    assert release < act.index("ForcePlayerSuicide(g_pickupTeammate)")
+    body = _function(source, "PickupRelease")
+    assert re.search(r"if \(drop && weapon != -1\)\s*\{\s*SDKHooks_DropWeapon\(teammate, weapon,", body)
+    # The line that says why a try has no item: the slot and the rounds of the gun at the death.
+    assert re.search(r"measure_pickup_death uid=%d weapon=%s active=%s slot=%d clip=%d chambered=%d dropped=%d", body)
+    assert "measure_pickup_no_drop " in _function(source, "PickupFindDrop")
 
 
 def test_the_image_build_gets_the_ammunition_include() -> None:
