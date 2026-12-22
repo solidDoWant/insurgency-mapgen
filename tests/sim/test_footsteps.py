@@ -202,3 +202,18 @@ def test_in_the_batch_only_a_player_close_by_hears_a_landing() -> None:
             core, own, walled=jnp.zeros((count, count), bool), hearing=None, key=jax.random.PRNGKey(0), now=3.0
         )
         assert bool(np.isfinite(np.asarray(out[f"steps.time.{team}"])[0, -1])) is heard
+
+
+def test_the_team_places_a_heard_walker_once_where_its_nearest_listener_heard_it() -> None:
+    nan = jnp.nan
+    # Two listeners, four agents: 0 is heard by both, 1 long ago, 2 is a teammate, 3 by nobody.
+    heard = steps.StepBuffers(
+        time=jnp.asarray([[9.5, 8.0, 9.9, nan], [9.8, nan, nan, nan]]),
+        yaw=jnp.asarray([[0.0, 0.0, 0.0, 0.0], [90.0, 0.0, 0.0, 0.0]]),
+        distance=jnp.asarray([[500.0, 10.0, 10.0, 0.0], [200.0, 0.0, 0.0, 0.0]]),
+    )
+    at = jnp.asarray([[0.0, 0.0, 0.0], [100.0, 0.0, 8.0]])
+    skip = jnp.asarray([False, False, True, False])
+    places = np.asarray(steps.heard_places(heard, at, now=10.0, window=1.0, skip=skip))
+    assert np.allclose(places[0], [100.0, 200.0, 8.0], atol=1e-3)
+    assert np.isnan(places[1:]).all()

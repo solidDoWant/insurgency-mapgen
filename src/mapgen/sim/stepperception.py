@@ -185,6 +185,17 @@ def told_steps(away_squared: Any, speed: Any, *, due: Any, listens: Any, foes: A
     return steps & (jnp.cumsum(steps, axis=0) == 1)
 
 
+def heard_places(buffers: StepBuffers, positions: Any, *, now: Any, window: float, skip: Any) -> Any:
+    """A x 3: where the team last heard each agent step in the last `window` seconds, as its nearest listener places it;
+    NaN for an agent that nobody heard and for those in `skip` (A). `positions` (P x 3) is where the listeners are."""
+    fresh = (now - buffers.time < window - TICK / 2) & ~skip[None, :]
+    nearest = jnp.argmin(jnp.where(fresh, buffers.distance, jnp.inf), axis=0)
+    walker = jnp.arange(skip.shape[0])
+    yaw, away = jnp.radians(buffers.yaw[nearest, walker]), buffers.distance[nearest, walker]
+    place = positions[nearest] + away[:, None] * jnp.stack([jnp.cos(yaw), jnp.sin(yaw), jnp.zeros_like(yaw)], axis=-1)
+    return jnp.where(fresh.any(axis=0)[:, None], place, jnp.nan)
+
+
 class StepRows(NamedTuple):
     """The steps P players heard, newest first (R x P x `SLOTS`)."""
 
@@ -233,6 +244,7 @@ __all__ = [
     "StepRows",
     "empty_buffers",
     "hear_steps",
+    "heard_places",
     "jump_volume",
     "played_range",
     "rows",

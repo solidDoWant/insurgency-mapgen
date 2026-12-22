@@ -28,8 +28,10 @@ def _idle(obs: TeamObservations, state: Any, params: Any, key: Any) -> tuple[Tea
     return orders, state
 
 
-def _batch(attackers: tuple[int, ...], *, summary: bool = True) -> JaxBatch:
-    agents = [AgentSpec(ATTACK, ((a,),)) for a in attackers] + [AgentSpec(DEFEND, ((SHOOTER,),))]
+def _batch(
+    attackers: tuple[int, ...], *, summary: bool = True, footsteps: bool = False, defender: tuple[int, ...] = (SHOOTER,)
+) -> JaxBatch:
+    agents = [AgentSpec(ATTACK, ((a,),)) for a in attackers] + [AgentSpec(DEFEND, (defender,))]
     sim_map = corridor_map(sight=4)
     init = lambda players: jnp.zeros(players, jnp.float32)  # noqa: E731
     teams = {ATTACK: JaxTeam(_idle, init, jnp.float32(0)), DEFEND: JaxTeam(_idle, init, jnp.float32(0))}
@@ -41,7 +43,7 @@ def _batch(attackers: tuple[int, ...], *, summary: bool = True) -> JaxBatch:
         time_limit=30.0,
         hooks=(
             JaxEngagement(["rifle"] * len(agents), rate_scales=[0.0] * len(agents)),
-            JaxPolicies(sim_map, teams, [OBSERVER], fire_perception=True, recent_fire=summary),
+            JaxPolicies(sim_map, teams, [OBSERVER], fire_perception=True, recent_fire=summary, footsteps=footsteps),
         ),
         ends_on_arrival=False,
     )
@@ -68,11 +70,30 @@ def test_fire_that_no_player_of_the_team_perceived_is_not_in_the_summary() -> No
     assert not np.any(_fire(batch))
 
 
+def test_a_passing_round_counts_where_the_player_that_heard_it_stands() -> None:
+    batch = _batch((TARGET, OBSERVER))
+    _fire(batch)
+    passes = np.asarray(batch.hook_state[1][f"area_pass.{ATTACK}"])
+    assert np.all(passes[:, TARGET - 1] > 0.0)
+    assert np.all(np.delete(passes, TARGET - 1, axis=1) == 0.0)  # no round comes near the observer
+
+
+def test_only_the_steps_of_enemies_count() -> None:
+    batch = _batch((OBSERVER,), footsteps=True, defender=(SHOOTER, 9, 8, 7))
+    heard = {team: np.zeros(2) for team in (ATTACK, DEFEND)}
+    for _ in range(20):
+        batch.step()
+        for team, most in heard.items():
+            most[:] = np.maximum(most, np.asarray(batch.hook_state[1][f"area_step.{team}"]).sum(axis=1))
+    assert np.all(heard[ATTACK] >= 0.2 - 1e-6)
+    assert not heard[DEFEND].any()  # the attacker stands, and the defender's own steps do not count
+
+
 def test_with_the_summary_off_the_state_has_no_recent_fire() -> None:
     batch = _batch((TARGET, OBSERVER), summary=False)
     for _ in range(5):
         batch.step()
-    assert not any(k.startswith("area_fire.") for k in batch.hook_state[1])
+    assert not any(k.startswith("area_") for k in batch.hook_state[1])
 
 
 def test_old_fire_fades_out() -> None:

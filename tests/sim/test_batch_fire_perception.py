@@ -11,6 +11,7 @@ import numpy as np
 
 from mapgen.sim import weapon_stats
 from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.fireperception import NEAR_MISS
 from mapgen.sim.guns import GUNS, Gun
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement, JaxPolicies, JaxTeam
 from mapgen.sim.map import SimMap
@@ -91,7 +92,12 @@ def test_a_player_facing_the_target_hears_the_hidden_shooter_and_sees_the_impact
     observer = 1  # the attackers in id order: the target, then the observer
     assert np.all(~np.isnan(record[:, 0, observer, 0]))  # heard
     assert np.all(~np.isnan(record[:, 1, observer, 0]))  # seen: the impact at the target
-    assert np.all(np.isnan(record[:, 1, 0, 0]))  # the target is hit from behind its view: it sees no impact
+    # The target is hit from behind its view: it sees no impact, but it hears the rounds that reach it.
+    own = batch.hook_state[1]
+    seen = ~np.isnan(np.asarray(own[f"perceived.seen_fire_time.{ATTACK}"])[:, 0])
+    kinds = np.asarray(own[f"perceived.seen_fire_kind.{ATTACK}"])[:, 0]
+    assert np.all(seen.sum(axis=1) == 1)
+    assert np.all(kinds[seen] == NEAR_MISS)
     fired = np.asarray(batch.state["fired_at"])
     assert np.all(fired[:, 2] == 0)  # the shooter fires at the target
 

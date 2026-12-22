@@ -1762,6 +1762,7 @@ class Level2Env:
             stock_targets=stock_targets,
             fire_perception=True,
             recent_fire=config.recent_fire,
+            footsteps=config.recent_fire,
         )
 
     # -- the commander's side

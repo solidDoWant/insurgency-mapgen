@@ -20,8 +20,11 @@ it. The fields are optional on `mapgen.sim.policy.TeamObservations`, so the leve
   heard one, also out of earshot: its bearing has the error of the nearest shot, and its distance too when the line of
   sight reaches the gun.
 
-Each tick a player takes in at most the nearest heard shot and the nearest seen one. An entry older than
-`RECENT_SECONDS` is dropped. Times are game seconds; an empty slot holds NaN (and kind -1).
+* **Passing rounds.** A round that passes within `PASS_DISTANCE` of a player is heard as a `near_miss`, wherever the
+  player looks. Its row holds a rough bearing of the shooter, as a point `PASS_DISTANCE` away, and no distance.
+
+Each tick a player takes in at most the nearest heard shot, the nearest seen one and one passing round. An entry older
+than `RECENT_SECONDS` is dropped. Times are game seconds; an empty slot holds NaN (and kind -1).
 """
 
 from __future__ import annotations
@@ -75,6 +78,14 @@ FIELD_OF_VIEW: Final = 90.0
 # The kinds of seen fire, by index.
 IMPACT, NEAR_MISS, HIT = 0, 1, 2
 SEEN_KINDS: Final = ("impact", "near_miss", "hit")
+# A round that passes a player this near the head is heard (units), at most once in `PASS_SECONDS` for each player: the
+# `bullet_whiz` values of the TUG theater and the client library (`FX_TracerSound`). A player behind the muzzle hears
+# none.
+PASS_DISTANCE: Final = 200.0
+PASS_SECONDS: Final = 0.1
+# The bearing error (degrees, standard deviation) of the shooter that a player hears in a passing round: that of a shot
+# at the edge of its range. A choice, not measured.
+PASS_BEARING_NOISE: Final = 30.0
 # Noise of heard fire: the bearing error (degrees, standard deviation) from precise to the edge of the hearing
 # range, and the relative distance error likewise.
 BEARING_NOISE: Final = (4.0, 30.0)
@@ -130,6 +141,7 @@ class Shots(NamedTuple):
     level_db: Any  # S: the shot's sound level, dB
     kind: Any  # S: a `SEEN_KINDS` index
     tracer: Any  # S bool: the round draws a tracer
+    past: Any = None  # S x 3: a far point on the way of a round that ended nowhere (`impact` is NaN)
 
 
 class FireBuffers(NamedTuple):
@@ -260,13 +272,48 @@ def observe_fire(
         buffers.seen_fire_time, now, buffers.seen_fire_kind, buffers.seen_fire_position
     )
 
-    return FireBuffers(
+    seen_time = _push(seen_time, seen_stamp, take_seen)
+    seen_kind = _push(seen_kind, shots.kind[near].astype(jnp.int32), take_seen)
+    seen_position = _push(seen_position, spot, take_seen)
+    updated = FireBuffers(
         heard_time=_push(heard_time, stamp, take_heard),
         heard_yaw=_push(heard_yaw, noisy_yaw, take_heard),
         heard_distance=_push(heard_distance, noisy_distance, take_heard),
-        seen_fire_time=_push(seen_time, seen_stamp, take_seen),
-        seen_fire_kind=_push(seen_kind, shots.kind[near].astype(jnp.int32), take_seen),
-        seen_fire_position=_push(seen_position, spot, take_seen),
+        seen_fire_time=seen_time,
+        seen_fire_kind=seen_kind,
+        seen_fire_position=seen_position,
+    )
+    passes = passing_rounds(shots, players=players, positions=positions, alive=alive) & (share > 0.0)
+    return _hear_passes(updated, passes, to_shooter, now=now, eyes=eyes, key=jax.random.fold_in(key, 8))
+
+
+def _hear_passes(buffers: FireBuffers, passes: Any, to_shooter: Any, *, now: Any, eyes: Any, key: Any) -> FireBuffers:
+    """The buffers with a row for the nearest shooter whose round passes each player (`passes`, P x S).
+
+    A passing round tells the player that it is shot at. It gives a rough bearing of the shooter and no distance, so its
+    point is always `PASS_DISTANCE` away. Only the newest one keeps a row: a burst past the head must not push out the
+    impacts."""
+    times, kinds = buffers.seen_fire_time, buffers.seen_fire_kind
+    is_pass = kinds == NEAR_MISS
+    last = jnp.where(is_pass, times, -jnp.inf).max(axis=1)
+    take = passes.any(axis=1) & (now - last > PASS_SECONDS - 1e-4)
+    rows = jnp.arange(passes.shape[0])
+    toward = to_shooter[rows, jnp.argmin(jnp.where(passes, jnp.linalg.norm(to_shooter, axis=-1), jnp.inf), axis=1)]
+    error = PASS_BEARING_NOISE * jax.random.normal(key, rows.shape)
+    angle = jnp.arctan2(toward[:, 1], toward[:, 0]) + jnp.radians(error)
+    beside = eyes + PASS_DISTANCE * jnp.stack([jnp.cos(angle), jnp.sin(angle), jnp.zeros_like(angle)], axis=-1)
+    old = jnp.where(is_pass.any(axis=1), jnp.argmax(is_pass, axis=1), SLOTS - 1)
+    kept = jnp.arange(SLOTS - 1)[None, :] + (jnp.arange(SLOTS - 1)[None, :] >= old[:, None])
+    kept = jnp.concatenate([kept, old[:, None]], axis=1)
+
+    def pushed(values: Any, new: Any) -> Any:
+        others = jnp.take_along_axis(values, kept.reshape(*kept.shape, *([1] * (values.ndim - 2))), axis=1)
+        return jnp.where(take.reshape(-1, *([1] * (values.ndim - 1))), _push(others, new, take), values)
+
+    return buffers._replace(
+        seen_fire_time=pushed(times, jnp.full(rows.shape, now, jnp.float32)),
+        seen_fire_kind=pushed(kinds, jnp.full(rows.shape, NEAR_MISS, jnp.int32)),
+        seen_fire_position=pushed(buffers.seen_fire_position, beside),
     )
 
 
@@ -275,9 +322,24 @@ def observation_fields(buffers: FireBuffers) -> dict[str, Any]:
     return buffers._asdict()
 
 
-def shots_of(live: Any, positions: Any, ends: Any, level_db: Any, tracer: Any = False) -> Shots:
+def passing_rounds(shots: Shots, *, players: Any, positions: Any, alive: Any) -> Any:
+    """P x S: the round passes the player within `PASS_DISTANCE` between its start and its end. The start and
+    the player are measured at the feet, and the end at the feet of a player it hit or where it met a wall."""
+    end = shots.impact if shots.past is None else jnp.where(jnp.isnan(shots.impact), shots.past, shots.impact)
+    way = end - shots.origin
+    length2 = jnp.sum(way**2, axis=-1)
+    gap = positions[players][:, None, :] - shots.origin[None, :, :]
+    along = jnp.sum(gap * way[None, :, :], axis=-1)
+    part = jnp.clip(along / jnp.maximum(length2, 1e-6), 0.0, 1.0)
+    off = jnp.linalg.norm(gap - part[..., None] * way[None, :, :], axis=-1)
+    listens = alive[:, None] & (shots.shooter[None, :] != players[:, None])
+    return shots.live[None, :] & listens & (length2 > 0.0)[None, :] & (along >= 0.0) & (off < PASS_DISTANCE)
+
+
+def shots_of(live: Any, positions: Any, ends: Any, level_db: Any, tracer: Any = False, *, past: Any = None) -> Shots:
     """The shots of one tick from the engagement model, one slot per agent: which agents fired (`live`, A) and where
-    the round of each ended (`ends`, A x 3; NaN: it hit nothing). `tracer` (A): a round of the tick draws a line."""
+    the round of each ended (`ends`, A x 3; NaN: it hit nothing). `tracer` (A): a round of the tick draws a line.
+    `past` (A x 3) is a far point on the way of a round that hit nothing."""
     count = live.shape[0]
     return Shots(
         live=live,
@@ -287,6 +349,7 @@ def shots_of(live: Any, positions: Any, ends: Any, level_db: Any, tracer: Any = 
         level_db=jnp.broadcast_to(jnp.asarray(level_db, jnp.float32), (count,)),
         kind=jnp.full(count, IMPACT, jnp.int32),
         tracer=jnp.broadcast_to(jnp.asarray(tracer, jnp.bool_), (count,)),
+        past=past,
     )
 
 
@@ -328,15 +391,15 @@ def nearest_area(points: Any, centers: Any) -> Any:
     return jnp.where(jnp.isnan(points).any(axis=-1), -1, first)
 
 
-def observe_area_fire(amount: Any, *, dt: Any, areas: Any) -> Any:
+def observe_area_fire(amount: Any, *, dt: Any, areas: Any, adds: float = 1.0) -> Any:
     """The team's recent fire in each of A areas after one tick: the old amounts fade by `exp(-dt /
     RECENT_SECONDS)` (and drop to zero under `FADE_FLOOR`), and each entry of `areas` (N area indexes, -1 for
-    none) adds 1 to its area. The amount counts the fire events the team's players perceived, never fire that
+    none) adds `adds` to its area. The amount counts the fire events the team's players perceived, never fire that
     none of them perceived."""
     faded = amount * jnp.exp(-jnp.asarray(dt, jnp.float32) / RECENT_SECONDS)
     faded = jnp.where(faded < FADE_FLOOR, 0.0, faded)
     taken = areas >= 0
-    return faded.at[jnp.where(taken, areas, 0)].add(taken.astype(jnp.float32))
+    return faded.at[jnp.where(taken, areas, 0)].add(adds * taken.astype(jnp.float32))
 
 
 def open_point(grid: tuple[Any, ...], start: Any, end: Any) -> jax.Array:
