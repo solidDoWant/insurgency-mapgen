@@ -663,7 +663,21 @@ def _charge_hold(level: str) -> float:
     return lost
 
 
+def _jump_onto_ledge(level: str) -> Samples:
+    """The height of a bot at the end of the first three steps of its jump at a ledge that only a jump reaches, and
+    where it stands at the end: the arc is the measured one at every level, and the way over the link is open."""
+    run = {"level0": world.run_level0, "level1": world.run_level1, "level2": world.run_level2}
+    source = world.yard(world.LEDGE) if level == "level0" else world.ledge()
+    start = (3 * world.SPACING, world.SPACING, 0.0)
+    trace = run[level](source, start, (world.SPACING, world.SPACING, world.LEDGE), 60, jumping=True)
+    z = trace.positions[:, 2]
+    off = int(np.argmax(z > 1.0))
+    assert off > 0, f"no bot of {level} leaves the floor"
+    return np.asarray([*z[off : off + 3], z[-1]])
+
+
 RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
+    "jump_onto_ledge": (_jump_onto_ledge, 0.1),
     "flat_walk_distance": (_flat_walk, 1.0),
     "wall_walk_distance": (_wall_walk, 1.0),
     "window_walk": (_window_walk, 1.0),

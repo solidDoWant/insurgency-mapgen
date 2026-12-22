@@ -113,7 +113,7 @@ def test_a_gap_and_a_fence_are_jumped_both_ways() -> None:
 
 def test_a_jump_leaves_the_ground_before_the_edge_and_lands_behind_it() -> None:
     for name in ("ledge_48", "gap_100", "fence_40"):
-        rise, gap, *_ = LANES[name]
+        rise, gap, fence, _ = LANES[name]
         edge = _edge(jumped(), UP[name])
         assert isinstance(edge, JumpEdge)
         foot, top = np.array(edge.foot), np.array(edge.top)
@@ -121,7 +121,8 @@ def test_a_jump_leaves_the_ground_before_the_edge_and_lands_behind_it() -> None:
         assert SIDE - 80.0 <= foot[0] <= SIDE + 17.0, name
         assert foot[2] == pytest.approx(0.0, abs=0.25)
         assert top[0] >= SIDE + gap - 17.0, name
-        assert top[2] == pytest.approx(rise, abs=0.25)
+        # A jump over the fence comes down on it first, and the walk goes on from there.
+        assert top[2] == pytest.approx(max(rise, fence), abs=0.25)
 
 
 def test_a_jump_link_takes_the_measured_time_in_the_air_and_not_the_guess_of_the_nav() -> None:
