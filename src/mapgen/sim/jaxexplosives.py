@@ -115,12 +115,12 @@ from mapgen.sim.launcher_flight import area_grid, area_under, flight_times
 # The random stream of the launcher aim and spread draws (`jax.random.fold_in` of the tick's key).
 LAUNCH_STREAM = 23
 
-# The game measures the damage of a cache to its near side: this far from its centre and this high above its floor. The
-# two numbers come from the three measured losses to an m67 at 100, 300 and 600 units (`cache.attacker.blast.*`).
-CACHE_HALF_WIDTH = 59.5
-CACHE_HEIGHT = 24.0
-# The same for a fire. It is a fit to the measured losses to a molotov and an AN-M14 at 50 and 200 units
-# (`cache.attacker.fire.*`), which also show that the first hit of a fire grenade takes nothing from a cache.
+# A blast is measured to the middle of the cache's box, this far above its origin (logged losses of an m67 and an RPG-7
+# with the place of each explosion).
+CACHE_MIDDLE = 17.3
+# A fire is measured to a point this far to the near side of the middle. It is a fit to the measured losses to a molotov
+# and an AN-M14 at 50 and 200 units (`cache.attacker.fire.*`), which also show that the first hit of a fire grenade
+# takes nothing from a cache.
 CACHE_FIRE_HALF_WIDTH = 24.7
 
 # How many points of a moving thrower's shift are tested for a wall: about 16 units apart for a sprint and a long throw.
@@ -433,14 +433,15 @@ class JaxExplosives(ExplosiveSettings):
             shares = jax.lax.while_loop(lambda loop: loop[0].any(), flash, (flashes, shares))[1]
         return shares
 
-    def _cache_points(self, start: Any, half_width: float = CACHE_HALF_WIDTH) -> Any:
-        """S x 3: the point of the cache of each stage that an explosion at `start` is measured to: on its near side."""
+    def _cache_points(self, start: Any, half_width: float = 0.0) -> Any:
+        """S x 3: the point of the cache of each stage that an explosion at `start` is measured to: its middle, or
+        `half_width` units from there on the near side."""
         flat = start[:2] - self._cache_at[:, :2]
         away = jnp.linalg.norm(flat, axis=-1, keepdims=True)
         near = self._cache_at[:, :2] + flat / jnp.maximum(away, 1e-6) * jnp.minimum(away, half_width)
-        return jnp.concatenate([near, self._cache_at[:, 2:] + CACHE_HEIGHT], axis=-1)
+        return jnp.concatenate([near, self._cache_at[:, 2:] + CACHE_MIDDLE], axis=-1)
 
-    def _cache_loss(self, start: Any, radius: Any, damage: Any, shares: Any, half_width: float) -> Any:
+    def _cache_loss(self, start: Any, radius: Any, damage: Any, shares: Any, half_width: float = 0.0) -> Any:
         """S: the health that the cache of each stage loses to explosions measured from `start` (N x 3) of `radius` and
         `damage` (N), of which `shares` (N x S) reaches it, measured `half_width` units from its centre."""
         ends = jax.vmap(lambda one: self._cache_points(one, half_width))(start)
@@ -1009,7 +1010,6 @@ class JaxExplosives(ExplosiveSettings):
                 self._radius[kinds],
                 self._damage[kinds] * hurting,
                 shares[:slots, caches],
-                CACHE_HALF_WIDTH,
             )
         if charges:
             lay, laid_at = charge["charge_state"] == LYING, charge["charge_at"] + self._rise[C4]

@@ -90,9 +90,10 @@ def test_a_throw_on_the_move_leaves_at_the_measured_speed(way: str, speed: float
     )
 
 
-def test_a_throw_of_a_thrower_who_moves_right_leaves_with_the_measured_speed_to_the_side() -> None:
-    golden = GOLDEN["throw_velocity.right.side"]
-    flown = _fly(_mesh(_floor(0.0)), velocity=(0.0, -102.0, 0.0))
+@pytest.mark.parametrize(("way", "speed"), [("still", 0.0), ("right", 102.0)])
+def test_a_throw_leaves_with_the_measured_speed_to_the_side(way: str, speed: float) -> None:
+    golden = GOLDEN[f"throw_velocity.{way}.side"]
+    flown = _fly(_mesh(_floor(0.0)), velocity=(0.0, -speed, 0.0))
     assert -float(flown.touch[0, 1]) / float(flown.air[0]) == pytest.approx(golden["expected"], abs=golden["tolerance"])
 
 

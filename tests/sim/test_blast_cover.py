@@ -47,11 +47,11 @@ GOLDEN = {row["name"]: row for row in json.loads(GOLDEN_FILE.read_text(encoding=
 
 @functools.cache
 def _started(
-    boxes: tuple[tuple[float, ...], ...], victims: int, team: int, glass: bool
+    boxes: tuple[tuple[float, ...], ...], victims: int, team: int, glass: bool, rocket: bool
 ) -> tuple[JaxBatch, dict[str, Any], dict[str, Any]]:
     """The strip of nav areas with `boxes` on it after its first tick, and its state and hook state then. The thrower,
-    agent 0, stands at its far end. With `glass` the boxes are of glass. The compiled
-    steps serve every test on the same world."""
+    agent 0, stands at its far end. With `glass` the boxes are of glass, and with
+    `rocket` a frag has the blast of an RPG-7 rocket. The compiled steps serve every test on the same world."""
     sim = _strip()
     agents = [AgentSpec(THROWER, ((5,),))] + [AgentSpec(team, ((0,),))] * victims
     hook = JaxExplosives(
@@ -60,6 +60,7 @@ def _started(
         [],
         features=ON,
         policy_throws=True,
+        **({"definitions": {"frag": "rocket_rpg7"}} if rocket else {}),
     )
     field = _field(list(boxes), glass=glass)
     batch = JaxBatch(
@@ -93,9 +94,10 @@ def _hurt(
     ticks: int = 1,
     team: int = ENEMY,
     glass: bool = False,
+    rocket: bool = False,
 ) -> tuple[JaxBatch, list[list[float]]]:
     """What each victim (x, y, stance) has lost after each tick from the blast on, and the batch."""
-    batch, began, own = _started(tuple(boxes or ()), len(victims), team, glass)
+    batch, began, own = _started(tuple(boxes or ()), len(victims), team, glass, rocket)
     batch.tick, batch.state, batch.hook_state[0] = 1, DeviceState(dict(began)), DeviceState(dict(own))
     state = batch.state
     positions, crouched = np.array(state["positions"]), np.zeros((1, len(victims) + 1), bool)
@@ -156,6 +158,25 @@ def test_a_wall_takes_a_quarter_of_a_frag_from_an_eye_within_40_units_and_all_fr
         assert behind / open_line == pytest.approx(golden["expected"], abs=golden["tolerance"])
     # Every wall stops a fire.
     assert _hurt([(34.0, 0.0, PRONE)], FIRE, (0.0, 0.0, 0.0), boxes=wall)[1][0][0] == 0.0
+
+
+def test_a_wall_takes_a_quarter_of_a_rocket_within_200_units() -> None:
+    wall = [(8.0, -100.0, 0.0, 24.0, 100.0, 200.0)]
+    for x, name in ((150.0, "inside"), (260.0, "outside")):
+        open_line, behind = (
+            _hurt([(x, 0.0, PRONE)], FRAG, (0.0, 0.0, 0.0), boxes=b, rocket=True)[1][0][0] for b in ([], wall)
+        )
+        golden = GOLDEN[f"blast_cover.weapon_rpg7.{name}_radius"]
+        assert open_line > 100.0
+        assert behind / open_line == pytest.approx(golden["expected"], abs=golden["tolerance"])
+
+
+@pytest.mark.parametrize("distance", [240, 294])
+def test_a_frag_in_the_open_takes_what_the_game_took(distance: int) -> None:
+    golden = GOLDEN[f"blast_open.weapon_m67.damage_at_{distance}"]
+    beside = float(np.sqrt(distance**2 - EYES[STAND] ** 2))
+    _, lost = _hurt([(beside, 0.0, STAND)], FRAG, (0.0, 0.0, 0.0))
+    assert lost[0][0] == pytest.approx(golden["expected"], abs=golden["tolerance"])
 
 
 def test_a_pane_stops_a_blast_and_a_fire_and_lets_a_flash_through() -> None:

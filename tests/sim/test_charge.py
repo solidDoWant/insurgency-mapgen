@@ -15,7 +15,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import C4, NOTHING, ExplosiveFeatures, ticks
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import DeviceState, JaxBatch, device_tree
-from mapgen.sim.jaxexplosives import BODY_SHARE, CACHE_HALF_WIDTH, HIT, LYING, NO_CHARGE, SET_OFF, JaxExplosives
+from mapgen.sim.jaxexplosives import BODY_SHARE, HIT, LYING, NO_CHARGE, SET_OFF, JaxExplosives
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import ROUND_SERVER
 from tests.sim.jax_support import ATTACK, DEFEND
@@ -183,10 +183,11 @@ def _cache_after_the_blast(gap: float, owner: int) -> tuple[float, int]:
 
 def test_a_charge_on_a_cache_destroys_it_and_one_far_away_or_of_a_defender_does_not() -> None:
     assert _cache_after_the_blast(0.0, 0)[1] == 1
-    # The cache has 200 health, and the damage counts to its near side.
-    left, stage = _cache_after_the_blast(800.0, 0)
-    assert stage == 0
-    assert left == pytest.approx(200.0 - DAMAGE * (1.0 - (800.0 - CACHE_HALF_WIDTH) / RADIUS), abs=1.0)
+    # The cache has 200 health. The game took these from it at the two distances, two tries each.
+    for gap, lost in ((600.0, 190.1), (800.0, 126.8)):
+        left, stage = _cache_after_the_blast(gap, 0)
+        assert stage == 0
+        assert left == pytest.approx(200.0 - lost, abs=1.0)
     assert _cache_after_the_blast(0.0, 1) == (200.0, 0)
 
 
