@@ -6,7 +6,7 @@ trainer, with `rewards` and `league` as nested mappings); an unknown key is an e
 regions are sampled from the training maps (not the held-out ones) of `corpus` or `region_files` as the level-1
 environment does, with `region_count` and `region_cache` as at level 0. A stage with explosives on gets each
 region's explosive tables, built from the collision mesh of its map; otherwise none are built. A pinned level-0
-checkpoint (the `level0` key, `mapgen.sim.level1pin`) plays the learners' team through the motor on each region's
+checkpoint (the `level0` key, `mapgen.sim.level1pin`) plays both teams through the motor on each region's
 hull field; `scripted` keeps the batch's own walk. The run folder gets what `level1trainer.train` writes, plus
 `config.yaml`,
 `train.pid`, the heartbeat files, `timing.jsonl` memory lines and `peak_memory.json`: the device's and the process's

@@ -11,10 +11,10 @@ step (`mapgen.sim.policy.DECISION_STEP`, 10 Hz). Opponents (team 3) are passive:
 
 Level 0 is frozen. By default the learners' intents pass to the batch as they are (the scripted level 0 on the
 batch's own walk). A `Level0Plug` (a level 0 of `mapgen.sim.level0hook`: `scripted_level0`, or `learned_level0`
-with its parameters) plays the learners through the motor instead (`mapgen.sim.level0hook.Level0Hook`): level 0
-gets each learner's order `Level1Config.order_latency` late, resolved by the conflict rules
-(`mapgen.sim.level0hook.under_order_rules`), and moves, turns and fires the bot. Its parameters are held fixed
-(`frozen_level0`), so no gradient reaches them.
+with its parameters) plays the learners, and opponents that take goals, through the motor instead
+(`mapgen.sim.level0hook.Level0Hook`): level 0 gets each learner's order `Level1Config.order_latency` late, resolved by
+the conflict rules (`mapgen.sim.level0hook.under_order_rules`), and moves, turns and fires the bot. Its parameters are
+held fixed (`frozen_level0`), so no gradient reaches them.
 
 The observation and the action are the two small named tuples `Observation` and `Action`; nothing else of the
 environment depends on their layout. The environment gives no reward: it gives what happened in a step
@@ -1282,14 +1282,15 @@ class Level1Env:
         rays: int = 0,
         region: Region | None = None,
     ) -> None:
-        """`level0` plays the learners through the motor (see the module); without it `commands` (by default
-        `scripted_commands`) turns their intents into the batch's orders. `play_seed` replaces the seed of what
-        happens during the rounds (the round keys of the level-1 and level-0 skills, the enemy-event draws), while
-        `seed` still decides the starts. Two envs with the same `seed` and `episode` and different `play_seed` begin
-        from the same starts. `record_blast_damage` makes the explosives hook keep the damage of each blast, for the
-        exam's blast tally (`mapgen.sim.level1blast`). `rays` is the size of the ray ring a level 0 reads, cast on
-        `hull_field` (without one the ring reads open space). Sight is level 0's (`mapgen.sim.sight`): the coarse
-        table of `region`, and the eye line in `hull_field`. Both default to those `sim_map` carries."""
+        """`level0` plays the learners, and opponents that take goals, through the motor (see the module); without it
+        `commands` (by default `scripted_commands`) turns their intents into the batch's orders. `play_seed` replaces
+        the seed of what happens during the rounds (the round keys of the level-1 and level-0 skills, the enemy-event
+        draws), while `seed` still decides the starts. Two envs with the same `seed` and `episode` and different
+        `play_seed` begin from the same starts. `record_blast_damage` makes the explosives hook keep the damage of
+        each blast, for the exam's blast tally (`mapgen.sim.level1blast`). `rays` is the size of the ray ring a level
+        0 reads, cast on `hull_field` (without one the ring reads open space). Sight is level 0's
+        (`mapgen.sim.sight`): the coarse table of `region`, and the eye line in `hull_field`. Both default to those
+        `sim_map` carries."""
         features = config.stage.features
         if not sim_map.areas:
             raise Level1EnvError(f"map {sim_map.map_name!r} has no areas")
@@ -1318,13 +1319,15 @@ class Level1Env:
         self._policy_hook = self._policies(len(agents), None if level0 is not None else commands or scripted_commands)
         # An exam passes the episode it wants; training lets the seed draw one.
         self.episode = episode or sample_episode(config, seed, len(agents))
-        # Every bot moves through the motor: the learners under their level 0 when one is plugged in, every other
+        # Every bot moves through the motor: a commanded team under the level 0 when one is plugged in, every other
         # bot under the scripted level 0 along the walk its policy chose.
+        # Opponents that take goals are a level-1 policy too, so they play over the same level 0.
         self._level0_hook: Level0Hook | None = None
         if level0 is not None:
+            commanded = config.opponents == "goals"
             self._level0_hook = Level0Hook(
                 self._policy_hook,
-                LEARNER_TEAM,
+                (LEARNER_TEAM, OPPONENT_TEAM) if commanded else LEARNER_TEAM,
                 frozen_level0(under_order_rules(level0.level0), level0.params),
                 level0_carry(level0.carry, pickups=config.contract),
                 scripted_teams=(OPPONENT_TEAM,),
@@ -1335,7 +1338,7 @@ class Level1Env:
                 switches=level0.switches,
                 slides=features.slide,
                 pickups=config.contract,
-                own_weapons=attacker_weapons(self.learners),
+                own_weapons=attacker_weapons(len(agents))[: len(agents) if commanded else self.learners],
             )
             hooks: list[Any] = [self._level0_hook]
         else:
@@ -1608,10 +1611,6 @@ class Level1Env:
                 order = order._replace(weapon_switch=off, bipod=off)
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH), order)
 
-        def goal_init(players: int) -> LearnerState:
-            action = no_action(players, self.config.urgency, self.config.heads)
-            return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH))
-
         def opponent_init(players: int) -> SkillState:
             return skill_state(players, agents, 1)
 
@@ -1623,8 +1622,8 @@ class Level1Env:
         if self.config.opponents == "goals":
             # The opponents are given goals like the learners, by `set_opponent_action`.
             teams[OPPONENT_TEAM] = JaxTeam(
-                functools.partial(_learner_policy(level0 or scripted_commands), (ids, centers)),
-                goal_init,
+                functools.partial(_learner_policy(level0), (ids, centers)),
+                learner_init,
                 params,
             )
         return JaxPolicies(
@@ -1712,7 +1711,7 @@ class Level1Env:
             if self.config.secondary_gun:
                 heads["has_secondary"] = to_device(self.has_secondary(team))
         mapped: dict[str, Any] = {}
-        if self.config.heads and team == LEARNER_TEAM:
+        if self.config.heads:
             # The fire mask reads the round in play, so it is there with the heads on.
             in_play = ~np.asarray(batch.round_over)[:, None] & np.ones(position.shape[:2], bool)
             mapped = {"round_in_play": to_device(in_play)}
@@ -1737,11 +1736,7 @@ class Level1Env:
                 goal_area=to_device(own[f"state.{team}.1"]),
                 ammo=to_device(ammo),
                 magazines=to_device(magazines),
-                knobs=to_device(
-                    self.episode.knob_matrix(self.learners)
-                    if team == LEARNER_TEAM
-                    else self.episode.knob_matrix(len(self.episode.knobs))[self.learners :]
-                ),
+                knobs=to_device(self.episode.knob_matrix(len(self.batch.team))[players]),
                 **self._health_reading(players, alive),
                 **heads,
                 **self._own_kit(players, rounds),
@@ -2989,15 +2984,18 @@ class Level1Env:
         self._write_pickups(team)
 
     def _write_pickups(self, team: int) -> None:
-        """Put the held pickup orders of `team` into the hook's state, where level 0's order reads them (only the
-        learners' team, and only when a level 0 plays it)."""
+        """Put the held pickup orders of `team` into the hook's state, where level 0's order reads them (only for the
+        teams that a plugged level 0 plays)."""
         own = self.batch.hook_state[0]
-        if team != LEARNER_TEAM or PICKUP_HAS not in own:
+        rows = {} if self._level0_hook is None else self._level0_hook.team_rows
+        if team not in rows or PICKUP_HAS not in own:
             return
         _, held, point = self._pickups[team]
-        own[PICKUP_HAS] = held.copy()
-        own[PICKUP_POINT] = point.copy()
-        own[PICKUP_KIND] = np.where(held, self._pickup_kinds[team], -1).astype(np.int32)
+        kind = np.where(held, self._pickup_kinds[team], -1).astype(np.int32)
+        for name, value in ((PICKUP_HAS, held), (PICKUP_POINT, point), (PICKUP_KIND, kind)):
+            whole = np.array(own[name])
+            whole[:, rows[team]] = value
+            own[name] = whole
 
     def pickup_orders(self, team: int = LEARNER_TEAM) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         """R x L `has_pickup` and R x L x 3 `pickup_point` of each bot of `team`: the pickup order its pickup head
@@ -3447,7 +3445,9 @@ class Level1Env:
         if self._utility:
             self._watch_utility()
         if self._level0_hook is not None and self.config.contract:
-            self.report_pickup_status(self._level0_hook.pickup_status(self.batch.hook_state[0]))
+            status = self._level0_hook.pickup_status(self.batch.hook_state[0])
+            for team, rows in self._level0_hook.team_rows.items():
+                self.report_pickup_status(status[:, rows], team)
         if self.config.level0_state:
             moved = np.linalg.norm(np.asarray(state["positions"])[:, self._players, :2] - start.start, axis=-1)
             # A bot that came back to life in this step did not run from where it died to its spawn.
@@ -3553,7 +3553,7 @@ def level1_envs(
     rays: int = 0,
 ) -> list[Level1Env]:
     """One environment for each of `count` sampled regions. Regions of the held-out maps are played only when
-    `holdout` is set, and then only those. A `level0` plays the learners through the motor, with a ray ring of
+    `holdout` is set, and then only those. A `level0` plays the commanded teams through the motor, with a ray ring of
     `rays` cast on the region's hull field (`mapgen.sim.level0tables.region_world`)."""
     regions: tuple[Region, ...] = sample_regions(
         sources, count, seed, holdout=holdout, held_out=held_out, min_height_span=min_height_span

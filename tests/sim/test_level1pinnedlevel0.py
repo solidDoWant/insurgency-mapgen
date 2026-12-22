@@ -21,7 +21,7 @@ from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level0hook import frozen_level0, own_weapon_vectors, scripted_level0
 from mapgen.sim.level0io import GAUSSIAN
 from mapgen.sim.level0tables import region_hull_field, region_world
-from mapgen.sim.level1env import Level0Plug, Level1Env
+from mapgen.sim.level1env import OPPONENT_TEAM, Action, Level0Plug, Level1Env, no_action
 from mapgen.sim.level1exam import LiveLevel0
 from mapgen.sim.level1pin import Level0PinError, Level0Spec, pin_level0, pinned_plug
 from mapgen.sim.level1trainer import Level1InputError, Level1TrainConfig, checkpoint_level0, train
@@ -107,6 +107,32 @@ def test_a_pinned_level0_checkpoint_moves_the_learners_of_a_level1_env(
     # The network's move, not level 1's order, sets where the learners go.
     assert (east_x - _learner_x(west) > 50.0).all(), east_x - _learner_x(west)
     assert (np.abs(east_x - _learner_x(scripted)) > 50.0).all()
+
+
+def _play_both(plug: Level0Plug) -> Level1Env:
+    """A game as the league and the exam play it: a level-1 policy commands each seat."""
+    env = Level1Env(
+        _region_map(),
+        _config(1, opponents="goals"),
+        3,
+        explosive_tables=_tables(),
+        level0=plug,
+        hull_field=_fixture_field(),
+    )
+    second = int((np.asarray(env.batch.team) == OPPONENT_TEAM).sum())
+    idle = [x for x in no_action(second) if x is not None]
+    for _ in range(10):
+        env.step(no_action_batch(env), Action(*(np.broadcast_to(x, (env.config.rounds, *x.shape)) for x in idle)))
+    return env
+
+
+def test_a_pinned_level0_checkpoint_moves_both_seats_of_a_league_game(tmp_path: Path) -> None:
+    # The league swaps the seats, so the policy in training sits in the second seat in half of its games.
+    east, west = (
+        np.asarray(_play_both(_pinned(tmp_path / name, move).plug).batch.positions)[..., 0]
+        for name, move in (("east", 1.0), ("west", -1.0))
+    )
+    assert (east - west > 50.0).all(), east - west
 
 
 def test_no_gradient_reaches_the_parameters_of_a_pinned_level0(tmp_path: Path) -> None:

@@ -15,7 +15,7 @@ from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.level0hook import scripted_level0
 from mapgen.sim.level0order import to_intents
-from mapgen.sim.level1env import Level0Plug, Level1Config, Level1Env, Level1EnvError
+from mapgen.sim.level1env import LEARNER_TEAM, Level0Plug, Level1Config, Level1Env, Level1EnvError
 from mapgen.sim.level1exam import LiveLevel0
 from mapgen.sim.level1observations import Counts, Recorder, observations
 from mapgen.sim.settings import GameSettings
@@ -36,8 +36,7 @@ def _live() -> LiveLevel0:
     return LiveLevel0(Level0Plug(scripted_level0), _field)
 
 
-def _cell(live: bool, *, limits: Any = None, previous: Any = None, config: Level1Config = CONFIG) -> dict[str, Any]:
-    """The observations of the policy's rounds of one cell: what `level1exam.run` reports for a skill setting."""
+def _counts(live: bool) -> Counts:
     counts = Counts()
     level1exam.play_cell(
         [_region_world()],
@@ -52,7 +51,18 @@ def _cell(live: bool, *, limits: Any = None, previous: Any = None, config: Level
         observed=counts,
         level0=_live() if live else None,
     )
-    return observations(counts, limits, previous)
+    return counts
+
+
+def _cell(live: bool, *, limits: Any = None, previous: Any = None) -> dict[str, Any]:
+    """The observations of the policy's rounds of one cell: what `level1exam.run` reports for a skill setting."""
+    return observations(_counts(live), limits, previous)
+
+
+def test_an_exam_over_a_level0_records_the_policy_in_both_seats() -> None:
+    counts = _counts(True)
+    assert counts.played == _counts(False).played > 0
+    assert counts.with_intent == counts.played
 
 
 def test_a_live_exam_with_a_level0_measures_every_new_observation() -> None:
@@ -83,7 +93,7 @@ def _recorded() -> Any:
         level0=Level0Plug(scripted_level0),
         hull_field=_fixture_field(),
     )
-    recorder = Recorder(env, 0, "take", env.sim_map.areas[0].id)
+    recorder = Recorder(env, LEARNER_TEAM, "take", env.sim_map.areas[0].id)
     for _ in range(12):
         env.step(no_action_batch(env))
         recorder.step()
@@ -133,7 +143,7 @@ def _fought(plug: Level0Plug) -> list[Any]:
         level0=plug,
         hull_field=_fixture_field(),
     )
-    recorder = Recorder(env, 0, "take", env.sim_map.areas[0].id)
+    recorder = Recorder(env, LEARNER_TEAM, "take", env.sim_map.areas[0].id)
     for _ in range(80):
         env.step(no_action_batch(env))
         recorder.step()
