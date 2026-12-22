@@ -637,11 +637,11 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#3921"
   - id: collision.wall_toggle
-    rule: A `func_wall_toggle` stays where it was compiled.
+    rule: "A `func_wall_toggle` or a `func_wall` stays where it was compiled, whatever its angles say."
     source: measured
-    value: "found in the game. The mesh leaves out the angles of a `func_wall_toggle` and a `func_wall`. The 13 stock maps have neither with angles, and no `func_wall_toggle` at all."
+    value: "Measured in the game for a `func_wall_toggle`: a bar compiled along x with angles that would turn it stayed along x. Static read of the server library for both: `CFuncWall::Spawn` sets the angles to zero, and `CFuncWallToggle::Spawn` calls it. So the mesh leaves out the angles of both. The 13 stock maps have neither with angles, and no `func_wall_toggle` at all."
     implemented_at: [mapgen.geometry.collision.UNTURNED_BRUSH_ENTITIES]
-    engine_check: none
+    engine_check: tests/geometry/test_collision_classes.py::test_a_wall_toggle_stands_as_compiled_whatever_its_angles_say
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#50"
@@ -820,7 +820,7 @@ rows:
   - id: round.spawn_protection
     rule: "A Security player in its spawn zone cannot be hurt by other players for a time after each spawn. A bullet that it fires more than 5 s after the spawn ends this. A grenade does not. Its own damage and falls still hurt."
     source: engine
-    value: "30 s (`GameSettings.spawn_protect_time`, `mp_spawnprotectontime`), and a recorded round prints the same 30 s. The freeze before the round counts, so a round starts with `preround_time` of it gone. Only the spawn zone of the stage played now counts. No learning region has a real spawn zone, so level 1 never plays it. A player that walks out can be hurt one tick late. Flames already on a player still hurt it, because the simulator does not keep who lit them."
+    value: "30 s (`GameSettings.spawn_protect_time`), the default of `mp_spawnprotectontime` in the server library, and a recorded round prints the same 30 s. Static read: `CINSPlayer::Spawn` starts it, `CINSRules::FPlayerCanTakeDamage` asks for it, and only its time or `CINSPlayer::NoteWeaponFired` ends it. That is called for a bullet, not for a throw, and does nothing in the first 5 s. The bots of the bot team have none. The freeze before the round counts, so a round starts with `preround_time` of it gone. Only the spawn zone of the stage played now counts. No learning region has a real spawn zone, so level 1 never plays it. A player that walks out can be hurt one tick late. Flames already on a player still hurt it, because the simulator does not keep who lit them."
     implemented_at: [mapgen.sim.jaxprotection.JaxSpawnProtection]
     engine_check: tests/sim/test_spawn_protection.py::test_a_shot_hurts_only_after_the_thirty_seconds
     parity_case: none
@@ -857,7 +857,7 @@ rows:
   - id: perception.hit_flash
     rule: A player that is hit sees a full-screen colour flash. It starts within 40 ms, fades in about 0.5 s and is the same size for 5 to 50 damage.
     source: measured
-    value: "40 ms start, 0.5 s fade. A bot decides every 0.1 s, so it reads the flash from the first step after the hit. On by default. A level-1 run changes it with `health_noise` in its `level1:` mapping. The direction mark of a hit is the row `perception.hit_marks` and does not need the setting."
+    value: "40 ms start, 0.5 s fade, measured in a live client. Static read of the client library: `cl_pain_cc_time`, the time of the colour effect of pain, is 0.5 s by default, and its strength falls in a straight line to 0. A bot decides every 0.1 s, so it reads the flash from the first step after the hit. On by default. A level-1 run changes it with `health_noise` in its `level1:` mapping. The direction mark of a hit is the row `perception.hit_marks` and does not need the setting."
     implemented_at: [mapgen.sim.settings.HealthNoise]
     engine_check: tests/sim/test_level1_combat.py::test_a_bot_reads_the_hurt_bit_and_the_flash_of_a_hit_with_the_default_settings
     parity_case: none
@@ -866,7 +866,7 @@ rows:
   - id: perception.hit_marks
     rule: "A hit (gunfire, blast or fire) shows a mark on the side of the view that it came from. The mark lasts 1 s and ends with the life. It gives the direction only, never the distance or the shooter."
     source: engine
-    value: "1 s, the client default of `cl_hud_damageindicator_time`. Level 1 reads the quarter of the view (front, left, right, behind) as a direction in the map frame, fixed at the hit."
+    value: "1 s, the default of `cl_hud_damageindicator_time` in the client library (static read: the mark ends that long after the hit). The 15 s of an older version belong to a marker of the order menu (`perception.radial_markers`), not to a hit. Level 1 reads the quarter of the view (front, left, right, behind) as a direction in the map frame, fixed at the hit."
     implemented_at: [mapgen.sim.level1env.MARK_SECONDS]
     engine_check: tests/sim/test_level1_combat.py::test_a_hit_mark_ends_after_its_time_with_the_default_settings
     parity_case: none
@@ -927,9 +927,9 @@ rows:
     used_by: [level1, level2]
     owner: "#4272: where a missed round ends"
   - id: perception.tracers
-    rule: "Some rounds are tracers: they show others the line of the shot."
+    rule: "Some rounds of tracer ammunition draw a line that others see. All other ammunition draws none."
     source: not_modelled
-    value: "Not played. Only tracer ammunition has them, which is an upgrade of the gun. Its type is `whiz_with_line` (theater). Most of it has `tracer_frequency` 3 or 4 and `tracer_lowammo` 5. By the names, each third or fourth round is a tracer, and so are the last five of a magazine. The server only passes the type on (`CINSPlayer::FireBullet`), and the client that draws the line was not read, so this is not confirmed. A bot hears the shot and sees its impact. It lacks the line, and the hint that a gun is nearly empty."
+    value: "Not played. A player with tracer ammunition (an upgrade of the gun, type `whiz_with_line` in the theater) draws the line for each round at which the count in the clip is a multiple of `tracer_frequency` (3 or 4 for most), and for each of the last `tracer_lowammo` (5 for most). Static read of `CINSPlayer::FireBullet` and of the client library, which has no function names: only this type starts the effect with a line, and the type `whiz` starts only a sound. Not tried in a running client. A drawn kit can hold it: 9% of the primaries in 800 drawn teams of 8 (`mapgen.sim.kit_draw`) have a tracer upgrade. The measured kits of the server's bots record none. The perception code has a flag for it (`fireperception.Shots.tracer`), always off. A bot hears the shot and sees its impact. It lacks the line back to the shooter, and the hint that a gun is nearly empty."
     implemented_at: []
     engine_check: none
     parity_case: not_modelled
@@ -938,7 +938,7 @@ rows:
   - id: perception.radial_markers
     rule: "A player can mark an enemy or an objective for its team with the order menu. The mark stays for a time."
     source: not_modelled
-    value: "Not played. Callouts stand in for it: a teammate tells of an enemy it sees (`perception.callout_habits`). Defaults of the game (static read of the `sv_radial_*` settings; not compared with the TUG server): a marker stays for 15 s, an attack waypoint for 10 s. A player waits 1.6 s between two commands. The same enemy can be confirmed again after 8 s. An objective needs a view within 12 degrees. The marker goes to the player's own team only (`CINSPlayer::CreateMarker`). An enemy within 420 units hears the spoken command."
+    value: "Not played. Callouts stand in for it: a teammate tells of an enemy it sees (`perception.callout_habits`). Static read of the server library, defaults of the `sv_radial_*` settings, not compared with the TUG server: a marked enemy stays for 10 s, other markers for 15 s. A player waits 1.6 s between two commands, longer when it repeats them fast. The same enemy can be confirmed again after 8 s. An objective needs a view within 12 degrees. The mark of an enemy goes to teammates within 950 units only (`CINSPlayer::CreateMarker`). Any player can mark an enemy, but only a squad leader places the other markers. An enemy within 420 units hears the spoken command. Which command is the enemy one follows from the order of the names in the library, so that part is less sure than the numbers."
     implemented_at: []
     engine_check: none
     parity_case: not_modelled
@@ -946,13 +946,22 @@ rows:
     owner: "#3916"
   - id: perception.tactical_map
     rule: "The tactical map shows where the living teammates are now, also out of sight. A player must look at it, which takes time."
-    source: placeholder
-    value: "The owner confirmed on 2026-12-22 that the map shows live teammates, maybe only the squad. No client library was at hand to read the squad test, so `map_shows` is `squad`, the smaller claim. The next session with the game client must check it. Security has one squad of 8 in the theater, so for Security both values are the same. A look every 10 s (`map_period`) that takes 1 s (`map_look`): placeholders, not measured. A bot looks only while it sees no enemy, and an enemy in sight ends the look. A look does not blind or slow the bot. The map gives exact places and no velocity."
+    source: engine
+    value: "The whole team, not only the squad (`map_shows` is `team`). Static read of both libraries. The server sends each player the places of all its living teammates that are out of its reach, every 0.25 s and to 4 units (`CINSPlayer::PositionUpdate`), and asks for the team only. The map of the client draws each living player of the own team, and the squad changes only the colour. The client library has no function names, but the test is short and clear. Not tried in a running client. The simulator gives exact places at the end of a look, no velocity. A bot looks only while it sees no enemy, and an enemy in sight ends the look. A look does not blind or slow the bot. How often and how long a player looks is the row `perception.map_look`."
     implemented_at: [mapgen.sim.level1mates.MatePlaces]
-    engine_check: none
+    engine_check: tests/sim/test_level1_mates.py::test_the_map_shows_the_whole_team_by_default
     parity_case: none
     used_by: [level1]
     owner: "#4404"
+  - id: perception.map_look
+    rule: "A player looks at the tactical map now and then, and a look takes time."
+    source: placeholder
+    value: "A look every 10 s (`team.map_period`) that takes 1 s (`team.map_look`). Not measured: a recorded round does not show when a player opens the map."
+    implemented_at: [mapgen.sim.skillknobs.TeamSkills]
+    engine_check: none
+    parity_case: none
+    used_by: [level1]
+    owner: "#4551"
   - id: w1.fire_cycle
     rule: "A living agent with a round in its clip and no reload under way fires while it holds the trigger. Rounds follow one fire cycle apart, rounded up to a whole game tick of 1/64 s, and several can leave in one 0.1 s tick. Each of them lands on its own, with its own spread and pellets."
     source: engine
@@ -1712,9 +1721,9 @@ rows:
   - id: perception.kill_feed_time
     rule: "A line of the kill feed stays for 6 s."
     source: engine
-    value: "Not played, because a bot needs no feed: it reads the live teammates and the number of live enemies at every step, and these hold for good what a line shows for 6 s. It does not read who killed whom, or with what (`perception.kill_feed`). Nothing reads `CHANNELS.kill_feed_show`."
+    value: "6 s, the default of `hud_deathnotice_time` in the client library (static read; a line with a mark of its own stays twice as long). Not played, because a bot needs no feed: it reads the live teammates and the number of live enemies at every step, and these hold for good what a line shows for a few seconds. It lacks who killed whom, and with what (`perception.kill_feed`). Nothing reads `CHANNELS.kill_feed_show`."
     implemented_at: []
-    engine_check: none
+    engine_check: tests/sim/test_alive_counts.py::test_the_enemy_count_drops_in_the_step_of_the_death_with_no_kill_feed_delay
     parity_case: none
     used_by: []
     owner: "#3916"

@@ -23,7 +23,7 @@ DEFAULT_CONCEALMENT = Concealment()
 CALLOUT_CHANCE: Final = 0.5
 CALLOUT_DELAY: Final = 1.5
 CALLOUT_JITTER: Final = 1.5
-# Placeholders, not measurements (the ledger row `perception.tactical_map`): how often a player looks at the tactical
+# Placeholders, not measurements (the ledger row `perception.map_look`): how often a player looks at the tactical
 # map, and how long a look takes.
 MAP_PERIOD: Final = 10.0
 MAP_LOOK: Final = 1.0
@@ -62,8 +62,8 @@ SKILL_KNOBS: Final[tuple[SkillKnob, ...]] = (
     SkillKnob("team.callout_chance", CALLOUT_CHANCE, "chance", "perception.callout_habits"),
     SkillKnob("team.callout_delay", CALLOUT_DELAY, "seconds", "perception.callout_habits"),
     SkillKnob("team.callout_jitter", CALLOUT_JITTER, "seconds", "perception.callout_habits"),
-    SkillKnob("team.map_period", MAP_PERIOD, "seconds", "perception.tactical_map"),
-    SkillKnob("team.map_look", MAP_LOOK, "seconds", "perception.tactical_map"),
+    SkillKnob("team.map_period", MAP_PERIOD, "seconds", "perception.map_look"),
+    SkillKnob("team.map_look", MAP_LOOK, "seconds", "perception.map_look"),
 )
 KNOB_BY_NAME: Final = {k.name: k for k in SKILL_KNOBS}
 
@@ -95,7 +95,8 @@ class TeamSkills:
     chance of 1 with a jitter of 0 is the exact channel: every sighting arrives after exactly the delay.
 
     A player looks at the tactical map every `map_period` seconds (0: never) while it sees no enemy, and a look takes
-    `map_look` seconds. `map_shows` is who it shows: the living players of the `squad` or of the whole `team`.
+    `map_look` seconds. `map_shows` is who it shows: the living players of the whole `team`, as in the game, or of the
+    `squad` only.
     """
 
     mark_noise: float = CHANNELS.position_sigma
@@ -104,7 +105,7 @@ class TeamSkills:
     callout_jitter: float = CALLOUT_JITTER
     map_period: float = MAP_PERIOD
     map_look: float = MAP_LOOK
-    map_shows: Literal["squad", "team"] = "squad"
+    map_shows: Literal["squad", "team"] = "team"
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.mark_noise) and self.mark_noise >= 0.0):
