@@ -246,12 +246,14 @@ def level1_env(
     field: HullField | None = None,
     opponents: Opponents = "passive",
     combat: bool = True,
+    secondary_gun: bool = False,
     drops: bool = False,
 ) -> Level1Env:
     """A level-1 world of one learner and one opponent on `source`, the learner moved to `start`. The opponent stands
     unless `opponents` says otherwise. `carry` is what one bot's `level0` starts with, and `field` the hull field of
     `source`, built here unless given. Without `combat` no level 0 plays the learner. With `drops` the items of the
-    level contract are in the world."""
+    level contract are in the world.
+    With `secondary_gun` every bot carries two guns, and an order can ask for the switch."""
     nav = source.sim
     ids = tuple(a.id for a in nav.areas)
     region = Region(
@@ -269,6 +271,8 @@ def level1_env(
         combat=combat,
         contract=drops,
         area_rows=6 if drops else 0,
+        secondary_gun=secondary_gun,
+        heads=secondary_gun,
     )
     if drops:
         config = replace(config, stage=replace(config.stage, features=replace(config.stage.features, drops=True)))

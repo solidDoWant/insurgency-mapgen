@@ -12,11 +12,19 @@ import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives
-from mapgen.sim.explosive_use import KINDS, SMOKE, ExplosiveFeatures
+from mapgen.sim.explosive_use import ALL_KINDS, FIRE, INCENDIARY, KINDS, SMOKE, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage
 from mapgen.sim.jaxdrops import GRENADE, ItemTables, no_items, pickup_tick
-from mapgen.sim.kitreport import COMMANDER, KIT_REPORT_WIDTH, KitReports, kit_events, kit_stats, reported_counts
+from mapgen.sim.kitreport import (
+    COMMANDER,
+    KIT_REPORT_WIDTH,
+    NIGHT_VISION_AT,
+    KitReports,
+    kit_events,
+    kit_stats,
+    reported_counts,
+)
 from mapgen.sim.level2env import (
     KNOB_NAMES,
     LEVEL2_STAGES,
@@ -45,12 +53,13 @@ def _tables() -> ExplosiveTables:
     return explosives.build_tables(_sim(), CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
 
 
-def _env(*, delay: float = 0.0, drop: float = 0.0) -> Level2Env:
+def _env(*, delay: float = 0.0, drop: float = 0.0, thrown: str = "smoke") -> Level2Env:
     base = CommanderKnobs()
     ranges = {name: (getattr(base, name),) * 2 for name in KNOB_NAMES}
     ranges.update(report_delay=(delay, delay), report_drop=(drop, drop))
-    stage = CurriculumStage("test", replace(LEVEL2_STAGES[1].features, explosives=ExplosiveFeatures(smoke=True)))
-    config = Level2Config(stage=stage, attackers=3, defenders=3, rounds=2, kit=(("smoke", 1),), knob_ranges=ranges)
+    kinds = ExplosiveFeatures(smoke=True, fire=thrown == "fire")
+    stage = CurriculumStage("test", replace(LEVEL2_STAGES[1].features, explosives=kinds))
+    config = Level2Config(stage=stage, attackers=3, defenders=3, rounds=2, kit=((thrown, 1),), knob_ranges=ranges)
     return Level2Env(_sim(), config, 4, explosive_tables=_tables())
 
 
@@ -132,6 +141,43 @@ def _stats(smokes: int, engagement: int = RIFLE) -> np.ndarray[Any, Any]:
     counts = np.zeros((1, 1, len(KINDS)), np.int32)
     counts[..., SMOKE] = smokes
     return kit_stats(counts, [engagement], [NO_ARMOUR])
+
+
+def test_the_commander_learns_of_a_molotov_and_can_order_its_throw() -> None:
+    env = _env(thrown="fire")
+    _tick_until(env, 1.0)
+    players = env._sides["attack"].players
+    carried = reported_counts(env._kit_view("attack"))
+    assert (carried[..., FIRE] == 1).all()
+    assert carried.sum() == carried[..., FIRE].sum()
+    area = np.full(carried.shape[:2], env.sim_map.areas[0].id)
+    assert env._allowed_utility(np.full(area.shape, FIRE + 1), area, players).all()
+    # Nobody carries an incendiary, and there is no kind after it.
+    assert not env._allowed_utility(np.full(area.shape, INCENDIARY + 1), area, players).any()
+    assert not env._allowed_utility(np.full(area.shape, INCENDIARY + 2), area, players).any()
+
+
+def test_the_commander_learns_which_bot_has_night_vision_goggles() -> None:
+    env = _env()
+    first, *others = env._sides["attack"].players
+    gear = np.zeros_like(np.asarray(env.batch.state["night_vision_gear"]))
+    gear[:, first] = True
+    env.batch.state["night_vision_gear"] = gear
+    _tick_until(env, 1.0)
+    told = env._kit_view("attack")[..., NIGHT_VISION_AT]
+    assert told.tolist() == [[1.0] + [0.0] * len(others)] * env.config.rounds
+
+
+def test_a_new_kit_with_goggles_sends_a_report() -> None:
+    no = np.zeros((1, 1), bool)
+    bare = kit_stats(np.zeros((1, 1, len(KINDS))), [RIFLE], [NO_ARMOUR])
+    goggles = kit_stats(np.zeros((1, 1, len(KINDS))), [RIFLE], [NO_ARMOUR], [True])
+    assert kit_events(bare, goggles, no, no).all()
+    assert not kit_events(goggles, goggles, no, no).any()
+
+
+def test_a_report_of_a_batch_without_fire_has_no_fire_grenades() -> None:
+    assert reported_counts(_stats(1))[0, 0].tolist() == [float(kind == "smoke") for kind in ALL_KINDS]
 
 
 def test_a_lost_kit_report_keeps_the_older_one() -> None:

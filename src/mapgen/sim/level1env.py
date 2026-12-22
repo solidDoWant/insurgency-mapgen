@@ -1990,13 +1990,14 @@ class Level1Env:
         resupplied = np.asarray(state.get("resupplied", np.zeros_like(spawned)), bool)
         counts = np.zeros((self.config.rounds, len(self._weapons), len(EXPLOSIVE_KINDS)), np.int32)
         if "explosive_count" in state:
-            counts = np.asarray(state["explosive_count"])[..., : len(EXPLOSIVE_KINDS)].astype(np.int32)
+            counts = np.asarray(state["explosive_count"]).astype(np.int32)
         for team, reports in self._kit_reports.items():
             p = self._team_players(team)
             stats = kit_stats(
                 counts[:, p],
                 [ENGAGEMENT_CLASSES.index(ENGAGEMENT_CLASS[self._weapons[i]]) for i in p],
                 [ARMOUR_CLASSES.index("none")] * len(p) if self.armour_class is None else self.armour_class[:, p],
+                np.asarray(state["night_vision_gear"])[:, p],
             )
             reports.send(self.time, stats, spawned[:, p], resupplied[:, p], self.config.report_drop)
 
