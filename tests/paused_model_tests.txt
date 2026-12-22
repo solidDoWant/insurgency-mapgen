@@ -77,7 +77,6 @@ tests/sim/test_sweep_driver.py
 # Level 1 and level 2: learned policies, rewards, trainers, pinned checkpoints, curricula and exams.
 tests/sim/test_level1_heads.py
 tests/sim/test_level1rewards.py
-tests/sim/test_level1_time_price.py
 tests/sim/test_level1setupvalue.py
 tests/sim/test_level1run.py
 tests/sim/test_level1league.py
@@ -93,13 +92,8 @@ tests/sim/test_level1team_run.py
 tests/sim/test_level2stage.py
 
 # Report and dashboard pages of training runs and sweeps, and the trainer's restart script.
-tests/report/test_best_checkpoint_mark.py
-tests/report/test_dashboard.py
 tests/report/test_dashboard_in_browser.py
-tests/report/test_level1_run.py
-tests/report/test_live.py
 tests/report/test_live_in_browser.py
-tests/report/test_overview_alerts.py
 tests/report/test_player.py
 tests/report/test_player_end_in_browser.py
 tests/report/test_player_in_browser.py
