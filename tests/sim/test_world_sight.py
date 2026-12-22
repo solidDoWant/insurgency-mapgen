@@ -216,7 +216,7 @@ def test_a_bot_crouched_behind_low_cover_is_hidden_and_is_seen_when_it_stands(na
 
 
 @pytest.mark.parametrize("height", [level1route.SAFE_HEIGHT, level1route.DAMAGING_HEIGHT])
-def test_nobody_sees_anybody_on_the_open_ledge_of_the_route_choice_exam(height: float) -> None:
+def test_nobody_sees_anybody_on_the_ledge_of_the_route_choice_exam(height: float) -> None:
     order = Task("move", level1route.GOAL, 0.5)
     config = _config(contract=True, opponents="goals")
     env = _captured(lambda keep: level1route.play_case(config, keep, height, order, 3, settings=GameSettings()))
