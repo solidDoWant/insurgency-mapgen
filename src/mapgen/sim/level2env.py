@@ -52,6 +52,7 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.explosives import ExplosiveTables
+from mapgen.sim.doors import DoorFeatures
 from mapgen.sim.features import CurriculumStage, Features
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, JaxTeam
@@ -124,26 +125,29 @@ from mapgen.sim.weapon_stats import KIT_WIDTH
 DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1), ("launcher", 1))
 
 # The level-2 stages of the curriculum. Each turns on only what it teaches.
+# Doors and glass as level 1 has them: no route goes through a pane or a door that no player opens, and a door that a
+# player opens costs its measured time.
+_DOORS: Final = DoorFeatures(doors=True, glass_blocks=True)
 LEVEL2_STAGES: Final = (
     CurriculumStage(
         "level2-many-v-many-respawns",
-        Features(respawns=True, counterattacks=False, objectives="none", drops=True),
+        Features(respawns=True, counterattacks=False, objectives="none", drops=True, doors=_DOORS),
     ),
     CurriculumStage(
         "level2-one-checkpoint",
-        Features(respawns=True, counterattacks=False, objectives="capture", stages=1, drops=True),
+        Features(respawns=True, counterattacks=False, objectives="capture", stages=1, drops=True, doors=_DOORS),
     ),
     CurriculumStage(
         "level2-several-checkpoints",
-        Features(respawns=True, counterattacks=False, objectives="capture", drops=True),
+        Features(respawns=True, counterattacks=False, objectives="capture", drops=True, doors=_DOORS),
     ),
     CurriculumStage(
         "level2-caches",
-        Features(respawns=True, counterattacks=False, objectives="cache", drops=True),
+        Features(respawns=True, counterattacks=False, objectives="cache", drops=True, doors=_DOORS),
     ),
     CurriculumStage(
         "level2-counterattacks",
-        Features(respawns=True, counterattacks=True, objectives="all", drops=True),
+        Features(respawns=True, counterattacks=True, objectives="all", drops=True, doors=_DOORS),
     ),
 )
 

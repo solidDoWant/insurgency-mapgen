@@ -459,7 +459,7 @@ rows:
   - id: door.blocks
     rule: A closed `func_door` and `prop_door_rotating` block players. A Starts-Open `func_door` stands moved along `movedir` by its size.
     source: measured
-    value: "found in the game (build `build-01M9EZNBFRP056K3G124SAVE1M`). The collision mesh of every level holds the closed doors, so a bot that walks into one stops there. The curriculum door rules also change the map: they block sight, remove the links of a door that no player opens, and add the opening time to the others. Only the level-1 stages turn them on."
+    value: "found in the game (build `build-01M9EZNBFRP056K3G124SAVE1M`). The collision mesh of every level holds the closed doors, so a bot that walks into one stops there. The curriculum door rules also change the map: they block sight, remove the links of a door that no player opens, and add the opening time to the others. The level-1 and level-2 stages turn them on."
     implemented_at: [mapgen.geometry.collision.DOOR_BRUSH_ENTITIES, mapgen.sim.doors.apply_doors]
     engine_check: none
     parity_case: unguarded
@@ -522,7 +522,7 @@ rows:
   - id: collision.glass
     rule: Intact glass is see-through in the game, and breaking it is loud. The simulator blocks movement and shots with intact glass at every level, because the collision mesh holds it.
     source: measured
-    value: "the game: see-through until broken. The simulator: blocks, and nothing breaks. Routes avoid glass at level 0, and at level 1 with `glass_blocks`. Level 2 has it off, so its routes lead through glass that stops the bot."
+    value: "the game: see-through until broken. The simulator: blocks, and nothing breaks. Routes avoid glass at level 0, and at levels 1 and 2 with `glass_blocks`, which their stages turn on."
     implemented_at: [mapgen.sim.doors.DoorFeatures]
     engine_check: none
     parity_case: unguarded

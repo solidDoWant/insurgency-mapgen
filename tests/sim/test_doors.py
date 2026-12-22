@@ -14,6 +14,8 @@ from mapgen.model.nav import AreaAttribute
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.doors import DOOR_TIMES, DoorFeatures, DoorRulesError, apply_doors
+from mapgen.sim.features import CurriculumStage
+from mapgen.sim.level2env import LEVEL2_STAGES
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, read_sim_map, visibility_matrix, write_sim_map
 from tests.sim.support import BACKENDS, batch_bytes, with_rays_like_nav
 
@@ -173,3 +175,13 @@ def test_a_door_costs_its_time_on_every_crossing_because_it_closes_again() -> No
     assert there == pytest.approx(back)
     # Crossing twice (there and back) pays the door twice: it does not stay open.
     assert there + back == pytest.approx(2 * (_path_seconds(_map(_door()), 1, 3) + 1.20 + 1.46))
+
+
+@pytest.mark.parametrize("stage", LEVEL2_STAGES, ids=lambda s: s.name)
+def test_no_level_2_route_goes_through_a_pane(stage: CurriculumStage) -> None:
+    # A way round the pane between rooms 1 and 2: over room 4.
+    plain = _map(_door(kind="breakable", opening_mode="none"))
+    length = math.dist(plain.areas[0].center, plain.areas[3].center)
+    detour = tuple(SimEdge(a, b, length, length / SPRINT, "walk") for a, b in ((1, 4), (4, 1)))
+    played = replace(stage.features, objectives="none").play_map(replace(plain, edges=plain.edges + detour))
+    assert nx.shortest_path(played.graph(), 1, 3, weight="time") == [1, 4, 2, 3]
