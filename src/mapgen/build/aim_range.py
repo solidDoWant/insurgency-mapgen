@@ -46,7 +46,7 @@ import math
 import re
 import statistics
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -55,6 +55,9 @@ from mapgen.build.aim import MIN_DISTANCE, _bullet_angles, _wrap
 
 SCHEMA_VERSION = 3
 DECIMALS = 3
+# How far a logged offset may be from the planned one, in degrees: the offsets file rounds to 3 decimals and the
+# plugin's log cuts off after 3.
+OFFSET_TOLERANCE = 0.003
 MAX_LINE = 512
 MAX_DISTANCE = 100000.0
 # The width of a speed band in units per second: a band holds the speeds from a multiple of it up to,
@@ -245,9 +248,37 @@ def _axis(measured: list[float], drawn: list[float]) -> dict[str, float]:
     }
 
 
-def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
+def _planned_of(shots: list[_Shot], planned: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """The planned offsets of the shots that struck, or all of them when a shot's offset is not a planned one.
+
+    A wide offset can miss the wall and leave no line, so the shots that struck are narrower than the plan."""
+    own = [
+        min(planned, key=lambda p: math.hypot(p[0] - shot.drawn[0], p[1] - shot.drawn[1]), default=shot.drawn)
+        for shot in shots
+    ]
+    near = all(math.dist(offset, shot.drawn) <= OFFSET_TOLERANCE for offset, shot in zip(own, shots, strict=True))
+    return own if near else list(planned)
+
+
+def _axes(shots: list[_Shot], planned: Sequence[tuple[float, float]] | None) -> dict[str, dict[str, float]]:
+    axes = {
+        "yaw": _axis([s.yaw for s in shots], [s.drawn[0] for s in shots]),
+        "pitch": _axis([s.pitch for s in shots], [s.drawn[1] for s in shots]),
+    }
+    if planned is not None:
+        for values, offsets in zip(axes.values(), zip(*_planned_of(shots, planned), strict=True), strict=True):
+            values["aim_std"] = round(statistics.pstdev(offsets), DECIMALS) + 0.0
+    return axes
+
+
+def read_aim_range(
+    lines: Iterable[str], planned: Mapping[float, Sequence[tuple[float, float]]] | None = None
+) -> dict[str, object]:
     """The aim-range document: per weapon, distance, stance, speed band, sights and held suppression level,
-    the deviation of each axis and the shot count."""
+    the deviation of each axis and the shot count.
+
+    With the ``planned`` (yaw, pitch) offsets of each distance, each axis of a planned distance also has
+    ``aim_std``: the deviation of the planned offsets of the shots that struck."""
     groups: dict[tuple[str, float, int, float, bool, float], list[_Shot]] = {}
     delays: dict[tuple[str, float], list[int]] = {}
     mode: _Mode | None = None
@@ -293,8 +324,7 @@ def read_aim_range(lines: Iterable[str]) -> dict[str, object]:
             "speed_band": {"min": band, "max": band + SPEED_BAND},
             "sights": sights,
             "shots": len(shots),
-            "yaw": _axis([s.yaw for s in shots], [s.drawn[0] for s in shots]),
-            "pitch": _axis([s.pitch for s in shots], [s.drawn[1] for s in shots]),
+            **_axes(shots, None if planned is None else planned.get(distance)),
         }
         if held_key >= 0.0:
             entry["suppression_level"] = held_key

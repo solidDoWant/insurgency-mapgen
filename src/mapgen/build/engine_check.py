@@ -92,7 +92,7 @@ the brain's own seeded ``AimErrors`` (``mapgen.sim.limits.aim_spread_at``), and 
 the plugin in the file ``AIM_RANGE_FILE``; the plugin turns the view by each offset and fires one shot
 of ``aim_range_weapon``. The rule is not ported to the plugin, so a change of the brain's rule shows in
 the engine. ``aim_range.json`` is the reader's document (``mapgen.build.aim_range``) with, for each
-group, the rule's ``aim_std``; ``mapgen.build.aim_range_check`` judges it.
+axis of a group, the ``aim_std`` of the rule's offsets; ``mapgen.build.aim_range_check`` judges it.
 
 Every run plays at ``host_timescale`` ``TIMESCALE``: the plugin measures in game time, so the values do
 not change with it. Each run first turns the game log on (``START_COMMANDS``): the plugin writes its
@@ -128,7 +128,6 @@ from mapgen.build.measure_movement import STEP as MOVEMENT_STEP
 from mapgen.build.measure_stock_fire import STEP as STOCK_FIRE_STEP
 from mapgen.build.playtest import MEASURE_FIXTURE, timescale_commands
 from mapgen.build.puppet_level0 import AimErrors
-from mapgen.sim.limits import AIM_ERROR_DEG, aim_spread_at
 
 MAP_NAME = MEASURE_FIXTURE
 MEASURE_FILE = "measure.json"
@@ -1486,14 +1485,13 @@ def offsets_text(offsets: Sequence[tuple[int, float, float]]) -> str:
 
 
 def aim_range_document(lines: Sequence[str]) -> dict[str, object]:
-    """``aim_range.json``: the reader's groups, each with the rule's ``aim_std`` at its distance, and the
-    planned distances, so a wall without shots shows."""
-    document = read_aim_range(lines)
-    document["planned_distances"] = [float(distance) for distance in AIM_RANGE_DISTANCES]
-    groups = document["groups"]
-    assert isinstance(groups, list)
-    for group in groups:
-        group["aim_std"] = round(aim_spread_at(AIM_ERROR_DEG, float(group["distance"])), 4) + 0.0
+    """``aim_range.json``: the reader's groups, each axis with the ``aim_std`` of the offsets the brain's rule
+    drew for its shots, and the planned distances, so a wall without shots shows."""
+    planned: dict[float, list[tuple[float, float]]] = {}
+    for distance, yaw, pitch in draw_aim_offsets():
+        planned.setdefault(float(distance), []).append((yaw, pitch))
+    document = read_aim_range(lines, planned)
+    document["planned_distances"] = list(planned)
     return document
 
 
