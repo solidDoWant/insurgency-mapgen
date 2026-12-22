@@ -75,7 +75,7 @@ public void OnPlayerRunCmdPost(int client, int buttons)
     {
         return;
     }
-    if (Measuring())
+    if (Measuring() && !RoundRulesOn())
     {
         MeasureRunCmdPost(client);
         FireControlRunCmdPost(client);
@@ -1253,6 +1253,12 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     g_costProfiler[COST_RUN_CMD].Start();
     // The shooter of the fire-control test runs the normal command path, so the real fire gate decides.
     bool fireControl = FireControlShooting(client);
+    // A round-rules try presses no key: the plugin places its players.
+    if (RoundRulesOn())
+    {
+        StopCost(COST_RUN_CMD);
+        return Plugin_Continue;
+    }
     if (Measuring() && !fireControl)
     {
         Action measured = MeasureRunCmd(client, buttons, vel, angles);

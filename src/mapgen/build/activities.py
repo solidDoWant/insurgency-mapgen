@@ -73,6 +73,8 @@ from mapgen.build.models import (
 )
 from mapgen.build.puppet_level0 import SPRINT_SPEED, AimKnobs, theater_turn_limits
 from mapgen.build.puppet_stuck import Obstacle
+from mapgen.build.round_rules import missing_cases, read_round_rules
+from mapgen.build.round_rules import to_json as round_rules_json
 from mapgen.build.summary import write_summary
 from mapgen.build.view_kick import read_view_kick
 from mapgen.build.view_kick import to_json as view_kick_json
@@ -516,14 +518,28 @@ def _write_view_kick_result(folder: Path, complete: dict[str, list[str]], theate
     return [ec.VIEW_KICK_FILE]
 
 
-def _write_burst_results(
+def _write_round_rules_result(folder: Path, complete: dict[str, list[str]], result: EngineCheckResult) -> list[str]:
+    """Write ``round_rules.json`` when that run finished; the names written. A case that the plugin left out makes
+    the check ``runs_failed``."""
+    if ec.ROUND_RULES_RUN not in complete:
+        return []
+    document = read_round_rules(complete[ec.ROUND_RULES_RUN])
+    (folder / ec.ROUND_RULES_FILE).write_text(round_rules_json(document), encoding="utf-8")
+    if missing := missing_cases(document):
+        result.status = "runs_failed"
+        result.errors.append(f"{ec.ROUND_RULES_RUN}: cases without a line: {', '.join(missing)}")
+    return [ec.ROUND_RULES_FILE]
+
+
+def _write_run_results(
     folder: Path, complete: dict[str, list[str]], theater: th.Theater | None, result: EngineCheckResult
 ) -> None:
-    """Write the documents of the two burst runs that finished and add them to ``result``. A log that does not
-    read makes the check ``unreadable``: another attempt of the whole check would not read it either."""
+    """Write the documents of the burst and round-rules runs that finished and add them to ``result``. A log that does
+    not read makes the check ``unreadable``: another attempt of the whole check would not read it either."""
     try:
         result.files += _write_burst_result(folder, complete)
         result.files += _write_view_kick_result(folder, complete, theater)
+        result.files += _write_round_rules_result(folder, complete, result)
     except ValueError as exc:
         result.status = "unreadable"
         result.errors.append(f"the run logs do not read: {exc}")
@@ -552,6 +568,18 @@ def _write_theater_compare(folder: Path, theater: th.Theater, measure: dict[str,
     comparison = tcmp.compare(json.loads(th.report_json(theater)), measure)
     (folder / ec.THEATER_COMPARE_FILE).write_text(tcmp.to_json(comparison), encoding="utf-8")
     return [ec.THEATER_COMPARE_FILE]
+
+
+def _check_run_guns(request: EngineCheckInput, found: th.Theater | None) -> None:
+    """Raise ``EngineCheckError`` when the theater of the server lacks a gun of the movement or bot-fire run."""
+    if request.movement:
+        if found is None:
+            raise ec.EngineCheckError("the movement run needs the server's theater, and the server has none")
+        ec.check_movement_theater([record.name for record in th.records(found)["weapons"]])
+    if request.bot_fire:
+        if found is None:
+            raise ec.EngineCheckError("the bot-fire run needs the server's theater, and the server has none")
+        ec.check_bot_fire_theater([record.name for record in th.records(found)["weapons"]])
 
 
 def _refuse_unknown_options(request: EngineCheckInput) -> None:
@@ -1733,7 +1761,7 @@ class BuildActivities:
             return result
         result.failed_steps = ec.failed_steps(measure)
         result.files += _write_engine_results(folder, measure, aim, aim_range)
-        _write_burst_results(folder, complete, found, result)
+        _write_run_results(folder, complete, found, result)
         if request.damage and found is not None:
             result.files += _write_theater_compare(folder, found, measure)
         result.finish_seconds = round(self.clock() - lanes_ended, 1)
@@ -1747,6 +1775,8 @@ class BuildActivities:
         _refuse_unknown_options(request)
         found = tc.read_theater(self.paths.server_root / pt.GAME / th.VPK_NAME, request.theater)
         slots = None if found is None else tc.weapon_slots(found, sorted(request.weapons))
+        if request.round_rules:
+            return [[ec.round_rules_run()]], found, None
         work = None
         if request.damage:
             if found is None:
@@ -1788,14 +1818,7 @@ class BuildActivities:
             ec.check_ammo_theater(
                 [record.name for record in sections["weapons"]], [record.name for record in sections["player_gear"]]
             )
-        if request.movement:
-            if found is None:
-                raise ec.EngineCheckError("the movement run needs the server's theater, and the server has none")
-            ec.check_movement_theater([record.name for record in th.records(found)["weapons"]])
-        if request.bot_fire:
-            if found is None:
-                raise ec.EngineCheckError("the bot-fire run needs the server's theater, and the server has none")
-            ec.check_bot_fire_theater([record.name for record in th.records(found)["weapons"]])
+        _check_run_guns(request, found)
         lanes = ec.plan(
             request.weapons,
             slots,

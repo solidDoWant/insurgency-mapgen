@@ -483,6 +483,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_combat.inc"
 #include "mapgen_view_kick.inc"
 #include "mapgen_movement.inc"
+#include "mapgen_round_rules.inc"
 #include "mapgen_bot_fire.inc"
 #include "mapgen_fire_control.inc"
 #include "mapgen_door_state.inc"
@@ -510,7 +511,10 @@ public void OnPluginStart()
     MeasurePrepareMagazines();
     AutoExecConfig(true, "mapgen_puppet");
     HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
-    HookEvent("round_end", Event_RoundEnd, EventHookMode_PostNoCopy);
+    HookEvent("round_end", Event_RoundEnd, EventHookMode_Post);
+    HookEventEx("controlpoint_captured", RoundRulesCapture, EventHookMode_Post);
+    CreateTimer(RR_STEP, Timer_RoundRules, _, TIMER_REPEAT);
+    RoundRulesCreateConVars();
     HookEvent("player_hurt", Event_PlayerHurt, EventHookMode_Post);
     HookEvent("player_death", Event_PlayerDeath, EventHookMode_Post);
     HookEvent("player_pick_squad", Event_PlayerPickSquad, EventHookMode_Post);
@@ -873,6 +877,7 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
     WatchCollect();
     g_lastAnswer = GetGameTime();
     HoldLogDetail();
+    RoundRulesRoundStart();
     int wanted = PuppetsWanted();
     if (wanted > 0)
     {
@@ -943,6 +948,7 @@ void AddCharge(JSONObject request)
 public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
 {
     g_roundLive = false;
+    RoundRulesRoundEnd(event.GetInt("winner"), event.GetInt("reason"));
     WatchLogStates();
 }
 
@@ -1017,6 +1023,7 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
     {
         ArmRack(client);
     }
+    RoundRulesEvent("spawn", client, 0);
 }
 
 // A shot the game fired: the measurement times the shot of an interrupt try and a stock bot's first
@@ -1055,6 +1062,7 @@ public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast
     if (victim != 0)
     {
         g_spawned[victim] = false;
+        RoundRulesEvent("death", victim, 0);
         DisarmRack(victim);
         char cause[64];
         event.GetString("weapon", cause, sizeof(cause));

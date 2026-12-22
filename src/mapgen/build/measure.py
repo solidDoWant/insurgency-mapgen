@@ -365,6 +365,7 @@ STEP_NAMES = (
     STOCK_FIRE_STEP,
     MOVEMENT_STEP,
     BOT_FIRE_STEP,
+    "round_rules",
 )
 STEP_STATUSES = ("failed", "ok", "skipped")
 # The order of the steps in the document: by name, then weapon; the other fields only break ties.
