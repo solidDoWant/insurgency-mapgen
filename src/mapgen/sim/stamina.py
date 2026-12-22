@@ -8,6 +8,7 @@ crouched and prone regain use the standing value, the only one the theater sets.
 
 from typing import Any, Final
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -32,9 +33,11 @@ JUMP_TAKE: Final = _value("stamina_jump_take")
 MAX_BY_WEIGHT: Final = tuple((float(w), _value(f"staminamaxbyweight/{w}")) for w in (60, 640))
 
 
-def stamina_max(weight: float) -> float:
+def stamina_max(weight: Any) -> Any:
     """The full bar of a bot that carries `weight`: linear between the curve's points, flat outside them."""
-    return float(np.interp(weight, [w for w, _ in MAX_BY_WEIGHT], [s for _, s in MAX_BY_WEIGHT]))
+    xp = jnp if isinstance(weight, jax.Array) else np
+    bar = xp.interp(weight, xp.asarray([w for w, _ in MAX_BY_WEIGHT]), xp.asarray([s for _, s in MAX_BY_WEIGHT]))
+    return xp.asarray(bar, xp.float32)
 
 
 def step(stamina: Any, full: Any, sprinting: Any, *, dt: float) -> Any:
@@ -43,4 +46,9 @@ def step(stamina: Any, full: Any, sprinting: Any, *, dt: float) -> Any:
     return left.astype(jnp.float32)
 
 
-__all__ = ["JUMP_TAKE", "MAX_BY_WEIGHT", "REGAIN", "SPRINT_TAKE", "stamina_max", "step"]
+def spent(stamina: Any, full: Any) -> Any:
+    """The share of the full bar that is missing, which scales the recoil (`mapgen.sim.level0recoil.recoil_scale`)."""
+    return jnp.clip(1.0 - stamina / full, 0.0, 1.0)
+
+
+__all__ = ["JUMP_TAKE", "MAX_BY_WEIGHT", "REGAIN", "SPRINT_TAKE", "spent", "stamina_max", "step"]

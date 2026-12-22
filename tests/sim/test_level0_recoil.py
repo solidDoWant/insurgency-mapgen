@@ -340,6 +340,31 @@ def test_the_prone_curve_counts_whatever_the_crouch_says() -> None:
         assert float(lr.recoil_scale(_factors(), crouched, 0.0, prone=True)) == pytest.approx(0.4)
 
 
+def test_missing_stamina_scales_the_kick_by_its_share_of_the_low_stamina_curve() -> None:
+    tired = _factors()._replace(tired=F(1.4))
+    assert float(lr.recoil_scale(tired, False, 0.0, spent=0.0)) == pytest.approx(1.0)
+    assert float(lr.recoil_scale(tired, False, 0.0, spent=0.5)) == pytest.approx(1.2)
+    assert float(lr.recoil_scale(tired, True, 0.0, spent=1.0)) == pytest.approx(0.75 * 1.4)
+    # The max curve holds for the product.
+    assert float(lr.recoil_scale(tired, False, 180.0, spent=1.0)) == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("level", ["level0", "level1"])
+def test_an_empty_bar_kicks_by_the_theaters_low_stamina_value_at_the_carried_weight(level: str) -> None:
+    from mapgen.sim import kit_values  # noqa: PLC0415
+    from tests.sim import parity_world  # noqa: PLC0415
+
+    weapon = attacker_weapons(1)[0]
+    weapons: Any = kit_values.load()["weapons"]
+    values = weapons[weapon]
+    light, heavy = (values[f"recoil/recoillowstaminafracbyweight/{w}"]["value"] for w in (60, 640))
+    # The curve is flat outside its two points.
+    expected = float(np.interp(lr.carried_weight(weapon), [60.0, 640.0], [light, heavy]))
+    assert 1.1 < expected < 1.5
+    # A tick gives a little of the bar back before the round leaves.
+    assert parity_world.kick_share(level, parity_world.TIRED) == pytest.approx(expected, abs=2e-3)
+
+
 @pytest.mark.parametrize("level", ["level0", "level1"])
 @pytest.mark.parametrize("stance", ["crouch", "prone"])
 def test_a_burst_kicks_by_the_theaters_stance_value_in_each_levels_default_config(level: str, stance: str) -> None:

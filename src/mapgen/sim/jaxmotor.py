@@ -976,11 +976,17 @@ def prone_change_limit(ordered: Any, stances: tuple[Any, Any], elapsed: Any, sec
     return ((way + new * jnp.clip(elapsed + dt - seconds, 0.0, dt)) / dt).astype(jnp.float32)
 
 
-def with_stamina(state: MotorState, weight: float) -> MotorState:
-    """`state` with a full stamina bar for a bot that carries `weight`. Its sprint then drains the bar. An empty bar
-    neither ends nor slows a sprint: the game's `CanSprint` does not read it."""
-    full = jnp.float32(stamina.stamina_max(weight))
+def with_stamina(state: MotorState, weight: Any) -> MotorState:
+    """`state` (of one bot or many) with a full stamina bar for a bot that carries `weight` (one, or one for each on
+    the last axis). Its sprint then drains the bar. An empty bar neither ends nor slows a sprint: the game's
+    `CanSprint` does not read it."""
+    full = jnp.broadcast_to(jnp.asarray(stamina.stamina_max(weight), jnp.float32), jnp.shape(state.yaw))
     return state._replace(stamina=full, stamina_max=full)
+
+
+def stamina_spent(state: MotorState) -> Any:
+    """The share of its stamina bar that the bot has used (0 without a bar)."""
+    return 0.0 if state.stamina is None else stamina.spent(state.stamina, state.stamina_max)
 
 
 def limit_speed(requested: Any, crouched: Any, prone: Any = False) -> jax.Array:
@@ -2007,6 +2013,7 @@ __all__ = [
     "sighted_speed",
     "slide_distance",
     "slide_seconds",
+    "stamina_spent",
     "standing_on_ladder",
     "teacher_view_change",
     "to_world",

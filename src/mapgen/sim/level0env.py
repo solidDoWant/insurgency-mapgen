@@ -112,11 +112,13 @@ from mapgen.sim.jaxmotor import (
     low_stance,
     motor_state,
     motor_step,
+    stamina_spent,
     standing_on_ladder,
     teacher_view_change,
     to_world,
     view_owned,
     with_jump,
+    with_stamina,
 )
 from mapgen.sim.level0tables import (
     MapTables,
@@ -2546,18 +2548,22 @@ def _drawn_mixed_gun_fields(
     }
 
 
-def _weight_fields(config: Level0Config, batch: int, drawn: Any = None) -> dict[str, Any]:
-    """The learner's motion curves (`Level0Config.weight_motion`) and weight input (`own_weight`) at its kit's
-    weight: that of the learner's weapon in `drawn` (`_draws`), else of the configured one."""
-    if not (config.weight_motion or config.own_weight):
-        return {}
+def _carried_weights(config: Level0Config, batch: int, drawn: Any = None) -> tuple[Sequence[float], Any]:
+    """The weights that learners can carry, and which of them each episode's learner has: that of its weapon in `drawn`
+    (`_draws`), else of the configured one."""
+    if drawn is not None:
+        return level0weapons.catalogue_weights(), drawn[0][0]
     # A knife is carried besides the kit: its bot weighs what the default primary's class carries.
     carried = level0guns.DEFAULT_WEAPON if config.plays_melee else config.weapon
-    weights = [kit_values.weapon_kit_weight(kit_values.load(), carried)]
-    row = jnp.zeros(batch, jnp.int32)
-    if drawn is not None:
-        (row, _), _ = drawn
-        weights = level0weapons.catalogue_weights()
+    return [kit_values.weapon_kit_weight(kit_values.load(), carried)], jnp.zeros(batch, jnp.int32)
+
+
+def _weight_fields(config: Level0Config, batch: int, drawn: Any = None) -> dict[str, Any]:
+    """The learner's motion curves (`Level0Config.weight_motion`) and weight input (`own_weight`) at its kit's
+    weight (`_carried_weights`)."""
+    if not (config.weight_motion or config.own_weight):
+        return {}
+    weights, row = _carried_weights(config, batch, drawn)
     fields: dict[str, Any] = {}
     if config.weight_motion:
         fields["weight_motion"] = jnp.asarray([weightmotion.curves_at(w) for w in weights], jnp.float32)[row]
@@ -2756,6 +2762,17 @@ def _taught(intent: IntentArrays, primitives: jax.Array, slides: jax.Array) -> I
         primitive_side=jnp.where(primitives, intent.primitive_side, jnp.int32(1)),
         primitive_point=jnp.where(primitives, intent.primitive_point, jnp.zeros(3, jnp.float32)),
     )
+
+
+def _with_gun_and_bar(motors: MotorState, config: Level0Config, drawn: Any) -> MotorState:
+    """The motor states of every episode's two bots with a view kick when a gun is played, and with the stamina bar of
+    the learner's weight (`_carried_weights`) when bots move by it."""
+    if config.guns != "off":
+        motors = motors._replace(punch=jnp.zeros((*motors.yaw.shape, 2), jnp.float32))
+    if not config.weight_motion:
+        return motors
+    weights, row = _carried_weights(config, motors.yaw.shape[0], drawn)
+    return with_stamina(motors, jnp.asarray(weights, jnp.float32)[row][:, None])
 
 
 def _with_lean(motors: MotorState, lean: bool) -> MotorState:
@@ -3345,6 +3362,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
             lean=0.0 if learner.lean is None else learner.lean,
             deployed=None if learner.bipod_stance is None else learner.bipod_stance >= 0,
             aimed=learner.sights,
+            spent=stamina_spent(learner),
         )
         turns = replace(turns, turn=turns.turn + between[np.asarray(turns.round)])
         held = held._replace(punch=turns.turn[0])
@@ -3929,6 +3947,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             lean=0.0 if learner.lean is None else learner.lean,
             deployed=None if learner.bipod_stance is None else learner.bipod_stance >= 0,
             aimed=learner.sights,
+            spent=stamina_spent(learner),
             # The gun counts this step's time from its start.
             first=jnp.maximum(gun["shot_at"][0], 0.0),
         )
@@ -4949,12 +4968,7 @@ def _draw(
                 _with_crouch(
                     _with_lean(
                         _with_weapon_lowering(
-                            _with_jump(
-                                motors
-                                if config.guns == "off"
-                                else motors._replace(punch=jnp.zeros((batch, 2, 2), jnp.float32)),
-                                config.jumping,
-                            ),
+                            _with_jump(_with_gun_and_bar(motors, config, drawn), config.jumping),
                             config.weapon_lowering,
                         ),
                         config.lean,

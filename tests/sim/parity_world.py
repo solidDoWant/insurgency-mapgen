@@ -1181,6 +1181,16 @@ def climb_level1(ticks: int = CLIMB_TICKS) -> float:
 
 STANCE_TICKS = 30
 KICK_EPISODES = 8
+# A learner that stands with an empty stamina bar, as a "stance" of `kick_share`.
+TIRED = "tired"
+
+
+def _empty_bars(env: Any) -> None:
+    """Take all stamina from the bots of level 1's world."""
+    hook, state = env._level0_hook, env.batch.hook_state[0]
+    tree = jax.tree_util.tree_unflatten(hook._tree, [state[n] for n in hook._names])
+    tree["motor"] = tree["motor"]._replace(stamina=jnp.zeros_like(tree["motor"].stamina))
+    state.update(zip(hook._names, jax.tree_util.tree_leaves(tree), strict=True))
 
 
 def _in_stance(stance: str) -> Any:
@@ -1259,6 +1269,8 @@ def views_level0(stance: str, fitted: Fitted | None = None) -> np.ndarray:
     hold = idle_intents(KICK_EPISODES)._replace(fire=jnp.ones(KICK_EPISODES, jnp.bool_))
     for _ in range(STANCE_TICKS):
         state = stepper(level0env.with_order(state, order), hold).state
+        if stance == TIRED:
+            state = state._replace(motors=state.motors._replace(stamina=jnp.zeros_like(state.motors.stamina)))
         views.append(np.stack([np.asarray(state.motors.yaw)[:, 0], np.asarray(state.motors.pitch)[:, 0]], axis=-1))
     return np.stack(views)
 
@@ -1289,6 +1301,8 @@ def views_level1(stance: str, fitted: Fitted | None = None) -> np.ndarray:
         health[:, 1] = UNKILLABLE
         env.batch.state["health"] = health
         env.step(stay)
+        if stance == TIRED:
+            _empty_bars(env)
         views.append(np.asarray(env.batch.state["view"])[0, 0])
     return np.stack(views)
 

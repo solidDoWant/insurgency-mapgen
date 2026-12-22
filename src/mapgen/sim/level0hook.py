@@ -55,6 +55,7 @@ from mapgen.sim import (
     level0launcher,
     level0recoil,
     speedfactors,
+    stamina,
     viewpunch,
     water,
     weightmotion,
@@ -97,9 +98,11 @@ from mapgen.sim.jaxmotor import (
     low_stance,
     motor_state,
     motor_step,
+    stamina_spent,
     standing_on_ladder,
     view_owned,
     with_jump,
+    with_stamina,
 )
 from mapgen.sim.jumplinks import RUN_BACK, TAKE_OFF_ROOM, JumpEdge
 from mapgen.sim.keepapart import push_of, pushed
@@ -733,9 +736,22 @@ class Level0Switches(NamedTuple):
     launcher: bool = False
 
 
-def _with_weight(curves: Any, motors: MotorState) -> MotorState:
-    """One round's motors, at rest, with each bot's motion curves (`mapgen.sim.weightmotion.curves_at`)."""
+def _with_weight(weights: Sequence[float], motors: MotorState) -> MotorState:
+    """One round's motors, at rest, for bots that carry `weights`: their motion curves
+    (`mapgen.sim.weightmotion.curves_at`) and full stamina bars."""
+    curves = jnp.asarray([weightmotion.curves_at(w) for w in weights], jnp.float32)
+    motors = with_stamina(motors, np.asarray(weights))
     return motors._replace(walk=weightmotion.at_rest(RUN_SPEED, curves.shape[0]), motion=curves)
+
+
+def _of_kit(core: State, players: Any, motors: MotorState, new_life: Any) -> MotorState:
+    """The motors of `players` with what the weight of their drawn kit gives them (`mapgen.sim.jaxkits`): how they speed
+    up and stop, and the stamina bar, which is full at the start of a life. Without drawn kits, `motors`."""
+    if "kit_motion" not in core:
+        return motors
+    full = stamina.stamina_max(core["kit_weight"][players])
+    left = jnp.where(new_life, full, motors.stamina)
+    return motors._replace(motion=core["kit_motion"][players], stamina=left, stamina_max=full)
 
 
 def gun_vectors(catalogue: Sequence[str | DrawnGun], guns: str, bursts: bool, drawn: bool = False) -> np.ndarray:
@@ -924,14 +940,14 @@ class Level0Hook:
             raise ValueError(f"a ring of {rays} rays does not divide into {ray_refresh} parts")
         self.scripted_teams = tuple(sorted(set(scripted_teams) - ({team} if level0 is not None else set())))
 
-    def _motion_curves(self, players: int) -> jax.Array:
-        """How each bot speeds up and stops by the weight it carries, as in level 0's own environment. The catalogue
-        starts with the weapon of each learner. A drawn kit brings curves of its own (``kit_motion``)."""
+    def _weights(self, players: int) -> list[float]:
+        """The weight each bot carries, as in level 0's own environment. The catalogue starts with the weapon of each
+        learner. A drawn kit brings its own weight (`_of_kit`)."""
         kit = kit_values.load()
         named = self.gun_catalogue[: self._learners]
         carried = [w if isinstance(w, str) else w.weapon for w in named]
         carried += [DEFAULT_WEAPON] * (players - len(carried))
-        return jnp.asarray([weightmotion.curves_at(kit_values.carried_weight(kit, w)) for w in carried], jnp.float32)
+        return [kit_values.carried_weight(kit, w) for w in carried]
 
     def _own_armour(self, core: State) -> Any:
         """The one-hot of the armour class each learner wears in this life (`armour_class_of`), read off the factors
@@ -1008,7 +1024,7 @@ class Level0Hook:
         bipods = self.recoil_tables is not None and bool(np.any(np.asarray(self.recoil_tables.has_bipod)))
         # One round's motors are built bot by bot; every other round has the same ones at its own places.
         one_round = _with_weight(
-            self._motion_curves(len(players)),
+            self._weights(len(players)),
             _with_crouch(
                 _with_lean(
                     _with_weapon_lowering(
@@ -1196,8 +1212,8 @@ class Level0Hook:
         ahead = core["kick_ahead"]
         if "recoil" in mine:
             mine, ahead = self._recoil(core, mine, present[p], key)
-        motion = core["kit_motion"][p] if "kit_motion" in core else mine["motor"].motion
-        motors: MotorState = mine["motor"]._replace(position=positions[p], motion=motion)
+        motors: MotorState = _of_kit(core, p, mine["motor"], starts | core["respawned"][p])
+        motors = motors._replace(position=positions[p])
         gone = batch.broken(core)
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         centers = batch._centers
@@ -1510,6 +1526,8 @@ class Level0Hook:
             how["deployed"] = motor.bipod_stance[:count] >= 0
         if motor.sights is not None:
             how["aimed"] = motor.sights[:count]
+        if motor.stamina is not None:
+            how["spent"] = stamina_spent(motor)[:count]
         return how
 
     def _kicks(self, core: State, motor: MotorState, velocity: Any, key: Any) -> tuple[State, Any]:
