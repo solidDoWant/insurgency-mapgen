@@ -270,6 +270,8 @@ class JaxExplosives(ExplosiveSettings):
             self.round,
             self.line_reach(),
             self.has_cache,
+            # The slots of the commands that the batch was built with; the players' slots follow them.
+            *((self._static_slots,) if self.policy_throws else ()),
         )
 
     def line_reach(self) -> float:
