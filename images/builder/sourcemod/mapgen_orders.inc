@@ -15,6 +15,9 @@ char ORDER_MODES[][] = {"semi", "burst", "auto"};
 #define ORDER_MODE_NONE -1
 // A gun has at most three modes, so two taps reach each of them, and they bring a gun with two back to its own.
 #define ORDER_MODE_TAPS 2
+// The bit of m_iPlayerFlags that a deployed bipod sets, and the seconds between two presses of its key.
+#define ORDER_BIPOD_FLAG (1 << 1)
+#define ORDER_BIPOD_WAIT 1.0
 #define ORDER_SLOT_PRIMARY 0
 #define ORDER_SLOT_SECONDARY 1
 // A sprint this long can slide, and the crouch key is held for as long as a slide runs (`mapgen.sim.jaxmotor`).
@@ -23,6 +26,8 @@ char ORDER_MODES[][] = {"semi", "burst", "auto"};
 
 int g_orderLean[MAXPLAYERS + 1];
 int g_orderMode[MAXPLAYERS + 1];
+bool g_orderBipod[MAXPLAYERS + 1];
+float g_orderBipodAt[MAXPLAYERS + 1];
 float g_orderPeek[MAXPLAYERS + 1] = {PEEK_HOLD, ...};
 int g_orderTaps[MAXPLAYERS + 1];
 int g_orderTapped[MAXPLAYERS + 1];
@@ -88,6 +93,7 @@ bool ReadOrders(JSONObject intent, int client)
     g_orderAims[client] = aims;
     g_orderHeights[client] = heights;
     g_orderPeek[client] = intent.HasKey("primitive_hold") ? intent.GetFloat("primitive_hold") : PEEK_HOLD;
+    g_orderBipod[client] = intent.HasKey("bipod") && intent.GetBool("bipod");
     g_orderSlide[client] = intent.HasKey("slide") && intent.GetBool("slide");
     g_orderLean[client] = lean;
     if (mode != g_orderMode[client])
@@ -132,6 +138,20 @@ bool OrderSwap(int client, bool launcher)
     LogToGame("mapgen_puppet order uid=%d switch=%s weapon=%s result=%s", GetClientUserId(client), launcher ? "launcher" : "gun", name,
         done ? "drawn" : "refused");
     return true;
+}
+
+// The bipod key of this command: one press when the bipod is up and ordered down, or down and no longer ordered. The key
+// toggles, and the bipod takes time to move, so the next press waits. The game refuses it where the gun has no rest.
+int OrderBipodKey(int client)
+{
+    bool down = (GetEntProp(client, Prop_Send, "m_iPlayerFlags") & ORDER_BIPOD_FLAG) != 0;
+    float now = GetGameTime();
+    if (down == g_orderBipod[client] || now < g_orderBipodAt[client])
+    {
+        return 0;
+    }
+    g_orderBipodAt[client] = now + ORDER_BIPOD_WAIT;
+    return INS_BIPOD;
 }
 
 // The lean key of this command. A prone player does not lean.
