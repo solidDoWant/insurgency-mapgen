@@ -5563,46 +5563,46 @@
       "tolerance": 1
     },
     {
-      "expected": 1167,
+      "expected": 1170,
       "name": "throw_velocity.ahead.ahead",
-      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade at the throw, view level to the north; thrower runs ahead at 170; the engine check does not play it",
+      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade in the tick in which it appears, as the game holds it, view level to the north; thrower runs ahead at 170; the engine check does not play it",
       "status": "pending",
-      "tolerance": 8
+      "tolerance": 1
     },
     {
-      "expected": 891,
+      "expected": 889.5,
       "name": "throw_velocity.back.ahead",
-      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade at the throw, view level to the north; thrower walks back at 110; the engine check does not play it",
+      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade in the tick in which it appears, as the game holds it, view level to the north; thrower walks back at 110; the engine check does not play it",
       "status": "pending",
-      "tolerance": 8
+      "tolerance": 1
     },
     {
-      "expected": 98,
+      "expected": 101.9,
       "name": "throw_velocity.right.side",
-      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade at the throw, view level to the north; thrower moves right at 102; the engine check does not play it",
+      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade in the tick in which it appears, as the game holds it, view level to the north; thrower moves right at 102; the engine check does not play it",
       "status": "pending",
-      "tolerance": 8
+      "tolerance": 1
     },
     {
-      "expected": 1004,
+      "expected": 1000,
       "name": "throw_velocity.still.ahead",
-      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade at the throw, view level to the north; thrower still; the engine check does not play it",
+      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade in the tick in which it appears, as the game holds it, view level to the north; thrower still; the engine check does not play it",
       "status": "pending",
-      "tolerance": 8
+      "tolerance": 1
     },
     {
-      "expected": 3,
+      "expected": 0,
       "name": "throw_velocity.still.side",
-      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade at the throw, view level to the north; thrower still; the engine check does not play it",
+      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade in the tick in which it appears, as the game holds it, view level to the north; thrower still; the engine check does not play it",
       "status": "pending",
-      "tolerance": 8
+      "tolerance": 1
     },
     {
-      "expected": -23,
+      "expected": 0,
       "name": "throw_velocity.still.up",
-      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade at the throw, view level to the north; thrower still; the engine check does not play it",
+      "reason": "operator run build-01MAEYSEW0PBRQ0KH7N193EK4M with a plugin sent for this question (theater_tug_39_default_checkpoint): velocity of a grenade in the tick in which it appears, as the game holds it, view level to the north; thrower still; the engine check does not play it",
       "status": "pending",
-      "tolerance": 8
+      "tolerance": 1
     },
     {
       "expected": 1.656,
