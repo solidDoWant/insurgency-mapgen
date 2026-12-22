@@ -15,6 +15,7 @@ from mapgen.sim.agentspec import SimCoreError
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import NEAREST_ENEMY, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.fire import AREA_DAMAGE_KEYS, SOURCES, FireValues, area_damage_facts, fire_values
+from mapgen.sim.grenadeenv import BLAST_RISE, REST_HEIGHT
 from mapgen.sim.jaxmotor import PRONE_EYE_HEIGHT
 from tests.sim.jax_support import corridor_map
 from tests.sim.test_explosive_use import ALL_ON, FRAG_FUSE, NO_SPREAD, _batch
@@ -51,7 +52,7 @@ def _lit(batch: Any) -> Any:
 def _share(across: float, radius: float) -> float:
     """The share of the damage of a fire of `radius` that a prone player `across` units from its centre takes: the
     distance goes from 1 unit above the fire to the eye."""
-    return max(1.0 - math.hypot(across, PRONE_EYE_HEIGHT - 1.0) / radius, 0.0)
+    return max(1.0 - math.hypot(across, PRONE_EYE_HEIGHT - REST_HEIGHT - BLAST_RISE) / radius, 0.0)
 
 
 def test_an_agent_inside_the_fire_loses_the_damage_per_second_each_tick() -> None:

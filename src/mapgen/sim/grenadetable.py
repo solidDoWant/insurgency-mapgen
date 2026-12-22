@@ -43,7 +43,7 @@ from mapgen.sim.grenadeenv import (
     throw_speeds,
 )
 
-TABLE_VERSION: Final = 7
+TABLE_VERSION: Final = 8
 # Throws flown at once: bounds the memory of the flight (one row is about 6 KB of points).
 CHUNK: Final = 2048
 
