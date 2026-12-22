@@ -157,7 +157,13 @@ def with_cover(triangles: MeshTriangles, boxes: npt.NDArray[np.float64]) -> Mesh
         material = part.material
         if material is not None:
             material = np.concatenate([material, np.full(len(faces), UNKNOWN_MATERIAL, np.uint8)])
-        return replace(part, tri=tri, lo=tri.min(axis=1), hi=tri.max(axis=1), sheet=sheet, material=material)
+        width = part.width
+        if width is not None:
+            # A flat side of a box is as narrow as the box.
+            solid = corners[faces].reshape(-1, 12 * 3, 3)[:, :, :2]
+            width = np.concatenate([width, np.repeat((solid.max(axis=1) - solid.min(axis=1)).min(axis=1), 12)])
+        lo, hi = tri.min(axis=1), tri.max(axis=1)
+        return replace(part, tri=tri, lo=lo, hi=hi, sheet=sheet, material=material, width=width)
 
     both = covered(triangles)
     return both if triangles.sight is None else replace(both, sight=covered(triangles.sight))
