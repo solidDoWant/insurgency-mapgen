@@ -1246,7 +1246,7 @@ def seen_from(state: Level0State, target_area: jax.Array, point: jax.Array) -> j
     The point picks the grid point of its nearest area that is nearest to it, so a player behind cover in a
     large area is not seen as the whole area is."""
     area = area_of(state, point)
-    return sightrule.grid_seen(state.sight, state.bounds, target_area, area, point, state.map_id)
+    return sightrule.grid_seen(state.sight, state.bounds, target_area, area, point, map_id=state.map_id)
 
 
 def area_of(state: Level0State, point: jax.Array) -> jax.Array:

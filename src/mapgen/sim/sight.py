@@ -147,7 +147,7 @@ def region_table(region: Region, area_ids: Sequence[int]) -> tuple[np.ndarray[An
     return np.ascontiguousarray(sight[np.ix_(rows, rows)]), np.asarray(bounds, np.float32)[rows]
 
 
-def grid_seen(sight: Any, bounds: Any, viewer_area: Any, area: Any, point: Any, map_id: Any = None) -> jax.Array:
+def grid_seen(sight: Any, bounds: Any, viewer_area: Any, area: Any, point: Any, *, map_id: Any = None) -> jax.Array:
     """Whether the eye of a player in area `viewer_area` sees the eye of a player standing at `point` in area
     `area`, by the coarse table (`sight`, A x A x G x G, and `bounds`, A x 4, of one map; G is 1 for a table of
     whole areas). The point picks the
