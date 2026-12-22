@@ -65,6 +65,9 @@ def stages_for(config: TrainConfig) -> tuple[StageDeclaration, ...]:
     }
     # Without ladder training the network does not read its next link, so there is no ladder to learn.
     skipped = set() if config.ladder_training else {LEVEL0_LADDERS.name}
+    if not config.orders:
+        # A skill is an order carried out, and without `orders` the network does not read one.
+        skipped |= set(skill_stages())
     stages = (by_config.get(s.name, s) for s in CURRICULUM if s.name not in skipped)
     return tuple(replace(s, step_cap=caps.get(s.name, s.step_cap)) for s in stages)
 
@@ -103,8 +106,9 @@ def environments(config: TrainConfig, run_dir: Path) -> dict[str, StageEnvironme
         return {s.name: Level2Environment(config, run_dir, i) for i, s in enumerate(LEVEL2)}
     if config.region_cache is None:  # one folder under the runs' parent folder, shared by every run there
         config = config.model_copy(update={"region_cache": str(shared_region_cache(run_dir))})
+    skills = skill_stages() if config.orders else {}
     return {
-        **{stage: SkillEnvironment(config, name) for stage, name in skill_stages().items()},
+        **{stage: SkillEnvironment(config, name) for stage, name in skills.items()},
         LEVEL0_MOVEMENT.name: MovementEnvironment(config, run_dir),
         LEVEL0_AIM.name: AimEnvironment(config),
         LEVEL0_GRENADES.name: GrenadeEnvironment(config),
