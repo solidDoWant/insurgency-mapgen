@@ -6538,6 +6538,34 @@
         "0x272f82"
       ],
       "note": "CVoiceGameMgrHelper::CanPlayerHearPlayer (0x272b00): with mp_voice_use_3d_voip 0, as the owner's server sets it, the volume is 1 at every distance and behind walls. With 1 (the game's default) a friend is heard to 1300 units."
+    },
+    {
+      "name": "item.seconds_until_removed_unseen",
+      "expected": 45.0,
+      "source": "server_library",
+      "offsets": [
+        "0x6ac340"
+      ],
+      "note": "CINSPlayerWeaponManager::FrameUpdatePostEntityThink: a dropped item goes when sv_weapon_manager_drop_timer (default 45) has passed since its drop and UTIL_TestAnyPlayerInPVS is false. The owner's server sets no other value."
+    },
+    {
+      "name": "item.most_in_the_world",
+      "expected": 50,
+      "source": "server_library",
+      "offsets": [
+        "0x6ac340"
+      ],
+      "note": "The same function: with more than sv_weapon_manager_max_count (default 50) items it removes one a frame, seen or not. The owner's server sets no other value."
+    },
+    {
+      "name": "item.grenades_of_a_kind_left_by_a_death",
+      "expected": 1,
+      "source": "server_library",
+      "offsets": [
+        "0x693ad0",
+        "0x2e3fc0"
+      ],
+      "note": "CINSPlayer::DropAllItems drops each weapon once, and CINSGrenadeBase::Drop makes an item with one grenade."
     }
   ],
   "static_sources": {

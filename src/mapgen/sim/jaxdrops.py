@@ -23,7 +23,8 @@ The rules:
 
 * On death each firearm that an agent carries in the primary slot, in hand or put away, becomes an item at its
   position when its clip holds a round. A gun of the secondary slot never drops, and a round in the chamber alone does
-  not count. Its grenades drop too, one item for each kind held. An agent in `CarryRules.keeps` drops nothing.
+  not count. Of each kind of grenade that it holds one grenade drops, and the others are gone
+  (`CINSGrenadeBase::Drop`, 0x2e3fc0). An agent in `CarryRules.keeps` drops nothing.
 * An agent whose pickup intent is set takes one item that its use search finds (the rule is below). One item
   goes to one agent per tick; a tie between agents goes to the lower agent index.
 * The use search is the game's `FindUseEntity` (the server library reads it so, and the measurement on
@@ -42,18 +43,27 @@ The rules:
   that slot drops: the one in hand if it is of that slot, else the last one of the list. If the slot is still full (it
   held too many), the pickup fails, and the agent has lost that gun. An empty slot always takes the gun, also when the
   gear gives the slot no place: in the game a player with the `secondary2_sling` picked a rifle up.
-* The agent has the rounds loaded in the item. The magazines of a dropped gun stay with it only when they fit the new
-  gun (`CarryRules.fits`: the same ammunition, in magazines no bigger than its own); else they are lost. The gun is in
+* The agent has the rounds loaded in the item. The magazines of a dropped gun stay with the player: the game keeps them
+  by their ammunition (`CINSPlayer::GetMagazines`), and a drop takes none away. The new gun has them when they fit it
+  (`CarryRules.fits`: the same ammunition, in magazines no bigger than its own). Else they wait in the pack
+  (``pack_kit`` and ``pack_mags`` of the gun state, when it has them) until the player picks up a gun that takes them.
+  The pack holds the magazines of one gun, the last one dropped with a round left for it. The gun is in
   the inventory after `PICKUP_SECONDS` and is then drawn: it cannot fire until its own draw time has passed too. Its
   first owner racked it, so it is not racked again. Any reload stops.
-* A grenade pickup gives one grenade. With no room for one more kind in the explosive slot, the last kind drops first.
+* A grenade pickup gives one grenade, up to what a player can carry of the kind (`CarryRules.most`); with that many the
+  item stays. With no room for one more kind in the explosive slot, the last kind drops first.
 
 The slot rules are a static read of the server library: ``CINSWeapon::CanBeDropped`` (0x2edb40),
 ``CINSPlayer::BumpWeapon`` (0x68e780), ``DropWeapon`` (0x68e6b0) and ``OnPickedUp`` (0x2f11f0).
-* Items never leave the world and the world has no limit up to `MIN_ITEM_LIMIT` items: the measurement gives
-  only lower bounds (a dropped item stayed more than 120 s, and 20 drops all stayed). The simulator uses the
-  bounds as given: no lifetime, and a capacity chosen by the caller of at least `MIN_ITEM_LIMIT`. A drop
-  that finds no free slot is lost.
+
+Items leave the world by the rule of the game's weapon manager (static read of
+``CINSPlayerWeaponManager::FrameUpdatePostEntityThink``, 0x6ac340, with the engine's own settings of 45 s and 50 items):
+
+* `ITEM_SECONDS` after its drop an item goes when no player is in a place that could see it. The game asks its table of
+  what each place of the map can see (`UTIL_TestAnyPlayerInPVS`), not whether anybody looks. The simulator asks the
+  visibility of the nav mesh and its own rays between the areas (`could_see`), and only the living players.
+* The world holds at most `ITEM_LIMIT` items. With more the game removes one a frame, seen or not, in the order of its
+  list. Here the item that lies longest makes room for the new one.
 """
 
 from __future__ import annotations
@@ -65,6 +75,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.constants import TICK
 from mapgen.sim.hullfield import CELL, _extent, _heights
 from mapgen.sim.jaxguns import NONE, put_away
 
@@ -94,7 +105,10 @@ ITEM_CENTRE_HEIGHT: Final = 2.0
 # Measured: the time from the use press until the item is in the inventory, two ticks of the engine. The draw of a
 # picked-up gun starts after it.
 PICKUP_SECONDS: Final = 0.0312
-# Measured lower bounds on the item limit (all 20 drops stayed) and on the item life (120 s).
+# The engine's own settings `sv_weapon_manager_drop_timer` and `sv_weapon_manager_max_count` (static read).
+ITEM_SECONDS: Final = 45.0
+ITEM_LIMIT: Final = 50
+# Measured lower bounds on the item limit (all 20 drops stayed) and on the life of an item with a player near (120 s).
 MIN_ITEM_LIMIT: Final = 20
 MIN_ITEM_LIFE: Final = 120.0
 
@@ -116,6 +130,7 @@ class CarryRules(NamedTuple):
     capacity: Any  # A x 2: the guns that each slot of an agent holds, by its gear; it can be 0 or less
     explosives: Any  # A: the kinds of explosives that an agent can hold
     keeps: Any  # A: the agent drops nothing when it dies
+    most: Any = NO_LIMIT  # K, or one number: the grenades of each kind that an agent can hold
 
 
 def plain_rules(guns: int, agents: int, fits: Any = None, chamber: Any = None) -> CarryRules:
@@ -140,10 +155,10 @@ class ItemTables(NamedTuple):
     grenade_kind: Any
 
 
-def no_items(capacity: int = MIN_ITEM_LIMIT) -> ItemTables:
-    """An empty world with `capacity` slots; refuses a capacity below the measured lower bound."""
-    if capacity < MIN_ITEM_LIMIT:
-        raise ValueError(f"capacity must be at least {MIN_ITEM_LIMIT}, the measured lower bound of the item limit")
+def no_items(capacity: int = ITEM_LIMIT) -> ItemTables:
+    """An empty world with `capacity` slots; refuses a capacity below the measured lower bound and above the game's."""
+    if not MIN_ITEM_LIMIT <= capacity <= ITEM_LIMIT:
+        raise ValueError(f"capacity must be at least {MIN_ITEM_LIMIT} and at most {ITEM_LIMIT}, not {capacity}")
     return ItemTables(
         kind=jnp.zeros(capacity, jnp.int32),
         pos=jnp.zeros((capacity, 3), jnp.float32),
@@ -169,6 +184,14 @@ def _put(items: ItemTables, new: ItemTables, when: Any) -> ItemTables:
             for old, fresh in zip(items, new, strict=True)
         )
     )
+
+
+def _make_room(items: ItemTables, new: Any, age: Any) -> ItemTables:
+    """Frees the slots of the items that lie longest (`age`, the ticks since each drop) until `new` items have room."""
+    used = items.kind != FREE
+    lacking = jnp.asarray(new) - (~used).sum()
+    rank = jnp.argsort(jnp.argsort(jnp.where(used, -age, 1), stable=True), stable=True)
+    return items._replace(kind=jnp.where(used & (rank < lacking), FREE, items.kind))
 
 
 def _gun_items(pos: Any, gun: Any, rounds: Any) -> ItemTables:
@@ -197,10 +220,12 @@ def drop_on_death(
     died: Any,
     *,
     rules: CarryRules | None = None,
+    age: Any = None,
 ) -> tuple[ItemTables, dict[str, Any], Any]:
-    """The agents in `died` drop their loaded primaries (the clip only) and their grenades at their positions.
-    Without `rules` every gun is a primary. Returns the items, the gun state with the dead agents' guns emptied, and
-    their grenade counts (0)."""
+    """The agents in `died` drop their loaded primaries (the clip only) and one grenade of each kind at their positions.
+    Without `rules` every gun is a primary. With `age` (the ticks since the drop of each item) the items that lie
+    longest make room when the world is full; without it a drop with no free slot is lost. Returns the items, the gun
+    state with the dead agents' guns emptied, and their grenade counts (0)."""
     flat = grenades.ndim == 1
     held = grenades[:, None] if flat else grenades
     agents, kinds = held.shape
@@ -219,9 +244,12 @@ def drop_on_death(
     blocks = jax.tree.map(
         lambda a, b: jnp.concatenate([a, b], axis=1).reshape(agents * (places + kinds), *a.shape[2:]),
         _gun_items(at[:, :places], rows, clips),
-        _nade_items(at[:, places:], held.astype(jnp.int32), kind),
+        _nade_items(at[:, places:], jnp.ones(held.shape, jnp.int32), kind),
     )
-    items = _put(items, blocks, jnp.concatenate([guns, leaves & (held > 0)], axis=1).reshape(-1))
+    put = jnp.concatenate([guns, leaves & (held > 0)], axis=1).reshape(-1)
+    if age is not None:
+        items = _make_room(items, put.sum(), age)
+    items = _put(items, blocks, put)
     gone = died[:, None]
     g = {
         **g,
@@ -323,6 +351,16 @@ def _take_gun(
     before = jnp.maximum(rows[lost], 0)
     fits = drops & ((before == new) | rules.fits[new, before])
     mags = jnp.where(fits, away["list_mags"][lost], 0)
+    pack: dict[str, Any] = {}
+    if "pack_kit" in one:
+        packed = jnp.maximum(one["pack_kit"], 0)
+        unpacks = has & ~fits & (one["pack_kit"] >= 0) & ((packed == new) | rules.fits[new, packed])
+        mags = jnp.where(unpacks, one["pack_mags"], mags)
+        stows = drops & ~fits & (away["list_mags"][lost] > 0).any()
+        pack = {
+            "pack_kit": jnp.where(stows, before, jnp.where(unpacks, -1, one["pack_kit"])).astype(jnp.int32),
+            "pack_mags": jnp.where(stows, away["list_mags"][lost], jnp.where(unpacks, 0, one["pack_mags"])),
+        }
     rows = jnp.where(drops & (place == lost), -1, rows)
     # The picked-up gun is in hand. When the pickup fails, so is the gun from before, or the first one that is left.
     keep = jnp.where(drops & (lost == one["hand"]), jnp.argmax(~empty | (place == rows.shape[0] - 1)), one["hand"])
@@ -333,6 +371,7 @@ def _take_gun(
     out = {
         **one,
         **{k: v for k, v in away.items() if k.startswith("list_")},
+        **pack,
         "list_kit": jnp.where(has & (place == hand), new, rows),
         "hand": hand,
         "kit": jnp.where(changed, row, one["kit"]),
@@ -354,11 +393,13 @@ def _take_gun(
 
 
 def _take_nade(
-    items: ItemTables, held: Any, slot: Any, take: Any, *, pos: Any, limit: Any
+    items: ItemTables, held: Any, slot: Any, take: Any, *, pos: Any, limit: Any, most: Any
 ) -> tuple[ItemTables, Any, Any]:
-    """One agent with the counts `held` (K) takes one grenade of item `slot` when `take` holds. `limit` is the kinds of
-    explosives that it can hold. Returns the items, its counts and whether it has the grenade."""
+    """One agent with grenade counts `held` (K) takes one grenade from `slot` when `take`; `limit` is the kinds of
+    explosives that it can hold and `most` the grenades of each kind. Returns the items, its counts and whether it has
+    the grenade."""
     kind = items.grenade_kind[slot]
+    take = take & (held[kind] < jnp.broadcast_to(most, held.shape)[kind])
     has_kind, carried = held[kind] > 0, held > 0
     drops = take & ~has_kind & (carried.sum() >= limit) & carried.any()
     lost = _last(carried).astype(jnp.int32)
@@ -366,7 +407,8 @@ def _take_nade(
     count = items.count - (has & (jnp.arange(items.kind.shape[0]) == slot)).astype(jnp.int32)
     emptied = has & (count <= 0) & (jnp.arange(items.kind.shape[0]) == slot)
     items = items._replace(count=count, kind=jnp.where(emptied, FREE, items.kind))
-    items = _put(items, _nade_items(pos[None], held[lost][None].astype(jnp.int32), lost[None]), drops[None])
+    # One grenade of the kind drops, as after a death.
+    items = _put(items, _nade_items(pos[None], jnp.ones(1, jnp.int32), lost[None]), drops[None])
     held = jnp.where(drops & (jnp.arange(held.shape[0]) == lost), 0, held)
     return items, held.at[kind].add(has.astype(held.dtype)), has
 
@@ -405,7 +447,9 @@ def pickup_taking(
         gun_item, nade_item = take & (kind == FIREARM), take & (kind == GRENADE)
         here, cap = positions[a], rules.capacity[a]
         world, mine, gun = _take_gun(world, mine, slot, gun_item, pos=here, draw=draw, rules=rules, cap=cap)
-        world, nades, nade = _take_nade(world, held[a], slot, nade_item, pos=here, limit=rules.explosives[a])
+        world, nades, nade = _take_nade(
+            world, held[a], slot, nade_item, pos=here, limit=rules.explosives[a], most=rules.most
+        )
         return world, (mine, nades, jnp.where(gun | nade, kind, -1))
 
     # The agents go one after the other: an item goes to the lowest agent that wants it.
@@ -417,15 +461,16 @@ def pickup_taking(
 ITEM: Final = "item_"
 
 
-def initial_items(alive: Any, capacity: int = MIN_ITEM_LIMIT) -> dict[str, np.ndarray[Any, Any]]:
+def initial_items(alive: Any, capacity: int = ITEM_LIMIT) -> dict[str, np.ndarray[Any, Any]]:
     """The item state of the rounds x agents `alive` (who is alive at the start) with an empty world: the
-    `ItemTables` fields with a round axis, ``item_area`` (the area index each item lies in) and ``item_alive`` (who
-    was alive at the end of the last tick, so the next tick sees who died)."""
+    `ItemTables` fields with a round axis, ``item_area`` (the area index each item lies in), ``item_age`` (the ticks
+    since its drop) and ``item_alive`` (who was alive at the end of the last tick, so the next tick sees who died)."""
     alive = np.asarray(alive, bool)
     rounds = alive.shape[0]
     empty = no_items(capacity)
     state = {ITEM + name: np.repeat(np.asarray(value)[None], rounds, axis=0) for name, value in empty._asdict().items()}
     state[ITEM + "area"] = np.zeros((rounds, capacity), np.int32)
+    state[ITEM + "age"] = np.zeros((rounds, capacity), np.int32)
     state[ITEM + "alive"] = alive.copy()
     return state
 
@@ -483,12 +528,30 @@ def items_in_sight(sees_area: Any, area: Any, item_area: Any) -> Any:
     return sees_area[mine, theirs] | (mine == theirs)
 
 
-def _areas_of(items: ItemTables, before: ItemTables, item_area: Any, positions: Any, area: Any) -> Any:
-    """The area of each item: an item that appeared or moved this tick lies where an agent stood (its death or its
-    swap), so it takes the area of the agent at its position; the others keep theirs."""
+def could_see(nav: Any, rays: Any) -> np.ndarray[Any, Any]:
+    """Areas x areas: whether a player anywhere in an area could see something in another one, for `play_tick`. `nav` is
+    the visibility of the nav mesh and `rays` that of the simulator, both packed as `SimMap` holds them. The union
+    stands in for the game's own table, which the maps of the simulator do not have."""
+    count = len(nav)
+    table = np.unpackbits(np.asarray(nav), axis=1)[:, :count] | np.unpackbits(np.asarray(rays), axis=1)[:, :count]
+    return (table | table.T | np.eye(count, dtype=np.uint8)).astype(bool)
+
+
+def _areas_of(
+    items: ItemTables, before: ItemTables, item_area: Any, item_age: Any, *, positions: Any, area: Any
+) -> tuple[Any, Any]:
+    """The area and the age of each item: an item that appeared or moved this tick lies where an agent stood (its death
+    or its swap), so it takes the area of the agent at its position and is new; the others keep theirs."""
     changed = (items.kind != FREE) & ((before.kind == FREE) | (items.pos != before.pos).any(axis=1))
     gap = ((items.pos[:, None, :] - positions[None, :, :]) ** 2).sum(axis=-1)
-    return jnp.where(changed, area[jnp.argmin(gap, axis=1)], item_area)
+    return jnp.where(changed, area[jnp.argmin(gap, axis=1)], item_area), jnp.where(changed, 0, item_age)
+
+
+def _expire(items: ItemTables, item_area: Any, age: Any, *, area: Any, alive: Any, near: Any) -> ItemTables:
+    """The items without those that lie longer than `ITEM_SECONDS` where no living player could see them."""
+    watched = (near[area[:, None], item_area[None]] & alive[:, None]).any(axis=0)
+    gone = (age * TICK > ITEM_SECONDS) & ~watched
+    return items._replace(kind=jnp.where(gone, FREE, items.kind))
 
 
 def play_tick(
@@ -507,20 +570,26 @@ def play_tick(
     sees_area: Any,
     hull: tuple[Any, ...] | None = None,
     rules: CarryRules | None = None,
+    near: Any = None,
 ) -> tuple[dict[str, Any], dict[str, Any], Any, Any, Any]:
     """One tick of drops and pickups for one round, on the item state of `initial_items` (`own`, without the round
     axis). The agents alive last tick and dead now (`alive`) drop at their positions; then the agents in `want` that
     are alive and `live` (the round is played) use, from `eyes` along `view` (A x 2 degrees, after the turn
     limits). `draw` is the draw time of each gun of the catalogue in seconds. An item is out of reach
     when no line of `hand_reaches` in the hull field `hull` is clear. A caller with no field has only the engine's
-    sight test between areas, `sees_area`, which knows no wall inside an area and sees through glass. Returns
+    sight test between areas, `sees_area`, which knows no wall inside an area and sees through glass. `near` (areas x
+    areas, `could_see`) says from where a player keeps an old item in the world; without it `sees_area` does. Returns
     the item state, the gun state, the grenade counts after the drops, the grenades each agent picked up (same shape
     as `grenades`) and the kind of the item each agent took (-1 for none)."""
     items = ItemTables(*(own[ITEM + name] for name in ItemTables._fields))
     died = own[ITEM + "alive"] & ~alive
+    age = own[ITEM + "age"] + live
+    keeps_from = sees_area if near is None else near
+    items = _expire(items, own[ITEM + "area"], age, area=area, alive=alive, near=keeps_from)
     start = items
-    items, g, kept = drop_on_death(items, g, grenades, positions, died, rules=rules)
-    item_area = _areas_of(items, start, own[ITEM + "area"], positions, area)
+    items, g, kept = drop_on_death(items, g, grenades, positions, died, rules=rules, age=age)
+    # A slot that was freed for a new item has another place, unless two players died at one point.
+    item_area, age = _areas_of(items, start, own[ITEM + "area"], age, positions=positions, area=area)
     directions, has_view = view_directions(view)
     blocked = ~(items_in_sight(sees_area, area, item_area) if hull is None else hand_reaches(hull, eyes, items))
     before = items
@@ -537,9 +606,10 @@ def play_tick(
         blocked=blocked,
         rules=rules,
     )
-    item_area = _areas_of(items, before, item_area, positions, area)
+    item_area, age = _areas_of(items, before, item_area, age, positions=positions, area=area)
     new = {ITEM + name: value for name, value in items._asdict().items()}
     new[ITEM + "area"] = item_area
+    new[ITEM + "age"] = age
     new[ITEM + "alive"] = alive
     return new, g, kept, got - kept, taken
 
@@ -552,6 +622,8 @@ __all__ = [
     "ITEM",
     "ITEM_CENTRE_HEIGHT",
     "ITEM_HALF_SIZE",
+    "ITEM_LIMIT",
+    "ITEM_SECONDS",
     "MIN_ITEM_LIFE",
     "MIN_ITEM_LIMIT",
     "MIN_USE_DOT",
@@ -565,6 +637,7 @@ __all__ = [
     "SECONDARY",
     "CarryRules",
     "ItemTables",
+    "could_see",
     "drop_on_death",
     "hand_reaches",
     "initial_items",

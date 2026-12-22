@@ -12,12 +12,13 @@ import pytest
 
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.agentspec import AgentSpec
+from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import EYE_HEIGHT
 from mapgen.sim.guns import Gun
 from mapgen.sim.hullfield import HullField, build_field, mesh_triangles
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
-from mapgen.sim.jaxdrops import FIREARM, FREE, hand_reaches, no_items
+from mapgen.sim.jaxdrops import FIREARM, FREE, ITEM_SECONDS, hand_reaches, no_items
 from mapgen.sim.level1env import Level1Config, Level1Env
 from mapgen.sim.level1items import POSITION_SCALE
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
@@ -159,6 +160,17 @@ def test_the_gun_is_taken_only_with_the_use_press(press: bool) -> None:
     where = _kill_agent_1(batch)
     _aim_and_use(batch, where, press=press)
     assert _held_gun(batch) == (1 if press else 0)
+
+
+@pytest.mark.parametrize("wall", [False, True])
+def test_a_gun_goes_45_seconds_after_the_drop_unless_a_living_player_could_see_it(wall: bool) -> None:
+    batch = _batch(wall=wall, time_limit=60.0)
+    _kill_agent_1(batch)
+    for _ in range(round(ITEM_SECONDS / TICK)):
+        batch.step()
+    assert (_items(batch)["kind"] == FIREARM).sum() == 1
+    batch.step()
+    assert (_items(batch)["kind"] == FIREARM).sum() == (0 if wall else 1)
 
 
 def test_a_wall_between_the_eye_and_the_gun_blocks_the_pickup() -> None:

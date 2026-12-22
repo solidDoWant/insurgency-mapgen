@@ -188,6 +188,28 @@ def test_the_magazines_of_the_dropped_gun_stay_only_when_they_load_into_the_new_
         assert bool(g["mags"].sum()) is (takes == RIFLE or takes_magazines_of(GUNS[takes], GUNS[RIFLE]))
 
 
+def test_the_magazines_of_a_gun_given_away_wait_for_a_gun_that_takes_them() -> None:
+    none = jnp.zeros((1, 2), jnp.int32)
+    start = _guns([RIFLE], 0, [5])
+    own = start["mags"].tolist()
+    start |= {"pack_kit": jnp.asarray([-1]), "pack_mags": jnp.zeros_like(start["mags"])}
+    akm = _use(_item(FIREARM, gun=AKM, rounds=9), start, none, _rules())[1]
+    assert int(akm["mags"].sum()) == 0
+    assert (akm["pack_kit"].tolist(), akm["pack_mags"].tolist()) == ([RIFLE], own)
+    carbine = _use(_item(FIREARM, gun=CARBINE, rounds=9), akm, none, _rules())[1]
+    assert carbine["mags"].tolist() == own
+    assert int(carbine["pack_mags"].sum()) == 0
+
+
+def test_a_grenade_that_the_player_has_the_most_of_stays_on_the_ground() -> None:
+    guns, rules = _guns([RIFLE], 0, [5]), _rules()._replace(most=jnp.asarray([4, 2]))
+    for held, taken_to in (([3, 0], [4, 0]), ([4, 0], [4, 0])):
+        items, _, nades, taken = _use(_item(GRENADE, count=1, nade=0), guns, jnp.asarray([held]), rules)
+        assert nades.tolist() == [taken_to]
+        assert (int(taken[0]) == GRENADE) is (held != taken_to)
+        assert bool((np.asarray(items.kind) == GRENADE).any()) is (held == taken_to)
+
+
 def test_a_grenade_of_a_new_kind_needs_room_in_the_explosive_slot() -> None:
     held = jnp.asarray([[2, 1, 0]], jnp.int32)
     new = _item(GRENADE, count=1, nade=2)

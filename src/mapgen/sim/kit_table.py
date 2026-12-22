@@ -38,7 +38,7 @@ from mapgen.sim.bullet_pierce import PierceTable
 from mapgen.sim.explosive_use import ALL_KINDS
 from mapgen.sim.guns import Gun
 from mapgen.sim.jaxbullets import BulletRows
-from mapgen.sim.jaxdrops import GUN_SLOTS
+from mapgen.sim.jaxdrops import GUN_SLOTS, NO_LIMIT
 from mapgen.sim.kit_draw import DrawnGun, DrawnKit, DrawSettings, Pool
 from mapgen.sim.kits import with_extra
 from mapgen.sim.level0loadout import ARMOUR_ITEMS
@@ -60,6 +60,18 @@ KIND_OF: Final[Mapping[str, str]] = {
     "weapon_c4_clicker": "c4",
     "weapon_c4_ied": "c4",
 }
+
+
+def most_carried() -> tuple[int, ...]:
+    """The most grenades of each of `ALL_KINDS` that a player can hold: the largest ``carry`` of the theater among those
+    of the kind. A launcher's rounds are in the launcher, so it has no limit here."""
+    carry = live_classes.load()["carry"]
+    most = dict.fromkeys(ALL_KINDS, 0)
+    for name, kind in KIND_OF.items():
+        most[kind] = max(most[kind], int(carry[name]["value"]))
+    return tuple(NO_LIMIT if kind == "launcher" else count for kind, count in most.items())
+
+
 EMPTY_HAND: Final = Gun(cycle=1.0, magazine=0, spares=0, chamber=False, tactical=1.0, empty=1.0, rack=0.0, draw=0.0)
 _ANY_GUN: Final = "weapon_m4a1"
 NIGHT_VISION: Final = frozenset({"sec_nightvision", "ins_nightvision"})
@@ -395,6 +407,7 @@ __all__ = [
     "holders",
     "kit_blocks",
     "kit_weight",
+    "most_carried",
     "padded",
     "plan",
     "table",

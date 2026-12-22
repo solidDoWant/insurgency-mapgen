@@ -126,7 +126,7 @@ def test_a_dead_bots_grenades_lie_on_the_ground_and_nowhere_else() -> None:
     batch.step()
     items = batch.hook_state[GUNS]
     first = np.asarray(items["item_count"])[0][np.asarray(items["item_kind"])[0] == GRENADE][: len(KIT)]
-    assert first.tolist() == list(KIT.values())
+    assert first.tolist() == [1] * len(KIT)
     assert np.asarray(batch.hook_state[NADES]["count"])[0, who[0]].sum() == 0
 
 

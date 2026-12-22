@@ -132,6 +132,7 @@ from mapgen.sim.jaxdrops import (
     PRIMARY,
     SECONDARY,
     CarryRules,
+    could_see,
     initial_items,
     play_tick,
 )
@@ -2947,22 +2948,39 @@ class JaxEngagement:
         if self._bullets is not None:
             own.update(self._bullet_state(batch, self._bullets))
         if self.drops:
-            own.update(initial_items(batch.state["alive"]))
-            self._carry = jnp.asarray(self._gun_slots(), jnp.int32)
-            zone, self._side = spawn_zone_table(batch)
-            attacks = np.asarray(batch.team) == batch.sim_map.attacking_team
-            # An attacker's own zone in each stage; the bots of the other team drop everything everywhere.
-            self._keep_zone = zone & (not self.spawn_drops)
-            self._keeps = jnp.asarray(attacks)
-            batch.state.setdefault("use_press", np.zeros((rounds, count), dtype=bool))
-            batch.state["picked_kind"] = np.full((rounds, count), -1, dtype=np.int32)
-            if "explosive_count" in batch.state:
-                batch.state["grenade_gain"] = np.zeros_like(batch.state["explosive_count"])
+            own.update(self._item_state(batch))
         if self.health_noise is not None:
             # The true health last tick (to see a hit) and the seconds since the last hit.
             own["health_prev"] = np.full((rounds, count), FULL_HEALTH, dtype=np.float32)
             own["health_age"] = np.full((rounds, count), NO_HIT_AGO, dtype=np.float32)
         return own
+
+    def _item_state(self, batch: JaxBatch) -> State:
+        """An empty world of items, and what the drops and pickups of `_drops` read."""
+        rounds, count = batch.state["alive"].shape
+        packed, count_areas = batch.sim_map.ray_visibility, len(batch.geometry.ids)
+        assert packed is not None
+        self._could_see = shared_table(
+            batch.sim_map,
+            ("could_see", batch.size(count_areas)),
+            lambda: batch.padded(could_see(batch.sim_map.visibility, packed), False, (0, 1)),
+        )
+        self._carry = jnp.asarray(self._gun_slots(), jnp.int32)
+        zone, self._side = spawn_zone_table(batch)
+        attacks = np.asarray(batch.team) == batch.sim_map.attacking_team
+        # An attacker's own zone in each stage; the bots of the other team drop everything everywhere.
+        self._keep_zone = zone & (not self.spawn_drops)
+        self._keeps = jnp.asarray(attacks)
+        self._most: Any = NO_LIMIT
+        if "explosive_count" in batch.state:
+            from mapgen.sim.kit_table import most_carried  # noqa: PLC0415 - the kits are read only where needed
+
+            self._most = jnp.asarray(most_carried()[: batch.state["explosive_count"].shape[-1]], jnp.int32)
+        batch.state.setdefault("use_press", np.zeros((rounds, count), dtype=bool))
+        batch.state["picked_kind"] = np.full((rounds, count), -1, dtype=np.int32)
+        if "explosive_count" in batch.state:
+            batch.state["grenade_gain"] = np.zeros_like(batch.state["explosive_count"])
+        return initial_items(batch.state["alive"])
 
     def _armour_state(self, batch: JaxBatch) -> State:
         """The armour factors at the start of each round, when the agents wear armour."""
@@ -3054,6 +3072,9 @@ class JaxEngagement:
             "wait": np.array(t.rack, np.float32),
             "estimate": np.array(t.start_rounds, np.float32),
         }
+        if self.drops:
+            state["pack_kit"] = np.full(first.shape, -1, np.int32)
+            state["pack_mags"] = np.zeros_like(state["mags"])
         if self.kit_table is None:
             # The guns that the agent gets at a respawn and at a resupply.
             state["issued"] = rows.copy()
@@ -3073,6 +3094,9 @@ class JaxEngagement:
             g = {**g, "issued": g["issued"].at[:, 0].set(jnp.where(asked, g["pending"], g["issued"][:, 0]))}
         rows = g["issued"] if self.kit_table is None else core["kit_guns"]
         g = deal_guns(self._guns, g, fresh, rows)
+        if "pack_kit" in g:
+            # A new kit replaces the magazines that the bot carried for a gun it gave away.
+            g = {**g, "pack_kit": jnp.where(fresh, -1, g["pack_kit"])}
         to = jnp.where(jnp.asarray(core.get("switch_weapon", False)), next_gun(g), -1)
         if "switch_to" in core:
             to = jnp.where(core["switch_to"] >= 0, core["switch_to"], to)
@@ -3114,6 +3138,7 @@ class JaxEngagement:
             sees_area=batch._vis,
             rules=self._carry_rules(core),
             hull=batch._hull_grid,
+            near=self._could_see,
         )
         tables = agent_tables(self._guns, g["kit"])
         core = {
@@ -3161,6 +3186,7 @@ class JaxEngagement:
             capacity=capacity,
             explosives=explosives,
             keeps=self._keeps & in_own_spawn_zone(self._keep_zone, self._side, core),
+            most=self._most,
         )
 
     def _health_reading(self, core: State, own: State, key: Any) -> tuple[State, State]:
