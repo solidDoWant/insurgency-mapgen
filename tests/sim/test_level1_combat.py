@@ -924,12 +924,13 @@ def test_a_remembered_enemy_with_a_lit_flashlight_is_not_hidden_by_the_dark() ->
     enemy = int(np.flatnonzero(probe.batch.team != LEARNER_TEAM)[0])
     dark = Darkness(full_light=100.0, per_dark=0.0, miss_dark=1.0)
 
-    def in_sight(glare: Glare) -> bool:
+    def in_sight(glare: Glare) -> Any:
         noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, darkness=dark, glare=glare)
-        return bool(np.asarray(_remembered_in_light(noise, 0.0, 1).enemy_in_sight)[:, 0].any())
+        return np.asarray(_remembered_in_light(noise, 0.0, 1).enemy_in_sight)[:, 0].any(axis=-1)
 
-    assert in_sight(Glare(lit=(enemy,), flashlight_light=1.0))
-    assert not in_sight(Glare(lit=(), flashlight_light=1.0))
+    # No glare: the lamps of the map would dazzle the learner in about half of the rounds.
+    assert in_sight(Glare(scale=0.0, lit=(enemy,), flashlight_light=1.0)).all()
+    assert not in_sight(Glare(scale=0.0, lit=(), flashlight_light=1.0)).any()
 
 
 def test_a_learner_reads_the_weapon_lights_that_are_on_and_its_own_night_vision() -> None:
