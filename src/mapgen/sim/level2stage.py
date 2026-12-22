@@ -62,6 +62,7 @@ from mapgen.sim.level2env import (
     scripted_commander,
     start_time,
 )
+from mapgen.sim.level2pin import environment_of
 from mapgen.sim.level2policy import (
     CONTEXT,
     ENEMY_TOKEN,
@@ -430,6 +431,7 @@ class Level2Environment:
             defenders=config.level2_defenders,
             rounds=config.level2_rounds,
             time_limit=config.level2_seconds,
+            **environment_of(config.level2),
         )
         self.net = Net(width=config.hidden)
         self.base = jax.random.key(config.seed + 3)

@@ -1,0 +1,34 @@
+# The level-1 run with every rule of the game that is built: its last stage. Copy this file into an empty run folder as
+# `config.yaml`, and add `region_files` (or `corpus`) and `level1.level0`, the level-0 checkpoint
+# (docs/admin/level1-training.md). Without `level1.level0` the scripted level 0 plays under it.
+#
+# The exams of the run play these switches too. An earlier stage of the curriculum may leave rules out; to train one, set
+# `stage` and take out what the stage does not have (`fire_rows` needs the fire of the last stage).
+curriculum: level1
+region_count: 64
+level1:
+  stage: level1-4-many-v-many-fire
+  area_rows: 6
+  kit_stats: true
+  # Bots wear armour. A bot knows its own and reads an enemy's off its model.
+  armour_classes: true
+  # The bot orders everything a player can: gait, stance, aim, fire, reload, throw, bipod and peek, not only where to go.
+  # `level0_state`, what its level 0 is doing, stays out for now: it is refused over a trained level 0, and a policy that
+  # plays the second seat of a league game does not get it.
+  heads: true
+  # What it sees and hears is as wrong as a player's. An empty mapping takes the default values; a cloud of smoke, low
+  # light and a light in the eyes hide an enemy.
+  position_noise:
+    concealment: {}
+    darkness: {}
+    glare: {}
+  health_noise: {}
+  # It sees a live grenade and a fire, and hears one land and a shout.
+  live_grenades: true
+  voice_lines: true
+  fire_rows: true
+  # The scoreboard and the kill feed.
+  team_counts: true
+  iterations: 2000
+  episodes_per_iteration: 16
+  checkpoint_every: 50

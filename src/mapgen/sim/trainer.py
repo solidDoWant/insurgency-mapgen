@@ -658,7 +658,8 @@ class TrainConfig(BaseModel):
     # set (`mapgen.sim.level1run`); the regions come from `corpus` or `region_files` as at level 0.
     level1: dict[str, Any] = Field(default_factory=dict)
     # The level-2 run (`curriculum: level2`): the lower levels it plays over, `level1` and `level0`, each `scripted` or
-    # a mapping with the `path` and `sha256` of a checkpoint (`mapgen.sim.level2pin`).
+    # a mapping with the `path` and `sha256` of a checkpoint, and switches of `Level2Config`
+    # (`mapgen.sim.level2pin.ENVIRONMENT_KEYS`).
     level2: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="before")
@@ -707,9 +708,10 @@ class TrainConfig(BaseModel):
         if self.level2 and self.curriculum != "level2":
             raise ValueError("the level2 settings need curriculum: level2")
         if self.level2:
-            from mapgen.sim.level2pin import parse_lower_levels  # noqa: PLC0415
+            from mapgen.sim.level2pin import environment_of, parse_lower_levels  # noqa: PLC0415
 
             parse_lower_levels(self.level2)
+            environment_of(self.level2)
         if self.curriculum == "level1" or self.level1:
             if self.curriculum != "level1":
                 raise ValueError("the level1 settings need curriculum: level1")
