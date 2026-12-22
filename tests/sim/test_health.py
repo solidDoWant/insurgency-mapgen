@@ -17,7 +17,7 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.healthbit import HURT
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
-from mapgen.sim.jaxexplosives import BLAST_RISE, STAND_EYE_HEIGHT, JaxExplosives
+from mapgen.sim.jaxexplosives import BLAST_RISE, REST_HEIGHT, STAND_EYE_HEIGHT, JaxExplosives
 from mapgen.sim.policy import TeamObservations, TeamOrders, TeamStep, team_observations
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import BACKENDS, engagement, new_batch
@@ -54,15 +54,15 @@ def _blasted(backend: str, damage: float, ticks: int, extra: tuple[Any, ...] = (
 
 
 def _taken(damage: float) -> float:
-    """What a standing player loses to a frag of `damage` at its feet. The game measures from 1 unit above the grenade
-    to the eye, and the damage falls to 0 at the radius."""
+    """What a standing player loses to a frag of `damage` at its feet. The game measures from 1 unit above the origin of
+    the grenade, which lies 2 units up, to the eye, and the damage falls to 0 at the radius."""
     radius = explosives.explosive_facts()["grenade_m67"]["radius"].value
-    return damage * (1.0 - (STAND_EYE_HEIGHT - BLAST_RISE) / radius)
+    return damage * (1.0 - (STAND_EYE_HEIGHT - REST_HEIGHT - BLAST_RISE) / radius)
 
 
 def test_three_blasts_of_30_take_three_times_what_reaches_the_eye() -> None:
     _, trace = _blasted("jax", 30.0, FRAG_FUSE + 15)
-    assert 27.0 < _taken(30.0) < 27.5
+    assert 27.3 < _taken(30.0) < 27.4
     assert trace[-1][0][1] == pytest.approx(100.0 - 3 * _taken(30.0), abs=0.01)
 
 
