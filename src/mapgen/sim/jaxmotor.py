@@ -274,6 +274,8 @@ class IntentArrays(NamedTuple):
     # The bot's bipod is ordered down (`mapgen.sim.bipod`); `None` (no leaves): no order, the same compiled code as
     # before.
     bipod: Any = None
+    # The seconds a peek holds its spot; `None` (no leaves): `PEEK_HOLD`, the same compiled code as before.
+    primitive_hold: Any = None
 
 
 def idle_intents(players: int) -> IntentArrays:
@@ -921,6 +923,14 @@ def _primitive_position(  # noqa: PLR0917
     return result
 
 
+def primitive_seconds(kind: Any, speed: Any, hold: Any) -> Any:
+    """How long a primitive at `speed` keeps the bot at work: a pie corner to the end of its sweep, a peek to the end
+    of its hold (`_primitive_position`), before the way back."""
+    speed = jnp.maximum(speed, 1e-9)
+    sweep = CORNER_RADIUS * math.radians(PIE_SWEEP) / speed
+    return jnp.where(kind == PIE_CORNER, sweep, PEEK_OFFSET / speed + hold)
+
+
 def hit_box_offset(yaw_error: Any, pitch_error: Any, distance: Any) -> Any:
     """How far a shot line is from the centre of a target's hit box, in hit box sizes: the angle between the line
     and the line to the target's aim point (yaw and pitch errors in degrees), divided by the angle that a hit box
@@ -1056,7 +1066,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
 
     A bot with `climbing` set is on a ladder and fires no round, as in the game.
 
-    A peek holds its spot for `peek_hold` seconds (`PEEK_HOLD` when None).
+    A peek holds its spot for `peek_hold` seconds (when None: the intent's `primitive_hold`, and without one
+    `PEEK_HOLD`).
 
     A caller gives a bipod order only to a bot that holds a weapon with a bipod. A bipod order deploys where
     `bipod_surface` says the geometry allows it (`mapgen.sim.bipod.can_deploy`), and on a prone bot that is going down.
@@ -1076,7 +1087,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     and cannot fire until `RAISE_SECONDS` after the cause ends.
     """
     pos = state.position
-    hold = jnp.float32(PEEK_HOLD if peek_hold is None else peek_hold)
+    asked = intent.primitive_hold if peek_hold is None else peek_hold
+    hold = jnp.float32(PEEK_HOLD if asked is None else asked)
     same_primitive = (
         (intent.primitive == state.primitive)
         & (intent.primitive_side == state.primitive_side)

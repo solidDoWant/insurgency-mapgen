@@ -59,6 +59,7 @@ from mapgen.sim.level0env import (
     seen_from,
     sight_scores,
     step,
+    with_order,
 )
 from mapgen.sim.level0env import _observe as _observe_one
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
@@ -582,12 +583,13 @@ def sight_after_hold(
     k_reset, k_policy = jax.random.split(jax.random.key(seed))
     state, _ = reset_kinds(k_reset, config, kinds)
     # The order is set before the first observation, so the policy reads it from step 0.
-    state = state._replace(
-        order=state.order._replace(
+    state = with_order(
+        state,
+        state.order._replace(
             primitive_hold=jnp.full(batch, hold, jnp.float32),
             speed=jnp.full(batch, speed, jnp.float32),
             crouch=jnp.full(batch, crouch, jnp.bool_),
-        )
+        ),
     )
     obs = _observe(state)
     ordered_side = np.asarray(state.order.primitive_side)

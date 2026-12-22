@@ -10,7 +10,7 @@ import numpy as np
 
 from mapgen.sim import level0order
 from mapgen.sim.jaxmotor import idle_intents
-from mapgen.sim.level0env import Level0Config, reset, step
+from mapgen.sim.level0env import Level0Config, reset, step, with_order
 from mapgen.sim.movement import RUN_SPEED, WALK_SPEED
 
 CONFIG = Level0Config(batch=4, episode_seconds=6.0, map_seeds=1, orders=True, order_stage="movement")
@@ -28,7 +28,7 @@ def _ordered_speed_after(order_changes: dict[str, Any], steps: int = 25) -> np.n
             for name, value in order_changes.items()
         }
     )
-    state = state._replace(order=order)
+    state = with_order(state, order)
     for _ in range(steps):
         # The policy asks for nothing about the speed: it never writes the speed or the stance.
         intents = idle_intents(batch)._replace(has_move_point=jnp.ones(batch, jnp.bool_), move_point=obs.position + FAR)
@@ -49,12 +49,12 @@ def test_a_walk_order_caps_the_bot_at_the_walk_speed_and_a_run_order_does_not() 
 def test_a_crouch_order_crouches_the_bot_in_training() -> None:
     state, obs = reset(jax.random.key(1), CONFIG)
     batch = CONFIG.batch
-    state = state._replace(order=state.order._replace(crouch=jnp.ones(batch, jnp.bool_)))
+    state = with_order(state, state.order._replace(crouch=jnp.ones(batch, jnp.bool_)))
     for _ in range(40):
         result = step(state, idle_intents(batch))
         state, obs = result.state, result.observation
     assert bool(np.all(np.asarray(obs.crouched)))
-    standing = state._replace(order=state.order._replace(crouch=jnp.zeros(batch, jnp.bool_)))
+    standing = with_order(state, state.order._replace(crouch=jnp.zeros(batch, jnp.bool_)))
     for _ in range(40):
         result = step(standing, idle_intents(batch))
         standing, obs = result.state, result.observation

@@ -87,7 +87,7 @@ from mapgen.sim.jaxbatch import (
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxguns import agent_tables, capacity, spare_loads
-from mapgen.sim.jaxmotor import IntentArrays, command, idle_intents, scripted_command
+from mapgen.sim.jaxmotor import FIRE_WEAPON, PEEK_HOLD, IntentArrays, command, idle_intents, scripted_command
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
 from mapgen.sim.jaxskills import (
     NO_GOAL,
@@ -104,7 +104,6 @@ from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, kit_guns, secondary
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_grid, area_under
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level0hook import (
-    ORDER_LATENCY,
     PICKUP_HAS,
     PICKUP_KIND,
     PICKUP_POINT,
@@ -119,7 +118,7 @@ from mapgen.sim.level0hook import (
     under_order_rules,
 )
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS, MISREAD_CURVE
-from mapgen.sim.level0order import PICKUP_DONE, PICKUP_NOT_FOUND
+from mapgen.sim.level0order import ORDER_LATENCY, PICKUP_DONE, PICKUP_NOT_FOUND
 from mapgen.sim.level0tables import region_world
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1glances import EnemyGlances
@@ -137,7 +136,7 @@ from mapgen.sim.level1order import (
     order_rows,
     shortest_path,
 )
-from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack
+from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack, read_level0
 from mapgen.sim.limits import SHARE_DELAY
 from mapgen.sim.loadout import ENGAGEMENT_CLASS
 from mapgen.sim.map import SimMap, SimStage, SimZone
@@ -325,8 +324,8 @@ class Level1Config:
     # changes. A secondary whose weapon has no damage curve or no penetration power in the theater values is refused,
     # as a round of it could not hit by hit group.
     secondary_gun: bool = False
-    # The seconds an order of level 1 takes to reach level 0 (the measured live delay). It takes effect at the
-    # first level-0 step at or after the delay (`mapgen.sim.level0hook.latency_steps`): one step at the default.
+    # The mean seconds an order of level 1 takes to reach level 0 (the measured live delay). Each bot waits whole
+    # level-0 steps (`mapgen.sim.level0hook.waits_less`): none or one at the default.
     order_latency: float = ORDER_LATENCY
     # The contract switch: the observation holds the input columns that the level-2 order and the loadout inputs fill
     # later (`mapgen.sim.level1contract`: the ally rows, the resupply and kit inputs), at their final width and all 0.
@@ -467,6 +466,8 @@ class HeadOrders(NamedTuple):
     # true: deploy the bipod, and keep it down (`mapgen.sim.bipod`); false folds it. Only a bot with a bipod weapon
     # at a surface of the right height deploys.
     bipod: Any = None
+    # The fire mode asked (`mapgen.sim.jaxmotor.FIRE_WEAPON`, `FIRE_SEMI` or `FIRE_BURST`).
+    fire_mode: Any = None
 
 
 def no_orders(players: int) -> HeadOrders:
@@ -490,6 +491,7 @@ def no_orders(players: int) -> HeadOrders:
         jnp.zeros(players, jnp.bool_),
         weapon_switch=jnp.zeros(players, jnp.bool_),
         bipod=jnp.zeros(players, jnp.bool_),
+        fire_mode=jnp.full(players, FIRE_WEAPON, jnp.int32),
     )
 
 
@@ -609,6 +611,10 @@ class Observation(NamedTuple):
     magazine_capacity: Any = None
     area_offset: Any = None
     has_secondary: Any = None
+    # With `Level1Config.heads` and `contract` (else None): see `OwnState`.
+    gun_modes: Any = None
+    has_bipod: Any = None
+    own_bipod_down: Any = None
     skill_intent: Any = None
     skill_aim_slot: Any = None
     # With `Level1Config.team_critic` (else None), for the host only: the true `TeamTruth` of the learners' team and
@@ -784,6 +790,12 @@ class OwnState(NamedTuple):
     magazine_capacity: Any = None
     area_offset: Any = None
     has_secondary: Any = None
+    # With `Level1Config.heads` and `contract` (else None), of the gun in hand: `gun_modes` R x L x
+    # len(`level1heads.ORDERED_FIRE_MODES`), whether an order can ask for that fire mode, `has_bipod` R x L, whether it
+    # has a bipod that an order can put down, and `own_bipod_down` R x L, whether the bipod is down.
+    gun_modes: Any = None
+    has_bipod: Any = None
+    own_bipod_down: Any = None
     own_kit: Any = None  # with `Level1Config.kit_stats`, else None
     own_armour: Any = None  # with `Level1Config.armour_classes`, else None
     own_protected: Any = None
@@ -996,6 +1008,9 @@ def observe(knowledge: Knowledge) -> Observation:
         magazine_capacity=own.magazine_capacity,
         area_offset=own.area_offset,
         has_secondary=own.has_secondary,
+        gun_modes=own.gun_modes,
+        has_bipod=own.has_bipod,
+        own_bipod_down=own.own_bipod_down,
         skill_intent=knowledge.skill_intent,
         skill_aim_slot=knowledge.skill_aim_slot,
         team_truth=knowledge.team_truth,
@@ -1139,11 +1154,17 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
         primitive=pick(o.primitive, intents.primitive),
         primitive_point=pick(o.aim_point, intents.primitive_point),
         primitive_side=pick(o.primitive_side, intents.primitive_side),
+        primitive_hold=intents.primitive_hold
+        if o.primitive_hold is None
+        else pick(o.primitive_hold, PEEK_HOLD if intents.primitive_hold is None else intents.primitive_hold),
         reload=pick(o.reload, intents.reload),
         throw_kind=pick_throw(o.throw_kind, intents.throw_kind),
         throw_area=pick_throw(o.throw_area, intents.throw_area),
         weapon_switch=None if o.weapon_switch is None else o.active & o.weapon_switch,
         bipod=intents.bipod if o.bipod is None else o.active & o.bipod,
+        fire_mode=intents.fire_mode
+        if o.fire_mode is None
+        else pick(o.fire_mode, FIRE_WEAPON if intents.fire_mode is None else intents.fire_mode),
     )
 
 
@@ -1152,7 +1173,12 @@ def carry_out_throw(intents: IntentArrays, kind: Any, area: Any, asked: Any) -> 
     into `mapgen.sim.explosive_use.KINDS`) at nav area `area`, and every other bot keeps the throw intent of its
     skills. The throw is level 1's, so level 2's utility orders reach level 0 through here."""
     held = no_orders(asked.shape[0])._replace(
-        throw_kind=kind.astype(jnp.int32), throw_area=area.astype(jnp.int32), throw_only=asked, bipod=None
+        throw_kind=kind.astype(jnp.int32),
+        throw_area=area.astype(jnp.int32),
+        throw_only=asked,
+        bipod=None,
+        fire_mode=None,
+        primitive_hold=None,
     )
     return _with_orders(intents, held)
 
@@ -1246,10 +1272,6 @@ def _check_plugged_level0(config: Level1Config, hull_field: HullField | None) ->
     if not config.combat:
         # A level 0's rounds leave along the motor's view, which only the bullet hook reads.
         raise Level1EnvError("a level 0 needs combat on")
-    if config.level0_state:
-        # The own level-0 state plays level 0's timers from level 1's orders (`level1own.OwnTrack`), not from what
-        # the plugged level 0 and its motor did, so level 1 would read a copy that can differ.
-        raise Level1EnvError("level0_state cannot be used with a plugged level 0 yet")
     if hull_field is None:
         # The motor moves the learners against the region's collision mesh.
         raise Level1EnvError("a level 0 needs the region's hull_field")
@@ -1602,10 +1624,12 @@ class Level1Env:
             action = no_action(players, self.config.urgency, self.config.heads)
             order = idle_skill_intents(players) if level0 is None else None
             if order is not None and self.config.heads:
-                # The heads' orders carry a weapon switch and a bipod order (`_with_orders`): the held intents do from
-                # the start.
+                # The heads' orders carry a weapon switch, a bipod order, a fire mode and a hold
+                # (`_with_orders`): the held intents do from the start.
                 off = jnp.zeros(players, jnp.bool_)
-                order = order._replace(weapon_switch=off, bipod=off)
+                hold = jnp.full(players, PEEK_HOLD, jnp.float32)
+                mode = jnp.full(players, FIRE_WEAPON, jnp.int32)
+                order = order._replace(weapon_switch=off, bipod=off, primitive_hold=hold, fire_mode=mode)
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH), order)
 
         def goal_init(players: int) -> LearnerState:
@@ -1670,7 +1694,8 @@ class Level1Env:
         return {"skill_intent": last, "skill_aim_slot": to_device(slot)}
 
     def _own_level0(self, players: np.ndarray[Any, Any], position: np.ndarray[Any, Any]) -> OwnLevel0:
-        """The learners' own level-0 state now: the timers of `OwnTrack` and the reload under way."""
+        """The learners' own level-0 state now: from the plugged level 0 and its motor, else the timers of `OwnTrack`;
+        and the reload under way."""
         left = np.zeros(position.shape[:2], np.float32)
         by_round = np.zeros(position.shape[:2], bool)
         if self.config.combat:
@@ -1681,6 +1706,16 @@ class Level1Env:
             assert tables is not None
             by_round = np.asarray(tables.by_round)[np.asarray(gun["gun_kit"])[:, players]]
         in_play = ~np.asarray(self.batch.round_over)[:, None] & np.ones(position.shape[:2], bool)
+        if self._level0_hook is not None:
+            return read_level0(
+                self._level0_hook.learners_now(self.batch.hook_state[0]),
+                crouched=np.asarray(self.batch.state["crouched"])[:, players],
+                # The next tick marks these lives as new (`JaxBatch._mark_new_lives`).
+                fresh=np.asarray(self.batch.state["respawns"] != self.batch.state["lives"])[:, players],
+                now=self.time,
+                reload_left=left,
+                in_play=in_play,
+            )
         return self._track.read(self.time, position, left, in_play, by_round)
 
     def knowledge(self, team: int = LEARNER_TEAM) -> Knowledge:
@@ -1711,6 +1746,8 @@ class Level1Env:
             }
             if self.config.secondary_gun:
                 heads["has_secondary"] = to_device(self.has_secondary(team))
+            if self.config.contract:
+                heads.update(self.gun_choices(team))
         mapped: dict[str, Any] = {}
         if self.config.heads and team == LEARNER_TEAM:
             # The fire mask reads the round in play, so it is there with the heads on.
@@ -3033,9 +3070,12 @@ class Level1Env:
 
     def _resolve_slots(self, orders: HeadOrders, team: int) -> HeadOrders:
         """`orders` with `aim_agent` the agent in each `aim_slot`, as the enemy slots of the learners stand now, and
-        a bipod order (no bot's where it gives none), which the batch's state always holds."""
+        a bipod order (no bot's where it gives none) and a fire mode (the weapon's own), which the batch's state
+        always holds."""
         if orders.bipod is None:
             orders = orders._replace(bipod=np.zeros(np.shape(orders.fire), bool))
+        if orders.fire_mode is None:
+            orders = orders._replace(fire_mode=np.full(np.shape(orders.fire), FIRE_WEAPON, np.int32))
         players = self._team_players(team)
         opponents = self.batch.team == (OPPONENT_TEAM if team == LEARNER_TEAM else LEARNER_TEAM)
         remembered = self._remembered(players, opponents)
@@ -3382,6 +3422,34 @@ class Level1Env:
             return np.zeros((self.config.rounds, len(players)), bool)
         gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
         return np.asarray(gun["gun_stash_kit"])[:, players] >= 0
+
+    def gun_choices(self, team: int = LEARNER_TEAM) -> dict[str, Any]:
+        """The `gun_modes`, `has_bipod` and `own_bipod_down` of `OwnState` for the players of `team`. Only a level 0
+        carries out a fire mode or a bipod order, so without one plugged in only the weapon's own mode is open."""
+        players = self._team_players(team)
+        shape = (self.config.rounds, len(players))
+        modes = np.zeros((*shape, 3), bool)
+        modes[..., 0] = True
+        held = down = np.zeros(shape, bool)
+        hook = self._level0_hook if team == LEARNER_TEAM else None
+        if hook is not None and self.config.combat:
+            tables = self._engagement._guns
+            assert tables is not None
+            gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
+            kit = np.asarray(gun["gun_kit"])[:, players]
+            modes[..., 1] = (np.asarray(tables.has_semi) & ~np.asarray(tables.semi_only))[kit]
+            modes[..., 2] = ((np.asarray(tables.burst_rounds) > 0) & ~np.asarray(tables.burst_only))[kit]
+            stance = hook.learners_now(self.batch.hook_state[0])["motor"].bipod_stance
+            if stance is not None and hook.recoil_tables is not None:
+                held = np.broadcast_to(np.asarray(hook.recoil_tables.has_bipod), shape)
+                if "secondary_active" in self.batch.state:
+                    held = held & ~np.asarray(self.batch.state["secondary_active"])[:, players]
+                down = np.asarray(stance) >= 0
+        return {
+            "gun_modes": to_device(modes),
+            "has_bipod": to_device(held),
+            "own_bipod_down": to_device(down),
+        }
 
     def step(
         self, action: Action | None = None, opponent_action: Action | None = None, report: int = LEARNER_TEAM

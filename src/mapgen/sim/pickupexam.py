@@ -76,12 +76,13 @@ def stage_config(training: Level0Config, stage: str, batch: int) -> Level0Config
 def _with_pickup(state: level0env.Level0State) -> level0env.Level0State:
     """`state` with a pickup of an item at each episode's goal added to its order."""
     order = state.order
-    return state._replace(
-        order=order._replace(
+    return level0env.with_order(
+        state,
+        order._replace(
             has_pickup=jnp.ones_like(order.has_pickup),
             pickup_point=state.goal,
             pickup_status=jnp.zeros_like(order.pickup_status),
-        )
+        ),
     )
 
 

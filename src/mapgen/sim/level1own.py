@@ -3,9 +3,10 @@
 Everything here is something the bot itself knows: its speed, its stance and whether the stance is changing, whether
 its weapon is raised, its reload, its primitive and the hold left, its throw, its pickup and what level 0 did to its
 last order (the conflict flag and the row one-hot of `mapgen.sim.level0order`). Nothing reads an enemy or the true
-ammunition. The learners move through the batch, not the motor, so the tracker plays the motor's timers from the
-orders (stance change over `CROUCH_SECONDS` / `STAND_UP_SECONDS`, a lowered weapon for `RAISE_SECONDS` after a sprint,
-a primitive from its start for its hold) and reads the reload off the gun hook.
+ammunition. With a level 0 plugged in, `read_level0` takes it from that level 0 and its motor. Without one the
+learners move through the batch, not the motor, so the tracker (`OwnTrack`) plays the motor's timers from the orders
+(stance change over `CROUCH_SECONDS` / `STAND_UP_SECONDS`, a lowered weapon for `RAISE_SECONDS` after a sprint, a
+primitive from its start for its hold) and reads the reload off the gun hook.
 """
 
 from __future__ import annotations
@@ -17,7 +18,15 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim import level0order
-from mapgen.sim.jaxmotor import CROUCH_SECONDS, NO_PRIMITIVE, RAISE_SECONDS, STAND_UP_SECONDS, idle_intents
+from mapgen.sim.jaxmotor import (
+    CROUCH_SECONDS,
+    NO_PRIMITIVE,
+    PEEK,
+    RAISE_SECONDS,
+    STAND_UP_SECONDS,
+    idle_intents,
+    primitive_seconds,
+)
 from mapgen.sim.limits import SPRINT_ABOVE
 from mapgen.sim.movement import RUN_SPEED
 
@@ -51,6 +60,55 @@ class OwnLevel0(NamedTuple):
 
 # The fields of `OwnLevel0` that are the bot's own state (the last two are map knowledge).
 LEVEL0_OWN_FIELDS: Final = OwnLevel0._fields[:-2]
+
+
+def read_level0(
+    learners: dict[str, Any], *, crouched: Any, fresh: Any, now: float, reload_left: Any, in_play: Any
+) -> OwnLevel0:
+    """What the bots know of their own level-0 state at `now` from the level 0 that plays them: `learners` is
+    `mapgen.sim.level0hook.Level0Hook.learners_now`, `crouched` (R x L) is the batch's. A bot that has come back to
+    life since the last tick (`fresh`, R x L) has a fresh body: nothing under way."""
+    motor, carry = learners["motor"], learners["carry"]
+    zero = np.zeros(fresh.shape, np.float32)
+
+    def left_until(when: Any) -> np.ndarray[Any, Any]:
+        return (
+            zero if when is None else np.where(fresh, 0.0, np.maximum(np.asarray(when) - now, 0.0)).astype(np.float32)
+        )
+
+    raise_in, changing = left_until(motor.weapon_ready_at), left_until(motor.stance_until)
+    kind = np.where(fresh, NO_PRIMITIVE, np.asarray(motor.primitive)).astype(np.int32)
+    on, hold = kind != NO_PRIMITIVE, np.asarray(motor.primitive_hold)
+    speed = jnp.minimum(level0order.ordered_speed(carry.last_order), RUN_SPEED)
+    left = np.asarray(primitive_seconds(kind, speed, hold)) - (now - np.asarray(motor.primitive_since))
+    done = left <= 1e-6
+    # The hold starts when a peeking bot is out: until then all of it is left.
+    left = np.where(kind == PEEK, np.minimum(left, hold), left)
+    flag = np.where(fresh, level0order.KEPT, np.asarray(carry.flag)).astype(np.int32)
+    kept = np.arange(level0order.ROW_WIDTH) == 0
+    reload_left = np.asarray(reload_left, np.float32)
+    return OwnLevel0(
+        own_speed=jnp.asarray(
+            np.where(fresh, 0.0, np.linalg.norm(learners["velocity"][..., :2], axis=-1) / RUN_SPEED).astype(np.float32)
+        ),
+        own_crouch=jnp.asarray(np.asarray(crouched, bool)),
+        stance_changing=jnp.asarray(changing > 1e-6),
+        weapon_lowered=jnp.asarray(raise_in > 1e-6),
+        raise_in=jnp.asarray(raise_in),
+        reloading=jnp.asarray(reload_left > 0),
+        reload_left=jnp.asarray(reload_left),
+        primitive_kind=jnp.asarray(kind),
+        primitive_state=jnp.asarray(
+            np.where(on, np.where(done, PRIMITIVE_DONE, PRIMITIVE_UNDER_WAY), PRIMITIVE_NONE).astype(np.int32)
+        ),
+        hold_left=jnp.asarray(np.where(on & ~done, left, 0.0).astype(np.float32)),
+        throwing=jnp.asarray(~fresh & np.asarray(carry.throwing, bool)),
+        pickup_status=jnp.asarray(np.where(fresh, level0order.PICKUP_NONE, np.asarray(carry.pickup_status))),
+        conflict_flag=jnp.asarray(flag),
+        conflict_rows=jnp.asarray(np.where(fresh[..., None], kept, np.asarray(carry.row, bool))),
+        round_in_play=jnp.asarray(np.asarray(in_play, bool)),
+        in_weapon_lower_zone=jnp.asarray(zero > 0),
+    )
 
 
 class OwnTrack:
@@ -204,4 +262,12 @@ class OwnTrack:
         return flag.reshape(shape), rows.reshape(*shape, level0order.ROW_WIDTH)
 
 
-__all__ = ["LEVEL0_OWN_FIELDS", "PRIMITIVE_DONE", "PRIMITIVE_NONE", "PRIMITIVE_UNDER_WAY", "OwnLevel0", "OwnTrack"]
+__all__ = [
+    "LEVEL0_OWN_FIELDS",
+    "PRIMITIVE_DONE",
+    "PRIMITIVE_NONE",
+    "PRIMITIVE_UNDER_WAY",
+    "OwnLevel0",
+    "OwnTrack",
+    "read_level0",
+]

@@ -70,8 +70,8 @@ HIT_BOX_CAP: Final = 4.0
 # The ordered target as the bot itself sees it: in sight, its offset in units of `MOVE_SCALE` and its view error.
 TARGET_FEATURES: Final = 1 + 3 + VIEW_ERROR_FEATURES
 # The columns of `level0_features` before the ray ring: velocity (3), view (2), crouched, prone, reloading, weapon
-# ready, the ammunition estimate, the ordered target as seen and the view error of the order's aim point.
-OWN_FEATURES: Final = 3 + 2 + 4 + 1 + TARGET_FEATURES + VIEW_ERROR_FEATURES
+# ready, bipod down, the ammunition estimate, the ordered target as seen and the view error of the order's aim point.
+OWN_FEATURES: Final = 3 + 2 + 5 + 1 + TARGET_FEATURES + VIEW_ERROR_FEATURES
 # The inputs of a level 0 that reads the next link of the order's route: 1 for a ladder (0 for a walk), then the link's
 # foot and its top as offsets from the bot in units of `MOVE_SCALE`, then 1 when only a jump passes the link. That last
 # one is reserved: no map marks such a link yet, so it is always 0.
@@ -125,6 +125,7 @@ class Level0Input(NamedTuple):
     target_in_sight: Any = None
     target_seen: Any = None
     prone: Any = False  # the bot lies down, or is on its way down or up
+    bipod_down: Any = None  # the bot's bipod is down (None: no bipod in play)
 
 
 # The sightings a bot keeps of its target: enough to look back the longest tracking lag in steps of a tick.
@@ -255,9 +256,9 @@ def level0_features(own: Level0Input, order: Order) -> jax.Array:
     ring = jnp.swapaxes(rays, -1, -2).reshape(*rays.shape[:-2], -1)
     crouched = jnp.asarray(own.crouched)
     prone = jnp.broadcast_to(jnp.asarray(own.prone), crouched.shape)
-    flags = jnp.stack([crouched, prone, jnp.asarray(own.reloading), jnp.asarray(own.weapon_ready)], axis=-1).astype(
-        jnp.float32
-    )
+    down = jnp.zeros_like(crouched) if own.bipod_down is None else jnp.asarray(own.bipod_down)
+    held = (crouched, prone, jnp.asarray(own.reloading), jnp.asarray(own.weapon_ready), down)
+    flags = jnp.stack(held, axis=-1).astype(jnp.float32)
     parts = [
         jnp.asarray(own.velocity, jnp.float32) / MAX_SPEED,
         _bounded_view(own.view) / 180.0,

@@ -35,6 +35,7 @@ SMALL = Level0Config(batch=16, episode_seconds=1.0, map_seeds=2, orders=True)
 
 
 GOAL = np.asarray([300.0, 40.0, 0.0], np.float32)
+BIPOD = 1  # the last column
 AIM = np.asarray([-200.0, 90.0, 10.0], np.float32)
 WAYPOINT = np.asarray([50.0, 60.0, 0.0], np.float32)
 LINE = np.asarray([450.0, 60.0, 0.0], np.float32)
@@ -133,7 +134,7 @@ def test_the_shooting_stages_draw_every_fire_mode_and_the_movement_stage_none() 
 def test_the_features_hold_the_fire_mode_as_a_one_hot_with_the_weapons_own_first() -> None:
     order = _sample("aim", 32)
     out = np.asarray(oi.order_features(order, jnp.zeros((32, 3), jnp.float32)))
-    one_hot = out[:, -FIRE_MODES:]
+    one_hot = out[:, -FIRE_MODES - BIPOD : -BIPOD]
     assert one_hot.shape == (32, 4)
     np.testing.assert_array_equal(one_hot.argmax(axis=1), np.asarray(order.fire_mode) + 1)
     assert bool(np.all(one_hot.sum(axis=1) == 1.0))
@@ -190,7 +191,7 @@ def test_a_grenade_order_is_the_throw_it_plays() -> None:
     out = np.asarray(oi.order_features(order, origin))
     assert out.shape == (3, oi.ORDER_FEATURES)
     # The throw point's offset is the throw's target relative to the hand.
-    start = oi.ORDER_FEATURES - FIRE_MODES - oi.PICKUP_STATES - 4 - 4
+    start = oi.ORDER_FEATURES - BIPOD - FIRE_MODES - oi.PICKUP_STATES - 4 - 4
     np.testing.assert_allclose(out[:, start + 1 : start + 4] * oi.POINT_SCALE, np.asarray(target - origin), rtol=1e-5)
 
 
@@ -200,7 +201,7 @@ def test_the_throw_kind_one_hot_has_room_for_every_explosive_and_fire_kind() -> 
     for kind in range(oi.THROW_CHOICES):
         order = oi.grenade_order(kind, jnp.zeros(3), jnp.zeros(3))
         out = np.asarray(oi.order_features(order, jnp.zeros(3)))
-        tail = oi.PICKUP_STATES + 4 + 4 + FIRE_MODES
+        tail = oi.PICKUP_STATES + 4 + 4 + FIRE_MODES + BIPOD
         block = out[-tail - width : -tail]
         assert block.argmax() == kind + 1
         assert block.sum() == 1.0
@@ -311,7 +312,7 @@ def test_a_run_with_orders_refuses_a_checkpoint_of_the_first_order_interface(tmp
 
 
 def _throw_block(out: np.ndarray) -> np.ndarray:
-    start = oi.ORDER_FEATURES - FIRE_MODES - oi.PICKUP_STATES - 4 - 4
+    start = oi.ORDER_FEATURES - BIPOD - FIRE_MODES - oi.PICKUP_STATES - 4 - 4
     return out[..., start : start + 4]
 
 

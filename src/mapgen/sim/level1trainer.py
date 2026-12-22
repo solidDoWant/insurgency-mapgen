@@ -1054,6 +1054,7 @@ def default_net(level1: Level1Config) -> AreaNet:
         action_heads=level1.heads,
         pickup=level1.heads and level1.contract,
         switch=level1.heads and level1.secondary_gun,
+        gun_orders=level1.heads and level1.contract,
         critic_width=level1.critic_width(),
     )
 
@@ -1062,7 +1063,9 @@ def _head_layers(net: AreaNet) -> list[str]:
     """The names of the output layers that `net`'s switches add to the plain network."""
     if net.action_heads:
         return [
-            f"head_{n}" for n in HEAD_SIZES if head_on(n, urgency=net.urgency, pickup=net.pickup, switch=net.switch)
+            f"head_{n}"
+            for n in HEAD_SIZES
+            if head_on(n, urgency=net.urgency, pickup=net.pickup, switch=net.switch, gun_orders=net.gun_orders)
         ]
     return ["urgency"] if net.urgency else []
 

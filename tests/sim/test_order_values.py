@@ -23,14 +23,12 @@ from mapgen.sim.grenadeenv import GRENADES, Episode
 from mapgen.sim.grenadestage import throw_orders
 from mapgen.sim.jaxmotor import (
     FIRE_AUTO,
-    FIRE_BURST,
-    FIRE_SEMI,
     FIRE_WEAPON,
     NO_PRIMITIVE,
     idle_intents,
 )
 from mapgen.sim.level0order import Order
-from mapgen.sim.level0orderinput import PRIMITIVE_HOLDS, Placed, sample_orders, speed_class
+from mapgen.sim.level0orderinput import Placed, sample_orders, speed_class
 
 Values = dict[str, set[Any]]
 HEADS, TRAINING = "level 1 only", "level 0 only"
@@ -42,16 +40,13 @@ ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
     # The grenade stage throws frag and smoke only. The launcher is off in every level-1 stage.
     ("throw_kind", KINDS.index("flash"), HEADS): "#3949",
     ("throw_kind", KINDS.index("launcher"), HEADS): "#3949",
-    # The hold that level 1 picks does not reach level 0, which then reads a hold of 0.
-    ("primitive_hold", 0.0, HEADS): "#3936",
-    **{("primitive_hold", hold, TRAINING): "#3936" for hold in PRIMITIVE_HOLDS},
     # No head orders a crawl.
     ("prone", True, TRAINING): "#3933",
-    # No head picks the fire mode.
-    **{("fire_mode", mode, TRAINING): "#3937" for mode in (FIRE_AUTO, FIRE_SEMI, FIRE_BURST)},
+    # Level 1 orders the weapon's own mode instead, which is this one for each gun that has it.
+    ("fire_mode", FIRE_AUTO, TRAINING): "#3937",
 }
 # What both sides miss: no head orders it and no stage practises it. (field, value): the issue.
-NEITHER: Final = {("bipod", True): "#3937", ("has_pickup", True): "#3957"}
+NEITHER: Final = {("has_pickup", True): "#3957"}
 SLOTS, ROWS = level1heads.SLOTS, 16
 
 
@@ -116,6 +111,9 @@ def _open_observation() -> Any:
         item_known=np.ones((*one, items), np.bool_),
         item_not_found=None,
         item_position=np.zeros((*one, items, 3), np.float32),
+        gun_modes=np.ones((*one, 3), np.bool_),
+        has_bipod=np.ones(one, np.bool_),
+        own_bipod_down=np.zeros(one, np.bool_),
     )
 
 
@@ -144,8 +142,9 @@ def _given() -> Values:
 
 @cache
 def _practised() -> Values:
-    """The values that the level-0 stages draw: the orders of each stage's sampler, the reload that the environment
-    adds step by step (`level0env.practice_reload`) and the throws of the grenade stage."""
+    """The values that the level-0 stages draw: the orders of each stage's sampler, what the environment adds (a reload
+    step by step, `level0env.practice_reload`, and a bipod, `level0env.BIPOD_SHARE`), and the throws of the grenade
+    stage."""
     n = 512
     point = jnp.ones((n, 3), jnp.float32)
     corner = jnp.arange(n) % 2 == 0
@@ -153,7 +152,7 @@ def _practised() -> Values:
     no = jnp.zeros(n, jnp.bool_)
     placed = Placed(point, 2 * point, point, 3 * point, jnp.ones(n, jnp.int32), point, corner, side, ~no, no)
     keys = jax.random.split(jax.random.key(0), n)
-    found: Values = {"reload": {True}}
+    found: Values = {"reload": {True}, "bipod": {True}}
     batches = [sample_orders(stage, keys, placed) for stage in level0orderinput.STAGES]
     count = 4 * len(GRENADES)
     spot = np.ones((count, 3), np.float32)

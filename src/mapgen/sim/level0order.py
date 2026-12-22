@@ -40,6 +40,8 @@ KEPT, CHANGED, DROPPED = 0, 1, 2
 # reload under way. Row 36 is a crouch or a crawl with a ladder ahead.
 ROWS: Final = 36
 ROW_WIDTH: Final = ROWS + 1
+# The mean seconds an order of level 1 takes to reach level 0: the delay of a benchmark with level 1 on a second thread.
+ORDER_LATENCY: Final = 0.0625
 # The pickup's state, as level 0 reports it.
 PICKUP_NONE, PICKUP_UNDER_WAY, PICKUP_DONE, PICKUP_NOT_FOUND = 0, 1, 2, 3
 # A throw is refused until this long after the sprint key is released (the engine refused a press after 0.109 s and
@@ -239,6 +241,22 @@ def may_walk(order: Order) -> Any:
     )
 
 
+def held_by_bipod(intents: IntentArrays, bipod_stance: Any, surface: Any) -> IntentArrays:
+    """The intents of bots whose order wants the bipod down (`IntentArrays.bipod`): where it is down (`bipod_stance`,
+    the motor's), or can go down (`surface`), the bot stays, because a step folds it. A network whose order gives it
+    somewhere to go moves with each output, however small. A prone bot crawls on with its bipod down. The one rule for
+    level 0's own environment and the level-1 hook."""
+    if intents.bipod is None or bipod_stance is None:
+        return intents
+    prone = jnp.bool_(False) if intents.prone is None else jnp.asarray(intents.prone, jnp.bool_)
+    stays = jnp.asarray(intents.bipod, jnp.bool_) & ~prone & ((jnp.asarray(bipod_stance) >= 0) | surface)
+    return intents._replace(
+        has_move_point=intents.has_move_point & ~stays,
+        move_to=jnp.where(stays, -1, intents.move_to),
+        primitive=jnp.where(stays, NO_PRIMITIVE, intents.primitive),
+    )
+
+
 def fire_flags(fire_mode: Any) -> tuple[Any, Any]:
     """The burst and semi asks of the gun for an intent's `fire_mode` (None: neither)."""
     if fire_mode is None:
@@ -248,7 +266,7 @@ def fire_flags(fire_mode: Any) -> tuple[Any, Any]:
 
 
 def to_intents(order: Order) -> IntentArrays:
-    """The order's `IntentArrays` fields; the hold and the pickup are not intents of the motor."""
+    """The order's `IntentArrays` fields; the pickup is not an intent of the motor."""
     return IntentArrays(
         move_to=order.move_to,
         crouch=order.crouch,
@@ -262,6 +280,7 @@ def to_intents(order: Order) -> IntentArrays:
         primitive=order.primitive,
         primitive_point=order.primitive_point,
         primitive_side=order.primitive_side,
+        primitive_hold=order.primitive_hold,
         reload=order.reload,
         throw_kind=order.throw_kind,
         throw_area=order.throw_area,

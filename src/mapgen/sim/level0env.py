@@ -139,6 +139,12 @@ FOLLOW_STREAM = 0x5C
 RELOAD_STREAM = 0x5D
 # The stream of an episode's key that draws whether it starts easy (`Level0Config.easy_share`).
 EASY_STREAM = 0x5E
+# Folded into a reset key to draw which episodes play a changed order one step late (`Level0Config.order_latency`).
+LATENCY_STREAM = 0x5F
+# Folded into a reset key to draw which episodes' orders want the bipod down (`BIPOD_SHARE`).
+BIPOD_STREAM = 0x60
+# The share of the episodes of a stage that fires, with a bipod weapon in hand, whose order wants the bipod down.
+BIPOD_SHARE: Final = 0.25
 
 jaxcache.configure()
 
@@ -477,6 +483,9 @@ class Level0Config:
     # The theater's `allow_reload_sprint` for the conflict rows: False is the stock engine default (a reload pressed
     # in a sprint is dropped), True is TUG's (it runs, at a capped speed).
     allow_reload_sprint: bool = False
+    # With `orders`: the mean seconds a changed order takes to reach the bot, as under level 1
+    # (`mapgen.sim.level0order.ORDER_LATENCY`). Each episode waits no step or one, so at most one step of `dt`.
+    order_latency: float = level0order.ORDER_LATENCY
     # With `orders` and the movement order stage: the share of episodes that get a follow-up order on the same route
     # (half on arrival at a nearer first goal, half at a drawn time before it). Each leg's `time` term is graded
     # against its own `ideal_seconds`, and only the last goal ends the episode. 0: every episode has one order.
@@ -750,6 +759,8 @@ class Observation(NamedTuple):
     # The aim punch has settled to at most the weapon's base spread: the bot feels its own kick and knows its gun. The
     # punch does not turn the learner's bullets, so no scripted shooter waits for it.
     recoil_settled: Any = None
+    # With a bipod in play (else None): the learner's bipod is down.
+    bipod_down: Any = None
     magazines: Any = None  # the carried magazines that hold rounds (the loose rounds of a round-by-round weapon)
     # With `Level0Config.weapon_lowering` (else None): seconds until the weapon can fire again, 0 when it is ready. A
     # positive value is a lowered weapon: the bot sees its own view model down, as a player does.
@@ -827,6 +838,7 @@ def level0_input(obs: Observation) -> level0io.Level0Input:
         next_link=obs.next_link,
         lookahead=obs.lookahead,
         prone=obs.prone,
+        bipod_down=obs.bipod_down,
     )
 
 
@@ -962,6 +974,10 @@ class Level0State(NamedTuple):
     urgency: Any = None
     # With `orders` (else None): each episode's order (a `mapgen.sim.level0order.Order`), fixed for the episode.
     order: Any = None
+    # With `orders` (else None): the order of the step before, and whether the bot still plays it when the order
+    # changes (`order_in_force`). Drawn once for each episode.
+    order_before: Any = None
+    order_late: Any = None
     # With `orders` (else None): the pie corner (True) or peek an exam placed each episode as, and the side (+1 or -1)
     # it placed it on. A scenario setup that draws them (`positionalexam.with_kinds`) overwrites the defaults.
     placed_corner: Any = None
@@ -1873,6 +1889,19 @@ class HostView(NamedTuple):
     target_visible: Any
 
 
+def with_order(state: Level0State, order: level0order.Order) -> Level0State:
+    """`state` with `order` in force in every episode from the next step on, as if it had always been given."""
+    return state._replace(order=order, order_before=None if state.order_late is None else order)
+
+
+def order_in_force(state: Level0State) -> Any:
+    """The order that has reached one episode's bot: `state.order`, or the one before it while the new one is on its
+    way (`order_late`). The rewards grade `state.order`, the order as given."""
+    if state.order_late is None:
+        return state.order
+    return jax.tree.map(lambda old, new: jnp.where(state.order_late, old, new), state.order_before, state.order)
+
+
 def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
     """One episode's order after the conflict rows (`level0order.resolve`), its flag and its row one-hot: what the
     net is shown and the motor plays. `state.order` stays the order as drawn. The bot's gun and motor give the state
@@ -1907,7 +1936,16 @@ def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
     )
     # A practice reload comes without fire, as level 1 orders it: fire would interrupt a round-by-round reload.
     practice = practice_reload(state)
-    order = state.order._replace(reload=state.order.reload | practice, fire=state.order.fire & ~practice)
+    order = order_in_force(state)
+    order = order._replace(reload=order.reload | practice, fire=order.fire & ~practice)
+    if state.picked is not None:
+        # What level 0 reports of the pickup, as the hook under level 1 keeps it (`level0hook.pickup_progress`).
+        over = jnp.where(
+            state.time > state.pickup_search + SLACK, level0order.PICKUP_NOT_FOUND, level0order.PICKUP_UNDER_WAY
+        )
+        status = jnp.where(state.picked, level0order.PICKUP_DONE, over)
+        status = jnp.where(order.has_pickup, status, level0order.PICKUP_NONE).astype(jnp.int32)
+        order = order._replace(pickup_status=status)
     return level0order.resolve(order, context)
 
 
@@ -2008,7 +2046,7 @@ def _lookahead(state: Level0State) -> jax.Array:
     position = state.motors.position[LEARNER]
     if state.route_order is None or state.route_at is None:
         return level0io.lookahead_input(position, position, jnp.bool_(False))
-    centers, count, move_point = episode_centers(state), state.area_count, state.order.move_point
+    centers, count, move_point = episode_centers(state), state.area_count, order_in_force(state).move_point
     at, point = _route_ahead_at(centers, count, state.route, state.route_at, move_point)
     has_next = _area_of(centers, count, point) != _area_of(centers, count, move_point)
     # The order ends at the end of the goal's route segment (`_short_of_goal`), or at the goal itself in the goal's
@@ -2128,6 +2166,7 @@ def _gun_observation(state: Level0State) -> dict[str, Any]:
         "shot_wait": level0guns.shot_wait(state.gun),
         "trigger_held": state.gun["held"][0],
         "recoil_settled": level0recoil.settled(_recoil_table_of(state), state.recoil),
+        "bipod_down": None if state.motors.bipod_stance is None else state.motors.bipod_stance[LEARNER] >= 0,
     }
 
 
@@ -2544,8 +2583,10 @@ def _with_weapon_lowering(motors: MotorState, lowering: bool) -> MotorState:
 
 
 def _bipod_in_play(config: Level0Config) -> bool:
-    """Whether the learner can be ordered to deploy a bipod: it has orders, a gun and a weapon with one."""
-    return config.orders and config.guns != "off" and level0recoil.has_bipod(config.weapon)
+    """Whether the learner can be ordered to deploy a bipod: it has orders, a gun and a weapon with one (or it can
+    draw one)."""
+    weapons = level0weapons.pool().weapons if config.draws_weapon else (config.weapon,)
+    return config.orders and config.guns != "off" and any(level0recoil.has_bipod(w) for w in weapons)
 
 
 def _with_bipod(motors: MotorState, bipod_in_play: bool) -> MotorState:
@@ -2958,6 +2999,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     if before.bipod_stance is not None:
         lowering["bipod_surface"] = _bipod_surface(state, before, applied.prone)
         lowering["bipod_seconds"] = _recoil_table_of(state).bipod_seconds
+        applied = level0order.held_by_bipod(applied, before.bipod_stance, lowering["bipod_surface"])
     model = _episode_hits(state)
     if model is not None:
         model = model._replace(facing=body_yaw(target))
@@ -3526,6 +3568,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
             route_at,
             learner.position,
         ),
+        order_before=None if state.order_late is None else state.order,
         route_at=route_at,
         target_next=target_next,
         history=history,
@@ -4469,8 +4512,9 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     state = state._replace(goal=jax.vmap(_route_point)(state.route, state.route_arc, goal_distance(state)))
     order = level0orderinput.sample_orders(config.order_stage, keys, _placed(state, config))
     if _bipod_in_play(config):
-        # No stage orders a bipod: the leaf is there for an order from above.
-        order = order._replace(bipod=jnp.zeros(state.step.shape[0], jnp.bool_))
+        asked = jax.random.uniform(jax.random.fold_in(key, BIPOD_STREAM), (state.step.shape[0],)) < BIPOD_SHARE
+        fires = config.order_stage != "movement"
+        order = order._replace(bipod=asked & fires & jnp.asarray(_recoil_table_of(state).has_bipod, jnp.bool_))
     # A movement order points at the route's next area, not at the far goal: the bot sees the order and no route,
     # and walks straight to its move point, so a far goal behind a wall would leave it no way round. Arrival and time
     # are still graded at the goal.
@@ -4481,7 +4525,10 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     drawn = jax.random.uniform(jax.random.fold_in(key, RELOAD_STREAM), (state.step.shape[0],))
     below = jnp.where(drawn < TACTICAL_RELOAD_SHARE, TACTICAL_RELOAD_BELOW, 0.0).astype(jnp.float32)
     state = state._replace(tactical_reload_below=below)
-    return state._replace(order=_ordered_now(state))
+    order = _ordered_now(state)
+    # The bot has its first order when the episode starts; only the changes after it are on their way.
+    waits = jax.random.uniform(jax.random.fold_in(key, LATENCY_STREAM), (state.step.shape[0],))
+    return state._replace(order=order, order_before=order, order_late=waits * state.dt < config.order_latency)
 
 
 def _with_follow_ups(state: Level0State, config: Level0Config, key: jax.Array) -> Level0State:

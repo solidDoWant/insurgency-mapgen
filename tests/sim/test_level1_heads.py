@@ -17,7 +17,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.jaxbatch import JaxEngagement
 from mapgen.sim.jaxguns import agent_tables, switch_seconds
-from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, IntentArrays, idle_intents
+from mapgen.sim.jaxmotor import FIRE_BURST, NO_PRIMITIVE, PEEK, IntentArrays, idle_intents
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1env import (
     LEARNER_TEAM,
@@ -105,6 +105,8 @@ def test_head_sizes_match_the_design_table() -> None:
         "urgency": 3,
         "pickup": 5,
         "switch": 2,
+        "fire_mode": 3,
+        "bipod": 2,
     }
 
 
@@ -300,7 +302,7 @@ def test_a_sampled_sprint_never_fires(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_the_net_has_a_head_for_each_choice_and_none_with_the_switch_off() -> None:
     obs = _obs()
     flat = flat_input(obs)
-    net = AreaNet(action_heads=True, urgency=True, pickup=True, switch=True)
+    net = AreaNet(action_heads=True, urgency=True, pickup=True, switch=True, gun_orders=True)
     params = net.init(jax.random.PRNGKey(0), obs.area_features, obs.area_mask, flat)
     out: Any = net.apply(params, obs.area_features, obs.area_mask, flat)
     logits = out[2]
@@ -315,6 +317,8 @@ def test_the_net_has_a_head_for_each_choice_and_none_with_the_switch_off() -> No
     assert "urgency" not in plain_out[2]
     assert "pickup" not in plain_out[2]
     assert "switch" not in plain_out[2]
+    assert "fire_mode" not in plain_out[2]
+    assert "bipod" not in plain_out[2]
 
 
 def test_the_learned_policy_sends_orders_that_the_environment_takes() -> None:
@@ -582,3 +586,20 @@ def test_the_switch_mask_removes_the_switch_of_a_bot_with_no_second_gun(monkeypa
     assert carried.all()
     mixed = switch_mask(jnp.asarray([[True, False]]))
     assert mixed.tolist() == [[[True, True], [True, False]]]
+
+
+def test_the_fire_mode_and_the_bipod_are_ordered_only_with_a_gun_that_has_them() -> None:
+    obs = _first_observation()
+    shape = np.asarray(obs.alive).shape
+    masks = head_masks(obs)
+    # With no level 0 that carries them out, only the weapon's own mode and a folded bipod.
+    assert not np.asarray(masks["fire_mode"])[..., 1:].any()
+    assert not np.asarray(masks["bipod"])[..., 1].any()
+    burst = jnp.broadcast_to(jnp.array([True, False, True]), (*shape, 3))
+    armed = head_masks(obs._replace(gun_modes=burst, has_bipod=jnp.ones(shape, bool)))
+    assert np.asarray(armed["fire_mode"])[0, 0].tolist() == [True, False, True]
+    assert np.asarray(armed["bipod"]).all()
+    asked = _choices(shape)._replace(fire_mode=jnp.full(shape, 2), bipod=jnp.ones(shape, jnp.int32))
+    orders = orders_from_choices(obs, asked, jnp.zeros(shape, jnp.int32))
+    assert (np.asarray(orders.fire_mode) == FIRE_BURST).all()
+    assert np.asarray(orders.bipod).all()

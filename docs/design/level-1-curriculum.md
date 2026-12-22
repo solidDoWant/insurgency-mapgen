@@ -274,6 +274,8 @@ The action is factored into heads. Each head is a categorical choice. A mask rem
 | Primitive hold | 0.4, 1, 2, 4 seconds (part of the "same primitive" test, so a repeated order does not reset it) | no primitive |
 | Reload | no, yes | gun full, or no magazine with rounds. Under the stock theaters (no `allow_reload_sprint` key) a reload pressed in a sprint is dropped and the sprint goes on, so a reload under a sprint is masked there; with `allow_reload_sprint 1` (TUG) it runs, at 216 units per second at most. |
 | Throw | none, frag, smoke, flash, each at an enemy slot's area or a nearby area. With `Level1Config.contract` on, it also carries out the utility order of level 2. | none held, throw table refuses, or switch off. With the contract on, there is no reserve mask. |
+| Fire mode (contract switch) | the weapon's own, semi, burst. Level 1 picks it, because it is an order field that level 0 reads and trains with; level 0 has no output for it. Fully automatic is no choice: a gun that has it fires so in its own mode | a mode the gun does not have, or has as its only one; everything but the weapon's own without a plugged level 0 |
+| Bipod (contract switch) | fold it, or put it down and keep it down. While the order stands, the bot stays where the bipod is down or can go down | no bipod weapon in hand, or no plugged level 0 |
 | Pickup (contract switch, reserved) | none, or one of the 4 known-item slots | empty slots |
 | Kit (contract switch, reserved; asked at the first spawn, at a death and at a ready resupply, not at 10 Hz) | a pointer over candidate item rows for one slot kind at a time | items the class does not allow, items that cost more than the budget left |
 

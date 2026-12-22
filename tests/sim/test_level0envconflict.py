@@ -25,7 +25,7 @@ def _with_order(state: Level0State, **fields: Any) -> Level0State:
     one = _blank(jnp.zeros(3, jnp.float32), None)._replace(**fields)
     batch = state.time.shape[0]
     order = jax.tree.map(lambda leaf: jnp.stack([jnp.asarray(leaf)] * batch), one)
-    return state._replace(order=order)
+    return level0env.with_order(state, order)
 
 
 def _observe(state: Level0State) -> Observation:

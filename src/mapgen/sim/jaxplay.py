@@ -36,7 +36,8 @@ from mapgen.sim.guns import stock_spreads
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies, run_together
 from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.kits import attacker_weapons, defender_weapons, kit_guns, missing_racks
-from mapgen.sim.level0hook import ORDER_LATENCY, Level0Hook, latency_steps
+from mapgen.sim.level0hook import Level0Hook, latency_steps
+from mapgen.sim.level0order import ORDER_LATENCY
 from mapgen.sim.loadout import Loadout, fixed, played_classes, sample
 from mapgen.sim.map import SimMap
 from mapgen.sim.sanity import DEFAULT_SANITY, JaxSanity, RoundFlags, SanitySettings

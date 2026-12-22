@@ -2,7 +2,8 @@
 
 Each head is a categorical choice (`HEAD_SIZES`). A mask removes only the choices that are impossible, never the poor
 ones: an empty enemy slot, an aim that has no point for a primitive, a reload of a full gun or with no magazine to load,
-a throw the bot cannot make, and a weapon switch of a bot with no second gun. `head_masks` builds the masks of the heads
+a throw the bot cannot make, a weapon switch of a bot with no second gun, a fire mode its gun does not have and a bipod
+order without a bipod. `head_masks` builds the masks of the heads
 that depend only on the observation. Some masks depend on a head chosen before: the primitive on the aim
 (`primitive_mask`), the hold on the primitive (`hold_mask`) and fire on the speed (`fire_mask`). A sampler therefore
 draws the heads in `CHOICE_ORDER` (`choose`, and `heads_terms` for the loss). A mask names a lasting cause only: a round
@@ -23,7 +24,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.areafeatures import FEATURES
-from mapgen.sim.jaxmotor import NO_PRIMITIVE, PEEK, PIE_CORNER
+from mapgen.sim.jaxmotor import FIRE_BURST, FIRE_SEMI, FIRE_WEAPON, NO_PRIMITIVE, PEEK, PIE_CORNER
 from mapgen.sim.level1env import SCRIPTED_URGENCY, URGENCIES, HeadOrders, Observation
 from mapgen.sim.level1items import POSITION_SCALE
 from mapgen.sim.level1items import SLOTS as ITEM_SLOTS
@@ -43,6 +44,8 @@ THROW_TARGETS: Final = SLOTS + NEARBY
 ORDERED_PRIMITIVES: Final = (PIE_CORNER, PEEK)
 PRIMITIVES: Final = 1 + len(ORDERED_PRIMITIVES) * 2
 
+# The weapon's own mode first. Fully automatic is no choice: every gun that has it fires so by itself.
+ORDERED_FIRE_MODES: Final = (FIRE_WEAPON, FIRE_SEMI, FIRE_BURST)
 HOLD_SECONDS: Final = (0.4, 1.0, 2.0, 4.0)  # how long a primitive holds its spot
 # The order the heads are chosen in: a mask may read the heads before it, and none reads one after it.
 CHOICE_ORDER: Final = (
@@ -57,6 +60,8 @@ CHOICE_ORDER: Final = (
     "urgency",
     "pickup",
     "switch",
+    "fire_mode",
+    "bipod",
 )
 AIM_NONE, AIM_GOAL, AIM_MOVE = 0, 1 + SLOTS, 2 + SLOTS  # the slots are choices 1 to SLOTS
 HEAD_SIZES: Final = {
@@ -73,6 +78,10 @@ HEAD_SIZES: Final = {
     "pickup": 1 + ITEM_SLOTS,
     # keep the gun in hand, or swap the primary and the secondary; only with `Level1Config.secondary_gun`
     "switch": 2,
+    # one of `ORDERED_FIRE_MODES`; only with `Level1Config.contract`
+    "fire_mode": len(ORDERED_FIRE_MODES),
+    # fold the bipod, or put it down and keep it down; only with `Level1Config.contract`
+    "bipod": 2,
 }
 PICKUP_NONE: Final = 0  # the index of "none" in the pickup head; slot k is choice 1 + k
 # Whether a pickup order can take an item. No level presses use yet, so an ordered bot walks to the item and gets
@@ -100,6 +109,8 @@ class Choices(NamedTuple):
     urgency: Any
     pickup: Any = None  # with the pickup head (`Level1Config.contract`), else None
     switch: Any = None  # with the switch head (`Level1Config.secondary_gun`), else None
+    fire_mode: Any = None  # with the fire-mode head (`Level1Config.contract`), else None
+    bipod: Any = None  # with the bipod head (`Level1Config.contract`), else None
 
 
 def _slots(x: Any) -> Any:
@@ -222,6 +233,17 @@ def switch_mask(has_secondary: Any) -> Any:
     return jnp.stack([keep, jnp.asarray(has_secondary, jnp.bool_)], axis=-1)
 
 
+def _gun_masks(obs: Observation, shape: tuple[int, ...]) -> dict[str, Any]:
+    """The masks of the fire-mode head (R x L x modes) and the bipod head (R x L x 2): the modes the gun in hand has,
+    and the bipod only with one on it. Without these fields in the observation only the first choice is possible."""
+    first = jnp.broadcast_to(jnp.arange(len(ORDERED_FIRE_MODES)) == 0, (*shape, len(ORDERED_FIRE_MODES)))
+    return {
+        "fire_mode": first if obs.gun_modes is None else jnp.asarray(obs.gun_modes, jnp.bool_),
+        # The same shape as the switch's: a choice that needs something the bot may not have.
+        "bipod": switch_mask(jnp.zeros(shape, jnp.bool_) if obs.has_bipod is None else obs.has_bipod),
+    }
+
+
 def head_masks(obs: Observation) -> dict[str, Any]:
     """The masks (R x L x choices, true for a possible choice) of every head but the primitive's.
 
@@ -257,6 +279,7 @@ def head_masks(obs: Observation) -> dict[str, Any]:
         "urgency": full(HEAD_SIZES["urgency"]),
         "pickup": _pickup_head_mask(obs, shape),
         "switch": switch_mask(jnp.zeros(shape, jnp.bool_) if obs.has_secondary is None else obs.has_secondary),
+        **_gun_masks(obs, shape),
     }
 
 
@@ -321,6 +344,8 @@ def scripted_choices(obs: Observation) -> Choices:
         urgency=zero + URGENCIES.index(SCRIPTED_URGENCY),
         pickup=zero + PICKUP_NONE,
         switch=zero,
+        fire_mode=zero,
+        bipod=zero,
     )
 
 
@@ -379,7 +404,10 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
         active=jnp.ones(aim.shape, jnp.bool_),
         throw_only=jnp.zeros(aim.shape, jnp.bool_),
         weapon_switch=jnp.zeros(aim.shape, jnp.bool_) if choices.switch is None else jnp.asarray(choices.switch) == 1,
-        bipod=jnp.zeros(aim.shape, jnp.bool_),  # no head gives it
+        bipod=jnp.zeros(aim.shape, jnp.bool_) if choices.bipod is None else jnp.asarray(choices.bipod) == 1,
+        fire_mode=jnp.full(aim.shape, FIRE_WEAPON, jnp.int32)
+        if choices.fire_mode is None
+        else jnp.asarray(ORDERED_FIRE_MODES, jnp.int32)[jnp.asarray(choices.fire_mode)],
     )
     if obs.item_known is None:
         return orders
@@ -450,7 +478,8 @@ def choose(obs: Observation, logits: dict[str, Any], key: Any = None) -> Choices
     picked.setdefault("urgency", jnp.full(shape, URGENCIES.index(SCRIPTED_URGENCY), jnp.int32))
     picked.setdefault("primitive_hold", jnp.zeros(shape, jnp.int32))
     picked.setdefault("pickup", jnp.full(shape, PICKUP_NONE, jnp.int32))
-    picked.setdefault("switch", jnp.zeros(shape, jnp.int32))
+    for name in ("switch", "fire_mode", "bipod"):
+        picked.setdefault(name, jnp.zeros(shape, jnp.int32))
     return Choices(**picked)
 
 
@@ -536,6 +565,7 @@ __all__ = [
     "HOLD_SECONDS",
     "MASKED_LOGIT",
     "NEARBY",
+    "ORDERED_FIRE_MODES",
     "ORDERED_PRIMITIVES",
     "PICKUP_NONE",
     "PRIMITIVES",

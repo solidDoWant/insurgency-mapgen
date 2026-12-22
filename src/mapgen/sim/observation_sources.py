@@ -70,6 +70,7 @@ LEVEL0: Final[dict[str, Source]] = {
     "shot_wait": OWN,
     "trigger_held": OWN,
     "recoil_settled": OWN,
+    "bipod_down": OWN,
     "magazines": OWN,
     "weapon_wait": OWN,
     # The launcher in the bot's hands: out or away, and a switch under way. It knows both, as it knows its ammunition.
@@ -152,6 +153,9 @@ LEVEL1: Final[dict[str, Source]] = {
     "magazine_capacity": OWN,
     "area_offset": OWN,
     "has_secondary": OWN,
+    "gun_modes": OWN,
+    "has_bipod": OWN,
+    "own_bipod_down": OWN,
     "skill_intent": H,  # a cloning label: agent ids and world points
     "skill_aim_slot": H,
     "team_truth": H,  # the training critic's true team state: the value head reads it, no policy head does
