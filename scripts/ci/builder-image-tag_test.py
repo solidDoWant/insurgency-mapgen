@@ -99,7 +99,7 @@ class BuilderImageTag(unittest.TestCase):
 
     def test_chart_is_published_from_the_image_run_after_the_build(self) -> None:
         text = PUSH_RUN.read_text()
-        self.assertIn("name: publish-chart", text)
+        self.assertLess(text.index('make "$(params.target)"'), text.index("./scripts/ci/publish-chart-run.sh"))
         self.assertNotIn("sleep", CHART_RUN.read_text())
 
 

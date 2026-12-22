@@ -54,13 +54,13 @@ PIPELINE = '''\
         workspaces:
           - name: output
             workspace: source
-      - name: build
+@@STAGE_CA@@      - name: build
         # A cold build takes about 7 to 11 minutes, a cached one 2 to 3. Tekton starts this clock
         # when the TaskRun is created, so a wait for node resources counts against it (one wait
         # used the whole 30 minutes and the build never ran): the limit is the work plus that wait.
         timeout: 1h
         runAfter:
-          - clone
+          - @@BUILD_AFTER@@
         taskRef:
           resolver: cluster
           params:
@@ -78,23 +78,25 @@ PIPELINE = '''\
               cd "images/$(params.image)"
               make "$(params.target)" CONTAINER_REGISTRY="$(params.registry)"@@TAG@@
               echo "image: $(make print-image-name CONTAINER_REGISTRY="$(params.registry)"@@TAG@@)"
-        workspaces:
+@@CHART@@        workspaces:
           - name: source
             workspace: source
-@@CHART@@'''
+'''
 
-# The builder's push run also publishes the chart after the build, so the chart never waits for
-# an image another run builds, and is not published when the build fails.
 UBUNTU = (
     "public.ecr.aws/docker/library/ubuntu:24.04"
     "@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b"
 )
-CHART_TASKS = '''\
+
+# The builder's push run also publishes the chart after the build, so the chart never waits for
+# an image another run builds, and is not published when the build fails. It does so in the build's
+# pod: a pod of its own waited for a node a second time, with the finished image not deployed.
+STAGE_CA = '''\
       # The shared docker task mounts registrygate's CA only in its daemon sidecar. Copy it
-      # into the source tree (under .git, so git ignores it) for the publish step's clients.
+      # into the source tree (under .git, so git ignores it) for the chart publish's clients.
       - name: stage-ca
         runAfter:
-          - build
+          - clone
         workspaces:
           - name: source
             workspace: source
@@ -111,27 +113,13 @@ CHART_TASKS = '''\
                 #!/bin/sh
                 set -eu
                 cp "$(workspaces.registrygate-ca.path)/ca.crt" "$(workspaces.source.path)/.git/registrygate-ca.crt"
-      - name: publish-chart
-        runAfter:
-          - stage-ca
-        taskRef:
-          resolver: cluster
-          params:
-            - name: kind
-              value: task
-            - name: name
-              value: docker
-            - name: namespace
-              value: ci-tekton
-        params:
-          - name: script
-            value: |
-              if [ -e .git/superseded ]; then exit 0; fi
+'''
+CHART = '''\
+              # The chart, for the image just pushed. A failure fails the run; a rerun builds from the
+              # layer cache, pushes the same tag again and comes back here.
+              cd ../..
               apk add --no-cache bash git helm >/dev/null
               ./scripts/ci/publish-chart-run.sh "$(params.registry)" .git/registrygate-ca.crt
-        workspaces:
-          - name: source
-            workspace: source
 '''
 
 RUN = '''\
@@ -196,14 +184,13 @@ DRAFT_CHECK = "      (!has(body.pull_request) || !body.pull_request.draft) &&\n"
 
 
 # First thing in a push run: when master already moved on and the newer commit changes this
-# image's inputs, the newer push builds it, so stop. The marker makes the later tasks stop too.
+# image's inputs, the newer push builds it, so stop: no build and no chart.
 # Only here: a build that has started always publishes its image and chart, so there is a new one however
 # fast merges come. An older run that ends last does no harm: the image tag names the commit, and the
 # deployment follows the highest chart version, which counts the commits.
 SUPERSEDED = '''\
               apk add --no-cache git >/dev/null
               if sh ./scripts/ci/image-superseded.sh "$(params.revision)" @@INPUTS@@; then
-                touch .git/superseded
                 exit 0
               fi
 '''
@@ -236,10 +223,14 @@ DISK_ROOM = '''\
 def pipeline_for(tag: str, with_chart: bool, inputs: list[str] | None = None) -> str:
     text = PIPELINE.replace("@@TAG@@", tag).replace("@@DISK_ROOM@@", DISK_ROOM.replace("@@UBUNTU@@", UBUNTU))
     text = text.replace("@@SUPERSEDED@@", SUPERSEDED.replace("@@INPUTS@@", " ".join(inputs)) if inputs else "")
-    if with_chart:
-        text = text.replace("@@CA_WS@@", "\n      - name: registrygate-ca")
-        text = text.replace("@@CHART@@", CHART_TASKS.replace("@@UBUNTU@@", UBUNTU))
-    return text.replace("@@CA_WS@@", "").replace("@@CHART@@", "")
+    chart = {
+        "@@CA_WS@@": "\n      - name: registrygate-ca",
+        "@@STAGE_CA@@": STAGE_CA.replace("@@UBUNTU@@", UBUNTU),
+        "@@CHART@@": CHART,
+    }
+    for placeholder, value in chart.items():
+        text = text.replace(placeholder, value if with_chart else "")
+    return text.replace("@@BUILD_AFTER@@", "stage-ca" if with_chart else "clone")
 
 
 here = Path(__file__).parent
@@ -271,9 +262,7 @@ for image in IMAGES:
             generate_name=f"{image}-image-push-", event="push", target="push",
             service_account=("  taskRunSpecs:\n"
                              "    - pipelineTaskName: build\n"
-                             "      serviceAccountName: ci-release\n"
-                             + ("    - pipelineTaskName: publish-chart\n"
-                                "      serviceAccountName: ci-release\n" if chart else "")),
+                             "      serviceAccountName: ci-release\n"),
             push=True),
     }
     for name, values in runs.items():
