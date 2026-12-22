@@ -36,7 +36,8 @@ from mapgen.build.puppet_throw import (
 )
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim.explosive_use import FIRE_KINDS, KINDS
-from mapgen.sim.explosives import ARC_SEGMENTS, LAND_HEIGHT, START_FORWARD
+from mapgen.sim.explosives import ARC_SEGMENTS, LAND_HEIGHT, START_FORWARD, explosive_facts
+from mapgen.sim.grenadeenv import CHARGE_THROW_SPEED, THROW_SPEED, TRIGGER_READY
 from mapgen.sim.intent import Intent
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.jaxscripted import JaxTeamPolicy
@@ -46,11 +47,14 @@ from tests.build.puppet_source import SOURCEMOD
 from tests.sim.test_scripted import ATTACK, two_route_map
 
 HERE, THERE = (100.0, 50.0, 0.0), (500.0, 350.0, 40.0)
+# A charge is thrown much slower than a grenade, so it does not get as far as `THERE`.
+NEAR = (220.0, 140.0, 0.0)
 
 
 @pytest.mark.parametrize("kind", THROWN)
 def test_each_arc_passes_over_the_centre_of_the_area(kind: str) -> None:
-    throw = wire_throw(kind, HERE, THERE)
+    there = NEAR if kind == "c4" else THERE
+    throw = wire_throw(kind, HERE, there)
     assert throw is not None
     assert len(throw.arcs) == 2
     low, high = throw.arcs
@@ -60,15 +64,35 @@ def test_each_arc_passes_over_the_centre_of_the_area(kind: str) -> None:
         way = np.array([math.cos(pitch) * math.cos(yaw), math.cos(pitch) * math.sin(yaw), math.sin(pitch)])
         end = np.array(HERE) + np.array([0.0, 0.0, EYE_HEIGHT]) + way * (START_FORWARD + throw.speed * arc.flight)
         end[2] -= throw.gravity * arc.flight**2 / 2
-        assert end == pytest.approx(np.array(THERE) + np.array([0.0, 0.0, LAND_HEIGHT]), abs=0.5)
+        assert end == pytest.approx(np.array(there) + np.array([0.0, 0.0, LAND_HEIGHT]), abs=0.5)
 
 
 def test_a_target_out_of_reach_and_a_kind_the_plugin_does_not_know_give_no_throw() -> None:
     assert wire_throw("frag", HERE, (9000.0, 0.0, 0.0)) is None
     assert wire_throw(LAUNCHER, HERE, (9000.0, 0.0, 0.0)) is None
     assert wire_throw("c4", HERE, THERE) is None
-    # A charge is placed, which the plugin does not do yet.
-    assert {*KINDS, *FIRE_KINDS} - {*THROWN, LAUNCHER} <= {"c4"}
+    assert {*KINDS, *FIRE_KINDS} == {*THROWN, LAUNCHER}
+
+
+def test_a_charge_leaves_the_hand_at_its_own_speed_and_at_once() -> None:
+    throw = wire_throw("c4", HERE, NEAR)
+    assert throw is not None
+    assert throw.speed == CHARGE_THROW_SPEED < THROW_SPEED
+    assert {arc.cook for arc in throw.arcs} == {0.0}
+
+
+def test_the_plugin_sets_off_only_a_charge_whose_blast_does_not_reach_the_puppet() -> None:
+    source = (SOURCEMOD / "mapgen_throw.inc").read_text()
+    radius = re.search(r"#define CHARGE_RADIUS ([\d.]+)", source)
+    assert radius is not None
+    assert float(radius[1]) == explosive_facts()["grenade_c4"]["radius"].value
+    assert "if (charge == -1 || ChargeReaches(client, charge))" in source
+    # The gun comes back when the trigger is ready, as in the simulator.
+    assert f"#define CHARGE_READY_SECONDS {TRIGGER_READY}\n" in source
+    orders = (SOURCEMOD / "mapgen_orders.inc").read_text()
+    assert 'if (intent.HasKey("detonate") && intent.GetBool("detonate"))' in orders
+    # While the trigger is out no other order changes the weapon.
+    assert "g_throwState[client] != THROW_NONE || g_chargeSince[client] >= 0.0" in orders
 
 
 def test_a_rocket_goes_straight_at_the_middle_of_the_area() -> None:
@@ -142,13 +166,15 @@ class _Throws:
         return JaxTeamPolicy(fn, lambda players, agents: jnp.zeros(()), None, seeds, intents=True)
 
 
-@pytest.mark.parametrize("kind", ["frag", "launcher", "incendiary"])
+@pytest.mark.parametrize("kind", ["frag", "launcher", "incendiary", "c4"])
 def test_the_brain_turns_an_ordered_throw_into_the_throw_of_the_command(kind: str) -> None:
     sim = two_route_map()
     nodes = sim.graph().nodes
-    here, area = min(nodes), max(nodes)
-    brain = PuppetBrain(sim, _Throws([*KINDS, *FIRE_KINDS].index(kind), area), 7)
+    here = min(nodes)
     position = nodes[here]["position"]
+    # The last area that the kind reaches: a charge flies less far than a grenade.
+    area = max(n for n in nodes if n != here and wire_throw(kind, position, nodes[n]["position"]) is not None)
+    brain = PuppetBrain(sim, _Throws([*KINDS, *FIRE_KINDS].index(kind), area), 7)
     seen = Observation(time=0.1, player=7, position=position, nav_area=here, view=(0.0, 0.0), health=100)
     (command,) = read_response(brain.handle(write_request(PuppetStep(ATTACK, 0.1, (seen,)))))
     assert command.throw == wire_throw(kind, position, nodes[area]["position"])

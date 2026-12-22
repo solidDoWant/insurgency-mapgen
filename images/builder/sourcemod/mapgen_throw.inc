@@ -21,11 +21,24 @@
 #define THROW_RELEASE_SECONDS 3.0
 // A rocket leaves the tube this long after the shot (measured: 0.31 s); the view stays on the line until then.
 #define THROW_ROCKET_SECONDS 0.5
+// A charge (C4 or IED) goes off for its owner's trigger, which is the weapon that threw it. The weapon turns into the
+// trigger in the hands, ready this long after the release (`grenadeenv.TRIGGER_READY`). Put away before, it does that
+// after its next draw, which then takes 1.9 s instead of 1.2.
+#define CHARGE_READY_SECONDS 1.24
+// A press that the game takes puts the next one 0.93 s (IED) or 1.0 s (C4) away, a draw at most 0.74 s. Right after the
+// release it is up to 0.91 s away, so a press counts only this long after it. The trigger comes out within the longest
+// time.
+#define CHARGE_PRESSED_SECONDS 0.85
+#define CHARGE_SETTLED_SECONDS 0.7
+#define CHARGE_TRIGGER_SECONDS 4.0
+// The damage radius of a charge (theater: `detonatedamageradius`), within which its owner does not set it off.
+#define CHARGE_RADIUS 1200.0
 
 enum { THROW_NONE, THROW_DRAW, THROW_HOLD, THROW_LET_GO };
 
-char THROW_KINDS[][] = {"frag", "smoke", "flash", "fire", "incendiary", "launcher"};
-#define THROW_LAUNCHER 5
+char THROW_KINDS[][] = {"frag", "smoke", "flash", "fire", "incendiary", "c4", "launcher"};
+#define THROW_CHARGE 5
+#define THROW_LAUNCHER 6
 // The throwables of each kind, in the order of THROW_KINDS.
 char THROW_CLASSES[][] = {
     " weapon_m67 weapon_f1 weapon_m26a2 ",
@@ -33,6 +46,7 @@ char THROW_CLASSES[][] = {
     " weapon_m84 ",
     " weapon_molotov ",
     " weapon_anm14 ",
+    " weapon_c4_clicker weapon_c4_ied ",
     " weapon_rpg7 weapon_at4 "
 };
 
@@ -51,11 +65,18 @@ int g_throwOld[MAXPLAYERS + 1];
 bool g_throwReleased[MAXPLAYERS + 1];
 bool g_throwPin[MAXPLAYERS + 1];
 int g_throwUsed[MAXPLAYERS + 1];
+// The time from which the puppet has the trigger of its charge in the hands, or -1, whether it is to press it, the time
+// of the release, and the weapon it had in the hands before.
+float g_chargeSince[MAXPLAYERS + 1] = {-1.0, ...};
+bool g_chargePull[MAXPLAYERS + 1];
+float g_chargeThrown[MAXPLAYERS + 1];
+int g_chargeOld[MAXPLAYERS + 1];
 
 void ThrowReset(int client)
 {
     g_throwState[client] = THROW_NONE;
     g_throwReleased[client] = false;
+    g_chargeSince[client] = -1.0;
 }
 
 // What an observation says of the puppet's throw; false when it makes none.
@@ -87,6 +108,127 @@ int ThrowFind(int client, int kind)
         }
     }
     return -1;
+}
+
+// The charge of `client` that is out of the hand, or -1.
+int ChargeOwned(int client)
+{
+    char name[64];
+    for (int entity = MaxClients + 1; entity < GetMaxEntities(); entity++)
+    {
+        if (IsValidEntity(entity) && GetEntityClassname(entity, name, sizeof(name))
+            && (StrContains(name, "grenade_c4") == 0 || StrContains(name, "grenade_ied") == 0)
+            && GetEntPropEnt(entity, Prop_Send, "m_hOwnerEntity") == client)
+        {
+            return entity;
+        }
+    }
+    return -1;
+}
+
+// Whether the blast of `charge` would reach `client`: within its radius with nothing of the world between.
+bool ChargeReaches(int client, int charge)
+{
+    float at[3];
+    float eye[3];
+    GetEntPropVector(charge, Prop_Data, "m_vecAbsOrigin", at);
+    GetClientEyePosition(client, eye);
+    if (GetVectorDistance(at, eye) >= CHARGE_RADIUS)
+    {
+        return false;
+    }
+    at[2] += 8.0;
+    Handle trace = TR_TraceRayFilterEx(at, eye, MASK_SOLID, RayType_EndPoint, TraceSkipAll);
+    bool clear = !TR_DidHit(trace);
+    delete trace;
+    return clear;
+}
+
+public bool TraceSkipAll(int entity, int mask)
+{
+    return entity == 0;
+}
+
+// The order to set the charge off. As in the simulator it does nothing without a charge, and nothing while the blast
+// would reach the puppet (`Level1Config.charge_hold`). The puppet keeps walking, but its hands are busy.
+void ChargeOrder(int client)
+{
+    if ((g_chargeSince[client] >= 0.0 && g_chargePull[client]) || g_throwState[client] != THROW_NONE)
+    {
+        return;
+    }
+    int charge = ChargeOwned(client);
+    if (charge == -1 || ChargeReaches(client, charge))
+    {
+        return;
+    }
+    g_chargePull[client] = true;
+    if (g_chargeSince[client] >= 0.0)
+    {
+        // It still has the trigger from the throw.
+        g_chargeSince[client] = GetGameTime();
+        return;
+    }
+    int trigger = -1;
+    int slots = GetEntPropArraySize(client, Prop_Send, "m_hMyWeapons");
+    for (int i = 0; i < slots && trigger == -1; i++)
+    {
+        int weapon = GetEntPropEnt(client, Prop_Send, "m_hMyWeapons", i);
+        char name[66];
+        if (weapon > 0 && IsValidEntity(weapon) && GetEntityClassname(weapon, name, 64))
+        {
+            Format(name, sizeof(name), " %s ", name);
+            trigger = StrContains(THROW_CLASSES[THROW_CHARGE], name) != -1 ? weapon : -1;
+        }
+    }
+    int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    if (trigger == -1 || (held != trigger && MeasureSwitch(client, trigger) == -1))
+    {
+        LogToGame("mapgen_puppet charge uid=%d result=no_trigger t=%.2f", GetClientUserId(client), RoundTime());
+        return;
+    }
+    g_chargeOld[client] = held > 0 && held != trigger ? EntIndexToEntRef(held) : INVALID_ENT_REFERENCE;
+    g_chargeSince[client] = GetGameTime();
+    LogToGame("mapgen_puppet charge uid=%d result=draw t=%.2f", GetClientUserId(client), RoundTime());
+}
+
+// One user command with the trigger in the hands: after a throw until it is ready, and for an order with taps until the
+// game takes the press. True while the hands are busy.
+bool ChargeStep(int client, int &buttons)
+{
+    if (g_chargeSince[client] < 0.0)
+    {
+        return false;
+    }
+    float now = GetGameTime();
+    int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    if (!g_chargePull[client] && now - g_chargeThrown[client] < CHARGE_READY_SECONDS)
+    {
+        return true;
+    }
+    bool pressed = held > 0 && now - g_chargeThrown[client] > CHARGE_SETTLED_SECONDS
+        && GetEntPropFloat(held, Prop_Send, "m_flNextPrimaryAttack") - now > CHARGE_PRESSED_SECONDS;
+    if (g_chargePull[client] && !pressed && now - g_chargeSince[client] <= CHARGE_TRIGGER_SECONDS)
+    {
+        if (GetGameTickCount() % 4 < 2)
+        {
+            buttons |= INS_ATTACK1;
+        }
+        return true;
+    }
+    LogToGame("mapgen_puppet charge uid=%d result=%s t=%.2f", GetClientUserId(client),
+        !g_chargePull[client] ? "ready" : pressed ? "pressed" : "no_press", RoundTime());
+    g_chargeSince[client] = -1.0;
+    int old = EntRefToEntIndex(g_chargeOld[client]);
+    if (old == INVALID_ENT_REFERENCE || GetEntPropEnt(old, Prop_Send, "m_hOwnerEntity") != client)
+    {
+        old = GetPlayerWeaponSlot(client, 0);
+    }
+    if (old > 0)
+    {
+        MeasureSwitch(client, old);
+    }
+    return true;
 }
 
 void ThrowEnd(int client, const char[] result)
@@ -139,9 +281,14 @@ bool ReadThrow(JSONObject command, int client)
     {
         return false;
     }
+    if (g_chargeSince[client] >= 0.0)
+    {
+        // The trigger has the hands; the brain drops an order that does not start.
+        return true;
+    }
     if (g_throwState[client] == THROW_NONE)
     {
-        int weapon = ThrowFind(client, kind);
+        int weapon = kind == THROW_CHARGE && ChargeOwned(client) != -1 ? -1 : ThrowFind(client, kind);
         g_throwKind[client] = kind;
         int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
         g_throwOld[client] = held > 0 && IsValidEntity(held) ? EntIndexToEntRef(held) : INVALID_ENT_REFERENCE;
@@ -312,6 +459,31 @@ bool ThrowStep(int client, const float eye[3], float view[3], int &buttons)
     if (g_throwState[client] == THROW_HOLD && g_throwKind[client] == THROW_LAUNCHER)
     {
         return LauncherStep(client, weapon, now, view, eye, buttons);
+    }
+    if (g_throwState[client] == THROW_HOLD && g_throwKind[client] == THROW_CHARGE)
+    {
+        // A charge has no pin: it leaves the hand 0.94 s after the press. A longer press could reach its trigger.
+        if (ChargeOwned(client) != -1)
+        {
+            // From here on the puppet walks again. Its gun comes back when the trigger is ready.
+            LogToGame("mapgen_puppet throw uid=%d kind=c4 result=thrown t=%.2f", GetClientUserId(client), RoundTime());
+            ThrowReset(client);
+            g_chargeOld[client] = g_throwOld[client];
+            g_chargeSince[client] = now;
+            g_chargeThrown[client] = now;
+            g_chargePull[client] = false;
+            return true;
+        }
+        if (now - g_throwSince[client] > THROW_DRAW_SECONDS)
+        {
+            ThrowEnd(client, "no_release");
+            return true;
+        }
+        if (GetGameTickCount() % 4 < 2)
+        {
+            buttons |= INS_ATTACK1;
+        }
+        return true;
     }
     if (g_throwState[client] == THROW_HOLD)
     {

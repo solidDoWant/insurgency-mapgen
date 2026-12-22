@@ -5,6 +5,7 @@
 // `weapon_place` takes out the gun at that place of the gun list (0 the primary, 1 the secondary), and `switch` changes
 // between the launcher and the gun that was in the hands before it: one change for each order, however many answers it
 // stands for. Prone is the command's stance.
+// `detonate` sets the charge of the puppet off (`mapgen_throw.inc`).
 //
 // `jump` holds the jump key for as long as the answers ask for it. The game takes one press as one jump and wants the key
 // up before the next, as the simulator does, so an order that stands is one jump. The game itself refuses a jump that
@@ -168,6 +169,10 @@ bool ReadOrders(JSONObject intent, int client)
     }
     // An order of the policy can stand for many answers, and it is one change: the next one needs an answer without it.
     int place = intent.HasKey("weapon_place") ? intent.GetInt("weapon_place") : -1;
+    if (intent.HasKey("detonate") && intent.GetBool("detonate"))
+    {
+        ChargeOrder(client);
+    }
     bool tube = intent.HasKey("switch") && intent.GetBool("switch");
     if (place >= 0 && place != g_orderPlaced[client])
     {
@@ -218,7 +223,7 @@ bool OrderSwap(int client, int place)
 {
     bool launcher = place == ORDER_PLACE_LAUNCHER;
     int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
-    if (g_throwState[client] != THROW_NONE || held <= 0 || !IsValidEntity(held))
+    if (g_throwState[client] != THROW_NONE || g_chargeSince[client] >= 0.0 || held <= 0 || !IsValidEntity(held))
     {
         return false;
     }

@@ -365,6 +365,7 @@ def _intent(row: IntentArrays, p: int) -> Intent:
         switch=row.switch is not None and flag(row.switch),
         use=row.use is not None and flag(row.use),
         bipod=row.bipod is not None and flag(row.bipod),
+        detonate=row.detonate is not None and flag(row.detonate),
         sights=row.sights is not None and flag(row.sights),
         jump=None if row.jump is None else flag(row.jump),
         slide=flag(row.slide) and not (row.slide_off is not None and flag(row.slide_off)),
@@ -435,7 +436,6 @@ class PuppetBrain:
         self._slots: dict[int, _Slots] = {}
         self._blocked: set[tuple[int, int]] = set()
         self._throws: dict[int, ThrowOrders] = {}
-        self._throws: dict[int, ThrowOrders] = {}
         self._by_hammerid = {d.hammerid: d for d in sim_map.doors if d.hammerid is not None}
         self._by_lump = {d.entity: d for d in sim_map.doors}
         # The last reported state of each door and window of the round, by entity index.
@@ -469,7 +469,6 @@ class PuppetBrain:
             self._send_door_map = True
             self._walks = {}
             self._aim_errors = {}
-            self._throws = {}
             self._throws = {}
             for team, policy in self._policies.items():
                 policy.restart([derive_seed(self._round_base, team)])
