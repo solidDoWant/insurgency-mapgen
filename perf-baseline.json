@@ -1,4 +1,4 @@
 {
-  "commit": "163a60d649dbe5dd168d86bc82dd66a7f2f83dbf",
-  "why": "the first baseline: master when the gate began to compare two commits side by side. It is slower than 3bfc17fb, an hour of rule changes earlier: level2_game 24%, warm_check 16%, level1_exam 12%"
+  "commit": "214327f9e9c8ee82399a9522818a698b145e73da",
+  "why": "The last commit before the level contract became the default. The first baseline of this gate was taken later, after level 1 had become slower, and hid that loss. Level 1 has its speed back. Level 2 measured 3% to 15% slower than this commit in two comparisons, inside the limit."
 }
