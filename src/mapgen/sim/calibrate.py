@@ -109,7 +109,9 @@ FIT_MAP_THREADS: Final = 2
 # Generations and population multiplier of the fit: with 6 parameters, 4 generations keep it near 60 evaluations.
 FIT_ITERATIONS: Final = 4
 FIT_POPULATION: Final = 2
-# A warm start searches near the previous optimum: a smaller population (a multiplier of 1 is 10 candidates)
+# The fewest candidates of a generation that SciPy's search takes.
+SMALLEST_POPULATION: Final = 5
+# A warm start searches near the previous optimum: a smaller population (`generation_size`: 5 with 3 parameters)
 # and fewer generations. The candidates are the previous optimum and points drawn around it with a standard
 # deviation of this share of each bound's range. A local population keeps the previous loss as its floor
 # (differential evolution never drops its best member), which a local optimizer would not do on a noisy loss.
@@ -1858,6 +1860,12 @@ def fit_path(report: Path) -> Path:
     return report.with_name(f"{report.stem}.fit.json")
 
 
+def generation_size(population: int) -> int:
+    """How many candidates a generation of the fit has: `population` for each parameter, and at least what SciPy takes.
+    SciPy adds the missing ones to a global search itself, but refuses a smaller start population."""
+    return max(population * len(PARAMETERS), SMALLEST_POPULATION)
+
+
 def warm_population(start: Sequence[float], size: int, seed: int) -> npt.NDArray[np.float64]:
     """`size` candidates for differential evolution: `start` first, then points drawn around it inside the bounds."""
     rng = np.random.default_rng(seed)
@@ -1929,7 +1937,7 @@ def _search(
         seed=seed,
         maxiter=max_iterations,
         popsize=population,
-        init="latinhypercube" if start is None else warm_population(start, population * len(PARAMETERS), seed),
+        init="latinhypercube" if start is None else warm_population(start, generation_size(population), seed),
         polish=False,
         callback=fit_log.generation,
         # The loss gets the whole population of a generation at once and plays it in batched loops of chunks.

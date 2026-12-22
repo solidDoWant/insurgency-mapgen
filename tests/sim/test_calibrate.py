@@ -21,6 +21,7 @@ from mapgen.sim import jaxbatch
 from mapgen.sim.calibrate import (
     HELD_OUT,
     PARAMETERS,
+    SMALLEST_POPULATION,
     SPLIT_SEED,
     CalibrationError,
     MapInput,
@@ -29,6 +30,7 @@ from mapgen.sim.calibrate import (
     emd,
     engine_round,
     fit_loss,
+    generation_size,
     km_median,
     load_engine_runs,
     read_kills,
@@ -595,6 +597,11 @@ def test_warm_candidates_start_at_the_previous_optimum_and_stay_inside_the_bound
     assert list(candidates[0]) == start
     for row in candidates:
         assert all(lo <= v <= hi for v, (_, lo, hi) in zip(row, PARAMETERS, strict=True))
+
+
+def test_a_generation_never_has_fewer_candidates_than_scipy_takes() -> None:
+    assert generation_size(1) == SMALLEST_POPULATION > len(PARAMETERS)
+    assert generation_size(4) == 4 * len(PARAMETERS)
 
 
 def _edited(report: Any, edit: Any) -> Any:
