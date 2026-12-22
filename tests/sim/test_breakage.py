@@ -24,14 +24,18 @@ from mapgen.sim.breakage import Breakables, Fact
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
 from mapgen.sim.features import Features
+from mapgen.sim.flashlines import flash_shares
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.jaxbatch import JaxBatch
-from mapgen.sim.level0env import _pierce_rows
+from mapgen.sim.jaxmotor import motor_state
+from mapgen.sim.level0env import _pierce_rows, _wall_ahead
+from mapgen.sim.level0hook import Level0Hook
 from mapgen.sim.level0tables import map_world
 from mapgen.sim.level1env import Level1Env
-from mapgen.sim.map import SimDoor, SimObjective, SimStage
+from mapgen.sim.map import SimDoor, SimObjective, SimStage, SimZone
+from mapgen.sim.reach import stages_without_route
 from mapgen.sim.regions import RegionSource
-from mapgen.sim.sightfield import blast_grid_of, grid_of, solid_grid_of
+from mapgen.sim.sightfield import RISE, blast_grid_of, grid_of, solid_grid_of
 from tests.sim.test_door_walk import GOAL, ROW, START, WALL
 from tests.sim.test_parity_guard import cases, check
 
@@ -518,16 +522,101 @@ def test_a_fallen_wall_is_open_at_each_level_and_a_standing_one_is_not(level: st
     assert world.doorway_walk(level, source, field, broken=True) > WALL + 24.0
 
 
-def test_a_wall_that_an_objective_breaks_keeps_the_links_across_it() -> None:
-    """With glass and boards in the way, level 2 takes the links across them away. The only entrance to the fifth
-    objective of sinjar is such a wall, and it is open when the attackers are sent there."""
+def test_a_link_across_a_wall_stays_only_where_an_objective_has_no_other_way() -> None:
+    """Until the wall is gone a bot that takes the link stands before it. The only entrance to the fifth objective of
+    sinjar is such a wall; on revolt every objective has another way."""
     source, _ = _objective_wall()
-    sim, edge = source.sim, source.sim.edges[0]
-    door = replace(BOARD, crossings=((min(edge.source, edge.target), max(edge.source, edge.target)),))
-    sim = replace(sim, doors=(door,))
-    features = Features(doors=DoorFeatures(doors=True, glass_blocks=True))
     assert source.mesh is not None
-    marked = breakage.with_objective_walls(sim, source.mesh)
-    assert edge not in features.play_map(sim).edges
-    assert edge in features.play_map(marked).edges
-    assert features.play_map(marked).doors == marked.doors
+    edge = source.sim.edges[0]
+    centre = {a.id: a.center for a in source.sim.areas}
+    door = replace(BOARD, crossings=((min(edge.source, edge.target), max(edge.source, edge.target)),))
+    stage = SimStage(
+        0,
+        SimObjective("capture_zone", centre[edge.target], (edge.target,)),
+        SimZone("attack", 2, (centre[edge.source],), (edge.source,)),
+        None,
+    )
+    around = replace(source.sim, doors=(door,), stages=(stage,))
+    only = replace(around, edges=(edge,))
+    features = Features(doors=DoorFeatures(doors=True, glass_blocks=True))
+    for sim, unmarked, marked in ((around, False, False), (only, False, True)):
+        assert (edge in features.play_map(sim).edges) is unmarked
+        walled = breakage.with_objective_walls(sim, source.mesh)
+        played = features.play_map(walled)
+        assert (edge in played.edges) is marked
+        assert played.doors == walled.doors
+        # From every area, not only from the spawns: whoever would stop at the standing wall has no other way.
+        assert breakage.ways_into_walls(played, {BOARD.entity: 0})[0][1] == 0
+    assert stages_without_route(features.play_map(around)) == ()
+    # With the link left in the graph for the whole round, bots would stop at the wall although they could go round it.
+    assert breakage.ways_into_walls(around, {BOARD.entity: 0})[0][1] > 0
+    assert breakage.ways_into_walls(around, {})[0] == (0, 0)
+
+
+# -- who still takes the opening for a wall --------------------------------
+
+
+def _taken(table: Breakables, gone: bool) -> Any:
+    return jnp.full(table.health.shape[1], jnp.inf if gone else 0.0, jnp.float32)
+
+
+@pytest.mark.parametrize("level", ["level0", "hook"])
+def test_a_bot_that_looks_through_the_opening_keeps_its_gun_up(level: str) -> None:
+    """A gun goes down before a wall. The first bot has the board 20 units before it, the second the wall beside it."""
+    field, table = _field(BOARD), _table(BOARD)
+    solid, origin = grid_of(field)
+    bots = [motor_state((WALL - 20.0, y, 0.0))._replace(weapon_ready_at=jnp.float32(0.0)) for y in (ROW, ROW + 80.0)]
+
+    def lowered(gone: bool) -> list[bool]:
+        taken = _taken(table, gone)
+        if level == "level0":
+            state: Any = SimpleNamespace(
+                sight_solid=solid[None], sight_origin=origin[None], map_id=jnp.int32(0), wall_reach=40.0, gun=None,
+                has_hull=jnp.bool_(True), breaking=table, breaking_taken=taken,
+            )  # fmt: skip
+            return [bool(_wall_ahead(state, bot)) for bot in bots]
+        hook: Any = SimpleNamespace(field=field, switches=SimpleNamespace(weapon_reach=40.0))
+        motors = jax.tree.map(lambda *leaves: jnp.stack(leaves), *bots)
+        found = Level0Hook._wall_ahead(hook, motors, jnp.zeros(2), table, {"breaking_taken": taken})
+        return np.asarray(found).tolist()
+
+    assert lowered(gone=False) == [True, True]
+    assert lowered(gone=True) == [False, True]
+
+
+def test_a_flash_blinds_through_the_opening_and_not_through_the_board() -> None:
+    env = world.level2_env(_source(BOARD), START, GOAL, field=_field(BOARD))
+    batch, table = env.batch, _table(BOARD)
+    grid, view = batch._hull_grid, batch._sight_grid
+    flash = jnp.array([WALL - 60.0, ROW, 12.0])
+    eyes = jnp.array([[WALL + 60.0, ROW, 64.0], [WALL + 60.0, ROW + 80.0, 64.0]])
+    feet = eyes - jnp.array([0.0, 0.0, 64.0])
+
+    def share(gone: bool) -> list[float]:
+        def past(start: Any, ends: Any) -> Any:
+            up = jnp.array([0.0, 0.0, RISE])
+            taken = _taken(table, gone)
+            return jax.vmap(lambda end: breakage.past_boards(table, 0, taken, start + up, end, view))(ends)
+
+        solid = jnp.ones(2, jnp.bool_)
+        found = flash_shares(grid, view, flash, eyes, feet, jnp.full(2, STAND), solid, 1000.0, past)
+        return np.asarray(found).tolist()
+
+    assert share(gone=False)[0] == 0.0
+    assert share(gone=True)[0] == 1.0
+    assert share(gone=True)[1] < 1.0
+
+
+def test_a_thing_on_the_floor_is_seen_through_the_opening() -> None:
+    env = world.level2_env(_source(BOARD), START, GOAL, field=_field(BOARD))
+    state = env.batch.state
+    place = np.asarray(state["positions"]).copy()
+    place[0, 0] = (WALL - 60.0, ROW, 0.0)
+    state["positions"] = place
+    thing = np.array([[[WALL + 60.0, ROW, 0.0]]], np.float32)
+    shape = np.asarray(state["breaking_taken"]).shape
+    for gone in (False, True):
+        state["breaking_taken"] = np.full(shape, np.inf if gone else 0.0, np.float32)
+        seen = env.batch.eyes_to_floor(thing)
+        assert seen is not None
+        assert bool(seen[0, 0, 0]) is gone

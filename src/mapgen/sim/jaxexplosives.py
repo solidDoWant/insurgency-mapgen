@@ -37,7 +37,7 @@ batch without a field knows its walls only between areas, so there the blast tab
 from __future__ import annotations
 
 import math
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 from typing import TYPE_CHECKING, Any, Final
 
 import jax
@@ -519,6 +519,11 @@ class JaxExplosives(ExplosiveSettings):
             area = jnp.concatenate([area, charge["charge_area"]])
             hurts, solid = jnp.concatenate([hurts, lies]), jnp.concatenate([solid, jnp.zeros_like(lies)])
 
+        def past_boards(field: tuple[Any, Any]) -> Callable[[Any, Any], Any]:
+            # A line past a broken board is read a box higher, as `blast_lines` does, for the floor under the blast.
+            table, taken, up = batch._breaking, core["breaking_taken"], jnp.asarray([0.0, 0.0, RISE])
+            return lambda a, ends: jax.vmap(lambda b: breakage.past_boards(table, 0, taken, a + up, b, field))(ends)
+
         def cast(loop: tuple[Any, Any]) -> tuple[Any, Any]:
             left, shares = loop
             i = jnp.argmax(left)
@@ -536,10 +541,7 @@ class JaxExplosives(ExplosiveSettings):
             if batch._breaking is not None and field is not None:
                 # The field holds only the glass that never breaks. What breaks stops a blast as long as it is whole.
                 shut, whole = breakage.crossed(batch._breaking, 0, core["breaking_taken"], start, ends)
-                # A line past a broken board is read a box higher, as `blast_lines` does, for the floor under the blast.
-                up, taken = jnp.asarray([0.0, 0.0, RISE]), core["breaking_taken"]
-                past = jax.vmap(lambda end: breakage.past_boards(batch._breaking, 0, taken, start + up, end, field))
-                clear = (clear | past(ends)) & ~whole
+                clear = (clear | past_boards(field)(start, ends)) & ~whole
             behind = players_on_line(start, ends, feet, heights, solid)
             near = jnp.linalg.norm(ends - start, axis=-1) <= self._penetration[kinds[i]]
             share = jnp.where(clear & ~behind, 1.0, 1.0 - BODY_SHARE)
@@ -555,7 +557,9 @@ class JaxExplosives(ExplosiveSettings):
                 assert self._blast is not None
                 share = self._blast[kinds[i], sources[i]][area[:players]] & ~players_on_line(*line)
             else:
-                share = flash_shares(grid, batch._sight_grid, *line, self._line_reach)
+                view = batch._sight_grid
+                past = None if batch._breaking is None or view is None else past_boards(view)
+                share = flash_shares(grid, view, *line, self._line_reach, past)
             share = jnp.where(alive, share, 0.0).astype(shares.dtype)
             return left.at[i].set(False), shares.at[i, :players].set(share)
 

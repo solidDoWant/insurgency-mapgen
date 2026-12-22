@@ -9,6 +9,7 @@ time of the flash."""
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from typing import Any, Final
 
 import jax
@@ -35,12 +36,26 @@ def _corners(start: Any, eye: Any) -> jax.Array:
 
 
 def flash_shares(  # noqa: PLR0917
-    grid: tuple[Any, ...], view: Any, start: Any, eyes: Any, feet: Any, heights: Any, solid: Any, reach: float
+    grid: tuple[Any, ...],
+    view: Any,
+    start: Any,
+    eyes: Any,
+    feet: Any,
+    heights: Any,
+    solid: Any,
+    reach: float,
+    past: Callable[[Any, Any], Any] | None = None,
 ) -> jax.Array:
     """The share (0 to 1) of the time of a flash at `start` (3) that reaches each of `eyes` (k x 3). `grid` and `view`
     are the hull field and the sight field (`hullfield.blast_lines`), without glass. The players at `feet` (k x 3) of
-    `heights` (k) that are marked in `solid` (k) stand in each other's way."""
-    direct = blast_lines(grid, view, start, eyes, reach) & ~players_on_line(start, eyes, feet, heights, solid)
+    `heights` (k) that are marked in `solid` (k) stand in each other's way. `past` says which lines from a point (3) to
+    others (k x 3) are open although the fields say no: those through a board that broke."""
+
+    def open_lines(source: Any, ends: Any, longest: float) -> jax.Array:
+        lines = blast_lines(grid, view, source, ends, longest)
+        return lines if past is None else lines | past(source, ends)
+
+    direct = open_lines(start, eyes, reach) & ~players_on_line(start, eyes, feet, heights, solid)
     steps = jnp.arange(_STEPS + 1, dtype=jnp.float32) / _STEPS
 
     def around(number: Any, eye: Any) -> jax.Array:
@@ -49,12 +64,12 @@ def flash_shares(  # noqa: PLR0917
         def sees(way: Any) -> jax.Array:
             # A step counts when the line is still open one step farther, so the point never lies in a wall.
             tried = start + way * (steps[:, None] + 1.0 / _STEPS)
-            opened = jnp.cumprod(blast_lines(grid, view, start, tried, 1.2 * _LONGEST)).sum()
+            opened = jnp.cumprod(open_lines(start, tried, 1.2 * _LONGEST)).sum()
             point = start + way * steps[jnp.maximum(opened - 1, 0)]
             ends = jnp.broadcast_to(eye, feet.shape)
             hidden = players_on_line(point, ends, feet, heights, others)
             # Each row leaves its own player out, so two rows hold them all.
-            clear: jax.Array = blast_lines(grid, view, point, eye[None], reach)[0] & ~jnp.any(hidden[:2])
+            clear: jax.Array = open_lines(point, eye[None], reach)[0] & ~jnp.any(hidden[:2])
             return clear
 
         return CORNER_SHARE * jax.vmap(sees)(_corners(start, eye)).sum()

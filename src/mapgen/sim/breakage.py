@@ -24,10 +24,11 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import heapq
 import json
 import logging
 import weakref
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
@@ -578,6 +579,46 @@ def hurt(table: Breakables, m: Any, taken: Any, damage: Any, cause: str) -> Any:
     return taken + jnp.where(jnp.isfinite(table.health[m]) & (table.falls[m] < 0), lost, 0.0)
 
 
+def ways_into_walls(sim: SimMap, falls: Mapping[int, int]) -> dict[int, tuple[int, int]]:
+    """For each stage of `sim` with an objective: from how many areas the shortest way to it leads over a link across a
+    wall that still stands, and how many of those have another way. A bot on such a way stops at the wall, so the second
+    number has to be 0. `falls` gives the stage whose objective breaks each wall, by entity index."""
+    out: dict[int, tuple[int, int]] = {}
+    into: dict[int, list[tuple[int, float]]] = {}
+    for edge in sim.edges:
+        into.setdefault(edge.target, []).append((edge.source, edge.seconds))
+    for stage in (s for s in sim.stages if s.objective is not None):
+        walls = [d for d in sim.doors if falls.get(d.entity, -1) >= stage.index]
+        shut = {pair for d in walls for a, b in d.crossings for pair in ((a, b), (b, a))}
+        goals = stage.objective_areas
+        crosses = _ways(into, goals, shut, frozenset())
+        around = _ways(into, goals, shut, shut)
+        meets = [area for area, over in crosses.items() if over]
+        out[stage.index] = len(meets), sum(area in around for area in meets)
+    return out
+
+
+def _ways(
+    into: Mapping[int, list[tuple[int, float]]],
+    goals: Sequence[int],
+    marked: Set[tuple[int, int]],
+    left_out: Set[tuple[int, int]],
+) -> dict[int, bool]:
+    """For each area with a way to one of `goals` without the links `left_out`: whether its shortest one has a `marked`
+    link. `into` holds the links by the area that they lead to."""
+    seconds, over = dict.fromkeys(goals, 0.0), dict.fromkeys(goals, False)
+    queue = [(0.0, goal) for goal in goals]
+    while queue:
+        spent, area = heapq.heappop(queue)
+        if spent > seconds[area]:
+            continue
+        for source, more in into.get(area, []):
+            if (source, area) not in left_out and spent + more < seconds.get(source, np.inf):
+                seconds[source], over[source] = spent + more, over[area] or (source, area) in marked
+                heapq.heappush(queue, (spent + more, source))
+    return over
+
+
 @functools.cache
 def break_range() -> float:
     """The distance (units) at which a window that breaks is last heard, about 975: the rule of footsteps."""
@@ -610,7 +651,7 @@ def places_of(sim: SimMap) -> tuple[tuple[str, Vec3] | None, ...]:
 
 def with_objective_walls(sim: SimMap, mesh: CollisionMesh) -> SimMap:
     """`sim`, the map of `mesh`, with the walls marked that an objective breaks (`BY_OBJECTIVE`): `Features.play_map`
-    keeps the links across them. No way of an earlier stage of the stock maps needs such a link."""
+    keeps a link across one where an objective has no other route."""
     known = _FACTS.get(mesh, {})
     walls = {k for k, f in known.items() if f.falls is not None}
     if not walls:
@@ -960,6 +1001,7 @@ __all__ = [
     "stances",
     "struck",
     "table_size",
+    "ways_into_walls",
     "with_breakables",
     "with_exported_facts",
     "with_facts",

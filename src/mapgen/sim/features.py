@@ -60,6 +60,7 @@ from mapgen.sim.climbs import ClimbFeatures, apply_climbs
 from mapgen.sim.doors import DoorFeatures, apply_doors
 from mapgen.sim.explosive_use import ExplosiveFeatures
 from mapgen.sim.map import SimMap
+from mapgen.sim.reach import stages_without_route
 from mapgen.sim.settings import GameSettings
 from mapgen.sim.workload import Scenario
 
@@ -69,6 +70,10 @@ OBJECTIVES: Final[dict[str, str | None]] = {"all": None, "none": None, "capture"
 
 class FeaturesError(ValueError):
     """A switch has an unknown value, or the map has nothing the switches keep."""
+
+
+def _without_door(sim: SimMap, entity: int) -> SimMap:
+    return replace(sim, doors=tuple(d for d in sim.doors if d.entity != entity))
 
 
 @dataclass(frozen=True)
@@ -109,10 +114,7 @@ class Features:
 
     def play_map(self, sim: SimMap) -> SimMap:
         """The map with the objectives the switch keeps, and the switched-on doors and climbs."""
-        # A wall that an objective breaks is on the way to a later one, so it takes no link away.
-        blocking = tuple(d for d in sim.doors if d.opening_mode != BY_OBJECTIVE)
-        doors, sim = sim.doors, apply_doors(replace(sim, doors=blocking), self.doors)
-        sim = apply_climbs(replace(sim, doors=doors), self.climbs)
+        sim = apply_climbs(self._with_doors(sim), self.climbs)
         if self.objectives == "none":
             stages = tuple(replace(s, objective=None, stand_in_area=None, unreachable=False) for s in sim.stages)
             sim = replace(sim, stages=stages)
@@ -125,6 +127,23 @@ class Features:
         if self.stages is not None and self.stages < len(sim.stages):
             sim = replace(sim, stages=sim.stages[: self.stages])
         return sim
+
+    def _with_doors(self, sim: SimMap) -> SimMap:
+        """`apply_doors`. A wall that an objective breaks (`BY_OBJECTIVE`) takes the links across it away like any other
+        board: until it is gone nobody gets through, and the walks are the same for the whole round. Only where an
+        objective has no route without such a link it stays."""
+        shut = apply_doors(sim, self.doors)
+        cut = set(stages_without_route(shut)) if any(d.opening_mode == BY_OBJECTIVE for d in sim.doors) else set()
+        if not cut:
+            return shut
+        needed = {
+            wall.entity
+            for wall in sim.doors
+            if wall.opening_mode == BY_OBJECTIVE
+            and cut - set(stages_without_route(apply_doors(_without_door(sim, wall.entity), self.doors)))
+        }
+        blocking = tuple(d for d in sim.doors if d.entity not in needed)
+        return replace(apply_doors(replace(sim, doors=blocking), self.doors), doors=sim.doors)
 
     def apply(self, scenario: Scenario) -> Scenario:
         """The scenario as the switches play it."""
