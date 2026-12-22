@@ -271,7 +271,7 @@ def test_a_surface_a_player_falls_through_does_not_stop_walking() -> None:
 def _screens() -> CollisionMesh:
     """Five upright squares across x: glass at 10, a pane at 20, a fence at 30, player clip at 40, metal at 50."""
     square = np.array([[0.0, -10.0, -10.0], [0.0, 10.0, -10.0], [0.0, 10.0, 10.0], [0.0, -10.0, 10.0]])
-    vertices = np.concatenate([[*square, x, 0.0, 0.0] for x in (10.0, 20.0, 30.0, 40.0, 50.0)])
+    vertices = np.concatenate([square + np.array([x, 0.0, 0.0]) for x in (10.0, 20.0, 30.0, 40.0, 50.0)])
     faces = np.concatenate([np.array([[0, 1, 2], [0, 2, 3]]) + 4 * k for k in range(5)])
     of = np.repeat(np.arange(5), 2)
     return CollisionMesh(
