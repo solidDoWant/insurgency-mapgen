@@ -10,6 +10,9 @@ FROM ${BASE_IMAGE}
 
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 
+# A new revision runs the package step again instead of taking it from the layer cache.
+ARG IMAGE_REVISION
+
 RUN <<EOT
 dpkg --add-architecture i386
 printf '%s\n' 'Types: deb' 'URIs: http://archive.ubuntu.com/ubuntu' \
