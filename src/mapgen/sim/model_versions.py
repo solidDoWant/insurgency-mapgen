@@ -208,6 +208,7 @@ RULE_SOURCES: Final = {
         "hullfield",
         "hullroutes",
         "inferlinks",
+        "jumplinks",
         "map",
         "micromaps",
         "reach",

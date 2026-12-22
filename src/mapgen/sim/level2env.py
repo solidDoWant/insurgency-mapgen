@@ -90,6 +90,7 @@ from mapgen.sim.jaxskills import (
     skills,
 )
 from mapgen.sim.jaxstock import SettingsChoice, stock_defenders, stock_params, stock_state, stock_tables
+from mapgen.sim.jumplinks import without_jumps
 from mapgen.sim.kit_draw import Pool
 from mapgen.sim.kit_table import KitTable
 from mapgen.sim.kitreport import COMMANDER, REPORTED_KINDS, KitReports, kit_stats, reported_counts
@@ -386,6 +387,10 @@ class Level2Config:
     # The commander also hears of the recent fire its bots perceived (`CommanderObs.sound_place`). Off leaves these
     # inputs of the network at 0.
     recent_fire: bool = True
+    # The jump (`mapgen.sim.jumping`): every bot can jump, the scripted ones do where only a jump passes, and the routes
+    # use those links. The loader of the map opens them (`mapgen.sim.jumplinks`). Off: the links are closed and nothing
+    # changes.
+    jumping: bool = False
     # Low light hides a target in a dark area (`mapgen.sim.settings.Darkness`); None gives none.
     low_light: Darkness | None = LOW_LIGHT
     # The commander also reads the kit block of each of its bots (`CommanderObs.kit`, `mapgen.sim.weapon_stats`),
@@ -1137,7 +1142,7 @@ class Level2Env:
             raise Level2EnvError(f"map {sim_map.map_name!r} has no attacking team")
         self.config = config
         self.seed = seed
-        shared = _map_tables(sim_map, config)
+        shared = _map_tables(sim_map if config.jumping else without_jumps(sim_map), config)
         self.sim_map = shared.played
         # An exam passes the episode it wants; training lets the seed draw one.
         self.episode = episode or sample_episode(config, seed)
@@ -1527,6 +1532,7 @@ class Level2Env:
             # The bots' intents reach their motor as late as level 1's orders reach level 0.
             latency=latency_steps(ORDER_LATENCY, TICK),
             field=hull_field,
+            jumps=self.config.jumping,
             pickups=self.config.stage.features.drops,
             sights=self.config.sights,
         )

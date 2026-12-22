@@ -46,7 +46,7 @@ import numpy as np
 from jax.core import Tracer
 
 from mapgen.model.navgraph import JUMP_HEIGHT, STEP_HEIGHT
-from mapgen.sim import bipod, breakage, kit_values, leaning, level0recoil, viewpunch, water, weightmotion
+from mapgen.sim import bipod, breakage, jumping, kit_values, leaning, level0recoil, viewpunch, water, weightmotion
 from mapgen.sim import rays as ray_ring
 from mapgen.sim.armour import group_factor
 from mapgen.sim.bullet_damage import HIT_GROUPS
@@ -87,7 +87,9 @@ from mapgen.sim.jaxmotor import (
     motor_state,
     motor_step,
     standing_on_ladder,
+    with_jump,
 )
+from mapgen.sim.jumplinks import TAKE_OFF_ROOM, JumpEdge
 from mapgen.sim.level0env import (
     DEFAULT_RAY_STEP,
     WEAPON_HALF_WIDTH,
@@ -271,6 +273,7 @@ class _Ruled:
             allow_reload_sprint=self.allow_reload_sprint,
             sprint_released=sprint_just_released(now, sprinted_at),
             ladder_ahead=own.ladder_ahead,
+            jump_ahead=own.jump_ahead,
         )
         status, since = pickup_progress(carry, order, own)
         # A pickup that is over asks for nothing more: the bot's old gun lies at its feet, and a further press would
@@ -642,6 +645,12 @@ def _order_of(intents: IntentArrays, pickup: tuple[Any, Any, Any] | None = None)
     return order if kind is None else order._replace(pickup_kind=jnp.asarray(kind, jnp.int32))
 
 
+# How near (units) to an area a bot in the air is over it, on a map without a hull field.
+ON_AREA: Final = 0.05
+# How far (units) beside the line of a jump link a bot may run at it.
+LINED_UP: Final = 8.0
+# From how near (units) to the take-off it runs upright: a sprint ends and a crouched bot stands up on the way.
+RUN_UP: Final = 128.0
 # The leaves of the hook's state that hold level 1's pickup orders (`Level0Hook(pickups=True)`): R x L has, R x L x 3
 # point and R x L kind (a `mapgen.sim.jaxdrops` item kind).
 PICKUP_HAS: Final = "pickup.has"
@@ -772,6 +781,8 @@ class Level0Hook:
         field: HullField | None = None,
         switches: Level0Switches | None = None,
         slides: bool = False,
+        jumps: bool = False,
+        jump_orders: bool = False,
         ray_step: float = DEFAULT_RAY_STEP,
         ray_crouch: bool = False,
         pickups: bool = False,
@@ -803,6 +814,9 @@ class Level0Hook:
         self.policies, self.team, self.level0 = policies, team, level0
         self.carry, self.latency, self.knobs, self.rays = carry, latency, tuple(knobs), rays
         self.field, self.switches, self.slides = field, switches or Level0Switches(), slides
+        # Whether every bot can jump, and whether the learners' jumps are ordered as the scripted bots' are: the
+        # scripted level 0 presses no key by its own choice, a learned one does.
+        self.jumping, self.jump_orders = jumps, jump_orders
         self.ray_step, self.ray_crouch = ray_step, ray_crouch
         self.scripted_teams = tuple(sorted(set(scripted_teams) - ({team} if level0 is not None else set())))
 
@@ -897,6 +911,8 @@ class Level0Hook:
             ),
         )
         one_round = _with_sights(_with_bipod(one_round, bipods), self.sights)
+        if self.jumping:
+            one_round = with_jump(one_round)
         batch.state.update(self._sights_state(batch.alive.shape))
         placed_at = jnp.asarray(positions, jnp.float32)
         motors = jax.tree.map(lambda leaf: jnp.broadcast_to(leaf, (rounds, *leaf.shape)), one_round)
@@ -910,7 +926,11 @@ class Level0Hook:
             np.array([0.0, 0.0, STAND_EYE_HEIGHT], np.float32), np.shape(batch.state["positions"])
         ).copy()
         one_queue = order_queue(_idle_order(pickups=self.pickups, sights=self.sights), math.ceil(self.latency))
+        if self.jumping:
+            # Who is in the air: nobody makes a step there.
+            batch.state["airborne"] = np.zeros(batch.alive.shape, bool)
         self._ladders, self._ladder_aims = _ladder_tables(batch)
+        self._jumps = _jump_tables(batch) if self.jumping else None
         # On the device, so it is an input of the tick like the ladder tables.
         self._water = jnp.asarray(water.batch_table(batch.sim_map.water))
         # What a respawned bot starts from again: a fresh motor (at its new place), carry and order queue.
@@ -1021,6 +1041,8 @@ class Level0Hook:
             self.rays,
             self.switches,
             self.slides,
+            self.jumping,
+            self.jump_orders,
             self.ray_step,
             self.ray_crouch,
             self._tree,
@@ -1030,7 +1052,7 @@ class Level0Hook:
             self.sights,
         )
 
-    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:  # noqa: PLR0915 - one tick of the bots: each step of their motor and world
+    def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:  # noqa: PLR0912, PLR0915 - one tick of the bots: each step of their motor and world
         names = self._names
         mine = jax.tree_util.tree_unflatten(self._tree, [own[n] for n in names])
         rest = {k: v for k, v in own.items() if k not in names and k not in PICKUP_LEAVES}
@@ -1122,7 +1144,11 @@ class Level0Hook:
         where = jnp.argmax(match, axis=-1)
         has_walk = match.any(axis=-1)
         walk_to = centers[where]
+        intents = self._jump_orders(batch, positions[p], intents, motors.jump_held)
         guard, intents = self._unstuck(mine, intents, positions[p], walk_to, has_walk, tick)
+        if self.jumping and "hands_free_at" in core:
+            # Nobody jumps while a throw runs.
+            intents = intents._replace(jump=intents.jump & (core["hands_free_at"][p] <= now))
         keys = jax.random.split(jax.random.fold_in(key, MOTOR_STREAM), p.shape[0])
         wall = self._wall_ahead(motors, core["gun_length"][p])
         intents = standing_on_ladder(self._bipod_in_hand(core, intents), mine["climb_link"] >= 0)
@@ -1165,7 +1191,7 @@ class Level0Hook:
             surface,
             self._body_fits(batch, motors, gone),
             self._bipod_seconds(core),
-            climbs | (mine["fall_speed"] <= 0.0),
+            climbs | (mine["fall_speed"] == 0.0),
             self._lean_blocked(motors, intents),
             water.depth(jnp, self._water, positions[p]),
             core["sights_seconds"][p] if self.sights else None,
@@ -1191,8 +1217,13 @@ class Level0Hook:
             assert self.field is not None
             gates = jax.tree.map(jnp.asarray, self.field.gates)
             target, doors = walk_through(gates, doors, positions[p], target, live, now)
+        # The bots that jump in this tick, and those in the air (after a jump or over a ledge).
+        up, flies = jnp.zeros_like(falls), jnp.zeros_like(falls)
+        if self.jumping:
+            up = moved.airborne_jump & ~motors.airborne_jump
+            flies = falls & (moved.airborne_jump | (mine["fall_speed"] != 0.0))
         new_position, floors = self._players_move(
-            batch, positions[p], target, body, live, toward, mine["fall_speed"], falls, gone
+            batch, positions[p], target, body, live, toward, mine["fall_speed"], falls, up, flies, gone
         )
         # Level 0's own ladder rules (`climb_on_ladders`): the bot mounts, climbs and leaves a ladder as there.
         climbed, climb_link, climb_time = self._climb(
@@ -1208,9 +1239,16 @@ class Level0Hook:
             mine["climb_time"],
         )
         # A bot that walked off a ledge falls over time and pays for the landing, as in level 0's own environment.
+        air = None
+        if self.jumping:
+            head = floors if self.field is not None else jnp.full(floors.shape, -jnp.inf, jnp.float32)
+            air = (flies, self._flight(batch, positions[p], climbed, body, mine["fall_speed"], up, head))
         climbed, fall_speed, landed = self._fall(
-            positions[p, 2], floors, climbed, mine, climb_link=climb_link, live=live
+            positions[p, 2], floors, climbed, mine, climb_link=climb_link, live=live, air=air
         )
+        jumped = moved.airborne_jump
+        if self.jumping:
+            moved = jumping.flown(moved, fall_speed != 0.0, now + jnp.float32(TICK))
         # A bot that the walls or another bot held back keeps only the speed it made.
         walk = weightmotion.held_back(moved.walk, positions[p], target, climbed, TICK)
         moved = moved._replace(position=climbed, walk=walk)
@@ -1244,6 +1282,7 @@ class Level0Hook:
             "shot_error": core["shot_error"].at[p].set(self._shot_error(moved, intents, count)),
             "crouched": core["crouched"].at[p].set(crouched & live),
             "prone": core["prone"].at[p].set((body == STANCES.index("prone")) & live),
+            **({"airborne": core["airborne"].at[p].set(fall_speed != 0.0)} if self.jumping else {}),
             "eye_offset": self._eye_offset(positions.at[p].set(climbed), head_from, moved),
         }
         core |= {"sights": core["sights"].at[p].set(jnp.where(live, moved.sights, 0.0))} if self.sights else {}
@@ -1262,7 +1301,7 @@ class Level0Hook:
             "climb_link": climb_link,
             "climb_time": climb_time,
             "fall_speed": fall_speed,
-            "view_punch": self._punched(core, mine, landed[:count], live[:count], key),
+            "view_punch": self._punched(core, mine, landed[:count], live[:count], key, jumped, up),
             "sighted": sightings[0],
             "seen_times": sightings[1],
             "seen_points": sightings[2],
@@ -1346,20 +1385,23 @@ class Level0Hook:
     ) -> tuple[Any, IntentArrays]:
         """The scripted bots' stuck recovery (`mapgen.sim.stuckguard`), as the plugin's scripted level 0 has it: a bot
         whose wished move reads under the stuck speed for the stuck time walks half ahead and half aside for the
-        recovery time. Learners get none. Returns the guards and the intents with the recovery's move point."""
+        recovery time, and with `jumping` on it jumps once as that starts. Learners get none. Returns the guards and the
+        intents with the recovery's move point."""
         count = self._learners
         goal = jnp.where(intents.has_move_point[:, None], intents.move_point, walk_to)
         has_goal = intents.has_move_point | ((intents.move_to >= 0) & has_walk)
         ahead = (goal - positions)[count:, :2]
         wished = jnp.where(has_goal[count:] & (jnp.hypot(ahead[:, 0], ahead[:, 1]) > 1.0), 1.0, 0.0)
         speed = jnp.hypot(mine["velocity"][count:, 0], mine["velocity"][count:, 1])
-        guard, _, side = guard_step(mine["guard"], tick, wished, speed)
+        guard, hop, side = guard_step(mine["guard"], tick, wished, speed)
         length = jnp.maximum(jnp.hypot(ahead[:, 0], ahead[:, 1]), 1e-6)
         way = recovery_direction(ahead[:, 0] / length, ahead[:, 1] / length, side)
         point = positions[count:] + jnp.concatenate([way, jnp.zeros((way.shape[0], 1))], axis=-1) * RECOVERY_REACH
         recovering = side != 0
         scripted = intents.move_point[count:]
         script_has = intents.has_move_point[count:]
+        if self.jumping:
+            intents = intents._replace(jump=intents.jump.at[count:].set(intents.jump[count:] | hop))
         return guard, intents._replace(
             move_point=intents.move_point.at[count:].set(jnp.where(recovering[:, None], point, scripted)),
             has_move_point=intents.has_move_point.at[count:].set(script_has | recovering),
@@ -1391,6 +1433,47 @@ class Level0Hook:
             self._ladders, positions, heading, going, ahead, crouched, jnp.where(live, link, -1), time
         )
         return jnp.where(live[:, None], new, positions), new_link, new_time
+
+    def _jump_orders(self, batch: JaxBatch, positions: Any, intents: IntentArrays, held: Any) -> IntentArrays:
+        """The intents with the scripted level 0's jumps: a bot whose next area lies behind a jump link walks to the
+        line of the jump, runs along it and presses the jump key at the last place on the ground before the
+        foot of the link that a tick of its run may reach. Near the link it stands up for it and does not
+        sprint: the links are tried at run speed. `held` says whose jump key is down already. A learned level 0
+        gets no order (`jump_orders` off): it reads the link and presses the key by its own choice."""
+        count = 0 if self.jump_orders else self._learners
+        if self._jumps is None or count == intents.move_to.shape[0]:
+            return intents
+        table, ids = self._jumps, self.policies._ids
+        at, to = positions[count:], intents.move_to[count:]
+        here = batch.area_at(at)
+        there = jnp.argmax((ids[None, :] == to[:, None]) & (to[:, None] >= 0), axis=-1)
+        gap = at[:, None, :] - table.foot[None]
+        along = (gap[..., :2] * table.way[None]).sum(axis=-1)
+        aside = jnp.linalg.norm(gap[..., :2] - along[..., None] * table.way[None], axis=-1)
+        level = jnp.abs(gap[..., 2]) <= STEP_HEIGHT
+        # Close to the edge the nearest area may be the far one already.
+        beside = level & (aside <= LINED_UP) & (along >= -TAKE_OFF_ROOM) & (along <= TAKE_OFF_ROOM)
+        rows = (table.target[None] == there[:, None]) & (to >= 0)[:, None]
+        rows = rows & ((table.source[None] == here[:, None]) | beside)
+        k = jnp.argmin(jnp.where(rows, jnp.linalg.norm(gap, axis=-1), jnp.inf), axis=-1)
+        takes = rows.any(axis=-1)
+        bots = jnp.arange(at.shape[0])
+        lined = aside[bots, k] <= LINED_UP
+        way = jnp.concatenate([table.way[k], jnp.zeros((at.shape[0], 1), jnp.float32)], axis=-1)
+        point = jnp.where(lined[:, None], table.top[k] + TAKE_OFF_ROOM * way, table.foot[k] - TAKE_OFF_ROOM * way)
+        jumps = takes & lined & (along[bots, k] >= -jnp.float32(RUN_SPEED * TICK)) & ~held[count:]
+        mine = jnp.arange(intents.move_to.shape[0]) >= count
+        takes_all = jnp.zeros_like(mine).at[count:].set(takes)
+        near = takes_all.at[count:].set(takes & (jnp.linalg.norm(gap[bots, k], axis=-1) <= RUN_UP))
+        slow = jnp.where(intents.speed > RUN_SPEED, jnp.float32(RUN_SPEED), intents.speed)
+        return intents._replace(
+            jump=intents.jump.at[count:].set(jumps),
+            has_move_point=intents.has_move_point | takes_all,
+            move_point=intents.move_point.at[count:].set(jnp.where(takes[:, None], point, intents.move_point[count:])),
+            speed=jnp.where(near, slow, intents.speed),
+            crouch=intents.crouch & ~near,
+            prone=None if intents.prone is None else intents.prone & ~near,
+        )
 
     def _route_intents(self, batch: JaxBatch, core: State, own: State, sight: Any, tick: Any) -> IntentArrays:
         """The scripted bots' intents this tick (the scripted level 0's order): go to the next area of the walk
@@ -1510,16 +1593,29 @@ class Level0Hook:
         return core, {"search": search}, intents
 
     def _fall(
-        self, before: Any, floor: Any, placed: Any, mine: dict[str, Any], *, climb_link: Any, live: Any
+        self,
+        before: Any,
+        floor: Any,
+        placed: Any,
+        mine: dict[str, Any],
+        *,
+        climb_link: Any,
+        live: Any,
+        air: tuple[Any, jumping.Flight] | None = None,
     ) -> tuple[Any, Any, Any]:
         """The learners' places `placed` (the hull move and the ladders) with the height of level 0's fall
-        (`hullfield.fall_step`) for a bot that started at height `before` over the ground `floor`, and the new fall
-        speed and the landing speed of each bot (0 when it did not land). A bot with no hull field, a dead bot and a
-        bot on a ladder is not in the air."""
+        (`hullfield.fall_step`) for a bot that started at height `before` over the ground `floor`, and the new
+        fall speed and the landing speed of each bot (0 when it did not land). With `air` (who flies, and the
+        flight of each bot to its place, `_flight`) a bot that flies has the height of its flight. A dead bot
+        and a bot on a ladder is not in the air, and with no hull field only a bot that jumped is."""
         height, speed, landed = fall_step(before, mine["fall_speed"], floor, jnp.float32(TICK))
         grounded = (mine["climb_link"] >= 0) | (climb_link >= 0) | ~live
         if self.field is None:
-            grounded = jnp.ones_like(grounded)
+            grounded = jnp.ones_like(grounded) if air is None else grounded | ~air[0]
+        if air is not None:
+            flies, flight = air
+            height = jnp.where(flies, flight.position[:, 2], height)
+            speed, landed = jnp.where(flies, flight.speed, speed), jnp.where(flies, flight.landed, landed)
         held = jnp.where(grounded, placed[:, 2], height)
         return (
             placed.at[:, 2].set(held),
@@ -1527,27 +1623,89 @@ class Level0Hook:
             jnp.where(grounded, 0.0, landed),
         )
 
+    def _flight(  # noqa: PLR0917
+        self, batch: JaxBatch, start: Any, end: Any, stance: Any, speed: Any, up: Any, head: Any
+    ) -> jumping.Flight:
+        """The tick in the air of every bot, whether it is in the air or not, from `start` toward `end`: level 0's
+        flight (`mapgen.sim.jumping.fly`). `up`: the bots that jump in this tick. `head`: the floor each bot has
+        besides the map's. On a map without a hull field the nav areas are the floors: there a bot rises, and goes on
+        to its end only when its feet are over the area there."""
+        height = jnp.asarray(STANCE_HEIGHTS, jnp.float32)[stance]
+        if self.field is not None:
+            field = self.field if self.field.passage is None else self.field.passage
+            grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+            result: jumping.Flight = jax.vmap(
+                lambda a, b, v, u, h, on: jumping.fly(grid, a, b, v, u, h, TICK, head=on)
+            )(start, end, speed, up, height, head)
+            return result
+        before = jnp.maximum(self._nav_floor(batch, start[:, :2], start[:, 2]), head)
+        z, fall, landed = jumping.air_step(start[:, 2], speed, before, jnp.inf, up, jnp.float32(TICK))
+        after = self._nav_floor(batch, end[:, :2], z)
+        # The place over the end is free when an area lies under it and none lies between the feet and the start.
+        passes = jnp.isfinite(after) & ~self._nav_wall(batch, end[:, :2], start[:, 2], z)
+        xy = jnp.where(passes[:, None], end[:, :2], start[:, :2])
+        floor = jnp.where(passes, after, before)
+        return jumping.Flight(jnp.concatenate([xy, z[:, None]], axis=-1), fall, landed, floor)
+
+    @staticmethod
+    def _nav_over(batch: JaxBatch, xy: Any, z: Any) -> tuple[Any, Any]:
+        """P x A: whether each point lies in each area (between two areas: in the nearest one), and the area's height
+        there."""
+        rects = batch._rects[None]
+        inside = ((xy[:, None] >= rects[..., :2] - ON_AREA) & (xy[:, None] <= rects[..., 2:] + ON_AREA)).all(axis=-1)
+        every = jnp.arange(batch._rects.shape[0])
+        inside = inside & (every < batch._real_areas)
+        nearest = every[None] == batch.area_at(jnp.concatenate([xy, z[:, None]], axis=-1))[:, None]
+        return jnp.where(inside.any(axis=-1, keepdims=True), inside, nearest), batch._height_at(
+            every[None], xy[:, None]
+        )
+
+    def _nav_floor(self, batch: JaxBatch, xy: Any, z: Any) -> Any:
+        """The highest area under feet at `z` (P), -infinity with none."""
+        inside, heights = self._nav_over(batch, xy, z)
+        return jnp.max(jnp.where(inside & (heights <= z[:, None] + ON_AREA), heights, -jnp.inf), axis=-1)
+
+    def _nav_wall(self, batch: JaxBatch, xy: Any, low: Any, z: Any) -> Any:
+        """Whether an area at `xy` lies higher than the feet (`z`) and up to a jump over where they were (`low`): the
+        side of a ledge the bot is not over yet."""
+        inside, heights = self._nav_over(batch, xy, z)
+        side = (heights > z[:, None] + ON_AREA) & (heights <= low[:, None] + JUMP_HEIGHT)
+        return (inside & side).any(axis=-1)
+
     def _land(self, core: State, landed: Any, live: Any) -> State:
         """`core` with each live learner's landing (at speed `landed`, 0: none) paid for: the health it costs like
         any other damage (`hullfield.fall_damage`), and a death when none is left."""
         health = jnp.maximum(core["health"].at[self._players].add(-jnp.where(live, fall_damage(landed), 0.0)), 0.0)
         return {**core, "health": health, "alive": core["alive"] & (health > 0.0)}
 
-    def _punched(self, core: State, mine: dict[str, Any], landed: Any, live: Any, key: Any) -> Any:
-        """The learners' view punch after this step (`mapgen.sim.viewpunch`): the landing of this step and the hits
-        that the engagement and the explosives wrote since the last one. A bot that is not alive has none."""
+    def _punched(  # noqa: PLR0917 - the pieces of one bot's step
+        self, core: State, mine: dict[str, Any], landed: Any, live: Any, key: Any, jumped: Any, up: Any
+    ) -> Any:
+        """The learners' view punch after this step (`mapgen.sim.viewpunch`): the landing of this step (steeper after a
+        jump, `jumped`), its take-off (`up`) and the hits that the engagement and the explosives wrote since the last
+        one. A bot that is not alive has none."""
         count, learners = self._learners, self._players[: self._learners]
         struck = viewpunch.strongest(core["bullet_punch"][learners], core["blast_punch"][learners])
         side = jax.random.uniform(jax.random.fold_in(key, PUNCH_STREAM), (count,), minval=-1.0, maxval=1.0)
-        punch = jax.vmap(lambda p, fall, s, hit: viewpunch.step(p, TICK, landed=fall, side=s, struck=hit))(
-            mine["view_punch"], landed, side, jnp.where(core["respawned"][learners], jnp.nan, struck)
-        )
+        struck = jnp.where(core["respawned"][learners], jnp.nan, struck)
+        if self.jumping:
+            added = jnp.where(up[:count, None], jnp.asarray(jumping.TAKE_OFF_PUNCH, jnp.float32), 0.0)
+            punch = jax.vmap(
+                lambda p, fall, s, hit, jump, add: viewpunch.step(
+                    p, TICK, landed=fall, side=s, struck=hit, jumped=jump, added=add
+                )
+            )(mine["view_punch"], landed, side, struck, jumped[:count], added)
+        else:
+            punch = jax.vmap(lambda p, fall, s, hit: viewpunch.step(p, TICK, landed=fall, side=s, struck=hit))(
+                mine["view_punch"], landed, side, struck
+            )
         return jnp.where(live[:, None], punch, 0.0)
 
     def _next_links(self, batch: JaxBatch, positions: Any, move_to: Any) -> Any:
         """P x `NEXT_LINK_FEATURES`: the next link of each learner's route, from the area it stands in to the area
         its order walks to next (`move_to`, an area id; -1: none), by `level0io.next_link_input`. The link is a
-        ladder when a ladder edge joins the two areas; its foot and top are the edge's climb points."""
+        ladder when a ladder edge joins the two areas; its foot and top are the edge's climb points. Those of a jump
+        link are the last place on the ground before the jump and the first after it."""
         ids = self.policies._ids
         there_hit = (ids[None, :] == move_to[:, None]) & (move_to[:, None] >= 0)
         there = jnp.argmax(there_hit, axis=-1)
@@ -1558,7 +1716,13 @@ class Level0Hook:
         edge = jnp.argmax(joins, axis=-1)
         ends = jnp.where(joins.any(axis=-1)[:, None, None], batch._points[edge][:, 1:3], jnp.nan)
         has_next = there_hit.any(axis=-1) & (here != there)
-        return jax.vmap(next_link_input)(positions, centers[here], centers[there], ends, has_next)
+        jumps = jnp.zeros(here.shape, jnp.bool_)
+        if self._jumps is not None:
+            table = self._jumps
+            rows = (table.source[None] == here[:, None]) & (table.target[None] == there[:, None])
+            jumps, k = rows.any(axis=-1), jnp.argmax(rows, axis=-1)
+            ends = jnp.where(jumps[:, None, None], jnp.stack([table.foot[k], table.top[k]], axis=1), ends)
+        return jax.vmap(next_link_input)(positions, centers[here], centers[there], ends, has_next, jumps)
 
     def _with_move_points(
         self, batch: JaxBatch, orders: Order, positions: Any, kept: tuple[Any, Any]
@@ -1592,11 +1756,14 @@ class Level0Hook:
 
     def _route_inputs(self, inputs: Level0Input, batch: JaxBatch, positions: Any, orders: Any) -> Level0Input:
         """`inputs` with what the learners' routes give: the next link of each order's move area (with ladders on),
-        whether it is a ladder (on every map with one, as `_climb` plays them whatever the network reads) and the
-        lookahead."""
-        if self.switches.ladders or self._ladders is not None:
+        whether it is a ladder (on every map with one, as `_climb` plays them whatever the network reads), whether
+        only a jump passes it, and the lookahead."""
+        if self.switches.ladders or self._ladders is not None or self._jumps is not None:
             links = self._next_links(batch, positions, orders.move_to)
-            inputs = inputs._replace(ladder_ahead=links[:, 0] > 0)
+            if self.switches.ladders or self._ladders is not None:
+                inputs = inputs._replace(ladder_ahead=links[:, 0] > 0)
+            if self._jumps is not None:
+                inputs = inputs._replace(jump_ahead=links[:, -1] > 0)
             if self.switches.ladders:
                 inputs = inputs._replace(next_link=links)
         return inputs._replace(lookahead=self._lookaheads(batch, positions, orders.move_next))
@@ -1619,28 +1786,53 @@ class Level0Hook:
         toward: Any,
         fall_speed: Any,
         falls: Any,
+        up: Any,
+        flies: Any,
         gone: Any = None,
     ) -> tuple[Any, Any]:
-        """Where each bot ends up moving from `start` toward `target`, against the map (`_hull_move`) and its
-        enemies: a living bot blocks the living bots of the other teams. Also the floor each bot falls against.
-        With a hull field a bot that `falls` (falling at `fall_speed`) is tested at the height of its fall, as in
-        level 0's own environment (`hullfield.players_fall`); without one nobody falls (`hullfield.players_move`).
-        `gone` are the breakables that are broken (`JaxBatch.broken`)."""
+        """Where each bot ends up moving from `start` toward `target`, against the map (`_hull_move`) and its enemies: a
+        living bot blocks the living bots of the other teams. Also the floor each bot falls against. With a hull
+        field a bot that `falls` (falling at `fall_speed`) is tested at the height of its fall, as in level 0's
+        own environment (`hullfield.players_fall`); without one nobody falls (`hullfield.players_move`). A bot
+        that `flies` goes where its flight takes it; `up` are the bots that jump in this tick. `gone` are the
+        breakables that are broken (`JaxBatch.broken`); one of them still stops a bot in the air."""
         height = jnp.asarray(STANCE_HEIGHTS, jnp.float32)[stance]
         players = (start[None], target[None], height[None], self._teams[None], live[None])
 
         def world(a: Any, b: Any) -> Any:
-            return self._hull_move(batch, a[0], b[0], stance, toward, gone)[None]
+            places = self._hull_move(batch, a[0], b[0], stance, toward, gone)
+            if self.jumping:
+                no_head = jnp.full(flies.shape, -jnp.inf, jnp.float32)
+                end = b[0]
+                if self.field is None:
+                    end = jnp.concatenate([self._nav_way(batch, a[0], end, toward)[0], end[:, 2:]], axis=-1)
+                air = self._flight(batch, a[0], end, stance, fall_speed, up, no_head)
+                height = air.position[:, 2] if self.field is None else air.floor
+                flown = jnp.concatenate([air.position[:, :2], height[:, None]], axis=-1)
+                places = jnp.where(flies[:, None], flown, places)
+            return places[None]
 
         if self.field is None:
             moved: Any = players_move(*players, world=world)
             return moved[0], moved[0][:, 2]
 
+        rise = jnp.where(up, -jnp.float32(jumping.TAKE_OFF_SPEED), fall_speed)
+
         def air_height(i: int, z: Any, floor: Any) -> Any:
+            if self.jumping:
+                return jumping.air_step(z, rise[None, i, None], floor, jnp.inf, False, jnp.float32(TICK))[0]
             return fall_step(z, fall_speed[None, i, None], floor, jnp.float32(TICK))[0]
 
         places, floors = players_fall(*players, world=world, air_height=air_height, falls=falls[None])
         return places[0], floors[0]
+
+    @staticmethod
+    def _nav_way(batch: JaxBatch, start: Any, target: Any, toward: Any) -> tuple[Any, Any, Any]:
+        """Where on the nav areas (`on_nav`) each bot goes from `start` toward `target`, and the rectangles of the area
+        it is in and of the area its route goes to."""
+        under = batch._rects[jnp.where(toward >= 0, batch.area_at(start), batch.area_at(target))]
+        ahead = jnp.where((toward >= 0)[:, None], batch._rects[jnp.maximum(toward, 0)], under)
+        return on_nav(target[:, :2], under, ahead), under, ahead
 
     def _hull_move(  # noqa: PLR0917
         self, batch: JaxBatch, start: Any, target: Any, stance: Any, toward: Any, gone: Any = None
@@ -1649,15 +1841,19 @@ class Level0Hook:
         the area its route goes to (-1: none)."""
         if self.field is None:
             # No collision mesh: the bot stays on the nav areas (`on_nav`).
-            under = batch._rects[jnp.where(toward >= 0, batch.area_at(start), batch.area_at(target))]
-            ahead = jnp.where((toward >= 0)[:, None], batch._rects[jnp.maximum(toward, 0)], under)
-            xy = on_nav(target[:, :2], under, ahead)
+            xy, under, ahead = self._nav_way(batch, start, target, toward)
             area = batch.area_at(jnp.concatenate([xy, target[:, 2:]], axis=-1))
-            # Nothing plays a jump here: a bot that reaches the edge of a higher area on its route stands on it, up
-            # to the height a player jumps. The nav has no edge up to a higher one but a ladder.
+            # A bot that reaches the edge of a higher area on its route stands on it, up to the height a player jumps.
+            # The nav has no edge up to a higher one but a ladder. With `jumping` on the bot stays below: only its jump
+            # takes it up.
             inside = ((xy >= ahead[:, :2]) & (xy <= ahead[:, 2:])).all(axis=-1) & (toward >= 0)
             rise = batch._height_at(jnp.maximum(toward, 0), xy) - start[:, 2]
-            area = jnp.where(inside & (rise > STEP_HEIGHT) & (rise <= JUMP_HEIGHT), toward, area)
+            ledge = inside & (rise > STEP_HEIGHT)
+            if not self.jumping:
+                area = jnp.where(ledge & (rise <= JUMP_HEIGHT), toward, area)
+            else:
+                xy = jnp.where(ledge[:, None], jnp.clip(xy, under[:, :2], under[:, 2:]), xy)
+                area = jnp.where(ledge, batch.area_at(start), area)
             return jnp.concatenate([xy, batch._height_at(area, xy)[:, None]], axis=-1)
         # The hull moves against the collision mesh, as in level 0's own environment: it stops at a wall, climbs at
         # most a stair step and falls down a drop.
@@ -1692,11 +1888,16 @@ class Level0Hook:
 
     def _taught(self, intents: IntentArrays) -> IntentArrays:
         """Level 0's intents with what its switches leave out taken out, as its own environment does: no lean
-        without the lean switch (an intent with no lean asks for none with it), and no slide without `slides`."""
+        without the lean switch (an intent with no lean asks for none with it), no jump without `jumping`, and no slide
+        without `slides`."""
         if not self.switches.lean:
             intents = intents._replace(lean=None)
         elif intents.lean is None:
             intents = intents._replace(lean=jnp.zeros(intents.fire.shape, jnp.int32))
+        if not self.jumping:
+            intents = intents._replace(jump=None)
+        elif intents.jump is None:
+            intents = intents._replace(jump=jnp.zeros(intents.fire.shape, jnp.bool_))
         slides = jnp.bool_(self.slides)
         return intents._replace(
             slide=intents.slide & slides, slide_off=jnp.broadcast_to(~slides, jnp.shape(intents.slide))
@@ -1931,6 +2132,38 @@ def _ladder_tables(batch: JaxBatch) -> tuple[EpisodeLadders | None, Any]:
         jnp.float32(TICK),
     )
     return ladders, _ladder_aims(ladders)
+
+
+class JumpLinks(NamedTuple):
+    """The jump links of a map (J rows): the areas they join (indices), the last place on the ground before the jump
+    (`foot`, J x 3), the first after it (`top`, J x 3) and the way over the ground between them (J x 2, unit)."""
+
+    source: Any
+    target: Any
+    foot: Any
+    top: Any
+    way: Any
+
+
+def _jump_tables(batch: JaxBatch) -> JumpLinks | None:
+    """The batch's open jump links (`mapgen.sim.jumplinks`), or None on a map with none."""
+    sim = batch.sim_map
+    rows = [e for _, e in sim.usable_edges("human") if isinstance(e, JumpEdge)]
+    if not rows:
+        return None
+    index = {area.id: i for i, area in enumerate(sim.areas)}
+    size = batch.size(len(rows))
+    source, target = np.full(size, -1, np.int32), np.full(size, -1, np.int32)
+    foot, top, way = np.zeros((size, 3), np.float32), np.zeros((size, 3), np.float32), np.zeros((size, 2), np.float32)
+    for k, e in enumerate(rows):
+        source[k], target[k] = index[e.source], index[e.target]
+        foot[k], top[k] = e.foot, e.top
+        over = top[k, :2] - foot[k, :2]
+        if not np.linalg.norm(over) > 1.0:
+            # On a map without a mesh both ends are one point of the border.
+            over = np.subtract(sim.areas[target[k]].center, sim.areas[source[k]].center)[:2].astype(np.float32)
+        way[k] = over / max(float(np.linalg.norm(over)), 1e-6)
+    return JumpLinks(*(jnp.asarray(leaf) for leaf in (source, target, foot, top, way)))
 
 
 def _ladder_aims(ladders: EpisodeLadders) -> Any:

@@ -291,6 +291,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
             **({"live_grenades": True} if config.live_grenades else {}),
             **({"fire_rows": True} if config.fire_rows else {}),
             **({"footsteps": True} if config.footsteps else {}),
+            # The bots jump, and the routes use the links that only a jump passes.
+            **({"jumping": True} if config.jumping else {}),
             # Only with the switch on, so the layout of a checkpoint without a team critic is unchanged.
             **({"team_critic": True} if config.team_critic else {}),
             # The grenade rows keep their width with launcher rounds in them, so the layout is named.

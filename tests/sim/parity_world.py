@@ -32,6 +32,7 @@ from mapgen.sim.level0recoil import kick_before_shot, kick_between
 from mapgen.sim.level0tables import region_world
 from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, Opponents, no_action
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix, with_water
+from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource
 from mapgen.sim.settings import Concealment, Darkness, GameSettings, PositionNoise
@@ -152,6 +153,23 @@ def yard(
     return RegionSource(replace(nav, ray_visibility=nav.visibility), _box_mesh(boxes))
 
 
+# A ledge that a jump reaches and a walk does not.
+LEDGE = 44.0
+# The hull is half this far (units) from its middle to its side.
+HALF_BODY = 16.0
+
+
+@functools.cache
+def ledge(height: float = LEDGE) -> RegionSource:
+    """The yard with a ledge of `height` and no stairs: its links checked with the walk and with the jump."""
+    from mapgen.sim.hullroutes import with_hull_links  # noqa: PLC0415
+    from mapgen.sim.jumplinks import with_jump_links  # noqa: PLC0415
+
+    low = yard(height)
+    assert low.mesh is not None
+    return RegionSource(with_jump_links(with_hull_links(low.sim, low.mesh), low.mesh), low.mesh)
+
+
 def flooded(source: RegionSource, depth: float) -> RegionSource:
     """`source` with water `depth` deep over its floor."""
     side = 2.0 * SIDE * SPACING
@@ -189,12 +207,22 @@ def field_of(source: RegionSource) -> HullField:
 
 
 def run_level0(
-    source: RegionSource, start: Point, goal: Point, steps: int, *, across: bool = False, gait: Gait | None = None
+    source: RegionSource,
+    start: Point,
+    goal: Point,
+    steps: int,
+    *,
+    across: bool = False,
+    gait: Gait | None = None,
+    jumping: bool = False,
 ) -> Trace:
-    """The learner of level 0's environment walking from `start` to `goal`, with a target parked out of the way."""
+    """The learner of level 0's environment walking from `start` to `goal`, with a target parked out of the way. With
+    `jumping` it presses the jump key when its body is less than a step's run from the ledge of the yard."""
     config = replace(
         # The same for every walk, so that they share one program: long enough for the longest, and with ladders.
-        level0env.Level0Config(batch=2, episode_seconds=12.0, falling=True, ladder_training=True, crouch=True),
+        level0env.Level0Config(
+            batch=2, episode_seconds=12.0, falling=True, ladder_training=True, crouch=True, jumping=jumping
+        ),
         region_sources={"parity_coop": source},
         region_count=1,
         held_out=(),
@@ -240,6 +268,12 @@ def run_level0(
             action = action._replace(**{name: jnp.broadcast_to(value, (2,)) for name, value in fields.items()})
             if gait.sights:
                 state = level0env.with_order(state, _walk_order(state.order, goal, gait))
+        if jumping:
+            # The key goes up between two presses: a held key gives one jump.
+            at = state.motors.position[:, 0]
+            # Only from the floor below: on the ledge it would go on hopping.
+            near = (at[:, 0] <= EDGE + HALF_BODY + RUN_SPEED * TICK) & (at[:, 2] < 1.0)
+            action = action._replace(jump=near & (k % 2 == 0))
         result = stepper(state, action)
         state, obs = result.state, result.observation
         positions.append(np.asarray(state.motors.position)[0, 0])
@@ -276,12 +310,15 @@ def level1_env(
     drops: bool = False,
     ahead: bool = False,
     sights: bool = False,
+    jumping: bool = False,
+    hull: bool = True,
 ) -> Level1Env:
     """A level-1 world of one learner and one opponent on `source`, the learner moved to `start`. The opponent stands
     in the far corner, or with `ahead` where a learner that never turns looks, unless `opponents` says otherwise.
     `carry` is what one bot's `level0` starts with, and `field` the hull field of `source`, built here unless given.
     Without `combat` no level 0 plays the learner. With `drops` the items of the level contract are in the world.
-    With `secondary_gun` every bot carries two guns, and an order can ask for the switch."""
+    With `secondary_gun` every bot carries two guns, and an order can ask for the switch. With
+    `jumping` the bots can jump. Without `hull` the world has no collision mesh."""
     nav = source.sim
     ids = tuple(a.id for a in nav.areas)
     region = Region(
@@ -302,6 +339,7 @@ def level1_env(
         secondary_gun=secondary_gun,
         heads=secondary_gun,
         sights=sights,
+        jumping=jumping,
     )
     if drops:
         config = replace(config, stage=replace(config.stage, features=replace(config.stage.features, drops=True)))
@@ -313,7 +351,7 @@ def level1_env(
         level0=Level0Plug(level0, carry=carry, switches=Level0Switches() if switches is None else switches)
         if combat
         else None,
-        hull_field=field_of(source) if field is None else field,
+        hull_field=None if not hull else field_of(source) if field is None else field,
     )
     far = np.asarray(env.batch.state["positions"]).copy()
     far[:, 0] = np.asarray(start, np.float32)
@@ -346,9 +384,9 @@ def move_to_area(env: Level1Env, area: int) -> Action:
     )
 
 
-def run_level1(source: RegionSource, start: Point, goal: Point, steps: int) -> Trace:
+def run_level1(source: RegionSource, start: Point, goal: Point, steps: int, *, jumping: bool = False) -> Trace:
     """The learner of level 1's world walking from `start` to the area of `goal` under a `MOVE_TO` goal."""
-    env = level1_env(source, start)
+    env = level1_env(source, start, jumping=jumping)
     goto = move_to_area(env, nearest_area(source, goal))
     positions, lost = [], []
     for _ in range(steps):
@@ -486,9 +524,11 @@ def level2_env(
     return env
 
 
-def run_level2(source: RegionSource, start: Point, goal: Point, steps: int, side: str = "attack") -> Trace:
+def run_level2(
+    source: RegionSource, start: Point, goal: Point, steps: int, side: str = "attack", *, jumping: bool = False
+) -> Trace:
     """The bot of `side` in level 2's world walking from the area of `start` to the area of `goal`."""
-    env = level2_env(source, start, goal, side)
+    env = level2_env(source, start, goal, side, jumping=jumping)
     bot = 0 if side == "attack" else 1
     positions, lost = [], []
     for _ in range(steps):

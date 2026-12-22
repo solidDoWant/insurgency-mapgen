@@ -61,7 +61,7 @@ rows:
   - id: move.stuck_recovery
     rule: A scripted bot that is stuck jumps and steps half aside. Each recovery goes to the other side. A learned level 0 has no such rule.
     source: engine
-    value: "Stuck is under 20 units/s for 1.0 s. Recovery lasts 0.5 s. The values are `STUCK_SPEED`, `STUCK_SECONDS` and `RECOVER_SECONDS` of `mapgen.build.puppet_level0`, from `GuardStuck` and `Sidestep` of the plugin's `mapgen_drive.inc`. The simulator has no jump, so it plays the step aside only."
+    value: "Stuck is under 20 units/s for 1.0 s. Recovery lasts 0.5 s. The values are `STUCK_SPEED`, `STUCK_SECONDS` and `RECOVER_SECONDS` of `mapgen.build.puppet_level0`, from `GuardStuck` and `Sidestep` of the plugin's `mapgen_drive.inc`. The jump is played at levels 1 and 2 with `jumping` on; without it the bot only steps aside."
     implemented_at: [mapgen.sim.stuckguard.guard_step]
     engine_check: tests/sim/test_stuckguard.py::test_the_stuck_start_jump_side_and_end_follow_the_plugins_guard
     parity_case: none
@@ -387,12 +387,22 @@ rows:
   - id: move.jump
     rule: "A player can jump. A jump clears a ledge of at most 48 units."
     source: engine
-    value: "Take-off at 282.19 units/s, whatever the weight and the stamina: the feet rise 49.77 units (measured: 49.75) and are back on the floor after 0.71 s. In the air there is no step up, so a ledge of 48 is reached and one of 52 is not (both measured), and a roof stops the rise. It starts on the ground, from standing at full height, with a new press of the key, 1.0 s or more after the last take-off, and not on a ladder, in a slide, in a change of stance or with the bipod down. The speed over the ground stays as it was, and the landing ends a sprint: measured, a sprint of 287.5 units/s is 170 on the landing tick and grows again from there, while a run keeps its 170. Static reads of `CINSGameMovement::CheckJumpButton`, `CINSPlayer::CanJump` and `CINSPlayer::Jumped`. No weapon is lowered: the theater lets every gun fire in a jump. The spread in the air is that of a sprint times the key `spread_frac_jump` (static read of `CINSWeapon::GetSpreadFrac` and `CINSWeaponBallistic::GetSpreadMod`); no theater file of the server sets the key or a speed curve, so both are 1 and a shot in the air spreads as on the ground. That is read, not measured. The weight changes only the speed, not the height (measured at 60 and 400). Our choice, not measured: a bot does not lie down in the air and does not jump while it throws. Behind the switch `Level0Config.jumping`, off by default, and only in level 0 so far."
+    value: "Take-off at 282.19 units/s, whatever the weight and the stamina: the feet rise 49.77 units (measured: 49.75) and are back on the floor after 0.71 s. In the air there is no step up, so a ledge of 48 is reached and one of 52 is not (both measured), and a roof stops the rise. It starts on the ground, from standing at full height, with a new press of the key, 1.0 s or more after the last take-off, and not on a ladder, in a slide, in a change of stance or with the bipod down. The speed over the ground stays as it was, and the landing ends a sprint: measured, a sprint of 287.5 units/s is 170 on the landing tick and grows again from there, while a run keeps its 170. Static reads of `CINSGameMovement::CheckJumpButton`, `CINSPlayer::CanJump` and `CINSPlayer::Jumped`. No weapon is lowered: the theater lets every gun fire in a jump. The spread in the air is that of a sprint times the key `spread_frac_jump` (static read of `CINSWeapon::GetSpreadFrac` and `CINSWeaponBallistic::GetSpreadMod`); no theater file of the server sets the key or a speed curve, so both are 1 and a shot in the air spreads as on the ground. That is read, not measured. The weight changes only the speed, not the height (measured at 60 and 400). Our choice, not measured: a bot does not lie down in the air and does not jump while it throws. Behind the switch `jumping` of `Level0Config`, `Level1Config` and `Level2Config`, off by default."
     implemented_at: [mapgen.sim.jumping.fly]
     engine_check: tests/sim/test_jumping.py::test_the_feet_rise_as_high_as_measured_and_come_down_after_the_time_of_the_arc
-    parity_case: none
-    used_by: [level0]
-    switch: {level0: jumping}
+    parity_case: jump_onto_ledge
+    used_by: [level0, level1, level2]
+    switch: {level0: jumping, level1: jumping, level2: jumping}
+    owner: "#4754"
+  - id: move.jump.links
+    rule: "A link of the map that a walk does not pass and one jump does is open to people. The game's bots jump only up the nav's own links."
+    source: engine
+    value: "Each blocked link of the nav is tried with the measured jump at the run speed against the collision mesh. It opens when the jump works from every place of a stretch of 24 units, more than a bot runs in a tick. The place of the take-off and that of the landing are kept, and the time of the link is that of the walk and of the flight. A scripted bot presses the key at the last place of that stretch; a learned level 0 reads the link and decides itself. The game's bots, a static read of `CINSNextBotPathCost` and `CINSPathFollower::Climbing`: a nav link that rises by 18 to 48 units and has no stair at either end. Not read: `nb_allow_climbing` and whether they jump over gaps. A take-off sounds at volume 0.07 and a landing at 0.08, both at 75 dB (measured), far below a run step (0.59 at 90 dB), and `CINSPlayer::PlayJumpSound` tells no bot anything (static read): nobody hears a jump in the simulator, and a bot in the air makes no step. A hole without a known floor is no gap to jump. With `jumping` off the links are closed."
+    implemented_at: [mapgen.sim.jumplinks.with_jump_links]
+    engine_check: none
+    parity_case: jump_onto_ledge
+    used_by: [level1, level2]
+    switch: {level1: jumping, level2: jumping}
     owner: "#4754"
   - id: move.jump.stamina
     rule: "A jump takes stamina at once. An empty bar does not keep a player from jumping and does not lower the jump."

@@ -171,6 +171,7 @@ ENVIRONMENT_KEYS: Final = frozenset(
         "team_counts",
         "team_critic",
         "respawn_lives",
+        "jumping",
         "contract",
         "task_urgency",
         "player_slots",
@@ -332,7 +333,9 @@ def training_sources(config: TrainConfig) -> dict[str, RegionSource]:
     if folder is None:
         raise TrainerError("a level-1 run needs corpus or region_files")
     exported = config.corpus is None
-    sources = shared_sources(Path(folder), config.region_maps or STOCK_MAPS, exported=exported)
+    # With the `jumping` switch of `level1:` the links that only a jump passes are open.
+    jumps = config.level1.get("jumping") is True
+    sources = shared_sources(Path(folder), config.region_maps or STOCK_MAPS, exported=exported, jumps=jumps)
     return attached(sources, Path(folder), exported=exported)
 
 
