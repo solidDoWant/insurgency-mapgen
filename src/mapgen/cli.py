@@ -1599,6 +1599,34 @@ def _add_export_regions_parser(sim_commands: "argparse._SubParsersAction[argpars
     parser.set_defaults(handler=_sim_export_regions)
 
 
+def _sim_jump_links(arguments: argparse.Namespace) -> int:
+    from mapgen.sim.jumplinks import build_jump_links  # noqa: PLC0415 - heavy import, only this command needs it
+
+    try:
+        for name in arguments.maps:
+            print(build_jump_links(arguments.folder, name), flush=True)
+    except (sim_regions.RegionError, SimMapError, *INPUT_ERRORS, OSError) as error:
+        print(f"mapgen: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _add_jump_links_parser(sim_commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    parser = sim_commands.add_parser(
+        "jump-links",
+        help="build the links that only a jump passes, ahead of a run with the jump on",
+        description=(
+            "For each map, try every link that a walk does not pass with the measured jump and keep the result beside "
+            "the exported map (<map>.jumplinks.json), where a run with `jumping: true` reads it. It takes minutes for "
+            "each map. A map whose file is there and fits is skipped, so the command can be stopped and started "
+            "again; the map it was working on starts over."
+        ),
+    )
+    parser.add_argument("folder", type=Path, help="a folder `sim export-regions` wrote")
+    parser.add_argument("--maps", nargs="+", default=sorted(sim_regions.STOCK_MAPS), help="default: the stock maps")
+    parser.set_defaults(handler=_sim_jump_links)
+
+
 def _sim_perf(arguments: argparse.Namespace) -> int:
     from mapgen.sim import perfbench, perfcompare  # noqa: PLC0415
 
@@ -2688,6 +2716,7 @@ def _add_sim_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParse
         _add_calibrate_timing_parser,
         _add_confirm_parser,
         _add_export_regions_parser,
+        _add_jump_links_parser,
     ):
         add_parser(sim_commands)
     evolve = sim_commands.add_parser(

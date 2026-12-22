@@ -37,6 +37,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.analyze.output import dumps
+from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.nav import AreaAttribute
 from mapgen.model.navgraph import GRAVITY, JUMP_HEIGHT, JUMP_PENALTY, STEP_HEIGHT
@@ -72,7 +73,7 @@ _PAST_BORDER: Final = 14.0
 _ARRIVE: Final = 24.0
 _WALK_STRIDES: Final = 48
 SCHEMA_NAME: Final = "mapgen-jump-links"
-SCHEMA_VERSION: Final = 2
+SCHEMA_VERSION: Final = 3
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,7 @@ class _Tried(NamedTuple):
     foot: Any
     top: Any
     run_up: Any
+    no_room: Any  # a jump at run speed works, but the floor before it is too short for the run-up
 
 
 def _flight(grid: tuple[Any, ...], foot: Any, way: Any, pace: float = RUN_SPEED) -> tuple[Any, Any]:
@@ -148,7 +150,8 @@ def _try_line(grid: tuple[Any, ...], start: Any, end: Any, edge: Any) -> _Tried:
         places[jnp.maximum(at - jnp.arange(room), 0)]
     )
     run_up = ~(slow_lands & walks_on(slow_tops)).all()
-    return _Tried(runs.any() & (~run_up | (at * PLACE_STEP >= RUN_BACK)), places[at], tops[at], run_up)
+    room_to_run = ~run_up | (at * PLACE_STEP >= RUN_BACK)
+    return _Tried(runs.any() & room_to_run, places[at], tops[at], run_up, runs.any() & ~room_to_run)
 
 
 @jax.jit
@@ -243,14 +246,15 @@ def _as_jump(edge: SimEdge, foot: Sequence[float], top: Sequence[float], run_up:
 
 def find_jumps(
     sim: SimMap, mesh: CollisionMesh, links: Sequence[tuple[int, int]]
-) -> dict[tuple[int, int], tuple[tuple[float, ...], tuple[float, ...], bool]]:
+) -> tuple[dict[tuple[int, int], tuple[tuple[float, ...], tuple[float, ...], bool]], list[tuple[int, int]]]:
     """The links of `links` (source, target area ids) that one jump passes, each with its foot, its top and whether it
-    needs a run-up."""
+    needs a run-up; and the links that stay closed only because the floor is too short for the run-up."""
     areas = {a.id: a for a in (*sim.areas, *sim.climb_areas)}
     triangles = hullfield.mesh_triangles(mesh)
     # As deep as the field that the bots play on: no bot jumps over a hole without a known floor.
     lowest = min(corner[2] for area in sim.areas for corner in area.corners) - hullfield.PAD * 4
     found: dict[tuple[int, int], tuple[tuple[float, ...], tuple[float, ...], bool]] = {}
+    closed = []
     for first in range(0, len(links), _FIELDS):
         part = links[first : first + _FIELDS]
         lines = [_lines(areas[a], areas[b]) for a, b in part]
@@ -272,7 +276,9 @@ def find_jumps(
                 k = int(np.argmax(tried.works))
                 foot, top = tuple(map(float, tried.foot[k])), tuple(map(float, tried.top[k]))
                 found[link] = (foot, top, bool(tried.run_up[k]))
-    return found
+            elif tried.no_room.any():
+                closed.append(link)
+    return found, closed
 
 
 # Links whose fields are filled in one batch, and the lines of a link.
@@ -285,10 +291,18 @@ def jump_links_path(folder: Path, map_name: str) -> Path:
     return folder / f"{map_name}.jumplinks.json"
 
 
+def _whole(sim: SimMap) -> SimMap:
+    """`sim` with the surfaces and ladders outside the nav in it. Level 1 loads a map with them, level 2 has them still
+    aside: both ask for the same links, and so read the same file."""
+    return replace(
+        sim, areas=sim.areas + sim.climb_areas, edges=sim.edges + sim.climb_edges, climb_areas=(), climb_edges=()
+    )
+
+
 def _stamp(sim: SimMap, mesh: CollisionMesh) -> dict[str, object]:
     blocked = hashlib.sha256(repr(sorted(sim.blocked_links)).encode()).hexdigest()
     return {
-        **hullroutes._stamp(sim, mesh),
+        **hullroutes._stamp(_whole(sim), mesh),
         "schema": SCHEMA_NAME,
         "version": SCHEMA_VERSION,
         "blocked_sha256": blocked,
@@ -314,11 +328,14 @@ def _stored(path: Path | None, stamp: Mapping[str, object]) -> dict[tuple[int, i
         return None
 
 
-def with_jump_links(sim: SimMap, mesh: CollisionMesh | None, cache: Path | None = None) -> SimMap:
+def with_jump_links(
+    sim: SimMap, mesh: CollisionMesh | None, cache: Path | None = None, *, ahead: bool = False
+) -> SimMap:
     """`sim` with its jump links open: every link that one jump passes leaves `blocked_links` and is a `JumpEdge`. Call
     it on a map that has its hull links (`hullroutes.with_hull_links`). Without a mesh the nav's own jump links are the
     jumps. A link the hull walks is no jump link: it becomes a walk and loses the guessed cost of a jump.
-    The surfaces outside the nav count too, whether they are in the map already or still aside (`apply_climbs`)."""
+    The surfaces outside the nav count too, whether they are in the map already or still aside (`apply_climbs`).
+    `cache` keeps the links. Without `ahead` a run that has to build them says how to do that before it."""
     areas = {a.id: a for a in (*sim.areas, *sim.climb_areas)}
     if mesh is None:
         ends: dict[tuple[int, int], Any] = {
@@ -331,11 +348,19 @@ def with_jump_links(sim: SimMap, mesh: CollisionMesh | None, cache: Path | None 
         stamp = _stamp(sim, mesh)
         stored = _stored(path, stamp)
         if stored is None:
-            stored = find_jumps(sim, mesh, sorted(sim.blocked_links))
+            if not ahead and path is not None and (path.parent / f"{sim.map_name}.simmesh.npz").is_file():
+                logger.warning(
+                    "jump links: building %s takes minutes; build it ahead with: mapgen sim jump-links %s --maps %s",
+                    path,
+                    path.parent,
+                    sim.map_name,
+                )
+            stored, closed = find_jumps(_whole(sim), mesh, sorted(sim.blocked_links))
             if path is not None:
                 rows = [[a, b, list(foot), list(top), run] for (a, b), (foot, top, run) in sorted(stored.items())]
                 try:
-                    path.write_bytes(dumps({**stamp, "jumps": rows}))
+                    # Whole or not at all: a run that is stopped leaves no half file.
+                    write_bytes_atomic(path, dumps({**stamp, "jumps": rows, "no_room": sorted(closed)}))
                 except OSError as error:
                     logger.warning("cannot keep the jump links of %s in %s: %s", sim.map_name, path, error)
         ends = stored
@@ -358,6 +383,26 @@ def with_jump_links(sim: SimMap, mesh: CollisionMesh | None, cache: Path | None 
     )
 
 
+def build_jump_links(folder: Path, name: str) -> str:
+    """Build the jump links of the map `name` of an export and keep them beside it, where a training run with the jump
+    on reads them. A file that is there and fits is kept; a stale one is built again. Gives one line about them."""
+    from mapgen.sim.regions import load_exported_sources  # noqa: PLC0415 - it loads this module for a run that jumps
+
+    source = load_exported_sources(folder, [name])[name]
+    path, stamp = jump_links_path(folder, name), _stamp(source.sim, source.mesh)
+    there = _stored(path, stamp) is not None
+    if not there:
+        with_jump_links(source.sim, source.mesh, folder, ahead=True)
+    if _stored(path, stamp) is None:
+        raise OSError(f"{path} was not written")
+    document = json.loads(path.read_text(encoding="utf-8"))
+    jumps, no_room = document["jumps"], document["no_room"]
+    return (
+        f"{name}: {len(jumps)} jump links, {sum(row[4] for row in jumps)} of them with a run-up; {len(no_room)} more "
+        f"stay closed for lack of a run-up; {'already' if there else 'now'} in {path}"
+    )
+
+
 def without_jumps(sim: SimMap) -> SimMap:
     """`sim` with every `JumpEdge` closed: the map of bots that do not jump. A map that never had `with_jump_links` is
     returned as it is."""
@@ -369,6 +414,7 @@ __all__ = [
     "RUN_BACK",
     "TAKE_OFF_ROOM",
     "JumpEdge",
+    "build_jump_links",
     "find_jumps",
     "jump_links_path",
     "jump_seconds",
