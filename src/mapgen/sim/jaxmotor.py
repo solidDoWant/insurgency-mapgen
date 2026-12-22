@@ -1711,14 +1711,16 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         dpitch = jnp.clip(pitch_l + error[1] - state.pitch, -limit[1], limit[1])
         yaw = jnp.where(turning, state.yaw + turned(dyaw), state.yaw)
         pitch = jnp.where(turning, state.pitch + dpitch, state.pitch)
-        # A bot with nothing to aim at looks level along its way, as the game's path follower makes it. It keeps its
-        # view when it has nowhere to go.
+        # A bot with nothing to aim at looks along its way, up and down slopes too, as the game's path follower makes
+        # it. Close to the point it walks to, it only levels its view. It keeps its view when it has nowhere to go.
         ahead = goal - new
-        walks = has_goal & ~on_primitive & ~pinned & (speed > 0.0) & (jnp.linalg.norm(ahead[:2]) > LOOK_AHEAD_MIN)
-        along = (kind == AIM_NONE) & walks
-        way_yaw = jnp.degrees(jnp.arctan2(ahead[1], ahead[0]))
+        walks = has_goal & ~on_primitive & ~pinned & (speed > 0.0)
+        near = jnp.linalg.norm(ahead) <= LOOK_AHEAD_MIN
+        along = (kind == AIM_NONE) & walks & (~near | jnp.any(new != pos))
+        way_yaw, way_pitch = look_at(new, goal)
+        way_yaw, way_pitch = jnp.where(near, state.yaw, way_yaw), jnp.where(near, 0.0, way_pitch)
         yaw = jnp.where(along, state.yaw + turned(jnp.clip(_wrap(way_yaw - state.yaw), -limit[0], limit[0])), yaw)
-        pitch = jnp.where(along, state.pitch + jnp.clip(-state.pitch, -limit[1], limit[1]), pitch)
+        pitch = jnp.where(along, state.pitch + jnp.clip(way_pitch - state.pitch, -limit[1], limit[1]), pitch)
         yaw, pitch = held(yaw, pitch)
         # A pie-corner with nothing to aim at looks along the way.
         path_yaw, _ = look_at(pos, new)

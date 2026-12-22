@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -17,6 +19,7 @@ from mapgen.sim.kinematics import Motor, Pose
 
 DT = 1 / 16
 FAR = 10000.0
+_GOLDEN = Path(__file__).parent.parent / "fixtures" / "engine_golden.json"
 
 
 @partial(jax.jit)
@@ -38,15 +41,36 @@ def _views(ticks: int = 32, *, start: tuple[float, float] = (0.0, 20.0), **order
     return np.asarray(views)
 
 
-def _to(x: float, y: float) -> dict[str, Any]:
-    return {"has_move_point": jnp.bool_(True), "move_point": jnp.asarray([x, y, 0.0], jnp.float32)}
+def _to(x: float, y: float, z: float = 0.0) -> dict[str, Any]:
+    return {"has_move_point": jnp.bool_(True), "move_point": jnp.asarray([x, y, z], jnp.float32)}
 
 
 @pytest.mark.parametrize(("x", "y", "way"), [(0.0, FAR, 90.0), (0.0, -FAR, -90.0), (-FAR, -FAR, -135.0)])
-def test_a_walking_bot_turns_its_view_level_along_its_way(x: float, y: float, way: float) -> None:
+def test_a_walking_bot_turns_its_view_along_its_way(x: float, y: float, way: float) -> None:
     yaw, pitch = _views(**_to(x, y))[-1]
     assert (yaw - way + 180.0) % 360.0 - 180.0 == pytest.approx(0.0, abs=0.1)
     assert pitch == pytest.approx(0.0, abs=0.01)
+
+
+def test_the_view_along_the_way_follows_the_games_rule() -> None:
+    reads = json.loads(_GOLDEN.read_text())["static_reads"]
+    game = next(r for r in reads if r["name"] == "stock_bot.look_ahead")["expected"]
+    # At the game's distance along a slope the view goes up or down with it.
+    ahead = game["units_ahead"]
+    assert game["follows_slopes"]
+    for rise in (-ahead, ahead):
+        yaw, pitch = _views(1, start=(90.0, np.degrees(np.arctan2(rise, ahead))), **_to(0.0, ahead, rise))[0]
+        assert yaw == pytest.approx(90.0, abs=0.1)
+        assert pitch == pytest.approx(np.sign(rise) * 45.0, abs=2.0)
+    # From the game's nearest distance on, a bot keeps its direction and levels its view. A step is under 15 units.
+    near = _views(1, **_to(0.0, game["nearest"]))[0]
+    assert near[0] == pytest.approx(0.0, abs=1e-3)
+    assert near[1] < 20.0
+    assert _views(1, **_to(0.0, game["nearest"] + 15.0))[0, 0] > 0.0
+    # The look has the lowest priority there is: any point to look at goes before it.
+    assert game["priority"] == 0
+    aim = {"has_aim_point": jnp.bool_(True), "aim_point": jnp.asarray([FAR, 0.0, 0.0], jnp.float32)}
+    assert abs(_views(**_to(0.0, ahead), **aim)[-1, 0]) < 20.0
 
 
 def test_the_view_turns_along_the_way_within_the_turn_limit() -> None:
@@ -74,9 +98,9 @@ def test_a_view_that_an_order_turns_does_not_follow_the_way() -> None:
 
 def test_both_motors_turn_the_view_of_a_walking_bot_alike() -> None:
     motor = Motor(Pose((0.0, 0.0, 0.0), 0.0, 20.0), np.random.default_rng(0))
-    order = Intent(move_point=(-500.0, 800.0, 0.0))
+    order = Intent(move_point=(-500.0, 800.0, 300.0))
     poses = [motor.step(order, tick * DT, DT, {}, {}) for tick in range(32)]
-    assert np.allclose([(p.yaw, p.pitch) for p in poses], _views(**_to(-500.0, 800.0)), atol=0.05)
+    assert np.allclose([(p.yaw, p.pitch) for p in poses], _views(**_to(-500.0, 800.0, 300.0)), atol=0.05)
 
 
 @pytest.mark.parametrize(("prone", "faces"), [(False, 90.0), (True, 30.0)])

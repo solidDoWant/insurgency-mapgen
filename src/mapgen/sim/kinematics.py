@@ -165,20 +165,22 @@ class Motor:
         return abs(_wrap(true_yaw - self.pose.yaw)) <= FIRE_CONE and abs(true_pitch - self.pose.pitch) <= FIRE_CONE
 
     def _look_along(self, intent: Intent, new: Vec3, areas: dict[int, Vec3], dt: float) -> None:
-        """Turn the view of a bot that walks with nothing to aim at level along its way."""
+        """Turn the view of a bot that walks with nothing to aim at along its way."""
         goal = intent.move_point
         if goal is None and intent.move_to is not None:
             goal = areas.get(intent.move_to)
         if goal is None or limit_speed(intent.speed, intent.crouch) <= 0.0:
             return
-        if math.dist(new[:2], goal[:2]) <= LOOK_AHEAD_MIN:
-            return
+        way, slope = look_at(new, goal)
+        if math.dist(new, goal) <= LOOK_AHEAD_MIN:
+            if new == self.pose.position:
+                return
+            way, slope = self.pose.yaw, 0.0
         theater = turning.turn_limit(_turn_state(intent, self.pose.position, new, dt))
         yaw_limit = min(self.knobs.turn_rate, theater.yaw) * dt
         pitch_limit = min(self.knobs.turn_rate, theater.pitch) * dt
-        way = math.degrees(math.atan2(goal[1] - new[1], goal[0] - new[0]))
         dyaw = max(-yaw_limit, min(yaw_limit, _wrap(way - self.pose.yaw)))
-        dpitch = max(-pitch_limit, min(pitch_limit, -self.pose.pitch))
+        dpitch = max(-pitch_limit, min(pitch_limit, slope - self.pose.pitch))
         self.pose = Pose(self.pose.position, self.pose.yaw + dyaw, self.pose.pitch + dpitch)
 
     def _walk(self, intent: Intent, areas: dict[int, Vec3], dt: float) -> Vec3:
