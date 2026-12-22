@@ -12,8 +12,9 @@ and the smoke tests, without the paused ones. The longest start first.
 - A file that passed before with the same inputs is skipped (the key of tests/ci/result_cache.py). A pass is saved as
   soon as the file ends, so a run that was stopped goes on where it was. A pass counts for a day, so every file really
   runs once a day.
-- A file that fails runs once more in a new process. When it passes then, it is `flaky`: the run stays green, and its
-  failed tests go to flaky.tsv. A file that gives no result (its time limit, a kill, no tests) never counts as passed.
+- A file that fails or gives no result (its time limit, a kill, no tests) runs once more in a new process. When it
+  passes then and a test had failed before, it is `flaky`: the run stays green, and the failed tests go to flaky.tsv. A
+  file without a result in both runs never counts as passed.
 - It shares the 14 CPUs with the agents' runs. It runs SHARE files at a time, and more on idle CPUs while no run waits.
   Its ticket in the queue of run-queue.sh takes only HOLD CPUs, so agents' runs start while its long files go on. The
   CPU weight of its unit (master-sim.py) is lower than theirs: they come first, and it gets what they leave. No file
@@ -64,7 +65,9 @@ GIB = 1 << 30
 MEMORY_RESERVE = 8 * GIB
 MEMORY_PER_FILE = 3 * GIB
 SETTLE_SECONDS = 60  # a process younger than this may not have taken its memory yet
-MIN_LIMIT, MAX_LIMIT = 600, 1800  # seconds one file may run; 4 times its usual time, between these two
+# Seconds one file may run. A test that hangs ends at pytest's own limit above. After a change to core simulator code a
+# file compiles its programs again and can take many times its usual time.
+LIMIT = 3600
 KEEP_DAYS = 7
 PASS_SECONDS = 24 * 3600
 XDIST_WORKER = b"exec(eval(sys.stdin.readline"
@@ -267,10 +270,11 @@ class Run:
             seconds[file.name] = outcome["seconds"]
             write_json(self.seconds_file, seconds)
             if first:
-                outcome["state"] = "flaky"
                 outcome["first"] = first
+            if first and first.get("tests"):  # also when it was stopped after a test had failed
+                outcome["state"] = "flaky"
                 with open(self.flaky_file, "a") as f:
-                    for test in first.get("tests") or [file.name]:
+                    for test in first["tests"]:
                         f.write(f"{now()}\t{self.commit}\t{test}\t{first.get('reason', '')}\n")
         elif not first:
             return True
@@ -319,8 +323,7 @@ class Run:
             # `take` also lowers the ticket as files end, so it is asked in any case.
             if self.queue.take(len(running), len(waiting) if memory else 0):
                 name, first = waiting.pop(0)
-                limit = min(MAX_LIMIT, max(MIN_LIMIT, 4 * self.costs[name]))
-                file = File(name, 2 if first else 1, self.command, limit, self.logs, self.tree)
+                file = File(name, 2 if first else 1, self.command, LIMIT, self.logs, self.tree)
                 file.first = first
                 running.append(file)
             else:
