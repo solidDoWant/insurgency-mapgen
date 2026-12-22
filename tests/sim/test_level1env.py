@@ -233,11 +233,11 @@ def test_a_bot_with_a_class_kit_secondary_can_switch_to_it_in_the_level_one_env(
     assert ((before["list_kit"] >= 0).sum(axis=-1) == 2).all()
     rounds = env.config.rounds
     orders = jax.tree.map(lambda x: jnp.broadcast_to(x, (rounds, *x.shape)), no_action(env.learners, heads=True).orders)
-    asked = np.zeros((rounds, env.learners), bool)
-    asked[:, 0] = True
+    asked = np.full((rounds, env.learners), -1, np.int32)
+    asked[:, 0] = 1
     env.step(
         _goto(env, target)._replace(
-            orders=orders._replace(active=jnp.ones_like(asked), weapon_switch=jnp.asarray(asked))
+            orders=orders._replace(active=jnp.ones(asked.shape, bool), switch_to=jnp.asarray(asked))
         )
     )
     after = _gun_state(env)

@@ -50,6 +50,30 @@ ENGAGEMENT_CLASS: Final[Mapping[str, str]] = {
     "weapon_ump45": "smg",
 }
 
+# The engagement class of the other guns, from the theater's class of the weapon. A pistol, a launcher and an empty hand
+# have none.
+_THEATER_CLASS: Final[Mapping[str, str]] = {
+    "rifle_automatic_fire": "rifle",
+    "rifle_controlled_fire": "rifle",
+    "smg": "smg",
+    "sniper_rifle": "sniper",
+    "shotgun": "shotgun",
+    "lmg": "machine_gun",
+}
+
+
+def engagement_class(weapon: str) -> str | None:
+    """The engagement class of any gun of the theater; None for a weapon with none."""
+    from mapgen.sim import kit_draw, weapon_stats  # noqa: PLC0415
+
+    if weapon in ENGAGEMENT_CLASS:
+        return ENGAGEMENT_CLASS[weapon]
+    if weapon in kit_draw.LAUNCHERS or weapon not in weapon_stats.load()["weapons"]:
+        return None
+    if weapon in kit_draw.MARKSMAN:
+        return "marksman"
+    return _THEATER_CLASS.get(str(weapon_stats.load()["weapons"][weapon]["class"]))
+
 
 @dataclass(frozen=True)
 class Value:
@@ -230,4 +254,14 @@ def sample(
     return out
 
 
-__all__ = ["ENGAGEMENT_CLASS", "Loadout", "Value", "fixed", "kit", "played_classes", "sample", "stock_classes"]
+__all__ = [
+    "ENGAGEMENT_CLASS",
+    "Loadout",
+    "Value",
+    "engagement_class",
+    "fixed",
+    "kit",
+    "played_classes",
+    "sample",
+    "stock_classes",
+]

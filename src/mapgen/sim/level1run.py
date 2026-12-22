@@ -143,6 +143,8 @@ ENVIRONMENT_KEYS: Final = frozenset(
         "fire_rows",
         "kit_stats",
         "armour_classes",
+        "drawn_kits",
+        "kit_budget",
         "armour_misread",
         "weapon_misread",
         "scripted_fire",
@@ -208,6 +210,9 @@ def settings_of(level1: Mapping[str, Any]) -> tuple[Level1Config, Level1TrainCon
             if not isinstance(rest[name], Mapping):
                 raise TrainerError(f"level1: {name} must be a mapping")
             rest[name] = _build(cls, rest[name])
+    # A combat run plays drawn kits: a policy that trained with the few fixed kits would meet guns it has never held.
+    if environment.get("combat", Level1Config.combat):
+        environment.setdefault("drawn_kits", True)
     config = _build(Level1Config, environment)
     _check_lit(config)
     if config.combat and not config.kit_stats:

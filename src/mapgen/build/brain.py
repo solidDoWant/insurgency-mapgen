@@ -361,7 +361,7 @@ def _intent(row: IntentArrays, p: int) -> Intent:
         prone=row.prone is not None and flag(row.prone),
         lean=0 if row.lean is None else integer(row.lean),
         fire_mode=None if row.fire_mode is None or integer(row.fire_mode) < 0 else FIRE_MODES[integer(row.fire_mode)],
-        weapon_switch=row.weapon_switch is not None and flag(row.weapon_switch),
+        weapon_switch=row.switch_to is not None and integer(row.switch_to) >= 0,
         switch=row.switch is not None and flag(row.switch),
         use=row.use is not None and flag(row.use),
         bipod=row.bipod is not None and flag(row.bipod),

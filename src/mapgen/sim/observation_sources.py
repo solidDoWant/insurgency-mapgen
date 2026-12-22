@@ -151,7 +151,6 @@ LEVEL1: Final[dict[str, Source]] = {
     "explosives_held": OWN,
     "magazine_capacity": OWN,
     "area_offset": OWN,
-    "has_secondary": OWN,
     "gun_modes": OWN,
     "has_bipod": OWN,
     "own_bipod_down": OWN,
@@ -223,8 +222,10 @@ LEVEL1: Final[dict[str, Source]] = {
     "own_deaf": OWN,
     # The weapon stat blocks of the gun the bot plays, and of each enemy's gun it saw itself (a teammate's callout
     # gives a place, not a kit), from `weapon_stats.played_kit_vectors`.
-    "own_kit": OWN,
-    "enemy_kit": M,
+    "gun_rows": OWN,
+    "gun_mask": OWN,
+    "gun_place": OWN,
+    "enemy_gun": M,
     # The armour class the bot wears, and the class of each enemy it saw itself (one-hot, all 0 for an unseen one).
     # It knows the spawn protection rule and its own clock.
     "own_protected": OWN,

@@ -36,7 +36,8 @@ READ: Final[dict[str, str]] = {
     "prone": "stance",
     "lean": "lean",
     "fire_mode": "fire_mode",
-    "weapon_switch": "weapon_switch",
+    # The place in the gun list that level 1 names. A puppet carries two guns, so any place is a swap for the plugin.
+    "switch_to": "weapon_switch",
     "switch": "switch",
     "bipod": "bipod",
     "primitive_hold": "primitive_hold",
@@ -48,7 +49,7 @@ READ: Final[dict[str, str]] = {
 }
 
 # Field of the wire's `Intent` that the arrays lack: the field of the arrays that the brain makes it from.
-MADE_FROM: Final[dict[str, str]] = {"aim_heights": "aim_group"}
+MADE_FROM: Final[dict[str, str]] = {"aim_heights": "aim_group", "weapon_switch": "switch_to"}
 
 # Field: why no puppet needs it. These steer level 0 itself or the training, not the body.
 NOT_NEEDED: Final[dict[str, str]] = {

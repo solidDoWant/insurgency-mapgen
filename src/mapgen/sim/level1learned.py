@@ -16,12 +16,12 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
-from mapgen.sim import level1contract, level1items, level1order
+from mapgen.sim import level1contract, level1guns, level1items, level1order
 from mapgen.sim.enemyevents import SHOT_COUNT_CAP
 from mapgen.sim.explosive_use import KINDS as EXPLOSIVE_KINDS
 from mapgen.sim.fire import MAX_FLAMES
 from mapgen.sim.jaxskills import MOVE_TO, NO_GOAL
-from mapgen.sim.level1areanet import AreaNet, critic_width_of
+from mapgen.sim.level1areanet import AreaNet, critic_width_of, reads_guns
 from mapgen.sim.level1env import KNOB_NAMES, KNOB_RANGES, ROUTE_WIDTH, URGENCIES, Action, Observation
 from mapgen.sim.level1heads import ORDERED_PRIMITIVES, choose, orders_from_choices, urgency_values
 from mapgen.sim.level1hints import HINT_PERIOD
@@ -168,11 +168,10 @@ def flat_input(obs: Observation) -> Any:  # noqa: PLR0912, PLR0915
         parts.append(own(obs.flame_heard_known))
         parts.append(own(jnp.asarray(obs.own_flames, f) / FLAME_SCALE))
         parts.append(own(obs.own_air_used))
-    if obs.own_kit is not None:
-        # Only with the kit-stats switch on, so the input keeps its width with it off. The blocks are already
-        # scaled to about -1 to 1.
-        parts.append(own(obs.own_kit))
-        parts.append(own(obs.enemy_kit))
+    if obs.enemy_gun is not None:
+        # Only with the kit-stats switch on, so the input keeps its width with it off. The stats are already scaled to
+        # about -1 to 1. The rows of the bot's own guns come at the end of the input (`network_input`).
+        parts.append(own(obs.enemy_gun))
     if obs.own_armour is not None:
         # Only with the armour switch on, so the input keeps its width with it off.
         parts.append(own(obs.own_armour))
@@ -275,10 +274,13 @@ def order_input(obs: Observation) -> Any:
 
 def network_input(obs: Observation) -> Any:
     """R x L x D: the flat input the network reads, `flat_input` followed by `order_input` when the observation
-    holds the order. With the contract switch off it is `flat_input`, byte for byte."""
-    flat = flat_input(obs)
-    order = order_input(obs)
-    return flat if order is None else jnp.concatenate([flat, order], axis=-1)
+    holds the order, then the rows of the bot's guns (`mapgen.sim.level1guns.tail`) when it holds them: a network with
+    `AreaNet.guns` cuts them off again and reads each row with the same weights."""
+    parts = [flat_input(obs), order_input(obs)]
+    if obs.gun_rows is not None:
+        parts.append(level1guns.tail(obs.gun_rows, obs.gun_mask))
+    parts = [p for p in parts if p is not None]
+    return parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis=-1)
 
 
 def critic_input(obs: Observation) -> Any:
@@ -305,7 +307,7 @@ class LearnedLevel1Policy:
 
     def __init__(self, params: Any, net: AreaNet | None = None) -> None:
         self.params = params
-        self.net = net or AreaNet(critic_width=critic_width_of(params))
+        self.net = net or AreaNet(critic_width=critic_width_of(params), guns=reads_guns(params))
 
     def init(self, obs: Observation, key: Any) -> Any:
         """Fresh weights of the right shape for observations like `obs`."""

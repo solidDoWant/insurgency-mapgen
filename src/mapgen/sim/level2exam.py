@@ -55,6 +55,7 @@ from mapgen.sim import startup
 from mapgen.sim.examcache import ScriptedReference, context_digest
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
 from mapgen.sim.jaxstock import SettingsChoice
+from mapgen.sim.kit_draw import EXAM_BUDGETS
 from mapgen.sim.level2deaths import DeathLog
 from mapgen.sim.level2env import (
     KNOB_NAMES,
@@ -73,7 +74,7 @@ from mapgen.sim.sight import require_walls
 from mapgen.workerpool import worker_pool
 
 SCHEMA_NAME: Final = "level2_exam"
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 RESULTS_NAME: Final = "level2_exam.json"
 EXAM_SEED: Final = 20262
 DEFAULT_ROUNDS: Final = 8
@@ -93,6 +94,10 @@ SWEEP_NUMERIC: Final = (
     "counterattack_delay",
     "counterattack_duration",
 )
+# The cells with other kits: one for each budget of `kit_draw.EXAM_BUDGETS`. No pass rule reads them. Every other cell
+# plays the budget that checkpoint gives a player.
+KITS_PREFIX: Final = "kits/"
+EXAM_BUDGET: Final = max(EXAM_BUDGETS)
 BENCHMARK_MARGIN: Final = 0.05
 CELL_SLACK: Final = 0.15
 MONOTONE_SLACK: Final = 0.1
@@ -153,11 +158,17 @@ def cells(config: Level2Config) -> dict[str, tuple[str, str, GameSettings]]:
             out[f"sweep/{name}/{'on' if state else 'off'}"] = ("strong", "mid", replace(centre, **{name: state}))
     # The stock bots with our servers' settings, and beside it with the game's own.
     out |= {f"{STOCK_CELL}{settings}": ("mid", "mid", centre) for settings in ("server", "default")}
+    if config.drawn_kits:
+        out |= {f"{KITS_PREFIX}{points}": ("strong", "mid", centre) for points in EXAM_BUDGETS}
     return out
 
 
 def cell_config(config: Level2Config, name: str) -> Level2Config:
-    """The environment of a cell: `config`, whose defenders are the stock bots in the cells named after them."""
+    """The environment of a cell: `config`, with drawn kits at the cell's supply points, and with the stock bots as the
+    defenders in the cells named after them. Those bots keep the kits that the server gives them."""
+    if config.drawn_kits:
+        points = int(name.removeprefix(KITS_PREFIX)) if name.startswith(KITS_PREFIX) else EXAM_BUDGET
+        config = replace(config, kit_budget=points)
     if not name.startswith(STOCK_CELL):
         return config
     settings = cast(SettingsChoice, name.removeprefix(STOCK_CELL))
@@ -230,7 +241,8 @@ def _commander(who: str, sim_name: str, cache: bool) -> CommanderPolicy:
 
 def _play_cell_job(who: str, cell: str, sim_name: str) -> tuple[dict[str, float], DeathLog | None]:
     w = _WORKER
-    own = DeathLog() if w["deaths"] and who == "policy" else None
+    # The log reads the cells of the pass rules only.
+    own = DeathLog() if w["deaths"] and who == "policy" and not cell.startswith(KITS_PREFIX) else None
     commander = _commander(who, sim_name, who == "benchmark")
     config = cell_config(w["config"], cell)
     return play_cell(w["maps"][sim_name], config, commander, w["cells"][cell], w["seed"], deaths=own), own
@@ -240,7 +252,12 @@ def _play_defend_job(who: str, cell: str, sim_name: str) -> float:
     w = _WORKER
     attackers = w["builders"]["attackers"](w["maps"][sim_name])
     return play_defend_cell(
-        w["maps"][sim_name], w["config"], _commander(who, sim_name, False), attackers, w["cells"][cell], w["seed"]
+        w["maps"][sim_name],
+        cell_config(w["config"], cell),
+        _commander(who, sim_name, False),
+        attackers,
+        w["cells"][cell],
+        w["seed"],
     )
 
 
@@ -459,7 +476,9 @@ def run(
     build = policy_for if policy_for is not None else functools.partial(_given, policy)
     if not math.isfinite(inference_p99_ms) or inference_p99_ms < 0.0:
         raise ExamError("inference_p99_ms must be a finite time of at least 0")
-    config = replace(config or Level2Config(stage=LEVEL2_STAGES[stage_index]), rounds=rounds, time_limit=seconds)
+    config = replace(
+        config or Level2Config(stage=LEVEL2_STAGES[stage_index], drawn_kits=True), rounds=rounds, time_limit=seconds
+    )
     default_benchmark = benchmark is None
     if benchmark is None:
         benchmark = scripted_commander
@@ -569,8 +588,11 @@ def run_defend(
     and against the scripted defenders, on the cross cells of the hold-out maps. Lower is better."""
     if not maps:
         raise ExamError("the exam needs at least one hold-out map")
-    config = replace(config or Level2Config(stage=LEVEL2_STAGES[stage_index]), rounds=rounds, time_limit=seconds)
-    cross = {n: c for n, c in cells(config).items() if n.startswith("cross/")}
+    config = replace(
+        config or Level2Config(stage=LEVEL2_STAGES[stage_index], drawn_kits=True), rounds=rounds, time_limit=seconds
+    )
+    # The stock bots are defenders, so this exam has no cell against them.
+    cross = {n: c for n, c in cells(config).items() if n.startswith(("cross/", KITS_PREFIX))}
     results: dict[str, dict[str, float]] = {"policy": {}, "benchmark": {}}
     order = sorted(maps)
     keys = [(name, who) for name in cross for who in ("policy", "benchmark")]
@@ -588,8 +610,10 @@ def run_defend(
         )
     for i, (name, who) in enumerate(keys):
         results[who][name] = float(np.mean(played[i * len(order) : (i + 1) * len(order)]))
-    policy = float(np.mean(list(results["policy"].values())))
-    benchmark = float(np.mean(list(results["benchmark"].values())))
+    policy, benchmark = (
+        float(np.mean([v for n, v in results[who].items() if n.startswith("cross/")]))
+        for who in ("policy", "benchmark")
+    )
     passed = policy <= DEFEND_MARGIN * benchmark + 1e-9
     return {
         "schema": DEFEND_SCHEMA_NAME,

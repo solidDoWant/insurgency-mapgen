@@ -53,9 +53,9 @@ from mapgen.sim import (
     deafness,
     drowning,
     firesight,
-    kit_values,
+    kit_table,
+    level1guns,
     theater_values,
-    weapon_stats,
     weaponlights,
 )
 from mapgen.sim import glare as glare_module
@@ -99,6 +99,7 @@ from mapgen.sim.jaxbatch import (
 from mapgen.sim.jaxdrops import FREE, ITEM, ItemTables, items_in_sight
 from mapgen.sim.jaxexplosives import CACHE_MIDDLE, NO_CHARGE, JaxExplosives
 from mapgen.sim.jaxguns import agent_tables, capacity, spare_loads
+from mapgen.sim.jaxkits import JaxKits
 from mapgen.sim.jaxmotor import FIRE_WEAPON, PEEK_HOLD, IntentArrays, command, idle_intents, scripted_command
 from mapgen.sim.jaxresupply import JaxResupply
 from mapgen.sim.jaxsightmemory import NEVER, JaxSightMemory
@@ -112,8 +113,10 @@ from mapgen.sim.jaxskills import (
     skill_state,
     skills,
 )
+from mapgen.sim.kit_draw import DrawnGun, Pool
+from mapgen.sim.kit_table import KitTable
 from mapgen.sim.kitreport import ALLIES, KitReports, kit_stats
-from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, kit_guns, secondary_guns, secondary_of
+from mapgen.sim.kits import SECURITY_VEST, attacker_weapons, grips_of, kit_guns, secondary_guns, secondary_of
 from mapgen.sim.launcher_flight import INTERIM_LAUNCHER_SPREAD, area_grid, area_under
 from mapgen.sim.level0env import MIN_START_SEPARATION
 from mapgen.sim.level0hook import (
@@ -151,7 +154,7 @@ from mapgen.sim.level1order import (
 )
 from mapgen.sim.level1own import LEVEL0_OWN_FIELDS, OwnLevel0, OwnTrack, read_level0
 from mapgen.sim.limits import SHARE_DELAY
-from mapgen.sim.loadout import ENGAGEMENT_CLASS
+from mapgen.sim.loadout import engagement_class
 from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.ordercontract import URGENCIES, UTILITY_DEADLINE
@@ -262,6 +265,12 @@ class Level1EnvError(ValueError):
     """A configuration the environment cannot run."""
 
 
+def _class_index(weapon: str) -> int:
+    """The index of a gun's engagement class, -1 for a gun with none."""
+    name = engagement_class(weapon)
+    return -1 if name is None else ENGAGEMENT_CLASSES.index(name)
+
+
 @dataclass(frozen=True)
 class Level1Config:
     """The configuration of a level-1 environment."""
@@ -328,14 +337,15 @@ class Level1Config:
     # (`Observation.flame_seen_*`, `flame_heard_*`). It needs `Features.explosives.fire` on. Off: they are None.
     fire_rows: bool = False
     # With fire on in the stage: the first opponent throws a molotov and later an incendiary at the nearest enemy,
-    # because the heads of a learner do not throw fire. The kit gets both kinds.
+    # because the heads of a learner do not throw fire. The kit gets both kinds. With drawn kits nobody gets one: the
+    # first opponent whose own kit holds the kind throws it, and in a round where none does there is no such fire.
     scripted_fire: bool = True
-    # The kit-stats switch (needs `combat`): the observation gets each learner's own kit block
-    # (`Observation.own_kit`) and the kit block of each enemy slot (`enemy_kit`). A block describes the gun the bot
-    # plays (`mapgen.sim.weapon_stats.played_kit_vectors`): only the columns the simulator plays under this config
-    # are filled, the rest are 0. An enemy's kit is known only once the learner itself saw that enemy, and from far
-    # away it may be the kit of another weapon (`weapon_misread`); a teammate's callout does not tell it. Off: both are
-    # None and nothing changes.
+    # The kit-stats switch (needs `combat`): the observation gets a row for each gun that the learner carries
+    # (`Observation.gun_rows`) and the gun last seen in the hand of each enemy slot (`enemy_gun`), both as
+    # `mapgen.sim.level1guns` lays them out: only the stats that the simulator plays under this config are filled, the
+    # rest are 0. An enemy's gun is known only once the learner itself saw that enemy, and from far away it may be read
+    # as another weapon (`weapon_misread`); a teammate's callout does not tell it. Off: both are None (with
+    # `secondary_gun` on the rows are there anyway, because the switch head points at them) and nothing changes.
     kit_stats: bool = False
     # The armour switch (needs `combat`): each bot wears an armour class (none, light or heavy) drawn for each episode
     # from the seed. The class scales the damage the bot takes, the bot reads its own class as a one-hot
@@ -350,7 +360,7 @@ class Level1Config:
     # The second-gun switch (needs `combat`): each bot carries the secondary of its class kit
     # beside its primary, with its own magazines (`mapgen.sim.jaxbatch.JaxEngagement`), and a bot whose kit has one can
     # switch to it, which costs the holster and draw times. With `heads` on, a learner switches when its orders ask
-    # (`HeadOrders.weapon_switch`, the switch head of `mapgen.sim.level1heads`). Off: one gun per bot and nothing
+    # (`HeadOrders.switch_to`, the switch head of `mapgen.sim.level1heads`). Off: one gun per bot and nothing
     # changes. A secondary whose weapon has no damage curve or no penetration power in the theater values is refused,
     # as a round of it could not hit by hit group.
     secondary_gun: bool = False
@@ -366,6 +376,14 @@ class Level1Config:
     # With the contract on: the chance that a teammate's `kit` report is lost on the team channel
     # (`mapgen.sim.kitreport`). The draw is the one a level-2 environment of the same seed makes for the same side.
     report_drop: float = 0.0
+    # On: every life of every bot plays a kit drawn from the live theater's classes (`mapgen.sim.kit_table.plan`), with
+    # its guns, explosives and armour, in place of the fixed kit of its slot (`kit` and the drawn armour class). Both
+    # teams draw from one pool with the same supply points. It needs combat.
+    drawn_kits: bool = False
+    # The supply points of both teams in every round, as an exam fixes them. None: each round draws its own.
+    kit_budget: int | None = None
+    # The team whose bots are the server's own: each has the measured kit of a stock class. None: no team.
+    stock_team: int | None = None
     # The urgency of every task a stage of this config builds (`level1exam.group_inputs`), in [0, 1]. None: each
     # task's urgency is drawn from its own stream. Only the order reads it, so it changes nothing without the contract.
     task_urgency: float | None = None
@@ -377,7 +395,7 @@ class Level1Config:
         if not (0.0 <= self.armour_misread <= 1.0 and 0.0 <= self.weapon_misread <= 1.0):
             raise Level1EnvError("the misread chances must be from 0 to 1")
         if self.kit_stats and not self.combat:
-            raise Level1EnvError("the kit blocks need combat: without it no bot plays a gun")
+            raise Level1EnvError("the gun rows need combat: without it no bot plays a gun")
         if self.armour_classes and not self.combat:
             raise Level1EnvError("the armour classes need combat: without it no bot takes damage")
         if self.level0_state and not self.heads:
@@ -400,12 +418,31 @@ class Level1Config:
     def _check_second_gun(self) -> None:
         if self.secondary_gun and not self.combat:
             raise Level1EnvError("the second gun needs combat")
+        if self.drawn_kits and not self.combat:
+            raise Level1EnvError("the drawn kits need combat: without it no bot plays a gun")
+        if not self.drawn_kits and (self.kit_budget is not None or self.stock_team is not None):
+            raise Level1EnvError("a kit budget and a stock team need the drawn kits")
+        if self.kit_budget is not None and self.kit_budget < 0:
+            raise Level1EnvError("kit_budget must be at least 0")
+        if self.stock_team not in (None, LEARNER_TEAM, OPPONENT_TEAM):
+            raise Level1EnvError(f"stock_team must be {LEARNER_TEAM} or {OPPONENT_TEAM}, not {self.stock_team}")
 
     def team_sizes(self) -> tuple[int, int]:
         """Learners and opponents as the stage plays them: one each without teammates."""
         if self.stage.features.teammates:
             return self.learners, self.opponents_count
         return 1, 1
+
+    @property
+    def sees_guns(self) -> bool:
+        """Whether the observation holds the rows of the carried guns: the network reads them, and the switch head
+        points at them."""
+        return self.kit_stats or self.switches_guns
+
+    @property
+    def switches_guns(self) -> bool:
+        """Whether a bot can carry more than one gun."""
+        return self.combat and (self.secondary_gun or self.drawn_kits)
 
     def critic_width(self) -> int:
         """The width of the critic's team input (`TEAM_TRUTH_COLUMNS` per player of both teams); 0 with it off."""
@@ -513,8 +550,8 @@ class HeadOrders(NamedTuple):
     pickup_slot: Any = None
     has_pickup: Any = None
     pickup_point: Any = None
-    # true: swap the primary and the secondary (`Level1Config.secondary_gun`; a bot with no secondary keeps its gun).
-    weapon_switch: Any = None
+    # The place in the bot's gun list of the gun to take (`Level1Config.secondary_gun`), -1 to keep the gun in hand.
+    switch_to: Any = None
     # true: deploy the bipod, and keep it down (`mapgen.sim.bipod`); false folds it. Only a bot with a bipod weapon
     # at a surface of the right height deploys.
     bipod: Any = None
@@ -545,7 +582,7 @@ def no_orders(players: int) -> HeadOrders:
         jnp.full(players, -1, jnp.int32),
         jnp.zeros(players, jnp.bool_),
         jnp.zeros(players, jnp.bool_),
-        weapon_switch=jnp.zeros(players, jnp.bool_),
+        switch_to=jnp.full(players, -1, jnp.int32),
         bipod=jnp.zeros(players, jnp.bool_),
         fire_mode=jnp.full(players, FIRE_WEAPON, jnp.int32),
     )
@@ -673,7 +710,6 @@ class Observation(NamedTuple):
     cache_stands: Any = None
     magazine_capacity: Any = None
     area_offset: Any = None
-    has_secondary: Any = None
     # With `Level1Config.heads` and `contract` (else None): see `OwnState`.
     gun_modes: Any = None
     has_bipod: Any = None
@@ -766,12 +802,16 @@ class Observation(NamedTuple):
     own_protected: Any = None
     # R x L, 0 to 100: how suppressed the learner is, which blurs its view; None when no hook plays suppression.
     own_suppression: Any = None
-    # With `Level1Config.kit_stats` (else None): R x L x `weapon_stats.KIT_WIDTH`, each learner's own kit block, and
-    # R x L x E x `weapon_stats.KIT_WIDTH`, the kit block of each enemy slot (the order of `enemy_position`): the
-    # enemy's kit once the learner itself has seen that enemy, else `weapon_stats.unknown_kit` (all 0, not known).
-    # Never a weapon name or index.
-    own_kit: Any = None
-    enemy_kit: Any = None
+    # With `Level1Config.sees_guns` (else None): `gun_rows` is R x L x `level1guns.ROWS` x `level1guns.FIELDS`, one row
+    # for each gun that the learner carries, `gun_mask` is R x L x rows (true for a real row) and `gun_place` the place
+    # in the bot's gun list that each row shows, for the host (`mapgen.sim.level1heads.orders_from_choices`). The rows
+    # have no order that means anything. With `Level1Config.kit_stats` (else None): `enemy_gun` is R x L x E x
+    # `level1guns.ENEMY_FIELDS`, the gun last seen in the hand of each enemy slot (the order of `enemy_position`), all 0
+    # until the learner itself has seen that enemy.
+    gun_rows: Any = None
+    gun_mask: Any = None
+    gun_place: Any = None
+    enemy_gun: Any = None
     # With `Level1Config.armour_classes` (else None): R x L x `ARMOUR_CLASSES`, each learner's own armour class as a
     # one-hot, and R x L x E x `ARMOUR_CLASSES`, the class of each enemy slot once the learner itself has seen that
     # enemy (all 0 for an enemy not seen: no class is known).
@@ -854,12 +894,10 @@ class OwnState(NamedTuple):
     health_age: Any
     # With `Level1Config.heads` (else None): what the masks of the heads need. `explosives_held` is R x L x
     # len(`explosive_use.KINDS`), `magazine_capacity` R x L (the rounds a full gun holds), `area_offset` R x L x 3
-    # (the bot's position minus the centre of its own area, the origin of the `rel_*` area columns). With `heads` and
-    # `Level1Config.secondary_gun` (else None): `has_secondary` R x L, the bot carries a second gun it can switch to.
+    # (the bot's position minus the centre of its own area, the origin of the `rel_*` area columns).
     explosives_held: Any = None
     magazine_capacity: Any = None
     area_offset: Any = None
-    has_secondary: Any = None
     # With `Level1Config.heads` and `contract` (else None), of the gun in hand: `gun_modes` R x L x
     # len(`level1heads.ORDERED_FIRE_MODES`), whether an order can ask for that fire mode, `has_bipod` R x L, whether it
     # has a bipod that an order can put down, and `own_bipod_down` R x L, whether the bipod is down.
@@ -867,7 +905,9 @@ class OwnState(NamedTuple):
     has_bipod: Any = None
     own_bipod_down: Any = None
     own_lights: Any = None  # R x L x `weaponlights.OWN_FIELDS`: the bot's light, laser and goggles, and the light here
-    own_kit: Any = None  # with `Level1Config.kit_stats`, else None
+    gun_rows: Any = None  # with `Level1Config.sees_guns`, else None
+    gun_mask: Any = None
+    gun_place: Any = None
     own_armour: Any = None  # with `Level1Config.armour_classes`, else None
     own_protected: Any = None
     own_suppression: Any = None
@@ -956,7 +996,7 @@ class Memory(NamedTuple):
     enemy_event_ago: Any
     enemy_event_known: Any
     enemy_shot_count: Any
-    enemy_kit: Any = None  # with `Level1Config.kit_stats`, else None: the kits of the enemies it saw itself
+    enemy_gun: Any = None  # with `Level1Config.kit_stats`, else None: the guns of the enemies it saw itself
     enemy_armour: Any = None  # with `Level1Config.armour_classes`, else None: the classes of the enemies it saw
     # With `Level1Config.contract` (else None): the item slots of `Observation` (all but `item_in_sight`).
     item_known: Any = None
@@ -1102,7 +1142,6 @@ def observe(knowledge: Knowledge) -> Observation:
         explosives_held=own.explosives_held,
         magazine_capacity=own.magazine_capacity,
         area_offset=own.area_offset,
-        has_secondary=own.has_secondary,
         gun_modes=own.gun_modes,
         has_bipod=own.has_bipod,
         own_bipod_down=own.own_bipod_down,
@@ -1142,8 +1181,10 @@ def observe(knowledge: Knowledge) -> Observation:
         grenade_heard_bearing=seen.grenade_heard_bearing,
         grenade_heard_distance=seen.grenade_heard_distance,
         grenade_heard_known=seen.grenade_heard_known,
-        own_kit=own.own_kit,
-        enemy_kit=memory.enemy_kit,
+        gun_rows=own.gun_rows,
+        gun_mask=own.gun_mask,
+        gun_place=own.gun_place,
+        enemy_gun=memory.enemy_gun,
         own_armour=own.own_armour,
         own_protected=own.own_protected,
         own_suppression=own.own_suppression,
@@ -1260,7 +1301,7 @@ def _with_orders(intents: IntentArrays, o: HeadOrders) -> IntentArrays:
         reload=pick(o.reload, intents.reload),
         throw_kind=pick_throw(o.throw_kind, intents.throw_kind),
         throw_area=pick_throw(o.throw_area, intents.throw_area),
-        weapon_switch=None if o.weapon_switch is None else o.active & o.weapon_switch,
+        switch_to=None if o.switch_to is None else jnp.where(o.active, o.switch_to, -1),
         bipod=intents.bipod if o.bipod is None else o.active & o.bipod,
         fire_mode=intents.fire_mode
         if o.fire_mode is None
@@ -1311,7 +1352,7 @@ def _learners(
         held = intents._replace(
             move_to=jnp.full_like(intents.move_to, -1),
             reload=jnp.zeros_like(intents.reload),
-            weapon_switch=None if intents.weapon_switch is None else jnp.zeros_like(intents.weapon_switch),
+            switch_to=None if intents.switch_to is None else jnp.full_like(intents.switch_to, -1),
             throw_kind=jnp.full_like(intents.throw_kind, -1),
             throw_area=jnp.full_like(intents.throw_area, -1),
         )
@@ -1450,7 +1491,19 @@ class Level1Env:
         # bot under the scripted level 0 along the walk its policy chose.
         weapons = attacker_weapons(len(agents))
         self._weapons = weapons
-        seconds = [secondary_of(w) for w in weapons] if config.secondary_gun else None
+        # The kits of every life, dealt by the seed alone, so two exams of one seed play the same ones.
+        self.kits: KitTable | None = None
+        if config.drawn_kits:
+            self.kits = kit_table.plan(
+                Pool.live(),
+                seed,
+                config.rounds,
+                [int(a.team == OPPONENT_TEAM) for a in agents],
+                budget=config.kit_budget,
+                stock_sides=[i for i, team in enumerate((LEARNER_TEAM, OPPONENT_TEAM)) if team == config.stock_team],
+            )
+            self._kit_armour = kit_table.armour_classes(self.kits)
+        seconds = [secondary_of(w) for w in weapons] if config.secondary_gun and self.kits is None else None
         _check_secondary_damage(seconds)
         self._level0_hook: Level0Hook | None = None
         if level0 is not None:
@@ -1467,7 +1520,12 @@ class Level1Env:
                 switches=level0.switches,
                 slides=features.slide,
                 pickups=config.contract,
-                gun_catalogue=[*weapons, *(w for w in seconds or () if w is not None)],
+                gun_catalogue=self.kits.names
+                if self.kits is not None
+                else [
+                    *(DrawnGun(w, grips_of(w)) if grips_of(w) else w for w in weapons),
+                    *(w for w in seconds or () if w is not None),
+                ],
             )
             hooks: list[Any] = [self._level0_hook]
         else:
@@ -1484,6 +1542,10 @@ class Level1Env:
                 )
             ]
             hooks = cast("list[Any]", hooks)
+        if self.kits is not None:
+            # The explosives and the engagement read the kit of the life that begins in this tick, so it comes before
+            # them. Level 0's hook stays the first one.
+            hooks.append(JaxKits(self.kits))
         self._explosives: JaxExplosives | None = None
         # Only a round with a weapon cache has it.
         self._resupply: JaxResupply | None = None
@@ -1496,10 +1558,15 @@ class Level1Env:
             if self.explosives.fire and config.scripted_fire:
                 kit.setdefault("fire", 1)
                 kit.setdefault("incendiary", 1)
+                opponents = range(self.learners, len(agents))
                 fire_commands = [
-                    ExplosiveCommand(r, ticks(seconds), self.learners, name, NEAREST_ENEMY)
-                    for r in range(config.rounds)
+                    ExplosiveCommand(r, ticks(seconds), thrower, name, NEAREST_ENEMY)
                     for seconds, name in SCRIPTED_FIRE
+                    for r, thrower in enumerate(
+                        [self.learners] * config.rounds
+                        if self.kits is None
+                        else kit_table.holders(self.kits, name, opponents)
+                    )
                 ]
             self._explosives = JaxExplosives(
                 explosive_tables,
@@ -1523,27 +1590,33 @@ class Level1Env:
             if cache_round:
                 self._resupply = JaxResupply(when_missing=True)
                 hooks.append(self._resupply)
-        # Both sides carry the security kits' guns, so they wear the security vest.
+        plays_guns, drawn = config.combat, self.kits is not None
+        # Both sides carry the security kits' guns, so they wear the security vest. A drawn kit has the vest it bought.
         vests = [SECURITY_VEST] * len(weapons)
-        guns = kit_guns(weapons, vests=vests) if config.combat else None
+        guns = kit_guns(weapons, vests=vests) if plays_guns and not drawn else None
         # The stage tables turn drops on for the respawn stage; only the contract plays them.
         drops = features.drops and config.contract
-        if drops and guns is None:
+        if drops and not plays_guns:
             raise Level1EnvError("a stage with drops on needs combat: a dropped item is a gun of the catalogue")
-        # The kit values are read once for the whole env, not once per weapon.
-        kit_doc = kit_values.load() if config.kit_stats and guns is not None else None
-        self._kits = (
-            weapon_stats.played_kit_vectors(
-                weapon_stats.load(),
-                weapons,
-                guns,
-                bullet_damage=True,
-                secondaries=[secondary_of(w, kit_doc) for w in weapons],
-            )
-            if config.kit_stats and guns is not None
-            else None
+        # The weapon and the played stats of each row of the gun catalogue.
+        self._gun_weapons = [*weapons, *(w for w in seconds or () if w is not None)]
+        self._gun_stats: np.ndarray[Any, Any] | None = None
+        if self.kits is not None:
+            self._gun_weapons = [gun.weapon for gun in self.kits.names]
+            self._gun_stats = kit_table.gun_stats(self.kits)
+        elif config.sees_guns:
+            assert guns is not None
+            others = [g for g in secondary_guns(weapons) if g is not None] if config.secondary_gun else []
+            self._gun_stats = level1guns.vectors(self._gun_weapons, [*guns, *others])
+        self._gun_order = level1guns.row_order(seed, config.rounds, len(agents))
+        self._glances = EnemyGlances(
+            config.rounds,
+            len(agents),
+            self._gun_weapons,
+            seed,
+            armour=config.armour_misread,
+            weapon=config.weapon_misread,
         )
-        self._glances = EnemyGlances(config.rounds, weapons, seed, config.armour_misread, config.weapon_misread)
         # R x A: the armour class (an index into `ARMOUR_CLASSES`) each agent wears in each episode.
         self.armour_class: np.ndarray[Any, Any] | None = (
             np.random.default_rng(np.random.SeedSequence([seed, 6])).integers(
@@ -1552,6 +1625,7 @@ class Level1Env:
             if config.armour_classes
             else None
         )
+        self._gun_classes = np.asarray([_class_index(w) for w in self._gun_weapons], np.int64)
         reactions = [k.reaction_time for k in self.episode.knobs[: self.learners]]
         reactions += [k.reaction_time for k in self.episode.knobs[self.learners : len(agents)]]
         self._engagement = JaxEngagement(
@@ -1559,16 +1633,17 @@ class Level1Env:
             reactions=reactions,
             guns=guns,
             held_weapons=weapons,
-            secondaries=secondary_guns(weapons, vests) if config.secondary_gun else None,
+            secondaries=secondary_guns(weapons, vests) if seconds is not None else None,
             health_noise=config.health_noise,
-            bullet_weapons=weapons if config.combat else None,
+            bullet_weapons=weapons if guns is not None else None,
             secondary_weapons=seconds,
             team_kill_credit=config.combat,
             count_rounds=level0 is not None,
             drops=drops,
             # The respawn stage makes every area a spawn zone, only to say where the bots may appear.
             spawn_drops=features.respawns,
-            armour_rounds=None if self.armour_class is None else np.asarray(ARMOUR_FACTORS)[self.armour_class],
+            armour_rounds=None if self.armour_class is None or drawn else np.asarray(ARMOUR_FACTORS)[self.armour_class],
+            kit_table=self.kits,
         )
         hooks.append(self._engagement)
         self._areas = area_features(self.sim_map) if config.area_rows > 0 else None
@@ -1754,7 +1829,9 @@ class Level1Env:
                 off = jnp.zeros(players, jnp.bool_)
                 hold = jnp.full(players, PEEK_HOLD, jnp.float32)
                 mode = jnp.full(players, FIRE_WEAPON, jnp.int32)
-                order = order._replace(weapon_switch=off, bipod=off, primitive_hold=hold, fire_mode=mode)
+                order = order._replace(
+                    switch_to=jnp.full(players, -1, jnp.int32), bipod=off, primitive_hold=hold, fire_mode=mode
+                )
             return LearnerState(GoalState(*action), skill_state(players, agents, ROUTE_WIDTH), order)
 
         def goal_init(players: int) -> LearnerState:
@@ -1869,8 +1946,6 @@ class Level1Env:
                 "magazine_capacity": to_device(self.magazine_capacity(team)),
                 "area_offset": self._area_offset(rows, position),
             }
-            if self.config.secondary_gun:
-                heads["has_secondary"] = to_device(self.has_secondary(team))
             if self.config.contract:
                 heads.update(self.gun_choices(team))
         mapped: dict[str, Any] = {}
@@ -1909,7 +1984,7 @@ class Level1Env:
                 ),
                 **self._health_reading(players, alive),
                 **heads,
-                **self._own_kit(players, rounds),
+                **self._own_guns(players),
                 **self._own_armour(players),
                 own_protected=jnp.asarray(
                     np.asarray(batch.state.get("protected", np.zeros_like(batch.alive)))[:, players]
@@ -1941,7 +2016,7 @@ class Level1Env:
                 enemy_uncertainty=remembered.get("enemy_uncertainty"),
                 area_features=rows["area_features"],
                 **self._event_reading(team, remembered["order"]),
-                **self._enemy_kit(remembered),
+                **self._enemy_gun(remembered),
                 **self._enemy_armour(remembered),
                 **items,
             ),
@@ -2021,14 +2096,17 @@ class Level1Env:
         counts = np.zeros((self.config.rounds, len(self._weapons), len(EXPLOSIVE_KINDS)), np.int32)
         if "explosive_count" in state:
             counts = np.asarray(state["explosive_count"]).astype(np.int32)
+        worn = self.worn_armour()
+        armour = np.full(len(self._weapons), ARMOUR_CLASSES.index("none")) if worn is None else worn
+        guns = np.asarray([_class_index(w) for w in self._weapons], np.int64)
+        if self.kits is not None:
+            # The first gun of the list: a switch of guns changes no kit.
+            first = level1guns.first_gun(self._gun_state())
+            guns = np.where(first < 0, -1, self._gun_classes[np.maximum(first, 0)])
         for team, reports in self._kit_reports.items():
             p = self._team_players(team)
-            stats = kit_stats(
-                counts[:, p],
-                [ENGAGEMENT_CLASSES.index(ENGAGEMENT_CLASS[self._weapons[i]]) for i in p],
-                [ARMOUR_CLASSES.index("none")] * len(p) if self.armour_class is None else self.armour_class[:, p],
-                np.asarray(state["night_vision_gear"])[:, p],
-            )
+            goggles = np.asarray(state["night_vision_gear"])[:, p]
+            stats = kit_stats(counts[:, p], guns[..., p], armour[..., p], goggles)
             reports.send(self.time, stats, spawned[:, p], resupplied[:, p], self.config.report_drop)
 
     def _told_orders(self, team: int) -> list[list[HeldOrder | None]] | None:
@@ -2108,7 +2186,7 @@ class Level1Env:
         team = np.asarray(self.batch.team)
         sees = self._sighted(np.asarray(memory["last_tick"]), team, tick)
         enemy_now = (np.asarray(memory["last_tick"]) == tick) & (team[:, None] != team[None, :])[None]
-        self._glances.watch(tick, enemy_now, np.asarray(state["positions"]))
+        self._glances.watch(tick, enemy_now, np.asarray(state["positions"]), self._guns_in_hand())
         # A sighting keeps the draws of the tick it began on for as long as it lasts.
         call = _call_draws(self.seed, tick, sees.shape)
         if self._history:
@@ -2965,38 +3043,64 @@ class Level1Env:
         goggles = np.asarray(state["night_vision_order"]) & np.asarray(state["night_vision_gear"])
         return weaponlights.dark_share(level, dark.full_light, shows, goggles[:, players], np)
 
-    def _own_kit(self, players: np.ndarray[Any, Any], rounds: int) -> dict[str, Any]:
-        """R x L x `weapon_stats.KIT_WIDTH`: the kit block of each of `players`; nothing without `kit_stats`."""
-        if self._kits is None:
-            return {}
-        kits = self._kits[players]
-        return {"own_kit": to_device(np.broadcast_to(kits[None], (rounds, *kits.shape)))}
+    def _gun_state(self) -> Mapping[str, Any]:
+        """The guns of every agent in the engagement's state."""
+        state: Mapping[str, Any] = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
+        return state
 
-    def _enemy_kit(self, remembered: Mapping[str, Any]) -> dict[str, Any]:
-        """R x L x E x `weapon_stats.KIT_WIDTH`: the kit block read off each enemy slot, known only for an enemy the
-        player itself saw (a teammate's callout gives a place, not a kit); nothing without `kit_stats`."""
-        if self._kits is None:
+    def _guns_in_hand(self) -> np.ndarray[Any, Any]:
+        """R x A: the row of the gun catalogue that each agent holds, from its kit, a switch or a pickup."""
+        if self.config.combat:
+            return np.asarray(self._gun_state()["gun_kit"])
+        shape = np.shape(self.batch.state["alive"])
+        return np.broadcast_to(np.arange(shape[1]), shape)
+
+    def worn_armour(self) -> np.ndarray[Any, Any] | None:
+        """R x A: the armour class each agent wears in its life now; None when no armour is played."""
+        if self.kits is None:
+            return self.armour_class
+        return np.asarray(self._kit_armour[np.asarray(self.batch.state["kit_row"])])
+
+    def _own_guns(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """The gun rows of each of `players` (`mapgen.sim.level1guns`); nothing without `Level1Config.sees_guns`."""
+        if self._gun_stats is None:
+            return {}
+        place = level1guns.places(self._gun_order, np.asarray(self.batch.state["respawns"]))
+        rows, mask = level1guns.gun_rows(self._gun_state(), self._engagement._guns, self._gun_stats, place)
+        return {
+            "gun_rows": to_device(rows[:, players]),
+            "gun_mask": to_device(mask[:, players]),
+            "gun_place": to_device(place[:, players]),
+        }
+
+    def _enemy_gun(self, remembered: Mapping[str, Any]) -> dict[str, Any]:
+        """R x L x E x `level1guns.ENEMY_FIELDS`: the gun read off each enemy slot when the player last saw it,
+        known only for an enemy the player itself saw (a teammate's callout gives a place, not a gun); nothing
+        without `kit_stats`."""
+        if self._gun_stats is None or not self.config.kit_stats:
             return {}
         order, seen = np.asarray(remembered["order"]), np.asarray(remembered["own_seen"])
         enemies = np.asarray(remembered["enemies"])[order]
-        kits = self._glances.kits(self._kits, remembered["players"], enemies)
-        blocks = np.where(seen[..., None], kits, weapon_stats.unknown_kit())
-        return {"enemy_kit": to_device(blocks.astype(np.float32))}
+        stats = self._glances.guns(self._gun_stats, remembered["players"], enemies)
+        known = np.concatenate([stats, np.ones((*seen.shape, 1))], axis=-1)
+        return {"enemy_gun": to_device(np.where(seen[..., None], known, 0.0).astype(np.float32))}
 
     def _own_armour(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
         """R x L x `ARMOUR_CLASSES`: the one-hot class each of `players` wears; nothing without `armour_classes`."""
-        if self.armour_class is None:
+        worn = self.worn_armour()
+        if worn is None or not self.config.armour_classes:
             return {}
-        return {"own_armour": to_device(np.eye(len(ARMOUR_CLASSES), dtype=np.float32)[self.armour_class[:, players]])}
+        return {"own_armour": to_device(np.eye(len(ARMOUR_CLASSES), dtype=np.float32)[worn[:, players]])}
 
     def _enemy_armour(self, remembered: Mapping[str, Any]) -> dict[str, Any]:
         """R x L x E x `ARMOUR_CLASSES`: the one-hot class read off each enemy slot, set only for an enemy the player
         itself saw; nothing without `armour_classes`."""
-        if self.armour_class is None:
+        worn = self.worn_armour()
+        if worn is None or not self.config.armour_classes:
             return {}
         order, seen = np.asarray(remembered["order"]), np.asarray(remembered["own_seen"])
         enemies = np.asarray(remembered["enemies"])[order]
-        classes = self._glances.armour(self.armour_class, remembered["players"], enemies)
+        classes = self._glances.armour(worn, remembered["players"], enemies)
         hot = np.eye(len(ARMOUR_CLASSES), dtype=np.float32)[classes] * seen[..., None]
         return {"enemy_armour": to_device(hot)}
 
@@ -3407,18 +3511,16 @@ class Level1Env:
         return self._known_items[team]
 
     def _item_catalogue(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
-        """The class row (engagement class, then the kit block or zeros without kit stats) and the magazine of each
-        gun of the engagement's catalogue, which is one gun per agent; empty without guns."""
+        """The class row (engagement class, then the played stats or zeros without them) and the magazine of each gun of
+        the engagement's catalogue; empty without guns."""
         tables = self._engagement._guns
         if tables is None:
             return np.zeros((0, CLASS_WIDTH), np.float32), np.zeros(0, np.int32)
-        count = len(self._weapons)
-        rows = np.zeros((count, CLASS_WIDTH), np.float32)
-        for i, weapon in enumerate(self._weapons):
-            rows[i, ENGAGEMENT_CLASSES.index(ENGAGEMENT_CLASS[weapon])] = 1.0
-        if self._kits is not None:
-            rows[:, len(ENGAGEMENT_CLASSES) :] = self._kits[:count]
-        return rows, np.asarray(tables.magazine, np.int32)[:count]
+        rows = np.zeros((len(self._gun_weapons), CLASS_WIDTH), np.float32)
+        rows[:, : len(ENGAGEMENT_CLASSES)] = self._gun_classes[:, None] == np.arange(len(ENGAGEMENT_CLASSES))
+        if self._gun_stats is not None:
+            rows[:, len(ENGAGEMENT_CLASSES) :] = self._gun_stats
+        return rows, np.asarray(tables.magazine, np.int32)[: len(rows)]
 
     def _world_items(self) -> dict[str, np.ndarray[Any, Any]]:
         """The engagement's item state (`mapgen.sim.jaxdrops.initial_items`), R rows, on the host."""
@@ -3567,15 +3669,6 @@ class Level1Env:
         rows, columns = np.nonzero(world["released"])
         thrown[rows, world["thrower"][rows, columns]] = True
         self._voice.speak(GRENADE, thrown, tick=tick, positions=positions, alive=alive)
-
-    def has_secondary(self, team: int = LEARNER_TEAM) -> np.ndarray[Any, Any]:
-        """R x L: whether each player of `team` carries a second gun to switch to (all false without
-        `Level1Config.secondary_gun`)."""
-        players = self._team_players(team)
-        if not self.config.secondary_gun:
-            return np.zeros((self.config.rounds, len(players)), bool)
-        gun = self.batch.hook_state[self.batch.hooks.index(self._engagement)]
-        return (np.asarray(gun["gun_list_kit"])[:, players] >= 0).sum(axis=-1) > 1
 
     def gun_choices(self, team: int = LEARNER_TEAM) -> dict[str, Any]:
         """The `gun_modes`, `has_bipod`, `own_bipod_down` and `own_lights` of `OwnState` for the players of `team`. Only

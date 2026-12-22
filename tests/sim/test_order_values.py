@@ -20,7 +20,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import level0hook, level0orderinput, level1env, level1heads
+from mapgen.sim import level0hook, level0orderinput, level1env, level1guns, level1heads
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.explosive_use import KINDS
 from mapgen.sim.grenadeenv import GRENADES, Episode
@@ -42,8 +42,8 @@ HEADS, TRAINING = "level 1 only", "level 0 only"
 SPRINT: Final = 3  # as `level0orderinput.speed_class` counts
 # (field, value, the side that has it): the issue that settles it.
 ONE_SIDED: Final[dict[tuple[str, Any, str], str]] = {
-    # The network's features do not hold it: level 0 passes the swap on to the gun.
-    ("weapon_switch", True, HEADS): "#3932",
+    # The network's features do not hold it: level 0 passes the switch on to the gun.
+    ("switch_to", True, HEADS): "#3932",
     # Open: no level-0 stage practises an ordered launcher round yet. It is a shot, not a throw of the grenade stage.
     ("throw_kind", KINDS.index("launcher"), HEADS): "#50",
     # No head orders a crawl.
@@ -88,8 +88,9 @@ def _values(orders: Order) -> Values:
         "fire_mode": set(column("fire_mode", FIRE_WEAPON).tolist()),
         **{
             name: {bool(v) for v in column(name, False)}
-            for name in ("crouch", "fire", "reload", "slide", "has_pickup", "weapon_switch", "prone", "bipod")
+            for name in ("crouch", "fire", "reload", "slide", "has_pickup", "prone", "bipod")
         },
+        "switch_to": {bool(place >= 0) for place in column("switch_to", -1)},
     }
 
 
@@ -122,7 +123,9 @@ def _open_observation() -> Any:
         stamina=np.ones(one, np.float32),
         round_in_play=None,
         in_weapon_lower_zone=None,
-        has_secondary=np.ones(one, np.bool_),
+        gun_rows=np.zeros((*one, level1guns.ROWS, len(level1guns.FIELDS)), np.float32),
+        gun_mask=np.ones((*one, level1guns.ROWS), np.bool_),
+        gun_place=np.arange(level1guns.ROWS)[None, None],
         item_known=np.ones((*one, items), np.bool_),
         item_not_found=None,
         item_position=np.zeros((*one, items, 3), np.float32),

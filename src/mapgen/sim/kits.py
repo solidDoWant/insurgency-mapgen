@@ -101,6 +101,23 @@ def secondary_of(weapon: str, doc: Mapping[str, object] | None = None) -> str | 
     return None
 
 
+def grips_of(weapon: str, doc: Mapping[str, object] | None = None) -> tuple[str, ...]:
+    """The upgrades that change the kick of `weapon` in the buy order of the class kit that carries it as its primary:
+    the first such class by template name, as in `secondary_of`."""
+    from mapgen.sim import weapon_stats  # noqa: PLC0415
+
+    doc = kit_values.load() if doc is None else doc
+    classes = doc["classes"]
+    assert isinstance(classes, Mapping)
+    upgrades = weapon_stats.load()["upgrades"]
+    kick = (weapon_stats.VERTICAL_KICK_KEY, weapon_stats.LATERAL_KICK_KEY)
+    for name in sorted(classes):
+        if classes[name]["primary"] == weapon:
+            bought = [str(e["name"]) for e in classes[name]["buy_order"] if e["kind"] == "weapon_upgrade"]
+            return tuple(n for n in bought if any(upgrades.get(n, {}).get("values", {}).get(k, 1) != 1 for k in kick))
+    return ()
+
+
 def attacker_weapons(count: int) -> list[str]:
     """The weapons of `count` attackers, slot by slot."""
     return [ATTACKER_KITS[i % len(ATTACKER_KITS)] for i in range(count)]

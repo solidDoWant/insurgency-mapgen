@@ -2,8 +2,8 @@
 
 Each head is a categorical choice (`HEAD_SIZES`). A mask removes only the choices that are impossible, never the poor
 ones: an empty enemy slot, an aim that has no point for a primitive, a reload of a full gun or with no magazine to load,
-a throw the bot cannot make, a weapon switch of a bot with no second gun, a fire mode its gun does not have and a bipod
-order without a bipod. `head_masks` builds the masks of the heads
+a throw the bot cannot make, a switch to an empty gun row or to the gun in hand, a fire mode its gun does not have and a
+bipod order without a bipod. `head_masks` builds the masks of the heads
 that depend only on the observation. Some masks depend on a head chosen before: the primitive on the aim
 (`primitive_mask`), the hold on the primitive (`hold_mask`) and fire on the speed (`fire_mask`). A sampler therefore
 draws the heads in `CHOICE_ORDER` (`choose`, and `heads_terms` for the loss). A mask names a lasting cause only: a round
@@ -26,6 +26,8 @@ import jax.numpy as jnp
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.jaxmotor import FIRE_BURST, FIRE_SEMI, FIRE_WEAPON, NO_PRIMITIVE, PEEK, PIE_CORNER
 from mapgen.sim.level1env import SCRIPTED_URGENCY, URGENCIES, HeadOrders, Observation
+from mapgen.sim.level1guns import FIELDS as GUN_FIELDS
+from mapgen.sim.level1guns import ROWS as GUN_ROWS
 from mapgen.sim.level1items import POSITION_SCALE
 from mapgen.sim.level1items import SLOTS as ITEM_SLOTS
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED, WALK_SPEED
@@ -79,8 +81,9 @@ HEAD_SIZES: Final = {
     "urgency": len(URGENCIES),
     # none, then one of the known-item slots (`mapgen.sim.level1items`); only with `Level1Config.contract`
     "pickup": 1 + ITEM_SLOTS,
-    # keep the gun in hand, or swap the primary and the secondary; only with `Level1Config.secondary_gun`
-    "switch": 2,
+    # keep the gun in hand, or take the gun of one of the rows (`Observation.gun_rows`); only with
+    # `Level1Config.secondary_gun`
+    "switch": 1 + GUN_ROWS,
     # one of `ORDERED_FIRE_MODES`; only with `Level1Config.contract`
     "fire_mode": len(ORDERED_FIRE_MODES),
     # fold the bipod, or put it down and keep it down; only with `Level1Config.contract`
@@ -90,6 +93,7 @@ HEAD_SIZES: Final = {
     "siderail": 2,
     "night_vision": 2,
 }
+IN_HAND: Final = GUN_FIELDS.index("in_hand")
 PICKUP_NONE: Final = 0  # the index of "none" in the pickup head; slot k is choice 1 + k
 # Whether a pickup order can take an item. No level presses use yet, so an ordered bot walks to the item and gets
 # nothing; until one does, the head may only choose "none", or a policy would learn that pickups are worth nothing.
@@ -254,11 +258,28 @@ def _pickup_head_mask(obs: Observation, shape: tuple[int, ...]) -> Any:
     return pickup_mask(obs.item_known, obs.item_not_found)
 
 
-def switch_mask(has_secondary: Any) -> Any:
-    """R x L x 2: the switch head's choices, keep then switch, with the switch removed for a bot with no second gun
-    (`has_secondary` false)."""
-    keep = jnp.ones(jnp.shape(has_secondary), jnp.bool_)
-    return jnp.stack([keep, jnp.asarray(has_secondary, jnp.bool_)], axis=-1)
+def switch_mask(obs: Observation, shape: tuple[int, ...]) -> Any:
+    """R x L x (1 + gun rows): the switch head's choices, "keep" then each gun row, with the empty rows and the gun in
+    hand removed; only "keep" with no gun rows in the observation."""
+    if obs.gun_rows is None:
+        return jnp.broadcast_to(jnp.arange(HEAD_SIZES["switch"]) == 0, (*shape, HEAD_SIZES["switch"]))
+    in_hand = jnp.asarray(obs.gun_rows)[..., IN_HAND] > 0.5
+    return jnp.concatenate([jnp.ones((*shape, 1), jnp.bool_), jnp.asarray(obs.gun_mask, jnp.bool_) & ~in_hand], axis=-1)
+
+
+def _switch_place(obs: Observation, choice: Any, shape: tuple[int, ...]) -> Any:
+    """R x L: the place in the gun list of the row that the switch head chose, -1 for "keep"."""
+    if choice is None or obs.gun_place is None:
+        return jnp.full(shape, -1, jnp.int32)
+    row = jnp.asarray(choice, jnp.int32) - 1
+    place = jnp.take_along_axis(jnp.asarray(obs.gun_place), jnp.maximum(row, 0)[..., None], axis=-1)[..., 0]
+    return jnp.where(row >= 0, place, -1).astype(jnp.int32)
+
+
+def _has_mask(has: Any) -> Any:
+    """R x L x 2: "no" is always possible, "yes" only where the bot has what it needs (`has`, R x L)."""
+    has = jnp.asarray(has, jnp.bool_)
+    return jnp.stack([jnp.ones(has.shape, jnp.bool_), has], axis=-1)
 
 
 def _gun_masks(obs: Observation, shape: tuple[int, ...]) -> dict[str, Any]:
@@ -270,10 +291,10 @@ def _gun_masks(obs: Observation, shape: tuple[int, ...]) -> dict[str, Any]:
     lights = None if obs.own_lights is None else jnp.asarray(obs.own_lights) > 0.0  # `weaponlights.OWN_FIELDS`
     return {
         "fire_mode": first if obs.gun_modes is None else jnp.asarray(obs.gun_modes, jnp.bool_),
-        # The same shape as the switch's: a choice that needs something the bot may not have.
-        "bipod": switch_mask(none if obs.has_bipod is None else obs.has_bipod),
-        "siderail": switch_mask(none if lights is None else lights[..., 0] | lights[..., 1]),
-        "night_vision": switch_mask(none if lights is None else lights[..., 3]),
+        # A choice that needs something the bot may not have.
+        "bipod": _has_mask(none if obs.has_bipod is None else obs.has_bipod),
+        "siderail": _has_mask(none if lights is None else lights[..., 0] | lights[..., 1]),
+        "night_vision": _has_mask(none if lights is None else lights[..., 3]),
     }
 
 
@@ -319,7 +340,7 @@ def head_masks(obs: Observation) -> dict[str, Any]:
         "throw": jnp.concatenate([yes, throw], axis=-1),
         "urgency": full(HEAD_SIZES["urgency"]),
         "pickup": _pickup_head_mask(obs, shape),
-        "switch": switch_mask(jnp.zeros(shape, jnp.bool_) if obs.has_secondary is None else obs.has_secondary),
+        "switch": switch_mask(obs, shape),
         **_gun_masks(obs, shape),
     }
 
@@ -445,7 +466,7 @@ def orders_from_choices(obs: Observation, choices: Choices, move_row: Any) -> He
         throw_area=jnp.where(thrown, area, -1).astype(jnp.int32),
         active=jnp.ones(aim.shape, jnp.bool_),
         throw_only=jnp.zeros(aim.shape, jnp.bool_),
-        weapon_switch=jnp.zeros(aim.shape, jnp.bool_) if choices.switch is None else jnp.asarray(choices.switch) == 1,
+        switch_to=_switch_place(obs, choices.switch, aim.shape),
         bipod=jnp.zeros(aim.shape, jnp.bool_) if choices.bipod is None else jnp.asarray(choices.bipod) == 1,
         siderail=None if choices.siderail is None else jnp.asarray(choices.siderail) == 1,
         night_vision=None if choices.night_vision is None else jnp.asarray(choices.night_vision) == 1,

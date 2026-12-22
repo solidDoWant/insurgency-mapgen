@@ -61,6 +61,7 @@ from mapgen.sim.elo import BENCHMARK_NAME, EloPool, MatchResult
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
+from mapgen.sim.kit_draw import EXAM_BUDGETS
 from mapgen.sim.level1blast import NOT_MEASURED, BlastTally
 from mapgen.sim.level1cache import attacks_cache, cache_round, cache_sites
 from mapgen.sim.level1concentration import NOT_APPLICABLE, Concentration
@@ -85,7 +86,7 @@ from mapgen.sim.sight import require_walls
 from mapgen.workerpool import worker_pool
 
 SCHEMA_NAME: Final = "level1_exam"
-SCHEMA_VERSION: Final = 9
+SCHEMA_VERSION: Final = 10
 RESULTS_NAME: Final = "level1_exam.json"
 EXAM_SEED: Final = 20261
 INITIAL_POLICY_NAME: Final = "initial_policy"
@@ -115,6 +116,12 @@ ROUTE_KEY: Final = "route_choice"
 # The report key of the utility orders (`mapgen.sim.level1utility`), present only with the contract switch on.
 UTILITY_KEY: Final = "utility_orders"
 PICKUP_KEY: Final = "repeated_pickups"
+# The report key of the games with other kits, present only with drawn kits: one cell for each budget of
+# `kit_draw.EXAM_BUDGETS` and one against the server's own bots. No pass rule reads them.
+KITS_KEY: Final = "kits"
+STOCK_KEY: Final = "stock_bots"
+# The supply points of every other game of the exam: what checkpoint gives a player.
+EXAM_BUDGET: Final = max(EXAM_BUDGETS)
 # The knob ends that are the worst and the best of the training range.
 _WORST: Final = {"reaction_time": 1, "aim_spread": 1, "tracking_lag": 1, "turn_rate": 0}
 
@@ -417,7 +424,11 @@ def _simulate(  # noqa: PLR0917
 ) -> Outcome:
     """Play the rounds of one group and return what happened, ready to be scored. With `play_seed` the starts stay
     those of `seed` and the rest of the randomness of the rounds comes from `play_seed` (`Level1Env`)."""
-    round_map, config = cache_round(sim_map, replace(config, opponents="goals"), tasks)
+    config = replace(config, opponents="goals")
+    if swapped and config.stock_team is not None:
+        # The server's kits stay with the other policy when the two change seats.
+        config = replace(config, stock_team=LEARNER_TEAM if config.stock_team == OPPONENT_TEAM else OPPONENT_TEAM)
+    round_map, config = cache_round(sim_map, config, tasks)
     env = Level1Env(
         round_map,
         config,
@@ -638,6 +649,40 @@ def play_cell(
         "kills": kills,
         "deaths": deaths,
         "exchange_ratio": kills / max(deaths, 1.0),
+    }
+
+
+def kit_cells(
+    regions: Sequence[SimMap],
+    config: Level1Config,
+    policy: PolicyFactory,
+    benchmark: PolicyFactory,
+    *,
+    settings: GameSettings,
+    games: int,
+    seed: int,
+    tables_for: TablesFor = _no_tables,
+    level0: LiveLevel0 | None = None,
+) -> dict[str, dict[str, float]]:
+    """The policy against the benchmark at mid skill, once for each exam budget (its supply points as the key), and
+    once against a side with the kits of the server's own bots (`STOCK_KEY`). The seed is the same in every cell, so
+    only the kits differ."""
+    variants = {str(points): replace(config, kit_budget=points) for points in EXAM_BUDGETS}
+    variants[STOCK_KEY] = replace(config, kit_budget=EXAM_BUDGET, stock_team=OPPONENT_TEAM)
+    return {
+        name: play_cell(
+            regions,
+            played,
+            policy,
+            benchmark,
+            skill="mid",
+            settings=settings,
+            games=games,
+            seed=seed,
+            tables_for=tables_for,
+            level0=level0,
+        )
+        for name, played in variants.items()
     }
 
 
@@ -1023,6 +1068,8 @@ def run(
     if reserved & earlier.keys():
         raise ExamError(f"earlier checkpoints cannot be named {sorted(reserved)}")
     config = config or Level1Config(stage=LEVEL1_1V1.stage, episode_seconds=DEFAULT_SECONDS)
+    if config.drawn_kits:
+        config = replace(config, kit_budget=EXAM_BUDGET)
     swept, not_swept = sweep_plan(config)
     centre = centre_settings(config.settings, swept)
     counted = {s: Counts() for s in SETTINGS_SKILLS}
@@ -1094,6 +1141,19 @@ def run(
             workers=elo_workers,
             makers=elo_makers,
         )
+        kits = None
+        if config.drawn_kits:
+            kits = kit_cells(
+                regions,
+                config,
+                policy,
+                benchmark,
+                settings=centre,
+                games=episodes,
+                seed=seed,
+                tables_for=tables_for,
+                level0=level0,
+            )
         progress = route = utility = pickups = None
         if config.contract:
             from mapgen.sim.level1progress import progress_under_fire  # noqa: PLC0415 (it imports this module)
@@ -1156,6 +1216,7 @@ def run(
         "exchange_ratio_counts": "kills",
         "elo": {k: round(v, 3) for k, v in sorted(ratings.items())},
         "inference": {"p99_ms": inference_p99_ms, "budget_ms": budget_ms},
+        **({KITS_KEY: kits} if kits is not None else {}),
         **({PROGRESS_KEY: progress} if progress is not None else {}),
         **({ROUTE_KEY: route} if route is not None else {}),
         # With the contract switch, information only: no pass rule reads it (`mapgen.sim.level1utility`).

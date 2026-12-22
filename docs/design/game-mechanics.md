@@ -3791,11 +3791,11 @@ A kit is one block of numbers (layout `KIT_LAYOUT`, width `KIT_WIDTH`):
 5. `secondary_none`: 1 when the kit has no secondary, else -1.
 6. The stat vector of the secondary weapon (`weapon_stats.vector`, the same layout as the host). Without a secondary, this part is all 0 (the none row). The simulator plays no secondary, so this part is not cut to the played columns.
 
-The layout has its own version (`KIT_LAYOUT_VERSION`), which `weapon_stats.kit_fingerprint` records. Level 1 gives each bot the secondary that the buy order of a class kit with its primary names (`kits.secondary_of`). Level 2 gives the none row.
+The layout has its own version (`KIT_LAYOUT_VERSION`), which `weapon_stats.kit_fingerprint` records. Level 2 reads this block, with the none row for the secondary. Level 1 reads one row for each carried gun instead (`mapgen.sim.level1guns`).
 
 A kit that the bot did not see is all 0, with `kit_known` at -1 (`weapon_stats.unknown_kit`). `weapon_stats.kit_vector` builds the block of a weapon from the stat table.
 
-A network reads only the columns that the simulator plays for that bot under the current configuration. Every other column is 0. Level 1 builds its blocks with `weapon_stats.played_kit_vectors` from the gun that each bot plays (`kits.kit_guns`). `weapon_stats.played_columns` lists the filled columns:
+A network reads only the columns that the simulator plays for that bot under the current configuration. Every other column is 0. Level 2 builds its blocks with `weapon_stats.played_kit_vectors`, and level 1 its rows with `weapon_stats.played_vector`, from the gun that each bot plays (`kits.kit_guns`). `weapon_stats.played_columns` lists the filled columns:
 
 - With combat on, always: `fire_cycle`, `magazine`, `spare_magazines`, `reload_empty`, `reload_tactical`, `chamber`, `drop_partial` and the three `ability_*` columns. A round-by-round gun carries loose rounds, not magazines, so its `spare_magazines` is 0.
 - With combat on, also: the damage columns without armour (`damage_chest_none_*` and `damage_head_*`), from the hit model that level 1 plays (`bullet_damage.health_lost`, TUG theater; for a shotgun, of one pellet). No bot wears armour, so the armoured columns are 0.
