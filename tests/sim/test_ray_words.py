@@ -172,6 +172,7 @@ READERS: Final[dict[str, str]] = {
     "sim/regions.py _export_one ray_visibility": HANDS_ON,
     "sim/screen.py load_sim_map with_ray_visibility": HANDS_ON,
     "sim/screen.py play_screen ray_visibility": HANDS_ON,
+    "sim/throwcache.py tables_digest ray_visibility": HANDS_ON,
     "sim/sight.py pair_sight eye_line_clear": "view",
     "sim/sight.py sees eye_line_clear": "view",
 }
