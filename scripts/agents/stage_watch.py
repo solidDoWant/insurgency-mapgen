@@ -3,11 +3,14 @@
 The scheduler calls `StageWatch.step` on every poll. The rules are in docs/dev/ci-guard.md:
 
 - A stage's time is the `stage: <name>` check of a finished master push run (`sim passed in 286s`). Only
-  passed stages count: a failed stage may have stopped early or at its hang limit.
+  passed stages count: a failed stage may have stopped early or at its hang limit. The seconds a stage waited at
+  the memory gate for the other stages (`queued <s> s` in its `::: stage-table:` line) are taken off. A stage that can wait there for long and
+  whose check does not show that line is left out: its time says how full the pod was, not how slow it is.
 - The recent time of a stage is the median of its last 5 passed times. Its baseline is the median of the
   passed times of the push runs that finished in the 7 days before, not counting those 5.
 - A stage is slow when its recent median is over 300 s, or 20% or more over its baseline (a baseline needs
-  3 runs).
+  3 runs). A simulator stage (`sim...`) runs only every 90 minutes and holds up to half an hour of tests, so
+  its limit is 1500 s: near the 1800 s at which its hang guard stops it.
 - When any stage is slow, the watcher files one open `ci-health` issue, or comments on it when one is open.
   The text names each slow stage, its last 5 times against the baseline, and the slowest tests of the
   stage's pytest `--durations` output in the newest run.
@@ -39,11 +42,13 @@ RECENT_RUNS = 5
 BASELINE_DAYS = 7
 BASELINE_MIN_RUNS = 3
 LIMIT_SECONDS = 300
+SIM_LIMIT_SECONDS = 1500
 GROWTH = 1.2
 SLOWEST_TESTS = 5
 OOM_ISSUE_TITLE = "ci: master push run killed by SidecarOOM"
 PEAK_RE = re.compile(r"^::: peak memory of (\S+): (\d+) MiB\s*$", re.MULTILINE)
 SELECTIVE_RE = re.compile(r"^::: fast-lane: selective", re.MULTILINE)
+QUEUED_RE = re.compile(r"^::: stage-table: (\S+) wall .*\bqueued (\d+) s\s*$", re.MULTILINE)
 STAGE_TIME_RE = re.compile(r"^(\S+) passed in (\d+)s$")
 DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)s (?:call|setup|teardown)\s+(\S+::\S+)", re.MULTILINE)
 
@@ -54,6 +59,15 @@ class WatchGitHub(Protocol):
     def file_or_update_issue(
         self, title: str, body: str, labels: list[str], milestone: str | None = None
     ) -> int | None: ...
+
+
+def limit_of(stage: str) -> int:
+    return SIM_LIMIT_SECONDS if stage.startswith("sim") else LIMIT_SECONDS
+
+
+def queues(stage: str) -> bool:
+    """Whether the stage waits at the memory gate on a master run; the others start at once or nearly so."""
+    return stage.startswith("sim") or stage == "perf"
 
 
 def finished_pushes(runs: list[dict]) -> list[dict]:
@@ -86,7 +100,10 @@ def stage_times(runs: list[dict]) -> dict | None:
         m = STAGE_TIME_RE.match(str(out.get("title") or ""))
         if not m or m.group(1) != name.removeprefix(STAGE_PREFIX):
             continue
-        stages[m.group(1)] = int(m.group(2))
+        queued = [int(sec) for name, sec in QUEUED_RE.findall(str(out.get("text") or "")) if name == m.group(1)]
+        if not queued and queues(m.group(1)):
+            continue
+        stages[m.group(1)] = max(0, int(m.group(2)) - (queued[-1] if queued else 0))
         if SELECTIVE_RE.search(str(out.get("text") or "")):
             selective.append(m.group(1))
         found = [[float(sec), test] for sec, test in DURATION_RE.findall(str(out.get("text") or ""))]
@@ -171,7 +188,7 @@ def slow_stages(history: list[dict], now: datetime) -> list[dict]:
         ]
         recent_median = median(recent)
         baseline = median(older) if len(older) >= BASELINE_MIN_RUNS else None
-        over_limit = recent_median > LIMIT_SECONDS
+        over_limit = recent_median > limit_of(name)
         grown = baseline is not None and recent_median >= baseline * GROWTH
         if over_limit or grown:
             out.append(
@@ -225,14 +242,16 @@ def peak_lines(grown: list[dict]) -> list[str]:
 
 def issue_body(slow: list[dict], latest: dict, grown: list[dict] | None = None) -> str:
     lines = [
-        "Master's stage times, from the `stage: <name>` checks of the finished push runs (newest first). "
+        "Master's stage times, from the `stage: <name>` checks of the finished push runs (newest first), without the time a stage waited for the others. "
         "This is a report only: nothing is blocked.",
         "",
     ]
     for s in slow:
         base = "no baseline yet" if s["baseline"] is None else f"{s['baseline']:g} s"
         why = (
-            f"over {LIMIT_SECONDS} s" if s["median"] > LIMIT_SECONDS else f"{GROWTH - 1:.0%} or more over its baseline"
+            f"over {limit_of(s['stage'])} s"
+            if s["median"] > limit_of(s["stage"])
+            else f"{GROWTH - 1:.0%} or more over its baseline"
         )
         times = ", ".join(f"{t} s" for t in s["recent"])
         lines += [
@@ -264,7 +283,8 @@ class StageWatch:
     ):
         self.gh, self.state, self.cfg, self.log, self.milestone, self.now = gh, state, cfg, log, milestone, now
         self.dry_run = dry_run
-        self.state.setdefault("runs", {})
+        self.state.pop("runs", None)  # times read before the queued seconds were taken off
+        self.state.setdefault("run_times", {})
 
     def decide(self, decision: str) -> None:
         self.log("stage_watch", decision=decision, line=decision, dry_run=self.dry_run)
@@ -272,7 +292,7 @@ class StageWatch:
     def history(self, commits: list[str]) -> list[dict]:
         """Stage times of the finished push runs of `commits` (newest first). Finished runs never change, so
         each commit is read once; unfinished and cancelled runs are read again next time."""
-        cache = self.state["runs"]
+        cache = self.state["run_times"]
         fetched = 0
         self.waiting: list[dict] = []
         self.running: list[dict] = []
