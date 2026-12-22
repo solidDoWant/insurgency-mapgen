@@ -8,12 +8,13 @@ The code that only level 1 and level 2 play in full has no number: their checkpo
 (`rule_digest`), so nobody has to remember a bump. `RULE_SOURCES` lists that code, and a test keeps the list complete.
 """
 
-import ast
 import functools
 import hashlib
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Final
+
+from mapgen.hashing import code_only
 
 # Walking, running, jumping, crouching, stairs and slopes.
 MOVEMENT_VERSION: Final = 38
@@ -227,13 +228,7 @@ def code_digest(paths: Iterable[Path]) -> str:
         if path.suffix != ".py":
             digest.update(path.name.encode() + b"\0" + path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and (
-                ast.get_docstring(node, clean=False) is not None
-            ):
-                node.body = node.body[1:]
-        digest.update(path.name.encode() + b"\0" + ast.dump(tree).encode() + b"\0")
+        digest.update(path.name.encode() + b"\0" + code_only(path.read_text(encoding="utf-8")) + b"\0")
     return digest.hexdigest()
 
 

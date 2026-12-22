@@ -315,6 +315,15 @@ def test_a_changed_constant_of_the_builder_changes_the_stamp_and_builds_a_kept_m
     assert len(built) == 2
 
 
+def test_a_changed_comment_of_the_builder_leaves_the_stamp_as_it_is() -> None:
+    def other_words(module: str) -> bytes:
+        return b"# another comment\n" + module_text(module).replace(b'"""', b'"""Other words. ', 1)
+
+    assert other_words("mapgen.sim.ground") != module_text("mapgen.sim.ground")
+    assert builder_hash(other_words) == builder_hash()
+    assert builder_hash(_other_text) != builder_hash()
+
+
 def test_an_export_of_other_code_is_refused_unless_a_measurement_allows_it(
     tmp_path: Path, corpus: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
