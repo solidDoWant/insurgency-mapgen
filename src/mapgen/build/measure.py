@@ -287,7 +287,7 @@ from mapgen.build.measure_suppression import KINDS as SUPPRESSION_KINDS
 from mapgen.build.measure_suppression import Suppression, SuppressionError
 from mapgen.stats import median
 
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 38
 STEP_NAMES = (
     "jump",
     "mantle",
