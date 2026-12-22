@@ -112,6 +112,7 @@ RULE_SOURCES: Final = {
         "motorconstants",
         "rays",
         "round_order",
+        "roundfield",
         "settings",
         "skill_params",
         "skillknobs",
