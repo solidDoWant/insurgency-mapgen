@@ -173,3 +173,14 @@ def test_the_runner_is_hit_in_each_group_at_a_run_and_a_sprint_and_in_the_leg_wh
 
 def test_a_wave_comes_from_the_call_that_the_game_makes_for_a_respawn_wave() -> None:
     assert "SDKCall(g_respawnPlayers, false, true, SECURITY_TEAM, false);" in COMBAT
+
+
+def test_the_shooter_of_each_step_is_on_the_team_that_the_step_needs() -> None:
+    team = COMBAT[COMBAT.index("int CombatMeasureTeam()") : COMBAT.index("void CombatAddTries()")]
+    protection = team.index("g_measureProtection.GetString(")
+    insurgent = team.index("return INSURGENT_TEAM;")
+    slowed = team.index("g_measureHitSlow.GetString(")
+    assert protection < insurgent < slowed < team.index("? 0 : SECURITY_TEAM;")
+    seating = (SOURCEMOD / "mapgen_seating.inc").read_text()
+    chosen = seating[seating.index("int MeasurePuppet()") :]
+    assert chosen.index("int team = CombatMeasureTeam();") < chosen.index("g_puppetTeam[i] != team")

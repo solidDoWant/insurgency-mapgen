@@ -214,13 +214,19 @@ bool CombatActing(int kind)
     return g_measureClient != 0 && g_measureState == MEASURE_ACT && g_tryKind[g_measureTry] == kind;
 }
 
-// The team that the measuring puppet must be on, 0 for either: the victim of the spawn_protection tries is a
-// Security puppet that dies, so an Insurgent one measures.
+// The team that the measuring puppet must be on, 0 for either. The victim of the spawn_protection tries is a
+// Security puppet that dies, so an Insurgent one measures. The runner of the hit_slow tries is an Insurgent
+// puppet, so a Security one measures.
 int CombatMeasureTeam()
 {
     char weapon[64];
     g_measureProtection.GetString(weapon, sizeof(weapon));
-    return weapon[0] == '\0' ? 0 : INSURGENT_TEAM;
+    if (weapon[0] != '\0')
+    {
+        return INSURGENT_TEAM;
+    }
+    g_measureHitSlow.GetString(weapon, sizeof(weapon));
+    return weapon[0] == '\0' ? 0 : SECURITY_TEAM;
 }
 
 void CombatAddTries()
