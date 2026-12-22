@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from mapgen.sim import mdl_sequences as M
+from mapgen.sim import weapon_stats
 from mapgen.sim import weapon_timings as T
-from mapgen.sim.guns import GUNS, MEASURED
+from mapgen.sim.guns import GUNS, MEASURED, PISTOLS, stat_row
 from tests.sim.mdl_builder import build_mdl, reader
 
 
@@ -120,10 +123,11 @@ def test_a_measured_cell_is_one_the_derivation_does_not_settle() -> None:
     table = T.load()
     for weapon, columns in T.MEASURED_CELLS.items():
         for column in columns:
-            measured = getattr(MEASURED[weapon], column)
+            measured = getattr({**MEASURED, **PISTOLS}[weapon], column)
             derived = table.get(weapon, {}).get(column)
             assert measured is not None, (weapon, column)
-            assert derived is None or abs(derived - measured) > T.TICK + 1e-3, (weapon, column)
+            # The class-kit pistols keep every engine-measured column, agreeing or not.
+            assert weapon in PISTOLS or derived is None or abs(derived - measured) > T.TICK + 1e-3, (weapon, column)
 
 
 def test_the_gun_table_plays_the_derived_value_except_in_a_measured_cell() -> None:
@@ -131,7 +135,7 @@ def test_the_gun_table_plays_the_derived_value_except_in_a_measured_cell() -> No
     assert GUNS["weapon_m4a1"].tactical == 2.8437
     # The acr's empty reload is a measured cell: the gun plays the measured 2.312 s, not the later fill event.
     assert GUNS["weapon_acr"].empty == 2.312
-    # A weapon the model data has no view model for keeps every measured column.
+    # The m1014's draw is a measured cell: two ticks off the model's.
     assert GUNS["weapon_m1014"].draw == 0.7655
 
 
@@ -153,3 +157,123 @@ def test_the_committed_table_is_what_the_game_models_give(corpus_dir: Path, tmp_
         assert T.main([str(corpus_dir), str(tmp_path / "views.json"), str(tmp_path / name)]) == 0
     assert (tmp_path / "one.json").read_bytes() == (tmp_path / "two.json").read_bytes()
     assert (tmp_path / "one.json").read_bytes() == T.TABLE_FILE.read_bytes()
+
+
+# The operator's read of the game's view models: weapon -> (draw, empty, rack, tactical) as the gun plays them. A
+# round-by-round weapon has no magazine reload; the m9 and makarov keep their engine-measured times.
+_PLAYED_FROM_VIEW_MODELS = {
+    "weapon_9mmsidearm": (0.4687, 1.2343, 1.2812, 1.2343),
+    "weapon_asval": (0.7187, 2.1718, 1.8125, 2.1718),
+    "weapon_at4": (0.9687, None, 3.3906, None),
+    "weapon_beretta93r": (0.7343, 3.2187, 1.6718, 2.4375),
+    "weapon_cobra": (0.4687, None, 2.5468, None),
+    "weapon_combatcommander": (0.4375, 1.5468, 1.2812, 1.7812),
+    "weapon_deagle": (0.4687, 1.9375, 1.2812, 1.9375),
+    "weapon_doi2ins_m1897": (0.7499, None, 0.7187, None),
+    "weapon_fiveseven": (0.5, 1.9687, 1.2812, 1.9375),
+    "weapon_glock17": (0.7187, 1.9375, 1.5781, 1.9375),
+    "weapon_glock18": (0.7187, 1.9375, 1.5781, 1.9375),
+    "weapon_glock33": (0.5, 1.9687, 1.2812, 1.9375),
+    "weapon_hkusp": (0.5, 1.7343, 1.875, 1.8437),
+    "weapon_law": (1.0468, None, 3.3906, None),
+    "weapon_m1014": (0.7655, None, 0.7187, None),
+    "weapon_m1911seriespistol": (0.4687, 1.2968, 1.2812, 1.2968),
+    "weapon_m45seriespistol": (0.4687, 1.2968, 1.2812, 1.2968),
+    "weapon_m79": (1.0, None, 1.6093, 3.875),
+    "weapon_m79_napalm": (1.0, None, 1.6093, 3.875),
+    "weapon_m79_smoke": (1.0, None, 1.6093, 3.875),
+    "weapon_m9": (0.4999, 1.968, 0.4843, 1.968),
+    "weapon_makarov": (0.4687, 2.14, 0.4531, 2.14),
+    "weapon_mk18_m0": (0.7187, 2.875, 2.25, 2.7031),
+    "weapon_mp443": (0.7031, 1.9375, 1.2031, 1.9375),
+    "weapon_rpg7": (1.1562, None, 4.7187, 2.7812),
+    "weapon_saiga12auto": (0.7187, 2.1718, 2.0468, 2.1718),
+    "weapon_sigp220": (0.5, 1.5, 1.3125, 1.5),
+    "weapon_sigp226": (0.4687, 1.9687, 1.2812, 1.9687),
+}
+
+
+@pytest.mark.parametrize(("weapon", "times"), sorted(_PLAYED_FROM_VIEW_MODELS.items()))
+def test_a_weapon_read_from_its_view_model_plays_those_times(weapon: str, times: tuple[float | None, ...]) -> None:
+    gun = stat_row(weapon)
+    assert (gun.draw, gun.empty, gun.rack, gun.tactical) == times
+
+
+def test_the_played_gun_of_a_view_model_weapon_takes_no_stand_in_reload() -> None:
+    doc = weapon_stats.load()
+    gun = weapon_stats.gun(doc, weapon_stats.configure(doc, "weapon_asval"))
+    assert (gun.tactical, gun.empty, gun.rack, gun.draw) == (2.1718, 2.1718, 1.8125, 0.7187)
+
+
+# Launcher -> host rifle -> (reload, draw), as read from the host's view model.
+_M4 = (2.8437, 0.7187)
+_M203_HOSTS = dict.fromkeys(("weapon_hk417", "weapon_m16a4", "weapon_m4a1", "weapon_m4a1sopmod", "weapon_scar"), _M4)
+_GP25_HOSTS = dict.fromkeys(("weapon_ak74", "weapon_akm"), (1.6562, 0.7187))
+_UNDERBARREL = {
+    "weapon_gp25_he": _GP25_HOSTS,
+    "weapon_gp25_smoke": _GP25_HOSTS,
+    "weapon_m203_he": {**_M203_HOSTS, "weapon_l85a2": (2.8437, 0.75)},
+    "weapon_m203_incid": _M203_HOSTS,
+    "weapon_m203_smoke": {**_M203_HOSTS, "weapon_l85a2": (2.8437, 0.75)},
+    "weapon_rifle_grenade": {"weapon_enfield": (4.1562, 1.4062)},
+}
+
+
+def test_the_table_holds_each_underbarrel_launcher_under_each_of_its_rifles() -> None:
+    got = {
+        launcher: {host: (row["empty"], row["draw"]) for host, row in hosts.items()}
+        for launcher, hosts in T.load_underbarrel().items()
+    }
+    assert got == _UNDERBARREL
+
+
+@pytest.mark.parametrize(
+    ("host", "upgrade", "seconds"),
+    [
+        ("weapon_akm", "underbarrel_gp25_he", 1.6562),
+        ("weapon_m4a1", "underbarrel_m203_he", 2.8437),
+        ("weapon_enfield", "underbarrel_rifle_grenade", 4.1562),
+    ],
+)
+def test_a_kit_vector_reloads_the_launcher_in_its_hosts_time(host: str, upgrade: str, seconds: float) -> None:
+    doc = weapon_stats.load()
+    block = weapon_stats.kit_vector(doc, host, [upgrade])
+    for name in ("reload_tactical", "reload_empty"):
+        scale = doc["scales"][name]
+        lo, hi = math.log1p(scale["lo"]), math.log1p(scale["hi"])
+        expected = 2 * (math.log1p(seconds) - lo) / (hi - lo) - 1
+        assert block[weapon_stats.KIT_LAYOUT.index(f"underbarrel_{name}")] == pytest.approx(expected, abs=1e-5)
+
+
+def test_the_underbarrel_times_come_from_the_launcher_set_up_activities() -> None:
+    files = {
+        "v_a.mdl": build_mdl(
+            [
+                ("rle", "ACT_VM_RELOADEMPTY", 30.0, 31, [(0.5, 46)]),
+                ("draw", "ACT_VM_DRAW", 30.0, 31, []),
+                ("glr", "ACT_VM_RELOADEMPTY_GLSETUP", 30.0, 91, [(0.5, 46)]),
+                ("gld", "ACT_VM_DRAW_GLSETUP", 30.0, 61, []),
+            ]
+        )
+    }
+    assert T.derive_underbarrel(M.load(reader(files), "v_a.mdl")) == {"empty": 1.5, "draw": 2.0}
+
+
+def test_the_hosts_of_a_launcher_join_every_upgrade_that_attaches_it() -> None:
+    upgrades: dict[str, dict[str, Any]] = {
+        "a": {"attach_weapon": "weapon_gl", "allowed_weapons": ["weapon_d"]},
+        "b": {"attach_weapon": "weapon_gl", "allowed_weapons": ["weapon_a", "weapon_b"]},
+        "c": {"attach_weapon": None, "allowed_weapons": ["weapon_c"]},
+    }
+    assert T.underbarrel_hosts(upgrades) == {"weapon_gl": ["weapon_a", "weapon_b", "weapon_d"]}
+
+
+def test_a_read_keeps_the_committed_rows_it_has_no_view_model_for(tmp_path: Path) -> None:
+    (tmp_path / "v_a.mdl").write_bytes(build_mdl([("draw", "ACT_VM_DRAW", 30.0, 31, [])]))
+    (tmp_path / "idle.mdl").write_bytes(build_mdl([("idle", "ACT_VM_IDLE", 30.0, 31, [])]))
+    (tmp_path / "views.json").write_text(json.dumps({"weapon_new": "v_a.mdl", "weapon_idle": "idle.mdl"}))
+    out = tmp_path / "out.json"
+    assert T.main([str(tmp_path), str(tmp_path / "views.json"), str(out)]) == 0
+    doc = json.loads(out.read_bytes())
+    assert doc["weapons"] == {**T.load(), "weapon_new": {"draw": 1.0, "empty": None, "rack": None, "tactical": None}}
+    assert doc["underbarrel"] == T.load_underbarrel()
