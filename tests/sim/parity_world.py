@@ -1690,13 +1690,13 @@ def _hook_tree(env: Level1Env, hook: Any, slot: int) -> Any:
     return jax.tree_util.tree_unflatten(hook._tree, [own[n] for n in hook._names])
 
 
-def _face_the_enemy(env: Level1Env, hook: Any, slot: int) -> None:
-    """Turn the view of `env`'s learner onto its enemy."""
+def face_the_enemy(env: Level1Env, hook: Any, slot: int) -> None:
+    """Turn the view of the first learner of each round of `env` onto its enemy."""
     state, tree = env.batch.state, _hook_tree(env, hook, slot)
-    line = np.asarray(state["positions"])[0, 1] - np.asarray(state["shot_from"])[0, 0]
+    line = np.asarray(state["positions"])[:, 1] - np.asarray(state["shot_from"])[:, 0]
     yaw, pitch = np.asarray(tree["motor"].yaw).copy(), np.asarray(tree["motor"].pitch).copy()
-    yaw[0, 0] = np.degrees(np.arctan2(line[1], line[0]))
-    pitch[0, 0] = np.degrees(np.arctan2(line[2], np.hypot(line[0], line[1])))
+    yaw[:, 0] = np.degrees(np.arctan2(line[:, 1], line[:, 0]))
+    pitch[:, 0] = np.degrees(np.arctan2(line[:, 2], np.hypot(line[:, 0], line[:, 1])))
     tree["motor"] = tree["motor"]._replace(yaw=yaw, pitch=pitch)
     env.batch.hook_state[slot].update(dict(zip(hook._names, jax.tree_util.tree_leaves(tree), strict=True)))
 
@@ -1738,7 +1738,7 @@ def hold_level1(
         env.batch.state["health"] = health
         env.step(stay)
         if k == 0:
-            _face_the_enemy(env, hook, slot)
+            face_the_enemy(env, hook, slot)
         else:
             lost.append(UNKILLABLE - float(np.asarray(env.batch.state["health"])[0, 1]))
     if respawn:
