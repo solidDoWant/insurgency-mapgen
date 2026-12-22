@@ -1458,9 +1458,9 @@ rows:
     used_by: [level0]
     owner: "#50: signed as later"
   - id: damage.bot_scale
-    rule: "The game scales damage taken by bots (server default 0.25). The simulator plays a skill knob instead, with the default 1, so bots learn one damage model."
+    rule: "`bot_damage` scales the damage that bots do to people (engine default 1). It acts only in single-player modes, so in checkpoint bots do full damage. The simulator plays a skill knob instead, with the default 1."
     source: model_choice
-    value: "skill knob `damage.bot_scale`, default 1, on the damage the level 0 target's round takes from the learner. Training always uses 1. The server's scale is never read into training. Owner decision in the 7832073312 comment on #50."
+    value: "skill knob `damage.bot_scale`, default 1, on the damage the level 0 target's round takes from the learner. Training always uses 1. The server's scale is never read into training. The rule of the game is a static read of the server library, not tested in the game yet. Owner decision in the 7832073312 comment on #50."
     implemented_at: [mapgen.sim.skillknobs.SkillOverrides]
     engine_check: none
     parity_case: none

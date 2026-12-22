@@ -270,7 +270,6 @@ Phase 3's stock bots are poor playtesters: Security co-op bots only escort a hum
          - Supply tokens, and the resupply delay, penalty and grace rules. These are a delay and a penalty, not a flat cooldown (`docs/design/game-mechanics.md`, Resupply).
          - Fire support: on or off, and the cooldown and shells per type.
          - Friendly fire (explosives).
-         - `bot_damage`.
          - `bm2_respawn` placement: on or off, and the radius.
        - **Sampled per episode, given as inputs.** Training samples the settings at the start of each episode. They are inputs to the level-1 and level-2 models, so the policies adapt, for example to longer respawn delays or to fire support being on.
        - **Ranges.** Each range is centred on the owner's current main and test configs and on the round-server profile. Numeric values span about ±50% around the centre. Switches take both states. The ranges contain nothing absurd, so no training rounds are wasted.
