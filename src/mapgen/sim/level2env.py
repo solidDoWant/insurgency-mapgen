@@ -782,12 +782,6 @@ class CommanderOwn(NamedTuple):
     kit: Any = None
 
 
-class CommanderPerception(NamedTuple):
-    """What the commander's bots heard, as they called it out."""
-
-    sounds: Sounds | None
-
-
 class CommanderChannels(NamedTuple):
     """What the commander hears from its bots and reads from the HUD."""
 
@@ -803,6 +797,9 @@ class CommanderChannels(NamedTuple):
     utility_status: Any = None
     kit_report: Any = None
     thrown: Any = None
+    # The fire that the bots called out (`CommanderObs`); None with `recent_fire` off.
+    sound_place: Any = None
+    sound_amount: Any = None
     # The delivered sighting events as tokens (the `CommanderObs` fields of the same names); None without the level
     # contract.
     known_enemy: Any = None
@@ -825,7 +822,6 @@ class CommanderKnowledge(NamedTuple):
     a commander policy without passing through one of these parts. `key` is the decision's random key."""
 
     own: CommanderOwn
-    perception: CommanderPerception
     team: CommanderChannels
     map: CommanderMap
     key: Any
@@ -833,7 +829,7 @@ class CommanderKnowledge(NamedTuple):
 
 def observe(knowledge: CommanderKnowledge) -> CommanderObs:
     """The observation of `knowledge`. It reads nothing else: the world never reaches it."""
-    own, seen, team, known = knowledge.own, knowledge.perception, knowledge.team, knowledge.map
+    own, team, known = knowledge.own, knowledge.team, knowledge.map
     return CommanderObs(
         time=known.time,
         stage=team.stage,
@@ -849,8 +845,8 @@ def observe(knowledge: CommanderKnowledge) -> CommanderObs:
         knobs=own.knobs,
         settings=known.settings,
         key=knowledge.key,
-        sound_place=None if seen.sounds is None else seen.sounds.place,
-        sound_amount=None if seen.sounds is None else seen.sounds.amount,
+        sound_place=team.sound_place,
+        sound_amount=team.sound_amount,
         kit=own.kit,
         goal_status=team.goal_status,
         utility_status=team.utility_status,
@@ -1634,6 +1630,7 @@ class Level2Env:
             delay = self.episode.knobs.report_delay
             sees = queue.sees_enemy(self._sides[side].decided_at, self.time, delay)
             tokens = queue.known_enemies(self.time, delay)
+        heard = self._heard(side)
         keys = jax.vmap(lambda k: jax.random.fold_in(k, self._decisions))(self._keys)
         if side == "defend":
             keys = jax.vmap(lambda k: jax.random.fold_in(k, 1))(keys)
@@ -1650,7 +1647,6 @@ class Level2Env:
                     if self.kits is not None
                     else jnp.broadcast_to(jnp.asarray(self._kits[players]), (rounds, len(players), KIT_WIDTH)),
                 ),
-                perception=CommanderPerception(sounds=self._heard(side)),
                 team=CommanderChannels(
                     stage=jnp.asarray(stage),
                     stage_time=jnp.asarray(np.float32(self.time) - self._stage_began),
@@ -1665,6 +1661,8 @@ class Level2Env:
                     utility_status=utility_status,
                     kit_report=jnp.asarray(self._kit_view(side)),
                     thrown=thrown,
+                    sound_place=None if heard is None else heard.place,
+                    sound_amount=None if heard is None else heard.amount,
                     **_token_fields(tokens),
                 ),
                 map=CommanderMap(
@@ -2204,7 +2202,6 @@ __all__ = [
     "CommanderMap",
     "CommanderObs",
     "CommanderOwn",
-    "CommanderPerception",
     "CommanderPolicy",
     "Episode",
     "Level2Config",
