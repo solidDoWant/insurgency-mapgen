@@ -26,9 +26,10 @@ HOST_WORK = re.compile(
 # per-round arrays and two rounds' per-tick records named below, with floats rounded to 4 decimals. The pin keeps
 # the rounds from changing unnoticed. It was pinned again when checkpoint lost its reinforcement waves and a capture
 # began to bring back the dead.
+# Pinned again when a bot began to speed up and stop by the weight it carries.
 ROUND_ARRAYS = ("outcome", "ended_at", "stage_done", "alive_at_end", "positions_at_end")
 RECORD_ARRAYS = ("stage", "progress", "alive", "positions", "aim")
-PLAYED_SHA256 = "55be1c2902436d7fe5f790272b33350d80ee8487a0ca867bdcd62525698c5222"
+PLAYED_SHA256 = "087359ebf0a7d3dced3c92e2039d928684e34c7663f9ddbe403bb7b46b7e7abd"
 
 
 @functools.cache

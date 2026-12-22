@@ -188,7 +188,8 @@ def _net_inputs() -> tuple[Any, Any, Any]:
 # pickup head does not. Re-pinned again when a fire cycle began to play in whole game ticks: the rounds change, the
 # pickup head does not. Re-pinned again when the training waves got a random draw of their own: the net reads other wave
 # values, so one bot uses another explosive. With the old wave values the run still gives the digest it had before.
-DIGEST_BEFORE_THE_PICKUP_HEAD = "68836e3ca560bf07812019c1c308f2a65a62a3949af9679013c11b0ecb3ab06d"
+# Re-pinned again when a bot began to speed up by the weight it carries.
+DIGEST_BEFORE_THE_PICKUP_HEAD = "79bb0c2068dd6fbc5ac912bc2973c19a0057952f6518be754f6e8fabba8f2eeb"
 
 
 def _hooked_env(contract: bool) -> Level1Env:

@@ -164,11 +164,12 @@ def test_enemies_overlapping_almost_centre_to_centre_do_not_walk_through_each_ot
 # The digest of the bots' places (rounded to a thousandth of a unit) over 20 steps of the scripted policy, in
 # episodes whose learner walks into its target, taken on the mover before bots blocked each other. The learner looks
 # along its walk, so the side and back speeds change a place by under 0.03 units (rounding of the view angle).
+# The learner carries no weight here, as when the digest was taken: this test is about the mover.
 PLACES_WITHOUT_BOT_COLLISION = "8de36c84ac6b202d5a6010bdd4f859f2f05512c6bb1ce55d3d4bbb6e22d6cb3e"
 
 
 def test_with_bot_collision_off_a_target_batch_moves_as_before() -> None:
-    config = level0env.Level0Config(batch=64, episode_seconds=6.0, map_seeds=2)
+    config = level0env.Level0Config(batch=64, episode_seconds=6.0, map_seeds=2, weight_motion=False)
     assert not config.bot_collision
     state, obs = level0env.reset(jax.random.key(1), config)
     digest = hashlib.sha256()

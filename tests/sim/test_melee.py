@@ -10,7 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level0env, theater_reads
+from mapgen.sim import kit_values, level0env, theater_reads
 from mapgen.sim import weapon_stats as ws
 from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.constants import TICK
@@ -158,14 +158,17 @@ def test_a_level0_knife_bot_refuses_a_stage_with_no_gun(knife: str) -> None:
         level0env.Level0Config(weapon=knife)
 
 
-def test_a_level0_knife_bot_weighs_what_the_default_primary_carries() -> None:
+def test_a_level0_knife_bot_weighs_what_the_default_primary_carries(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The stock kits weigh 0 in the server's theater, so the two weights are set apart here.
+    monkeypatch.setattr(kit_values, "weapon_kit_weight", lambda _, weapon: 64.0 if weapon == "weapon_kabar" else 320.0)
+
     def fields(**options: Any) -> tuple[np.ndarray, np.ndarray]:
         config = level0env.Level0Config(batch=1, episode_seconds=6.0, map_seeds=1, guns="full", **options)
         state, _ = level0env.reset(jax.random.key(3), config)
         return np.asarray(state.weight_motion), np.asarray(state.weight_input)
 
-    knife = fields(weapon="weapon_kabar", weight_motion=True)
-    default = fields(weight_motion=True)
+    knife = fields(weapon="weapon_kabar", own_weight=True)
+    default = fields(own_weight=True)
     np.testing.assert_allclose(knife[0], default[0], rtol=1e-6)
     np.testing.assert_allclose(knife[1], default[1], rtol=1e-6)
-    assert np.all(knife[1] > 0.0)
+    np.testing.assert_allclose(knife[1], 0.5, rtol=1e-6)

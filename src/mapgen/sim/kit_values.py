@@ -10,14 +10,16 @@ stock class template that is not a VIP one: its team, and each ``buy_order`` ent
 each class it keeps the numbers the loadout needs (`WEAPON_KEYS`), and for each explosive the ammunition's
 ``carry`` (the explosive count). For each weapon and gear item of a buy order it keeps the weight that the
 game adds to the carrier when the item is equipped (``weapon_weight``, ``gear_weight``), so `kit_weight` gives a
-class's carried weight. The document holds numbers, definition names and key paths only, never
-theater text (principle 1), and is sorted, so the same report gives the same bytes.
+class's carried weight. The committed document holds the weights of the checkpoint theater the server runs, upgrades
+included (`mapgen.sim.weapon_stats.kit_values_from_table`). The document holds numbers, definition names and key
+paths only, never theater text (principle 1), and is sorted, so the same report gives the same bytes.
 
 ``python -m mapgen.sim.kit_values <report>`` rewrites `VALUES_FILE` from a report and the committed table.
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import sys
 from collections.abc import Mapping
@@ -27,6 +29,7 @@ from typing import Final
 from mapgen.analyze.output import dumps
 
 SCHEMA_VERSION: Final = 2
+READS_FILE: Final = Path(__file__).with_name("theater_reads.json")
 VALUES_FILE: Final = Path(__file__).with_name("kit_values.json")
 # The first report schema that names the slot of a weapon.
 FULL_REPORT_SCHEMA: Final = 7
@@ -38,9 +41,13 @@ WEAPON_KEYS: Final = (
     "rounds_per_minute",
 )
 RECOIL_PREFIX: Final = "recoil/"
-# The key of each buy-order kind that holds the weight the game adds when the item is equipped. Weapon upgrades also
-# have a weight key, but the theater report does not read it, so an upgrade counts as weightless.
+# The key of each buy-order kind that holds the weight the game adds when the item is equipped. The report of a
+# stock theater does not read the weight of an upgrade: `kit_values_from_table` adds those.
 WEIGHT_KEYS: Final = {"weapon": "weapon_weight", "gear": "gear_weight"}
+# How often the game adds the weight of a weapon to its carrier. A player with the m1014 (weight 160) stops from a run
+# in the ticks and the distance of a weight of 320, and no other weight fits both (the engine run of the movement step).
+WEAPON_WEIGHT_COUNT: Final = 2
+CARRIED_KINDS: Final = (*WEIGHT_KEYS, "weapon_upgrade")
 
 
 class KitValuesError(ValueError):
@@ -166,8 +173,9 @@ def document(report: Mapping[str, object]) -> dict[str, object]:
 
 
 def kit_weight(values: Mapping[str, object], template: str) -> float:
-    """The weight a player of a class template carries: the sum of the weights of the weapons and gear of its buy
-    order (an item with no weight counts as 0). Raises KitValuesError for a class the document does not hold."""
+    """The weight a player of a class template carries: the sum of the weights of the weapons, gear and weapon
+    upgrades of its buy order (an item with no weight counts as 0). Raises KitValuesError for a class the document
+    does not hold."""
     classes = values.get("classes")
     kit = classes.get(template) if isinstance(classes, Mapping) else None
     if not isinstance(kit, Mapping):
@@ -176,7 +184,7 @@ def kit_weight(values: Mapping[str, object], template: str) -> float:
     weights = weights if isinstance(weights, Mapping) else {}
     total = 0.0
     for entry in kit["buy_order"]:
-        weight = weights.get(entry["name"]) if entry["kind"] in WEIGHT_KEYS else None
+        weight = weights.get(entry["name"]) if entry["kind"] in CARRIED_KINDS else None
         total += float(weight["value"]) if isinstance(weight, Mapping) else 0.0
     return total
 
@@ -190,6 +198,22 @@ def weapon_kit_weight(values: Mapping[str, object], weapon: str) -> float:
         if classes[name]["primary"] == weapon:  # ty: ignore[not-subscriptable]
             return kit_weight(values, name)
     raise KitValuesError(f"no stock class carries {weapon!r}")
+
+
+@functools.cache
+def _theater_weight(weapon: str) -> float:
+    """The `weapon_weight` that the server's theater gives `weapon`, 0 when it gives none."""
+    reads = json.loads(READS_FILE.read_text(encoding="utf-8"))["weapons"]
+    cell = reads.get(weapon, {}).get("weapon_weight")
+    return 0.0 if cell is None else float(cell["value"])
+
+
+def carried_weight(values: Mapping[str, object], weapon: str) -> float:
+    """`weapon_kit_weight`, or for a weapon no stock class carries, the weight that the weapon alone gives."""
+    try:
+        return weapon_kit_weight(values, weapon)
+    except KitValuesError:
+        return WEAPON_WEIGHT_COUNT * _theater_weight(weapon)
 
 
 def to_bytes(values: Mapping[str, object]) -> bytes:
@@ -225,6 +249,7 @@ __all__ = [
     "WEAPON_KEYS",
     "WEIGHT_KEYS",
     "KitValuesError",
+    "carried_weight",
     "document",
     "kit_weight",
     "load",

@@ -1168,190 +1168,205 @@
     }
   },
   "item_weights": {
+    "barrel_compensator": {
+      "file": "theater_tug_39_default_weapon_upgrades.theater",
+      "key": "weapon_upgrades/barrel_compensator/weight",
+      "value": 2
+    },
+    "barrel_silencer_mk18_m0": {
+      "file": "theater_tug_39_default_weapon_upgrades.theater",
+      "key": "weapon_upgrades/barrel_silencer_mk18_m0/weight",
+      "value": 2
+    },
     "ins_chest_carrier": {
-      "file": "default_gear.theater",
-      "key": "theater/player_gear/ins_chest_carrier/gear_weight",
-      "value": 128
+      "file": "theater_tug_39_default_gear.theater",
+      "key": "player_gear/ins_chest_carrier/gear_weight",
+      "value": 0
     },
     "ins_chest_rig": {
-      "file": "default_gear.theater",
-      "key": "theater/player_gear/ins_chest_rig/gear_weight",
-      "value": 64
+      "file": "theater_tug_39_default_gear.theater",
+      "key": "player_gear/ins_chest_rig/gear_weight",
+      "value": 0
     },
     "ins_heavy_armor": {
-      "file": "default_gear.theater",
-      "key": "theater/player_gear/ins_heavy_armor/gear_weight",
-      "value": 128
+      "file": "theater_tug_39_default_gear.theater",
+      "key": "player_gear/ins_heavy_armor/gear_weight",
+      "value": 0
     },
     "ins_light_armor": {
-      "file": "default_gear.theater",
-      "key": "theater/player_gear/ins_light_armor/gear_weight",
-      "value": 64
+      "file": "theater_tug_39_default_gear.theater",
+      "key": "player_gear/ins_light_armor/gear_weight",
+      "value": 0
     },
     "sec_chest_carrier": {
-      "file": "default_gear.theater",
-      "key": "theater/player_gear/sec_chest_carrier/gear_weight",
-      "value": 128
+      "file": "theater_tug_39_default_gear.theater",
+      "key": "player_gear/sec_chest_carrier/gear_weight",
+      "value": 0
     },
     "sec_chest_rig": {
-      "file": "default_gear.theater",
-      "key": "theater/player_gear/sec_chest_rig/gear_weight",
-      "value": 64
+      "file": "theater_tug_39_default_gear.theater",
+      "key": "player_gear/sec_chest_rig/gear_weight",
+      "value": 0
     },
     "sec_heavy_armor": {
-      "file": "default_gear.theater",
-      "key": "theater/player_gear/sec_heavy_armor/gear_weight",
-      "value": 128
+      "file": "theater_tug_39_default_gear.theater",
+      "key": "player_gear/sec_heavy_armor/gear_weight",
+      "value": 0
     },
     "sec_light_armor": {
-      "file": "default_gear.theater",
-      "key": "theater/player_gear/sec_light_armor/gear_weight",
-      "value": 64
+      "file": "theater_tug_39_default_gear.theater",
+      "key": "player_gear/sec_light_armor/gear_weight",
+      "value": 0
+    },
+    "underbarrel_foregrip_mk18_m0": {
+      "file": "theater_tug_39_default_weapon_upgrades.theater",
+      "key": "weapon_upgrades/underbarrel_foregrip_mk18_m0/weight",
+      "value": 2
     },
     "weapon_akm": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_akm/weapon_weight",
-      "value": 200
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_akm/weapon_weight",
+      "value": 0
     },
     "weapon_aks74u": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_aks74u/weapon_weight",
-      "value": 128
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_aks74u/weapon_weight",
+      "value": 0
     },
     "weapon_c4_clicker": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_c4_clicker/weapon_weight",
-      "value": 64
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_c4_clicker/weapon_weight",
+      "value": 0
     },
     "weapon_c4_ied": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_c4_ied/weapon_weight",
-      "value": 64
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_c4_ied/weapon_weight",
+      "value": 0
     },
     "weapon_f1": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_f1/weapon_weight",
-      "value": 27
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_f1/weapon_weight",
+      "value": 0
     },
     "weapon_fal": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_fal/weapon_weight",
-      "value": 220
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_fal/weapon_weight",
+      "value": 0
     },
     "weapon_gurkha": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_gurkha/weapon_weight",
-      "value": 1
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_gurkha/weapon_weight",
+      "value": 0
     },
     "weapon_kabar": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_kabar/weapon_weight",
-      "value": 1
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_kabar/weapon_weight",
+      "value": 0
     },
     "weapon_m14": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_m14/weapon_weight",
-      "value": 256
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_m14/weapon_weight",
+      "value": 0
     },
     "weapon_m16a4": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_m16a4/weapon_weight",
-      "value": 160
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_m16a4/weapon_weight",
+      "value": 0
     },
     "weapon_m18": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_m18/weapon_weight",
-      "value": 12
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_m18/weapon_weight",
+      "value": 0
     },
     "weapon_m1a1": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_m1a1/weapon_weight",
-      "value": 128
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_m1a1/weapon_weight",
+      "value": 0
     },
     "weapon_m249": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_m249/weapon_weight",
-      "value": 320
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_m249/weapon_weight",
+      "value": 0
     },
     "weapon_m40a1": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_m40a1/weapon_weight",
-      "value": 320
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_m40a1/weapon_weight",
+      "value": 0
     },
     "weapon_m4a1": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_m4a1/weapon_weight",
-      "value": 130
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_m4a1/weapon_weight",
+      "value": 0
     },
     "weapon_m590": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_m590/weapon_weight",
-      "value": 160
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_m590/weapon_weight",
+      "value": 0
     },
     "weapon_m67": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_m67/weapon_weight",
-      "value": 19
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_m67/weapon_weight",
+      "value": 0
     },
     "weapon_m9": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_m9/weapon_weight",
-      "value": 64
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_m9/weapon_weight",
+      "value": 0
     },
     "weapon_makarov": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_makarov/weapon_weight",
-      "value": 51
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_makarov/weapon_weight",
+      "value": 0
     },
     "weapon_mk18": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_mk18/weapon_weight",
-      "value": 130
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_mk18/weapon_weight",
+      "value": 0
     },
     "weapon_molotov": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_molotov/weapon_weight",
-      "value": 20
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_molotov/weapon_weight",
+      "value": 0
     },
     "weapon_mosin": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_mosin/weapon_weight",
-      "value": 320
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_mosin/weapon_weight",
+      "value": 0
     },
     "weapon_mp40": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_mp40/weapon_weight",
-      "value": 128
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_mp40/weapon_weight",
+      "value": 0
     },
     "weapon_mp5": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_mp5/weapon_weight",
-      "value": 128
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_mp5/weapon_weight",
+      "value": 0
     },
     "weapon_rpg7": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_rpg7/weapon_weight",
-      "value": 320
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_rpg7/weapon_weight",
+      "value": 0
     },
     "weapon_rpk": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_rpk/weapon_weight",
-      "value": 320
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_rpk/weapon_weight",
+      "value": 0
     },
     "weapon_sks": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_sks/weapon_weight",
-      "value": 160
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_sks/weapon_weight",
+      "value": 0
     },
     "weapon_toz": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_toz/weapon_weight",
-      "value": 160
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_toz/weapon_weight",
+      "value": 0
     },
     "weapon_ump45": {
-      "file": "default_weapon.theater",
-      "key": "theater/weapons/weapon_ump45/weapon_weight",
-      "value": 128
+      "file": "theater_tug_39_default_weapon.theater",
+      "key": "weapons/weapon_ump45/weapon_weight",
+      "value": 0
     }
   },
   "schema_version": 2,

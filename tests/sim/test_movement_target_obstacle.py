@@ -67,7 +67,9 @@ def test_a_target_on_the_route_blocks_the_bot_and_the_hulls_never_overlap() -> N
 
 
 def test_a_target_off_the_route_never_blocks_the_bot() -> None:
-    episodes = movementexam.play(level0env.walking_policy, _config(), SEED, _target_at(60.0, 200.0))
+    # Behind the bot, which walks away from it. A target beside the route does not work here: the mover puts it back on
+    # the nav ground, within two hulls of the route.
+    episodes = movementexam.play(level0env.walking_policy, _config(), SEED, _target_at(-60.0))
     scores = movementexam.scores(episodes)
     assert scores["blocked_rate"] == 0.0
     assert scores["blocked_time"] == 0.0
@@ -153,8 +155,8 @@ def test_a_dead_target_or_one_on_another_floor_does_not_block() -> None:
 
 
 # With `bot_collision` off, the exam's JSON of the scripted mover is these bytes. Re-pin when the movement exam or
-# reward units change on purpose.
-MOVEMENT_STAGE_WITHOUT_COLLISION = "2f5b754acb244cd0114842e5de621364a971507741b56463b16c3359243b16a0"
+# reward units change on purpose, or the motor moves a bot differently.
+MOVEMENT_STAGE_WITHOUT_COLLISION = "e22a191adcf095469c3b171d3bc8fb3b3e18a1db4e054ee4eaab827b88911ea8"
 
 
 def _movement_trainer(tmp_path: Path, collision: bool) -> Trainer:

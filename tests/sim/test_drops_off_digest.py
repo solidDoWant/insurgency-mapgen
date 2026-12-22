@@ -31,13 +31,16 @@ RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty
 # the bots aiming at an enemy move less, the drops-off rules do not.
 # The contract digest was re-pinned when the weapon stat vector gained the melee class, reach and damage: each
 # enemy kit block is wider by those columns, which are zero in this run. Every other value is unchanged.
+# Both level-1 digests were re-pinned when the motor began to speed bots up and stop them by the weight they carry:
+# the bots move differently, the drops-off rules do not.
 # The engine digest covers only the fields of `BATCH_FIELDS` and `ENGAGEMENT_FIELDS`, which say how the run was played.
 # An array that the batch gains or loses does not change it.
 ENGINE_DIGEST = "f8092387a65228aa2d79d5433b6586e4a903d5adcc106f6319d8ba6ffaf2da8d"
 # Both level-1 digests were re-pinned when the training waves got a random draw of their own: the wave values in the
 # observation's settings differ. Every other value of the observation, and every position, is unchanged.
-LEVEL1_DIGEST = "a328f251edd2fb0c07e002519b2694917c6439d301e5bb4ac20c97507dbe738c"
-LEVEL1_CONTRACT_DIGEST = "097e9f89e9d1c8edced71ace196c85d0cbed6808680a099394a8f8ca65f95690"
+# Both were re-pinned again when a bot began to speed up by the weight it carries: its places change.
+LEVEL1_DIGEST = "944b739171389caea4111d76465889e0ede46937c06e19f137d0d7affd4a743d"
+LEVEL1_CONTRACT_DIGEST = "ccb8c0a7db02b4314ff0c12fa6db498af62a984d5801cbce315035f6cefcd4ab"
 
 # The exact callout channel these digests were taken with: every sighting is called out, after one fixed delay.
 EXACT_CALLOUTS = TeamSkills(callout_chance=1.0, callout_delay=CHANNELS.sighting_delay, callout_jitter=0.0)

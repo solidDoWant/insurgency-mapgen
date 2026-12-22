@@ -86,11 +86,11 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#3916"
   - id: move.weight
-    rule: Kit weight changes acceleration and friction a little.
-    source: placeholder
-    value: "weight tables of the theater, played only behind the `weight_motion` switch, which is off. Measured: a stop from a full run takes 0.44 s and 29.5 units with the m4a1, 0.39 s and 27.0 units with the m1014 (`movement.*.stop.release` in `tests/fixtures/engine_golden.json`)."
-    implemented_at: []
-    engine_check: none
+    rule: Kit weight changes acceleration and friction a little. A heavy kit reaches its speed later, stops sooner and sprints slower.
+    source: measured
+    value: "The bot has a velocity vector. In each tick, a velocity over the present top speed is cut to it. Friction takes max(speed, 75) x F a second. The bot gains A x max(s, 250) a second along its order. s is the ordered speed with the side and back fractions. A and F are the theater `AccelerationByWeight` and `FrictionByWeight` curves (4.2 to 4.1 and 4.2 to 5.0 from weight 60 to 640). After a sprint, the run limit falls from 288 to 170 at the `DecelerationByWeight` rate (300 to 450 units/s each second). All of this is a static read of the server library. Measured: a stop from a full run takes 0.44 s and 29.5 units with the m4a1, and 0.39 s and 27.0 units with the m1014. A strafe turns around in 0.08 s and is at full speed after 0.22 s. Not modelled: the lower top speed of a player that aims or takes a hit, and the walk in the air. In the theater only the m1014 (160), the m1911 series pistol (64) and the rifle grenade (25) weigh anything, so every stock kit weighs 0. The m1014 stops as a weight of 320 does, so its weight counts twice; the reason is not known. A drawn weapon (`weapon_draw`) keeps the weight of the `weapon` kit. The level-0 target and the bots outside the motor have no weight."
+    implemented_at: [mapgen.sim.weightmotion.step]
+    engine_check: tests/sim/test_weightmotion.py::test_each_measured_kit_stops_from_a_run_in_the_measured_time_and_distance
     parity_case: none
     used_by: [level0]
     owner: "#4031"
@@ -131,11 +131,11 @@ rows:
     used_by: [sight, level0]
     owner: "#3933"
   - id: stance.prone.time
-    rule: A change into prone takes the measured number of ticks, from standing and from crouched, and the player cannot move during it.
+    rule: A change into prone takes the measured number of ticks, from standing and from crouched. The player keeps moving, and its top speed goes from the one of the old stance to the one of the new.
     source: measured
-    value: "30 ticks from standing and 17 from crouched at 64 ticks/s, the same for every weapon. The eye goes from 69 or 44 to 16. Getting up from prone is not measured, so the simulator gives it no time."
+    value: "30 ticks from standing and 17 from crouched at 64 ticks/s, the same for every weapon. The eye goes from 69 or 44 to 16. The top speed changes in a straight line (a static read of the server library, not measured). Getting up from prone is not measured, so the simulator gives it no time."
     implemented_at: [mapgen.sim.jaxmotor.PRONE_DOWN_SECONDS]
-    engine_check: tests/sim/test_motor_prone.py::test_going_prone_holds_the_bot_and_lowers_the_eye_over_the_measured_ticks
+    engine_check: tests/sim/test_motor_prone.py::test_going_prone_lowers_the_eye_over_the_measured_ticks
     parity_case: none
     used_by: [level0]
     owner: "#3933"
