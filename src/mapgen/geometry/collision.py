@@ -1110,6 +1110,37 @@ class CollisionMesh:
         """For an array of N segments (shape (N, 2, 3): start and end), whether each crosses no part of the mesh."""
         return self._clear_many(segments, self._intersector)
 
+    def first_hits(
+        self, segments: ArrayLike
+    ) -> tuple[NDArray[np.bool_], NDArray[np.float64], NDArray[np.float64], NDArray[np.uint8]]:
+        """For an array of N segments (shape (N, 2, 3)): whether each meets the mesh, the point where it first does (its
+        end when it does not), the unit normal of the face there, turned against the segment (0 when it does not), and
+        the material code of that face (unknown when it does not)."""
+        pairs = np.asarray(segments, dtype=np.float64).reshape(-1, 2, 3)
+        hit = np.zeros(len(pairs), dtype=np.bool_)
+        points = pairs[:, 1].copy()
+        normals = np.zeros((len(pairs), 3))
+        codes = np.full(len(pairs), UNKNOWN, dtype=np.uint8)
+        deltas = pairs[:, 1] - pairs[:, 0]
+        lengths = np.linalg.norm(deltas, axis=1)
+        rays = np.flatnonzero(lengths > 0)
+        if self._intersector is None or not len(rays):
+            return hit, points, normals, codes
+        ways = deltas[rays] / lengths[rays, None]
+        faces, of, places = self._intersector.intersects_id(
+            pairs[rays, 0], ways, multiple_hits=False, return_locations=True
+        )
+        near = np.einsum("ij,ij->i", places - pairs[rays[of], 0], ways[of]) <= lengths[rays[of]]
+        faces, of, places = faces[near], of[near], places[near]
+        rows = rays[of]
+        corners = self.vertices[self._sight_faces[faces]]
+        across = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        across /= np.maximum(np.linalg.norm(across, axis=1, keepdims=True), 1e-12)
+        hit[rows], points[rows] = True, places
+        normals[rows] = across * -np.sign(np.einsum("ij,ij->i", across, ways[of]))[:, None]
+        codes[rows] = self.face_materials[~self.clip_faces][faces]
+        return hit, points, normals, codes
+
     def walkable(self, a: ArrayLike, b: ArrayLike) -> bool:
         """Whether a player can move along the segment from a to b without meeting a wall: like `visible`, but
         player clip blocks it too, and a surface a player falls through (a no-hull displacement) does not."""

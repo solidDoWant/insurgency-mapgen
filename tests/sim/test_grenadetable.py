@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import numpy as np
+import pytest
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import grenadeenv, grenadetable
 from mapgen.sim.explosives import LAND_HEIGHT
 from mapgen.sim.grenadeenv import OPEN, OVER
 from mapgen.sim.level0env import Level0Config
-from tests.sim.test_grenadeexam import CENTERS, FLOOR, FRAG, WALL, _config
+from tests.sim.test_grenadeexam import CENTERS, FLOOR, FRAG, WALL, _box, _config, _mesh
 from tests.sim.test_grenadeexam import _episode as _episode_at
+
+GOLDEN_FILE = Path(__file__).parents[1] / "fixtures" / "engine_golden.json"
 
 
 def _episode(config: Level0Config, geometry: int, here: int, there: int, grenade: int) -> grenadeenv.Episode:
@@ -39,12 +45,11 @@ def test_landing_point_equals_the_throw_environments_for_every_valid_entry() -> 
         # Batch size changes the last bits of sin and cos, so compare to far below a unit.
         np.testing.assert_allclose(table.landing[here, there, kind], flown.blast[0], rtol=0, atol=1e-6)
         assert table.cook[here, there, kind] == action.cook[0]
-        assert (
-            table.flight[here, there, kind] == grenadeenv.flight_seconds(ep.grenade, action.underhand, action.cook)[0]
-        )
-        assert table.fuse[here, there, kind] == grenadeenv.FUSES[kind]
+        np.testing.assert_allclose(table.flight[here, there, kind], flown.flight[0], rtol=0, atol=1e-9)
+        assert table.fuse[here, there, kind] == grenadeenv.ALL_FUSES[kind]
         seen += 1
-    assert seen == 12  # six ordered pairs of areas in range, two kinds
+    # All nine pairs of the three areas, their own area included, for each kind.
+    assert seen == 9 * len(grenadeenv.ENTITIES)
 
 
 def test_geometry_follows_the_cover_between_areas() -> None:
@@ -54,10 +59,44 @@ def test_geometry_follows_the_cover_between_areas() -> None:
     assert table.geometry[0, 2, FRAG] == OVER
 
 
-def test_pairs_out_of_range_or_the_same_area_have_no_entry() -> None:
+def test_only_a_wall_or_the_range_leaves_a_pair_without_an_entry() -> None:
+    centers = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0], [300.0, 0.0, 0.0], [1450.0, 0.0, 0.0], [1700.0, 0.0, 0.0]])
+    wall = _box((190.0, -900.0, 0.0), (210.0, 900.0, 3000.0))
+    floor = _mesh(FLOOR)
+    standing = grenadetable.build(centers, floor).valid.all(axis=-1)
+    assert standing[0].tolist() == [True, True, True, True, False], "1450 units is in range and 1700 is not"
+    lying = grenadetable.build(centers, floor, prone=True).valid.all(axis=-1)
+    assert lying[0].tolist() == [True, True, True, False, False]
+    behind = grenadetable.build(centers, _mesh(FLOOR, wall))
+    assert behind.valid.all(axis=-1)[0].tolist() == [True, True, False, False, False]
+    assert (behind.geometry[~behind.valid] == -1).all()
+
+
+@pytest.mark.parametrize("prone", [False, True])
+def test_a_near_throw_first_touches_the_ground_at_its_target(prone: bool) -> None:
+    centers = np.array([[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [100.0, 0.0, 0.0], [240.0, 0.0, 0.0]])
+    table = grenadetable.build(centers, _mesh(FLOOR), prone=prone)
+    molotov = list(grenadeenv.ENTITIES).index("molotov")
+    # The aim point is 8 units above the floor, so a flat throw touches a little behind it.
+    behind = table.landing[0, :, molotov, 0] - centers[:, 0]
+    assert ((behind >= -1.0) & (behind < (120.0 if prone else 40.0))).all(), behind
+
+
+def test_each_kind_goes_off_at_its_own_time_from_the_press() -> None:
+    """The measured seconds from the press to the explosion, for a throw that is not cooked."""
+    golden = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))["values"]
+    measured = {row["name"]: row for row in golden}
+    names = {"frag": "m67", "smoke": "m18", "flash": "m84", "incendiary": "anm14"}
     _, table = _table()
-    assert not table.valid[0, 0].any()
-    assert (table.geometry[~table.valid] == -1).all()
+    for kind, weapon in names.items():
+        row = measured[f"grenade_fuse.weapon_{weapon}.overhand.fuse_seconds"]
+        entry = (0, 1, list(grenadeenv.ENTITIES).index(kind))
+        press = grenadeenv.press_seconds(entry[2], 0, table.cook[entry])
+        # The start of the fuse is known to 0.01 s, and a tick of the engine is 1/64 s.
+        assert abs(float(press + table.flight[entry]) - row["expected"]) <= row["tolerance"] + 0.01, kind
+    molotov = (0, 1, list(grenadeenv.ENTITIES).index("molotov"))
+    assert table.cook[molotov] <= grenadeenv.MOLOTOV_RELEASE
+    assert table.flight[molotov] == table.air[molotov] < 0.6
 
 
 def test_the_environments_error_is_at_least_the_distance_of_the_landing_to_the_target() -> None:

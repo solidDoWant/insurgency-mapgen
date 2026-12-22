@@ -1064,7 +1064,8 @@ POSITIONAL_TIME_COST: Final = MOVEMENT_REWARD["time"]
 # `grenadeenv.SUCCESS_RADIUS` of the target is at least the scripted thrower's and the mean distance of the blast to
 # the target is at most its; and the return on the training maps is at least the scripted thrower's. The seconds the
 # grenade lies on the ground are shown and gate nothing: a target that has the time runs off, which the distance
-# already counts. A bank shot off a wall is left out: nobody has measured the bounce.
+# already counts. A bank shot off a wall is left out: a wall drops a
+# grenade at its foot.
 THROW_GRENADES: Final = ("frag", "smoke")
 THROW_GEOMETRIES: Final = ("open", "over")
 THROW_KINDS: Final = tuple(f"{g}_{c}" for g in THROW_GRENADES for c in THROW_GEOMETRIES)
@@ -1123,7 +1124,7 @@ _LEVEL1_FEATURES: Final = Features(
     counterattacks=False,
     objectives="none",
     teammates=False,
-    explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=False),
+    explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=False, fuse_timing=True),
     flash=True,
     doors=DoorFeatures(doors=True, glass_blocks=True),
     climbs=ClimbFeatures(ladders=True, surfaces=True),

@@ -75,7 +75,7 @@ def test_a_throw_reaches_an_area_in_range_with_a_clear_arc() -> None:
     tables = _tables(NO_WALL)
     assert tables.throw_reaches(INDEX[1], INDEX[2])
     assert tables.throw_reaches(INDEX[1], INDEX[3])
-    assert not tables.throw_reaches(INDEX[1], INDEX[1])
+    assert tables.throw_reaches(INDEX[1], INDEX[1]), "a throw at the thrower's own feet"
 
 
 def test_a_throw_does_not_reach_an_area_beyond_the_throw_range() -> None:
@@ -88,6 +88,16 @@ def test_a_tall_wall_stops_a_throw_and_a_low_wall_stops_only_the_flat_arc() -> N
     assert not _tables(TALL).throw_reaches(INDEX[1], INDEX[3])
     assert _tables(TALL).throw_reaches(INDEX[1], INDEX[2]), "in front of the wall"
     assert _tables(LOW).throw_reaches(INDEX[1], INDEX[3]), "the high arc clears a low wall"
+
+
+@pytest.mark.parametrize("mesh", [NO_WALL, LOW, TALL], ids=["open", "low", "tall"])
+def test_the_throw_matrix_holds_exactly_the_pairs_of_the_landing_table(mesh: CollisionMesh) -> None:
+    tables = _tables(mesh)
+    for landing, matrix in ((tables.landing, tables.throw), (tables.landing_prone, tables.throw_prone)):
+        assert landing is not None
+        assert matrix is not None
+        reach = np.unpackbits(matrix, axis=1, count=len(CENTERS)).astype(bool)
+        assert (landing.valid == reach[..., None]).all()
 
 
 def test_the_tables_are_the_same_bytes_twice(tmp_path: Path) -> None:

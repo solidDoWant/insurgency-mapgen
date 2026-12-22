@@ -88,7 +88,7 @@ def test_a_cook_shorter_than_the_release_time_changes_nothing() -> None:
     ep = _episode(config, OPEN, 0, 1)
     pitch = float(aimed(ep, 0).pitch[0])
     first = grenadeenv.throw(ep, _action(pitch, cook=0.0), config)
-    second = grenadeenv.throw(ep, _action(pitch, cook=grenadeenv.RELEASE[0]), config)
+    second = grenadeenv.throw(ep, _action(pitch, cook=grenadeenv.RELEASE[0] - grenadeenv.COOK_RELEASE), config)
     assert float(first.error[0]) == float(second.error[0])
     assert float(first.dwell[0]) == float(second.dwell[0])
 
