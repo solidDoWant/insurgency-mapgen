@@ -5,10 +5,11 @@ inputs, as fixed-size buffers of the latest few perceived events per player, so 
 the number of shots. Nothing here is a rule or a reward about avoiding fire: a policy learns what to do with
 it. The fields are optional on `mapgen.sim.policy.TeamObservations`, so the level-0 inputs do not change.
 
-* **Heard fire.** A shot is heard inside the hearing range of its sound level, the engine's rule for which
-  players a networked sound reaches (`hearing_range`; `docs/design/game-mechanics.md`, sound table). A
-  shot's level is the loudest of its weapon sounds: `UNSILENCED_DB` or, for a silenced weapon,
-  `SILENCED_DB`; a silenced shot is quieter only through its lower level. The bot gets a noisy bearing and
+* **Heard fire.** The server sends a shot to every player, however far, so the player's own game decides how loud
+  it is. A shot is heard inside `gunshot_range` of its sound level: where the game's gain is above `HEARD_GAIN`.
+  The level is `UNSILENCED_DB` or, for a silenced weapon, `SILENCED_DB`; a silenced shot is quieter only through
+  its lower level. Other sounds have the engine's rule for which players a networked sound reaches
+  (`hearing_range`; `docs/design/game-mechanics.md`, sound table). The bot gets a noisy bearing and
   a noisy distance; the nearer the shot, the smaller the noise. It never gets the shooter's id.
 * **Seen fire.** An impact, near miss or hit is seen when it is inside the view cone and the caller's line of
   sight reaches the impact point, but not when it lies in the bot's own body; a tracer is also seen when the line
@@ -33,10 +34,20 @@ from mapgen.sim.settings import PositionNoise
 # The engine's clip distance of a sound with attenuation 1; a networked sound reaches twice this over the
 # attenuation (`CPASAttenuationFilter::Filter` in the server library).
 SOUND_NORMAL_CLIP_DIST: Final = 1000.0
-# The loudest gunshot sound of a weapon in the sound scripts (`.SingleDistant`, and `.SingleSilencedDistant`
-# for a silenced one), dB.
-UNSILENCED_DB: Final = 110.0
-SILENCED_DB: Final = 94.0
+# The sound that other players get from a shot, dB: `.Single` (measured in the engine), and `.SingleSilenced` for a
+# silenced weapon (sound scripts). The scripts also hold `.SingleDistant` sounds, but no weapon names one.
+UNSILENCED_DB: Final = 94.0
+SILENCED_DB: Final = 90.0
+# The client's gain rule (`SND_GetGain` in the client's engine library) with its default settings: the level of
+# full gain at `_REF_DISTANCE`, and the dB that the air takes per `_AIR_UNITS` (`snd_refdb`, `snd_refdist`,
+# `snd_foliage_db_loss`).
+_REF_DB: Final = 60.0
+_REF_DISTANCE: Final = 36.0
+_AIR_DB: Final = 4.0
+_AIR_UNITS: Final = 1200.0
+# A shot below this gain is not heard. A choice: it is the client's `snd_gain_min`, below which the game itself fades
+# a sound out to nothing. It does not count the noise of play.
+HEARD_GAIN: Final = 0.01
 # The latest events a player keeps, per kind of input.
 SLOTS: Final = 4
 # An event older than this many game seconds is forgotten.
@@ -59,6 +70,27 @@ def hearing_range(level_db: Any) -> Any:
     level = jnp.asarray(level_db, jnp.float32)
     attenuation = jnp.where(level > 50.0, 20.0 / jnp.maximum(level - 50.0, 1e-6), jnp.where(level > 0.0, 4.0, 0.0))
     return jnp.where(attenuation > 0.0, 2.0 * SOUND_NORMAL_CLIP_DIST / jnp.maximum(attenuation, 1e-6), jnp.inf)
+
+
+def gunshot_gain(level_db: Any, distance: Any) -> Any:
+    """The gain (1 is full) at which the client plays a shot of `level_db` at `distance` units: the reference distance
+    of the level over the distance, less the loss in the air. It leaves out what the client does to a gain above
+    0.5 or below `HEARD_GAIN`, and the 2.7 dB that it takes from a sound behind a wall."""
+    near = _REF_DISTANCE * 10.0 ** ((jnp.asarray(level_db, jnp.float32) - _REF_DB) / 20.0)
+    air = 10.0 ** (-_AIR_DB * distance / (_AIR_UNITS * 20.0))
+    return near * air / jnp.maximum(distance, 1.0)
+
+
+def gunshot_range(level_db: Any) -> Any:
+    """The distance (Hammer units) past which a shot of `level_db` is below `HEARD_GAIN`. The gain only falls with the
+    distance, so halving an interval finds it."""
+    level = jnp.asarray(level_db, jnp.float32)
+    low, high = jnp.zeros_like(level), jnp.full_like(level, 65536.0)
+    for _ in range(24):
+        middle = (low + high) / 2.0
+        heard = gunshot_gain(level, middle) > HEARD_GAIN
+        low, high = jnp.where(heard, middle, low), jnp.where(heard, high, middle)
+    return low
 
 
 class Shots(NamedTuple):
@@ -146,7 +178,7 @@ def observe_fire(
     # Heard: inside the hearing range of the shot's sound level, measured to the shooter.
     to_shooter = shots.origin[None, :, :] - eyes[:, None, :]
     distance = jnp.linalg.norm(to_shooter, axis=-1)
-    reach = hearing_range(shots.level_db)
+    reach = gunshot_range(shots.level_db)
     heard = live & (distance <= reach[None, :])
     nearest = jnp.argmin(jnp.where(heard, distance, jnp.inf), axis=1)
     rows = jnp.arange(players.shape[0])
