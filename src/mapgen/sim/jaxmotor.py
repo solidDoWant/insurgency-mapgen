@@ -933,7 +933,12 @@ def aim_noise(key: jax.Array, shape: tuple[int, ...]) -> jax.Array:
     """Standard aim draws: normal, or with the measured aim (`settings.HUMAN_AIM`) Student-t with
     `AIM_TAIL_DF` degrees of freedom, so that scaling them by `aim_spread_at` and `aim_pitch_at` gives the error."""
     if settings.HUMAN_AIM:
-        return jax.random.t(key, AIM_TAIL_DF, shape)
+        # Bailey's polar form. `jax.random.t` draws by rejection, and its loop costs the GPU a host copy per pass.
+        u, v = jax.random.uniform(key, (2, *shape), minval=jnp.finfo(jnp.float32).tiny)
+        radius = jnp.sqrt(AIM_TAIL_DF * jnp.expm1(-2.0 / AIM_TAIL_DF * jnp.log(u)))
+        # The barrier keeps the compiler from merging the last product into the sums around it, which would round
+        # differently in each compiled loop.
+        return jax.lax.optimization_barrier(radius * jnp.cos(2.0 * jnp.pi * v))
     return jax.random.normal(key, shape)
 
 

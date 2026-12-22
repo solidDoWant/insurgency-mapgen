@@ -9,9 +9,12 @@ import math
 from pathlib import Path
 from typing import Any
 
+import jax
+import numpy as np
 import pytest
 from scipy import stats
 
+from mapgen.sim.jaxmotor import aim_noise
 from mapgen.sim.limits import AIM_TAIL_DF, aim_pitch_at, aim_spread_at
 from mapgen.sim.settings import DEFAULT_KNOBS, Concealment, Level0Knobs
 from tests.sim.test_level0_knobs import DT, MOTORS
@@ -102,3 +105,13 @@ def test_a_bot_misplaces_an_enemy_in_smoke_as_people_do(band: str) -> None:
 def test_a_few_long_connections_do_not_set_the_turn_rate_and_the_aim(part: str, name: str) -> None:
     low, high = _values(f"{part}_by_connection")[name]["range"]
     assert low <= _values(part)[name]["value"] <= high
+
+
+def test_the_aim_draws_are_student_t() -> None:
+    draws = np.asarray(aim_noise(jax.random.key(3), (200_000, 2)))
+    assert np.isfinite(draws).all()
+    shares = [0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99]
+    expected = stats.t.ppf(shares, AIM_TAIL_DF)
+    ours = np.quantile(draws, shares, axis=0)
+    np.testing.assert_allclose(ours, np.stack([expected, expected], axis=1), rtol=0.03, atol=0.015)
+    assert abs(np.corrcoef(np.clip(draws, -5, 5).T)[0, 1]) < 0.01
