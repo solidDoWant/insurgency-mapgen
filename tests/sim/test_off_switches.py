@@ -112,6 +112,7 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
     "level2": {
         "a drawn kit brings its own armour": ("armour_classes",),
         "off means that each round draws its supply points from the range": ("kit_budget",),
+        "`Features.flash` turns the flash on": ("stage.features.explosives.flash",),
         "level 1 trains with it": ("stage.features.training_waves",),
         "every checkpoint of the map is played": ("stage.features.stages",),
         "a rule of a server plugin, not of the game": ("stage.features.explosives.player_burn",),
@@ -124,14 +125,8 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         ),
         "the trainer and the exam set it for each game": ("opponent_commanded", "stock_defenders"),
         "open: no input of the network reads it": ("recent_fire",),
-        "open: the flash and the time of the fuse": (
-            *("stage.features.explosives.flash", "stage.features.explosives.fuse_timing", "stage.features.flash"),
-        ),
         "open: the C4 and the IED": ("stage.features.explosives.c4",),
         "open: the slide": ("stage.features.slide",),
-        "open: the level-2 maps are loaded without their ladders and low surfaces": (
-            *("stage.features.climbs.ladders", "stage.features.climbs.surfaces"),
-        ),
     },
 }
 

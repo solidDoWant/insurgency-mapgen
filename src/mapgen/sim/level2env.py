@@ -50,6 +50,7 @@ from scipy.sparse.csgraph import dijkstra
 from mapgen.sim import kit_table, kit_values, level1guns, weapon_stats
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.cacheattack import cache_needs, cache_plan, cache_reach, resupply_areas
+from mapgen.sim.climbs import ClimbFeatures
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import DoorFeatures
 from mapgen.sim.explosive_use import GONE_OFF, KINDS, LAUNCHER, PENDING, ExplosiveFeatures
@@ -139,26 +140,36 @@ from mapgen.sim.weapon_stats import KIT_WIDTH
 
 # What each agent carries in a stage with explosives: the one fixed kit.
 # A kind that the stage has off is left out.
-DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1), ("launcher", 1), ("fire", 1))
+DEFAULT_KIT: Final = (("frag", 1), ("smoke", 1), ("launcher", 1), ("fire", 1), ("flash", 1))
 
 # The level-2 stages of the curriculum. Each turns on only what it teaches.
 # Doors and glass as level 1 has them: no route goes through a pane or a door that no player opens, and a door that a
 # player opens costs its measured time.
 _DOORS: Final = DoorFeatures(doors=True, glass_blocks=True)
+# The ladders and the low surfaces that the nav mesh leaves out, as level 1 has them.
+_CLIMBS: Final = ClimbFeatures(ladders=True, surfaces=True)
 # Only the attackers' explosives and fires destroy a cache, so every stage with one plays them.
-_EXPLOSIVES: Final = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True)
+_EXPLOSIVES: Final = ExplosiveFeatures(frag=True, smoke=True, launcher=True, fire=True, fuse_timing=True)
 LEVEL2_STAGES: Final = (
     CurriculumStage(
         "level2-many-v-many-respawns",
-        Features(respawns=True, counterattacks=False, objectives="none", drops=True, doors=_DOORS),
+        Features(respawns=True, counterattacks=False, objectives="none", drops=True, doors=_DOORS, climbs=_CLIMBS),
     ),
     CurriculumStage(
         "level2-one-checkpoint",
-        Features(respawns=True, counterattacks=False, objectives="capture", stages=1, drops=True, doors=_DOORS),
+        Features(
+            respawns=True,
+            counterattacks=False,
+            objectives="capture",
+            stages=1,
+            drops=True,
+            doors=_DOORS,
+            climbs=_CLIMBS,
+        ),
     ),
     CurriculumStage(
         "level2-several-checkpoints",
-        Features(respawns=True, counterattacks=False, objectives="capture", drops=True, doors=_DOORS),
+        Features(respawns=True, counterattacks=False, objectives="capture", drops=True, doors=_DOORS, climbs=_CLIMBS),
     ),
     CurriculumStage(
         "level2-caches",
@@ -168,13 +179,22 @@ LEVEL2_STAGES: Final = (
             objectives="cache",
             drops=True,
             doors=_DOORS,
+            climbs=_CLIMBS,
             explosives=_EXPLOSIVES,
+            flash=True,
         ),
     ),
     CurriculumStage(
         "level2-counterattacks",
         Features(
-            respawns=True, counterattacks=True, objectives="all", drops=True, doors=_DOORS, explosives=_EXPLOSIVES
+            respawns=True,
+            counterattacks=True,
+            objectives="all",
+            drops=True,
+            doors=_DOORS,
+            climbs=_CLIMBS,
+            explosives=_EXPLOSIVES,
+            flash=True,
         ),
     ),
 )
