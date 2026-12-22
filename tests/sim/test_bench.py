@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import replace
+from typing import Any
 
 import jax
 import numpy as np
 import pytest
 
 from mapgen.sim.bench import SCHEMA_NAME, SCHEMA_VERSION, benchmark_bytes, default_sweep, live_ticks
-from mapgen.sim.play import play_rounds
+from mapgen.sim.play import play, play_rounds
 from mapgen.sim.settings import ROUND_SERVER
 from mapgen.sim.workload import RoundResults, WorkloadError, objective_scenario
 from tests.sim.jax_support import corridor_map, corridor_scenario
@@ -128,19 +129,42 @@ def test_the_ported_round_clock_resets_at_each_capture() -> None:
     assert (results.ended_at[on_time] > 25.0 + 0.15).any()
 
 
+def _dead_at_captures(capture_respawns: bool) -> tuple[dict[str, tuple[int, int]], dict[str, Any]]:
+    """For each team, how many players were dead when a stage was taken and the round went on, and how many of them
+    lived after that tick, over every round of the recorded game loop; and the arrays of the rounds."""
+    settings = replace(ROUND_SERVER, round_time=120.0, capture_respawns=capture_respawns)
+    scenario = objective_scenario(corridor_map(), 4, 3, settings=settings)
+    _, arrays, records = play(scenario, seed=3, rounds=64, record=range(64))
+    counts = {}
+    for name, team in (("attackers", scenario.attackers), ("defenders", ~scenario.attackers)):
+        dead = back = 0
+        for record in records.values():
+            alive = np.asarray(record["alive"], bool)[:, team]
+            for tick in np.flatnonzero(np.diff(np.asarray(record["stage"], np.int64)) > 0):
+                dead += int((~alive[tick]).sum())
+                back += int((~alive[tick] & alive[tick + 1]).sum())
+        counts[name] = (dead, back)
+    return counts, arrays
+
+
 def test_a_capture_brings_back_the_dead_and_a_wiped_attack_team_loses_the_ported_round() -> None:
-    settings = replace(ROUND_SERVER, round_time=120.0)
-    on = play_rounds(objective_scenario(corridor_map(), 4, 3, settings=settings), seed=3, rounds=64, first_round=0)
-    without = replace(settings, capture_respawns=False)
-    off = play_rounds(objective_scenario(corridor_map(), 4, 3, settings=without), seed=3, rounds=64, first_round=0)
-    first, last = (slice(None), 0), (slice(None), -1)
-    # Nothing differs up to the first capture; then the side that got its dead back takes more last stages.
-    assert np.array_equal(on.stage_done[first], off.stage_done[first], equal_nan=True)
-    assert np.isfinite(on.stage_done[last]).sum() != np.isfinite(off.stage_done[last]).sum()
+    with_rule, on = _dead_at_captures(True)
+    without_rule, off = _dead_at_captures(False)
+    # Every player that is dead at a capture lives after it with the rule, and none without it.
+    for team in ("attackers", "defenders"):
+        dead, back = with_rule[team]
+        assert dead > 0
+        assert back == dead
+        dead, back = without_rule[team]
+        assert dead > 0
+        assert back == 0
+    # Nothing differs up to the first capture.
+    first = (slice(None), 0)
+    assert np.array_equal(on["stage_done"][first], off["stage_done"][first], equal_nan=True)
     # A lost round ends when the last attacker dies, not when the clock runs out.
-    lost = off.outcome == 2
+    lost = off["outcome"] == 2
     assert lost.any()
-    assert (off.ended_at[lost] < 120.0).any()
+    assert (off["ended_at"][lost] < 120.0).any()
 
 
 def test_the_port_refuses_a_defender_pool_of_lives() -> None:
