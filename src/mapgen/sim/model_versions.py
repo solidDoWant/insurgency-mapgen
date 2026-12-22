@@ -168,6 +168,7 @@ RULE_SOURCES: Final = {
         "sight",
         "sightfield",
         "sightings",
+        "soundreport",
         "stepperception",
         "teamchannels",
         "voiceperception",

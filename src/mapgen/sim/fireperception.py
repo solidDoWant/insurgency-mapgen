@@ -318,9 +318,14 @@ def empty_area_fire(areas: int) -> Any:
 
 def nearest_area(points: Any, centers: Any) -> Any:
     """The index of the area whose center is nearest each point (`points` N x 3, `centers` A x 3); -1 for a
-    point with a NaN."""
-    away = jnp.sum((points[:, None, :] - centers[None, :, :]) ** 2, axis=-1)
-    return jnp.where(jnp.isnan(points).any(axis=-1), -1, jnp.argmin(away, axis=-1).astype(jnp.int32))
+    point with a NaN. Of equally near areas it is the first, as `argmin` gives it; two plain minima take a CPU a small
+    part of the time of an `argmin` over the thousands of areas of a map."""
+    dx, dy, dz = (points[:, None, i] - centers[None, :, i] for i in range(3))
+    away = dx * dx + dy * dy + dz * dz
+    count = centers.shape[0]
+    index = jnp.arange(count, dtype=jnp.int32)
+    first = jnp.where(away == away.min(axis=-1, keepdims=True), index, count).min(axis=-1)
+    return jnp.where(jnp.isnan(points).any(axis=-1), -1, first)
 
 
 def observe_area_fire(amount: Any, *, dt: Any, areas: Any) -> Any:

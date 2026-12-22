@@ -396,6 +396,7 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
     from mapgen.sim import level2policy, weapon_stats  # noqa: PLC0415
     from mapgen.sim.level2env import SETTING_NAMES  # noqa: PLC0415
     from mapgen.sim.sightings import KNOWN_ENEMY_SLOTS  # noqa: PLC0415
+    from mapgen.sim.soundreport import SOUND_KINDS, SOUND_SLOTS  # noqa: PLC0415
 
     kit = (
         {
@@ -410,6 +411,7 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
         "observation": {
             "token": level2policy.token_width(kit_stats=config.kit_stats),
             "enemies": [KNOWN_ENEMY_SLOTS, level2policy.ENEMY_TOKEN],
+            "sounds": [SOUND_SLOTS, level2policy.SOUND_TOKEN, list(SOUND_KINDS)] if config.recent_fire else None,
             "kit_stats": kit,
             # The server settings the commander reads, so a checkpoint with other ones reads `retrain`.
             "settings": list(SETTING_NAMES),

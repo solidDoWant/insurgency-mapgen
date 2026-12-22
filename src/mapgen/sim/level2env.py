@@ -132,6 +132,7 @@ from mapgen.sim.settings import EXAM_LOW_LIGHT, LOW_LIGHT, ROUND_SERVER, Darknes
 from mapgen.sim.sightings import KnownEnemies, SightingQueue
 from mapgen.sim.simdevice import on_sim_device
 from mapgen.sim.skill_params import SkillParams
+from mapgen.sim.soundreport import SOUND_KINDS, SoundReports, Sounds, team_sounds
 from mapgen.sim.spawnplaces import spawning
 from mapgen.sim.throwcache import saved_tables
 from mapgen.sim.utilityorder import ordered_item_went_off
@@ -382,9 +383,9 @@ class Level2Config:
     sights: bool = False
     # Which settings those stock bots have: our servers' (exams), the game's, or a draw between the two (training).
     stock_settings: SettingsChoice = "server"
-    # The commander also sees the recent fire its bots perceived, per area (`CommanderObs.recent_fire`). Off
-    # leaves the observation and every output as they were.
-    recent_fire: bool = False
+    # The commander also hears of the recent fire its bots perceived (`CommanderObs.sound_place`). Off leaves these
+    # inputs of the network at 0.
+    recent_fire: bool = True
     # Low light hides a target in a dark area (`mapgen.sim.settings.Darkness`); None gives none.
     low_light: Darkness | None = LOW_LIGHT
     # The commander also reads the kit block of each of its bots (`CommanderObs.kit`, `mapgen.sim.weapon_stats`),
@@ -742,10 +743,12 @@ class CommanderObs(NamedTuple):
     knobs: Any  # R x len(KNOB_NAMES)
     settings: Any  # R x len(SETTING_NAMES)
     key: Any  # R: one random key per round and decision
-    # R x areas, the areas in ascending id order (`AreaCenters.ids`): the fire the commander's bots perceived
-    # (heard, seen, or taken by a teammate in sight), fading over `fireperception.RECENT_SECONDS`; None when
-    # the config's `recent_fire` is off. Fire that none of the bots perceived is not in it.
-    recent_fire: Any = None
+    # The loudest areas (`mapgen.sim.soundreport`), R x `SOUND_SLOTS` x 3 and x `SOUND_KINDS`: where the bots of the
+    # commander perceived fire (heard, seen, or taken by a teammate in sight) `report_delay` seconds ago and how much
+    # of it, less the lost reports. It fades over `fireperception.RECENT_SECONDS`. None when the config's `recent_fire`
+    # is off. Fire that none of the bots perceived is not in it.
+    sound_place: Any = None
+    sound_amount: Any = None
     # R x P x `weapon_stats.KIT_WIDTH`: the kit block of each of the commander's bots, the played columns only;
     # None when the config's `kit_stats` is off.
     kit: Any = None
@@ -779,12 +782,6 @@ class CommanderOwn(NamedTuple):
     kit: Any = None
 
 
-class CommanderPerception(NamedTuple):
-    """What the commander's bots sense now."""
-
-    recent_fire: Any
-
-
 class CommanderChannels(NamedTuple):
     """What the commander hears from its bots and reads from the HUD."""
 
@@ -800,6 +797,9 @@ class CommanderChannels(NamedTuple):
     utility_status: Any = None
     kit_report: Any = None
     thrown: Any = None
+    # The fire that the bots called out (`CommanderObs`); None with `recent_fire` off.
+    sound_place: Any = None
+    sound_amount: Any = None
     # The delivered sighting events as tokens (the `CommanderObs` fields of the same names); None without the level
     # contract.
     known_enemy: Any = None
@@ -822,7 +822,6 @@ class CommanderKnowledge(NamedTuple):
     a commander policy without passing through one of these parts. `key` is the decision's random key."""
 
     own: CommanderOwn
-    perception: CommanderPerception
     team: CommanderChannels
     map: CommanderMap
     key: Any
@@ -830,7 +829,7 @@ class CommanderKnowledge(NamedTuple):
 
 def observe(knowledge: CommanderKnowledge) -> CommanderObs:
     """The observation of `knowledge`. It reads nothing else: the world never reaches it."""
-    own, seen, team, known = knowledge.own, knowledge.perception, knowledge.team, knowledge.map
+    own, team, known = knowledge.own, knowledge.team, knowledge.map
     return CommanderObs(
         time=known.time,
         stage=team.stage,
@@ -846,7 +845,8 @@ def observe(knowledge: CommanderKnowledge) -> CommanderObs:
         knobs=own.knobs,
         settings=known.settings,
         key=knowledge.key,
-        recent_fire=seen.recent_fire,
+        sound_place=team.sound_place,
+        sound_amount=team.sound_amount,
         kit=own.kit,
         goal_status=team.goal_status,
         utility_status=team.utility_status,
@@ -1056,6 +1056,8 @@ class _SideState:
     kit_reports: KitReports | None = None
     # With the level contract: the bots' sighting events, and the time of the side's last decision.
     sightings: SightingQueue | None = None
+    # What the bots heard at each tick; None with `recent_fire` off.
+    sounds: SoundReports | None = None
     decided_at: float = -math.inf
 
 
@@ -1245,6 +1247,9 @@ class Level2Env:
             self._engage: ("kills", *(("gun_list_kit",) if self.kits is not None else ())),
             self.batch.hooks.index(self.rules): ("outcome",),
         }
+        if self.config.recent_fire:
+            heard = [side.team for side in self._sides.values() if side.commanded]
+            hooks[0] += tuple(f"area_{kind}.{team}" for team in heard for kind in SOUND_KINDS)
         hooks |= {i: EXPLOSIVES_READ for i, h in enumerate(self.batch.hooks) if isinstance(h, JaxExplosives)}
         self.batch.read_each_tick(CORE_READ, hooks)
 
@@ -1278,6 +1283,10 @@ class Level2Env:
             horizon = self.time - max(KNOB_RANGES["report_delay"][1], self.episode.knobs.report_delay) - 1.0
             while len(side.snapshots) > 2 and side.snapshots[1][0] <= horizon:
                 side.snapshots.pop(0)
+            if self.config.recent_fire:
+                side.sounds = side.sounds or SoundReports()
+                heard = team_sounds(self._sound_state(side.team), side.team, self.batch.geometry.centers)
+                side.sounds.record(self.time, heard, horizon)
         self._send_kit_reports()
 
     def _with_explosives(self, shared: _MapTables, explosive_tables: ExplosiveTables | None) -> ExplosiveTables | None:
@@ -1624,6 +1633,7 @@ class Level2Env:
             delay = self.episode.knobs.report_delay
             sees = queue.sees_enemy(self._sides[side].decided_at, self.time, delay)
             tokens = queue.known_enemies(self.time, delay)
+        heard = self._heard(side)
         keys = jax.vmap(lambda k: jax.random.fold_in(k, self._decisions))(self._keys)
         if side == "defend":
             keys = jax.vmap(lambda k: jax.random.fold_in(k, 1))(keys)
@@ -1640,7 +1650,6 @@ class Level2Env:
                     if self.kits is not None
                     else jnp.broadcast_to(jnp.asarray(self._kits[players]), (rounds, len(players), KIT_WIDTH)),
                 ),
-                perception=CommanderPerception(recent_fire=self._recent_fire(side)),
                 team=CommanderChannels(
                     stage=jnp.asarray(stage),
                     stage_time=jnp.asarray(np.float32(self.time) - self._stage_began),
@@ -1655,6 +1664,8 @@ class Level2Env:
                     utility_status=utility_status,
                     kit_report=jnp.asarray(self._kit_view(side)),
                     thrown=thrown,
+                    sound_place=None if heard is None else heard.place,
+                    sound_amount=None if heard is None else heard.amount,
                     **_token_fields(tokens),
                 ),
                 map=CommanderMap(
@@ -1669,14 +1680,17 @@ class Level2Env:
             )
         )
 
-    def _recent_fire(self, side: Side) -> Any:
-        """The commander's recent fire per area, in ascending area id order; None with the summary off."""
-        if not self.config.recent_fire:
+    def _sound_state(self, team: int) -> Mapping[str, Any]:
+        """The hook state that keeps what the bots of `team` hear."""
+        return next(h for h in self.batch.hook_state if f"area_fire.{team}" in h)
+
+    def _heard(self, side: Side) -> Sounds | None:
+        """What the bots of `side` called out of the fire they heard; None with `recent_fire` off."""
+        reports, knobs = self._sides[side].sounds, self.episode.knobs
+        if reports is None:
             return None
-        team = self._sides[side].team
-        by_id = np.argsort(self.batch.geometry.ids, kind="stable")
-        fire = np.asarray(peek(self.batch.hook_state[0], f"area_fire.{team}"), np.float32)
-        return jnp.asarray(fire[:, by_id])
+        entropy = [self.seed, self._decisions, SIDES.index(side)]
+        return reports.delivered(self.time, knobs.report_delay, knobs.report_drop, entropy)
 
     def set_orders(self, orders: Orders, *, decision: int | None = None, side: Side = "attack") -> None:
         """Give the bots of `side` (the attackers by default) these orders (R x P arrays). The level-1 skills
@@ -2030,6 +2044,8 @@ class Level2Env:
                 # A side that never decided has no time to save: JSON holds no infinity.
                 **({} if side.sightings is None else {"decided_at": _finite_or_none(side.decided_at)}),
             }
+            if side.sounds is not None:
+                sides[name]["sound_times"] = side.sounds.save(arrays, f"side.{name}.sounds")
             if side.kit_reports is not None:
                 sides[name]["kit_reports"] = side.kit_reports.save(arrays, f"side.{name}.kit")
         meta = {
@@ -2088,6 +2104,8 @@ class Level2Env:
             side.status = {f: arrays[f"side.{name}.status.{f}"].copy() for f in side.status}
             if side.kit_reports is not None:
                 side.kit_reports.load(arrays, f"side.{name}.kit", info["kit_reports"])
+            if side.sounds is not None:
+                side.sounds.load(arrays, f"side.{name}.sounds", info["sound_times"])
             if side.sightings is not None:
                 side.sightings.load_arrays(arrays, f"side.{name}.sightings")
                 side.decided_at = -math.inf if info["decided_at"] is None else float(info["decided_at"])
@@ -2187,7 +2205,6 @@ __all__ = [
     "CommanderMap",
     "CommanderObs",
     "CommanderOwn",
-    "CommanderPerception",
     "CommanderPolicy",
     "Episode",
     "Level2Config",

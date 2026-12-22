@@ -34,6 +34,7 @@ from mapgen.sim.level2policy import (
     HEAD_NAMES,
     HEAD_SIZES,
     SLOTS,
+    SOUND_TOKEN,
     WATCHES,
     Inputs,
     Masks,
@@ -48,11 +49,13 @@ from mapgen.sim.level2policy import (
 from mapgen.sim.level2stage import scripted_defend_commander
 from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
+from mapgen.sim.soundreport import SOUND_SLOTS
 from mapgen.sim.trainer import TrainConfig
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3, rounds=2)
 LOOK = (1.0, 2.0, 3.0)
+SOUNDS = jnp.zeros((1, SOUND_SLOTS, SOUND_TOKEN))
 
 
 @functools.cache
@@ -249,7 +252,7 @@ def test_the_contract_network_has_goal_urgency_and_watch_heads_and_no_posture_he
     masks = Masks(jnp.ones((1, SLOTS + 1), bool), jnp.ones((1, 9), bool))
     params = net.init(
         jax.random.key(0),
-        Inputs(jnp.zeros((1, 2, 7)), jnp.zeros((1, 6 + 11 + 7)), jnp.zeros((1, 16, ENEMY_TOKEN))),
+        Inputs(jnp.zeros((1, 2, 7)), jnp.zeros((1, 6 + 11 + 7)), jnp.zeros((1, 16, ENEMY_TOKEN)), SOUNDS),
         jnp.ones((1, 2), bool),
         masks,
     )
@@ -282,6 +285,7 @@ def test_a_learned_contract_commander_drives_a_contract_environment() -> None:
             jnp.zeros((1, 2, token_width(kit_stats=False))),
             jnp.zeros((1, CONTEXT)),
             jnp.zeros((1, 16, ENEMY_TOKEN)),
+            SOUNDS,
         ),
         jnp.ones((1, 2), bool),
         masks,

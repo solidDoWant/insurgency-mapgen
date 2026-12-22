@@ -42,6 +42,7 @@ from mapgen.sim.level2env import (
 from mapgen.sim.ordercontract import GOAL_KINDS, GOAL_NONE, URGENCIES
 from mapgen.sim.settings import SETTING_RANGES
 from mapgen.sim.sightings import KNOWN_ENEMY_MAX_AGE, KNOWN_ENEMY_SLOTS
+from mapgen.sim.soundreport import SOUND_KINDS, SOUND_SLOTS
 from mapgen.sim.weapon_stats import KIT_WIDTH
 
 GROUPS: Final = 4
@@ -89,6 +90,10 @@ UTILITY_STATUSES: Final = 4
 # The columns of a known-enemy token: whether the slot holds one, its place (3), its place from the reporting bot's last
 # reported place (3), and its age.
 ENEMY_TOKEN: Final = 8
+# The columns of a sound token: whether the slot holds one, the place of its area (3), and its amount of each kind.
+SOUND_TOKEN: Final = 4 + len(SOUND_KINDS)
+# The amount of a sound that one unit of its input stands for: a burst that several bots hear.
+SOUND_SCALE: Final = 10.0
 
 
 def token_width(*, kit_stats: bool) -> int:
@@ -125,32 +130,37 @@ class Masks(NamedTuple):
 
 
 class Inputs(NamedTuple):
-    """The network inputs of an observation: the bots' tokens (R x P x `token_width`), the context (R x CONTEXT) and
-    the known enemies (R x `KNOWN_ENEMY_SLOTS` x `ENEMY_TOKEN`)."""
+    """The network inputs of an observation: the bots' tokens (R x P x `token_width`), the context (R x CONTEXT), the
+    known enemies (R x `KNOWN_ENEMY_SLOTS` x `ENEMY_TOKEN`) and the loudest areas (R x `SOUND_SLOTS` x
+    `SOUND_TOKEN`)."""
 
     tokens: Any
     context: Any
     enemies: Any
+    sounds: Any
 
 
 class Net(nn.Module):
-    """The commander network. An enemy slot that holds no report (its first column is 0) is masked off."""
+    """The commander network. A slot of the enemies or the sounds that
+    holds nothing (its first column is 0) is masked off."""
 
     width: int = 64
     heads: int = 4
 
     @nn.compact
     def __call__(self, inputs: Inputs, alive: Any, masks: Masks) -> tuple[tuple[Any, ...], Any]:
-        tokens, context, enemies = inputs
+        tokens, context, enemies, sounds = inputs
         ctx = nn.relu(nn.Dense(self.width)(context))[:, None, :]
         x = nn.relu(nn.Dense(self.width)(tokens)) + ctx
         foes = nn.relu(nn.Dense(self.width, name="enemies")(enemies))
+        heard = nn.relu(nn.Dense(self.width, name="sounds")(sounds))
         rounds, players = alive.shape
         keep = alive[:, None, None, :] | jnp.eye(players, dtype=bool)[None, None]
-        known = jnp.broadcast_to((enemies[..., 0] > 0.0)[:, None, None, :], (rounds, 1, players, enemies.shape[1]))
+        filled = jnp.concatenate([enemies[..., 0], sounds[..., 0]], axis=1) > 0.0
+        known = jnp.broadcast_to(filled[:, None, None, :], (rounds, 1, players, filled.shape[1]))
         keep = jnp.concatenate([jnp.broadcast_to(keep, (rounds, 1, players, players)), known], axis=-1)
         attended = nn.MultiHeadDotProductAttention(num_heads=self.heads)(
-            x, jnp.concatenate([x, foes], axis=1), mask=keep
+            x, jnp.concatenate([x, foes, heard], axis=1), mask=keep
         )
         x = nn.LayerNorm()(x + attended)
         x = nn.LayerNorm()(x + nn.relu(nn.Dense(self.width)(x)))
@@ -198,8 +208,19 @@ def _enemy_tokens(obs: CommanderObs) -> Any:
     return jnp.where(obs.known_enemy[..., None], row, 0.0).astype(jnp.float32)
 
 
-# The fields of `CommanderObs` that the network does not read: the random key and the recent fire by area.
-HOST_FIELDS: Final = ("key", "recent_fire")
+def _sound_tokens(obs: CommanderObs) -> Any:
+    """The loudest areas as `Inputs.sounds`. All zeros for an observation without them."""
+    if obs.sound_amount is None:
+        return jnp.zeros((obs.alive.shape[0], SOUND_SLOTS, SOUND_TOKEN), jnp.float32)
+    heard = (obs.sound_amount > 0.0).any(axis=-1, keepdims=True)
+    row = jnp.concatenate(
+        [jnp.ones_like(heard, jnp.float32), obs.sound_place / PLACE_SCALE, obs.sound_amount / SOUND_SCALE], axis=-1
+    )
+    return jnp.where(heard, row, 0.0).astype(jnp.float32)
+
+
+# The field of `CommanderObs` that the network does not read: the random key.
+HOST_FIELDS: Final = ("key",)
 
 
 def features(obs: CommanderObs, limit: float) -> Inputs:
@@ -237,7 +258,7 @@ def features(obs: CommanderObs, limit: float) -> Inputs:
         ],
         axis=-1,
     )
-    return Inputs(tokens, context, _enemy_tokens(obs))
+    return Inputs(tokens, context, _enemy_tokens(obs), _sound_tokens(obs))
 
 
 def _resupply_area(tables: AttackTables, stage: Any, side: Any) -> Any:
@@ -422,7 +443,7 @@ def ppo_loss(
     stops rewarding it."""
     logits, value = net.apply(
         params,
-        Inputs(batch["tokens"], batch["context"], batch["enemies"]),
+        Inputs(batch["tokens"], batch["context"], batch["enemies"], batch["sounds"]),
         batch["alive"],
         Masks(batch["mask_area"], batch["mask_route"]),
     )

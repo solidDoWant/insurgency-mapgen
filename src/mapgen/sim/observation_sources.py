@@ -288,6 +288,13 @@ LEVEL1: Final[dict[str, Source]] = {
 }
 
 LEVEL2: Final[dict[str, Source]] = {
+    # The kinds of explosives each bot called out as thrown.
+    "thrown": T,
+    # The commander knows which objective of the map is a cache.
+    "takes_cache": K,
+    # Called out by the bots, after the report delay.
+    "sound_place": T,
+    "sound_amount": T,
     "time": K,
     "stage": T,
     "stage_time": T,
@@ -302,7 +309,6 @@ LEVEL2: Final[dict[str, Source]] = {
     "knobs": OWN,
     "settings": K,
     "key": H,
-    "recent_fire": P,
     # The kit block of each of the commander's own bots, from `weapon_stats.played_kit_vectors`.
     "kit": OWN,
     # What each bot calls out of its goal and its utility order, delayed and lost like the other reports.
