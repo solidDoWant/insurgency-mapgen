@@ -6,11 +6,17 @@ its own case for each of the two upper levels, with level 0 as the reference. A 
 today is `xfail(strict=True)`: the change that makes the worlds agree makes the case pass, so it must
 remove the marker.
 
-The tables of all rules are here. `OTHER_FILES` names the files that play a part of them (`test_parity_*.py`)."""
+The tables of the rules are here, and in the modules `parity_cases_NAME.py`, which `CASE_MODULES` collects.
+`OTHER_FILES` names the files that play a part of them (`test_parity_*.py`).
+
+A module `parity_cases_NAME.py` has a table `RULES` as the one here, `NO_LEVEL_0` (the rules that level 0 does not play)
+and `NO_LEVEL_2` (the rules that level 2 does not play, and why). It imports nothing from this file. A file of its
+own, `test_parity_cases_NAME.py`, plays its cases."""
 
 from __future__ import annotations
 
 import functools
+import importlib
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Literal
@@ -722,7 +728,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "charge_hold": (_charge_hold, 0.0),
 }
 # Rules that level 0 does not play: level 2 is compared with level 1.
-NO_LEVEL_0 = (
+NO_LEVEL_0: tuple[str, ...] = (
     "explosives_used",
     "throw_reaches_area",
     "armed_grenade_at_death",
@@ -766,7 +772,7 @@ GAIT_RULES = (
     "low_ceiling_distance",
 )
 # Level 2's bots have no lean: their skills give no lean order.
-NO_LEVEL_2 = (
+NO_LEVEL_2: tuple[str, ...] = (
     *GAIT_RULES,
     *GUN_RULES,
     *ROUND_RULES,
@@ -877,6 +883,14 @@ OTHER_FILES: dict[str, tuple[str, ...]] = {
     "test_parity_puppets.py": PUPPET_RULES,
     "test_parity_sight.py": SIGHT_RULES,
 }
+_FOUND = sorted(Path(__file__).parent.glob("parity_cases_*.py"))
+CASE_MODULES = [importlib.import_module(f"tests.sim.{path.stem}") for path in _FOUND]
+for _module in CASE_MODULES:
+    assert not RULES.keys() & _module.RULES.keys(), f"{_module.__name__} has a rule that another table has"
+    RULES |= _module.RULES
+    NO_LEVEL_0 += tuple(_module.NO_LEVEL_0)
+    NO_LEVEL_2 += tuple(_module.NO_LEVEL_2)
+    OTHER_FILES[f"test_{_module.__name__.rpartition('.')[2]}.py"] = tuple(_module.RULES)
 # The rest is played here.
 RULES_HERE = tuple(rule for rule in RULES if not any(rule in rules for rules in OTHER_FILES.values()))
 

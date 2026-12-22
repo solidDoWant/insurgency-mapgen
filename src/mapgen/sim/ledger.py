@@ -219,9 +219,10 @@ def _assigned(tree: ast.Module, name: str) -> ast.expr | None:
 
 
 def guard_cases(root: Path = ROOT) -> list[str]:
-    """The rule ids of the parity guard: the keys of its `RULES` table."""
-    table = _assigned(_guard_tree(root), "RULES")
-    return [str(k.value) for k in table.keys if isinstance(k, ast.Constant)] if isinstance(table, ast.Dict) else []
+    """The rule ids of the parity guard: the keys of its `RULES` table and of its modules `parity_cases_*.py`."""
+    files = [root / PARITY_GUARD, *sorted((root / PARITY_GUARD).parent.glob("parity_cases_*.py"))]
+    tables = [_assigned(ast.parse(path.read_text(encoding="utf-8")), "RULES") for path in files]
+    return [str(k.value) for t in tables if isinstance(t, ast.Dict) for k in t.keys if isinstance(k, ast.Constant)]
 
 
 def guard_disagreements(root: Path = ROOT) -> list[tuple[str, str, str]]:
