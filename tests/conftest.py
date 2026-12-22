@@ -39,6 +39,10 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         grouped = getattr(item, "_nodeid", None)
         if isinstance(grouped, str) and grouped != item.nodeid:
             item._id = NodeId.parse(grouped)
+    # Every worker collects the same tests: one of them writes the list.
+    path = os.environ.get(TEST_PLAN_FILE_ENV)
+    if path and os.environ.get("PYTEST_XDIST_WORKER", "gw0") == "gw0":
+        Path(path).write_text("".join(f"{item.nodeid}\n" for item in session.items))
 
 
 # Many tests compile the same JAX program again. A shared on-disk cache makes each compile happen once for
@@ -342,6 +346,9 @@ def pytest_testnodedown(node: object, error: object) -> None:
 
 FAILED_TESTS_FILE_ENV = "MAPGEN_FAILED_TESTS_FILE"
 TEST_TIMES_FILE_ENV = "MAPGEN_TEST_TIMES_FILE"
+# The file that gets the id of every test this run is to play and "done <id>" for each one that finished, so that a
+# stage that is stopped can name the tests that did not run (scripts/ci/stage-not-run.sh).
+TEST_PLAN_FILE_ENV = "MAPGEN_TEST_PLAN_FILE"
 
 
 # Seconds per test file (setup, call and teardown summed). The controller sees every worker's reports, so the
@@ -390,6 +397,12 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
         # scripts/ci/stage-times.sh prints these lines then.
         with Path(times_path).open("a") as handle:
             handle.write(f"{report.duration:.3f} {report.nodeid}\n")
+    plan_path = os.environ.get(TEST_PLAN_FILE_ENV)
+    # A test that the guard interrupts can still report its teardown, so only the report of its body counts. A test that
+    # is skipped or fails before its body has no such report.
+    if plan_path and _state["controller"] and (report.when == "call" or not report.passed):
+        with Path(plan_path).open("a") as handle:
+            handle.write(f"done {report.nodeid}\n")
     _note_failure(report)
 
 

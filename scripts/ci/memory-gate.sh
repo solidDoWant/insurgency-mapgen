@@ -45,30 +45,45 @@ shift
 # plans the highest peak of the stages its files came from. Lower values let stages start together whose
 # real peaks add up past the dind limit; the sidecar then stalls and every stage runs into its hang guard.
 # The runs: the last five master runs of each stage up to push-r4hg6 (2026-12-22 07:15Z), from 2026-12-21 on; for `sim` to
-# `sim-15` the last three full ones that ended by 08:09Z (push-8sbcd, push-tw5gh, push-r4hg6). `sim-slow-2`, whose
+# `sim-30` the last three full ones that ended by 08:09Z (push-8sbcd, push-tw5gh, push-r4hg6). `sim-slow-2`, whose
 # files are paused, keeps the only peak it has. `perf` plans the 2967 MiB that its two processes and their parent took in a
 # local run (2026-12-22), plus 10%. `lint` plans the 710 MiB of one local `make lint` (nearly all of it ty with two threads);
 # the next master runs replace it.
-# `make refresh-stage-tables` sets the rows of `sim` to `sim-15` for the files each has now.
+# `make refresh-stage-tables` sets the rows of `sim` to `sim-30` for the files each has now.
 # tests/ci/test_sim_groups.py checks that every
 # `sim` shard's plan fits the pull request pod. docs/dev/ci-fast-lane.md says how to refresh this table.
 expected_mib() {
 	case $1 in
-	sim) echo 1920 ;;
-	sim-2) echo 1920 ;;
-	sim-3) echo 1856 ;;
-	sim-4) echo 2880 ;;
-	sim-5) echo 1920 ;;
+	sim) echo 1728 ;;
+	sim-2) echo 2048 ;;
+	sim-3) echo 2368 ;;
+	sim-4) echo 3328 ;;
+	sim-5) echo 2048 ;;
 	sim-6) echo 2368 ;;
-	sim-7) echo 1984 ;;
-	sim-8) echo 1792 ;;
-	sim-9) echo 2304 ;;
-	sim-10) echo 2432 ;;
-	sim-11) echo 1984 ;;
-	sim-12) echo 1856 ;;
-	sim-13) echo 1984 ;;
-	sim-14) echo 1920 ;;
-	sim-15) echo 1792 ;;
+	sim-7) echo 2368 ;;
+	sim-8) echo 2048 ;;
+	sim-9) echo 1856 ;;
+	sim-10) echo 2368 ;;
+	sim-11) echo 2368 ;;
+	sim-12) echo 2368 ;;
+	sim-13) echo 2048 ;;
+	sim-14) echo 2368 ;;
+	sim-15) echo 2368 ;;
+	sim-16) echo 2368 ;;
+	sim-17) echo 2368 ;;
+	sim-18) echo 2368 ;;
+	sim-19) echo 2368 ;;
+	sim-20) echo 2048 ;;
+	sim-21) echo 1856 ;;
+	sim-22) echo 2048 ;;
+	sim-23) echo 2368 ;;
+	sim-24) echo 2368 ;;
+	sim-25) echo 2048 ;;
+	sim-26) echo 2048 ;;
+	sim-27) echo 2368 ;;
+	sim-28) echo 2368 ;;
+	sim-29) echo 2048 ;;
+	sim-30) echo 2048 ;;
 	sim-pipeline) echo 3968 ;;
 	sim-slow) echo 1600 ;;
 	sim-slow-2) echo 2944 ;;
@@ -85,28 +100,43 @@ expected_mib() {
 # queue only. Measured on master runs (wall minus queued seconds; `sim-8` on push-bv6xh, the rest on push-5kkvj); a value stays when it is
 # within 2 times of that measurement. `sim-5`, `sim-slow` and `sim-slow-2` hold the estimated times of their files after two
 # files moved between them (measured on a slow node: wall minus queued seconds, then summed); a master run replaces them.
-# `sim` and `sim-2` to `sim-15` are sharded from the file times (tests/ci/sim_groups.py), so each holds 1260 s, the bound the shards
-# plan under (each plans about 935 s, the 45 s fixed cost included, which leaves about 25% for new files); tests/ci/test_sim_groups.py bounds the plan and this value.
+# `sim` and `sim-2` to `sim-30` are sharded from the file times (tests/ci/sim_groups.py), so each holds 800 s, the bound the shards
+# plan under; tests/ci/test_sim_groups.py bounds the plan and this value.
 # `sim-pipeline` holds the summed times of its files in tests/ci/file_seconds.json. `perf` holds about the
 # time of its push runs (164 to 221 s). `lint` holds an estimate for a loaded pod: `make lint` takes 7 s on a free machine.
 expected_seconds() {
 	case $1 in
-	sim-5) echo 1260 ;;
-	sim-8) echo 1260 ;;
-	sim) echo 1260 ;;
-	sim-9) echo 1260 ;;
-	sim-4) echo 1260 ;;
-	sim-2) echo 1260 ;;
-	sim-7) echo 1260 ;;
-	sim-6) echo 1260 ;;
+	sim-5) echo 800 ;;
+	sim-8) echo 800 ;;
+	sim) echo 800 ;;
+	sim-9) echo 800 ;;
+	sim-4) echo 800 ;;
+	sim-2) echo 800 ;;
+	sim-7) echo 800 ;;
+	sim-6) echo 800 ;;
 	sim-slow-3) echo 1130 ;;
-	sim-3) echo 1260 ;;
-	sim-10) echo 1260 ;;
-	sim-11) echo 1260 ;;
-	sim-12) echo 1260 ;;
-	sim-13) echo 1260 ;;
-	sim-14) echo 1260 ;;
-	sim-15) echo 1260 ;;
+	sim-3) echo 800 ;;
+	sim-10) echo 800 ;;
+	sim-11) echo 800 ;;
+	sim-12) echo 800 ;;
+	sim-13) echo 800 ;;
+	sim-14) echo 800 ;;
+	sim-15) echo 800 ;;
+	sim-16) echo 800 ;;
+	sim-17) echo 800 ;;
+	sim-18) echo 800 ;;
+	sim-19) echo 800 ;;
+	sim-20) echo 800 ;;
+	sim-21) echo 800 ;;
+	sim-22) echo 800 ;;
+	sim-23) echo 800 ;;
+	sim-24) echo 800 ;;
+	sim-25) echo 800 ;;
+	sim-26) echo 800 ;;
+	sim-27) echo 800 ;;
+	sim-28) echo 800 ;;
+	sim-29) echo 800 ;;
+	sim-30) echo 800 ;;
 	sim-slow-2) echo 830 ;;
 	sim-pipeline) echo 974 ;;
 	sim-slow) echo 1320 ;;
@@ -124,7 +154,7 @@ expected_seconds() {
 # them has no measured peak.
 # A stage plans the highest peak its `::: stage-table` line showed in its last five
 # pull request runs, plus 10% (rounded up); a stage with no such run keeps its master plan (`sim-8` and `solve` had none).
-# `sim-12` to `sim-15` had none either; they plan the highest pull request plan of the other shards, since their master
+# `sim-12` to `sim-30` had none either; they plan the highest pull request plan of the other shards, since their master
 # plan does not fit the pull request pod.
 # `sim-3` and `sim-slow-2` had one run, `sim-10` three, `sim-pipeline` and `sim-slow-3` four. `unit` plans the 2,460 MiB
 # the gate sampled for the `unit` stage alone in a run whose selection reached sim-adjacent unit tests, plus 10%; its
@@ -151,6 +181,21 @@ pull_request_mib() {
 	sim-13) echo 3161 ;;
 	sim-14) echo 3161 ;;
 	sim-15) echo 3161 ;;
+	sim-16) echo 3161 ;;
+	sim-17) echo 3161 ;;
+	sim-18) echo 3161 ;;
+	sim-19) echo 3161 ;;
+	sim-20) echo 3161 ;;
+	sim-21) echo 3161 ;;
+	sim-22) echo 3161 ;;
+	sim-23) echo 3161 ;;
+	sim-24) echo 3161 ;;
+	sim-25) echo 3161 ;;
+	sim-26) echo 3161 ;;
+	sim-27) echo 3161 ;;
+	sim-28) echo 3161 ;;
+	sim-29) echo 3161 ;;
+	sim-30) echo 3161 ;;
 	sim-pipeline) echo 2653 ;;
 	sim-slow) echo 1719 ;;
 	sim-slow-2) echo 2332 ;;

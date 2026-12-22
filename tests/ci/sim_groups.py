@@ -10,7 +10,7 @@ and are left out here, and so are the paused files of tests/paused_model_tests.t
 are placed longest first on the group with the least time so far, by the seconds in tests/ci/file_seconds.json
 (from the `test file times` of the master stage logs; `make refresh-stage-tables` brings it up to date). The files
 with no time there come after those, by the number of test functions times a per-test estimate. No group may plan
-more than MAX_GROUP_SECONDS, 70% of the 1,800 s hang guard of its stage in ci.yaml.
+more than MAX_GROUP_SECONDS, under half of the 1,800 s hang guard of its stage in ci.yaml.
 
 This module reads only the standard library, so the Makefile can run it before the venv exists.
 """
@@ -25,7 +25,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-GROUPS = 15
+GROUPS = 30
 # Files outside tests/sim that play the simulator, so they run in the sim stages and not in `unit`.
 EXTRA_FILES = (
     "tests/build/test_puppet_brain.py",
@@ -35,8 +35,10 @@ EXTRA_FILES = (
 # Makefile lists that keep their files out of the shards.
 PINNED = re.compile(r"^(SIM_SLOW_\d_TESTS|SIM_PIPELINE_TESTS|UNIT_TESTS_IN_SPLIT_DIRS) (?::=|\+=)[ \t]*(.*)$", re.M)
 STAGE_FIXED_SECONDS = 45  # a stage's container start, venv sync, JAX import and collection
-# 70% of the hang guard: a group's planned file seconds plus STAGE_FIXED_SECONDS stay under it.
-MAX_GROUP_SECONDS = 1260
+# A group's planned file seconds plus STAGE_FIXED_SECONDS stay under it. Under half of the hang guard: the same files
+# took 2.06 times as long in one master run as in the run before it (2026-12-22, three stages at once in both), and
+# that run stopped four of its first six stages at the guard, which planned 990 s each.
+MAX_GROUP_SECONDS = 800
 SECONDS_PER_TEST = 6.5  # the estimate for a file with no measured time (same value as tests/ci/select_tests.py)
 # The model and training tests that no CI stage runs for now (`make test-paused-models` runs them).
 PAUSED_FILE = "tests/paused_model_tests.txt"
