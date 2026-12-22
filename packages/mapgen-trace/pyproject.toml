@@ -4,9 +4,10 @@ version = "0.0.0"
 description = "Reader, validator and Parquet converter for insurgency-mapgen human traces"
 license = "AGPL-3.0-only"
 requires-python = ">=3.12,<3.13"
-# pyarrow and the standard library only: other projects install this package alone, without mapgen's
+# pyarrow, a streaming JSON parser and the standard library only: other projects install this package alone, without mapgen's
 # simulator stack.
 dependencies = [
+    "ijson>=3.6.0",
     "pyarrow>=26.0.1",
 ]
 

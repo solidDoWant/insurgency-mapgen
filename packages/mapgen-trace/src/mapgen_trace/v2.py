@@ -236,7 +236,7 @@ class HumanTrace:
     events: tuple[Event, ...]
 
 
-class _Context:
+class EventContext:
     """What an event's fields are checked against."""
 
     def __init__(self, players: Mapping[str, Player], stages: int) -> None:
@@ -293,7 +293,15 @@ def _kit(raw: object, where: str) -> Kit:
     )
 
 
-def _sample(raw: object, where: str) -> Sample:
+@dataclass(frozen=True)
+class SampleCount:
+    """Stands for a life's samples in a document whose samples are read separately (`mapgen_trace.stream`)."""
+
+    count: int
+
+
+def check_sample(raw: object, where: str) -> Sample:
+    """One row of a life's samples, with every value checked."""
     row = items(raw, where, SAMPLE_FIELDS)
     if len(row) != SAMPLE_FIELDS:
         raise TraceError(f"{where}: needs {SAMPLE_FIELDS} values")
@@ -322,15 +330,18 @@ def _life(raw: object, where: str, end: float, rate: float, budget: list[int]) -
     keys(life, LIFE_KEYS, where)
     start = number(life["start"], where + ".start", 0.0, end)
     stop = number(life["end"], where + ".end", start, end)
-    rows = items(life["samples"], where + ".samples", MAX_SAMPLES)
-    budget[0] += len(rows)
+    raw_samples = life["samples"]
+    # The samples of an outline are checked one by one as they are read; here only their number counts.
+    rows = [] if isinstance(raw_samples, SampleCount) else items(raw_samples, where + ".samples", MAX_SAMPLES)
+    count = raw_samples.count if isinstance(raw_samples, SampleCount) else len(rows)
+    budget[0] += count
     if budget[0] > MAX_SAMPLES:
         raise TraceError(f"trace: more than {MAX_SAMPLES} samples")
-    if rows and rate == 0:
+    if count and rate == 0:
         raise TraceError(f"{where}.samples: the player's rate is 0, so there are no samples")
-    if rows and start + (len(rows) - 1) / rate > stop + 1e-6:
+    if count and start + (count - 1) / rate > stop + 1e-6:
         raise TraceError(f"{where}.samples: run past the life's end")
-    samples = tuple(_sample(s, f"{where}.samples[{i}]") for i, s in enumerate(rows))
+    samples = tuple(check_sample(s, f"{where}.samples[{i}]") for i, s in enumerate(rows))
     mags = []
     previous = -math.inf
     for m, entry in enumerate(items(life["mags"], where + ".mags", MAX_SAMPLES)):
@@ -396,26 +407,26 @@ def _settings(raw: object) -> Settings:
 
 
 # Event fields: each checker takes the raw value, its path and the context.
-Checker = Callable[[object, str, _Context], object]
+Checker = Callable[[object, str, EventContext], object]
 
 
-def _who(value: object, where: str, ctx: _Context) -> str:
+def _who(value: object, where: str, ctx: EventContext) -> str:
     uid = identifier(value, where)
     if uid not in ctx.players:
         raise TraceError(f"{where}: no such player")
     return uid
 
 
-def _who_or_none(value: object, where: str, ctx: _Context) -> str | None:
+def _who_or_none(value: object, where: str, ctx: EventContext) -> str | None:
     return None if value is None else _who(value, where, ctx)
 
 
-def _stage(value: object, where: str, ctx: _Context) -> int:
+def _stage(value: object, where: str, ctx: EventContext) -> int:
     return integer(value, where, 0, ctx.stages - 1)
 
 
 def _choice(*allowed: str) -> Checker:
-    def check(value: object, where: str, _: _Context) -> str:
+    def check(value: object, where: str, _: EventContext) -> str:
         if value not in allowed:
             raise TraceError(f"{where}: must be one of {', '.join(allowed)}")
         assert isinstance(value, str)
@@ -424,7 +435,7 @@ def _choice(*allowed: str) -> Checker:
     return check
 
 
-def _pellets(value: object, where: str, _: _Context) -> tuple[tuple[float, float], ...]:
+def _pellets(value: object, where: str, _: EventContext) -> tuple[tuple[float, float], ...]:
     return tuple(direction(p, f"{where}[{i}]") for i, p in enumerate(items(value, where, MAX_PELLETS)))
 
 
@@ -544,7 +555,7 @@ EVENTS: Final = {
 _EVENT_ALIASES = {"cache_damaged": "cache_damage"}
 
 
-def _event(raw: object, where: str, end: float, ctx: _Context) -> Event:
+def _event(raw: object, where: str, end: float, ctx: EventContext) -> Event:
     event = obj(raw, where)
     kind = event.get("type")
     if isinstance(kind, str) and kind in _EVENT_ALIASES:
@@ -572,6 +583,15 @@ def _event(raw: object, where: str, end: float, ctx: _Context) -> Event:
     return Event(number(event["t"], where + ".t", 0.0, end), kind, **values)  # type: ignore[arg-type]
 
 
+def check_event(raw: object, index: int, end: float, ctx: EventContext, previous: float) -> Event:
+    """Entry `index` of the events, with every field checked; `previous` is the time of the entry before it."""
+    where = f"events[{index}]"
+    event = _event(raw, where, end, ctx)
+    if event.t < previous:
+        raise TraceError(f"{where}.t: earlier than the event before it")
+    return event
+
+
 def parse_v2(top: Mapping[str, object]) -> HumanTrace:
     """A version 2 trace document, already parsed from JSON and with its schema and version checked."""
     keys(top, TOP_KEYS, "trace")
@@ -587,13 +607,10 @@ def parse_v2(top: Mapping[str, object]) -> HumanTrace:
         if player.id in players:
             raise TraceError(f"players[{p}].id: repeated")
         players[player.id] = player
-    ctx = _Context(players, stages)
+    ctx = EventContext(players, stages)
     events: list[Event] = []
     for e, raw in enumerate(items(top["events"], "events", MAX_EVENTS)):
-        event = _event(raw, f"events[{e}]", end, ctx)
-        if events and event.t < events[-1].t:
-            raise TraceError(f"events[{e}].t: earlier than the event before it")
-        events.append(event)
+        events.append(check_event(raw, e, end, ctx, events[-1].t if events else 0.0))
     return HumanTrace(
         identifier(top["round"], "round"),
         identifier(top["session"], "session"),

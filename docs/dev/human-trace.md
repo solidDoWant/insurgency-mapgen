@@ -206,11 +206,11 @@ The measured values are not defaults yet. `docs/dev/puppet-protocol.md` says whe
 
 ## Converting to Parquet
 
-`mapgen trace convert <round>.trace.json.gz OUT` checks a version 2 trace with the rules below and writes `OUT.samples.parquet`, `OUT.events.parquet` and `OUT.players.parquet`. It prints the three paths. `OUT` can also end in `.trace.parquet`: `mapgen trace convert r.trace.json.gz out/r.trace.parquet` writes `out/r.samples.parquet` and the other two. If the trace is not valid, the command prints the error, writes nothing and exits with status 1. The same input gives the same bytes. `mapgen-trace convert` does the same with only the `mapgen-trace` package installed.
+`mapgen trace convert <round>.trace.json.gz OUT` checks a version 2 trace with the rules below and writes `OUT.samples.parquet`, `OUT.events.parquet` and `OUT.players.parquet`. It prints the three paths. `OUT` can also end in `.trace.parquet`: `mapgen trace convert r.trace.json.gz out/r.trace.parquet` writes `out/r.samples.parquet` and the other two. If the trace is not valid, the command prints the error, writes nothing and exits with status 1. The same input gives the same bytes. The command reads the JSON as a stream and writes the rows in groups, so its memory use does not grow with the number of samples and events. It reads the file twice, because an object can hold its keys in any order. A key that occurs twice in the trace object, a player or a life is an error. `mapgen-trace convert` does the same with only the `mapgen-trace` package installed.
 
 ## The mapgen-trace package
 
-The reader, the checks and the Parquet converter are a separate Python package, `mapgen-trace`, in `packages/mapgen-trace`. It needs Python 3.12 and `pyarrow`, and nothing from `mapgen`. Another project, for example the CI of tug2, can install it alone to check the traces that its server writes. `mapgen` uses the same package, so there is one reader.
+The reader, the checks and the Parquet converter are a separate Python package, `mapgen-trace`, in `packages/mapgen-trace`. It needs Python 3.12, `pyarrow` and `ijson` (a JSON parser that reads a stream), and nothing from `mapgen`. Another project, for example the CI of tug2, can install it alone to check the traces that its server writes. `mapgen` uses the same package, so there is one reader.
 
 To install it, pin a commit of this repository:
 
@@ -308,10 +308,11 @@ The build service checks every round that a server uploads and writes its Parque
 | Key | Meaning |
 | --- | --- |
 | `<round>.samples.parquet`, `<round>.events.parquet`, `<round>.players.parquet` | The Parquet copy. A round with all three is ingested. |
-| `rejected/<round>.json` | The reader refused the round. The file holds the error. The service does not try the round again. |
-| `pending/<round>.json` | The round has an event type or a field the reader does not know yet. The file holds the error and the `reader` (the builder image tag) that refused it. |
+| `rejected/<round>.json` | The reader refused the round. The file holds the error and the `reader` (the builder image tag) that refused it. The service does not try the round again, with one exception: if the error is `worker died converting it`, the next reader tries the round again. |
+| `pending/<round>.json` | The round has an event type or a field the reader does not know yet. The file holds the error and the `reader` that refused it. |
+| `inprogress/<round>.json` | How many times the `reader` started the round and did not finish it (`starts`). After two such starts, the service rejects the round. |
 
-A pending round is tried again when the reader changes, that is, after each builder release. A field whose name looks like an identity key is rejected, never left pending. The service never deletes or moves the source JSON, and it sets no expiry on any object. It deletes nothing, not even a `pending/` marker. A round counts as ingested when it has its Parquet files, then as rejected when it has a `rejected/` file, and as pending only when it has neither. A marker left behind is ignored.
+A pending round is tried again when the reader changes, that is, after each builder release. A field whose name looks like an identity key is rejected, never left pending. The service never deletes or moves the source JSON, and it sets no expiry on any object. It deletes nothing, not even a `pending/` marker. A round counts as ingested when it has its Parquet files, then as rejected when it has a `rejected/` file that the service does not try again, and as pending when it waits for a new reader or for its next try. A marker left behind is ignored.
 
 `mapgen trace ingest-status` prints the counts of ingested, pending and rejected rounds. It reads the bucket from `MAPGEN_TRACE_BUCKET`, `MAPGEN_TRACE_ENDPOINT` and the `AWS_*` credentials. `--directory DIR` counts a folder laid out like the bucket.
 

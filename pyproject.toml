@@ -118,7 +118,7 @@ files = ["src", "packages/mapgen-trace/src", "tests"]
 
 # rcon (the Source RCON client) and boto3 ship no type information.
 [[tool.mypy.overrides]]
-module = ["ot", "ot.*", "optax", "optax.*", "rlax", "rlax.*", "rcon", "rcon.*", "boto3", "boto3.*", "botocore", "botocore.*"]
+module = ["ot", "ot.*", "optax", "optax.*", "rlax", "rlax.*", "rcon", "rcon.*", "boto3", "boto3.*", "botocore", "botocore.*", "ijson", "ijson.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
