@@ -2,7 +2,7 @@
 
 A map file holds the area heights, the links, the light, the sight matrix and the stages; the files beside it hold
 the collision mesh and the links a hull cannot pass. A change to any module of `BUILDER_MODULES` can change them. The
-hash takes the whole text of each module, so a changed comment builds the maps again too.
+hash takes the code of each module without its comments and docstrings, so a corrected comment builds nothing again.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Final
 
 import mapgen
+from mapgen.hashing import code_only
 from mapgen.sim import movement
 
 # The modules whose code decides what is in a map file, its mesh or its hull links.
@@ -54,11 +55,11 @@ def module_text(module: str) -> bytes:
 
 
 def builder_hash(text: Callable[[str], bytes] = module_text) -> str:
-    """The sha256 of the text of every module of `BUILDER_MODULES` and of the speeds a link's time comes from (they
+    """The sha256 of the code of every module of `BUILDER_MODULES` and of the speeds a link's time comes from (they
     are read from the theater values, not written in a module)."""
     digest = hashlib.sha256()
     for name in BUILDER_MODULES:
-        digest.update(f"{name}\n{hashlib.sha256(text(name)).hexdigest()}\n".encode())
+        digest.update(f"{name}\n{hashlib.sha256(code_only(text(name))).hexdigest()}\n".encode())
     digest.update(repr((movement.RUN_SPEED, movement.CROUCH_RUN_SPEED)).encode())
     return digest.hexdigest()
 
