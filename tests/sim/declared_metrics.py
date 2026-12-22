@@ -222,7 +222,9 @@ def exams_of(name: str, folder: Path, monkeypatch: pytest.MonkeyPatch) -> list[d
 
     if isinstance(env, SkillEnvironment):
         maps = _movement_maps() if env.trainer.config.stage == "movement" else _shooting_maps()
-        env.train_config = replace(env.train_config, fixed_maps=maps)
+        # A steady hand: of the few episodes at long range, a large drawn aim error can leave a good shooter no hit.
+        steady = dict(level0env.DEFAULT_KNOB_RANGES) | {"aim_spread": (0.5, 0.5)}
+        env.train_config = replace(env.train_config, fixed_maps=maps, knob_ranges=steady)
         good = exam(lambda obs: env.skill.reference(obs, KEY))
         if env.skill.name == "turn":
             return [good, exam(lambda obs: _turns_by_height(obs, env.skill.reference))]

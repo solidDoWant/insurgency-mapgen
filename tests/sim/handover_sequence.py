@@ -47,10 +47,9 @@ TINY = {
     "exam_episodes": 4,
     "episode_seconds": 3.0,
     "critic_warmup_iterations": 2,
-    # An untrained bot hits nothing. These make it earn something in every source of so small a batch: more episodes of
-    # each earlier stage, and pay for the goal and the time as well as for hits.
+    # An untrained bot hits nothing. More episodes of each earlier stage make it earn something in every source of so
+    # small a batch.
     "rehearsal_share": 0.5,
-    "exam_rewards": True,
     "ppo_learning_rate": 3e-3,
     "ppo_iterations": 2,
     "skill_iterations": 2,

@@ -7,9 +7,8 @@ the largest height difference of the right sign (a micro-map is flat, so there t
 in motion). Every other rule is the level-0 environment's: the same motor, the same reaction time, aim
 spread and tracking lag, the same speed limit and the same sight.
 
-The reward is a hit step paying the hit weight, so more hits and an earlier first hit pay more, less the
-movement path-error weight for each unit from the route's point of that moment. The bot has a route to walk
-while it aims, and without that cost it earns more by leaving the route for a better angle.
+The reward is the health each round removes from the target, so more hits and an earlier first hit pay more. Where the
+bot walks costs nothing.
 
 The exam plays every kind at the four skill settings of `level0exam` on the hold-out maps and reports
 the hit rate and the time to first hit (the episode length for an episode with no hit). The stage passes
@@ -47,6 +46,7 @@ import numpy as np
 from mapgen.analyze.output import dumps
 from mapgen.sim import level0env, ranges
 from mapgen.sim.curriculum import AIM_KINDS, LEVEL0_AIM, STAGE_REWARD_TERMS
+from mapgen.sim.episodetable import Table, by_range, outcomes
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.jaxmotor import IntentArrays
 from mapgen.sim.level0env import (
@@ -534,15 +534,22 @@ def kind_only(played: Rollout, kind: str) -> Rollout:
     return jax.tree.map(lambda leaf: leaf[:, chosen], played)
 
 
+def outcome_table(played: Rollout, dt: float, kind: str) -> Table:
+    """What came of each episode of `played`, a batch asked to have targets of `kind`, with its range and its kind."""
+    return outcomes(played, dt), {**by_range(played), kind: of_kind(played, kind)}
+
+
 def kind_scores(
     policy: Policy,
     config: Level0Config,
     seed: int,
     kind: str | None = None,
     episodes: list[ranges.RangeEpisode] | None = None,
+    *,
+    tables: dict[str, Table] | None = None,
 ) -> dict[str, Any]:
     """`aim_scores` of one kind, or of every kind in turn when `kind` is None (the mean over kinds, the per-map
-    fallback counts included)."""
+    fallback counts included). `tables` takes each kind's table of episodes (`outcome_table`)."""
     names = KINDS if kind is None else (kind,)
     each, pooled = [], episodes if episodes is not None else []
     by_map: dict[str, float] = {}
@@ -551,6 +558,8 @@ def kind_scores(
         played = rollout(jax.random.key(seed), config, policy, kinds)
         setups = reset_counted(jax.random.split(jax.random.key(seed))[0], config, kinds)[2]
         pooled.extend(ranges.from_rollout(played, config.dt, setups.fell))
+        if tables is not None:
+            tables[name] = outcome_table(played, config.dt, name)
         counted = {"episodes": float(of_kind(played, name).sum())}
         each.append({**aim_scores(kind_only(played, name), config), **level0env.setup_totals(setups), **counted})
         for key, count in level0env.fallbacks_by_map(setups, config).items():

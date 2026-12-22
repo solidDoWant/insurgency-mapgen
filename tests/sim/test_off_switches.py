@@ -19,7 +19,7 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "a training aid, a run option or a path, no rule of the game": (
             *("rays", "ray_crouch", "layer_norm", "ppo_chunk_episodes", "critic_context", "entropy_coef", "value_clip"),
             *("aim_lr_decay_iterations", "shoot_lr_decay_iterations", "positional_lr_decay_iterations"),
-            *("grenade_lr_decay_iterations", "min_log_std", "min_log_std_view", "exam_rewards", "episode_seconds"),
+            *("grenade_lr_decay_iterations", "min_log_std", "min_log_std_view", "episode_seconds"),
             *("fixed_weapon", "adapt_draw_shares", "urgency", "low_cover", "start_rounds", "memory_every"),
             *("free_exam_programs", "corpus", "region_files", "extra_region_files", "extra_region_maps"),
             *("community_region_files", "region_cache", "region_maps", "continue_after_cap", "advance_on_fail"),
@@ -62,6 +62,8 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "open: TUG allows a reload in a sprint": ("allow_reload_sprint",),
     },
     "level1": {
+        "`supply_share` in trainer/level1.yaml turns it on for a share of the training rounds": ("supply",),
+        "open: levels 1 and 2 turn the jump on once their bots take the run-up that a gap needs": ("jumping",),
         "level 2 teaches objectives and counterattacks": (
             *("stage.features.counterattacks", "stage.features.objectives", "stage.features.stages"),
         ),
@@ -88,6 +90,7 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         ),
     },
     "level2": {
+        "open: levels 1 and 2 turn the jump on once their bots take the run-up that a gap needs": ("jumping",),
         "a drawn kit brings its own armour": ("armour_classes",),
         "off means that each round draws its supply points from the range": ("kit_budget",),
         "`Features.flash` turns the flash on": ("stage.features.explosives.flash",),

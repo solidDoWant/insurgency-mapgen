@@ -52,7 +52,7 @@ def test_every_source_pays_outcome_terms_only_and_a_built_one_pays_some() -> Non
         if source.stage is not None:
             assert source.rewards, source.name
     assert source_named("walk").rewards == ("goal", "time", "fall")
-    assert source_named("positional").rewards == ("hit", "taken")
+    assert source_named("positional").rewards == ("hit", "taken", "against_order", "carried_out")
 
 
 def test_each_built_source_is_served_by_one_level0_stage() -> None:

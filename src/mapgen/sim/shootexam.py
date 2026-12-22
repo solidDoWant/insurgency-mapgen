@@ -34,6 +34,7 @@ import numpy as np
 
 from mapgen.analyze.output import dumps
 from mapgen.sim import level0env, ranges
+from mapgen.sim.episodetable import by_range, outcomes, with_table
 from mapgen.sim.level0env import Level0Config, Policy, rollout, scores
 from mapgen.sim.level0exam import ORDERED_SETTINGS, SETTINGS, ExamError, exam_config
 
@@ -133,7 +134,17 @@ def switch_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, 
 
 def play_scores(policy: Policy, config: Level0Config, seed: int) -> dict[str, Any]:
     """The hit rate, the path error (units) and the mean return of `policy` on `config`."""
+    return _played_scores(rollout(jax.random.key(seed), config, policy), config, seed)
+
+
+def play_table(policy: Policy, config: Level0Config, seed: int) -> dict[str, Any]:
+    """`play_scores` with what came of each episode (`episodetable.with_table`)."""
     played = rollout(jax.random.key(seed), config, policy)
+    found = {k: round(v, 4) for k, v in _played_scores(played, config, seed).items() if v is not None}
+    return with_table(found, (outcomes(played, config.dt), by_range(played)))
+
+
+def _played_scores(played: Any, config: Level0Config, seed: int) -> dict[str, Any]:
     rejected = level0env.reset_setups(jax.random.split(jax.random.key(seed))[0], config)
     return {
         **scores(played, config.dt),

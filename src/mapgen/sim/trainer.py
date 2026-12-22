@@ -329,8 +329,7 @@ def _write_document(path: Path, document: dict[str, Any]) -> None:
 def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
     """The reward weights (`Level0Config.reward_weights`) of the level-0 sub-stage named `stage`: the config's
     weight for each outcome term the stage trains with (`curriculum.STAGE_REWARD_TERMS`), 0 for the required terms
-    it does not. With `exam_rewards` off the shooting stages train on hits alone. No weight grades how the bot
-    played (`curriculum.OUTCOME_TERMS`)."""
+    it does not. No weight grades how the bot played (`curriculum.OUTCOME_TERMS`)."""
     weights = {
         "hit": config.reward_hit,
         "goal": config.reward_goal,
@@ -342,11 +341,6 @@ def stage_reward_weights(config: TrainConfig, stage: str) -> dict[str, float]:
     }
     # The target's rounds cost health only where it fires (`Level0Config.target_fires`).
     terms = tuple(t for t in stage_reward_terms(stage, config.orders) if t != "taken")
-    if not config.exam_rewards and stage != LEVEL0_MOVEMENT.name:
-        terms = ("hit",)
-    if config.orders and stage == LEVEL0_POSITIONAL.name:
-        # The exam gates on the order carried out, so the stage pays for it.
-        terms = (*terms, "against_order", "carried_out")
     if config.target_fires and "taken" in STAGE_REWARD_TERMS[stage] and "taken" not in terms:
         # The damage is charged in the shooting stages.
         terms = (*terms, "taken")
@@ -504,8 +498,6 @@ class TrainConfig(BaseModel):
     # The positional stage's time weight per second, used only with `urgency` (which multiplies it by the urgency;
     # `orders` refuses `urgency`).
     reward_positional_time: float = Field(default=POSITIONAL_TIME_COST, gt=0)
-    # Train the aim and move-and-shoot stages on hits, reaching the goal and time (on), or on hits alone (off).
-    exam_rewards: bool = False
     # The episode length in seconds. Unset: the movement stage plays `MOVEMENT_EPISODE_SECONDS` (its goal is a
     # point of the route, so the route must be long enough to be worth following), the positional
     # stage with `orders` `positionalstage.ORDER_EPISODE_SECONDS`, the other stages 5.
