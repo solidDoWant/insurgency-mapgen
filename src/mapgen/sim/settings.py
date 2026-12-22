@@ -213,11 +213,11 @@ LEVEL0_AMMO_NOISE: Final = replace(DEFAULT_AMMO_NOISE, under_fire=0.0)
 
 @dataclass(frozen=True)
 class Concealment:
-    """Cover that hides a target without blocking the simulation's sight, as a perception effect only.
+    """Cover that hides a target from our bots without blocking sight for certain (`mapgen.sim.sight`).
 
     Smoke clouds and `foliage` volumes (x, y, z, radius, density) are balls. The depth of a line of sight is the
     length of it inside each ball times that ball's density, summed. A seen enemy's position gets an extra
-    standard deviation of `per_depth * depth`, and the enemy is missed (not observed as seen) with probability
+    standard deviation of `per_depth * depth`, and the enemy is missed (not seen, remembered or shot at) with chance
     `1 - exp(-miss_per_depth * depth)`. A target that is holding still is hidden by the full depth; one that
     is moving by `moving_scale` of it. `per_depth` and `miss_per_depth` are measured from human traces through smoke
     (`tests/fixtures/human_limits.json`); the other two are not.
@@ -232,7 +232,7 @@ class Concealment:
     # The share of the depth that hides a moving target.
     moving_scale: float = 0.5
     # The density of a smoke cloud, as the depth sums it: how much of a line through the cloud hides a target
-    # (the skill knob `smoke.concealment`). The engine's blocker is separate and always hard.
+    # (the skill knob `smoke.concealment`). To a stock bot a cloud is a solid ball, whatever this value.
     smoke_density: float = 1.0
     # Foliage volumes from the map: (x, y, z, radius, density). The map export gives none yet.
     foliage: tuple[tuple[float, float, float, float, float], ...] = ()
@@ -249,12 +249,13 @@ class Concealment:
 
 @dataclass(frozen=True)
 class Darkness:
-    """Low light in the target's area hides the target, as a perception effect only (like `Concealment`).
+    """Low light in the target's area hides the target from our bots (like `Concealment`).
 
     The share of missing light is `max(0, 1 - light / full_light)`, where `light` is the light level of the area
     the target stands in (`mapgen.sim.lighting`; a map fact, not a knob). At `full_light` or above the share is 0
     and nothing changes. A seen enemy's position gets an extra standard deviation of `per_dark * share`, and the
-    enemy is missed with probability `miss_dark * share` on each look. Both sizes are placeholders: people in human
+    enemy is missed with probability `miss_dark * share`. A miss holds for a time (`mapgen.sim.sight.LOOK_SECONDS`).
+    Both sizes are placeholders: people in human
     traces show no effect of this light level, but it says little about how dark a place looks to them (they turn a
     flashlight on almost as often in full light). Stock bots show no effect of light.
     """
@@ -263,7 +264,7 @@ class Darkness:
     full_light: float = 300.0
     # Extra standard deviation, in units, of the position of a target in total darkness.
     per_dark: float = 20.0
-    # The chance per look that a target in total darkness is missed (0 to 1).
+    # The chance that a target in total darkness is missed (0 to 1).
     miss_dark: float = 0.5
 
     def __post_init__(self) -> None:
@@ -277,7 +278,7 @@ class Darkness:
 
 @dataclass(frozen=True)
 class Glare:
-    """Glare from a bright light that shines at a viewer, as a perception effect only (`mapgen.sim.glare`).
+    """Glare from a bright light that shines at a viewer and hides what is near it (`mapgen.sim.glare`).
 
     The values are interim: the theater has no blind or flash value for a flashlight, and no engine round has
     measured it. A person who stands in front of a lit flashlight at several ranges and angles and marks when a

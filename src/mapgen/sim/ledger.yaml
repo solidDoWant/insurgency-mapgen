@@ -429,9 +429,9 @@ rows:
     used_by: [sight, level0, level1, level2]
     owner: "#4292"
   - id: sight.fog
-    rule: The chance to see a target falls with the fog on the line of sight, and a target at the fog end is never seen.
+    rule: The chance that our bots see a target falls with the fog on the line of sight, and a target at the fog end is never seen. A target that is missed stays missed for a time. A stock bot loses a target only in fog of 95% density.
     source: model_choice
-    value: "chance 1 - max_density * ramp(distance) from the master `env_fog_controller`, 0 from its end. A map without a fog controller has no fog rule. Stock bots check fog too: both of their sight functions refuse a target whose `GetFogObscuredRatio` is 0.95 or more (static read). On the maps of our table that never happens within their range of 5,000 units, so no stock bot has a fog rule here."
+    value: "chance 1 - max_density * ramp(distance) from the master `env_fog_controller`, 0 from its end. One draw for each viewer and target decides. It holds for 2 s (`mapgen.sim.sight.LOOK_SECONDS`, a choice of this project). Both sight functions of a stock bot refuse a target whose `GetFogObscuredRatio` is 0.95 or more (static read). On the maps of our table that never happens within their range of 5,000 units. A map without a fog controller has no fog rule."
     implemented_at: [mapgen.sim.fogsight.see_chance]
     engine_check: none
     parity_case: sight_fog_at_range
@@ -458,7 +458,7 @@ rows:
   - id: sight.concealment
     rule: Smoke and foliage hide a target without blocking sight. They widen the position error and make a miss more likely, by the depth of the line inside them.
     source: human_trace
-    value: "Measured through smoke: 0.15 units of position error and a miss rate of 0.003 per unit of depth. People shoot at an enemy behind 50 to 150, 150 to 300 and 300 to 500 units of smoke 0.76, 0.72 and 0.50 times as often as with none, and miss by 0.05 to 0.10 units more for each unit. Through more smoke they shoot more often than the rule says. Not measured: a moving target is hidden by 0.5 of the depth, and foliage (the map export has none). Off by default. A level-1 run turns it on with `position_noise.concealment` in its `level1:` mapping."
+    value: "Measured through smoke: 0.15 units of position error and a miss rate of 0.003 per unit of depth. People shoot at an enemy behind 50 to 150, 150 to 300 and 300 to 500 units of smoke 0.76, 0.72 and 0.50 times as often as with none, and miss by 0.05 to 0.10 units more for each unit. Through more smoke they shoot more often than the rule says. Not measured: a moving target is hidden by 0.5 of the depth, and foliage (the map export has none). A missed target is not known, not remembered and not shot at. The draw holds for 2 s (`mapgen.sim.sight.LOOK_SECONDS`). Our bots see through smoke by these values also with the setting off. Foliage and the position error are off by default. A level-1 run turns it on with `position_noise.concealment` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.Concealment]
     engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_misses_an_enemy_in_smoke_on_as_many_looks_as_people_do
     parity_case: none
@@ -467,7 +467,7 @@ rows:
   - id: sight.position_noise
     rule: A player's idea of where a seen enemy or a seen shot is has an error that grows with the range. A seen shot's time is also off a little.
     source: model_choice
-    value: "Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. A recorded round has the aim of a player, not the place in mind. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view. Off by default. A level-1 run turns it on with `position_noise` in its `level1:` mapping."
+    value: "Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. At level 1 the error of one viewer and enemy turns into a new one over 2 s, so more looks do not average it away. A recorded round has the aim of a player, not the place in mind. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view. Off by default. A level-1 run turns it on with `position_noise` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.PositionNoise]
     engine_check: none
     parity_case: none
@@ -494,7 +494,7 @@ rows:
   - id: sight.glare
     rule: A bright light that shines at a viewer hides what is near it in the viewer's view. It is close to blinding at short range. It is weaker with distance and with the angle between the beam and the viewer. A lit flashlight makes its bearer easier to see in the dark. It never hides its bearer.
     source: placeholder
-    value: "Strength 1 at point-blank range and a half at 400 units. The beam cosine is raised to the 4th power. The viewer must look inside a 90 degree cone, by the view its motor turns. A target within 25 degrees of the light in the view is hidden, and the hiding falls to 0 at that edge. A lit flashlight adds 0.5 of the full-light level to its bearer's light. The theater has no blind or flash value for a flashlight, and the recorded rounds have only 43 sightings of a lit flashlight that faces the player, too few. The weapon lights that an order turns on are row `sight.flashlight`. Off by default. A level-1 run turns it on with `position_noise.glare` in its `level1:` mapping."
+    value: "Strength 1 at point-blank range and a half at 400 units. The beam cosine is raised to the 4th power. The viewer must look inside a 90 degree cone, by the view its motor turns. A target within 25 degrees of the light in the view is hidden, and the hiding falls to 0 at that edge. A lit flashlight adds 0.5 of the full-light level to its bearer's light. The theater has no blind or flash value for a flashlight, and the recorded rounds have only 43 sightings of a lit flashlight that faces the player, too few. The weapon lights that an order turns on are row `sight.flashlight`. A missed target is not known, not remembered and not shot at. The draw holds for 2 s (`mapgen.sim.sight.LOOK_SECONDS`). Off by default. A level-1 run turns it on with `position_noise.glare` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.Glare]
     engine_check: none
     parity_case: none
@@ -503,7 +503,7 @@ rows:
   - id: sight.darkness
     rule: A target in a dark area is missed more often and seen with a larger position error. The effect is zero at full light. The game's own bots do not see worse in the dark, but aim worse (row `stock_bot.aim`).
     source: placeholder
-    value: "full light at level 300, 20 units of position error and a 0.5 miss chance per look in total darkness. In the recorded rounds the light level of an area changes neither how soon people shoot (factor 1.07, 95% range 0.95 to 1.18) nor their miss, but it hardly predicts when they use a flashlight. So it is no measure of darkness for them. Off by default. A level-1 run turns it on with `position_noise.darkness` in its `level1:` mapping."
+    value: "full light at level 300, 20 units of position error and a 0.5 miss chance in total darkness. A missed target is not known, not remembered and not shot at. The draw holds for 2 s (`mapgen.sim.sight.LOOK_SECONDS`). In the recorded rounds the light level of an area changes neither how soon people shoot (factor 1.07, 95% range 0.95 to 1.18) nor their miss, but it hardly predicts when they use a flashlight. So it is no measure of darkness for them. Off by default. A level-1 run turns it on with `position_noise.darkness` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.Darkness]
     engine_check: none
     parity_case: none
@@ -1719,21 +1719,21 @@ rows:
     used_by: [level0, level1, level2]
     owner: "#4344"
   - id: w49.smoke_grenade
-    rule: "A smoke grenade makes a cloud around the point where it goes off, for a fixed time."
+    rule: "A smoke grenade makes a cloud around the point where it goes off, for a fixed time. It is solid to stock bots. Our bots see into it by depth (`perception.smoke_concealment`)."
     source: engine
     value: "The blocker is a hard sphere on the line, centred on the detonation point. Its radius grows in a straight line from 67.5 units to 270 units over the first 5 s. It holds 270 until 20 s after the detonation. Then the grenade expires, and the sphere shrinks back to 67.5 over 5 s. Life is 25 s. The sight check and the line-of-fire check of bots both use it. These are the built-in values of the server library. The game uses them because the theater leaves the smoke keys unset. The 60 s in the library is only the life of a blocker whose grenade never expires. Timed captures from a real client agree: they show no smoke 30 s after the throw. See `static_reads` in `tests/fixtures/engine_golden.json`."
     implemented_at: [mapgen.sim.explosive_use.smoke_radii]
     engine_check: tests/sim/test_engine_static_reads.py::test_a_smoke_grenade_blocks_sight_for_the_read_life_and_not_after
-    parity_case: none
+    parity_case: sight_through_smoke_of_a_stock_bot
     used_by: [level1]
     owner: "#4025"
   - id: perception.smoke_concealment
-    rule: "Our bots perceive smoke by depth, as players do: they partly see into and out of it. The engine blocker has the same life, and it is always hard."
+    rule: "Our bots perceive smoke by depth, as players do: they partly see into and out of it. The engine blocker has the same life, and it is hard for stock bots only."
     source: human_trace
     value: "skill knob `smoke.concealment`, default 1: the density of the cloud in the depth of a line (`Concealment.smoke_density`). The cloud is the growing sphere of the blocker, with the same 25 s life. The cloud that a person sees ends at about the same time: it is gone about 27 to 30 s after the throw. A real client inside a thrown smoke showed a visible fraction of target contrast of about 0.2. The range is 0.1 to 0.35. It is one throw per camera position, at standing eye height, on a local listen server. It shows no trend with depth. The cloud is a set of dense puffs. What changes is the share of the view covered: 4 to 6 percent from outside the edge or the far side, 20 to 30 percent at the edge and the centre. The default stays 1: the sizes of the row `sight.concealment` are measured from recorded rounds with this cloud at density 1."
-    implemented_at: [mapgen.sim.concealment.cover_volumes]
+    implemented_at: [mapgen.sim.sight.cover_chance]
     engine_check: tests/sim/test_measured_human_limits.py::test_a_bot_misses_an_enemy_in_smoke_on_as_many_looks_as_people_do
-    parity_case: none
+    parity_case: sight_through_smoke
     used_by: [level1]
     owner: "#50: measured from the recorded rounds, as the owner chose (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: perception.kill_feed

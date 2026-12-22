@@ -16,12 +16,17 @@ from mapgen.sim.hullfield import build_field
 from mapgen.sim.jaxexplosives import LYING, JaxExplosives
 from mapgen.sim.level1env import Level1Env, Level1EnvError, Observation
 from mapgen.sim.level1learned import flat_input
+from mapgen.sim.settings import Concealment, PositionNoise
 from mapgen.sim.sightfield import grid_of
 from mapgen.sim.teamchannels import CHANNELS
 from tests.sim.test_hull_clip import _box_mesh
 from tests.sim.test_level1env import _config, _region_map, _tables
 
 SECOND = round(1 / TICK)
+
+
+# Smoke that our bots never see through, to test that smoke hides a grenade: by default they partly see into it.
+THICK_SMOKE = PositionNoise(near=0.0, per_range=0.0, concealment=Concealment(miss_per_depth=1.0))
 
 
 def _env(**kw: Any) -> Level1Env:
@@ -261,7 +266,7 @@ def test_a_wall_on_the_eye_line_hides_a_grenade_in_an_area_in_sight(wall: bool) 
 
 
 def test_a_smoke_cloud_between_the_bot_and_a_grenade_hides_it() -> None:
-    clear, smoked = _env(), _env()
+    clear, smoked = _env(position_noise=THICK_SMOKE), _env(position_noise=THICK_SMOKE)
     for env in (clear, smoked):
         spot = _throw(env, thrower=2, target=0, landed_ago=2)
         _facing(env, 0, spot, area=0, back=300.0)
@@ -275,14 +280,14 @@ def test_a_level_1_round_plays_a_smoke_that_is_gone_after_25_seconds() -> None:
 
 
 def test_nobody_calls_out_a_grenade_that_smoke_hides_from_every_teammate() -> None:
-    env = _env()
+    env = _env(position_noise=THICK_SMOKE)
     spot = _throw(env, thrower=2, target=0)  # midway between the learners
     centre, until = np.array(env.batch.state["smoke_center"]), np.array(env.batch.state["smoke_until"])
     centre[:, 0], until[:, 0] = spot, int(env.batch.tick) + 1000  # the cloud sits on the grenade
     _put(env, "smoke_center", centre)
     _put(env, "smoke_until", until)
     assert not any(heard for _, heard in _callouts(env, 12))
-    open_air = _env()
+    open_air = _env(position_noise=THICK_SMOKE)
     _throw(open_air, thrower=2, target=0)
     assert any(heard for _, heard in _callouts(open_air, 12))  # the same world without the cloud
 

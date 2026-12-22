@@ -12,11 +12,15 @@ with these functions, so a fix to sight reaches every level. One of two tests de
   neither (tests and measurements only: `require_walls` refuses one to training and the exams) reads the map's ray
   matrix as the table, one cell per area (G = 1), as level 0's tables hold for a region cast without a mesh.
 
-Then the obscurants (`Obscurants`) filter the pairs: smoke clouds and flames block a line, a burning or backlit
-player is a silhouette, fog hides a target with a chance that falls with range, and a blinded viewer detects with
-the chance `1 - strength`. Each is an optional input, None when none is in play: level 0's world has no clouds,
-fires, fog or flash timers and passes none; the match simulator passes those of its state and map. Smoke, flames
-and silhouettes are tested from each player's standing eye over where it stands, and fog over the distance
+Then the obscurants (`Obscurants`) filter the pairs. Flames block a line, and a burning or backlit player is a
+silhouette. Fog, smoke, foliage, darkness and glare each leave a chance to see a target, and a blinded viewer detects
+with the chance `1 - strength`. The chances of one viewer and one target are multiplied and meet one draw, which holds
+for `LOOK_SECONDS` (`held_draws`): a target that is missed stays missed for a time, and one in light fog does not
+blink. A miss is a miss for every reader: the memory, the callouts and the gun. The game's own bots (`Viewers.stock`)
+see otherwise: smoke is a solid ball to them, fog hides a target only near its full density, and darkness, glare and
+foliage do nothing. Each obscurant is an optional input, None when none is in play: level 0's world has no clouds,
+fires, fog or flash timers and passes none; the match simulator passes those of its state and map. Smoke, foliage,
+flames and silhouettes are tested from each player's eye at the height of its stance, and fog over the distance
 between the players' feet.
 
 What stays elsewhere by design: the grenade and explosive tables (`mapgen.sim.jaxexplosives`,
@@ -34,16 +38,29 @@ import numpy as np
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import sightfield
+from mapgen.sim.concealment import cover_volumes, depth_through
+from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import blind_strength, smoke_blocks
 from mapgen.sim.firesight import backlit, flames_block
 from mapgen.sim.fogsight import see_chance
 from mapgen.sim.map import SimMap
 from mapgen.sim.regions import SIGHT_GRID, Region
+from mapgen.sim.settings import Concealment
 
-# The seed of the draws that decide whether a blinded agent detects another agent.
-DETECT_SEED: Final = 7
-# The seed of the draws that decide whether fog lets an agent see another agent.
-FOG_SEED: Final = 11
+# The streams of a round's key are above every tick, as the hooks fold the tick into the same key.
+# The stream of the draws that decide whether a blinded agent detects another agent.
+DETECT_SEED: Final = 0x10_0007
+# The stream of the draws that decide whether an agent sees another through fog, smoke, foliage, darkness and glare.
+LOOK_SEED: Final = 0x10_000B
+# The draws of the looks at points (a bullet impact) through smoke.
+POINT_SEED: Final = 0x10_000E
+# The seconds for which one draw of a viewer holds. A choice of this project: no measurement gives it.
+LOOK_SECONDS: Final = 2.0
+LOOK_TICKS: Final = round(LOOK_SECONDS / TICK)
+# The fog density at which the game's own bots lose a target (static read of the server library).
+STOCK_FOG: Final = 0.95
+# How our bots see through smoke without a setting of their own.
+DEFAULT_COVER: Final = Concealment()
 
 
 class SightError(ValueError):
@@ -97,13 +114,43 @@ class Flash(NamedTuple):
     length: Any
 
 
+class Viewers(NamedTuple):
+    """How the players of a round see: the round's key (`key`, None for a fixed one), who is one of the game's own
+    bots (`stock`, A, or False for nobody), the chance that each player misses each other one because of darkness and
+    glare (`miss`, A x A or 0), what cover does to a line (`cover`) and the share of it that hides each target
+    (`hidden`, A or 1)."""
+
+    key: Any = None
+    stock: Any = False
+    miss: Any = 0.0
+    cover: Concealment = DEFAULT_COVER
+    hidden: Any = 1.0
+
+    @property
+    def partly(self) -> bool:
+        """Whether these viewers miss targets with neither smoke nor fog in play."""
+        return bool(self.cover.foliage) or not isinstance(self.miss, float)
+
+
 class Obscurants(NamedTuple):
-    """What hides players beyond walls. Each is None when none is in play."""
+    """What hides players beyond walls, and how they see (`viewers`). Each is None when none is in play."""
 
     smoke: Smoke | None = None
     fire: Fire | None = None
     fog: Fog | None = None
     flash: Flash | None = None
+    viewers: Viewers = Viewers()
+
+
+def held_draws(key: Any, stream: int, shape: tuple[int, ...], tick: Any) -> jax.Array:
+    """Uniform draws of `shape` at `tick` from the round's `key`, each held for `LOOK_TICKS`. Each entry changes at
+    a tick of its own, so a team does not lose or find a target all at once."""
+    base = jax.random.fold_in(jax.random.PRNGKey(0) if key is None else key, stream)
+    phase = jax.random.randint(jax.random.fold_in(base, 0), shape, 0, LOOK_TICKS)
+    look = tick // LOOK_TICKS
+    now = jax.random.uniform(jax.random.fold_in(base, look + 1), shape)
+    later = jax.random.uniform(jax.random.fold_in(base, look + 2), shape)
+    return jnp.where(tick % LOOK_TICKS + phase >= LOOK_TICKS, later, now)
 
 
 def smoke_hides(xp: Any, eyes: Any, smoke: Smoke, tick: Any) -> Any:
@@ -112,24 +159,48 @@ def smoke_hides(xp: Any, eyes: Any, smoke: Smoke, tick: Any) -> Any:
     return smoke_blocks(xp, eyes, smoke.centers, smoke.until, radius=smoke.radius, tick=tick, life=smoke.life)
 
 
-def flash_passes(xp: Any, flash: Flash, tick: Any) -> Any:
-    """A: whether each blinded player detects at `tick`, with the chance `1 - strength`. The draws depend on the
-    tick and the player only, so they are the same in every round of a batch. `xp` is `numpy` or `jax.numpy`."""
-    strength = blind_strength(xp, flash.peak, flash.start, flash.length, tick)
-    key = jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick)
-    draws = xp.asarray(jax.random.uniform(key, strength.shape[-1:]))
-    return draws < 1.0 - strength
+def flash_passes(flash: Flash, tick: Any, key: Any) -> jax.Array:
+    """A: whether each blinded player detects at `tick`, with the chance `1 - strength`. The draw is the player's own
+    and holds for a time (`held_draws` of the round's `key`), so a player gets its sight back once."""
+    strength = blind_strength(jnp, flash.peak, flash.start, flash.length, tick)
+    return held_draws(key, DETECT_SEED, strength.shape, tick) < 1.0 - strength
 
 
-def clear_of(feet: Any, floors: Any, tick: Any, obscurants: Obscurants) -> jax.Array:
+def cover_chance(
+    eyes: Any, targets: Any, tick: Any, smoke: Smoke | None, *, cover: Concealment, hidden: Any = 1.0
+) -> Any:
+    """P x C: the chance that an eye (`eyes`, P x 3) sees each of `targets` (C x 3) through the smoke clouds and the
+    foliage of `cover`. It falls with the depth of the line inside them. `hidden` (C or 1) is the share of the depth
+    that counts for a target."""
+    volumes = cover_volumes(
+        jnp,
+        cover.foliage,
+        smoke_center=None if smoke is None else smoke.centers,
+        smoke_until=None if smoke is None else smoke.until,
+        smoke_radius=None if smoke is None else smoke.radius,
+        smoke_life=1 if smoke is None else smoke.life,
+        smoke_density=cover.smoke_density,
+        tick=tick,
+    )
+    return jnp.exp(-cover.miss_per_depth * hidden * depth_through(jnp, eyes, targets, **volumes))
+
+
+def clear_of(feet: Any, floors: Any, tick: Any, obscurants: Obscurants, eyes: Any = None) -> jax.Array:
     """A x A: the pairs (row sees column) that the obscurants let through at `tick`, for players standing at `feet`
     (A x 3, the floor height under each eye) on `floors` (A x 3, where each stands, which a fire on another storey
-    does not backlight). The fog draws are seeded by the tick and drawn for every ordered pair."""
+    does not backlight) with their eyes at `eyes` (A x 3; a standing eye over `feet` when None)."""
     count = feet.shape[0]
     clear = jnp.ones((count, count), jnp.bool_)
-    eyes = feet + jnp.asarray([0.0, 0.0, EYE_HEIGHT], feet.dtype)
+    if eyes is None:
+        eyes = feet + jnp.asarray([0.0, 0.0, EYE_HEIGHT], feet.dtype)
+    viewers = obscurants.viewers
+    stock = jnp.broadcast_to(jnp.asarray(viewers.stock), (count,))[:, None]
+    # The chance that our bots see each target.
+    chance: Any = 1.0 - jnp.broadcast_to(jnp.asarray(viewers.miss, jnp.float32), (count, count))
+    if obscurants.smoke is not None or viewers.cover.foliage:
+        chance = chance * cover_chance(eyes, eyes, tick, obscurants.smoke, cover=viewers.cover, hidden=viewers.hidden)
     if obscurants.smoke is not None:
-        clear = clear & ~smoke_hides(jnp, eyes, obscurants.smoke, tick)
+        clear = clear & ~(stock & smoke_hides(jnp, eyes, obscurants.smoke, tick))
     lit: Any = False
     if obscurants.fire is not None:
         fire = obscurants.fire
@@ -138,12 +209,15 @@ def clear_of(feet: Any, floors: Any, tick: Any, obscurants: Obscurants) -> jax.A
     if obscurants.fog is not None:
         fog = obscurants.fog
         distance = jnp.sqrt(((feet[None, :, :] - feet[:, None, :]) ** 2).sum(-1))
-        chance = see_chance(jnp, distance, fog.start, fog.end, fog.max_density)
-        draws = jax.random.uniform(jax.random.fold_in(jax.random.PRNGKey(FOG_SEED), tick), chance.shape)
+        seen = see_chance(jnp, distance, fog.start, fog.end, fog.max_density)
         # A silhouette is seen at any range inside the view distance, with no fog chance.
-        clear = clear & ((draws < chance) | (lit & (distance < fog.end)))
+        chance = chance * jnp.where(lit & (distance < fog.end), 1.0, seen)
+        density = fog.max_density * jnp.clip((distance - fog.start) / (fog.end - fog.start), 0.0, 1.0)
+        clear = clear & ~(stock & (density >= STOCK_FOG))
+    if obscurants.smoke is not None or obscurants.fog is not None or viewers.partly:
+        clear = clear & (stock | (held_draws(viewers.key, LOOK_SEED, (count, count), tick) < chance))
     if obscurants.flash is not None:
-        clear = clear & flash_passes(jnp, obscurants.flash, tick)[:, None]
+        clear = clear & flash_passes(obscurants.flash, tick, viewers.key)[:, None]
     return clear
 
 
@@ -249,7 +323,7 @@ def pair_sight(  # noqa: PLR0917
             lambda viewer: jax.vmap(lambda area, point: grid_seen(sight, bounds, viewer, area, point))(areas, points)
         )(areas)
     if obscurants is not None:
-        result = result & clear_of(points if feet is None else feet, points, tick, obscurants)
+        result = result & clear_of(points if feet is None else feet, points, tick, obscurants, eyes)
     if views is not None:
         result = result & in_cone(*views, eyes)
     return result
@@ -258,18 +332,23 @@ def pair_sight(  # noqa: PLR0917
 __all__ = [
     "ATTACK_CONE",
     "DETECT_SEED",
-    "FOG_SEED",
     "IDLE_CONE",
+    "LOOK_SECONDS",
+    "LOOK_SEED",
+    "POINT_SEED",
     "Fire",
     "Flash",
     "Fog",
     "Obscurants",
     "SightError",
     "Smoke",
+    "Viewers",
     "clear_of",
+    "cover_chance",
     "eye_line_clear",
     "flash_passes",
     "grid_seen",
+    "held_draws",
     "in_cone",
     "pair_sight",
     "region_table",

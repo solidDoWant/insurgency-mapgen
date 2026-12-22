@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -156,6 +157,11 @@ class _SightLog:
         self.seen.append(bool(sight[0, 0, 1]))
 
 
+def _solid_smoke(batch: Any) -> None:
+    """Let every agent see as a stock bot, to whom a cloud is a solid ball: our bots see into it by depth."""
+    batch._stock_viewers = jnp.ones(len(batch.agents), bool)
+
+
 def _smoke_sight(backend: str, target: int, seconds: float) -> list[bool]:
     log = _SightLog()
     command = ExplosiveCommand(0, 1, 0, "smoke", target)
@@ -169,6 +175,7 @@ def _smoke_sight(backend: str, target: int, seconds: float) -> list[bool]:
         features=ALL_ON,
         smoke_seconds=seconds,
     )
+    _solid_smoke(batch)
     for _ in range(SMOKE_FUSE + int(seconds * 10) + 5):
         batch.step()
     return log.seen
@@ -201,6 +208,7 @@ def _smoked_batch(backend: str, ticks: int) -> tuple[Any, list[bool]]:
     hook = _hook(backend, _tables(sim), [{"smoke": 1}, {}], [ExplosiveCommand(0, 1, 0, "smoke", 5)], features=ALL_ON)
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
     batch = new_batch(backend, sim, agents, seed=1, rounds=1, time_limit=60.0, hooks=(hook, log), ends_on_arrival=False)
+    _solid_smoke(batch)
     for _ in range(ticks):
         batch.step()
     return batch, log.seen

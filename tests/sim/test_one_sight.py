@@ -18,6 +18,7 @@ from mapgen.sim.hullfield import PAD, HullField, build_field
 from mapgen.sim.jaxbatch import JaxBatch, device_tree
 from mapgen.sim.jaxmotor import CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
+from mapgen.sim.settings import Concealment
 from mapgen.sim.sightfield import grid_of
 from tests.sim.test_hull_clip import _box_mesh
 
@@ -161,6 +162,9 @@ PAIR = np.array([[0.0, 0.0, 0.0], [400.0, 0.0, 0.0]], np.float32)
 TICK = 5
 
 
+STOCK = sightrule.Viewers(stock=True)
+
+
 def _clear(obscurants: sightrule.Obscurants, feet: np.ndarray = PAIR) -> bool:
     """Whether the obscurants let the viewer (row 0) see the target (row 1)."""
     return bool(np.asarray(sightrule.clear_of(jnp.asarray(feet), jnp.asarray(feet), TICK, obscurants))[0, 1])
@@ -189,8 +193,10 @@ def test_no_obscurants_let_every_pair_through() -> None:
 
 
 def test_a_smoke_cloud_on_the_line_hides_the_pair_and_one_beside_it_does_not() -> None:
-    assert not _clear(sightrule.Obscurants(smoke=_smoke(200.0)))
-    assert _clear(sightrule.Obscurants(smoke=_smoke(200.0, y=200.0)))
+    # A stock bot's cloud is solid. Our bots miss by the depth of the line in it, here at a rate that makes it certain.
+    for viewers in (STOCK, sightrule.Viewers(cover=Concealment(miss_per_depth=10.0))):
+        assert not _clear(sightrule.Obscurants(smoke=_smoke(200.0), viewers=viewers))
+        assert _clear(sightrule.Obscurants(smoke=_smoke(200.0, y=200.0), viewers=viewers))
 
 
 def test_smoke_hides_works_the_same_on_numpy_points() -> None:
@@ -208,8 +214,8 @@ def test_flames_between_the_pair_hide_it() -> None:
 
 def test_a_fully_blinded_viewer_detects_nothing_and_an_unblinded_one_sees() -> None:
     # Strength 1 at the blast tick: the detect chance `1 - strength` is 0.
-    assert not bool(np.asarray(sightrule.flash_passes(jnp, _flash(1.0), TICK)).any())
-    assert bool(np.asarray(sightrule.flash_passes(jnp, _flash(0.0), TICK)).all())
+    assert not bool(np.asarray(sightrule.flash_passes(_flash(1.0), TICK, None)).any())
+    assert bool(np.asarray(sightrule.flash_passes(_flash(0.0), TICK, None)).all())
     assert not _clear(sightrule.Obscurants(flash=_flash(1.0)))
     assert _clear(sightrule.Obscurants(flash=_flash(0.0)))
 
@@ -235,7 +241,7 @@ def test_sees_applies_the_obscurants_to_its_one_pair() -> None:
     feet = jnp.asarray(PAIR)
     assert bool(sightrule.sees(True, None, eyes[0], eyes[1]))
     assert bool(sightrule.sees(True, None, eyes[0], eyes[1], obscurants=sightrule.Obscurants(), feet=feet, tick=TICK))
-    smoked = sightrule.Obscurants(smoke=_smoke(200.0))
+    smoked = sightrule.Obscurants(smoke=_smoke(200.0), viewers=STOCK)
     assert not bool(sightrule.sees(True, None, eyes[0], eyes[1], obscurants=smoked, feet=feet, tick=TICK))
 
 

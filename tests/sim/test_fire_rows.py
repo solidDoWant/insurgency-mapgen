@@ -18,6 +18,7 @@ from mapgen.sim.explosive_use import (
     ticks,
 )
 from mapgen.sim.fire import FireValues
+from mapgen.sim.jaxbatch import round_keys
 from mapgen.sim.level1env import Level1Config, Level1Env, Level1EnvError
 from mapgen.sim.level1learned import flat_input
 from mapgen.sim.limits import SHARE_DELAY
@@ -190,11 +191,13 @@ def _cloud(env: Level1Env, offset: float, *, side: float = 0.0, ticks_up: int = 
 
 def _seen_share(env: Level1Env, samples: int = 80) -> float:
     """The share of `samples` ticks (in every round) at which the first learner first sees the fire. The memory of
-    a seen fire is cleared each time, so every tick is a new first look."""
+    a seen fire is cleared each time, and the rounds get new sight keys, so every tick is a new first look (else a look
+    holds for `mapgen.sim.sight.LOOK_SECONDS`)."""
     base, seen = int(env.batch.tick), []
     for i in range(samples):
         env.batch.tick = base + i
         env._flame_memory.clear()
+        env.batch.state["sight_key"] = round_keys(i, 0, len(env.batch.keys))
         seen.append(np.asarray(env.observation().flame_seen_known)[:, 0, 0])
     return float(np.mean(seen))
 

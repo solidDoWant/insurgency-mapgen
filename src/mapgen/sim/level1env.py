@@ -163,7 +163,6 @@ from mapgen.sim.settings import (
     Concealment,
     Darkness,
     GameSettings,
-    Glare,
     HealthNoise,
     Level0Knobs,
     PositionNoise,
@@ -171,7 +170,16 @@ from mapgen.sim.settings import (
     sample_settings,
     sample_training_waves,
 )
-from mapgen.sim.sight import DETECT_SEED, Flash, Smoke, flash_passes, region_table, smoke_hides
+from mapgen.sim.sight import (
+    DEFAULT_COVER,
+    LOOK_TICKS,
+    Flash,
+    Smoke,
+    cover_chance,
+    flash_passes,
+    held_draws,
+    region_table,
+)
 from mapgen.sim.simdevice import on_sim_device, to_device
 from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.skillknobs import DEFAULT_TEAM_SKILLS, TeamSkills
@@ -415,6 +423,24 @@ def _draws(*parts: int) -> np.random.Generator:
     """The random stream of `parts` (the seed, the purpose, the tick and what else tells the draws apart). Take one
     array with the rounds first from each stream: round r then has the same draws in a batch of any size."""
     return np.random.default_rng(np.random.SeedSequence(parts))
+
+
+# The streams of the draws that decide whether a bot sees a thing past smoke (`mapgen.sim.sight.held_draws`). Each kind
+# of thing has its own, so a look at one tells nothing about the look at another. Players have `sight.LOOK_SEED`.
+FIRE_LOOK_STREAM: Final = 0x10_000D
+GRENADE_LOOK_STREAM: Final = 0x10_000F
+LAUNCHER_LOOK_STREAM: Final = 0x10_0010
+ITEM_LOOK_STREAM: Final = 0x10_0011
+CHARGE_LOOK_STREAM: Final = 0x10_0013
+
+
+def _slow_errors(seed: int, tick: int, team: int, shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
+    """Standard normals of `shape` (R x P x E x 3, one for each player and enemy) that turn from one draw into the
+    next over `LOOK_TICKS`, with the same spread at every tick."""
+    look, into = divmod(tick, LOOK_TICKS)
+    angle = 0.5 * np.pi * into / LOOK_TICKS
+    before, after = (_draws(seed, 2, look + k, team).standard_normal(shape) for k in range(2))
+    return np.asarray(np.cos(angle) * before + np.sin(angle) * after)
 
 
 def _call_draws(seed: int, tick: int, shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
@@ -1409,8 +1435,6 @@ class Level1Env:
         self._flame_memory: dict[int, tuple[Any, Any]] = {}
         if config.fire_rows and not features.explosives.fire:
             raise Level1EnvError("the fire rows need the fire switch of the explosives")
-        # An exam passes the episode it wants; training lets the seed draw one.
-        self.episode = episode or sample_episode(config, seed, len(agents))
         if throws and explosive_tables is not None:
             kit = dict(config.kit)
             fire_commands: list[ExplosiveCommand] = []
@@ -1487,7 +1511,6 @@ class Level1Env:
         )
         hooks.append(self._engagement)
         self._areas = area_features(self.sim_map) if config.area_rows > 0 else None
-        self._lamp_table: tuple[Any, Any] | Literal[False] | None = False
         self._throw_tables = explosive_tables if throws and config.heads else None
         self._area_order = [int(a.id) for a in self.sim_map.areas]
         self._area_row = {a: k for k, a in enumerate(self._area_order)}
@@ -1552,7 +1575,7 @@ class Level1Env:
             self.batch.state["blast_from"] = np.full((*shape, 3), np.nan, np.float32)
             self.batch.state["blast_hit_tick"] = np.full(shape, -1, np.int32)
         if play_seed is not None:
-            self.batch.keys = round_keys(play_seed, first_round, config.rounds)
+            self.batch.rekey(round_keys(play_seed, first_round, config.rounds))
             self.seed = play_seed
         self._ticks = max(1, round(DECISION_STEP / TICK))
         # Teammate sight per round, compiled once: built fresh each step it costs about as much as the step itself.
@@ -2262,16 +2285,16 @@ class Level1Env:
     def charges_seen(self) -> np.ndarray[Any, Any] | None:
         """R x A x A: which agent sees the charge of which player now (None when charges are off)."""
         world = self._charge_world()
-        return None if world is None else np.asarray(self._seen_in(world))
+        return None if world is None else np.asarray(self._seen_in(world, CHARGE_LOOK_STREAM))
 
     def _grenade_sight(self) -> tuple[Any, Any]:
         """The world of `_grenade_world` and R x A x C: which agent sees which live grenade now."""
         world = self._grenade_world()
-        return world, self._seen_in(world)
+        return world, self._seen_in(world, GRENADE_LOOK_STREAM)
 
-    def _seen_in(self, world: dict[str, Any]) -> Any:
+    def _seen_in(self, world: dict[str, Any], stream: int) -> Any:
         """R x A x C: which agent sees which live object of `world` now: by the exact line from its eye when the batch
-        has the sight grid, else by the areas."""
+        has the sight grid, else by the areas. `stream` gives its look draws."""
         hook, _ = self._grenade_hook()
         state = self.batch.state
         area = np.asarray(state["area_index"])
@@ -2290,48 +2313,44 @@ class Level1Env:
             yaw=yaw,
             area_sees=area_sees,
         )
-        return seen & self._clear_of_smoke_and_flash(world["where"])
+        return seen & self._clear_of_smoke_and_flash(world["where"], stream)
 
-    def _clear_of_smoke_and_flash(self, where: Any, *, fire: bool = False) -> Any:
+    def _clear_of_smoke_and_flash(self, where: Any, stream: int) -> Any:
         """R x A x C: the observer's eye can see the grenade through the smoke clouds up and its flash blindness, by
-        the rules of the core's lines of sight (a blinded agent detects with the chance `1 - strength`).
-        With `fire`, a cloud that holds the point itself (its centre is within the smoke radius of the point) does not
-        hide it: a fire is seen under the cloud that lands on it, because the visible smoke rises off the ground. A
-        cloud between the eye and the fire hides it with the chance `1 - smoked_fire_seen_chance(range)`, scaled
-        by the cloud's density (1 while it is up, as in `cover_volumes`), drawn from the seeded key of the tick."""
+        the rules our bots see each other by (`mapgen.sim.sight`): a chance that falls with the depth of the line in a
+        cloud, against a draw of `stream` that holds for a time.
+        For a fire or a dropped item (by its `stream`), a cloud that holds the point itself (its centre is within the
+        smoke radius of the point) does not hide it: a fire is seen under the cloud that lands on it, because the
+        visible smoke rises off the ground. A cloud between the eye and the fire hides it with the chance
+        `1 - smoked_fire_seen_chance(range)`."""
         state, tick = self.batch.state, int(self.batch.tick)
-        agents = np.asarray(state["alive"]).shape[1]
         clear = np.ones((*np.asarray(state["alive"]).shape, where.shape[1]), bool)
-        radius = self.batch.smoke_radius
+        radius, keys = self.batch.smoke_radius, jnp.asarray(state["sight_key"])
         if radius is not None and "smoke_center" in state:
-            eyes = np.concatenate(
-                [np.asarray(state["positions"])[..., :2], np.asarray(state["eye_z"])[..., None] + EYE_HEIGHT], axis=-1
-            )
-            centers_all, until_all = np.asarray(state["smoke_center"]), np.asarray(state["smoke_until"])
-            if fire:
-                clear &= self._fire_clear_of_smoke(
-                    eyes, where, centers_all, until_all, radius=radius, tick=tick, life=self.batch.smoke_life_ticks
-                )
+            eyes, life = self.batch.eyes(), self.batch.smoke_life_ticks
+            centers, until = np.asarray(state["smoke_center"]), np.asarray(state["smoke_until"])
+            if stream in {FIRE_LOOK_STREAM, ITEM_LOOK_STREAM}:
+                chance = self._fire_chance_past_smoke(eyes, where, centers, until, radius=radius, tick=tick, life=life)
             else:
-                for r in range(clear.shape[0]):
-                    points = np.concatenate([eyes[r], where[r]], axis=0)
-                    smoke = Smoke(centers_all[r], until_all[r], radius, self.batch.smoke_life_ticks)
-                    blocked = smoke_hides(np, points, smoke, tick)
-                    clear[r] &= ~blocked[:agents, agents:]
+                noise = self.config.position_noise
+                cover = (noise.concealment if noise is not None else None) or DEFAULT_COVER
+                chance = jax.vmap(lambda e, w, c, u: cover_chance(e, w, tick, Smoke(c, u, radius, life), cover=cover))(
+                    *(jnp.asarray(x, jnp.float32) for x in (eyes, where, centers)), jnp.asarray(until)
+                )
+            shape = clear.shape[1:]
+            draws = jax.vmap(lambda key: held_draws(key, stream, shape, tick))(keys)
+            clear &= np.asarray(draws < chance)
         if "blind_peak" in state:
-            flash = Flash(
-                np.asarray(state["blind_peak"]), np.asarray(state["blind_from"]), np.asarray(state["blind_ticks"])
-            )
-            clear &= flash_passes(np, flash, tick)[..., None]
+            flash = Flash(*(jnp.asarray(state[k]) for k in ("blind_peak", "blind_from", "blind_ticks")))
+            clear &= np.asarray(jax.vmap(lambda f, key: flash_passes(f, tick, key))(flash, keys))[..., None]
         return clear
 
-    def _fire_clear_of_smoke(
+    def _fire_chance_past_smoke(
         self, eyes: Any, where: Any, centers: Any, until: Any, *, radius: float, tick: int, life: int
     ) -> np.ndarray[Any, Any]:
-        """R x A x C: which eyes see each fire (`where`, R x C x 3) past the clouds (`centers` R x K x 3, `until`
-        R x K) up at `tick`. A cloud holding a fire does not count for it; any other cloud on the sight line
-        hides it with the chance `1 - smoked_fire_seen_chance(range)`. One draw of the tick's seeded key covers
-        every round, eye and fire."""
+        """R x A x C: the chance that each eye sees each fire (`where`, R x C x 3) past the clouds (`centers`
+        R x K x 3, `until` R x K) up at `tick`. A cloud holding a fire does not count for it; any other cloud on the
+        sight line leaves the chance `smoked_fire_seen_chance(range)`."""
         now = smoke_radii(np, until, peak=radius, tick=tick, life=life)  # R x K
         up = (until > tick)[:, None, :] & ~(
             ((centers[:, None] - where[:, :, None]) ** 2).sum(-1) <= now[:, None, :] ** 2
@@ -2343,22 +2362,17 @@ class Level1Env:
         nearest = start + along[..., None] * line
         near = ((nearest - centers[:, None, None]) ** 2).sum(-1) <= now[:, None, None, :] ** 2
         through = (near & up[:, None]).any(-1)  # R x A x C
-        if not through.any():
-            return np.ones(through.shape, bool)
-        hidden = 1.0 - smoked_fire_seen_chance(np.sqrt(length[..., 0]))
-        key = jax.random.fold_in(jax.random.fold_in(jax.random.PRNGKey(DETECT_SEED), tick), 1)
-        draws = np.asarray(jax.random.uniform(key, through.shape))
-        return np.asarray(~(through & (draws < hidden)))
+        return np.asarray(np.where(through, smoked_fire_seen_chance(np.sqrt(length[..., 0])), 1.0))
 
     def _grenade_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The `Observation.grenade_*` fields of `players`: grenades in sight now, and the sounds the log has."""
         assert self._sounds is not None
         world, seen = self._grenade_sight()
         # A launcher round adds its columns, in flight and where it stopped, and so does a lying charge.
-        for more in (self._round_world(), self._charge_world()):
+        for more, stream in ((self._round_world(), LAUNCHER_LOOK_STREAM), (self._charge_world(), CHARGE_LOOK_STREAM)):
             if more is not None:
                 world = {k: np.concatenate([world[k], more[k]], axis=1) for k in more}
-                seen = np.concatenate([seen, self._seen_in(more)], axis=-1)
+                seen = np.concatenate([seen, self._seen_in(more, stream)], axis=-1)
         tick = int(self.batch.tick)
         state = self.batch.state
         positions = np.asarray(state["positions"])[:, players]
@@ -2516,7 +2530,7 @@ class Level1Env:
         theirs = areas.reshape(rounds, 1, fires, len(offsets))
         in_sight = sight[mine[:, :, None, None], theirs] | (mine[:, :, None, None] == theirs)
         # Smoke and flash judge the fire as a whole, by its centre, as before.
-        return in_sight.any(-1) & self._clear_of_smoke_and_flash(np.asarray(centre), fire=True)[:, players]
+        return in_sight.any(-1) & self._clear_of_smoke_and_flash(np.asarray(centre), FIRE_LOOK_STREAM)[:, players]
 
     def _area_lookup(self) -> tuple[Any, Any, Any]:
         """The area rectangles, floor heights and cell grid that find the nav area under a point (`area_under`)."""
@@ -2538,7 +2552,7 @@ class Level1Env:
         area = np.asarray(self.batch.state["area_index"])[:, players]
         target = np.asarray(point_area)
         area_sees = sight[area[:, :, None], target[:, None, :]] | (area[:, :, None] == target[:, None, :])
-        clear = self._clear_of_smoke_and_flash(np.asarray(points), fire=True)[:, players]
+        clear = self._clear_of_smoke_and_flash(np.asarray(points), ITEM_LOOK_STREAM)[:, players]
         return area_sees & clear
 
     def _fire_memory(self, team: int, looking: Any, start: Any, burning: Any, tick: int) -> tuple[Any, Any]:
@@ -2763,30 +2777,23 @@ class Level1Env:
         ago = np.where(known, (now - last) * TICK, 0.0)
         noise = self.config.position_noise
         if noise is not None:
-            # The error is tight in sight and grows with the range and with the seconds since the sighting.
+            # The error is tight in sight and grows with the range and with the seconds since the sighting. It changes
+            # slowly, so more looks do not average it away.
             team = int(np.asarray(self.batch.team)[players[0]])
-            cover_rng, glare_rng, dark_rng, error_rng = (_draws(self.seed, 2, now, team, k) for k in range(4))
             sd = noise.near + noise.per_range * np.linalg.norm(relative, axis=-1) + noise.per_second_unseen * ago
             cover = noise.concealment
             if cover is not None:
-                # Cover between the eye and the remembered place adds error, and an enemy seen through it may
-                # be missed: it is then not in sight now.
-                depth = self._remembered_cover(players, where, cover, now)
-                sd = sd + cover.per_depth * depth
-                missed = cover_rng.random(depth.shape) < 1.0 - np.exp(-cover.miss_per_depth * depth)
-                in_sight = in_sight & ~missed
-            if noise.glare is not None:
-                chance = self._glare_miss(players, where, order, enemies, noise.glare)
-                dazzled = glare_rng.random(in_sight.shape) < chance
-                in_sight = in_sight & ~dazzled
+                # Cover between the eye and the remembered place adds error. What it hides altogether is not in the
+                # memory: the batch's sight decides that (`mapgen.sim.sight`), as it does for darkness and glare.
+                sd = sd + cover.per_depth * self._remembered_cover(players, where, cover, now)
             dark = noise.darkness
             if dark is not None:
-                # A remembered place in a dark area is as hard to place as a seen one: the area's light sets the
-                # extra error, and the enemy may be missed on this look.
+                # A remembered place in a dark area is as hard to place as a seen one.
                 share = self._dark_share(players, where, np.asarray(enemies)[order], in_sight, noise)
                 sd = sd + dark.per_dark * share
-                in_sight = in_sight & ~(dark_rng.random(share.shape) < dark.miss_dark * share)
-            error = sd[..., None] * error_rng.standard_normal(relative.shape)
+            error = sd[..., None] * np.take_along_axis(
+                _slow_errors(self.seed, now, team, relative.shape), order[..., None], axis=2
+            )
             relative = np.where(known[..., None], relative + error, 0.0)
         uncertainty = {}
         if noise is not None:
@@ -2859,75 +2866,6 @@ class Level1Env:
         classes = self._glances.armour(self.armour_class, remembered["players"], enemies)
         hot = np.eye(len(ARMOUR_CLASSES), dtype=np.float32)[classes] * seen[..., None]
         return {"enemy_armour": to_device(hot)}
-
-    def _glare_miss(self, players: Any, where: Any, order: Any, enemies: Any, glare: Glare) -> Any:
-        """R x P x E: the chance that each player misses each enemy slot because a light shines at it.
-
-        The lights are the lit flashlights (aimed along their bearer's view) and the strongest lamps of the player's
-        area (shining every way). A flashlight never hides its own bearer."""
-        state = self.batch.state
-        eye = np.array([0.0, 0.0, EYE_HEIGHT])
-        positions = np.asarray(state["positions"], np.float64)
-        yaw = np.degrees(np.asarray(self.batch.hook_state[0]["perceived.view_yaw"], np.float64))
-        rounds, count = positions.shape[0], len(players)
-        # The flashlights that are on (R x A), and those the settings light. A number past the last bot (an exam may
-        # seat fewer than the run) carries no light.
-        shining = np.asarray(state["siderail_on"]) & (np.asarray(state["siderail_kind"]) == weaponlights.FLASHLIGHT)
-        shining[:, [a for a in glare.lit if a < positions.shape[1]]] = True
-        lit = np.flatnonzero(shining.any(axis=0))
-        sources, beams, shine, bearer = [], [], [], []
-        if len(lit):
-            beam = np.stack(
-                [np.cos(np.radians(yaw[:, lit])), np.sin(np.radians(yaw[:, lit])), np.zeros((rounds, len(lit)))],
-                axis=-1,
-            )
-            sources.append(np.broadcast_to((positions[:, lit] + eye)[:, None], (rounds, count, len(lit), 3)))
-            beams.append(np.broadcast_to(beam[:, None], (rounds, count, len(lit), 3)))
-            on = (np.asarray(state["alive"]) & shining)[:, lit][:, None] & (
-                lit[None, None, :] != np.asarray(players)[None, :, None]
-            )
-            shine.append(on.astype(np.float64))
-            bearer.append(np.broadcast_to(lit[None, None, :], (rounds, count, len(lit))))
-        table = self._lamps()
-        if table is not None:
-            where_lamps, light = table
-            area = np.asarray(state["area_index"])[:, players]
-            sources.append(where_lamps[area])
-            beams.append(np.zeros((rounds, count, where_lamps.shape[1], 3)))
-            shine.append(light[area])
-            bearer.append(np.full((rounds, count, where_lamps.shape[1]), -1))
-        if not sources:
-            return np.zeros(where.shape[:3])
-        source, beam, shine_, bearer_ = (np.concatenate(x, axis=2) for x in (sources, beams, shine, bearer))
-        slot_agent = np.asarray(enemies)[np.asarray(order)]  # R x P x E: the agent in each slot
-        eyes = positions[:, players] + eye
-        # One call over R x P x E: a slot axis goes in front of the lights' axis.
-        return glare_module.miss_chance(
-            glare,
-            eyes[:, :, None],
-            yaw[:, players][:, :, None],
-            target=where + eye,
-            source=source[:, :, None],
-            beam=beam[:, :, None],
-            brightness=shine_[:, :, None],
-            own=bearer_[:, :, None] == slot_agent[..., None],
-        )
-
-    def _lamps(self) -> tuple[Any, Any] | None:
-        """The map's strongest lamps of each area: positions (A x S x 3) and their 0..1 brightness (A x S); None when
-        no area has one. Indexed like the batch's `area_index`."""
-        if self._lamp_table is False:
-            ordered = sorted(self.sim_map.areas, key=lambda a: a.id)
-            slots = max((len(a.glare) for a in ordered), default=0)
-            self._lamp_table = None
-            if slots:
-                where = np.zeros((len(ordered), slots, 3))
-                light = np.zeros((len(ordered), slots))
-                for i, a in enumerate(ordered):
-                    for j, g in enumerate(a.glare):
-                        where[i, j], light[i, j] = g.position, min(1.0, g.light)
-                self._lamp_table = (where, light)
-        return self._lamp_table
 
     def _remembered_cover(self, players: Any, where: Any, cover: Concealment, now: int) -> Any:
         """R x P x E: the depth of cover from each player's eye to the place of each of its enemy slots."""
