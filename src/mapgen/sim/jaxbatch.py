@@ -3477,7 +3477,8 @@ class JaxPolicies:
             p = jnp.asarray(players)
             names = fireperception.FireBuffers._fields
             buffers = fireperception.FireBuffers(*(own[f"{_FIRE}{name}.{team}"] for name in names))
-            # A round that hits a bot lands on its own body, where it has no direction: it sees no impact of it.
+            # The model puts the impact of every round, hit or miss, on the body of its target. There it has no
+            # direction from the target, so the target sees no impact of it.
             visible = batch._vis[area[p][:, None], end[None, :]] & (core["fired_at"][None, :] != p[:, None])
             updated = fireperception.observe_fire(
                 buffers,

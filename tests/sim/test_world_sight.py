@@ -15,7 +15,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import level1run, level2exam, level2stage
+from mapgen.sim import level1route, level1run, level2exam, level2stage
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.jaxbatch import device_tree
@@ -172,12 +172,16 @@ def _world(name: str, *boxes: tuple[float, ...]) -> Any:
     return WORLDS[name](_source(*boxes))
 
 
-def _sees(env: Any, places: tuple[Place, Place], crouched: tuple[bool, bool] = (False, False)) -> tuple[bool, bool]:
-    """Whether each of the world's two bots sees the other when they stand (or crouch) at `places`."""
+def _sees(
+    env: Any, places: tuple[Place, Place], crouched: tuple[bool, bool] = (False, False), floor: float = 0.0
+) -> tuple[bool, bool]:
+    """Whether each of the world's two bots sees the other when they stand (or crouch) at `places` on a floor at the
+    height `floor`."""
     batch = env.batch
     state = dict(batch.state)
     positions = np.zeros((1, 2, 3), np.float32)
     positions[0, :, :2] = places
+    positions[..., 2] = floor
     low = np.array([crouched], bool)
     eyes = np.zeros((1, 2, 3), np.float32)
     eyes[..., 2] = np.where(low, CROUCH_EYE_HEIGHT, STAND_EYE_HEIGHT)
@@ -209,6 +213,24 @@ def test_a_bot_crouched_behind_low_cover_is_hidden_and_is_seen_when_it_stands(na
     places = ((0.0, 0.0), (SIDE + 60.0, 0.0))
     assert _sees(env, places, (False, True)) == (False, False)
     assert _sees(env, places, (False, False)) == (True, True)
+
+
+@pytest.mark.parametrize("height", [level1route.SAFE_HEIGHT, level1route.DAMAGING_HEIGHT])
+def test_nobody_sees_anybody_on_the_open_ledge_of_the_route_choice_exam(height: float) -> None:
+    order = Task("move", level1route.GOAL, 0.5)
+    config = _config(contract=True, opponents="goals")
+    env = _captured(lambda keep: level1route.play_case(config, keep, height, order, 3, settings=GameSettings()))
+    centers = {a.id: a.center[:2] for a in env.sim_map.areas}
+    start, aside = centers[level1route.START], centers[level1route.ASIDE]
+    beside = (start[0] + 30.0, start[1])
+    assert _sees(env, (start, aside), floor=height) == (False, False)
+    assert _sees(env, (start, beside), floor=height) == (False, False)
+    # The line between them is open: on the same map without its sight table, the hull field alone decides, never the
+    # map's area matrix, in which no area sees another.
+    bare = replace(level1route.ledge_map(height), region=None)
+    tables, field = build_tables(bare, _box_mesh([FLOOR])), level1route.ledge_field(height)
+    open_env = Level1Env(bare, config, 3, episode=_episode(), explosive_tables=tables, hull_field=field)
+    assert _sees(open_env, (start, aside), floor=height) == (True, True)
 
 
 @pytest.mark.parametrize("pinned", [False, True])
