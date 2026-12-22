@@ -99,7 +99,7 @@ def test_the_engagement_orders_the_rounds_by_the_times_of_its_guns() -> None:
         core,
         {},
         key=jax.random.key(0),
-        guns={"shots": jnp.asarray([1, 1], jnp.int32), "shot_at": jnp.asarray([LATE, 0.0])},
+        guns={"shots": jnp.asarray([1, 1], jnp.int32), "shot_at": jnp.asarray([LATE, 0.0]), "kit": jnp.arange(2)},
         tables=tables,
         has=jnp.ones(2, jnp.bool_),
         target=jnp.asarray([1, 0], jnp.int32),

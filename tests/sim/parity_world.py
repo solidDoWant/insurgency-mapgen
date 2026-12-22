@@ -1968,7 +1968,7 @@ def duel_level1(first_ready: float, second_ready: float) -> np.ndarray[Any, Any]
             core,
             {},
             key=key,
-            guns={"shots": jnp.asarray(at < NEVER, jnp.int32), "shot_at": jnp.asarray(at)},
+            guns={"shots": jnp.asarray(at < NEVER, jnp.int32), "shot_at": jnp.asarray(at), "kit": jnp.arange(2)},
             tables=tables,
             has=jnp.ones(2, jnp.bool_),
             target=jnp.asarray([1, 0], jnp.int32),
