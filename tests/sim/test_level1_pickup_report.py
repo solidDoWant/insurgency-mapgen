@@ -76,7 +76,7 @@ def _lay_item_in_front_of_learner_0(env: Level1Env) -> None:
         own["item_kind"][r, 0] = FIREARM
         own["item_pos"][r, 0] = eye + 40.0 * ahead - np.array([0.0, 0.0, ITEM_CENTRE_HEIGHT])
         own["item_area"][r, 0] = np.asarray(state["area_index"])[r, p]
-    visible = np.zeros((env.config.rounds, env.learners, CAPACITY), bool)
+    visible = np.zeros((env.config.rounds, env.learners, np.asarray(own["item_kind"]).shape[1]), bool)
     visible[:, :, 0] = True
     env.known_items().see_items(
         ItemTables(**{f: np.asarray(own["item_" + f]) for f in ItemTables._fields}),
@@ -92,10 +92,13 @@ def test_a_pickup_order_ends_done_when_the_bot_takes_the_ordered_item() -> None:
     _lay_item_in_front_of_learner_0(env)
     _decide(env, env.observation(), pickup=1)
     assert env.pickup_orders()[0].all()
-    # The order reaches level 0 after its latency.
-    for _ in range(5):
+    # The bot takes the item after the latency of the order, and the order ends one step later. A search that finds
+    # nothing ends after two seconds.
+    for _ in range(15):
         env.step()
-    held, _ = env.pickup_orders()
+        held, _ = env.pickup_orders()
+        if not held[:, 0].any():
+            break
     # Learner 0 looks at the item, so its press of use takes it: its order is done. Learner 1 took nothing and is
     # still under way.
     assert not held[:, 0].any()
