@@ -30,7 +30,6 @@ from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
-from tests.sim.level1_shared import one_program_per_level0  # noqa: F401
 from tests.sim.test_level0hook import _fixture_field, _order, _own
 from tests.sim.test_level1env import BSP, _config, _region_map, _tables, no_action_batch
 
