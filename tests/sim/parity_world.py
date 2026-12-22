@@ -214,7 +214,7 @@ def run_level0(
     stepper = jax.jit(level0env.step)
     positions, lost = [], []
     for k in range(steps):
-        # With an aim target the learner would own its view and walk back at the slower speed. The other levels' does not.
+        # No aim target, as at the other levels: with one, the learner would own its view and walk back more slowly.
         action = level0env.walking_policy(obs, jax.random.key(k))
         action = action._replace(move_point=jnp.tile(jnp.asarray(goal, jnp.float32), (2, 1)))
         if across:
