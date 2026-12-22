@@ -411,6 +411,7 @@ def _two_bot_env(seconds: float = 6.0) -> tuple[Level1Env, int, int]:
 
 def test_only_the_bot_with_a_utility_order_is_done() -> None:
     env, start, y = _two_bot_env()
+    _outlast(env)
     env.set_order([GoalOrder("hold", start, utility_kind="smoke", utility_area=y), GoalOrder("hold", start)])
     env.play(ScriptedLevel1Policy(env), seconds=6.0)
     assert env.has_utility_order().tolist() == [[True, False], [True, False]]
