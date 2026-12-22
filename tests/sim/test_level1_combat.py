@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import weapon_stats
+from mapgen.sim import weapon_stats, weaponlights
 from mapgen.sim.areafeatures import FEATURES
 from mapgen.sim.constants import TICK
 from mapgen.sim.curriculum import LEVEL1
@@ -924,15 +924,49 @@ def test_a_remembered_enemy_with_a_lit_flashlight_is_not_hidden_by_the_dark() ->
     enemy = int(np.flatnonzero(probe.batch.team != LEARNER_TEAM)[0])
     dark = Darkness(full_light=100.0, per_dark=0.0, miss_dark=1.0)
 
-    def in_sight(glare: Glare) -> bool:
+    def in_sight(glare: Glare) -> Any:
         noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, darkness=dark, glare=glare)
-        return bool(np.asarray(_remembered_in_light(noise, 0.0, 1).enemy_in_sight)[:, 0].any())
+        return np.asarray(_remembered_in_light(noise, 0.0, 1).enemy_in_sight)[:, 0].any(axis=-1)
 
-    assert in_sight(Glare(lit=(enemy,), flashlight_light=1.0))
-    assert not in_sight(Glare(lit=(), flashlight_light=1.0))
+    # No glare: the lamps of the map would dazzle the learner in about half of the rounds.
+    assert in_sight(Glare(scale=0.0, lit=(enemy,), flashlight_light=1.0)).all()
+    assert not in_sight(Glare(scale=0.0, lit=(), flashlight_light=1.0)).any()
 
 
-def _glare_scene(glare: Glare | None, aimed_at_learner: bool, seed: int) -> Any:
+def test_a_learner_reads_the_weapon_lights_that_are_on_and_its_own_night_vision() -> None:
+    noise = PositionNoise(darkness=Darkness(full_light=100.0, per_dark=0.0, miss_dark=1.0))
+    env = _env(MANY, 1)
+    rounds, count = np.asarray(env.batch.state["alive"]).shape
+    enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
+    env.batch.sim_map = replace(env.batch.sim_map, areas=tuple(replace(a, light=0.0) for a in env.batch.sim_map.areas))
+    where = np.zeros((rounds, 1, 1, 3), np.float32)
+
+    def missing(in_sight: bool = True, **state: Any) -> float:
+        fields = {
+            "beam_light": np.zeros((rounds, count), np.float32),
+            "light_shows": np.zeros((rounds, count, count), bool),
+            "night_vision_order": np.zeros((rounds, count), bool),
+            "night_vision_gear": np.zeros((rounds, count), bool),
+        }
+        for name, cell in state.items():
+            fields[name][(slice(None), *cell)] = 0.75 if name == "beam_light" else True
+        for name, value in fields.items():
+            env.batch.state[name] = value
+        agent, seen = np.full((rounds, 1, 1), enemy), np.full((rounds, 1, 1), in_sight)
+        share = env._dark_share(np.array([0]), where, agent, seen, noise)
+        assert np.ptp(share) == 0.0
+        return float(share[0, 0, 0])
+
+    assert missing() == 1.0
+    assert missing(beam_light=(enemy,)) == 0.25  # a beam on the enemy
+    assert missing(in_sight=False, beam_light=(enemy,)) == 1.0  # not on the place where it was seen before
+    assert missing(light_shows=(0, enemy)) == 0.0  # its lamp faces the player
+    assert missing(light_shows=(enemy, 0)) == 1.0  # the player's lamp faces it
+    assert missing(night_vision_order=(0,), night_vision_gear=(0,)) == 0.0
+    assert missing(night_vision_order=(0,)) == 1.0
+
+
+def _glare_scene(glare: Glare | None, aimed_at_learner: bool, seed: int, switched_on: bool = False) -> Any:
     """A learner at the origin looks along +x at an enemy seen beside another enemy's lit flashlight 60 units ahead."""
     noise = PositionNoise(near=1.0, per_range=0.0, per_second_unseen=0.0, glare=glare)
     env = _after_play(seed, noise)
@@ -944,6 +978,10 @@ def _glare_scene(glare: Glare | None, aimed_at_learner: bool, seed: int) -> Any:
     where[:, 0], where[:, bearer] = (0.0, 0.0, 0.0), (60.0, 0.0, 0.0)
     state["positions"] = where
     state["alive"] = np.ones_like(np.asarray(state["alive"]))
+    if switched_on:
+        on = np.zeros_like(np.asarray(state["siderail_on"]))
+        on[:, bearer] = True
+        state["siderail_on"], state["siderail_kind"] = on, np.where(on, weaponlights.FLASHLIGHT, 0)
     own = env.batch.hook_state[0]
     yaw = np.asarray(own["perceived.view_yaw"]).copy()
     yaw[:, 0], yaw[:, bearer] = 0.0, np.pi if aimed_at_learner else 0.0
@@ -960,3 +998,5 @@ def test_a_lit_flashlight_aimed_at_a_learner_hides_the_enemy_beside_it_and_not_w
     assert probe.any()
     assert not aimed.any()
     assert away.sum() == probe.sum() * 4  # aimed away: seen as often as with no light at all
+    # A flashlight that its bearer switched on hides the enemy as one that the settings light.
+    assert not _glare_scene(Glare(range=1e9), True, seed=1, switched_on=True)[0].any()

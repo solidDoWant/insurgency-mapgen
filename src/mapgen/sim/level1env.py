@@ -47,7 +47,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import bullet_damage, bullet_pierce, firesight, kit_values, theater_values, weapon_stats
+from mapgen.sim import bullet_damage, bullet_pierce, firesight, kit_values, theater_values, weapon_stats, weaponlights
 from mapgen.sim import glare as glare_module
 from mapgen.sim import grenadeperception as grenades
 from mapgen.sim.agentspec import AgentSpec
@@ -2681,7 +2681,7 @@ class Level1Env:
             if dark is not None:
                 # A remembered place in a dark area is as hard to place as a seen one: the area's light sets the
                 # extra error, and the enemy may be missed on this look.
-                share = self._dark_share(where, order, enemies, noise.glare, dark)
+                share = self._dark_share(players, where, np.asarray(enemies)[order], in_sight, noise)
                 sd = sd + dark.per_dark * share
                 in_sight = in_sight & ~(dark_rng.random(share.shape) < dark.miss_dark * share)
             error = sd[..., None] * error_rng.standard_normal(relative.shape)
@@ -2702,15 +2702,25 @@ class Level1Env:
             "enemy_in_sight": to_device(in_sight & known),
         }
 
-    def _dark_share(self, where: Any, order: Any, enemies: Any, glare: Glare | None, dark: Darkness) -> Any:
-        """R x P x E: the share (0..1) of missing light at each enemy slot's place; a lit flashlight on the slot's
-        agent adds its light."""
+    def _dark_share(self, players: Any, where: Any, agent: Any, in_sight: Any, noise: PositionNoise) -> Any:
+        """R x P x E: the share (0..1) of missing light at each enemy slot's place, whose agent is `agent`; a lit
+        flashlight on that agent adds its light. For an agent in sight, the beams that fall on it add theirs, and none
+        is missing when its lamp faces the player (`mapgen.sim.weaponlights`). Night vision takes it all away."""
+        glare, dark = noise.glare, noise.darkness or Darkness()
         light = np.array([a.light for a in self.batch.sim_map.areas], np.float32)
         level = light[np.asarray(self.batch.area_at(jnp.asarray(where, jnp.float32)))]
         if glare is not None and glare.lit:
-            bearer = np.isin(np.asarray(enemies)[np.asarray(order)], glare.lit)
+            bearer = np.isin(agent, glare.lit)
             level = glare_module.lit_light(glare, level, bearer, dark.full_light)
-        return np.clip(1.0 - level / dark.full_light, 0.0, 1.0)
+        state = self.batch.state
+        shows = np.zeros(agent.shape, bool)
+        if "beam_light" in state:
+            rounds = np.arange(agent.shape[0])[:, None, None]
+            beams = np.asarray(state["beam_light"])[rounds, agent]
+            level = level + np.where(in_sight, dark.full_light * beams, 0.0)
+            shows = in_sight & np.asarray(state["light_shows"])[rounds, np.asarray(players)[None, :, None], agent]
+        goggles = np.asarray(state["night_vision_order"]) & np.asarray(state["night_vision_gear"])
+        return weaponlights.dark_share(level, dark.full_light, shows, goggles[:, players], np)
 
     def _own_kit(self, players: np.ndarray[Any, Any], rounds: int) -> dict[str, Any]:
         """R x L x `weapon_stats.KIT_WIDTH`: the kit block of each of `players`; nothing without `kit_stats`."""
@@ -2757,9 +2767,11 @@ class Level1Env:
         positions = np.asarray(state["positions"], np.float64)
         yaw = np.degrees(np.asarray(self.batch.hook_state[0]["perceived.view_yaw"], np.float64))
         rounds, count = positions.shape[0], len(players)
-        # A number past the last bot (an exam may seat fewer than the run) carries no light.
-        lit = np.asarray(glare.lit, dtype=np.int64)
-        lit = lit[lit < positions.shape[1]]
+        # The flashlights that are on (R x A), and those the settings light. A number past the last bot (an exam may
+        # seat fewer than the run) carries no light.
+        shining = np.asarray(state["siderail_on"]) & (np.asarray(state["siderail_kind"]) == weaponlights.FLASHLIGHT)
+        shining[:, [a for a in glare.lit if a < positions.shape[1]]] = True
+        lit = np.flatnonzero(shining.any(axis=0))
         sources, beams, shine, bearer = [], [], [], []
         if len(lit):
             beam = np.stack(
@@ -2768,7 +2780,7 @@ class Level1Env:
             )
             sources.append(np.broadcast_to((positions[:, lit] + eye)[:, None], (rounds, count, len(lit), 3)))
             beams.append(np.broadcast_to(beam[:, None], (rounds, count, len(lit), 3)))
-            on = (np.asarray(state["alive"])[:, lit])[:, None] & (
+            on = (np.asarray(state["alive"]) & shining)[:, lit][:, None] & (
                 lit[None, None, :] != np.asarray(players)[None, :, None]
             )
             shine.append(on.astype(np.float64))

@@ -65,12 +65,12 @@ def beam_light(glare: Glare, eyes: Any, yaw: Any, pitch: Any, *, sight: Any, lit
     return jnp.where(falls, light, 0.0).max(axis=0)
 
 
-def dark_share(level: Any, full_light: float, shows: Any, night_vision: Any) -> Any:
-    """V x T: the share of missing light (0..1) of each target for each viewer: `level` (T) is the light at the target,
-    and a target whose lamp faces the viewer (`shows`, V x T) is as easy to see as in full light. A viewer with
-    `night_vision` (V) misses none."""
-    share = jnp.clip(1.0 - level / full_light, 0.0, 1.0)
-    return jnp.where(shows | night_vision[:, None], 0.0, share[None, :])
+def dark_share(level: Any, full_light: float, shows: Any, night_vision: Any, xp: Any = jnp) -> Any:
+    """V x T: the share of missing light (0..1) of each target for each viewer: `level` (T or V x T) is the light at
+    the target, and a target whose lamp faces the viewer (`shows`, V x T) is as easy to see as in full light. A viewer
+    with `night_vision` (V) misses none. Axes before these are kept; `xp` is `jax.numpy` or numpy."""
+    share = xp.clip(1.0 - level / full_light, 0.0, 1.0)
+    return xp.where(shows | night_vision[..., None], 0.0, share)
 
 
 def shows_to(eyes: Any, yaw: Any, pitch: Any, kind: Any, on: Any) -> Any:
