@@ -393,6 +393,17 @@ class Level1Episode:
         return np.array([float(getattr(self.waves, n)) for n in SETTING_NAMES], np.float32)
 
 
+def _draws(*parts: int) -> np.random.Generator:
+    """The random stream of `parts` (the seed, the purpose, the tick and what else tells the draws apart). Take one
+    array with the rounds first from each stream: round r then has the same draws in a batch of any size."""
+    return np.random.default_rng(np.random.SeedSequence(parts))
+
+
+def _call_draws(seed: int, tick: int, shape: tuple[int, ...]) -> np.ndarray[Any, Any]:
+    """2 x `shape` (rounds first): the uniform draws of the callouts of the sightings that begin at `tick`."""
+    return np.stack([_draws(seed, 5, tick, part).random(shape) for part in range(2)])
+
+
 def sample_episode(config: Level1Config, seed: int, bots: int) -> Level1Episode:
     """The knobs of `bots` bots and the server settings of an episode: the same for the same seed."""
     rng = np.random.default_rng(np.random.SeedSequence([seed, 1]))
@@ -1810,7 +1821,7 @@ class Level1Env:
         team = np.asarray(self.batch.team)
         sees = self._sighted(np.asarray(memory["last_tick"]), team, tick)
         # A sighting keeps the draws of the tick it began on for as long as it lasts.
-        call = np.random.default_rng(np.random.SeedSequence([self.seed, 5, tick])).random((2, *sees.shape))
+        call = _call_draws(self.seed, tick, sees.shape)
         if self._history:
             last = self._history[-1]
             call = np.where(last.sees & last.alive, last.call, call)
@@ -2511,7 +2522,8 @@ class Level1Env:
         noise = self.config.position_noise
         if noise is not None:
             # The error is tight in sight and grows with the range and with the seconds since the sighting.
-            rng = np.random.default_rng(np.random.SeedSequence([self.seed, 2, now]))
+            team = int(np.asarray(self.batch.team)[players[0]])
+            cover_rng, glare_rng, dark_rng, error_rng = (_draws(self.seed, 2, now, team, k) for k in range(4))
             sd = noise.near + noise.per_range * np.linalg.norm(relative, axis=-1) + noise.per_second_unseen * ago
             cover = noise.concealment
             if cover is not None:
@@ -2519,10 +2531,11 @@ class Level1Env:
                 # be missed: it is then not in sight now.
                 depth = self._remembered_cover(players, where, cover, now)
                 sd = sd + cover.per_depth * depth
-                missed = rng.random(depth.shape) < 1.0 - np.exp(-cover.miss_per_depth * depth)
+                missed = cover_rng.random(depth.shape) < 1.0 - np.exp(-cover.miss_per_depth * depth)
                 in_sight = in_sight & ~missed
             if noise.glare is not None:
-                dazzled = rng.random(in_sight.shape) < self._glare_miss(players, where, order, enemies, noise.glare)
+                chance = self._glare_miss(players, where, order, enemies, noise.glare)
+                dazzled = glare_rng.random(in_sight.shape) < chance
                 in_sight = in_sight & ~dazzled
             dark = noise.darkness
             if dark is not None:
@@ -2530,8 +2543,9 @@ class Level1Env:
                 # extra error, and the enemy may be missed on this look.
                 share = self._dark_share(where, order, enemies, noise.glare, dark)
                 sd = sd + dark.per_dark * share
-                in_sight = in_sight & ~(rng.random(share.shape) < dark.miss_dark * share)
-            relative = np.where(known[..., None], relative + sd[..., None] * rng.standard_normal(relative.shape), 0.0)
+                in_sight = in_sight & ~(dark_rng.random(share.shape) < dark.miss_dark * share)
+            error = sd[..., None] * error_rng.standard_normal(relative.shape)
+            relative = np.where(known[..., None], relative + error, 0.0)
         uncertainty = {}
         if noise is not None:
             uncertainty = {"enemy_uncertainty": jnp.asarray(np.where(known, sd, 0.0).astype(np.float32))}

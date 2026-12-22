@@ -334,6 +334,8 @@ def _leaf_key(leaf: Any) -> Hashable:
 ORDER_LATENCY: Final = 0.0625
 # The random stream a learner's recoil draws from, apart from the motor's.
 RECOIL_STREAM: Final = 0x5EC0
+# The stream of the motors. The policies split the key of the tick itself.
+MOTOR_STREAM: Final = 0x5EC8
 
 
 def latency_steps(latency: float, step: float) -> int:
@@ -817,7 +819,7 @@ class Level0Hook:
         has_walk = match.any(axis=-1)
         walk_to = centers[where]
         guard, intents = self._unstuck(mine, intents, positions[p], walk_to, has_walk, tick)
-        keys = jax.random.split(key, p.shape[0])
+        keys = jax.random.split(jax.random.fold_in(key, MOTOR_STREAM), p.shape[0])
         wall = self._wall_ahead(motors)
         intents = self._bipod_in_hand(core, intents)
         surface = self._bipod_surface(motors, intents)
