@@ -587,8 +587,8 @@ rows:
   - id: w1.fire_cycle
     rule: "A living agent with a round in its clip and no reload under way fires while it holds the trigger. Rounds follow one fire cycle apart, rounded up to a whole game tick of 1/64 s, and several can leave in one 0.1 s tick."
     source: engine
-    value: "Theater: cycle = 60 / rounds per minute, rounded up to a whole game tick (`CINSWeaponBallistic::FireBullet` carries no remainder over; `weapon_ump45` measured 0.1093 s, 7 ticks). A measured cycle is not rounded. Measured in the game for bolt, pump and round-by-round guns. The theater cycle of `weapon_doi2ins_m1897` is a placeholder of 0.06 s, against 0.7794 s measured. The simulator plays the measured value. Production, which feeds theater values, still gets 0.06 s for it."
-    implemented_at: [mapgen.sim.guns.whole_ticks, mapgen.sim.jaxguns.gun_tick]
+    value: "Theater: cycle = 60 / rounds per minute, rounded up to a whole game tick by `guns.whole_ticks` (`CINSWeaponBallistic::FireBullet` carries no remainder over; `weapon_ump45` measured 0.1093 s, 7 ticks). A measured cycle is not rounded. Measured in the game for bolt, pump and round-by-round guns. The theater cycle of `weapon_doi2ins_m1897` is a placeholder of 0.06 s, against 0.7794 s measured. The simulator plays the measured value. Production, which feeds theater values, still gets 0.06 s for it."
+    implemented_at: [mapgen.sim.jaxguns.gun_tick]
     engine_check: tests/sim/test_fire_interval.py::test_a_held_trigger_fires_at_the_interval_the_game_measured
     parity_case: fire_cycle
     used_by: [level0, level1, level2]

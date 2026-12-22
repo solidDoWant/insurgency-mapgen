@@ -31,7 +31,9 @@ RIFLE = Gun(cycle=0.08, magazine=30, spares=3, chamber=True, tactical=2.0, empty
 # the shooters aim differently, the drops-off rules do not.
 # The contract digest was re-pinned when the weapon stat vector gained the melee class, reach and damage: each
 # enemy kit block is wider by those columns, which are zero in this run. Every other value is unchanged.
-ENGINE_DIGEST = "8001268d1c4152a55cecde0423d4418152db6ace5c685280d87e2d2e40e18518"
+# The engine digest was re-pinned when a fire cycle began to play in whole game ticks: the 0.08 s rifle fires every
+# 6 ticks. With `RIFLE` marked `cycle_measured` (not rounded) the run still gives the digest it had before.
+ENGINE_DIGEST = "9f3aef70efa77b5c795544ad4dd059fc6582c0c8454d602b638916bd0e88abb7"
 LEVEL1_DIGEST = "61a1cc682477cc68664407d8e2c992a6d4d3e8946b257509e26bf50aa3adcf80"
 LEVEL1_CONTRACT_DIGEST = "a1adbba1a038583b22004fa6d5ff20c85c92ab64ada32aa248c9791d1aa695c9"
 
