@@ -154,7 +154,7 @@ The operator also takes the list of stock weapon upgrades that change magazines 
 - `mapgen_puppet_measure_wall_angles`: the views that the wall test holds, one after the other, 8 at most. Each view is a pitch and a yaw in degrees, separated by a space. Commas separate the views, for example `0 0,0 90,0 180,0 270`. The default is `0 0` (level, facing +x).
 - `mapgen_puppet_measure_wall_rounds`: the rounds that each wall try fires, 1 to 30. The default is 30.
 - `mapgen_puppet_measure_wall_stances`: the stances that the wall test takes, separated by commas. The default is `stand,crouch,prone`. The plugin ignores a name that is not a stance.
-- `mapgen_puppet_measure_steps`: the steps that the run takes, separated by commas: `jump`, `mantle`, `reload_tactical`, `reload_empty`, `reload_interrupt`, `slide`, `rack`, `rack_kit`, `grenade`, `grenade_cancel`, `grenade_death`, `door`, `door_shot`, `breakable`, `pickup`, `pickup_load`, `drop_life`, `drop_limit`, `damage`, `wall`, `ladder`, `ladder_exit`, `crouch`, `crouch_gap`, `lean`, `hitgroup`, `magazine_sequence`, `flash`, `light`, `cache`, `stance`, `pickup_aim`, `reload_fire`, `reload_throw`, `sprint_throw`, `sprint_reload`, `sprint_release_throw`, `underbarrel_reload`, `launcher_fire`, `kit_change_at`, `drop_settle`, `grenade_bounce`, `ammo_dry`, `ammo_hold`, `ammo_spares` and `ammo_pickup`. The default is empty, and an empty list runs every step. The plugin ignores a name that is not a step. With `mapgen_puppet_measure_weapons`, it splits one measurement over several round servers.
+- `mapgen_puppet_measure_steps`: the steps that the run takes, separated by commas: `jump`, `mantle`, `reload_tactical`, `reload_empty`, `reload_interrupt`, `slide`, `rack`, `rack_kit`, `grenade`, `grenade_cancel`, `grenade_death`, `door`, `door_shot`, `breakable`, `pickup`, `pickup_load`, `drop_life`, `drop_limit`, `damage`, `wall`, `ladder`, `ladder_exit`, `crouch`, `crouch_gap`, `lean`, `hitgroup`, `magazine_sequence`, `flash`, `light`, `cache`, `stance`, `pickup_aim`, `reload_fire`, `reload_throw`, `sprint_throw`, `sprint_reload`, `sprint_release_throw`, `underbarrel_reload`, `launcher_fire`, `kit_change_at`, `drop_settle`, `grenade_bounce`, `ammo_dry`, `ammo_hold`, `ammo_spares`, `ammo_pickup`, `hit_slow`, `spawn_protection` and `bot_damage`. The default is empty, and an empty list runs every step. The plugin ignores a name that is not a step. With `mapgen_puppet_measure_weapons`, it splits one measurement over several round servers.
 - `mapgen_puppet_measure_grenades`: the throwable classnames whose fuse, cook, cancel and drop on death the plugin measures, separated by commas, 8 at most. The default is empty, and then the run has no grenade tries. The plugin contains no throwable names. The code of the grenade tries is in `mapgen_grenade.inc`.
 - `mapgen_puppet_measure_pickup`: the firearm and throwable classnames that a teammate drops for the pickup tries, separated by commas, 8 at most. The default is empty, and then the run has no pickup tries. The code of the pickup and drop tries is in `mapgen_pickup.inc`.
 - `mapgen_puppet_measure_drop`: the firearm classnames that the `drop_settle` step drops, separated by commas, 8 at most. The default is empty.
@@ -188,6 +188,10 @@ The operator also takes the list of stock weapon upgrades that change magazines 
 - `mapgen_puppet_measure_kit_change_waits`: the seconds that a `kit_change_at` try waits after its resupply before it changes the kit, separated by commas, 16 at most. The default is `1,5,10,15,16,20`.
 - `mapgen_puppet_measure_kit_change_tries`: the tries for each wait, 1 to 10. The default is 3.
 - `mapgen_puppet_measure_kit_change_delay`: the resupply delay in seconds that the `kit_change_at` tries run with, 0 to 60. The default is 15, the flat delay of the checkpoint config.
+- `mapgen_puppet_measure_hit_slow`: the weapon that the `hit_slow` tries fire. The default is empty, and then the run has no such tries. They need one Insurgent puppet (`mapgen_puppet_insurgent_count 1`).
+- `mapgen_puppet_measure_hit_slow_armour`: the `player_gear` name of the armor that the runner of the `chest_armour` tries wears. The default is empty, and then the run has no such tries.
+- `mapgen_puppet_measure_spawn_protection`: the weapon that the `spawn_protection` tries fire. The default is empty, and then the run has no such tries. They need two Security puppets and one Insurgent puppet.
+- `mapgen_puppet_measure_bot_damage`: the values of `bot_damage` that the `bot_damage` tries play, separated by commas, 4 at most. The default is empty, and then the run has no such tries. They need one stock Insurgent bot.
 - `mapgen_puppet_measure_fire_control`: 1 runs only the fire-control test. The default is 0. The test needs `mapgen_puppet_count 2`.
 - `mapgen_puppet_fire_angles`: where the plugin also writes the view of a puppet, so that its weapon fires along the view. See [Fire direction](../../../docs/dev/puppet-protocol.md#fire-direction). The default is 3.
 
@@ -340,6 +344,37 @@ The damage tries measure the health that one bullet takes from a player. They ne
 With `mapgen_puppet_measure_damage_walls 1`, each weapon has one try at each of the stations `measure_damage_wall_0`, `measure_damage_wall_4` and `measure_damage_wall_12` of `fixture_measure`. The target wears no armour and stands 200 units north of the station. A wood wall of 4 or 12 units stands between the two, and station 0 has no wall. Before each bullet, the plugin traces a line from the eye to the aim point and one back, and gets the distance to the wall and its thickness. Each bullet gives one `measure damage_wall` line and no other line.
 
 The target is a teammate, so the plugin sets `mp_friendlyfire` to 1 and `mp_friendlyfire_damage` to 1 for the damage tries, and sets both back after them. `mp_friendlyfire_damage` is the factor that the game puts on the damage of a teammate's hit. With the factor at 0.25, the arm and chest hits of a measured run were a quarter of the theater values. The `measure_damage_setup uid=U friendlyfire=F friendlyfire_damage=S` line gives the values that the damage tries use, and the reader ignores it. A weapon fires more rounds in a try than some magazines hold. When the magazine is empty, the plugin fills it again at once, as the aim-distance test does.
+
+### Combat rule tries
+
+The code of these tries is in `mapgen_combat.inc`. They are three steps: `hit_slow`, `spawn_protection` and `bot_damage`. Each step is in a run only when its setting names a weapon or a value. No run has played them yet.
+
+`hit_slow` measures how a hit slows a moving player. The Security puppet stands at `measure_damage_target` and shoots. The Insurgent puppet starts 1800 units south of it and moves toward it along the flat lane. The runner has no gear and has 10000 health.
+
+1. The runner moves for 1.5 game seconds. It runs, sprints or crouches.
+2. The shooter casts a grid of rays at the runner and aims at the ray that is deepest in the planned hit group. It fires only when the line of the bullet meets that group.
+3. The plugin logs the speed of the runner at each command for 3 game seconds.
+4. If the bullet hit another group, or no line met the group, the try starts again. It starts at most 6 times.
+
+The cases `head`, `chest`, `stomach`, `arm` and `leg` each play 3 tries at a run and 3 at a sprint. The cases `leg_arm` (a second bullet hits an arm 0.5 seconds after the first hit) and `chest_armour` play 3 tries each at a sprint. The case `leg` also plays 3 tries with a crouched runner. That makes 39 tries.
+
+`spawn_protection` measures when a bullet hurts a player after its spawn. The game protects only the team of the players, so the Insurgent puppet shoots and measures. A Security puppet is the victim. The plugin spawns the victim again for each try. It holds the victim 48 units inside the west edge of the Security spawn zone, and the shooter fires one bullet at its chest. A second Security puppet keeps the round going while the victim is dead. Each case plays 3 tries:
+
+| Case | Seconds from the spawn to the shot | What the victim does first |
+| --- | --- | --- |
+| `early` | 10 | Nothing |
+| `late` | 31 | Nothing |
+| `fired_early` | 10 | It fires `weapon_m4a1` at 3 seconds |
+| `fired_late` | 10 | It fires `weapon_m4a1` at 6 seconds |
+| `thrown` | 10 | It throws `weapon_m67` at 6 seconds |
+| `outside` | 10 | Nothing. It stands 48 units outside the zone |
+| `wave` | 10 | It dies, and a respawn wave spawns it |
+
+The plugin makes the wave with the game's own `CINSRules::RespawnPlayers`, with the arguments that the game gives it.
+
+`bot_damage` measures the health that the bullets of a stock bot take at each value of `bot_damage`. The victim stands at `measure_light_bright`, and the bot stands at `measure_light_bright_bot`. If a real client is on Security, it is the victim. If not, the puppet is the victim. The game does not apply the factor when the victim is a bot. So the plugin first logs whether the game counts the victim as a bot. A try ends after 8 hits or after 30 game seconds. The plugin plays all the values, 3 times. At the end of each try, it sets `bot_damage` back.
+
+The three steps call the game functions `CINSRules::RespawnPlayers`, `CINSPlayer::HasSpawnProtection`, `CINSPlayer::InSpawnZone` and `CBasePlayer::IsBot`. `mapgen_director.games.txt` gives their symbols. If the plugin cannot prepare one that a try needs, the try fails with `no_gamedata`.
 
 ### Ladder and crouch tries
 

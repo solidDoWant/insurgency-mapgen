@@ -559,6 +559,7 @@ ENGINE_CHECK_OPTION_KEYS: Final = frozenset(
         "measure_grenades",
         "measure_weapons",
         "ammo",
+        "measure_armour",
     }
 )
 
@@ -595,11 +596,13 @@ class EngineCheckInput:
     cache: bool = False
     # Add the burst run (``mapgen.build.engine_check.plan``).
     burst: bool = False
-    # Add the sprint-throw and underbarrel runs (``mapgen.build.engine_check.ReloadPressWork``): the steps,
-    # the throwables of the one and the rifles of the other; no step, no run.
+    # Add the runs of these measurement steps (``mapgen.build.engine_check.MEASURE_STEPS``), with the
+    # throwables of the sprint_release_throw step, the rifles of the underbarrel_reload step and the armour
+    # item of the hit_slow step; no step, no run.
     measure_steps: list[str] = field(default_factory=list)
     measure_grenades: list[str] = field(default_factory=list)
     measure_weapons: list[str] = field(default_factory=list)
+    measure_armour: str | None = None
     # Add the ammunition run (``mapgen.build.engine_check.ammo_run``).
     ammo: bool = False
     # The ``options.json`` keys the upload set, and the builder image tag of the gateway that took it. A worker
