@@ -38,8 +38,8 @@ def _ordered_speed_after(order_changes: dict[str, Any], steps: int = 25) -> np.n
 
 
 def test_a_walk_order_caps_the_bot_at_the_walk_speed_and_a_run_order_does_not() -> None:
-    walking = _ordered_speed_after({"speed": WALK_SPEED, "crouch": False})
-    running = _ordered_speed_after({"speed": RUN_SPEED, "crouch": False})
+    walking = _ordered_speed_after({"speed": WALK_SPEED, "crouch": False, "prone": False})
+    running = _ordered_speed_after({"speed": RUN_SPEED, "crouch": False, "prone": False})
     assert float(walking.max()) <= WALK_SPEED + 1.0
     # Some episodes may have stopped at the goal; the others walk at the cap.
     assert float(walking.max()) > WALK_SPEED - 1.0
@@ -49,7 +49,8 @@ def test_a_walk_order_caps_the_bot_at_the_walk_speed_and_a_run_order_does_not() 
 def test_a_crouch_order_crouches_the_bot_in_training() -> None:
     state, obs = reset(jax.random.key(1), CONFIG)
     batch = CONFIG.batch
-    state = with_order(state, state.order._replace(crouch=jnp.ones(batch, jnp.bool_)))
+    ordered = state.order._replace(crouch=jnp.ones(batch, jnp.bool_), prone=jnp.zeros(batch, jnp.bool_))
+    state = with_order(state, ordered)
     for _ in range(40):
         result = step(state, idle_intents(batch))
         state, obs = result.state, result.observation

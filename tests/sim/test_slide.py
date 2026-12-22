@@ -172,7 +172,11 @@ LONG = replace(SMALL, episode_seconds=5.0)
 
 
 def _sprint_always(obs: Any, key: jax.Array) -> Any:
-    intent = scripted_policy(obs, key)._replace(speed=jnp.full(obs.time.shape[0], MAX_SPEED, jnp.float32))
+    # A held trigger ends a sprint.
+    count = obs.time.shape[0]
+    intent = scripted_policy(obs, key)._replace(
+        speed=jnp.full(count, MAX_SPEED, jnp.float32), fire=jnp.zeros(count, jnp.bool_)
+    )
     # The bot looks along its walk: a walk across the view is slower, and a sprint needs the speed.
     heading = jnp.degrees(jnp.arctan2(*(obs.waypoint - obs.position)[:, 1::-1].T))
     turn = (heading - obs.yaw + 180.0) % 360.0 - 180.0
@@ -214,7 +218,11 @@ def test_the_environment_forbids_every_slide_with_the_switch_off() -> None:
 def test_with_the_switch_on_a_sprinting_bot_slides_in_the_level0_environment() -> None:
     stage = CurriculumStage("slide", replace(LEVEL0_STAGE.features, slide=True))
     config = replace(LONG, stage=stage)
-    assert _bytes(_played(config, False)[0]) != _bytes(_played(config, True)[0])
+    plain, asked = _played(config, False)[0], _played(config, True)[0]
+    # Without a sprint there is no slide, so every bot must go well above the run speed.
+    speeds = np.linalg.norm(np.diff(np.asarray(plain.position), axis=0)[..., :2], axis=-1) / config.dt
+    assert (speeds.max(axis=0) > 220.0).all(), speeds.max(axis=0)
+    assert _bytes(plain) != _bytes(asked)
 
 
 def test_the_switch_is_off_by_default_and_in_the_level0_stage() -> None:

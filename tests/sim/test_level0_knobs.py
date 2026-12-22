@@ -20,8 +20,8 @@ from mapgen.sim.turning import turn_limit
 
 DT = 1 / 16
 TARGET = 7
-# A point far behind the bot: walking to it at full speed is a sprint.
-SPRINT_GOAL = (-1e6, 0.0, 0.0)
+# A point far ahead of the bot: a sprint needs the forward key, so a bot sprints only to a point in front of it.
+SPRINT_GOAL = (1e6, 0.0, 0.0)
 _motor_step = jax.jit(motor_step, static_argnames="dt")
 
 
