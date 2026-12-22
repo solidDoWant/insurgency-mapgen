@@ -17,6 +17,7 @@ from mapgen.sim import hullfield, hullroutes, lowcover
 from mapgen.sim.curriculum import TERRAIN_KINDS
 from mapgen.sim.doors import gates_of
 from mapgen.sim.micromaps import MicroMap
+from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import LINK_SAMPLES, SIGHT_GRID, Region, RegionSource, floor_at
 from mapgen.sim.terrain import edge_terrain
 
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from mapgen.sim.level0env import Level0Config
+    from mapgen.sim.map import SimMap
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +194,24 @@ def region_hull_field(
                 built = replace(built, passage=hullfield.build_field(open_mesh, box, span), gates=gates)
             _FIELDS[key] = built
     return _FIELDS[key]
+
+
+def region_world(region: Region, source: RegionSource) -> SimMap:
+    """The map of `source` cut to `region` as level 1 plays it: with the region, whose cast table is the coarse step
+    of sight, and its hull field, which decides each eye line and stops the motor."""
+    return replace(region_sim_map(source.sim, region), region=region, hull_field=region_hull_field(region, source))
+
+
+def map_world(sim: SimMap, mesh: CollisionMesh) -> SimMap:
+    """The whole map `sim` as level 2 plays it: with the hull field of `mesh` over all its areas, the ones outside
+    the nav included."""
+    areas = (*sim.areas, *sim.climb_areas)
+    corners = np.array([a.corners for a in areas], np.float64).reshape(-1, 3)
+    pad = hullfield.PAD
+    box = np.concatenate([corners[:, :2].min(axis=0) - pad, corners[:, :2].max(axis=0) + pad])
+    span = (float(corners[:, 2].min()) - pad * 4, float(corners[:, 2].max()) + pad * 4)
+    triangles = hullfield.mesh_triangles(mesh, honour_no_hull=hullfield.honour_no_hull_setting())
+    return replace(sim, hull_field=hullfield.build_field(triangles, box, span))
 
 
 def _hull_arrays(

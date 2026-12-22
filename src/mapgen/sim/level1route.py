@@ -37,6 +37,7 @@ from mapgen.sim.level1exam import (
 )
 from mapgen.sim.lowcover import mesh_with_cover
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
+from mapgen.sim.regions import Region
 from mapgen.sim.settings import GameSettings
 
 ATTACK, DEFEND = 2, 3
@@ -68,7 +69,8 @@ def _area(ident: int, x: float, y: float, z: float) -> SimArea:
 def ledge_map(height: float) -> SimMap:
     """Areas 1 to 4 round a square: 1 on a ledge `height` units above 4, a one-way drop edge from 1 to 4, and a
     walk round by 2 and 3 on the slope between. Area 5 lies beside the ledge, at its height, and joins area 1 only:
-    the opponent holds it, off both ways. Nobody sees anybody, so a fall is the only damage."""
+    the opponent holds it, off both ways. Nobody sees anybody, so a fall is the only damage: the ledge has no walls,
+    so the map carries a sight table in which no area sees any area, itself included."""
     places = {
         1: (0.0, 0.0, height),
         2: (SIDE, 0.0, height * 2 / 3),
@@ -93,7 +95,10 @@ def ledge_map(height: float) -> SimMap:
     )
     ids = [a.id for a in areas]
     sim = SimMap("ledge_map", ATTACK, areas, edges, visibility_matrix(ids, {i: [] for i in ids}), (stage,))
-    return replace(sim, ray_visibility=sim.visibility.copy())
+    count = len(ids)
+    centers = np.array([a.center for a in areas], np.float32)
+    blind = Region(sim.map_name, START, tuple(ids), centers, ((),) * count, np.zeros((count, count), np.bool_))
+    return replace(sim, ray_visibility=sim.visibility.copy(), region=blind)
 
 
 def ledge_field(height: float) -> HullField:

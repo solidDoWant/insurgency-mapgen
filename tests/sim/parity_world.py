@@ -27,6 +27,7 @@ from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0hook import Level0Switches, scripted_level0
 from mapgen.sim.level0recoil import kick_before_shot
+from mapgen.sim.level0tables import region_world
 from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, no_action
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.regionmap import region_sim_map
@@ -689,13 +690,17 @@ SIGHT_PAIRS: tuple[tuple[Point, Point], ...] = (
 )
 
 
+# Two bots 60 units apart in one area, in the open.
+SAME_AREA_PAIRS: tuple[tuple[Point, Point], ...] = (((258.0, 192.0, 0.0), (318.0, 192.0, 0.0)),)
+
+
 def _sight_code(seen: list[bool]) -> float:
     """The pairs seen, one bit each, in the order of `SIGHT_PAIRS`."""
     return float(sum(1 << i for i, s in enumerate(seen) if s))
 
 
-def sight_level0(source: RegionSource) -> float:
-    """Level 0's sight (`level0env._in_sight`) for each of `SIGHT_PAIRS`, the learner the viewer."""
+def sight_level0(source: RegionSource, pairs: tuple[tuple[Point, Point], ...] = SIGHT_PAIRS) -> float:
+    """Level 0's sight (`level0env._in_sight`) for each of `pairs`, the learner the viewer."""
     config = replace(
         level0env.Level0Config(batch=1, episode_seconds=10.0),
         region_sources={"parity_coop": source},
@@ -704,7 +709,7 @@ def sight_level0(source: RegionSource) -> float:
     )
     state, _ = level0env.reset(jax.random.key(3), config)
     seen = []
-    for viewer, target in SIGHT_PAIRS:
+    for viewer, target in pairs:
         position = state.motors.position.at[:, level0env.LEARNER].set(jnp.asarray(viewer, jnp.float32))
         position = position.at[:, level0env.TARGET].set(jnp.asarray(target, jnp.float32))
         placed = state._replace(
@@ -714,12 +719,12 @@ def sight_level0(source: RegionSource) -> float:
     return _sight_code(seen)
 
 
-def _batch_sight(batch: Any, first: int, second: int) -> float:
-    """The batch's own sight (`JaxBatch.pair_sight`) for each of `SIGHT_PAIRS`, agent `first` the viewer."""
+def _batch_sight(batch: Any, first: int, second: int, pairs: tuple[tuple[Point, Point], ...]) -> float:
+    """The batch's own sight (`JaxBatch.pair_sight`) for each of `pairs`, agent `first` the viewer."""
     from mapgen.sim.jaxbatch import device_tree  # noqa: PLC0415
 
     seen = []
-    for viewer, target in SIGHT_PAIRS:
+    for viewer, target in pairs:
         state = dict(batch.state)
         positions = np.asarray(state["positions"]).copy()
         positions[0, first], positions[0, second] = viewer, target
@@ -732,7 +737,7 @@ def _batch_sight(batch: Any, first: int, second: int) -> float:
 
 
 def _level1_sight_env(source: RegionSource) -> Level1Env:
-    """Level 1's world on the region level 0 plays, with its cast table."""
+    """Level 1's world on the region level 0 plays, cut as a training run cuts it."""
     config = replace(
         level0env.Level0Config(batch=1, episode_seconds=10.0),
         region_sources={"parity_coop": source},
@@ -741,7 +746,7 @@ def _level1_sight_env(source: RegionSource) -> Level1Env:
     )
     region = config.maps()[0]
     assert isinstance(region, Region)
-    sim_map = region_sim_map(source.sim, region)
+    sim_map = region_world(region, source)
     tables = explosives.build_tables(sim_map, CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
     level1 = Level1Config(stage=LEVEL1[0].stage, learners=1, opponents_count=1, rounds=1, episode_seconds=60.0)
     return Level1Env(
@@ -750,20 +755,18 @@ def _level1_sight_env(source: RegionSource) -> Level1Env:
         3,
         explosive_tables=tables,
         level0=Level0Plug(scripted_level0),
-        hull_field=field_of(source),
-        region=region,
     )
 
 
-def sight_level1(source: RegionSource) -> float:
-    """Level 1's sight for `SIGHT_PAIRS`, on the region level 0 plays, with its cast table."""
-    return _batch_sight(_level1_sight_env(source).batch, 0, 1)
+def sight_level1(source: RegionSource, pairs: tuple[tuple[Point, Point], ...] = SIGHT_PAIRS) -> float:
+    """Level 1's sight for `pairs`, on the region level 0 plays."""
+    return _batch_sight(_level1_sight_env(source).batch, 0, 1, pairs)
 
 
-def sight_level2(source: RegionSource) -> float:
-    """Level 2's sight for `SIGHT_PAIRS`: a whole map, so the eye line in the hull field alone."""
+def sight_level2(source: RegionSource, pairs: tuple[tuple[Point, Point], ...] = SIGHT_PAIRS) -> float:
+    """Level 2's sight for `pairs`: a whole map, so the eye line in the hull field alone."""
     env = level2_env(source, (0.0, 0.0, PLATEAU), (0.0, 96.0, PLATEAU))
-    return _batch_sight(env.batch, 0, 1)
+    return _batch_sight(env.batch, 0, 1, pairs)
 
 
 # Where the ordered item lies from the bot, view along +x: on the view's line, behind, out of reach, near and

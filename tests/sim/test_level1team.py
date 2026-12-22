@@ -18,8 +18,8 @@ from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Action, Level1Conf
 from mapgen.sim.level1exam import ExamError, Task, scripted_benchmark
 from mapgen.sim.level1team import TeamCounts, TeamRound, hang_back, trades
 from mapgen.sim.level1trainer import LEVEL0_CHECKPOINT_KEY, checkpoint_level0
-from mapgen.sim.screen import load_sim_map
 from mapgen.sim.trainer import TrainConfig
+from tests.sim.support import load_world
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 STEP = 0.1
@@ -118,7 +118,7 @@ def test_the_measures_divide_by_what_they_count() -> None:
 
 def test_the_exam_refuses_an_unknown_share_mode_and_a_one_bot_team() -> None:
     config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=2, episode_seconds=3.0)
-    sim = load_sim_map(BSP)
+    sim = load_world(BSP)
     with pytest.raises(ValueError, match="share_mode"):
         level1team.run([sim], config, scripted_benchmark, share_mode="all", games=4)
     one = Level1Config(stage=config.stage, rounds=2, episode_seconds=3.0, learners=1, opponents_count=1)
@@ -130,12 +130,12 @@ def test_the_exam_refuses_a_one_v_one_stage_whatever_the_team_counts() -> None:
     config = Level1Config(learners=3, opponents_count=3, rounds=2, episode_seconds=3.0)
     assert config.team_sizes() == (1, 1)
     with pytest.raises(ExamError):
-        level1team.run([load_sim_map(BSP)], config, scripted_benchmark, share_mode="none", games=4)
+        level1team.run([load_world(BSP)], config, scripted_benchmark, share_mode="none", games=4)
 
 
 def test_the_exam_plays_a_scripted_policy_and_writes_the_same_bytes_twice(tmp_path: Path) -> None:
     config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=2, episode_seconds=4.0)
-    sim = load_sim_map(BSP)
+    sim = load_world(BSP)
 
     def play() -> dict[str, Any]:
         return level1team.run(
@@ -156,7 +156,7 @@ def test_the_exam_plays_a_scripted_policy_and_writes_the_same_bytes_twice(tmp_pa
 @pytest.mark.parametrize("stage", [LEVEL1_MANY_V_MANY, LEVEL1_RESPAWNS])
 def test_the_environment_names_an_enemy_as_the_killer_of_each_death(stage: StageDeclaration) -> None:
     config = Level1Config(stage=stage.stage, rounds=4, episode_seconds=20.0)
-    sim = load_sim_map(BSP)
+    sim = load_world(BSP)
     env = Level1Env(sim, replace(config, opponents="goals"), 5, explosive_tables=level1fights._tables(sim))
     task = Task("take", int(sorted(a.id for a in sim.areas)[0]))
     own, enemy = scripted_benchmark(env, task), scripted_benchmark(env, task)
@@ -189,7 +189,7 @@ def _stands_still(env: Level1Env, task: Task) -> Callable[[Observation], Action]
 
 def test_a_policy_that_stands_still_loses_and_its_own_team_is_measured() -> None:
     config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=4, episode_seconds=20.0)
-    sim = load_sim_map(BSP)
+    sim = load_world(BSP)
     report = level1team.run([sim], config, _stands_still, share_mode="none", games=8, tables_for=level1fights._tables)
     measures = report["measures"]
     assert measures["win_rate"] < 0.5
@@ -215,7 +215,7 @@ def test_a_living_agent_has_no_killer_so_a_respawned_one_does_not_keep_the_old_o
 
 def test_the_recorder_sight_is_the_sight_the_environment_reports() -> None:
     config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=4, episode_seconds=20.0)
-    sim = load_sim_map(BSP)
+    sim = load_world(BSP)
     env = Level1Env(sim, replace(config, opponents="goals"), 5, explosive_tables=level1fights._tables(sim))
     task = Task("take", int(sorted(a.id for a in sim.areas)[0]))
     own, enemy = scripted_benchmark(env, task), scripted_benchmark(env, task)
@@ -299,7 +299,7 @@ def test_the_team_exam_keeps_a_checkpoint_with_no_level0_record_as_scripted(tmp_
 
 def test_a_pool_returns_each_games_scores_in_the_serial_game_order() -> None:
     config = Level1Config(stage=LEVEL1_MANY_V_MANY.stage, rounds=2, episode_seconds=4.0)
-    sim = load_sim_map(BSP)
+    sim = load_world(BSP)
     shipped = level1team.Shipped([sim], [None], config, None, None, True)
     serial: list[Any] = []
     pooled: list[Any] = []

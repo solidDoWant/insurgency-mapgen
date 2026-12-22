@@ -942,8 +942,9 @@ class Level2Env:
 
     Every bot of both teams moves through the motor (`Level0Hook` with the scripted level 0) along the walk its
     policy chose, its intents reaching the motor `ORDER_LATENCY` late, and enemies block each other as level 0's do.
-    `hull_field` is the map's hull field the motor moves against; without one a bot moves inside the box of its own
-    area and the next one on its walk."""
+    `hull_field` (by default the one `sim_map` carries) is the map's hull field: the motor moves against it, and the
+    eye line in it decides who sees whom. Without one a bot moves inside the box of its own area and the next one
+    on its walk, and sight is the map's area matrix."""
 
     def __init__(
         self,
@@ -956,6 +957,7 @@ class Level2Env:
         episode: Episode | None = None,
         hull_field: HullField | None = None,
     ) -> None:
+        hull_field = sim_map.hull_field if hull_field is None else hull_field
         features = config.stage.features
         if sim_map.attacking_team is None:
             raise Level2EnvError(f"map {sim_map.map_name!r} has no attacking team")

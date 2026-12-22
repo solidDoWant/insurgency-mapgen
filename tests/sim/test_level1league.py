@@ -21,7 +21,7 @@ from mapgen.sim.level1exam import PolicyFactory, Task, play_group
 from mapgen.sim.level1league import EpisodeResult, run_league_training
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
-from mapgen.sim.screen import load_sim_map
+from tests.sim.support import load_world
 
 # The tests share one module fixture: keep them on one worker under `--dist loadgroup`.
 pytestmark = pytest.mark.xdist_group("level1league")
@@ -36,7 +36,7 @@ MEMBER_TAGS = {INITIAL_POLICY_NAME: -1, BENCHMARK_NAME: -2}
 
 @functools.cache
 def _sim() -> SimMap:
-    return load_sim_map(BSP)
+    return load_world(BSP)
 
 
 @functools.cache

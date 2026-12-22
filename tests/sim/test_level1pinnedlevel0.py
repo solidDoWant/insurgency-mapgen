@@ -20,13 +20,12 @@ from mapgen.sim import explosives, fingerprint, level0env, level0loadout, level1
 from mapgen.sim.league import LeagueConfig
 from mapgen.sim.level0hook import frozen_level0, own_weapon_vectors, scripted_level0
 from mapgen.sim.level0io import GAUSSIAN
-from mapgen.sim.level0tables import region_hull_field
+from mapgen.sim.level0tables import region_hull_field, region_world
 from mapgen.sim.level1env import Level0Plug, Level1Env
 from mapgen.sim.level1exam import LiveLevel0
 from mapgen.sim.level1pin import Level0PinError, Level0Spec, pin_level0, pinned_plug
 from mapgen.sim.level1trainer import Level1InputError, Level1TrainConfig, checkpoint_level0, train
 from mapgen.sim.map import SimMap
-from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
 from mapgen.sim.screen import load_sim_map
 from mapgen.sim.trainer import TrainConfig, initial_params, level0_net
@@ -214,7 +213,7 @@ def _regions() -> list[tuple[Region, SimMap, RegionSource]]:
     """Two training regions of the fixture map, with its collision mesh."""
     source = RegionSource(load_sim_map(BSP), load_collision_mesh(BSP))
     drawn = sample_regions({"fixture_checkpoint": source}, 2, 5, holdout=False)
-    return [(r, region_sim_map(source.sim, r), source) for r in drawn]
+    return [(r, region_world(r, source), source) for r in drawn]
 
 
 def test_each_training_region_gets_the_pinned_level0_with_its_own_hull_field(
