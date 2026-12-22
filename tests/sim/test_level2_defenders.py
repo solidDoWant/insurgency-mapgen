@@ -183,6 +183,11 @@ def test_a_stock_defender_of_level_2_walks_to_the_place_it_chose() -> None:
 
 
 def test_every_place_a_bot_of_an_exam_cell_or_a_training_round_can_choose_has_a_walk(tmp_path: Path) -> None:
+    # The map has no cache, and one level-2 stage plays caches only.
+    sim = _sim()
+    first = sim.stages[0]
+    assert first.objective is not None
+    cached = replace(sim, stages=(replace(first, objective=replace(first.objective, kind="cache")), *sim.stages[1:]))
     sides: list[dict[str, Any]] = [{}, {"learner": "defend"}, {"opponent_commanded": True}]
     for index in range(len(LEVEL2_STAGES)):
         config = replace(Level2Environment(_config(tmp_path), tmp_path, index)._exam_config(), rounds=1)
@@ -194,7 +199,7 @@ def test_every_place_a_bot_of_an_exam_cell_or_a_training_round_can_choose_has_a_
             if cell not in played:
                 played.append(cell)
         for cell in played:
-            env = Level2Env(_sim(), cell, SEED)
+            env = Level2Env(cached if cell.stage.features.objectives == "cache" else sim, cell, SEED)
             goals = set(env.policies.targets)
             routes, holds = env.tables, defend_tables(env.sim_map, cell.scripted)
             named = [routes.waypoints, routes.zone, holds.holds, holds.objective]
