@@ -87,6 +87,12 @@ def to_action(raw: Any) -> Action:
     )
 
 
+def reference_thrower(ep: Episode, seed: int) -> Action:
+    """The scripted thrower of the exam. It takes every throw as one from a stand, as the network must: the inputs
+    (`features`) do not say whether the thrower lies prone or moves, and the stage's throwers do neither."""
+    return scripted_policy(ep._replace(prone=False, velocity=0.0), seed)
+
+
 class ThrowHead(linen.Module):
     """The throw outputs: the trunk's hidden layer and the throw in, the mean of each output and its log-std out."""
 
@@ -265,11 +271,11 @@ class GrenadeEnvironment:
             out[split] = {
                 "policy": first,
                 "scripted": self._scripted.get(
-                    split, self._scores, scripted_policy, holdout, seed, context=stage_context(self)
+                    split, self._scores, reference_thrower, holdout, seed, context=stage_context(self)
                 ),
                 "spread": {k: round(abs(first[k] - second[k]), 4) for k in first},
             }
         return out
 
 
-__all__ = ["GrenadeEnvironment"]
+__all__ = ["GrenadeEnvironment", "reference_thrower"]

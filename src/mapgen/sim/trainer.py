@@ -83,6 +83,7 @@ from mapgen.sim import (
     level0io,
     level0loadout,
     level0orderinput,
+    level0reference,
     level0tables,
     movementexam,
     rays,
@@ -109,7 +110,7 @@ from mapgen.sim.jaxmotor import (
     RAISE_SECONDS,
     IntentArrays,
 )
-from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy
+from mapgen.sim.level0env import TARGET, Level0Config, Observation, Policy, level0_input
 from mapgen.sim.level0exam import exam_config
 from mapgen.sim.limits import (
     AIM_ERROR_DEG,
@@ -864,38 +865,6 @@ def features(obs: Observation, senses: bool = False) -> Any:
     if obs.next_link is not None:
         parts.append(obs.next_link)
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
-
-
-def level0_input(obs: Observation) -> level0io.Level0Input:
-    """The `level0io.Level0Input` of each observation in a batch of a run with `orders`: the bot's own state as the
-    level-1 hook fills it. A stage with no gun reads no rounds and no reload; without the weapon-lowering switch the
-    weapon is always ready."""
-    batch = obs.time.shape
-    none = jnp.zeros(batch, jnp.float32)
-    rays = jnp.stack([obs.ray_dist, obs.ray_floor, obs.ray_low], axis=-1)
-    return level0io.Level0Input(
-        position=obs.position,
-        view=jnp.stack([obs.yaw, obs.pitch], axis=-1),
-        velocity=obs.velocity,
-        crouched=obs.crouched,
-        ammo_estimate=none if obs.ammo_estimate is None else obs.ammo_estimate,
-        reloading=jnp.zeros(batch, jnp.bool_) if obs.reloading is None else obs.reloading,
-        weapon_ready=jnp.ones(batch, jnp.bool_) if obs.weapon_wait is None else obs.weapon_wait <= 0.0,
-        rays=rays,
-        now=obs.time,
-        # In sight now: the last sighting is this step's.
-        target_in_sight=~obs.target_never_seen & (obs.target_age <= 0.0),
-        target_seen=obs.target_seen,
-        sprint_time=none,
-        round_by_round=jnp.zeros(batch, jnp.bool_),
-        throw_point=obs.position,
-        launcher_out=obs.launcher_out,
-        launcher_switching=obs.launcher_switching,
-        own_weapon=obs.own_weapon,
-        armour_seen=obs.armour_seen,
-        next_link=obs.next_link,
-        lookahead=obs.lookahead,
-    )
 
 
 def positional_bits(actions: IntentArrays) -> Any:
@@ -2183,8 +2152,11 @@ class Trainer:
 
     @property
     def _teacher(self) -> Policy:
-        """The scripted controller of the stage. With a target that only blocks the bot (the movement stage with
-        `bot_collision`) it never looks at or fires at the target."""
+        """The scripted controller of the stage. With orders it is a reference that reads only what the learner reads
+        (`level0reference`). Without them, a target that only blocks the bot (the movement stage with
+        `bot_collision`) is never looked at or fired at."""
+        if self.config.orders:
+            return level0reference.walks if self.config.stage == "movement" else level0reference.walks_and_shoots
         obstacle = self.config.stage == "movement" and self.config.bot_collision
         return level0env.walking_policy if obstacle else level0env.scripted_policy
 
