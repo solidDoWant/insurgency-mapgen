@@ -38,6 +38,10 @@ import numpy as np
 ACCELERATION: Final = ((60.0, 4.2), (640.0, 4.1))
 DECELERATION: Final = ((60.0, 300.0), (640.0, 450.0))
 FRICTION: Final = ((60.0, 4.2), (640.0, 5.0))
+# The slide (`player_settings/slide`). The game reads `DistanceByWeight` as the seconds that a slide lasts
+# (`CINSPlayer::SlidePostThink` compares it with the time since the start), so a heavy kit slides slower and shorter.
+SLIDE_SPEED: Final = ((60.0, 240.0), (640.0, 180.0))
+SLIDE_SECONDS: Final = ((60.0, 0.6), (640.0, 0.5))
 # `sv_stopspeed`: friction takes at least this speed times the friction each second. The engine's default is 100, but
 # the game sets 75 from the player settings with each theater it loads
 # (`CTheaterPlayerSettings::UpdateMovementConVars`).
@@ -84,9 +88,12 @@ def _at(points: tuple[tuple[float, float], ...], weight: float) -> float:
     return float(np.interp(weight, [p[0] for p in points], [p[1] for p in points]))
 
 
-def curves_at(weight: float) -> tuple[float, float, float]:
-    """(acceleration, friction, deceleration of the run limit after a sprint) at the carried `weight`."""
-    return _at(ACCELERATION, weight), _at(FRICTION, weight), _at(DECELERATION, weight)
+def curves_at(weight: float) -> tuple[float, float, float, float, float]:
+    """(acceleration, friction, deceleration of the run limit after a sprint, slide speed, slide seconds) at the
+    carried `weight`."""
+    curves = (ACCELERATION, FRICTION, DECELERATION, SLIDE_SPEED, SLIDE_SECONDS)
+    a, f, d, speed, seconds = (_at(curve, weight) for curve in curves)
+    return a, f, d, speed, seconds
 
 
 def weight_input(weight: float) -> Any:
@@ -193,6 +200,8 @@ __all__ = [
     "FRICTION",
     "MAX_WEIGHT",
     "ON_GOAL",
+    "SLIDE_SECONDS",
+    "SLIDE_SPEED",
     "STOP_SPEED",
     "SUBSTEPS",
     "TopSpeed",

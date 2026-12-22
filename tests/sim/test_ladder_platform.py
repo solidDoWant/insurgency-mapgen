@@ -98,6 +98,7 @@ def test_a_bot_at_the_foot_mounts_though_another_area_s_centre_is_nearer() -> No
     place = jnp.asarray([[290.0, 150.0, 0.0]], jnp.float32)
     one = jnp.ones(1, jnp.bool_)
     _, link, _ = level0env.climb_on_ladders(
-        ladders, place, ladders.centers[1:2], one, ladders.centers[1:2], ~one, jnp.asarray([-1]), jnp.asarray([0])
-    )
+        ladders, place, ladders.centers[1:2], one, ladders.centers[1:2], ~one, jnp.asarray([jnp.nan]),
+        jnp.asarray([-1]), jnp.asarray([0]),
+    )  # fmt: skip
     assert int(link[0]) == 0

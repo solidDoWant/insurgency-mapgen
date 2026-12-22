@@ -23,9 +23,9 @@ DT = 0.01  # small steps, to read off when a speed is reached
 
 
 def test_curves_are_linear_between_the_theater_points_and_held_past_them() -> None:
-    assert wm.curves_at(LIGHT) == pytest.approx((4.2, 4.2, 300.0))
-    assert wm.curves_at(HEAVY) == pytest.approx((4.1, 5.0, 450.0))
-    assert wm.curves_at(350.0) == pytest.approx((4.15, 4.6, 375.0))
+    assert wm.curves_at(LIGHT) == pytest.approx((4.2, 4.2, 300.0, 240.0, 0.6))
+    assert wm.curves_at(HEAVY) == pytest.approx((4.1, 5.0, 450.0, 180.0, 0.5))
+    assert wm.curves_at(350.0) == pytest.approx((4.15, 4.6, 375.0, 210.0, 0.55))
     assert wm.curves_at(0.0) == pytest.approx(wm.curves_at(LIGHT))
     assert wm.curves_at(900.0) == pytest.approx(wm.curves_at(HEAVY))
 

@@ -97,6 +97,7 @@ from mapgen.sim.jaxmotor import (
     motor_state,
     motor_step,
     standing_on_ladder,
+    view_owned,
     with_jump,
 )
 from mapgen.sim.jumplinks import TAKE_OFF_ROOM, JumpEdge
@@ -1310,6 +1311,7 @@ class Level0Hook:
             has_walk,
             move_to,
             body > 0,
+            jnp.where(self._views_owned(intents, present), moved.yaw, jnp.nan),
             live,
             mine["climb_link"],
             mine["climb_time"],
@@ -1478,6 +1480,13 @@ class Level0Hook:
             has_move_point=intents.has_move_point.at[count:].set(script_has | recovering),
         )
 
+    def _views_owned(self, intents: IntentArrays, present: Any) -> Any:
+        """Which of the bots own their views (`view_owned`): a view change is the learners' alone."""
+        aimed = jax.vmap(view_owned, in_axes=(0, None))(intents._replace(view_change=None), present)
+        if intents.view_change is None:
+            return aimed
+        return aimed | (jnp.arange(aimed.shape[0]) < self._learners)
+
     def _climb(  # noqa: PLR0917 - the pieces of one bot's step
         self,
         batch: JaxBatch,
@@ -1487,6 +1496,7 @@ class Level0Hook:
         has_walk: Any,
         move_to: Any,
         crouched: Any,
+        view: Any,
         live: Any,
         link: Any,
         time: Any,
@@ -1501,7 +1511,7 @@ class Level0Hook:
         hit = (ids[None, :] == move_to[:, None]) & (move_to[:, None] >= 0)
         ahead = jnp.where(hit.any(axis=-1)[:, None], batch._centers[jnp.argmax(hit, axis=-1)], positions)
         new, new_link, new_time = climb_on_ladders(
-            self._ladders, positions, heading, going, ahead, crouched, jnp.where(live, link, -1), time
+            self._ladders, positions, heading, going, ahead, crouched, view, jnp.where(live, link, -1), time
         )
         return jnp.where(live[:, None], new, positions), new_link, new_time
 

@@ -67,13 +67,15 @@ class Trace:
 
 
 class Gait(NamedTuple):
-    """How a bot is told to walk: its speed, for how many seconds it is told to lie down, and whether it holds the
-    trigger and has its sights up."""
+    """How a bot is told to walk: its speed, for how many seconds it is told to lie down, whether it holds the
+    trigger, whether it has its sights up, and whether it presses crouch at once, after a sprint of
+    `SPRINTED` seconds and with the slide switch on."""
 
     speed: float
     prone_for: float = 0.0
     fire: bool = False
     sights: bool = False
+    slide: bool = False
 
     def fields(self, now: Any) -> dict[str, Any]:
         """The intent fields of one bot `now` seconds after its walk began."""
@@ -83,7 +85,12 @@ class Gait(NamedTuple):
             "prone": walks & (jnp.asarray(now, jnp.float32) < self.prone_for - TICK / 2),
             "fire": walks & self.fire,
             **({"sights": jnp.bool_(True)} if self.sights else {}),
+            "crouch": walks & self.slide,
         }
+
+
+# Long enough for a slide. The yard has no room to run it.
+SPRINTED = 1.5
 
 
 # A ceiling that only a prone body passes, over this stretch of the walk along +y from the ground's first column.
@@ -224,6 +231,9 @@ def run_level0(
     if gait is not None and gait.sights:
         # Only an order raises the sights, and only those of a gun: the one that level 1's learner carries.
         config = replace(config, orders=True, sights=True, guns="aim", weapon=attacker_weapons(1)[0])
+    slides = gait is not None and gait.slide
+    if slides:
+        config = replace(config, stage=replace(config.stage, features=replace(config.stage.features, slide=True)))
     state, obs = level0env.reset(jax.random.key(3), config)
     position = state.motors.position.at[:, 0].set(jnp.asarray(start, jnp.float32))
     # A bot mounts a ladder only when its route takes it to the area across it, so the learner's route runs from the
@@ -242,6 +252,15 @@ def run_level0(
         route=jnp.tile(jnp.asarray(route), (2, 1, 1)),
         route_arc=jnp.tile(jnp.asarray(arc), (2, 1)),
     )
+    if slides:
+        # The sprint before the slide went the way of the walk.
+        way = jnp.asarray(heading / np.linalg.norm(heading), jnp.float32)
+        state = state._replace(
+            motors=state.motors._replace(
+                sprint_time=jnp.full_like(state.motors.sprint_time, SPRINTED),
+                heading=jnp.broadcast_to(way, state.motors.heading.shape),
+            )
+        )
     if gait is not None:
         # No random delay of the intents: a step more or less in a stance would be a difference between the levels.
         state = state._replace(
@@ -451,9 +470,16 @@ def run_level1_gait(source: RegionSource, start: Point, goal: Point, steps: int,
     if gait.sights:
         # The rack of a fresh gun keeps its sights down, and level 0's walk starts after it.
         _ready_guns(env)
+    hook: Any = env.batch.hooks[0]
+    hook.slides = gait.slide
     goto = move_to_area(env, nearest_area(source, goal))
     positions, lost = [], []
-    for _ in range(steps + 1):
+    for step in range(steps + 1):
+        if gait.slide and step == 1:
+            tree = _hook_tree(env, hook, 0)
+            tree["motor"] = tree["motor"]._replace(sprint_time=np.full_like(tree["motor"].sprint_time, SPRINTED))
+            for name, leaf in zip(hook._names, jax.tree.leaves(tree), strict=True):
+                env.batch.hook_state[0][name] = leaf
         env.step(goto)
         positions.append(np.asarray(env.batch.positions)[0, 0].copy())
         lost.append(100.0 - float(np.asarray(env.batch.state["health"])[0, 0]))

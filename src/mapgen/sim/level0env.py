@@ -114,6 +114,7 @@ from mapgen.sim.jaxmotor import (
     standing_on_ladder,
     teacher_view_change,
     to_world,
+    view_owned,
     with_jump,
 )
 from mapgen.sim.level0tables import (
@@ -3059,6 +3060,7 @@ class _Motion(NamedTuple):
     crouch: Any  # whether the target crouches
     style: Any  # the target's movement style
     walk: Any  # the learner's walk after the motor (None without `weight_motion`)
+    view: Any  # 2: the yaw of the learner and of the target, NaN for one that does not own its view
 
 
 def _target_hits(state: Level0State, learner_stance: Any, learner_yaw: Any) -> Any:
@@ -3246,6 +3248,15 @@ def _sights_fields(state: Level0State) -> dict[str, Any]:
     return {"sights_seconds": _recoil_table_of(state).sights_seconds, "sights_ready": _sights_ready(state)}
 
 
+def _bipod_order(state: Level0State, before: MotorState, applied: IntentArrays) -> tuple[IntentArrays, dict[str, Any]]:
+    """The intents that the bipod of the learner's weapon allows, and what `motor_step` needs to play it."""
+    if applied.bipod is not None:
+        # Only a weapon with a bipod takes the order: going prone deploys with no test of the surface.
+        applied = applied._replace(bipod=applied.bipod & _recoil_table_of(state).has_bipod.astype(jnp.bool_))
+    fields = _bipod_surface(state, before, applied.prone)
+    return level0order.held_by_bipod(applied, before.bipod_stance, fields["bipod_surface"]), fields
+
+
 def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     key, k_lag, k_learner, k_target = jax.random.split(state.key, 4)
     history, applied, lag = _applied(state, action, k_lag)
@@ -3281,12 +3292,9 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
     lowering: dict[str, Any] = {} if held.weapon_ready_at is None else {"wall_ahead": _wall_ahead(state, before)}
     if state.recoil is not None:
         lowering["kick_ahead"] = level0recoil.kick_before_shot(_recoil_table_of(state), state.recoil)
-    if before.bipod_stance is not None and applied.bipod is not None:
-        # Only a weapon with a bipod takes the order: going prone deploys with no test of the surface.
-        applied = applied._replace(bipod=applied.bipod & _recoil_table_of(state).has_bipod.astype(jnp.bool_))
     if before.bipod_stance is not None:
-        lowering |= _bipod_surface(state, before, applied.prone)
-        applied = level0order.held_by_bipod(applied, before.bipod_stance, lowering["bipod_surface"])
+        applied, bipod = _bipod_order(state, before, applied)
+        lowering |= bipod
     lowering |= _sights_fields(state)
     model = _episode_hits(state)
     if state.recoil is not None and _melee_of(state) is None:
@@ -3374,7 +3382,10 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         water=water.depth(jnp, state.water[state.map_id], agents[TARGET]),
         lands_later=True,
     )
-    return _Motion(key, history, applied, lag, before, learner, target, crouch, style, walk)
+    # Where each of the two looks as a ladder reads it (`climb_on_ladders`).
+    owned = jnp.stack([view_owned(applied, known_present), view_owned(target_intent, present)])
+    view = jnp.where(owned, jnp.stack([learner.yaw, target.yaw]), jnp.nan)
+    return _Motion(key, history, applied, lag, before, learner, target, crouch, style, walk, view)
 
 
 # Episodes whose nav ground is read at a time: each holds a points x areas x links table (256 x 256 x 21 x 2 on the
@@ -3805,7 +3816,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
     fall_health: jax.Array,
     landed: jax.Array,
 ) -> tuple[Level0State, Observation, Any, Any, StepInfo]:
-    key, history, applied, lag, before, learner, target, _, style, walk = motion
+    key, history, applied, lag, before, learner, target, _, style, walk, _ = motion
     now = state.time
     # Nothing walks through a wall: the hull moves against the mesh, or onto the nav ground without one.
     learner_wanted, target_wanted = learner.position, target.position
@@ -4308,8 +4319,8 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
 
         ahead = jax.vmap(route_points, in_axes=(EPISODE_AXES,))(state)
         crouched = jnp.stack(_body_stances(motion), axis=1) > 0
-        positions, link, time = jax.vmap(climb_ladders, in_axes=(EPISODE_AXES, 0, 0, 0, 0, 0))(
-            state, positions, heading, going, ahead, crouched
+        positions, link, time = jax.vmap(climb_ladders, in_axes=(EPISODE_AXES, 0, 0, 0, 0, 0, 0))(
+            state, positions, heading, going, ahead, crouched, motion.view
         )
         climbs = (link, time)
     fall: tuple[jax.Array, jax.Array] | None = None
@@ -5290,6 +5301,7 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
     going: jax.Array,
     ahead: jax.Array,
     crouched: jax.Array,
+    view: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """`climb_on_ladders` on one episode's ladders and its two bots' `climb_link` and `climb_time`."""
     ladders = EpisodeLadders(
@@ -5301,7 +5313,8 @@ def climb_ladders(  # noqa: PLR0917 - mapped over the bots by position
         state.area_count,
         state.dt,
     )
-    return climb_on_ladders(ladders, positions, heading, going, ahead, crouched, state.climb_link, state.climb_time)
+    link, time = state.climb_link, state.climb_time
+    return climb_on_ladders(ladders, positions, heading, going, ahead, crouched, view, link, time)
 
 
 def climb_on_ladders(  # noqa: PLR0917 - mapped over the bots by position
@@ -5311,6 +5324,7 @@ def climb_on_ladders(  # noqa: PLR0917 - mapped over the bots by position
     going: jax.Array,
     ahead: jax.Array,
     crouched: jax.Array,
+    view: jax.Array,
     climb_link: jax.Array,
     climb_time: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
@@ -5318,14 +5332,13 @@ def climb_on_ladders(  # noqa: PLR0917 - mapped over the bots by position
     applied, and their new `climb_link` and `climb_time`.
 
     A bot not on a ladder mounts a ladder link when it is within `LADDER_REACH` of the link's foot (in x and y, and
-    less than a stair step above or below it; the nearest such foot counts), its route takes it
-    (`ahead`, the point of its route it heads for) to the area at the link's other end, and it moves (`going`,
-    toward `heading`) within `MOUNT_COSINE` of the ladder's face (`ladder_faces`), from the near side of the foot or
-    within the hull's half width past it (its hull still touches the ladder), and only standing (`crouched` False). It
-    then
-    stands at the foot for the mount time, moves straight up or down at `LADDER_SPEED`, stands at the far end
-    for the dismount time, and steps off there: the next step the motor moves it from the far end. The step it
-    steps off counts the time it has been on the ladder."""
+    less than a stair step above or below it; the nearest such foot counts), its route takes it (`ahead`, the point of
+    its route it heads for) to the area at the link's other end, it moves (`going`, toward `heading`) into the ladder,
+    and it looks (`view`, the yaw in degrees, or NaN for a bot that looks where it goes) within `MOUNT_COSINE` of the
+    ladder's face (`ladder_faces`), from the near side of the foot or within the hull's half width past it (its hull
+    still touches the ladder), and only standing (`crouched` False). It then stands at the foot for the mount time,
+    moves straight up or down at `LADDER_SPEED`, stands at the far end for the dismount time, and steps off there: the
+    next step the motor moves it from the far end. The step it steps off counts the time it has been on the ladder."""
     links = state.links.reshape(-1)
     degree = state.links.shape[1]
     centers, count = state.centers, state.area_count
@@ -5339,6 +5352,7 @@ def climb_on_ladders(  # noqa: PLR0917 - mapped over the bots by position
         time: jax.Array,
         route_point: jax.Array,
         crouch: jax.Array,
+        yaw: jax.Array,
     ) -> Any:
         # The ladder whose foot the bot is at and whose far area its route goes to. The bot's own area does not count:
         # at the edge of a large area the nearest centre is that of a small area beside it.
@@ -5348,12 +5362,13 @@ def climb_on_ladders(  # noqa: PLR0917 - mapped over the bots by position
         takes = (links >= 0) & (links == _area_of(centers, count, route_point))
         found = near & takes
         slot = jnp.argmin(jnp.where(found, reach, jnp.inf))
-        # It moves into the ladder, on the near side of the foot, as the game mounts it. Where the move point's nearest
-        # area lies does not matter.
+        # It moves into the ladder and looks at it, on the near side of the foot, as the game mounts it. Where the move
+        # point's nearest area lies does not matter.
         face = ladder_face_directions(state.bounds, state.areas[slot // degree], links[slot][None], centers)[0]
         heading_xy = (point - position)[:2]
-        facing = face @ heading_xy >= MOUNT_COSINE * jnp.linalg.norm(heading_xy)
-        facing = facing & (jnp.linalg.norm(heading_xy) > 0.0) & ~crouch
+        looks = jnp.stack([jnp.cos(jnp.radians(yaw)), jnp.sin(jnp.radians(yaw))])
+        looks = jnp.where(jnp.isnan(yaw), heading_xy / jnp.maximum(jnp.linalg.norm(heading_xy), 1e-6), looks)
+        facing = (face @ looks >= MOUNT_COSINE) & (face @ heading_xy > 0.0) & ~crouch
         approaching = offsets[slot, :2] @ face <= hullfield.HULL_HALF_WIDTH
         mounts = found[slot] & facing & approaching & wants & (link < 0)
         link = jnp.where(mounts, slot, link)
@@ -5370,7 +5385,7 @@ def climb_on_ladders(  # noqa: PLR0917 - mapped over the bots by position
         return new_position, jnp.where(off, -1, link).astype(jnp.int32), steps
 
     result: tuple[jax.Array, jax.Array, jax.Array] = jax.vmap(one)(
-        positions, heading, going, climb_link, climb_time, ahead, crouched
+        positions, heading, going, climb_link, climb_time, ahead, crouched, view
     )
     return result
 

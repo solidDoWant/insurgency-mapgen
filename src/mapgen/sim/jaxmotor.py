@@ -114,21 +114,31 @@ FIRE_MODES: Final = 4
 AIM_NONE, AIM_AGENT, AIM_POINT = 0, 1, 2
 
 # The slide, as measured in the engine on flat ground and down a 15 degree slope (the same for every weapon):
-# 136.7 units in 0.531 s, at 270 units per second for the first 0.4 s. The distance left after those 0.4 s is
-# covered at a constant speed, so the total is exactly the measured one. The measured speed at the press (236)
-# is the sprint speed of the measurement puppet; the simulator's bots sprint at `MAX_SPEED` when ordered to, and the
-# speed at the end of the slide (108, the crouch run speed) is the speed the bot has once it moves on crouched.
+# 136.7 units in 0.531 s, at 270 units per second. The game gives a slide a speed and a length by the weight of the kit
+# (`weightmotion.SLIDE_SPEED` and `SLIDE_SECONDS`), and moves the player at up to 1.5 times that speed
+# (`player_slide_speedfrac_max`). The slide was measured with the stock theater, whose slide values are not known. It
+# fits a theater speed of 180 (1.5 x 180 = 270 units/s) and 0.5 s (and a tick or two). A kit with other values slides on
+# the same course at its own speed, and the fast part lasts longer by its extra time. The TUG theater gives no item a
+# weight, so on its server every kit has the values of the light end: 240 and 0.6 s.
 SLIDE_SECONDS = 0.531
 SLIDE_DISTANCE = 136.7
 SLIDE_FAST_SPEED = 270.0
 SLIDE_FAST_SECONDS = 0.4
+SLIDE_END_SECONDS = SLIDE_SECONDS - SLIDE_FAST_SECONDS
+SLIDE_END_SPEED = (SLIDE_DISTANCE - SLIDE_FAST_SPEED * SLIDE_FAST_SECONDS) / SLIDE_END_SECONDS
+SLIDE_THEATER_SPEED, SLIDE_THEATER_SECONDS = 180.0, 0.5
 # The eye height of a sliding player, above the origin; the player ends the slide crouched.
 SLIDE_EYE_HEIGHT = 44.0
-# Not measured exactly, so the bounds the measurements give: a sprint of 1.2 s did not slide and one of 1.5 s did,
-# so the least sprint that slides is taken as 1.5 s; a slide 1.5 s after the end of the last one slid, so the
-# shortest pause between slides is taken as 1.5 s. A slide never goes up a slope; the motor keeps the
-# bot's height, so the micro-maps (flat) and the slopes down are the cases it covers.
-SLIDE_MIN_SPRINT = 1.5
+# A slide needs 1.2 s since the sprint began (`slide/min_sprint_time`), on the ground and not uphill
+# (`CINSPlayer::CanStartSliding`). The sprint begins with its order, not at the sprint speed: measured players slid 77
+# server ticks (1.203 s) after the sprint key and not after 76, also when they ran before.
+# Uphill (`IsSlideUpHill`) means that the hull, lifted by 1 unit, hits something on the way of one server tick. The
+# motor reads it off the slope of the way to its goal, at the sprint speed (12.5 degrees).
+# The game also lets a slide start up to 0.08 s after the sprint's end (`slide/post_sprint_grace`): in the simulator,
+# the step in which the sprint stops. No pause between slides exists, but the next one needs a new sprint. The motor
+# keeps the bot's height, so it covers flat ground and slopes down.
+SLIDE_MIN_SPRINT = 1.2  # seconds since the order to sprint
+SLIDE_MAX_RISE = 1.0 / (MAX_SPEED / 64.0)  # units up for each unit along
 
 # Forced weapon lowering (the weapon-lowering switch of the level-0 environment). The game lowers a weapon while its
 # bearer sprints or slides, or while a wall is within the weapon's reach of the eye; the weapon fires again the
@@ -136,7 +146,6 @@ SLIDE_MIN_SPRINT = 1.5
 # read every `WALL_CHECK_SECONDS`, so it clears up to that long after the wall leaves the sweep.
 RAISE_SECONDS: Final = 0.2
 WALL_CHECK_SECONDS: Final = 0.1
-SLIDE_MIN_PAUSE = 1.5
 NEVER = -1e9
 # Lean, measured in the engine with a puppet that leans fully, standing and crouched (prone has no lean), in
 # units to the player's left (y) and up (z): where the shot starts and where the head hit box is, against the
@@ -424,11 +433,10 @@ class MotorState(NamedTuple):
     aim_spread: Any
     tracking_lag: Any
     turn_rate: Any
-    sprint_time: Any  # seconds the bot has sprinted (moved above the run speed, standing), without a break
+    sprint_time: Any  # seconds since the sprint that goes on was ordered: the bot moves, and may still speed up
     heading: Any  # 2: the direction of the bot's last move
     slide_since: Any  # when the last slide began, NaN for none yet
     slide_origin: Any  # 3: where it began
-    slide_ends: Any  # when the last slide ends (`NEVER` before the first)
     # 2: yaw and pitch, in degrees, that turn the bullets away from the view (a gun's aim punch and spread); None for a
     # bot whose bullets go along its view
     punch: Any = None
@@ -804,12 +812,39 @@ def next_lean(lean: Any, asked: Any, dt: Any, *, crouched: Any = False, moving: 
     return result
 
 
-def slide_distance(elapsed: Any) -> jax.Array:
-    """The distance in units a slide has covered `elapsed` seconds after the press (it holds after the end)."""
-    t = jnp.clip(elapsed, 0.0, SLIDE_SECONDS)
-    tail = (SLIDE_DISTANCE - SLIDE_FAST_SPEED * SLIDE_FAST_SECONDS) / (SLIDE_SECONDS - SLIDE_FAST_SECONDS)
-    fast = jnp.minimum(t, SLIDE_FAST_SECONDS)
-    result: jax.Array = SLIDE_FAST_SPEED * fast + tail * (t - fast)
+def view_owned(intent: IntentArrays, present: Any) -> Any:
+    """Whether one bot owns its view: it has an aim target (`present` says which agents are there) or a view change it
+    ordered. Only such a bot walks by its view, and gets on a ladder by it. The motor turns the view of any other bot
+    toward its way, so that bot counts as one that looks where it goes, also while it still turns."""
+    owned = (intent.aim_at >= 0) & present[jnp.maximum(intent.aim_at, 0)]
+    owned = owned | intent.has_aim_point | (intent.primitive == PEEK) | (intent.primitive == STRAFE_SHOOT)
+    return owned | (intent.view_change is not None)
+
+
+def slide_seconds(seconds: Any) -> Any:
+    """How long a slide lasts for the kit's `weightmotion.SLIDE_SECONDS`."""
+    return SLIDE_SECONDS + seconds - SLIDE_THEATER_SECONDS
+
+
+def slide_curve(state: MotorState) -> tuple[Any, Any]:
+    """The `weightmotion.SLIDE_SPEED` and `SLIDE_SECONDS` of the bot's kit; without weight motion, the measured slide's."""
+    if state.walk is None:
+        return SLIDE_THEATER_SPEED, SLIDE_THEATER_SECONDS
+    return state.motion[3], state.motion[4]
+
+
+def still_slides(state: MotorState, now: Any) -> Any:
+    """Whether the slide that the bot began last goes on."""
+    return jnp.isfinite(state.slide_since) & (now - state.slide_since < slide_seconds(slide_curve(state)[1]) - SLACK)
+
+
+def slide_distance(elapsed: Any, speed: Any = SLIDE_THEATER_SPEED, seconds: Any = SLIDE_THEATER_SECONDS) -> jax.Array:
+    """The distance in units a slide has covered `elapsed` seconds after the press (it holds after the end), with the
+    kit's `weightmotion.SLIDE_SPEED` and `SLIDE_SECONDS`."""
+    length = slide_seconds(seconds)
+    t = jnp.clip(elapsed, 0.0, length)
+    fast = jnp.minimum(t, length - SLIDE_END_SECONDS)
+    result: jax.Array = speed / SLIDE_THEATER_SPEED * (SLIDE_FAST_SPEED * fast + SLIDE_END_SPEED * (t - fast))
     return result
 
 
@@ -844,7 +879,6 @@ def motor_state(position: Any, yaw: Any = 0.0, pitch: Any = 0.0, knobs: Level0Kn
         heading=jnp.stack([jnp.cos(jnp.radians(jnp.float32(yaw))), jnp.sin(jnp.radians(jnp.float32(yaw)))]),
         slide_since=jnp.float32(jnp.nan),
         slide_origin=pos,
-        slide_ends=jnp.float32(NEVER),
     )
 
 
@@ -869,7 +903,7 @@ def _sights_up(state: MotorState, intent: IntentArrays, now: Any, *, ready: Any,
     away). A jump, a change between standing and a crouch, a lean and a wall ahead leave them up. They come up again by
     themselves while the button is held."""
     asked = jnp.bool_(False) if intent.sights is None else jnp.asarray(intent.sights, jnp.bool_)
-    slides = jnp.isfinite(state.slide_since) & (now - state.slide_since < SLIDE_SECONDS - SLACK)
+    slides = still_slides(state, now)
     crawls = jnp.bool_(False) if state.crawl_time is None else state.crawl_time > CRAWL_LOWER_SECONDS + SLACK
     return asked & jnp.asarray(ready, jnp.bool_) & ~sprints & ~slides & ~changing & ~crawls
 
@@ -1424,7 +1458,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         kept = jnp.where(lands, jnp.minimum(1.0, RUN_SPEED / jnp.maximum(fast, 1e-6)), 1.0)
         run_limit = jnp.where(lands, RUN_SPEED, state.walk.run_limit)
         state = state._replace(walk=weightmotion.Walk(state.walk.velocity * kept, run_limit))
-    in_slide = jnp.isfinite(state.slide_since) & (now - state.slide_since < SLIDE_SECONDS - SLACK)
+    slide_speed, slide_time = slide_curve(state)
+    in_slide = still_slides(state, now)
     takes_off = jnp.bool_(False)
     if state.airborne_jump is not None:
         takes_off = _takes_off(state, intent, now, on_ground=grounded, blocked=in_slide | jnp.asarray(climbing))
@@ -1493,11 +1528,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         return jnp.where(deployed, near[0], yaw), jnp.where(deployed, near[1], pitch)
 
     speed = jnp.where(pinned, 0.0, speed)
-    # Only a bot that owns its view (an aim target, or a view change it ordered) walks by the view. Any other bot
-    # turns its view toward its way, and keeps its full speed while it does.
-    owns_view = (intent.aim_at >= 0) & present[jnp.maximum(intent.aim_at, 0)]
-    owns_view = owns_view | intent.has_aim_point | (intent.primitive == PEEK) | (intent.primitive == STRAFE_SHOOT)
-    owns_view = owns_view | (intent.view_change is not None)
+    # Any other bot turns its view toward its way, and keeps its full speed while it does.
+    owns_view = view_owned(intent, present)
     view_yaw, asked_speed = state.yaw, speed
     speed = jnp.where(
         owns_view & ~holds_forward(goal - pos, view_yaw), jnp.minimum(asked_speed, RUN_SPEED), asked_speed
@@ -1583,21 +1615,22 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     # The barrier keeps the walk compiled as it is without a slide, so the positions stay byte-identical.
     new = jax.lax.optimization_barrier(new)  # type: ignore[no-untyped-call]
     # Slide: from a sprint, the intent starts one; it runs its measured course and the bot cannot fire in it.
+    uphill = has_goal & (goal[2] - pos[2] > SLIDE_MAX_RISE * jnp.linalg.norm(goal[:2] - pos[:2]))
     starts = (
         (intent.slide | intent.crouch)
         & ~prone
         & ~in_slide
         & (state.sprint_time >= SLIDE_MIN_SPRINT - SLACK)
-        & (now >= state.slide_ends + SLIDE_MIN_PAUSE - SLACK)
         & grounded
+        & ~uphill
     )
     if intent.slide_off is not None:
         starts = starts & ~intent.slide_off
     sliding = starts | in_slide
     slide_since = jnp.where(starts, now, state.slide_since)
     slide_origin = jnp.where(starts, pos, state.slide_origin)
-    slide_ends = jnp.where(starts, now + SLIDE_SECONDS, state.slide_ends)
-    slid = slide_origin + jnp.concatenate([state.heading, jnp.zeros(1)]) * slide_distance(now + dt - slide_since)
+    gone = slide_distance(now + dt - slide_since, slide_speed, slide_time)
+    slid = slide_origin + jnp.concatenate([state.heading, jnp.zeros(1)]) * gone
     new = jnp.where(sliding, slid, new)
     # Whatever would carry it (a walk, a primitive, a slide, its weight), a pinned bot stays.
     new = jnp.where(pinned, pos, new)
@@ -1608,10 +1641,12 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     step_length = jnp.linalg.norm((new - pos)[:2])
     # A bot that slows down after a sprint no longer sprints, however fast it still is.
     sprinting = ~sliding & ~intent.crouch & ~prone & (speed > SPRINT_ABOVE) & (step_length > SPRINT_ABOVE * dt)
+    speeds_up = ~sliding & ~intent.crouch & ~prone & (speed > SPRINT_ABOVE) & (step_length > 0.0)
     if state.airborne_jump is not None:
         # A take-off ends the sprint: the player keeps the speed in the air and has the weapon up.
-        sprinting = sprinting & ~state.airborne_jump & ~takes_off
-    sprint_time = jnp.where(sprinting, state.sprint_time + dt, 0.0)
+        flies = state.airborne_jump | takes_off
+        sprinting, speeds_up = sprinting & ~flies, speeds_up & ~flies
+    sprint_time = jnp.where(speeds_up, state.sprint_time + dt, 0.0)
     left = None
     if state.stamina is not None:
         left = stamina.step(state.stamina, state.stamina_max, sprinting, dt=dt)
@@ -1794,7 +1829,6 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         heading=heading.astype(jnp.float32),
         slide_since=slide_since.astype(jnp.float32),
         slide_origin=slide_origin,
-        slide_ends=slide_ends.astype(jnp.float32),
         punch=state.punch,
         lean=lean,
         lean_offsets=lean_offsets,
@@ -1881,7 +1915,7 @@ __all__ = [
     "SLACK",
     "SLIDE_DISTANCE",
     "SLIDE_EYE_HEIGHT",
-    "SLIDE_MIN_PAUSE",
+    "SLIDE_MAX_RISE",
     "SLIDE_MIN_SPRINT",
     "SLIDE_SECONDS",
     "STAND_EYE_HEIGHT",
@@ -1911,10 +1945,12 @@ __all__ = [
     "next_lean",
     "sighted_speed",
     "slide_distance",
+    "slide_seconds",
     "standing_on_ladder",
     "teacher_view_change",
     "to_world",
     "view_limit",
+    "view_owned",
     "view_relative_step",
     "with_jump",
     "with_stamina",

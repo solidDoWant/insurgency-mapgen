@@ -224,9 +224,9 @@ def test_a_reload_in_a_sprint_where_the_theater_allows_it_runs_at_the_capped_spe
 
 def test_a_crouch_from_a_long_sprint_slides_and_from_a_short_one_crouch_runs() -> None:
     order = _order(speed=SPRINT, crouch=True)
-    long_sprint, flag = _run(18, order, _ctx(sprint_time=1.5))
+    long_sprint, flag = _run(18, order, _ctx(sprint_time=1.2))
     assert (bool(long_sprint.slide), float(long_sprint.speed), flag) == (True, SPRINT, lo.CHANGED)
-    short, flag = _run(18, order, _ctx(sprint_time=1.4))
+    short, flag = _run(18, order, _ctx(sprint_time=1.1))
     assert (bool(short.slide), float(short.speed), flag) == (False, CROUCH_RUN, lo.CHANGED)
 
 
