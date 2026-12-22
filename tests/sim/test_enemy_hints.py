@@ -214,9 +214,11 @@ def test_lives_without_team_counts_adds_no_input() -> None:
 
 
 def test_a_stage_without_respawns_shows_the_hints_of_a_server_that_gave_none() -> None:
-    without = _env(NO_RESPAWN_STAGE, team_counts=True, respawn_lives=True, combat=False)
+    # The first stage plays one against one, so the rows of the players need one number in both.
+    switches: dict[str, Any] = {"team_counts": True, "respawn_lives": True, "combat": False, "player_slots": 2}
+    without, lives = _env(NO_RESPAWN_STAGE, **switches), _env(RESPAWN_STAGE, **switches)
     without.step(None)
-    obs, lives = without.observation(), _env(RESPAWN_STAGE, team_counts=True, respawn_lives=True, combat=False)
+    obs = without.observation()
     assert flat_input(obs).shape[-1] == flat_input(lives.observation()).shape[-1]
     silent = EnemyHints.silent((1,))
     for name, value in silent.items():

@@ -149,7 +149,8 @@ def test_a_run_with_a_missing_or_wrong_checkpoint_refuses_to_start(chain: Path, 
 
 def test_a_checkpoint_with_other_layers_is_refused_though_its_fingerprint_fits(tmp_path: Path) -> None:
     level1 = Level1Config(stage=LEVEL1[1].stage, learners=2, opponents_count=2, rounds=1, area_rows=4, player_slots=2)
-    fresh = level1trainer.initial_params([_region_world()], level1, level1trainer.default_net(level1), 0)
+    net = level1trainer.default_net(level1)
+    fresh = level1trainer.initial_params([_region_world()], level1, net, 0, tables_for=lambda _: _tables())
     path = tmp_path / "first.msgpack"
     before = replace(level1, stage=LEVEL1[0].stage)
     stored = {**fingerprint.level1_fingerprint(before, None, fresh), "stage": FIRST}
