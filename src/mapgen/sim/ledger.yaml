@@ -1656,11 +1656,11 @@ rows:
     used_by: [level0]
     owner: "#50: signed as out"
   - id: gun.attachment_recoil_spread
-    rule: "Grips, barrels, stocks and chokes scale the kick and the spread of the gun they are on."
-    source: engine
-    value: "Static read: the vertical kick is multiplied by the `recoil_lateral_frac` of every fitted upgrade, the lateral kick by the `recoil_vertical_frac`, the spread by the `spread_frac`. TUG 3.9: foregrip 0.70 and 0.85, folding foregrip 0.60 and 0.75, heavy barrel 0.80 and 0.70, recoil stock 0.80 and 0.50 (vertical, lateral). Chokes 0.85, 0.70 and 0.55 of the spread. The order of the two recoil keys is not measured in game. The sway and free-aim keys are client only (row `w6.client_sway`)."
+    rule: "Chokes narrow the spread of the gun they are on. Grips, barrels and stocks change no kick."
+    source: measured
+    value: "Recoil: factor 1. Measured with a puppet and TUG 3.9, bursts of 10 rounds of an m4a1: the climb is 0.98 (standard error 0.02) of the bare gun with `underbarrel_foregrip_sec1` and 1.00 (0.04) with `stock_aftermarketstock`, and the sideways kick does not change (0.98 +- 0.09 and 1.07 +- 0.05). A magazine upgrade put on in the same way worked. The theater sets recoil fractions of 0.50 to 0.85 on them, and a static read of `CINSWeapon::CreateRecoil` multiplies the kick by them. The measurement contradicts that read, and why is not known. Heavy barrels are not measured. They go through the same code. Spread: chokes 0.85, 0.70 and 0.55 (`spread_frac`, static read of `GetSpreadMod`, not measured). The sway and free-aim keys are client only (row `w6.client_sway`)."
     implemented_at: [mapgen.sim.weapon_stats.fitted_values]
-    engine_check: tests/sim/test_attachments.py::test_a_drawn_gun_kicks_and_spreads_by_the_fractions_of_its_attachment
+    engine_check: tests/sim/test_attachments.py::test_a_grip_a_barrel_and_a_stock_change_no_kick
     parity_case: none
     used_by: [level0]
     owner: "#4506"
