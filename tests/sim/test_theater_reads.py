@@ -75,7 +75,9 @@ _RAW = """
       "ballistics" { "maxrange" "7000" } }
     "weapon_knife" { "import" "weapon_base" "melee" { "MeleeRange" "70" "MeleeDamage" "55" } }
     "weapon_plain" { "import" "weapon_base" }
-    "weapon_mg" { "import" "weapon_base" "weapon_abilities" "ironsight, bipod" "weapon_weight" "5" }
+    "weapon_mg" { "import" "weapon_base" "weapon_abilities" "ironsight, bipod" "weapon_weight" "5"
+      "ironsights" { "in_time" "0.4" "out_time" "0.3" }
+      "recoil" { "recoil_ironsight_frac" "0.7" "RecoilIronSightFracByWeight" { "0" "0.8" } } }
   }
   "player_gear"
   {
@@ -123,6 +125,10 @@ def test_a_synthetic_theater_is_read_with_sources_and_in_order(tmp_path: Path) -
     assert [p["x"] for p in doc["bipod"]["recoil_by_weight"]] == [0.0, 640.0]
     assert doc["weapons"]["weapon_mg"]["built_in_bipod"] is True
     assert "built_in_bipod" not in gun
+    up = doc["weapons"]["weapon_mg"]["sights"]
+    assert [up[k]["value"] for k in ("in_time", "out_time", "recoil_ironsight_frac")] == [0.4, 0.3, 0.7]
+    assert [(p["x"], p["y"]) for p in up["recoil_by_weight"]] == [(0.0, 0.8)]
+    assert "sights" not in gun
     assert doc["gear_weights"]["vest"]["value"] == 12.0
     assert doc["gear_weights"]["belt"]["value"] == 0.0
     assert "bare" not in doc["gear_weights"]

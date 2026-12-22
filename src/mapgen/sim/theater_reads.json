@@ -1533,7 +1533,7 @@
       "value": 60.0
     }
   },
-  "schema_version": 3,
+  "schema_version": 4,
   "theater": "theater_tug_39_default_checkpoint.theater",
   "theater_sha256": "8efa98ed7b13f625fdaf24c269e76014daf57865d3cf7920fe8d49efbe53fb4b",
   "upgrade_weights": {
@@ -1560,6 +1560,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_9mmsidearm/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_9mmsidearm/ironsights/in_time",
+          "value": 0.15
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_9mmsidearm/ironsights/out_time",
+          "value": 0.08
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_9mmsidearm/weapon_weight",
         "value": 0.0
@@ -1573,6 +1594,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m107/rounds_per_minute",
         "value": 450.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m107/ironsights/in_time",
+          "value": 0.15
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m107/ironsights/out_time",
+          "value": 0.08
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m107/weapon_weight",
@@ -1588,6 +1630,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_acr/rounds_per_minute",
         "value": 800.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_acr/weapon_weight",
         "value": 0.0
@@ -1601,6 +1664,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ak12u/rounds_per_minute",
         "value": 680.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ak12u/weapon_weight",
@@ -1616,6 +1700,27 @@
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_ak74/rounds_per_minute",
         "value": 650.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_ak74/weapon_weight",
         "value": 0.0
@@ -1630,6 +1735,27 @@
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_akm/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_akm/weapon_weight",
         "value": 0.0
@@ -1643,6 +1769,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_aks74u/rounds_per_minute",
         "value": 700.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_aks74u/weapon_weight",
@@ -1664,12 +1811,54 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_asval/rounds_per_minute",
         "value": 900.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_asval/ironsights/in_time",
+          "value": 0.15
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_asval/ironsights/out_time",
+          "value": 0.08
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_asval/weapon_weight",
         "value": 0.0
       }
     },
     "weapon_at4": {
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_at4/weapon_weight",
         "value": 0.0
@@ -1683,6 +1872,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_beretta93r/rounds_per_minute",
         "value": 1100.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_beretta93r/weapon_weight",
@@ -1724,6 +1934,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_c96carbine/rounds_per_minute",
         "value": 1000.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_c96carbine/weapon_weight",
         "value": 0.0
@@ -1737,6 +1968,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_car15/rounds_per_minute",
         "value": 750.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_car15/weapon_weight",
@@ -1752,6 +2004,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_cm901/rounds_per_minute",
         "value": 665.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_cm901/weapon_weight",
         "value": 0.0
@@ -1765,6 +2038,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_cobra/rounds_per_minute",
         "value": 380.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_cobra/weapon_weight",
@@ -1780,6 +2074,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_colt9mm/rounds_per_minute",
         "value": 900.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_colt9mm/weapon_weight",
         "value": 0.0
@@ -1794,6 +2109,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_combatcommander/rounds_per_minute",
         "value": 800.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_combatcommander/recoil/recoil_ironsight_frac",
+          "value": 0.8
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_combatcommander/weapon_weight",
         "value": 0.0
@@ -1807,6 +2143,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_deagle/rounds_per_minute",
         "value": 600.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_deagle/weapon_weight",
@@ -1846,6 +2203,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_doi2ins_m1897/ballistics/maxrange",
         "value": 3000.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_doi2ins_m1897/weapon_weight",
         "value": 0.0
@@ -1860,6 +2238,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_dragunovsvu/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_dragunovsvu/weapon_weight",
         "value": 0.0
@@ -1873,6 +2272,27 @@
       "maxrange": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_enfield/ballistics/maxrange",
         "value": 20000.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_enfield/weapon_weight",
@@ -1894,6 +2314,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_f2000/rounds_per_minute",
         "value": 850.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_f2000/weapon_weight",
         "value": 0.0
@@ -1907,6 +2348,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_fal/rounds_per_minute",
         "value": 620.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_fal/weapon_weight",
@@ -1922,6 +2384,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_famas/rounds_per_minute",
         "value": 1000.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_famas/weapon_weight",
         "value": 0.0
@@ -1935,6 +2418,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_fiveseven/rounds_per_minute",
         "value": 600.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_fiveseven/weapon_weight",
@@ -1950,6 +2454,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_g33/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_g33/weapon_weight",
         "value": 0.0
@@ -1964,6 +2489,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_g36c/rounds_per_minute",
         "value": 750.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_g36c/weapon_weight",
         "value": 0.0
@@ -1977,6 +2523,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_galil_sar/rounds_per_minute",
         "value": 650.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_galil_sar/weapon_weight",
@@ -1998,6 +2565,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock17/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock17/weapon_weight",
         "value": 0.0
@@ -2011,6 +2599,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock18/rounds_per_minute",
         "value": 1200.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock18/weapon_weight",
@@ -2026,6 +2635,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock33/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_glock33/weapon_weight",
         "value": 0.0
@@ -2040,18 +2670,81 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_gol/ballistics/maxrange",
         "value": 50000.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_gol/ironsights/in_time",
+          "value": 0.15
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_gol/ironsights/out_time",
+          "value": 0.08
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_gol/weapon_weight",
         "value": 0.0
       }
     },
     "weapon_gp25_he": {
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m203_he/weapon_weight",
         "value": 0.0
       }
     },
     "weapon_gp25_smoke": {
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m203_smoke/weapon_weight",
         "value": 0.0
@@ -2096,6 +2789,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_hk417/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_hk417/weapon_weight",
         "value": 0.0
@@ -2110,6 +2824,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_hkusp/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_hkusp/weapon_weight",
         "value": 0.0
@@ -2123,6 +2858,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_honeybadger/rounds_per_minute",
         "value": 800.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_honeybadger/weapon_weight",
@@ -2162,6 +2918,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_kar98/ballistics/maxrange",
         "value": 20000.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_kar98/ironsights/in_time",
+          "value": 0.15
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_kar98/ironsights/out_time",
+          "value": 0.08
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_kar98/weapon_weight",
         "value": 0.0
@@ -2175,6 +2952,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_krissvector/rounds_per_minute",
         "value": 1200.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_krissvector/weapon_weight",
@@ -2190,6 +2988,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ksg/ballistics/maxrange",
         "value": 8000.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ksg/weapon_weight",
         "value": 0.0
@@ -2203,6 +3022,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_l1a1/rounds_per_minute",
         "value": 620.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_l1a1/weapon_weight",
@@ -2218,12 +3058,54 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_l85a2/rounds_per_minute",
         "value": 675.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_l85a2/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 0.8
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_l85a2/weapon_weight",
         "value": 0.0
       }
     },
     "weapon_law": {
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_law/weapon_weight",
         "value": 0.0
@@ -2237,6 +3119,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1014/rounds_per_minute",
         "value": 280.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1014/weapon_weight",
@@ -2252,6 +3155,27 @@
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m14/rounds_per_minute",
         "value": 710.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m14/weapon_weight",
         "value": 0.0
@@ -2266,6 +3190,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m16a1/rounds_per_minute",
         "value": 700.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m16a1/weapon_weight",
         "value": 0.0
@@ -2279,6 +3224,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m16a4/rounds_per_minute",
         "value": 780.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m16a4/weapon_weight",
@@ -2312,6 +3278,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1911seriespistol/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1911seriespistol/ironsights/in_time",
+          "value": 0.1
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1911seriespistol/ironsights/out_time",
+          "value": 0.1
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1911seriespistol/recoil/recoil_ironsight_frac",
+          "value": 0.8
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1911seriespistol/weapon_weight",
         "value": 64.0
@@ -2325,6 +3312,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1918bar/rounds_per_minute",
         "value": 650.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1918bar/ironsights/in_time",
+          "value": 0.35
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1918bar/ironsights/out_time",
+          "value": 0.3
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1918bar/recoil/recoil_ironsight_frac",
+          "value": 1.0
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1918bar/weapon_weight",
@@ -2340,6 +3348,27 @@
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m1a1/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m1a1/weapon_weight",
         "value": 0.0
@@ -2353,6 +3382,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1asocom16/rounds_per_minute",
         "value": 800.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1asocom16/weapon_weight",
@@ -2368,24 +3418,108 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1garand/rounds_per_minute",
         "value": 500.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1garand/recoil/recoil_ironsight_frac",
+          "value": 1.0
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m1garand/weapon_weight",
         "value": 0.0
       }
     },
     "weapon_m203_he": {
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m203_he/weapon_weight",
         "value": 0.0
       }
     },
     "weapon_m203_incid": {
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m203_incid/weapon_weight",
         "value": 0.0
       }
     },
     "weapon_m203_smoke": {
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m203_smoke/weapon_weight",
         "value": 0.0
@@ -2401,6 +3535,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m240/rounds_per_minute",
         "value": 650.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m240/ironsights/in_time",
+          "value": 0.4
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m240/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 0.8
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m240/weapon_weight",
         "value": 0.0
@@ -2415,6 +3570,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m249/rounds_per_minute",
         "value": 775.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m249/ironsights/in_time",
+          "value": 0.4
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m249/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 0.8
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m249/weapon_weight",
@@ -2436,6 +3612,27 @@
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m40a1/ballistics/maxrange",
         "value": 40000.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m40a1/weapon_weight",
         "value": 0.0
@@ -2449,6 +3646,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m45seriespistol/rounds_per_minute",
         "value": 600.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m45seriespistol/ironsights/in_time",
+          "value": 0.1
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m45seriespistol/ironsights/out_time",
+          "value": 0.1
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m45seriespistol/recoil/recoil_ironsight_frac",
+          "value": 0.8
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m45seriespistol/weapon_weight",
@@ -2464,6 +3682,27 @@
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m4a1/rounds_per_minute",
         "value": 740.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m4a1/weapon_weight",
         "value": 0.0
@@ -2477,6 +3716,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m4a1sopmod/rounds_per_minute",
         "value": 840.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m4a1sopmod/ironsights/in_time",
+          "value": 0.15
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m4a1sopmod/ironsights/out_time",
+          "value": 0.08
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m4a1sopmod/weapon_weight",
@@ -2492,6 +3752,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m500/ballistics/maxrange",
         "value": 4000.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m500/ironsights/in_time",
+          "value": 0.15
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m500/ironsights/out_time",
+          "value": 0.08
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m500/weapon_weight",
         "value": 0.0
@@ -2505,6 +3786,27 @@
       "maxrange": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m590/ballistics/maxrange",
         "value": 3000.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m590/weapon_weight",
@@ -2520,6 +3822,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m60/rounds_per_minute",
         "value": 550.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m60/ironsights/in_time",
+          "value": 0.3
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m60/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 0.6
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m60/weapon_weight",
@@ -2537,6 +3860,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m79/rounds_per_minute",
         "value": 780.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m79/weapon_weight",
         "value": 0.0
@@ -2547,6 +3891,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m79_napalm/rounds_per_minute",
         "value": 780.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m79_napalm/weapon_weight",
         "value": 0.0
@@ -2556,6 +3921,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m79_smoke/rounds_per_minute",
         "value": 780.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_m79_smoke/weapon_weight",
@@ -2577,6 +3963,27 @@
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m9/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_m9/weapon_weight",
         "value": 0.0
@@ -2591,6 +3998,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mac10/rounds_per_minute",
         "value": 1250.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mac10/weapon_weight",
         "value": 0.0
@@ -2604,6 +4032,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_makarov/rounds_per_minute",
         "value": 700.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_default_weapon.theater:weapons/weapon_makarov/ironsights/in_time",
+          "value": 0.2
+        },
+        "out_time": {
+          "source": "theater_tug_39_default_weapon.theater:weapons/weapon_makarov/ironsights/out_time",
+          "value": 0.15
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_makarov/weapon_weight",
@@ -2620,6 +4069,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mg42/rounds_per_minute",
         "value": 1200.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mg42/ironsights/in_time",
+          "value": 0.45
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mg42/ironsights/out_time",
+          "value": 0.4
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mg42/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 0.5
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mg42/recoil/recoil_ironsight_frac",
+          "value": 1.5
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mg42/weapon_weight",
         "value": 0.0
@@ -2633,6 +4103,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mini14/rounds_per_minute",
         "value": 720.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mini14/weapon_weight",
@@ -2648,6 +4139,27 @@
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mk18/rounds_per_minute",
         "value": 740.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mk18/weapon_weight",
         "value": 0.0
@@ -2661,6 +4173,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mk18_m0/rounds_per_minute",
         "value": 800.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mk18_m0/weapon_weight",
@@ -2676,6 +4209,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mk46/rounds_per_minute",
         "value": 730.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mk46/ironsights/in_time",
+          "value": 0.3
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mk46/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 0.6
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mk46/weapon_weight",
@@ -2697,6 +4251,27 @@
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mosin/ballistics/maxrange",
         "value": 20000.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mosin/weapon_weight",
         "value": 0.0
@@ -2710,6 +4285,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mp40/rounds_per_minute",
         "value": 500.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mp40/weapon_weight",
@@ -2725,6 +4321,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp443/rounds_per_minute",
         "value": 700.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp443/ironsights/in_time",
+          "value": 0.15
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp443/ironsights/out_time",
+          "value": 0.1
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp443/weapon_weight",
         "value": 0.0
@@ -2738,6 +4355,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mp5/rounds_per_minute",
         "value": 900.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_mp5/weapon_weight",
@@ -2753,6 +4391,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp5a4/rounds_per_minute",
         "value": 800.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp5a4/weapon_weight",
         "value": 0.0
@@ -2766,6 +4425,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp7/rounds_per_minute",
         "value": 950.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_mp7/weapon_weight",
@@ -2781,6 +4461,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_nova/ballistics/maxrange",
         "value": 3000.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_nova/weapon_weight",
         "value": 0.0
@@ -2795,6 +4496,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ots33/rounds_per_minute",
         "value": 800.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ots33/weapon_weight",
         "value": 0.0
@@ -2808,6 +4530,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_p90/rounds_per_minute",
         "value": 900.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_p90/weapon_weight",
@@ -2824,6 +4567,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_pecheneg/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_pecheneg/ironsights/in_time",
+          "value": 0.4
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_pecheneg/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 0.8
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_pecheneg/weapon_weight",
         "value": 0.0
@@ -2837,6 +4601,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ppsh41/rounds_per_minute",
         "value": 1000.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_ppsh41/weapon_weight",
@@ -2852,18 +4637,81 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_remingtonmsr/ballistics/maxrange",
         "value": 50000.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_remingtonmsr/ironsights/in_time",
+          "value": 0.15
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_remingtonmsr/ironsights/out_time",
+          "value": 0.08
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_remingtonmsr/weapon_weight",
         "value": 0.0
       }
     },
     "weapon_rifle_grenade": {
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_rifle_grenade/weapon_weight",
         "value": 25.0
       }
     },
     "weapon_rpg7": {
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_rpg7/weapon_weight",
         "value": 0.0
@@ -2879,6 +4727,27 @@
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_rpk/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_default_weapon.theater:weapons/weapon_rpk/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_rpk/weapon_weight",
         "value": 0.0
@@ -2892,6 +4761,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_saiga12auto/rounds_per_minute",
         "value": 350.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_saiga12auto/weapon_weight",
@@ -2907,6 +4797,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sandstorm_m110/rounds_per_minute",
         "value": 730.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sandstorm_m110/weapon_weight",
         "value": 0.0
@@ -2920,6 +4831,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sandstorm_sig_mcx/rounds_per_minute",
         "value": 855.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sandstorm_sig_mcx/weapon_weight",
@@ -2935,6 +4867,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_scar/rounds_per_minute",
         "value": 625.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_scar/weapon_weight",
         "value": 0.0
@@ -2948,6 +4901,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_scarl/rounds_per_minute",
         "value": 600.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_scarl/ironsights/in_time",
+          "value": 0.15
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_scarl/ironsights/out_time",
+          "value": 0.08
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_scarl/weapon_weight",
@@ -2963,6 +4937,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sig553/rounds_per_minute",
         "value": 700.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sig553/weapon_weight",
         "value": 0.0
@@ -2976,6 +4971,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sigp220/rounds_per_minute",
         "value": 600.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sigp220/ironsights/in_time",
+          "value": 0.15
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sigp220/ironsights/out_time",
+          "value": 0.08
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sigp220/weapon_weight",
@@ -2991,6 +5007,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sigp226/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sigp226/weapon_weight",
         "value": 0.0
@@ -3004,6 +5041,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_sks/rounds_per_minute",
         "value": 600.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_sks/weapon_weight",
@@ -3019,6 +5077,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_spas12/ballistics/maxrange",
         "value": 3000.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_spas12/weapon_weight",
         "value": 0.0
@@ -3032,6 +5111,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_spectre/rounds_per_minute",
         "value": 850.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_spectre/ironsights/in_time",
+          "value": 0.15
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_spectre/ironsights/out_time",
+          "value": 0.08
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_spectre/weapon_weight",
@@ -3047,6 +5147,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sr25/rounds_per_minute",
         "value": 710.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sr25/ironsights/in_time",
+          "value": 0.15
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sr25/ironsights/out_time",
+          "value": 0.08
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sr25/weapon_weight",
         "value": 0.0
@@ -3060,6 +5181,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sten/rounds_per_minute",
         "value": 550.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_sten/weapon_weight",
@@ -3075,6 +5217,27 @@
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_sterling/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_sterling/weapon_weight",
         "value": 0.0
@@ -3088,6 +5251,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_steyraug/rounds_per_minute",
         "value": 750.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_steyraug/ironsights/in_time",
+          "value": 0.15
+        },
+        "out_time": {
+          "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_steyraug/ironsights/out_time",
+          "value": 0.08
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_steyraug/weapon_weight",
@@ -3103,6 +5287,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_stg44/rounds_per_minute",
         "value": 550.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_stg44/weapon_weight",
         "value": 0.0
@@ -3116,6 +5321,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_svd/rounds_per_minute",
         "value": 600.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_svd/weapon_weight",
@@ -3131,6 +5357,27 @@
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_thompson/rounds_per_minute",
         "value": 700.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_thompson/weapon_weight",
         "value": 0.0
@@ -3144,6 +5391,27 @@
       "maxrange": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_toz/ballistics/maxrange",
         "value": 1500.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_toz/weapon_weight",
@@ -3159,6 +5427,27 @@
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_ump45/rounds_per_minute",
         "value": 600.0
       },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
+      },
       "weapon_weight": {
         "source": "theater_tug_39_default_weapon.theater:weapons/weapon_ump45/weapon_weight",
         "value": 0.0
@@ -3172,6 +5461,27 @@
       "rounds_per_minute": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_uzi/rounds_per_minute",
         "value": 600.0
+      },
+      "sights": {
+        "in_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/in_time",
+          "value": 0.25
+        },
+        "out_time": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/ironsights/out_time",
+          "value": 0.2
+        },
+        "recoil_by_weight": [
+          {
+            "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoilironsightfracbyweight/0",
+            "x": 0.0,
+            "y": 1.0
+          }
+        ],
+        "recoil_ironsight_frac": {
+          "source": "theater_tug_39_base_weapon.theater:weapons/weapon_base/recoil/recoil_ironsight_frac",
+          "value": 0.6
+        }
       },
       "weapon_weight": {
         "source": "theater_tug_39_custom_weapon.theater:weapons/weapon_uzi/weapon_weight",
