@@ -16,6 +16,7 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosive_use import FIRE, FRAG, ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.fire import FireValues
+from mapgen.sim.grenadeenv import BLAST_RISE, REST_HEIGHT
 from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.jaxmotor import STAND_EYE_HEIGHT
 from mapgen.sim.level1env import Level1Env
@@ -101,8 +102,8 @@ def _losses(
     return [1000.0 - float(v) for v in np.asarray(batch.state["health"])[0]]
 
 
-# From 1 unit above the grenade to a standing eye.
-EYE_UP = STAND_EYE_HEIGHT - 1.0
+# From 1 unit above the origin of the grenade, which lies 2 units up, to a standing eye.
+EYE_UP = STAND_EYE_HEIGHT - REST_HEIGHT - BLAST_RISE
 AWAY = math.hypot(OFFSET, EYE_UP)
 FULL = DAMAGE * (1.0 - AWAY / RADIUS)
 
@@ -186,7 +187,7 @@ def _centre_losses(
     for _ in range(6):
         positions, areas = np.array(env.batch.state["positions"]), np.array(env.batch.state["area_index"])
         # On two sides of the grenade, and the thrower off both lines: a player in the way takes a part of the blast.
-        positions[:, thrower] = spot + np.array([0.0, 300.0, 0.0])
+        positions[:, thrower], areas[:, thrower] = spot + np.array([0.0, 300.0, 0.0]), area
         for agent, side in zip(others, (OFFSET, -OFFSET), strict=True):
             positions[:, agent], areas[:, agent] = spot + np.array([side, 0.0, 0.0]), area
         env.batch.state["positions"], env.batch.state["area_index"] = positions, areas
@@ -233,14 +234,9 @@ def test_level_2_plays_the_factor_of_its_settings_and_the_spawn_areas_of_the_map
     inside = ids.index(first.attacker_spawn.nav_areas[0])
     env = Level2Env(_source(), config, 3, explosive_tables=_region_tables())
     assert _centre_losses(env, 0, (1, 2), area=inside) == pytest.approx([0.0, DAMAGE], abs=0.05)
-    # The thrower starts in its own spawn area, so it is moved out of it.
     env = Level2Env(_source(), config, 3, explosive_tables=_region_tables())
-    areas = np.array(env.batch.state["area_index"])
-    areas[:, 0] = outside
-    env.batch.state["area_index"] = areas
-    positions = np.array(env.batch.state["positions"])
-    positions[:, 0] = np.asarray(_source().areas[outside].center) + np.array([300.0, 0.0, 0.0])
-    env.batch.state["positions"] = positions
+    # The teammate stood in its spawn area a tick ago, and that protection would last for the tick of the blast.
+    env.batch.state["protected"] = np.zeros_like(np.asarray(env.batch.state["protected"]))
     assert _centre_losses(env, 0, (1, 2), area=outside) == pytest.approx([factor * DAMAGE, DAMAGE], abs=0.05)
 
 

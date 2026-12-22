@@ -209,12 +209,12 @@ def _gravity(grenade: Any) -> Any:
 
 
 def _clear(meshes: Mapping[Any, CollisionMesh], keys: Any, points: Floats) -> npt.NDArray[np.bool_]:
-    """Whether each polyline of `points` crosses no part of the mesh of its key."""
+    """Whether each polyline of `points` crosses no part of the mesh of its key that stops a grenade."""
     result = np.zeros(len(points), np.bool_)
     for key in sorted(set(keys.tolist())):
         rows = np.flatnonzero(keys == key)
         segments = np.stack([points[rows, :-1], points[rows, 1:]], axis=2).reshape(-1, 2, 3)
-        result[rows] = meshes[key].visible_many(segments).reshape(len(rows), -1).all(axis=1)
+        result[rows] = meshes[key].open_many(segments, "grenade").reshape(len(rows), -1).all(axis=1)
     return result
 
 
@@ -236,7 +236,7 @@ def _meshes(config: Level0Config) -> dict[int, CollisionMesh]:
 _MEMO: dict[str, Episode] = {}
 # How many batches `_reset` built in this process; tests read it to see that a second start did not build again.
 builds = 0
-EPISODE_CACHE_VERSION: Final = 4
+EPISODE_CACHE_VERSION: Final = 5
 
 
 def _episode_key(seed: int, config: Level0Config, geometries: Any, grenades: Any) -> str:
@@ -441,7 +441,7 @@ def start_points(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh
         rows = stopped[ep.map_id[stopped] == key]
         points = eye[rows, None] + offset[rows, None] * steps[:, None]
         segments = np.stack([points[:, :-1], points[:, 1:]], axis=2).reshape(-1, 2, 3)
-        free = meshes[key].visible_many(segments).reshape(len(rows), -1)
+        free = meshes[key].open_many(segments, "grenade").reshape(len(rows), -1)
         walked = np.where(free.all(axis=1), steps[-1], steps[free.argmin(axis=1)])
         share[rows] = np.maximum(walked - START_CLEARANCE / length[rows], 0.0)
     return np.asarray(eye + offset * share[:, None])
@@ -477,7 +477,7 @@ def fly(ep: Episode, action: Action, meshes: Mapping[Any, CollisionMesh]) -> Fli
     for key in sorted(set(ep.map_id.tolist())):
         rows = np.flatnonzero(ep.map_id == key)
         segments = np.stack([points[rows, :-1], points[rows, 1:]], axis=2).reshape(-1, 2, 3)
-        free = meshes[key].visible_many(segments).reshape(len(rows), steps)
+        free = meshes[key].open_many(segments, "grenade").reshape(len(rows), steps)
         blocked = ~free
         hit[rows] = np.where(blocked.any(axis=1), blocked.argmax(axis=1), steps)
     # The contact is inside the blocked step: halve it, and keep the last part that meets nothing.
@@ -554,7 +554,7 @@ def blast_share(ep: Episode, blast: Floats, ran: Any, meshes: Mapping[Any, Colli
     for key in sorted(set(keys.tolist())):
         rows = np.flatnonzero((keys == key) & (share > 0.0))
         if len(rows):
-            clear = meshes[key].visible_many(np.stack([start[rows], eye[rows]], axis=1))
+            clear = meshes[key].open_many(np.stack([start[rows], eye[rows]], axis=1), "blast")
             share[rows] *= np.where(clear, 1.0, np.where(length[rows] <= FRAG_PENETRATION, 1.0 - BODY_SHARE, 0.0))
     return np.asarray(share)
 

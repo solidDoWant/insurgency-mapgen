@@ -11,6 +11,9 @@ The engine check threw an m67 and an m18 on pads of concrete, dirt, wood and met
   far as its golden row says. The theory agrees: the friction 0.8 of the grenade times the 0.8 of a floor, at the fall
   of 680 units per second squared, is 435, and the m67 on metal needs 439. So the engine multiplies the two frictions.
   The small rebounds make the other floors a little less rough.
+- **Glass.** A grenade breaks a pane and flies on with `PANE_SPEED` of its speed (static read of
+  `CGrenadeThrownBase::ResolveFlyCollisionCustom`: it does 10 damage to a breakable, and a pane has 10 health at most).
+  Other glass, a fence and a grate stop it as a wall does. The pane is whole again for the next grenade.
 - **Edge.** A grenade that slides over an edge falls again.
 
 The throw distances of the engine check (`grenade.*.distance`) are not in the fit. The model gives them within 3 % when
@@ -33,7 +36,7 @@ from typing import Any, Final
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.geometry.collision import CollisionMesh
+from mapgen.geometry.collision import CollisionMesh, Hits
 from mapgen.geometry.materials import material_name
 
 Floats = npt.NDArray[np.float64]
@@ -42,6 +45,8 @@ Floats = npt.NDArray[np.float64]
 ROUND, LONG = 0, 1
 # The speed along the surface that a contact takes, as a share of the speed into it, for each shape.
 CONTACT_FRICTION: Final = (163.0 / 290.0, 130.0 / 290.0)
+# The share of its speed that a grenade keeps when it breaks a pane.
+PANE_SPEED: Final = 0.4
 FLOORS: Final = ("concrete", "dirt", "wood", "metal")
 # The slowing on each of `FLOORS` (units per second squared), for each shape: fitted to `grenade_bounce.*.x_travel`.
 SLIDE: Final = ((404.0, 340.8, 373.9, 439.2), (359.7, 302.8, 356.3, 329.4))
@@ -91,15 +96,22 @@ def settle(  # noqa: PLR0917
     slide = np.zeros(len(at))  # 0: in the air
     friction, slowing = np.asarray(CONTACT_FRICTION), np.asarray(SLIDE)
 
-    def cast(rows: Any, start: Floats, end: Floats) -> tuple[Any, Floats, Floats, Any]:
-        hit, place, normal = np.zeros(len(rows), np.bool_), end.copy(), np.zeros((len(rows), 3))
-        code = np.zeros(len(rows), np.int64)
+    def cast(rows: Any, start: Floats, end: Floats) -> Hits:
+        found = Hits(
+            np.zeros(len(rows), np.bool_),
+            end.copy(),
+            np.zeros((len(rows), 3)),
+            np.zeros(len(rows), np.uint8),
+            np.zeros(len(rows), np.bool_),
+            np.zeros(len(rows), np.bool_),
+        )
         for key in sorted(set(keys[rows].tolist())):
             own = np.flatnonzero(keys[rows] == key)
-            hit[own], place[own], normal[own], code[own] = meshes[key].first_hits(
-                np.stack([start[own], end[own]], axis=1), "view"
-            )[:4]
-        return hit, place, normal, code
+            for part, value in zip(
+                found, meshes[key].first_hits(np.stack([start[own], end[own]], axis=1)), strict=True
+            ):
+                part[own] = value
+        return found
 
     # Each pass moves a grenade one step or to its next contact. The second half of the passes is for contacts.
     for _ in range(2 * math.ceil(float(left.max(initial=0.0)) / STEP) + 8):
@@ -117,7 +129,7 @@ def settle(  # noqa: PLR0917
             np.array([0.0, 0.0, -1.0]) * gravity[rows, None],
         )
         end = start + v * step[:, None] + 0.5 * change * step[:, None] ** 2
-        hit, place, normal, code = cast(rows, start, end)
+        hit, place, normal, code, pane, inside = cast(rows, start, end)
         way = np.linalg.norm(end - start, axis=1)
         share = np.where(hit, np.linalg.norm(place - start, axis=1) / np.maximum(way, 1e-9), 1.0)
         used = step * share
@@ -126,16 +138,19 @@ def settle(  # noqa: PLR0917
         along = v + into[:, None] * normal
         length = np.linalg.norm(along, axis=1)
         kept = np.maximum(length - friction[shape[rows]] * into, 0.0) / np.maximum(length, 1e-9)
-        v = np.where(hit[:, None], along * kept[:, None], v)
-        at[rows], speed[rows] = np.where(hit[:, None], place + normal * OFF, end), v
+        after = np.where((pane & ~inside)[:, None], v * PANE_SPEED, np.where(pane[:, None], v, along * kept[:, None]))
+        v = np.where(hit[:, None], after, v)
+        # It goes on at the other side of a face of a pane.
+        aside = np.where(pane, -OFF, OFF)[:, None]
+        at[rows], speed[rows] = np.where(hit[:, None], place + normal * aside, end), v
         left[rows] -= used
-        ground = hit & (normal[:, 2] >= FLOOR_NORMAL)
+        ground = hit & ~pane & (normal[:, 2] >= FLOOR_NORMAL)
         slide[rows[ground]] = slowing[shape[rows[ground]], FLOOR_OF[code[ground]]]
         # A grenade on the floor follows it, over a new material too, and falls where it ends.
         slid = np.flatnonzero(on & ~hit)
         if len(slid):
             under = at[rows[slid]]
-            near, floor, up, stuff = cast(
+            near, floor, up, stuff, *_ = cast(
                 rows[slid], under + np.array([0.0, 0.0, OFF]), under - np.array([0.0, 0.0, FOLLOW])
             )
             near &= up[:, 2] >= FLOOR_NORMAL
@@ -147,4 +162,4 @@ def settle(  # noqa: PLR0917
     return at
 
 
-__all__ = ["CONTACT_FRICTION", "FLOORS", "FLOOR_OF", "LONG", "ROUND", "SLIDE", "settle"]
+__all__ = ["CONTACT_FRICTION", "FLOORS", "FLOOR_OF", "LONG", "PANE_SPEED", "ROUND", "SLIDE", "settle"]

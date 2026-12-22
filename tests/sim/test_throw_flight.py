@@ -18,6 +18,7 @@ from hypothesis import strategies as st
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim import explosives, grenadeenv, grenadetable
 from mapgen.sim.explosives import Fact
+from mapgen.sim.grenadebounce import FLOOR_OF, FLOORS
 from mapgen.sim.grenadeenv import Action, Episode, Flight
 from mapgen.sim.map import SimMapError
 from tests.sim.test_grenadeexam import _box, _mesh
@@ -198,6 +199,50 @@ def test_the_table_of_a_throw_in_the_air_ends_at_the_blast() -> None:
     assert float(flown.air[0]) == float(flown.flight[0])
 
 
+def _with_wall(mark: str, *others: Any) -> CollisionMesh:
+    """A wall 4 units thick at x 300, before `others` in the list of faces, with the faces of the wall marked `mark`."""
+    solid = _mesh(_box((300.0, -3000.0, -9000.0), (304.0, 3000.0, 9000.0)), *others)
+    marked = np.arange(len(solid.faces)) < 12
+    marks: dict[str, dict[str, Any]] = {
+        "solid": {},
+        "pane": {"glass_faces": marked, "pane_faces": marked},
+        "glass": {"glass_faces": marked},
+        "grate": {"grate_faces": marked},
+    }
+    return CollisionMesh(solid.vertices, solid.faces, **marks[mark])
+
+
+@pytest.mark.parametrize("mark", ["glass", "grate"])
+def test_glass_that_does_not_break_and_a_fence_stop_a_grenade_as_a_wall_does(mark: str) -> None:
+    wall, other = (_fly(_with_wall(m, _floor(0.0))).blast[0] for m in ("solid", mark))
+    assert wall[0] < 300.0
+    assert other == pytest.approx(wall)
+
+
+def test_a_grenade_breaks_a_pane_and_flies_on_with_two_fifths_of_its_speed() -> None:
+    # Nothing but the pane: the grenade falls until its fuse ends.
+    free, slowed = _fly(NOTHING), _fly(_with_wall("pane"))
+    seconds = float(free.flight[0])
+    speed = float(free.blast[0][0] - 18.0) / seconds
+    to_pane = (300.0 - 18.0) / speed
+    assert slowed.blast[0][0] == pytest.approx(300.0 + 0.4 * speed * (seconds - to_pane), rel=0.01)
+
+
+def test_the_floor_behind_a_pane_in_the_list_of_faces_keeps_its_own_material() -> None:
+    metal = int(np.flatnonzero(FLOORS.index("metal") == FLOOR_OF)[0])
+    floor = _mesh(_floor(0.0))
+    pane = _box((-300.0, -100.0, 0.0), (-296.0, 100.0, 200.0))
+    both = _mesh(pane, _floor(0.0))
+    first = np.arange(len(both.faces)) < 12
+    alone = CollisionMesh(floor.vertices, floor.faces, face_materials=np.full(12, metal, np.uint8))
+    behind = CollisionMesh(
+        both.vertices, both.faces, glass_faces=first, face_materials=np.where(first, 0, metal).astype(np.uint8)
+    )
+    stops = [float(_fly(m).blast[0][0]) for m in (alone, behind, floor)]
+    assert stops[1] == stops[0]
+    assert stops[2] > stops[0] + 1.0
+
+
 class _CountedMesh:
     """A mesh that counts the ray-cast calls made on it."""
 
@@ -205,9 +250,9 @@ class _CountedMesh:
         self.mesh = mesh
         self.calls = 0
 
-    def visible_many(self, segments: Any) -> Any:
+    def open_many(self, segments: Any, what: Any) -> Any:
         self.calls += 1
-        return self.mesh.visible_many(segments)
+        return self.mesh.open_many(segments, what)
 
 
 def _starts(walls: tuple[float, float], throws: int) -> tuple[np.ndarray, np.ndarray, list[int]]:

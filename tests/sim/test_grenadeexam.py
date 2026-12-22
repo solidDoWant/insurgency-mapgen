@@ -252,6 +252,13 @@ def test_a_frag_behind_a_wall_does_not_reach_a_target_inside_its_radius() -> Non
     # A wall beside the blast stops it too: only an eye within the frag's penetration radius of 40 is hurt behind one.
     near_wall = _box((500.0, -400.0, 0.0), (520.0, 400.0, 260.0))
     assert float(grenadeenv.blast_share(ep, blast, ran, {0: _mesh(FLOOR, near_wall)})[0]) == 0.0
+    # Glass stops it, and a fence does not.
+    solid = _mesh(FLOOR, far_wall)
+    marked = np.arange(len(solid.faces)) >= 12
+    glass = CollisionMesh(solid.vertices, solid.faces, glass_faces=marked)
+    fence = CollisionMesh(solid.vertices, solid.faces, grate_faces=marked)
+    assert float(grenadeenv.blast_share(ep, blast, ran, {0: glass})[0]) == 0.0
+    assert float(grenadeenv.blast_share(ep, blast, ran, {0: fence})[0]) == float(open_ground[0])
     low_wall = _box((440.0, -400.0, 0.0), (460.0, 400.0, 30.0))
     assert float(grenadeenv.blast_share(ep, blast, ran, {0: _mesh(FLOOR, low_wall)})[0]) == float(open_ground[0])
 

@@ -70,6 +70,10 @@ def _throw(
         own[key][:, slot] = value
     hook = next(h for h in env.batch.hooks if isinstance(h, JaxExplosives))
     centre: np.ndarray[Any, Any] = np.asarray(hook._centers)[target]
+    # Its flight took no time: it left the hand in the tick it landed.
+    for key, value in (("land_release", tick - landed_ago), ("land_air", 0.0), ("land_point", centre)):
+        own[key] = np.array(own[key])
+        own[key][:, slot] = value
     return centre
 
 
@@ -287,8 +291,11 @@ def test_a_grenade_dropped_by_a_dead_holder_lies_where_the_holder_fell_from_the_
     local[:, own["command_agent"].shape[1] - env.batch.team.shape[0] + 2] = True
     own["local"] = local
     own["drop_tick"] = np.where(local, int(env.batch.tick) - 10, -1).astype(np.int32)
+    fell = _offset(spot, 0.0, 40.0).astype(np.float32)
+    own["drop_at"] = np.where(local[..., None], fell, np.asarray(own["drop_at"]))
+    own["drop_area"] = np.where(local, 0, np.asarray(own["drop_area"]))
     _set_state(env, "alive", {2: False})
-    _set_state(env, "positions", {2: _offset(spot, 0.0, 40.0).astype(np.float32)})
+    _set_state(env, "positions", {2: fell})
     _facing(env, 0, spot, area=0)
     obs = env.observation()
     assert np.asarray(obs.grenade_known)[:, 0, 0].all()
