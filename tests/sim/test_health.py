@@ -17,7 +17,7 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.explosive_use import ExplosiveCommand, ExplosiveFeatures
 from mapgen.sim.healthbit import HURT
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
-from mapgen.sim.jaxexplosives import JaxExplosives
+from mapgen.sim.jaxexplosives import BLAST_RISE, STAND_EYE_HEIGHT, JaxExplosives
 from mapgen.sim.policy import TeamObservations, TeamOrders, TeamStep, team_observations
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
 from tests.sim.support import BACKENDS, engagement, new_batch
@@ -53,9 +53,17 @@ def _blasted(backend: str, damage: float, ticks: int, extra: tuple[Any, ...] = (
     return batch, trace
 
 
-def test_three_blasts_of_30_leave_the_defender_10_health() -> None:
+def _taken(damage: float) -> float:
+    """What a standing player loses to a frag of `damage` at its feet. The game measures from 1 unit above the grenade
+    to the eye, and the damage falls to 0 at the radius."""
+    radius = explosives.explosive_facts()["grenade_m67"]["radius"].value
+    return damage * (1.0 - (STAND_EYE_HEIGHT - BLAST_RISE) / radius)
+
+
+def test_three_blasts_of_30_take_three_times_what_reaches_the_eye() -> None:
     _, trace = _blasted("jax", 30.0, FRAG_FUSE + 15)
-    assert trace[-1][0][1] == pytest.approx(10.0)
+    assert 27.0 < _taken(30.0) < 27.5
+    assert trace[-1][0][1] == pytest.approx(100.0 - 3 * _taken(30.0), abs=0.01)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -93,8 +101,8 @@ def test_the_jax_observations_carry_each_players_health() -> None:
     teams = {DEFEND: JaxTeam(_watch, lambda players: jnp.zeros(players, jnp.float32), jnp.float32(0))}
     batch, trace = _blasted("jax", 40.0, FRAG_FUSE + 3, extra=(JaxPolicies(corridor_map(), teams, [6]),))
     observed = np.asarray(batch.hook_state[1][f"state.{DEFEND}.0"])  # R x P
-    assert trace[-1][0][1] == 60.0
-    assert observed[:, 0].tolist() == [HURT, HURT], "a hurt player reads the one hurt value, not its 60"
+    assert trace[-1][0][1] == pytest.approx(100.0 - _taken(40.0), abs=0.01)
+    assert observed[:, 0].tolist() == [HURT, HURT], "a hurt player reads the one hurt value, not its health"
 
 
 def test_the_array_form_of_a_batch_step_carries_health() -> None:
