@@ -50,7 +50,7 @@ def _gap(first: list[DrawnKit], second: list[DrawnKit]) -> float:
     a, b = Counter(map(_type, first)), Counter(map(_type, second))
     types = max(abs(a[t] / len(first) - b[t] / len(second)) for t in {*a, *b})
     x, y = np.asarray([k.cost for k in first]), np.asarray([k.cost for k in second])
-    return float(max(types, *(abs((x <= c).mean() - (y <= c).mean()) for c in range(max(x.max(), y.max()) + 1))))
+    return float(max(types, *(abs((x <= c).mean() - (y <= c).mean()) for c in range(int(max(x.max(), y.max())) + 1))))
 
 
 def test_every_drawn_kit_is_legal_and_within_its_budget(rounds: Rounds) -> None:

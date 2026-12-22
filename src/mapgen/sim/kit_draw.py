@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Final
@@ -551,7 +551,7 @@ def stock_kit(pool: Pool, template: str) -> DrawnKit:
         class_tools=tuple(tools),
         measured=True,
     )
-    return DrawnKit(**{**kit.__dict__, "cost": kit_cost(pool, kit)})
+    return replace(kit, cost=kit_cost(pool, kit))
 
 
 def stock_classes(pool: Pool) -> list[str]:
