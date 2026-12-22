@@ -435,8 +435,9 @@ def test_the_last_counterattack_has_two_waves_and_ends_early_after_both() -> Non
 def test_a_wave_is_smaller_when_attackers_are_dead_and_never_larger_than_the_dead() -> None:
     def alive_after_the_wave(dead_attackers: int, dead_defenders: int) -> int:
         dead = (*range(1, 1 + dead_attackers), *range(4, 4 + dead_defenders))
-        hooks = tuple(_kill_at(32.0, a) for a in dead)
-        batch, _ = _play(_map(), _agents(4, 10), _counter(), hooks=hooks, limit=45.0)
+        # Four attackers take the zone at 17.2 s, so the wave comes at 29.2 s.
+        hooks = tuple(_kill_at(20.0, a) for a in dead)
+        batch, _ = _play(_map(), _agents(4, 10), _counter(), hooks=hooks, limit=31.0)
         assert batch.alive[0, :4].sum() == 4 - dead_attackers
         return int(batch.alive[0, 4:].sum())
 
