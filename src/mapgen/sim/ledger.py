@@ -63,7 +63,7 @@ _DECISION = re.compile(rf"#{DECISION_LOG}: *\w")
 # left, though it does not name it.
 CARRIED_BY: Final[dict[str, str]] = {
     "mapgen.geometry.collision": "mapgen.sim.hullfield",
-    "mapgen.sim.hullfield.honour_no_hull_setting": "mapgen.sim.hullfield",
+    "mapgen.sim.hullfield.mesh_triangles": "mapgen.sim.hullfield",
     "mapgen.sim.doors": "mapgen.sim.features",
 }
 

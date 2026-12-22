@@ -181,6 +181,7 @@ RULE_SOURCES: Final = {
     "world": [
         "areageometry",
         "areagrid",
+        "boxwalk",
         "climbs",
         "doors",
         "ground",

@@ -19,7 +19,7 @@ import pytest
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.model.nav import NavLadder
 from mapgen.model.objectives import ObjectiveGraph
-from mapgen.sim import hullfield, hullroutes
+from mapgen.sim import boxwalk, hullfield, hullroutes
 from mapgen.sim.hullroutes import cut_off_stages, hull_links_path, with_hull_links
 from mapgen.sim.map import (
     BUILD_REVISION,
@@ -264,6 +264,34 @@ def test_a_link_from_an_area_whose_centre_has_no_room_is_walked_from_its_border(
     mesh = _box_mesh([(-200.0, -200.0, -20.0, 580.0, 580.0, 0.0), post])
     sim = with_hull_links(source.sim, mesh)
     assert (20, 21) not in sim.blocked_links
+
+
+def _pair_of_areas(*boxes: tuple[float, float, float, float, float, float]) -> tuple[SimMap, CollisionMesh]:
+    """Two areas on a floor, 100 units of floor between them, linked both ways, and `boxes`."""
+    areas = (_area(0, 0.0, 0.0, 0.0), _area(1, 180.0, 0.0, 0.0))
+    edges = tuple(SimEdge(a, b, 180.0, 1.0, "walk") for a, b in ((0, 1), (1, 0)))
+    sim = SimMap("pair_coop", 2, areas, edges, visibility_matrix([0, 1], {0: [0, 1], 1: [0, 1]}), ())
+    return sim, _box_mesh([(-300.0, -300.0, -20.0, 480.0, 300.0, 0.0), *boxes])
+
+
+def test_a_link_from_a_centre_without_room_to_an_area_it_does_not_touch_is_used_when_a_player_walks_it() -> None:
+    # The crate leaves no room at the centre of area 0, and the areas share no border to walk from.
+    sim, mesh = _pair_of_areas((-60.0, -40.0, 0.0, -8.0, 40.0, 60.0))
+    assert (0, 1) not in with_hull_links(sim, mesh).blocked_links
+
+
+def test_a_link_only_a_detour_leads_over_stays_blocked_because_the_mover_goes_straight() -> None:
+    wall = (80.0, -70.0, 0.0, 90.0, 70.0, 128.0)
+    sim, mesh = _pair_of_areas(wall)
+    corners = [np.array(a.corners, np.float64) for a in sim.areas]
+    assert boxwalk.box_walks(mesh.vertices[mesh.faces], *corners)
+    assert with_hull_links(sim, mesh).blocked_links == {(0, 1), (1, 0)}
+
+
+def test_a_link_the_mover_gets_over_only_in_the_field_stays_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    sim, mesh = _pair_of_areas((-60.0, -40.0, 0.0, -8.0, 40.0, 60.0))
+    monkeypatch.setattr(boxwalk, "box_walks", lambda *_: False)
+    assert (0, 1) in with_hull_links(sim, mesh).blocked_links
 
 
 def test_a_link_on_the_ground_is_passed_although_a_far_link_in_the_tile_ends_under_many_floors() -> None:
@@ -812,38 +840,16 @@ def _yard_of_no_hull_crates(name: str) -> tuple[SimMap, CollisionMesh]:
     return source.sim, CollisionMesh(mesh.vertices, mesh.faces, no_floor_faces=flagged)
 
 
-def test_links_through_no_hull_crates_are_blocked_unless_the_switch_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_link_is_blocked_by_a_crate_a_player_falls_through() -> None:
     sim, mesh = _yard_of_no_hull_crates("yard_coop")
-    monkeypatch.delenv(hullfield.HONOUR_NO_HULL_ENV, raising=False)
-    assert set(THROUGH_CRATE) <= with_hull_links(sim, mesh).blocked_links
-    assert not set(THROUGH_CRATE) & with_hull_links(sim, mesh, honour_no_hull=True).blocked_links
-    monkeypatch.setenv(hullfield.HONOUR_NO_HULL_ENV, "1")
-    assert not set(THROUGH_CRATE) & with_hull_links(sim, mesh).blocked_links
+    assert with_hull_links(sim, mesh).blocked_links == frozenset()
 
 
-def test_stored_links_of_the_two_settings_are_not_read_for_each_other(tmp_path: Path) -> None:
+def test_stored_links_are_not_read_for_the_same_mesh_with_other_faces_a_player_falls_through(tmp_path: Path) -> None:
     sim, mesh = _yard_of_no_hull_crates("yard_coop")
-    off = with_hull_links(sim, mesh, tmp_path, honour_no_hull=False).blocked_links
-    on = with_hull_links(sim, mesh, tmp_path, honour_no_hull=True).blocked_links
-    assert set(THROUGH_CRATE) <= off
-    assert not set(THROUGH_CRATE) & on
-    assert with_hull_links(sim, mesh, tmp_path, honour_no_hull=False).blocked_links == off
-
-
-def test_the_stamp_of_the_default_setting_is_as_it_was_without_the_switch() -> None:
-    sim, mesh = _yard_of_no_hull_crates("yard_coop")
-    stamp = hullroutes._stamp(sim, mesh)
-    assert set(stamp) == {"schema", "version", "map", "nav_sha256", "edges_sha256", "mesh_sha256"}
-    assert hullroutes._stamp(sim, mesh, True)["mesh_sha256"] != stamp["mesh_sha256"]
-
-
-def test_the_default_level_config_follows_the_switch(monkeypatch: pytest.MonkeyPatch) -> None:
-    from mapgen.sim.level0env import Level0Config  # noqa: PLC0415 - heavy import, one test needs it
-
-    monkeypatch.delenv(hullfield.HONOUR_NO_HULL_ENV, raising=False)
-    assert Level0Config().honour_no_hull is False
-    monkeypatch.setenv(hullfield.HONOUR_NO_HULL_ENV, "1")
-    assert Level0Config().honour_no_hull is True
+    solid = CollisionMesh(mesh.vertices, mesh.faces)
+    assert set(THROUGH_CRATE) <= with_hull_links(sim, solid, tmp_path).blocked_links
+    assert with_hull_links(sim, mesh, tmp_path).blocked_links == frozenset()
 
 
 def _walled_pair(*doors: SimDoor) -> tuple[SimMap, CollisionMesh]:
@@ -1050,6 +1056,24 @@ def test_the_hits_are_sorted_without_the_device() -> None:
     steps = np.zeros(2, np.int64)
     heights = np.array([-0.0004, 0.0004])
     assert hullfield._hit_order(rays, faces, steps, heights).tolist() == [1, 0]
+
+
+def test_the_build_gives_its_memory_back_after_a_group_of_tiles(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    walk = hullroutes._walk_tiles
+
+    def counted_walk(tiles: list[Any], *args: Any, **kwargs: Any) -> None:
+        assert tiles
+        walk(tiles, *args, **kwargs)
+        assert not tiles
+        calls.append("walk")
+
+    monkeypatch.setattr(hullroutes, "_walk_tiles", counted_walk)
+    monkeypatch.setattr(hullroutes, "trim_heap", lambda: calls.append("trim"))
+    yard = _yard("yard_coop")
+    assert yard.mesh is not None
+    hullroutes.with_hull_links(yard.sim, yard.mesh)
+    assert calls == ["trim", "walk"]  # the yard is one group
 
 
 def test_a_yard_builds_its_links_within_a_generous_time() -> None:

@@ -74,7 +74,8 @@ def with_inferred_walk_links(sim: SimMap, mesh: CollisionMesh) -> SimMap:
     candidates = _candidates(sim)
     if not candidates:
         return sim
-    blocked = blocked_links(replace(sim, edges=tuple(candidates)), mesh)
+    # Most candidates have a wall between them, thousands on a big map, so only the quick walk on the field is made.
+    blocked = blocked_links(replace(sim, edges=tuple(candidates)), mesh, exact=False)
     kept = [e for e in candidates if (e.source, e.target) not in blocked]
     return replace(sim, edges=(*sim.edges, *kept)) if kept else sim
 

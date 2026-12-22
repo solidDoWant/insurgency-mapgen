@@ -612,8 +612,8 @@ rows:
   - id: collision.clip
     rule: A `func_clip_vphysics` lets players and bullets through. A player clip blocks players and lets bullets through.
     source: measured
-    value: "found in the game. The no-hull and player-clip path exists behind `MAPGEN_HONOUR_NO_HULL` and is off by default. The hull field of level 0 and the route links of every level read the switch. The hull fields of levels 1 and 2 do not, so they always block at a no-hull displacement."
-    implemented_at: [mapgen.sim.hullfield.honour_no_hull_setting]
+    value: "found in the game. Player clip stops the hull at every level and never a view. Terrain flagged \"no hull collision\" (9088 faces on tell, 32 on embassy, none on the other 11 stock maps) stops a view and never the hull. Whether it stops a bullet at each level was not checked."
+    implemented_at: [mapgen.sim.hullfield.mesh_triangles]
     engine_check: none
     parity_case: unguarded
     used_by: [level0, level1, level2]
@@ -636,6 +636,15 @@ rows:
     parity_case: unguarded
     used_by: [level0, level1, level2]
     owner: "#4417"
+  - id: collision.route_links
+    rule: A bot's route takes only the links between nav areas that a standing player walks.
+    source: model_choice
+    value: "The map build walks each link on the 8-unit hull field. It walks a link that fails there again with the player's exact box on the mesh, and the link stays in the routes if that box and the bot's mover both get over. The mover plays on the 8-unit field, so a link that only the exact box walks stays out. Such links exist: the field misses some narrow ways."
+    implemented_at: [mapgen.sim.hullroutes.with_hull_links]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#4421"
   - id: collision.glass
     rule: People see and shoot through intact glass, and it blocks movement. The first bullet breaks it, and then a player can walk through it.
     source: measured

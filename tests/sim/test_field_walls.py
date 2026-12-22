@@ -137,10 +137,11 @@ def test_a_view_passes_over_an_upright_displacement_and_a_bot_steps_up_a_low_one
     assert _walks_across(build_field(_with([], [_upright(2.0, 12.0)]), BOX, SPAN))
 
 
-def test_a_displacement_flagged_no_hull_lets_the_mover_through_when_the_switch_is_on() -> None:
+def test_a_displacement_flagged_no_hull_lets_the_mover_through() -> None:
     mesh = _with([], [_upright(2.0, 160.0)], no_hull=True)
-    assert _walks_across(build_field(mesh_triangles(mesh, honour_no_hull=True), BOX, SPAN))
-    assert not _walks_across(build_field(mesh_triangles(mesh), BOX, SPAN))
+    assert _walks_across(build_field(mesh_triangles(mesh), BOX, SPAN))
+    solid = _with([], [_upright(2.0, 160.0)])
+    assert not _walks_across(build_field(mesh_triangles(solid), BOX, SPAN))
 
 
 def test_both_walls_are_in_a_field_cut_from_shared_hits_and_in_a_packed_field() -> None:

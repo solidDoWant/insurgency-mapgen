@@ -33,7 +33,7 @@ from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.bench import summary_block
 from mapgen.sim.checkpoint import OUTCOMES
 from mapgen.sim.constants import TICK
-from mapgen.sim.hullfield import PAD, build_field, honour_no_hull_setting, mesh_triangles
+from mapgen.sim.hullfield import PAD, build_field, mesh_triangles
 from mapgen.sim.hullroutes import with_hull_links
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
 from mapgen.sim.jaxscripted import scripted_policies
@@ -94,7 +94,7 @@ def with_mesh(scenario: Scenario, mesh: CollisionMesh, cache: Path | None = None
     heights = [corner[2] for area in sim.areas for corner in area.corners]
     box = np.concatenate([bounds[:, :2].min(axis=0) - PAD, bounds[:, 2:].max(axis=0) + PAD])
     span = (min(heights) - PAD * 4, max(heights) + PAD * 4)
-    field = build_field(mesh_triangles(mesh, honour_no_hull=honour_no_hull_setting()), box, span)
+    field = build_field(mesh_triangles(mesh), box, span)
     return replace(scenario, sim_map=with_hull_links(sim, mesh, cache), hull_field=field)
 
 
