@@ -2581,7 +2581,8 @@ class Level1Env:
         yaw = np.degrees(np.asarray(self.batch.hook_state[0]["perceived.view_yaw"], np.float64))
         rounds, count = positions.shape[0], len(players)
         # A number past the last bot (an exam may seat fewer than the run) carries no light.
-        lit = np.array([a for a in glare.lit if a < positions.shape[1]], dtype=np.int64)
+        lit = np.asarray(glare.lit, dtype=np.int64)
+        lit = lit[lit < positions.shape[1]]
         sources, beams, shine, bearer = [], [], [], []
         if len(lit):
             beam = np.stack(
