@@ -1259,7 +1259,7 @@ class Level0Hook:
         air = None
         if self.jumping:
             head = floors if self.field is not None else jnp.full(floors.shape, -jnp.inf, jnp.float32)
-            air = (flies, self._flight(batch, positions[p], climbed, body, mine["fall_speed"], up, head))
+            air = (flies, self._flight(batch, positions[p], climbed, body, mine["fall_speed"], up, head, gone))
         climbed, fall_speed, landed = self._fall(
             positions[p, 2], floors, climbed, mine, climb_link=climb_link, live=live, air=air
         )
@@ -1640,12 +1640,12 @@ class Level0Hook:
         )
 
     def _flight(  # noqa: PLR0917
-        self, batch: JaxBatch, start: Any, end: Any, stance: Any, speed: Any, up: Any, head: Any
+        self, batch: JaxBatch, start: Any, end: Any, stance: Any, speed: Any, up: Any, head: Any, gone: Any = None
     ) -> jumping.Flight:
         """The tick in the air of every bot, whether it is in the air or not, from `start` toward `end`: level 0's
-        flight (`mapgen.sim.jumping.fly`). `up`: the bots that jump in this tick. `head`: the floor each bot has
-        besides the map's. On a map without a hull field the nav areas are the floors: there a bot rises, and goes on
-        to its end only when its feet are over the area there."""
+        flight (`mapgen.sim.jumping.fly`). `up`: the bots that jump in this tick. `head`: the floor each bot has besides
+        the map's. `gone`: the breakables that are broken, which stop nobody. On a map without a hull field the nav
+        areas are the floors: there a bot rises, and goes on to its end only when its feet are over the area there."""
         height = jnp.asarray(STANCE_HEIGHTS, jnp.float32)[stance]
         if self.field is not None:
             field = self.field if self.field.passage is None else self.field.passage
@@ -1653,7 +1653,14 @@ class Level0Hook:
             result: jumping.Flight = jax.vmap(
                 lambda a, b, v, u, h, on: jumping.fly(grid, a, b, v, u, h, TICK, head=on)
             )(start, end, speed, up, height, head)
-            return result
+            if gone is None:
+                return result
+            table, walked = batch._breaking, (grid[:2], grid[2])
+            ways = (start, end, speed, up, height, jnp.full(speed.shape, TICK, jnp.float32), head)
+            opened: jumping.Flight = jax.vmap(lambda way, whole: breakage.fly(table, 0, gone, walked, way, whole))(
+                ways, result
+            )
+            return opened
         before = jnp.maximum(self._nav_floor(batch, start[:, :2], start[:, 2]), head)
         z, fall, landed = jumping.air_step(start[:, 2], speed, before, jnp.inf, up, jnp.float32(TICK))
         after = self._nav_floor(batch, end[:, :2], z)
@@ -1811,7 +1818,7 @@ class Level0Hook:
         field a bot that `falls` (falling at `fall_speed`) is tested at the height of its fall, as in level 0's
         own environment (`hullfield.players_fall`); without one nobody falls (`hullfield.players_move`). A bot
         that `flies` goes where its flight takes it; `up` are the bots that jump in this tick. `gone` are the
-        breakables that are broken (`JaxBatch.broken`); one of them still stops a bot in the air."""
+        breakables that are broken (`JaxBatch.broken`)."""
         height = jnp.asarray(STANCE_HEIGHTS, jnp.float32)[stance]
         players = (start[None], target[None], height[None], self._teams[None], live[None])
 
@@ -1822,7 +1829,7 @@ class Level0Hook:
                 end = b[0]
                 if self.field is None:
                     end = jnp.concatenate([self._nav_way(batch, a[0], end, toward)[0], end[:, 2:]], axis=-1)
-                air = self._flight(batch, a[0], end, stance, fall_speed, up, no_head)
+                air = self._flight(batch, a[0], end, stance, fall_speed, up, no_head, gone)
                 height = air.position[:, 2] if self.field is None else air.floor
                 flown = jnp.concatenate([air.position[:, :2], height[:, None]], axis=-1)
                 places = jnp.where(flies[:, None], flown, places)
