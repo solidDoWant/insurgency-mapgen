@@ -50,7 +50,8 @@ def _env(*, fog: bool = True, hidden: bool = False, kit: bool = True) -> Level1E
 
 
 def _place(env: Level1Env, gap: float) -> np.ndarray[Any, Any]:
-    """Put learner 1 `gap` units along x from learner 0, on one floor; returns the floor point of learner 0."""
+    """Put learner 1 `gap` units along x from learner 0, who looks there, on one floor; returns the floor point of
+    learner 0."""
     state = env.batch.state
     state["alive"] = jnp.ones_like(state["alive"])
     state["round_over"] = jnp.zeros_like(state["round_over"])
@@ -60,6 +61,7 @@ def _place(env: Level1Env, gap: float) -> np.ndarray[Any, Any]:
     eye_z = np.asarray(state["eye_z"]).copy()
     eye_z[:, 1] = positions[:, 1, 2]
     state["eye_z"] = jnp.asarray(eye_z)
+    state["view"] = jnp.asarray(state["view"]).at[:, 0].set(0.0)
     return positions[:, 0]
 
 
