@@ -121,9 +121,7 @@ def test_our_bots_hold_exactly_where_the_plugin_does(weapon: str) -> None:
     eye, target = (0.0, 0.0, 64.0), (ENEMY, 0.0, 64.0)
     radius = puppet_level0.line_of_fire_radius(weapon)
     plugins = [
-        puppet_level0.line_of_fire_blocker(
-            eye, target, [Contact(1, (x, y, z))], radius, {1: (x, y, z + 64.0)}
-        )
+        puppet_level0.line_of_fire_blocker(eye, target, [Contact(1, (x, y, z))], radius, {1: (x, y, z + 64.0)})
         is not None
         for x, y, z in mates.tolist()
     ]
