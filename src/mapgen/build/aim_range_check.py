@@ -3,8 +3,10 @@
 The engine check draws the aim offsets of each wall distance with the brain's rule and the plugin fires
 one shot through each (``mapgen.build.engine_check``). ``aim_range.json`` gives, for each weapon and
 distance and on each axis, the shot count, the standard deviation of the measured angle
-(``measured_std``) and of the measured angle less the drawn offset (``residual_std``), and the rule's
-standard deviation ``aim_std``. A shot's angle is the drawn offset plus the weapon's own spread, so:
+(``measured_std``) and of the measured angle less the drawn offset (``residual_std``), and the standard
+deviation ``aim_std`` of the offsets the rule drew for these shots. The rule's draws have a heavier tail than
+a normal's, so the deviation of 60 of them is far from the rule's own; the offsets themselves are known.
+A shot's angle is the drawn offset plus the weapon's own spread, so:
 
 - (a) at each distance, ``residual_std`` is the weapon's spread. The spread of a mode (a stance, speed
   band, sights and suppression level, as each mode spreads by its own angle) has two parts: an angle, the same at every
@@ -24,7 +26,8 @@ Each comparison holds when the deviation lies inside a chi-square bound for its 
 shots of a normal error of deviation ``s``, ``n * std**2 / s**2`` (``std`` the population deviation the
 reader gives) follows a chi-square law with ``n - 1`` degrees of freedom. The bounds are a 95% interval
 for the whole document, split evenly over its comparisons (Bonferroni), so a correct engine fails the
-gate at most 5% of the time however many walls and axes it has. The quantiles use the Wilson-Hilferty
+gate at most 5% of the time however many walls and axes it has. The drawn offsets of (b) are known and do
+not vary, so its bound is wider than it has to be. The quantiles use the Wilson-Hilferty
 approximation, within about 1% of the exact ones from 30 degrees of freedom up.
 
 A planned distance with fewer than ``MIN_SHOTS`` shots on its wall has no data and fails. The module
@@ -70,6 +73,15 @@ def _axis(row: Mapping[str, object], axis: str, key: str) -> float:
     if not isinstance(values, Mapping):
         raise ValueError(f"aim_range: {axis} is not an object")
     return _number(values, key)
+
+
+def _aim_std(group: Mapping[str, object], axis: str) -> float:
+    """The deviation of the group's drawn offsets on ``axis``. A reader older than the value per axis gives one
+    ``aim_std`` for the group: the build service runs the deployed reader."""
+    values = group.get(axis)
+    if isinstance(values, Mapping) and "aim_std" in values:
+        return _number(values, "aim_std")
+    return _number(group, "aim_std")
 
 
 _Mode = tuple[str, str | None, float | None, bool | None, float | None]
@@ -152,7 +164,7 @@ def check(document: Mapping[str, object]) -> dict[str, object]:
             for group in own:
                 shots = int(_number(group, "shots"))
                 spread = math.sqrt(angle + offset / _number(group, "distance") ** 2)
-                combined = math.hypot(_number(group, "aim_std"), spread)
+                combined = math.hypot(_aim_std(group, axis), spread)
                 for name, actual, expected in (
                     ("residual", _axis(group, axis, "residual_std"), spread),
                     ("measured", _axis(group, axis, "measured_std"), combined),

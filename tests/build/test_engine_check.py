@@ -224,7 +224,9 @@ def test_the_golden_file_names_the_weapons_the_check_measures() -> None:
 
 def test_the_grenade_run_measures_every_throwable_the_golden_file_names() -> None:
     golden = json.loads(GOLDEN_FILE.read_text(encoding="utf-8"))
-    named = {entry["name"].split(".")[1] for entry in golden["values"] if entry["name"].startswith("grenade")}
+    # grenade_contact.teammate names a victim, not a throwable.
+    names = {entry["name"].split(".")[1] for entry in golden["values"] if entry["name"].startswith("grenade")}
+    named = {name for name in names if name.startswith("weapon_")}
     convars = _convars(_runs(plan(WEAPONS))["grenade"])
     assert convars["mapgen_puppet_measure"] == "1"
     assert convars["mapgen_puppet_measure_steps"].split(",") == ["grenade", "grenade_cancel", "grenade_death"]

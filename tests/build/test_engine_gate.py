@@ -502,6 +502,18 @@ def test_offsets_drawn_by_the_brain_s_rule_pass_the_aim_range_gate(tmp_path: Pat
     assert len(report["aim_range"]["rows"]) == 2 * 2 * len(AIM_RANGE_DISTANCES)
 
 
+def test_shots_that_miss_the_wall_do_not_narrow_what_the_gate_expects(tmp_path: Path) -> None:
+    # The widest offsets leave the wall in the engine. The pitch has its own scale and its own offsets too.
+    # The plugin's log cuts the offsets off after 3 decimals.
+    def cut(angle: float) -> float:
+        return math.trunc(angle * 1000.0) / 1000.0
+
+    struck = [(d, cut(y), cut(p)) for d, y, p in draw_aim_offsets() if d * math.radians(max(abs(y), abs(p))) < 90.0]
+    assert len(struck) < len(draw_aim_offsets())
+    passed, said = _aim_range_gate(tmp_path, struck)
+    assert passed, said
+
+
 def _fixed_offsets() -> list[tuple[int, float, float]]:
     return [(distance, 1.5, -1.5) for distance, _, _ in draw_aim_offsets()]
 
