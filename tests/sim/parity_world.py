@@ -270,7 +270,9 @@ def run_level0(
                 state = level0env.with_order(state, _walk_order(state.order, goal, gait))
         if jumping:
             # The key goes up between two presses: a held key gives one jump.
-            near = state.motors.position[:, 0, 0] <= EDGE + HALF_BODY + RUN_SPEED * TICK
+            at = state.motors.position[:, 0]
+            # Only from the floor below: on the ledge it would go on hopping.
+            near = (at[:, 0] <= EDGE + HALF_BODY + RUN_SPEED * TICK) & (at[:, 2] < 1.0)
             action = action._replace(jump=near & (k % 2 == 0))
         result = stepper(state, action)
         state, obs = result.state, result.observation
