@@ -61,16 +61,28 @@ YAW_SCALE, PITCH_SCALE, PITCH_OFFSET = 0.5, 0.5, 0.3
 COOK_SCALE, COOK_OFFSET = 2.5, 2.5
 LOG_STD = -1.5
 FUSE_SCALE = 4.0
+# How far from the hand a throw's order aims, when it aims (units).
+AIM_NEAREST, AIM_SPAN = 200.0, 1300.0
 
 
 def throw_orders(ep: Episode) -> Any:
-    """The order of each throw of `ep` (a batch): standing at the hand, a throw of the episode's kind to its aim
-    point. Half of the throws come with a walk and half with a run, by whether the whole distance is odd, so the
-    same throw always has the same order."""
+    """The order of each throw of `ep` (a batch): standing at the hand, a throw of the episode's kind to an area, whose
+    centre is the episode's target (`features` gives it, as the order holds only the area). Level 1 aims apart from its
+    throw, so half of the throws have no aim point and half one somewhere else: a network that throws at the aim point
+    misses. Half come with a walk and half with a run. All of it follows from the distance, so the same throw always
+    has the same order."""
     kinds = np.asarray([EXPLOSIVE_KINDS.index(name) for name in GRENADES])[np.asarray(ep.grenade)]
-    runs = np.floor(np.asarray(ep.distance)) % 2 == 1
-    return jax.vmap(level0orderinput.grenade_order)(
+    distance = np.asarray(ep.distance)
+    runs, aims = np.floor(distance) % 2 == 1, np.floor(distance / 2.0) % 2 == 1
+    away, around = AIM_NEAREST + distance * 7.3 % AIM_SPAN, distance * 2.4
+    aside = np.stack([away * np.cos(around), away * np.sin(around), np.zeros_like(away)], axis=-1)
+    orders = jax.vmap(level0orderinput.grenade_order)(
         jnp.asarray(kinds), jnp.asarray(ep.origin), jnp.asarray(ep.target), jnp.where(runs, RUN_SPEED, WALK_SPEED)
+    )
+    return orders._replace(
+        throw_area=jnp.zeros(len(distance), jnp.int32),
+        has_aim_point=jnp.asarray(aims),
+        aim_point=jnp.asarray(np.where(aims[:, None], np.asarray(ep.origin) + aside, 0.0), jnp.float32),
     )
 
 
@@ -84,7 +96,8 @@ def features(ep: Episode, orders: bool = False) -> np.ndarray:
         np.eye(len(GEOMETRIES))[ep.geometry],
     ]
     if orders:
-        parts.append(np.asarray(level0orderinput.order_features(throw_orders(ep), jnp.asarray(ep.origin))))
+        origin, target = jnp.asarray(ep.origin), jnp.asarray(ep.target)
+        parts.append(np.asarray(level0orderinput.order_features(throw_orders(ep), origin, target)))
     return np.concatenate(parts, axis=-1).astype(np.float32)
 
 

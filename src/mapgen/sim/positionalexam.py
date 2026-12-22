@@ -479,7 +479,9 @@ def scripted_positional(obs: Observation, key: jax.Array) -> IntentArrays:
     ordered: dict[str, Any] = {}
     if obs.order is not None:
         order = obs.order
-        primitive, point, side_out = order.primitive, order.primitive_point, order.primitive_side
+        primitive, side_out = order.primitive, order.primitive_side
+        # A corner goes round the opening, which is the order's move point; a peek is at the order's point.
+        point = jnp.where((primitive == PIE_CORNER)[:, None], order.move_point, order.primitive_point)
         ordered = {"speed": order.speed, "crouch": order.crouch}
     return idle_intents(batch)._replace(
         **ordered,

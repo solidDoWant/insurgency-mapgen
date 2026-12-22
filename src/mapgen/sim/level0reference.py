@@ -51,17 +51,19 @@ def _carried_out(own: Level0Input, order: Order, look_at: Any, looks: Any) -> In
     yaw, pitch, _ = _off_view(own, look_at)
     turn = jnp.where(jnp.asarray(looks)[:, None], jnp.stack([yaw, pitch], axis=-1), 0.0)
     going = jnp.asarray(order.has_move_point, jnp.bool_)[:, None]
-    # A learner goes round a corner by its move output, and an order for a corner has no move point besides.
+    # The order's point is what the bot wants to see. A corner goes round the order's move point.
     corner = (jnp.asarray(order.primitive) == PIE_CORNER)[:, None]
     under_way = (jnp.asarray(order.primitive) != NO_PRIMITIVE)[:, None]
     return idle_intents(batch)._replace(
         has_move_point=may_walk(order),
-        move_point=jnp.where(corner, order.primitive_point, jnp.where(going, order.move_point, own.position)),
+        move_point=jnp.where(going, order.move_point, own.position),
         # Every learner names the target: the motor needs it to hold the view for the reaction time.
         aim_at=jnp.full(batch, TARGET, jnp.int32),
         view_change=turn.astype(jnp.float32),
         primitive=order.primitive,
-        primitive_point=jnp.where(under_way, order.primitive_point, own.position),
+        primitive_point=jnp.where(
+            corner & going, order.move_point, jnp.where(under_way, order.primitive_point, own.position)
+        ),
         primitive_side=order.primitive_side,
         use=jnp.asarray(order.has_pickup, jnp.bool_),
     )

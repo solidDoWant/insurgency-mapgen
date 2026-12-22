@@ -163,14 +163,14 @@ def test_a_round_by_round_reload_keeps_the_fire_and_drops_the_reload() -> None:
     assert bool(np.all(order.fire))
 
 
-def test_a_pie_corner_scenario_orders_a_pie_around_the_opening() -> None:
+def test_a_pie_corner_scenario_orders_a_pie_at_the_aim_point_with_a_move_to_the_opening() -> None:
     order = _sample("positional", corner=True)
     assert bool(np.all(order.primitive == PIE_CORNER))
-    np.testing.assert_array_equal(order.primitive_point, np.tile(WAYPOINT, (64, 1)))
+    np.testing.assert_array_equal(order.primitive_point, np.tile(AIM, (64, 1)))
     np.testing.assert_array_equal(order.move_point, np.tile(WAYPOINT, (64, 1)))
 
 
-def test_a_peek_scenario_orders_a_peek_along_its_line_on_the_scenarios_side() -> None:
+def test_a_peek_scenario_orders_a_peek_at_the_aim_point_on_the_scenarios_side() -> None:
     order = _sample("positional")
     assert bool(np.all(order.primitive == PEEK))
     np.testing.assert_array_equal(order.primitive_point, np.tile(AIM, (64, 1)))

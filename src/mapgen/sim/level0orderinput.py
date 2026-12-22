@@ -136,13 +136,22 @@ def order_features(order: Order, position: Any, throw_point: Any = None) -> Any:
     return jnp.concatenate(parts, axis=-1).astype(jnp.float32)
 
 
-def with_area_move_point(order: Order, center: Any, found: Any) -> Order:
+def with_area_move_point(order: Order, center: Any, found: Any, stays: Any) -> Order:
     """`order` with the move point level 0 is trained on, for an order that names an area (`move_to`) and gives no
     point: the area's centre (`center`, valid where `found`), which is the route point level 0's own episodes give
-    their orders. An order that already has a move point, or names no known area, is unchanged."""
+    their orders. An order that already has a move point, or names no known area, is unchanged.
+
+    `stays`: the bot stood in the area when the order for it began. With no area after it, that is an order to stay: it
+    names no area and has no move point, so the bot holds where it stands and keeps its cover. A pie corner still gets
+    the point: it goes round it. A bot that arrives in its area walks on to the point, out of the doorway."""
     has = jnp.asarray(order.has_move_point, jnp.bool_)
-    fill = ~has & (jnp.asarray(order.move_to) >= 0) & jnp.asarray(found)
+    named = ~has & (jnp.asarray(order.move_to) >= 0) & jnp.asarray(found)
+    goes_on = jnp.bool_(False) if order.move_next is None else jnp.asarray(order.move_next) >= 0
+    corner = jnp.asarray(order.primitive) == PIE_CORNER
+    stays = named & jnp.asarray(stays) & ~goes_on & ~corner
+    fill = named & ~stays
     return order._replace(
+        move_to=jnp.where(stays, -1, order.move_to).astype(jnp.int32),
         has_move_point=fill | has,
         move_point=jnp.where(fill[..., None], center, order.move_point),
     )
@@ -279,9 +288,10 @@ def _move_and_shoot(key: Any, p: Placed) -> Order:
 
 
 def _positional(key: Any, p: Placed) -> Order:
-    """The scenario's primitive: a pie corner around the opening or a peek beside the line to the target's area (the
-    point level 1 gives a peek), on the scenario's side with a drawn hold, a move to the opening, aimed at the target's
-    area; fire on a fair draw."""
+    """The scenario's primitive at the target's area, on the scenario's side (as seen facing that area) with a drawn
+    hold, and a move to the opening; fire on a fair draw. As level 1 gives it: its primitive is at its aim point, and it
+    names no opening. A peek steps sideways to the line to that point and loses its move point (`level0order.row_6`); a
+    pie corner goes round the move point."""
     k_hold, k_fire = jax.random.split(jax.random.fold_in(key, 2))
     holds = jnp.asarray(PRIMITIVE_HOLDS, jnp.float32)
     order = _firing(key, _gait(key, _blank(p.position, key)))
@@ -289,7 +299,7 @@ def _positional(key: Any, p: Placed) -> Order:
         has_move_point=jnp.bool_(True),
         move_point=p.waypoint,
         primitive=jnp.where(p.corner, PIE_CORNER, PEEK).astype(jnp.int32),
-        primitive_point=jnp.where(p.corner, p.waypoint, p.aim_point),
+        primitive_point=p.aim_point,
         primitive_side=jnp.where(p.side >= 0, 1, -1).astype(jnp.int32),
         primitive_hold=holds[jax.random.randint(k_hold, (), 0, len(PRIMITIVE_HOLDS))],
         aim_at=jnp.int32(1),

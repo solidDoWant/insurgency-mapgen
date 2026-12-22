@@ -15,8 +15,9 @@ from mapgen.sim import level0orderinput as oi
 from mapgen.sim.curriculum import LEVEL0_MOVEMENT
 from mapgen.sim.curriculum_trainer import CurriculumError, CurriculumTrainer
 from mapgen.sim.explosive_use import KINDS
-from mapgen.sim.jaxmotor import PEEK, PIE_CORNER
+from mapgen.sim.jaxmotor import PEEK, PEEK_OFFSET, PIE_CORNER, _primitive_position, look_at
 from mapgen.sim.level0env import Level0Config
+from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.movementstage import MovementEnvironment
 from mapgen.sim.trainer import ORDER_FEATURES, TrainConfig
 from tests.sim.test_aimexam import _training as aim_training
@@ -46,6 +47,8 @@ def test_a_positional_reset_orders_the_scenario_it_placed(kind: str) -> None:
     order = obs.order
     assert order is not None
     # The move point is the opening the scenario put in the route; the aim point is the placed target's area.
+    # Level 0 reads the opening only for a corner, which goes round it: a peek replaces the move.
+    np.testing.assert_array_equal(order.has_move_point, np.full(16, kind == "corner"))
     np.testing.assert_allclose(order.move_point, obs.waypoint, atol=1e-3)
     np.testing.assert_allclose(order.aim_point, _centres_of_targets(state), atol=1e-3)
     # The order's side is the side the exam drew for the placed start, not a guess from the start's position.
@@ -56,17 +59,22 @@ def test_a_positional_reset_orders_the_scenario_it_placed(kind: str) -> None:
     right = np.stack([line[:, 1], -line[:, 0]], axis=-1)
     to_open = np.asarray(obs.waypoint - obs.position)[:, :2]
     along_right = np.sign(np.sum(right * to_open, axis=-1)).astype(np.int32)
+    np.testing.assert_array_equal(order.primitive_point, order.aim_point)
     placed_side = along_right if kind == "peek" else -along_right
     np.testing.assert_array_equal(np.asarray(order.primitive_side), placed_side)
     assert -1 in placed_side
     assert 1 in placed_side
     if kind == "corner":
         assert bool(np.all(order.primitive == PIE_CORNER))
-        np.testing.assert_allclose(order.primitive_point, obs.waypoint, atol=1e-3)
     else:
         assert bool(np.all(order.primitive == PEEK))
-        # The point that level 1 gives a peek. The side above is a side of the line to it.
-        np.testing.assert_allclose(order.primitive_point, order.aim_point, atol=1e-3)
+        # The order, played as the motor plays it, brings the bot out to the opening.
+        yaw = jax.vmap(lambda a, b: look_at(a, b)[0])(obs.position, order.primitive_point)
+        out = jax.vmap(lambda *order: _primitive_position(*order[:4], RUN_SPEED, PEEK_OFFSET / RUN_SPEED, order[4]))(
+            order.primitive, order.primitive_point, order.primitive_side, obs.position, yaw
+        )
+        missed = np.linalg.norm(np.asarray(out - obs.waypoint)[:, :2], axis=-1)
+        assert missed.max() < PEEK_OFFSET / 4, missed
 
 
 def test_an_aim_reset_orders_the_target_area_where_the_exam_placed_it() -> None:
@@ -74,8 +82,10 @@ def test_an_aim_reset_orders_the_target_area_where_the_exam_placed_it() -> None:
     kinds = jnp.full(16, aimexam.KINDS.index("above"), jnp.int32)
     state, obs = aimexam.reset_kinds(jax.random.key(3), config, kinds)
     np.testing.assert_allclose(obs.order.aim_point, _centres_of_targets(state), atol=1e-3)
-    # The route the order moves along ends where the placed bot's goal is, not where the draw first put it.
-    np.testing.assert_allclose(obs.order.move_point, state.goal, atol=1e-3)
+    # The order moves along the route that the exam placed, not along the one that was drawn first.
+    stops = np.concatenate([np.asarray(state.route), np.asarray(state.goal)[:, None]], axis=1)
+    off_route = np.linalg.norm(stops - np.asarray(obs.order.move_point)[:, None], axis=-1).min(axis=1)
+    np.testing.assert_allclose(off_route, 0.0, atol=1e-3)
 
 
 def test_the_order_does_not_follow_a_target_that_has_not_been_seen() -> None:
@@ -100,6 +110,23 @@ def test_the_grenade_stage_input_carries_each_throws_order() -> None:
     np.testing.assert_array_equal(ordered[:, : plain.shape[1]], plain)
     kinds = np.asarray(grenadestage.throw_orders(ep).throw_kind)
     assert kinds.tolist() == [KINDS.index(grenadeenv.GRENADES[g]) for g in np.asarray(ep.grenade)]
+
+
+def test_a_throw_goes_to_its_area_while_the_order_aims_elsewhere_or_nowhere() -> None:
+    ep = grenadeenv.reset(0, replace(_config(FLOOR, WALL), batch=32), np.zeros(32, np.int64))
+    # The map has one open throw. Each one lands a unit further than the one before.
+    further = np.asarray(ep.target) + np.arange(32.0)[:, None] * np.array([1.0, 0.0, 0.0])
+    ep = ep._replace(target=further, distance=np.linalg.norm((further - np.asarray(ep.origin))[:, :2], axis=1))
+    order = grenadestage.throw_orders(ep)
+    aims = np.asarray(order.has_aim_point)
+    assert 0 < aims.sum() < 32
+    apart = np.linalg.norm(np.asarray(order.aim_point) - np.asarray(ep.target), axis=-1)[aims]
+    assert np.median(apart) > 200.0
+    # The input still holds the target, as the throw's own point and nowhere else.
+    block = grenadestage.features(ep, True)[:, -ORDER_FEATURES:]
+    offset = (np.asarray(ep.target) - np.asarray(ep.origin)) / oi.POINT_SCALE
+    gaps = np.abs(np.lib.stride_tricks.sliding_window_view(block, 3, axis=1) - offset[:, None]).max(axis=-1)
+    assert (gaps.max(axis=0) < 1e-4).sum() == 1
 
 
 def test_a_run_with_orders_refuses_a_starting_checkpoint_without_them(tmp_path: Path) -> None:
