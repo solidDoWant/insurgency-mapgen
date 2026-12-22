@@ -3554,8 +3554,7 @@ class Level1Env:
     def _own_lights(self) -> np.ndarray[Any, Any]:
         """R x A x `weaponlights.OWN_FIELDS`."""
         light = np.array([a.light for a in self.batch.sim_map.areas], np.float32)
-        noise = self.config.position_noise
-        dark = (noise.darkness if noise is not None else None) or Darkness()
+        dark = self.config.low_light or Darkness()
         return weaponlights.own_fields(self.batch.state, light, dark.full_light)
 
     def step(
