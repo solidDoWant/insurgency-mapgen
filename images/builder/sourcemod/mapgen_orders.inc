@@ -1,9 +1,10 @@
 // The orders of an intent for the body and the gun: included by mapgen_puppet.sp.
 //
 // `lean` (-1 left, 1 right) holds the lean key. `fire_mode` (semi, burst, auto or own) taps the fire-mode button until the
-// gun in the hands is in that mode; a gun without the mode keeps its own. `own` is the mode that the gun starts in. `weapon_switch` changes between the primary and
-// the secondary, and `switch` between the launcher and the gun that was in the hands before it: one change for each
-// order, however many answers it stands for. Prone is the command's stance.
+// gun in the hands is in that mode; a gun without the mode keeps its own. `own` is the mode that the gun starts in.
+// `weapon_place` takes out the gun at that place of the gun list (0 the primary, 1 the secondary), and `switch` changes
+// between the launcher and the gun that was in the hands before it: one change for each order, however many answers it
+// stands for. Prone is the command's stance.
 //
 // `jump` holds the jump key for as long as the answers ask for it. The game takes one press as one jump and wants the key
 // up before the next, as the simulator does, so an order that stands is one jump. The game itself refuses a jump that
@@ -32,6 +33,8 @@ char ORDER_MODES[][] = {"semi", "burst", "auto", "own"};
 #define ORDER_BIPOD_WAIT 1.0
 #define ORDER_SLOT_PRIMARY 0
 #define ORDER_SLOT_SECONDARY 1
+// In the place of a gun: the launcher, or the gun before it.
+#define ORDER_PLACE_LAUNCHER -1
 // A sprint this long can slide, and the crouch key is held for as long as a slide runs (`mapgen.sim.jaxmotor`).
 #define ORDER_SLIDE_AFTER 1.5
 #define ORDER_SLIDE_SECONDS 0.531
@@ -52,7 +55,10 @@ int g_orderTaps[MAXPLAYERS + 1];
 int g_orderTapped[MAXPLAYERS + 1];
 bool g_orderTapDown[MAXPLAYERS + 1];
 int g_orderBefore[MAXPLAYERS + 1];
-bool g_orderSwapped[MAXPLAYERS + 1];
+// The place that the last answer named, or -1: another place is a new order, without an answer in between.
+int g_orderPlaced[MAXPLAYERS + 1] = {-1, ...};
+// The place that is still to be taken out, or -1: an order lasts one decision, and the hands may be busy for longer.
+int g_orderPlaceWaits[MAXPLAYERS + 1] = {-1, ...};
 bool g_orderTubed[MAXPLAYERS + 1];
 bool g_orderSights[MAXPLAYERS + 1];
 bool g_orderJump[MAXPLAYERS + 1];
@@ -99,7 +105,8 @@ void OrdersReset(int client)
     g_orderTapped[client] = INVALID_ENT_REFERENCE;
     g_orderTapDown[client] = false;
     g_orderBefore[client] = INVALID_ENT_REFERENCE;
-    g_orderSwapped[client] = false;
+    g_orderPlaced[client] = -1;
+    g_orderPlaceWaits[client] = -1;
     g_orderTubed[client] = false;
     g_orderSights[client] = false;
     g_orderJump[client] = false;
@@ -160,10 +167,18 @@ bool ReadOrders(JSONObject intent, int client)
         g_orderTaps[client] = 0;
     }
     // An order of the policy can stand for many answers, and it is one change: the next one needs an answer without it.
-    bool swap = intent.HasKey("weapon_switch") && intent.GetBool("weapon_switch");
+    int place = intent.HasKey("weapon_place") ? intent.GetInt("weapon_place") : -1;
     bool tube = intent.HasKey("switch") && intent.GetBool("switch");
-    g_orderSwapped[client] = swap && (g_orderSwapped[client] || OrderSwap(client, false));
-    g_orderTubed[client] = tube && (g_orderTubed[client] || OrderSwap(client, true));
+    if (place >= 0 && place != g_orderPlaced[client])
+    {
+        g_orderPlaceWaits[client] = place;
+    }
+    g_orderPlaced[client] = place;
+    if (g_orderPlaceWaits[client] >= 0 && OrderSwap(client, g_orderPlaceWaits[client]))
+    {
+        g_orderPlaceWaits[client] = -1;
+    }
+    g_orderTubed[client] = tube && (g_orderTubed[client] || OrderSwap(client, ORDER_PLACE_LAUNCHER));
     return true;
 }
 
@@ -193,23 +208,27 @@ int OrderLauncherFind(int client)
     return -1;
 }
 
-// Takes the other gun out: with `launcher` the launcher or the gun before it, else the secondary or the primary.
-// False while the hands are busy, so that the order waits. A launcher that has fired its round is not busy: the game puts
+// Takes out the gun at `place`, or for ORDER_PLACE_LAUNCHER the launcher or the gun before it. The gun list has the primary
+// first, so a player without one has the secondary there.
+// False while the hands are busy, so that the order waits: in a throw, and with a launcher in it. From gun to gun nothing
+// waits: the game changes at once in a reload, which stops and leaves the rounds in the gun as they were.
+// A launcher that has fired its round is not busy: the game puts
 // it away in the next command, 0.7 to 1.7 s before it could fire again.
-bool OrderSwap(int client, bool launcher)
+bool OrderSwap(int client, int place)
 {
+    bool launcher = place == ORDER_PLACE_LAUNCHER;
     int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
     if (g_throwState[client] != THROW_NONE || held <= 0 || !IsValidEntity(held))
     {
         return false;
     }
     bool spent = OrderIsLauncher(held) && MeasureClip(held) == 0 && !InReload(held);
-    if (!spent && !WeaponReady(held))
+    if ((launcher || OrderIsLauncher(held)) && !spent && !WeaponReady(held))
     {
         return false;
     }
     int primary = GetPlayerWeaponSlot(client, ORDER_SLOT_PRIMARY);
-    int to = held == primary ? GetPlayerWeaponSlot(client, ORDER_SLOT_SECONDARY) : primary;
+    int to = place > ORDER_SLOT_SECONDARY ? -1 : place == ORDER_SLOT_PRIMARY && primary > 0 ? primary : GetPlayerWeaponSlot(client, ORDER_SLOT_SECONDARY);
     if (launcher)
     {
         int before = EntRefToEntIndex(g_orderBefore[client]);
@@ -218,7 +237,8 @@ bool OrderSwap(int client, bool launcher)
     }
     if (to <= 0 || to == held)
     {
-        LogToGame("mapgen_puppet order uid=%d switch=%s result=none_held", GetClientUserId(client), launcher ? "launcher" : "gun");
+        LogToGame("mapgen_puppet order uid=%d switch=%s result=%s", GetClientUserId(client), launcher ? "launcher" : "gun",
+            to == held ? "in_hand" : "none_held");
         return true;
     }
     g_orderBefore[client] = EntIndexToEntRef(held);
