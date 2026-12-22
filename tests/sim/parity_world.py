@@ -224,10 +224,11 @@ def level1_env(
     rounds: int = 1,
     field: HullField | None = None,
     opponents: Opponents = "passive",
+    combat: bool = True,
 ) -> Level1Env:
     """A level-1 world of one learner and one opponent on `source`, the learner moved to `start`. The opponent stands
     unless `opponents` says otherwise. `carry` is what one bot's `level0` starts with, and `field` the hull field of
-    `source`, built here unless given."""
+    `source`, built here unless given. Without `combat` no level 0 plays the learner."""
     nav = source.sim
     ids = tuple(a.id for a in nav.areas)
     region = Region(
@@ -242,13 +243,16 @@ def level1_env(
         rounds=rounds,
         episode_seconds=60.0,
         opponents=opponents,
+        combat=combat,
     )
     env = Level1Env(
         sim_map,
         config,
         3,
         explosive_tables=tables,
-        level0=Level0Plug(level0, carry=carry, switches=Level0Switches() if switches is None else switches),
+        level0=Level0Plug(level0, carry=carry, switches=Level0Switches() if switches is None else switches)
+        if combat
+        else None,
         hull_field=field_of(source),
     )
     far = np.asarray(env.batch.state["positions"]).copy()

@@ -1161,7 +1161,7 @@ rows:
     used_by: [level0]
     owner: "#50: signed as a practice rule (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   - id: w30.kill_rate
-    rule: "A shot of a scripted round, or of level 1 with `combat` off, kills by a chance per round. The chance depends on distance, stance and weapon class. There is no hitbox and no health taken by a shot. Level 1 with `combat` on and level 2 always fire bullets."
+    rule: "A shot of a scripted round, or of level 1 with `combat` off, kills by a chance per round. The chance depends on distance, stance and weapon class. There is no hitbox and no health taken by a shot. A shot past the range of the weapon kills nobody. Level 1 with `combat` on and level 2 always fire bullets."
     source: model_choice
     value: "rate = base x stance factors / (1 + (d / half distance)^2). Base rates rifle 0.9, smg 0.8, shotgun 1.2, sniper 0.6. Half distances 1200, 700, 350 and 3000 units. Reaction 0.3 s. All are for calibration to fit."
     implemented_at: [mapgen.sim.settings.EngagementParams, mapgen.sim.jaxmotor.landing_damage]

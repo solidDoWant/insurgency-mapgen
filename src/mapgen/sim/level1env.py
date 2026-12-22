@@ -1423,6 +1423,7 @@ class Level1Env:
             ["rifle"] * len(agents),
             reactions=reactions,
             guns=guns,
+            held_weapons=weapons,
             level0_guns=guns is not None,
             secondaries=secondary_guns(weapons, vests) if config.secondary_gun else None,
             health_noise=config.health_noise,

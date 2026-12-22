@@ -13,18 +13,19 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import grenadeconflicts, guns, jaxbatch, level0env, level0weapons, weapon_timings
+from mapgen.sim import grenadeconflicts, guns, level0env, level0weapons, weapon_timings
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.bullet_damage import HIT_GROUPS
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import JaxBatch, JaxEngagement
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxmotor import hit_model, landing_damage
+from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0env import Level0Config, scripted_policy
 from mapgen.sim.level0hook import scripted_level0
 from mapgen.sim.movement import RUN_SPEED, SPRINT_SPEED
 from tests.sim import parity_world as world
-from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
+from tests.sim.jax_support import ATTACK, DEFEND, wide_corridor_map
 
 GOLDEN = {
     v["name"]: v["expected"]
@@ -66,8 +67,10 @@ def test_the_toz_range_cutoff_matches_the_engine() -> None:
 
 
 def test_a_level_0_round_takes_health_up_to_the_range_and_none_past_it() -> None:
-    assert world.shot_level0("none", 0.0, M4A1_RANGE) > 0
-    assert world.shot_level0("none", 0.0, M4A1_RANGE + 1.0) == 0
+    reach = guns.max_range(world.SHOT_WEAPON)
+    assert reach is not None
+    assert world.shot_level0("none", 0.0, reach) > 0
+    assert world.shot_level0("none", 0.0, reach + 1.0) == 0
 
 
 @pytest.mark.parametrize("through_bodies", [False, True])
@@ -95,14 +98,26 @@ def test_a_bullet_of_levels_1_and_2_takes_health_up_to_the_range_and_none_past_i
     assert lost(3001.0) == 0
 
 
-def _duel_deaths(gun: guns.Gun | None, weapon: str) -> int:
-    """The deaths in 40 rounds of 100 ticks of two riflemen who see each other down the corridor, under the
-    engagement model's kill rate, with the gun row `gun` (none: no gun, the agents are `weapon`)."""
+def _duel_deaths(gun: guns.Gun | None, held: str | None = None, distance: float = 900.0) -> int:
+    """The deaths in 40 rounds of 100 ticks of two riflemen who see each other down a corridor, `distance` units
+    apart, under the engagement model's kill rate, with the gun row `gun` (none: no gun, they hold `held`)."""
     rows = None if gun is None else [gun, gun]
-    engagement = JaxEngagement([weapon] * 2, reactions=[0.1] * 2, rate_scales=[50.0] * 2, guns=rows)
+    engagement = JaxEngagement(
+        ["rifle"] * 2,
+        reactions=[0.1] * 2,
+        rate_scales=[50.0] * 2,
+        guns=rows,
+        held_weapons=None if held is None else [held] * 2,
+    )
     agents = [AgentSpec(ATTACK, ((1,),)), AgentSpec(DEFEND, ((10,),))]
     batch = JaxBatch(
-        corridor_map(), agents, seed=3, rounds=40, time_limit=60.0, hooks=(engagement,), ends_on_arrival=False
+        wide_corridor_map(distance / 9),
+        agents,
+        seed=3,
+        rounds=40,
+        time_limit=60.0,
+        hooks=(engagement,),
+        ends_on_arrival=False,
     )
     for _ in range(100):
         batch.step()
@@ -110,15 +125,39 @@ def _duel_deaths(gun: guns.Gun | None, weapon: str) -> int:
 
 
 def test_the_kill_rate_of_a_gun_reaches_no_further_than_its_range() -> None:
-    assert _duel_deaths(replace(GUN, cutoff=None), "rifle") > 0
+    assert _duel_deaths(replace(GUN, cutoff=None)) > 0
     # The two stand hundreds of units apart, past a range of 50 units.
-    assert _duel_deaths(replace(GUN, cutoff=50.0), "rifle") == 0
+    assert _duel_deaths(replace(GUN, cutoff=50.0)) == 0
 
 
-def test_the_kill_rate_without_guns_uses_the_range_of_the_agents_weapon(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _duel_deaths(None, "rifle") > 0
-    monkeypatch.setattr(jaxbatch, "max_range", lambda weapon: 50.0)
-    assert _duel_deaths(None, "rifle") == 0
+def test_the_kill_rate_without_guns_uses_the_range_of_the_weapon_the_agent_holds() -> None:
+    # The theater gives the toz a range of 1500 units.
+    assert _duel_deaths(None, "weapon_toz", 1490.0) > 0
+    assert _duel_deaths(None, "weapon_toz", 1510.0) == 0
+    assert _duel_deaths(None, "weapon_m4a1", 1510.0) > 0
+
+
+def test_a_level_1_world_without_guns_has_the_range_of_each_agents_weapon() -> None:
+    env = world.level1_env(world.yard(), world.FLOOR_START, combat=False)
+    held = attacker_weapons(2)
+    assert np.asarray(env._engagement._max_range).tolist() == [guns.max_range(w) for w in held]
+
+
+def test_a_level_0_round_past_the_range_is_no_hit_without_the_gun_model() -> None:
+    config = Level0Config(batch=8, episode_seconds=2.0, knob_ranges=NO_ERROR, map_seeds=1, target_health=True)
+
+    def hits(reach: float) -> int:
+        state, obs = level0env.reset(jax.random.key(3), config)
+        state = state._replace(hit_model=state.hit_model._replace(max_ranges=jnp.asarray([reach], jnp.float32)))
+        total = 0
+        for k in range(20):
+            result = level0env.step(state, scripted_policy(obs, jax.random.key(k)))
+            state, obs = result.state, result.observation
+            total += int(np.asarray(result.info.hit).sum())
+        return total
+
+    assert hits(np.inf) > 0
+    assert hits(-1.0) == 0
 
 
 def test_a_level_0_round_past_the_range_of_another_weapon_takes_nothing() -> None:
