@@ -948,3 +948,33 @@ def punch_level1(ticks: int = CLIMB_TICKS, respawn: bool = False) -> float:
         env.batch.state["respawns"] = respawns
         env.step(stay)
     return float(np.asarray(env.batch.state["aim_punch"])[0, 0])
+
+
+def health_reading_level0(health: float) -> float:
+    """What level 0 reads as the learner's own health once its falls have cost it `100 - health`, in health points."""
+    fall_lost = jnp.asarray([[100.0 - health, 0.0]], jnp.float32)
+    return float(np.asarray(level0env._health(fall_lost))[0] * 100.0)
+
+
+def health_reading_level1(health: float) -> float:
+    """What level 1's learner reads as its own health when its health is `health`."""
+    env = level1_env(yard(), FLOOR_START)
+    env.batch.state["health"][0, 0] = health
+    reading = env._health_reading(np.asarray([0]), np.ones((1, 1), np.bool_))
+    return float(np.asarray(reading["health"])[0, 0])
+
+
+def health_reading_level2(health: float) -> float:
+    """What level 2's bot reads as its own health when its health is `health`: its team's observation."""
+    from mapgen.sim.jaxbatch import agent_squared_distances, device_tree  # noqa: PLC0415
+
+    env = level2_env(yard(), FLOOR_START, FLOOR_START)
+    state = dict(env.batch.state)
+    state["health"] = np.asarray(state["health"]).copy()
+    state["health"][0, 0] = health
+    core = {name: leaf[0] for name, leaf in device_tree(state).items()}
+    policies = env.policies
+    team = next(iter(policies.teams))
+    sight = jnp.eye(core["alive"].shape[0], dtype=jnp.bool_)
+    seen = policies.observations(core, sight, 0, team, agent_squared_distances(core["positions"]))
+    return float(np.asarray(seen.health)[0])
