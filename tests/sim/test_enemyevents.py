@@ -4,14 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
+import jax
 import numpy as np
 import pytest
 
 from mapgen.sim.constants import TICK
 from mapgen.sim.enemyevents import DEATH, HIT, RELOAD, SHOT, TRACKER_STREAM, EnemyEvents, notice_chance, roughly
-from mapgen.sim.level1env import LEARNER_TEAM
+from mapgen.sim.level1env import LEARNER_TEAM, Level1Env
 from tests.sim.test_level1_combat import _env
-from tests.sim.test_observation_sources import _bytes, _hide_changes
 
 # It builds the heavy level-1 combat environment, like test_level1_combat.
 pytestmark = pytest.mark.xdist_group("heavy-sim-files")
@@ -176,15 +176,78 @@ def test_the_environment_gives_the_events_in_the_slots_of_the_enemies_it_remembe
     assert known.sum() == known.shape[0]  # one slot of learner 0 per round
 
 
-def test_what_a_player_noticed_does_not_change_when_the_enemys_hidden_health_and_ammo_change() -> None:
-    plain, changed = _env(1), _env(1)
-    for env in (plain, changed):
-        env._events[LEARNER_TEAM].at[:, 0, 0, HIT] = 0
-    # Hide the changes first, then step both: the changed health and ammo go through the event tracker.
-    _hide_changes(changed)
+def _hides_values(env: Level1Env) -> None:
+    """From now on everything outside the tick reads another health, ammunition and kit of the enemies. The tick itself
+    plays with the real ones: a bot that believes its gun empty reloads, and a player may see that."""
+    state, enemies = env.batch.state, np.asarray(env.batch.team) != LEARNER_TEAM
+    # A share of the health, so that a wound still lowers it.
+    shares = {"health": 0.01, "explosive_count": 0.0, "magazines": 0.0, "ammo_estimate": 0.0}
+    real: dict[str, Any] = {}
+
+    def hide() -> None:
+        for key, share in shares.items():
+            real[key] = env.batch.state[key]
+            leaf = np.array(real[key])
+            leaf[:, enemies] = leaf[:, enemies] * share
+            env.batch.state[key] = leaf
+
+    play = env.batch.step
+
+    def step() -> None:
+        env.batch.state.update(real)
+        play()
+        hide()
+
+    assert all(np.asarray(state[key])[:, enemies].any() for key in ("health", "ammo_estimate"))
+    hide()
+    env.batch.step = step  # type: ignore[method-assign]
+
+
+def _differing(one: Any, other: Any) -> dict[str, list[list[int]]]:
+    """Every field in which two observations differ, with the first places where it does."""
+    found = {}
+    for name, a, b in zip(one._fields, one, other, strict=True):
+        assert jax.tree.structure(a) == jax.tree.structure(b), name
+        for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b), strict=True):
+            if np.asarray(x).tobytes() != np.asarray(y).tobytes():
+                found[name] = found.get(name, []) + np.argwhere(np.asarray(x) != np.asarray(y))[:8].tolist()
+    return found
+
+
+def _seen_with_and_without_hidden_changes() -> tuple[Any, Any]:
+    plain, changed = (_env(1, opponents="shooting") for _ in range(2))
+    # Before the first tick no gun has a count yet.
     for env in (plain, changed):
         env.step(None)
-    assert _bytes(changed.observation()) == _bytes(plain.observation())
+        env._events[LEARNER_TEAM].at[:, 0, 0, HIT] = 0
+    _hides_values(changed)
+    for env in (plain, changed):
+        for _ in range(45):
+            env.step(None)
+    return plain.observation(), changed.observation()
+
+
+def test_what_a_player_noticed_does_not_change_when_the_enemys_hidden_health_and_ammo_change() -> None:
+    plain, changed = _seen_with_and_without_hidden_changes()
+    # The players noticed more than the hit that the test set.
+    assert np.asarray(plain.enemy_event_known)[..., [SHOT, RELOAD, DEATH]].any()
+    differing = _differing(changed, plain)
+    assert not differing, "\n".join(f"{name}: {places}" for name, places in differing.items())
+
+
+def test_a_leak_of_the_enemys_health_into_the_events_is_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    notice = Level1Env._notice
+
+    def leaks(self: Level1Env, before: Any) -> Any:
+        died = notice(self, before)
+        events = self._events[LEARNER_TEAM]
+        weak = np.asarray(self.batch.state["health"])[:, events.targets] < 10.0
+        events.at[..., RELOAD] = np.where(weak[:, None, :], int(self.batch.tick), events.at[..., RELOAD])
+        return died
+
+    monkeypatch.setattr(Level1Env, "_notice", leaks)
+    plain, changed = _seen_with_and_without_hidden_changes()
+    assert "enemy_event_known" in _differing(changed, plain)
 
 
 def test_a_seen_shot_is_noticed_by_chance_that_falls_with_range_and_halves_behind_cover() -> None:

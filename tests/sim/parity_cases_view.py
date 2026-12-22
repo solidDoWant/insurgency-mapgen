@@ -1,15 +1,19 @@
-"""What a bot sees with an enemy beside its view. The parity guard compares the levels (see `test_parity_guard.py`)."""
+"""Where a bot sees an enemy and turns to one, and what the dust of an explosion hides. The parity guard compares the
+levels (see `test_parity_guard.py`)."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
+from unittest import mock
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim import level0hook, level1env
 from mapgen.sim.jaxbatch import device_tree
+from mapgen.sim.settings import DEFAULT_KNOBS
 from tests.sim import parity_world as world
 from tests.sim.parity_world import Point
 from tests.sim.test_hull_clip import SPACING
@@ -20,7 +24,7 @@ GOAL: Point = (4 * SPACING, 2 * SPACING, 0.0)
 
 def view_cone(level: str) -> float:
     """How far off the middle of its view a bot sees an enemy, in degrees: at rest, plus 1000 times the same in the
-    tick after its gun fired."""
+    tick after its gun fired, plus 1e6 times the same while it only remembers an enemy."""
     source = world.yard(sees=True)
     env: Any = world.level1_env(source, START) if level == "level1" else world.level2_env(source, START, GOAL)
     batch, now = env.batch, 1000
@@ -34,19 +38,20 @@ def view_cone(level: str) -> float:
         "round_over": jnp.bool_(False),
     }
 
-    def sees(yaw: Any, target: Any) -> Any:
+    def sees(yaw: Any, target: Any, last: Any) -> Any:
         mine = {
             **core,
             "view": core["view"].at[0].set(jnp.stack([yaw, 0.0])),
             "fired_at": core["fired_at"].at[0].set(target),
+            "enemy_tick": core["enemy_tick"].at[0].set(last),
         }
         return batch._sight(mine, jnp.int32(now))[1][0, 1]
 
-    look = jax.jit(jax.vmap(sees))
+    look = jax.jit(jax.vmap(sees, in_axes=(0, None, None)))
     angles = np.arange(0.5, 180.0)
 
-    def widest(target: int) -> float:
-        seen = np.asarray(look(jnp.asarray(angles, jnp.float32), jnp.full(len(angles), target, jnp.int32)))
+    def widest(target: int, last: int = -1) -> float:
+        seen = np.asarray(look(jnp.asarray(angles, jnp.float32), jnp.int32(target), jnp.int32(last)))
         assert seen[0]
         assert not seen[-1]
         return float(np.floor(angles[seen].max()) + 1.0)
@@ -54,12 +59,98 @@ def view_cone(level: str) -> float:
     # The bot shoots at nobody, and then at the enemy, which is player 1.
     rest, attack = widest(-1), widest(1)
     assert attack < rest
-    return rest + 1e3 * attack
+    return rest + 1e3 * attack + 1e6 * widest(-1, now - 1)
+
+
+# The bot stands in the open. The enemy is `NEAR` units before or behind it.
+PLACE: Point = (3.5 * SPACING, 3.5 * SPACING, 0.0)
+NEAR = 80.0
+# A standing bot turns from straight behind into its view well within these ticks.
+TURN_TICKS = 25
+
+
+def scripted_turn(level: str) -> np.ndarray[Any, Any]:
+    """After how many ticks a scripted bot sees an enemy behind it, -1 for never: an enemy it lost there, one that makes
+    no sound, one that fires, one that fires while the bot fights, and one that hits it while it fights."""
+
+    def no_draw(keys: Any, players: int, steps: float) -> np.ndarray[Any, Any]:
+        # Every bot waits the same whole steps for its orders, so that no draw makes the levels differ.
+        return np.zeros((len(keys), players), bool)
+
+    source = world.yard(sees=True)
+    # Level 1 draws the skill of each bot, its turn speed too, and level 2 gives every bot the default.
+    skill = {name: (getattr(DEFAULT_KNOBS, name),) * 2 for name in level1env.KNOB_NAMES}
+    with mock.patch.object(level0hook, "waits_less", no_draw), mock.patch.dict(level1env.KNOB_RANGES, skill):
+        # The scripted bot is level 1's opponent, and at level 2 the bot of the commander.
+        if level == "level1":
+            env: Any = world.level1_env(source, PLACE)
+        else:
+            env = world.level2_env(source, PLACE, GOAL, walks=False)
+    batch, (bot, enemy) = env.batch, (1, 0) if level == "level1" else (0, 1)
+
+    def step(way: np.ndarray[Any, Any], fires: tuple[int, int] | None = None, hits: bool = False) -> bool:
+        """One tick with the enemy at `way` from the bot, and whether the bot then sees it. `fires`: who fired at whom
+        in the tick before, and `hits` whether it hit."""
+        shape = np.shape(batch.state["alive"])
+        places = np.array(batch.state["positions"])
+        places[0, bot] = PLACE
+        places[0, enemy] = np.add(PLACE, [*way, 0.0])
+        fired, reached = np.full(shape, -1, np.int32), np.zeros((*shape, shape[1]), bool)
+        if fires is not None:
+            fired[0, fires[0]], reached[(0, *fires)] = fires[1], hits
+        health = np.full(shape, world.UNKILLABLE, np.float32)
+        values = {"positions": places, "fired_at": fired, "reached": reached, "health": health}
+        for name, value in values.items():
+            batch.state[name] = value
+        batch.step()
+        assert batch.sight is not None
+        moved = np.linalg.norm(np.asarray(batch.state["positions"])[0] - places[0], axis=-1)
+        assert (moved[[bot, enemy]] < NEAR / 2).all(), f"a bot is not where the case put it: {moved}"
+        return bool(np.asarray(batch.sight)[0, bot, enemy])
+
+    def after(way: np.ndarray[Any, Any]) -> float:
+        """How many ticks with the enemy at `way` pass until the bot sees it."""
+        return next((float(k) for k in range(1, TURN_TICKS + 1) if step(way)), -1.0)
+
+    def ahead() -> np.ndarray[Any, Any]:
+        yaw = np.radians(float(np.asarray(batch.state["view"])[0, bot, 0]))
+        return NEAR * np.array([np.cos(yaw), np.sin(yaw)])
+
+    def forget() -> np.ndarray[Any, Any]:
+        """The bot knows of no enemy any more. Returns the place behind it."""
+        for name in ("enemy_tick", "turn_enemy", "turn_until", "own_shot_tick", "view_memory_tick", "view_heard_tick"):
+            if name in batch.state:
+                batch.state[name] = np.full(np.shape(batch.state[name]), -1, np.int32)
+        return -ahead()
+
+    step(np.array([NEAR, 0.0]))
+    front = ahead()
+    assert step(front)
+    lost = after(-front)
+    silent = after(forget())
+    back = forget()
+    step(back, fires=(enemy, bot))
+    shot = after(back)
+    back = forget()
+    step(back, fires=(bot, enemy))
+    step(back, fires=(enemy, bot))
+    fight = after(back)
+    step(back, fires=(enemy, bot), hits=True)
+    return np.array([lost, silent, shot, fight, after(back)])
+
+
+def through_dust(level: str) -> float:
+    """Sight past the dust of a frag that went off 2 s ago, wider than a smoke cloud of that age, for a stock bot: one
+    bit for a pair it lets through, one for a pair it hides."""
+    look = {"level1": world.obscured_level1, "level2": world.obscured_level2}
+    return look[level](world.yard(), "stock_dust")
 
 
 RULES: dict[str, tuple[Callable[[str], float | np.ndarray[Any, Any]], float | None]] = {
     "view_cone": (view_cone, 0.0),
+    "scripted_turn": (scripted_turn, 0.0),
+    "sight_through_dust": (through_dust, 0.0),
 }
-# Only levels 1 and 2 play it (row `sight.enemy_fov` of the ledger).
-NO_LEVEL_0: tuple[str, ...] = ("view_cone",)
+# Only levels 1 and 2 play them (rows `sight.enemy_fov`, `sight.turns` and `w49.explosion_dust` of the ledger).
+NO_LEVEL_0: tuple[str, ...] = ("view_cone", "scripted_turn", "sight_through_dust")
 NO_LEVEL_2: dict[str, str] = {}
