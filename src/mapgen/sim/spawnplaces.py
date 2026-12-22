@@ -24,7 +24,7 @@ from mapgen.sim.map import SimArea, SimMap, SimZone, Vec3
 PLAYER_WIDTH: Final = 32.0
 PLAYER_HEIGHT: Final = 72.0
 # Places that are spread inside an area lie this far apart, and half of it from the area's edge.
-SPREAD: Final = 40.0
+SPREAD: Final = PLAYER_WIDTH + 1.0
 
 
 class Place(NamedTuple):
@@ -51,7 +51,7 @@ def _spread(area: SimArea) -> list[Place]:
     """The places inside an area besides its middle, the nearest to the middle first."""
     xs, ys = [c[0] for c in area.corners], [c[1] for c in area.corners]
     x, y, z = area.center
-    across, along = (int((max(v) - min(v) - SPREAD) / 2 // SPREAD) for v in (xs, ys))
+    across, along = (int((max(v) - min(v) - PLAYER_WIDTH) / 2 // SPREAD) for v in (xs, ys))
     steps = [(i, j) for i in range(-across, across + 1) for j in range(-along, along + 1) if (i, j) != (0, 0)]
     steps.sort(key=lambda s: (s[0] ** 2 + s[1] ** 2, s))
     return [Place(area.id, (x + i * SPREAD, y + j * SPREAD, z)) for i, j in steps]
