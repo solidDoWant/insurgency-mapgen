@@ -124,6 +124,7 @@ from mapgen.sim.explosive_use import (
     TURN_SHOT,
     VIEW_MEMORY,
     blind_strength,
+    body_behind,
     driven_yaw,
     remembered_view_point,
     stand_in_yaw,
@@ -4813,7 +4814,22 @@ class JaxPolicies:
         return {
             f"{_STOCK}shot_time": np.full((rounds, agents), -np.inf, dtype=np.float32),
             f"{_STOCK}shot_target": np.full((rounds, agents), -1, dtype=np.int32),
+            f"{_STOCK}view": np.zeros((rounds, agents), dtype=np.float32),
+            f"{_STOCK}body": np.zeros((rounds, agents), dtype=np.float32),
+            f"{_STOCK}stood": np.full((rounds, agents, 3), np.inf, dtype=np.float32),
         }
+
+    def _stock_bodies(self, core: State, own: State, sight: Any) -> State:
+        """The way every agent looks and the way its body faces, radians, under their `own` names. An agent with no view
+        of its own looks at the nearest enemy it sees, else the way it last moved."""
+        at, last = core["positions"], own[f"{_STOCK}stood"]
+        first = jnp.isinf(last[:, 0])
+        came = jnp.where(first[:, None], at, last)
+        view = driven_yaw(jnp, core.get("view"), stand_in_yaw(jnp, own[f"{_STOCK}view"], came, at, sight))
+        # On its first tick an agent's body faces the way it looks.
+        speed = jnp.where(first, jnp.inf, jnp.linalg.norm((at - came)[:, :2], axis=1) / TICK)
+        body = body_behind(jnp, own[f"{_STOCK}body"], view, speed)
+        return {f"{_STOCK}view": view, f"{_STOCK}body": body, f"{_STOCK}stood": at}
 
     def _stock_shots(self, core: State, own: State, tick: Any) -> State:
         """Every agent's last shot after the engagement's shots of the last tick, under their `own` names."""
@@ -4851,6 +4867,7 @@ class JaxPolicies:
                 STANCES.index("prone"),
                 core.get("crouched", False) | self._low[core["area_index"]],
             ).astype(jnp.int32),
+            agent_body=own[f"{_STOCK}body"],
             lit_time=core.get("light_noticed_tick", never)[players] * jnp.float32(TICK),
             lit_user=core.get("light_noticed_user", never)[players],
             flashed=core["flashed_until"][players] > tick if "flashed_until" in core else None,
@@ -5307,10 +5324,12 @@ class JaxPolicies:
         # Fire is perceived every tick, not only at a decision step, so a burst between two decisions counts.
         fire = self._perceive_fire(batch, core, own, sight=sight, key=key, tick=tick) if self.fire_perception else {}
         mates = self._watch_mates(batch, core, own, tick=tick) if self._mates_under_fire else {}
-        shots = self._stock_shots(core, own, tick) if self._stock_teams else {}
+        stock = (
+            {**self._stock_shots(core, own, tick), **self._stock_bodies(core, own, sight)} if self._stock_teams else {}
+        )
         # The sight is for this tick alone: kept, it would change the shape of the state after the first tick.
         hits = {name: value for name, value in mates.items() if name != "sight"}
-        own = {**own, **fire, **hits, **shots}
+        own = {**own, **fire, **hits, **stock}
         if self._lights:
             core = {**core, **self._shine(batch, core, own, sight=sight, tick=tick)}
         area_fire = self._summarise_fire(batch, core, own, tick=tick) if self.recent_fire else {}
@@ -5410,7 +5429,7 @@ class JaxPolicies:
             # Where each agent last heard fire, for the view of the explosives hook.
             heard_point, heard_tick = self._heard_points(new_core, {**new_own, **fire})
             new_core = {**new_core, "view_heard_point": heard_point, "view_heard_tick": heard_tick}
-        return {**new_core, **self._look(fire)}, {**new_own, **fire, **kept, **area_fire, **shots}
+        return {**new_core, **self._look(fire)}, {**new_own, **fire, **kept, **area_fire, **stock}
 
     @staticmethod
     def _look(fire: State) -> State:

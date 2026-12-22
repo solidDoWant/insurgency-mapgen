@@ -734,6 +734,8 @@ class StockFacts(NamedTuple):
     sees_teammate: Any  # P x P: the player (row) sees the teammate
     agent_light: Any  # A: the light of the nav area each agent is in, as the nav file gives it, 0 to 1
     agent_stance: Any  # A: the stance each agent is hit in, an index into `STANCES`
+    agent_body: Any  # A: the yaw each agent's body faces, radians (`mapgen.sim.explosive_use.body_behind`);
+    # NaN: it faces who aims at it
     lit_time: Any  # P: when the player last noticed an enemy's weapon light or laser, below 0 before the first
     lit_user: Any  # P: the agent whose light that was, or -1
     kit_class: Any  # P: the class of the player's kit (`mapgen.sim.live_classes.names`), -1 without drawn kits

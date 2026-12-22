@@ -294,6 +294,21 @@ def stand_in_yaw(xp: Any, yaw: Any, last: Any, positions: Any, sight: Any) -> An
     return xp.where(sight.any(axis=1), xp.arctan2(to_enemy[:, 1], to_enemy[:, 0]), yaw)
 
 
+# The body of a player that stands still keeps its direction until the view is this many degrees away, and is then
+# dragged along (measured: 45 behind a turned view, up to 45 on bots that stood or crouched still). A player that moves
+# faster than the second value, in units a second, has its body where it looks (1 to 4 degrees apart).
+BODY_BEHIND: Final = 45.0
+BODY_FOLLOWS: Final = 5.0
+
+
+def body_behind(xp: Any, body: Any, view: Any, speed: Any) -> Any:
+    """The way each agent's body faces now (radians): `body` is where it faced before, `view` the way the agent looks
+    and `speed` its speed over the ground."""
+    apart = (body - view + xp.pi) % (2.0 * xp.pi) - xp.pi
+    most = xp.radians(BODY_BEHIND)
+    return view + xp.where(speed > BODY_FOLLOWS, 0.0, xp.clip(apart, -most, most))
+
+
 def driven_yaw(xp: Any, view: Any, stand_in: Any) -> Any:
     """The yaw (radians, A) each agent looks along: the view its motor turns (`view`, A x 2 in degrees, NaN for an
     agent no motor drives), else `stand_in` (A). `view` is None in a world without a motor."""

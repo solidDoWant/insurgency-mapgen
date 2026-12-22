@@ -98,6 +98,9 @@ def _start_as_in_the_game(env: Level2Env, engagement: int) -> None:
     team[level] = np.full_like(np.asarray(team[level]), AROUSAL)
     guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
     guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
+    # The target turned to the bot and stood: its body stayed 45 degrees to the left of its view.
+    batch = env.batch
+    batch.hook_state[0]["stock.body"] = np.asarray(batch.hook_state[0]["stock.view"]) + np.radians(45.0)
 
 
 @pytest.mark.parametrize("light", ["bright", "dark"])
@@ -109,7 +112,14 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     golden = rows[f"stock_fire.{light}.{distance}.hits_per_shot"]
     _bots_of_the_game_runs(monkeypatch)
     config = Level2Config(
-        stage=LEVEL2_STAGES[1], attackers=1, defenders=1, rounds=ROUNDS, stock_defenders=True, time_limit=60.0
+        stage=LEVEL2_STAGES[1],
+        attackers=1,
+        defenders=1,
+        rounds=ROUNDS,
+        stock_defenders=True,
+        time_limit=60.0,
+        # The game's bots fired with their sights up.
+        sights=True,
     )
     env = Level2Env(_line(float(distance), float(light == "bright")), config, 5)
     batch = env.batch

@@ -232,10 +232,10 @@ _CROUCH = STANCES.index("crouch")
 POSTURES: Final = ((300.0, (1.0 / 20.0, 12.0 / 20.0, 7.0 / 20.0)), (1000.0, (1.0 / 17.0, 13.0 / 17.0, 3.0 / 17.0)))
 POSTURE_AGAIN: Final = 0.41
 STANDS_FROM: Final = 75.0
-# The bone the game's bots aim at: how far it is to the target's left of its feet and how far above them, standing,
-# crouched and prone (`bullet_hits.STANCES`), measured on a player with a rifle who faces the shooter. Nobody measured
-# the side of a prone player's.
-BONE: Final = ((8.0, 46.6), (18.0, 21.6), (0.0, 6.4))
+# The bone the game's bots aim at: how far it is to the left of the target's feet, behind them and above them, as its
+# body faces, standing, crouched and prone (`bullet_hits.STANCES`). Measured on a player with a rifle whose body and
+# eyes faced the same way. Nobody measured the side and the depth of a prone player's.
+BONE: Final = ((4.0, 8.7, 46.5), (13.1, 11.7, 21.6), (0.0, 0.0, 6.4))
 # The height of the middle of the target's hull in the same stances: the aim error points from there to the bone.
 HULL_MIDDLE: Final = (36.0, 18.0, 12.0)
 # The part of the vertical distance that counts for that direction.
@@ -842,6 +842,7 @@ def no_facts(obs: TeamObservations) -> StockFacts:
         sees_teammate=jnp.zeros((players, players), jnp.bool_),
         agent_light=jnp.ones(agents, jnp.float32),
         agent_stance=jnp.zeros(agents, jnp.int32),
+        agent_body=jnp.full(agents, jnp.nan, jnp.float32),
         lit_time=jnp.full(players, -1.0, jnp.float32),
         lit_user=jnp.full(players, -1, jnp.int32),
         kit_class=jnp.full(players, -1, jnp.int32),
@@ -933,15 +934,20 @@ def _group_middles() -> tuple[float, ...]:
     )
 
 
-def aim_error(distance: Any, stance: Any, off: Any) -> Any:
+def aim_error(distance: Any, stance: Any, off: Any, turn: Any = 0.0) -> Any:
     """The degrees (yaw and pitch) between the middle of the hit group in a bot's orders and where it points, at a
-    target `distance` away in `stance` with an aim that is `off` units off."""
-    side, up = jnp.moveaxis(jnp.asarray(BONE, jnp.float32)[stance], -1, 0)
+    target `distance` away in `stance` with an aim that is `off` units off. `turn` (radians) is how far the target's
+    body is turned to its left from facing the shooter."""
+    left, behind, up = jnp.moveaxis(jnp.asarray(BONE, jnp.float32)[stance], -1, 0)
     rise = HULL_UP * (up - jnp.asarray(HULL_MIDDLE, jnp.float32)[stance])
-    long = jnp.sqrt(side**2 + rise**2)
-    # The target faces the shooter, so its left is on the shooter's right, where the yaw is negative.
-    x, y = -(side + off * side / long), up + off * rise / long - jnp.asarray(_group_middles(), jnp.float32)[stance]
-    return jnp.degrees(jnp.arctan(jnp.stack([x, y], axis=-1) / jnp.maximum(distance, 1.0)[..., None]))
+    side = left * jnp.cos(turn) - behind * jnp.sin(turn)
+    deep = behind * jnp.cos(turn) + left * jnp.sin(turn)
+    # The error lies across the line of fire, all of it: in the game it was up to 51 units there.
+    more = off / jnp.sqrt(side**2 + rise**2)
+    # The left of a target that faces the shooter is on the shooter's right, where the yaw is negative.
+    x, y = -side * (1.0 + more), up + rise * more - jnp.asarray(_group_middles(), jnp.float32)[stance]
+    away = jnp.maximum(distance + deep, 1.0)
+    return jnp.degrees(jnp.arctan(jnp.stack([x, y], axis=-1) / away[..., None]))
 
 
 def drawn_posture(distance: Any, draw: Any) -> Any:
@@ -989,6 +995,7 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     line: Any,
     light: Any,
     stance: Any,
+    body: Any,
     seen_for: Any,
     draws: Any,
 ) -> tuple[Any, Any, _Aim]:
@@ -1026,7 +1033,9 @@ def _shoot(  # noqa: PLR0917 - the pieces of one call
     drift = jnp.where(renews, (wanted - off) / settings.tracking, state.drift)
     renew_at = jnp.where(renews, now + settings.tracking * _between(HEAD_RENEWS, draws[:, 2]), state.renew_at)
     aim = _Aim(target.astype(jnp.int32), since, steady, burst, burst_end, still, off, drift, renew_at, bearing, posture)
-    return fires, aim_error(distance, stance, off), aim
+    # `line` leads to the target, and a body that faces the shooter points back along it.
+    turn = jnp.where(jnp.isnan(body), 0.0, body - jnp.arctan2(-line[:, 1], -line[:, 0]))
+    return fires, aim_error(distance, stance, off, turn), aim
 
 
 class _Rocket(NamedTuple):
@@ -1605,6 +1614,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         obs.positions[nearest] - obs.positions[obs.players],
         facts.agent_light[nearest],
         facts.agent_stance[nearest],
+        facts.agent_body[nearest],
         know.seen_for[who],
         jnp.concatenate([draws[:, 7:9], jax.random.uniform(jax.random.fold_in(key, 2), (count, 2))], axis=1),
     )
@@ -1700,7 +1710,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         drawn=drawn,
         arousal=arousal,
         aroused_at=aroused_at,
-        fired_at=jnp.where(fires, now, state.fired_at),
+        fired_at=jnp.where(fires | suppresses, now, state.fired_at),
         look_after=look_after,
         health=facts.health,
         was_alive=obs.alive,

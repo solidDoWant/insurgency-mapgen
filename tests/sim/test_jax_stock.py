@@ -17,7 +17,7 @@ from mapgen.build.bot_settings import BOT_SETTINGS
 from mapgen.model.nav import HidingSpotFlag
 from mapgen.sim import bullet_hits, jaxstock, ledger, level0recoil, live_classes, stepperception
 from mapgen.sim.agentspec import AgentSpec
-from mapgen.sim.explosive_use import FRAG, LAUNCHER, SMOKE
+from mapgen.sim.explosive_use import FRAG, LAUNCHER, SMOKE, body_behind
 from mapgen.sim.fireperception import BOT_SUPPRESSES
 from mapgen.sim.jaxbatch import (
     TICK,
@@ -195,6 +195,7 @@ class _Bots:
             sees_teammate=jnp.full((3, 3), mates) & ~jnp.eye(3, dtype=bool),
             agent_light=jnp.full(4, light),
             agent_stance=jnp.zeros(4, jnp.int32),
+            agent_body=jnp.full(4, jnp.nan, jnp.float32),
             lit_time=jnp.asarray([time if p in lit_by else -1.0 for p in range(3)], jnp.float32),
             lit_user=jnp.asarray([ATTACKER if p in lit_by else -1 for p in range(3)], jnp.int32),
             flashed=jnp.asarray([p in flashed for p in range(3)]),
@@ -1008,18 +1009,36 @@ def test_a_moving_head_keeps_the_aim_off_until_it_was_still_for_a_second() -> No
 
 
 def test_the_aim_error_points_from_the_middle_of_the_hull_past_the_bone() -> None:
-    def point(stance: int, off: float) -> np.ndarray[Any, Any]:
-        """Where the bot points, units to the target's left and above the feet of a target 1,000 units away."""
-        degrees = np.asarray(aim_error(jnp.float32(1000.0), jnp.int32(stance), jnp.float32(off)))
+    def point(stance: int, off: float, turn: float = 0.0) -> np.ndarray[Any, Any]:
+        """Where the bot points, units to the target's left and above its feet, for a target far away."""
+        far, turned = 1e5, jnp.float32(np.radians(turn))
+        degrees = np.asarray(aim_error(jnp.float32(far), jnp.int32(stance), jnp.float32(off), turned), np.float64)
         middle = bullet_hits.committed_map().middle(bullet_hits.STANCES[stance], "stomach")
         # The bullets turn the shooter's left into the side of a target that faces them with the same sign.
         sign = bullet_hits.seen_view(0.0, np)[1]
-        return 1000.0 * np.tan(np.radians(degrees)) * np.array([sign, 1.0]) + np.array([0.0, middle])
+        return far * np.tan(np.radians(degrees)) * np.array([sign, 1.0]) + np.array([0.0, middle])
 
-    assert point(0, 0.0) == pytest.approx([8.0, 46.6], abs=0.01)
-    assert point(1, 0.0) == pytest.approx([18.0, 21.6], abs=0.01)
-    # A bone 8 units to the side and 10.6 above the middle, of which half counts: mostly to the side.
-    assert point(0, 30.0) == pytest.approx([8.0 + 30.0 * 8.0 / 9.596, 46.6 + 30.0 * 5.3 / 9.596], abs=0.01)
+    assert point(0, 0.0) == pytest.approx([4.0, 46.5], abs=0.05)
+    assert point(1, 0.0) == pytest.approx([13.1, 21.6], abs=0.05)
+    # A bone 4 units to the side and 10.5 above the middle, of which half counts. All 30 units are across the line.
+    long = np.hypot(4.0, 5.25)
+    assert point(0, 30.0) == pytest.approx([4.0 + 30.0 * 4.0 / long, 46.5 + 30.0 * 5.25 / long], abs=0.1)
+    # In the game's tries the largest error was 22 units to the target's right and 46 up, with its body turned.
+    assert np.hypot(*(point(0, 50.0, 45.0) - point(0, 0.0, 45.0))) == pytest.approx(50.0, abs=0.1)
+    # The bone hangs on the body: measured 8.3 to the left and 2.5 to the right with the body turned 45 degrees.
+    assert point(0, 0.0, -45.0)[0] == pytest.approx(8.3, abs=1.0)
+    assert point(0, 0.0, 45.0)[0] == pytest.approx(-2.5, abs=1.0)
+
+
+def test_the_body_of_a_standing_target_stays_behind_its_view_and_a_moving_one_turns_with_it() -> None:
+    def body(before: float, view: float, speed: float) -> float:
+        return float(np.degrees(body_behind(np, np.radians(before), np.radians(view), speed)))
+
+    assert body(0.0, 30.0, 0.0) == pytest.approx(0.0)
+    assert body(0.0, 90.0, 0.0) == pytest.approx(45.0)
+    assert body(0.0, -90.0, 0.0) == pytest.approx(-45.0)
+    assert body(170.0, -170.0, 0.0) % 360.0 == pytest.approx(170.0)
+    assert body(0.0, 90.0, 100.0) == pytest.approx(90.0)
 
 
 def test_the_time_in_sight_adds_up_over_two_sights_and_starts_again_after_the_bot_forgot() -> None:
