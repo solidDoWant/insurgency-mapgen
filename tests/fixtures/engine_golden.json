@@ -6590,6 +6590,26 @@
       "note": "Degrees a second (nb_head_aim_steady_max_rate) above which the head of a bot is not still, and the draw that scales the seconds between two corrections of its speed (bot_aim_aimtracking_base)."
     },
     {
+      "name": "stock_bot.look_ahead",
+      "expected": {
+        "priority": 0,
+        "units_ahead": 240.0,
+        "nearest": 48.0,
+        "seconds_between": 0.25,
+        "follows_slopes": true
+      },
+      "source": "server_library",
+      "offsets": [
+        "0x6e2e12",
+        "0x74d6b0",
+        "0x92da08",
+        "0x927e18",
+        "0x913a8c",
+        "0x97645b"
+      ],
+      "note": "CINSPathFollower::Update, on the ground, calls CINSBotLocomotion::FaceTowards with the point that far ahead on the path (default of ins_bot_pathfollower_aimahead), raised by the height of the bot's eye over its feet. FaceTowards calls PlayerBody::AimHeadTowards with priority 0 for 1 s. Nearer than 48 units, the point is one 32 units along the bot's own view at its own height."
+    },
+    {
       "name": "stock_bot.reload.rounds",
       "expected": 1,
       "source": "server_library",

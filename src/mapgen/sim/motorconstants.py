@@ -11,6 +11,6 @@ STRAFE_SPEED_FACTOR = 0.5
 FIRE_CONE = 5.0
 # Positions of the aim target a bot remembers for its tracking lag, one for each step.
 TRACK_HISTORY = 64
-# A bot nearer than this (units) to the point it walks to keeps its view: the direction to a point under its feet
-# says nothing about its way.
-LOOK_AHEAD_MIN = 8.0
+# A walking bot nearer than this (units) to the point it walks to keeps the direction of its view and levels it, as the
+# game's path follower does (`stock_bot.look_ahead` in `tests/fixtures/engine_golden.json`).
+LOOK_AHEAD_MIN = 48.0
