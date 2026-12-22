@@ -75,12 +75,17 @@ def _reference_hits(
     return np.concatenate(cells), np.concatenate(owners), np.concatenate(heights)
 
 
-def _sorted(
-    hits: tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.float64]],
-) -> list[tuple[int, int, float]]:
-    rays, faces, heights = hits
-    # Heights to a millionth of a unit, the precision the field keeps whatever the device.
-    return sorted(zip(rays.tolist(), faces.tolist(), np.round(heights, 6).tolist(), strict=True))
+def _assert_same_hits(
+    device: tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.float64]],
+    reference: tuple[npt.NDArray[np.int64], npt.NDArray[np.int64], npt.NDArray[np.float64]],
+) -> None:
+    """The same rays meet the same faces, and each height is the reference's to a millionth of a unit, the precision
+    the field keeps whatever the device. A height half way between two millionths may go either way."""
+    orders = [np.lexsort((hits[1], hits[0])) for hits in (device, reference)]
+    for ours, theirs in zip(device[:2], reference[:2], strict=True):
+        np.testing.assert_array_equal(np.asarray(ours)[orders[0]], theirs[orders[1]])
+    heights = np.asarray(device[2])[orders[0]]
+    np.testing.assert_allclose(heights, reference[2][orders[1]], rtol=0.0, atol=0.5e-6 + 1e-10)
 
 
 coordinate = st.floats(-300, 300, allow_nan=False).map(lambda v: round(v, 1))
@@ -93,6 +98,7 @@ coordinate = st.floats(-300, 300, allow_nan=False).map(lambda v: round(v, 1))
     ),
     cell=st.sampled_from([8.0, 4.0, 16.0]),
 )
+@example(corners=[(0.0, 0.0, 7.2), (0.0, 256.0, 0.0), (1.0, 256.0, 0.0)], cell=8.0)
 def test_the_device_hits_equal_the_reference_hits(corners: list[tuple[float, float, float]], cell: float) -> None:
     tri = np.asarray(corners, np.float64).reshape(-1, 3, 3)
     normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
@@ -102,7 +108,7 @@ def test_the_device_hits_equal_the_reference_hits(corners: list[tuple[float, flo
     nx, ny = int(np.ceil(410.5 / cell)) + 1, int(np.ceil(340.5 / cell)) + 1
     device = hullfield._vertical_hits(tri, box, cell, nx, ny, flat=flat)
     reference = _reference_hits(tri, box, cell, nx, ny, flat=flat)
-    assert _sorted(device[:3]) == _sorted(reference)
+    _assert_same_hits(device[:3], reference)
 
 
 def test_flat_and_thin_faces_give_the_same_hits_on_the_device() -> None:
@@ -121,7 +127,7 @@ def test_flat_and_thin_faces_give_the_same_hits_on_the_device() -> None:
     device = hullfield._vertical_hits(tri, box, 8.0, 53, 44, flat=flat)
     reference = _reference_hits(tri, box, 8.0, 53, 44, flat=flat)
     assert len(device[0]) > 1000
-    assert _sorted(device[:3]) == _sorted(reference)
+    _assert_same_hits(device[:3], reference)
 
 
 def _reference_fill(

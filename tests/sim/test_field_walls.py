@@ -125,8 +125,8 @@ def test_the_floor_under_two_solids_that_end_at_one_height_is_kept(clip: int) ->
 
 def test_the_floor_under_a_thin_plate_with_a_slanted_underside_is_kept() -> None:
     # A lamp on a ceiling: its flat top is a triangle thinner than a cell, which counts as a cell wide, and a wide one,
-    # so a line near the edge they share meets both. The ceiling goes on past the height window with no side to enter
-    # it by, as the export leaves out sky.
+    # so a line near the edge they share meets both. Of the ceiling only the underside is there, as the export leaves
+    # out the sides of a brush that show sky.
     ceiling = _with([(-200.0, -200.0, 200.0, 200.0, 200.0, 400.0)])
     steep = 0.45
     top = [[0.0, 0.0, 180.0], [30.0, 0.0, 180.0], [30.0, 6.0, 180.0], [0.0, 30.0, 180.0]]
@@ -134,9 +134,9 @@ def test_the_floor_under_a_thin_plate_with_a_slanted_underside_is_kept() -> None
     plate = [[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6]]
     sides = [[a, a + 4, b + 4] for a, b in ((0, 1), (1, 2), (2, 3), (3, 0))]
     sides += [[a, b + 4, b] for a, b in ((0, 1), (1, 2), (2, 3), (3, 0))]
-    level = np.ptp(ceiling.vertices[ceiling.faces][:, :, 2], axis=1) == 0.0
-    ground = ceiling.vertices[ceiling.faces][:, :, 2].max(axis=1) <= 0.0
-    faces = np.concatenate([ceiling.faces[level | ground], np.array(plate + sides) + len(ceiling.vertices)])
+    heights = ceiling.vertices[ceiling.faces][:, :, 2]
+    under_ceiling, ground = (heights == 200.0).all(axis=1), heights.max(axis=1) <= 0.0
+    faces = np.concatenate([ceiling.faces[under_ceiling | ground], np.array(plate + sides) + len(ceiling.vertices)])
     mesh = CollisionMesh(np.concatenate([ceiling.vertices, np.array(top + under)]), faces)
     field = build_field(mesh, BOX, SPAN)
     assert np.isclose(field.floors, 0.0).any(axis=-1).all()
