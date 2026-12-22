@@ -203,6 +203,23 @@ def sees(  # noqa: PLR0917
     return result
 
 
+# The view cone of the game's bots, whole angles in degrees: in an attack and at rest (`bot_vis_fov_attack_base` and
+# `bot_vis_fov_idle_base`, `tests/fixtures/perception_reads.json`). The game narrows it for easy bots and widens it for
+# hard and impossible ones. It has no factor for the fourth difficulty, normal, which our servers set.
+ATTACK_CONE: Final = 90.0
+IDLE_CONE: Final = 150.0
+
+
+def in_cone(yaw: Any, cone: Any, eyes: Any) -> jax.Array:
+    """A x A: whether the row looks toward the column's eye: within half of its `cone` (A, degrees) to each side of its
+    `yaw` (A, degrees), at any height. A bot without a view (a NaN yaw) looks to all sides."""
+    gap = eyes[None, :, :2] - eyes[:, None, :2]
+    turned = jnp.radians(yaw)
+    ahead = gap[..., 0] * jnp.cos(turned)[:, None] + gap[..., 1] * jnp.sin(turned)[:, None]
+    edge = jnp.linalg.norm(gap, axis=-1) * jnp.cos(jnp.radians(cone) / 2)[:, None]
+    return (ahead >= edge) | ~jnp.isfinite(yaw)[:, None]
+
+
 def pair_sight(  # noqa: PLR0917
     table: tuple[Any, Any] | None,
     grid: tuple[Any, ...] | None,
@@ -213,11 +230,13 @@ def pair_sight(  # noqa: PLR0917
     *,
     feet: Any = None,
     tick: Any = 0,
+    views: tuple[Any, Any] | None = None,
 ) -> jax.Array:
     """A x A: `sees` for every ordered pair of bots (row sees column), from each bot's area (`areas`, A), the
     point it stands on (`points`, A x 3) and its eye (`eyes`, A x 3). `grid` is the world's
     sight field, and `table` the coarse step's (`sight`, `bounds`), read only without one. With `obscurants`, only the
-    pairs they let through at `tick`, for bots standing at `feet` (A x 3, `points` when None) on `points`."""
+    pairs they let through at `tick`, for bots standing at `feet` (A x 3, `points` when None) on `points`. With
+    `views` (each bot's yaw and cone, A and A), only the pairs `in_cone`."""
     count = areas.shape[0]
     result: jax.Array
     if grid is not None:
@@ -231,12 +250,16 @@ def pair_sight(  # noqa: PLR0917
         )(areas)
     if obscurants is not None:
         result = result & clear_of(points if feet is None else feet, points, tick, obscurants)
+    if views is not None:
+        result = result & in_cone(*views, eyes)
     return result
 
 
 __all__ = [
+    "ATTACK_CONE",
     "DETECT_SEED",
     "FOG_SEED",
+    "IDLE_CONE",
     "Fire",
     "Flash",
     "Fog",
@@ -247,6 +270,7 @@ __all__ = [
     "eye_line_clear",
     "flash_passes",
     "grid_seen",
+    "in_cone",
     "pair_sight",
     "region_table",
     "require_walls",

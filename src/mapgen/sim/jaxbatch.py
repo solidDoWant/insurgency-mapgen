@@ -166,7 +166,19 @@ from mapgen.sim.settings import (
     PositionNoise,
     TrainingWaves,
 )
-from mapgen.sim.sight import Fire, Flash, Fog, Obscurants, Smoke, eye_line_clear, grid_seen, pair_sight, smoke_hides
+from mapgen.sim.sight import (
+    ATTACK_CONE,
+    IDLE_CONE,
+    Fire,
+    Flash,
+    Fog,
+    Obscurants,
+    Smoke,
+    eye_line_clear,
+    grid_seen,
+    pair_sight,
+    smoke_hides,
+)
 from mapgen.sim.sightfield import CELL as SIGHT_CELL
 from mapgen.sim.sightfield import RISE, grid_of
 
@@ -836,6 +848,9 @@ class JaxBatch:
             # Published by the engagement model: row s, column j is true when a round of agent s reached agent j
             # this tick.
             "reached": np.zeros((rounds, count, count), dtype=bool),
+            # The tick each agent last saw an enemy at in this life, or -1, and the view cone that gives it, in degrees.
+            "enemy_tick": np.full((rounds, count), -1, dtype=np.int32),
+            "view_cone": np.full((rounds, count), IDLE_CONE, dtype=np.float32),
             **({"sight": np.zeros((rounds, count, count), dtype=bool)} if pair_sight else {}),
         }
         self.hook_state: list[State] = [h.setup(self) if isinstance(h, JaxHook) else {} for h in self.hooks]
@@ -1241,6 +1256,7 @@ class JaxBatch:
             self._obscurants(s, tick),
             feet=feet,
             tick=tick,
+            views=(s["view"][:, 0], s["view_cone"]) if "view" in s else None,
         )
         return seen & living & ~s["round_over"]
 
@@ -1324,7 +1340,12 @@ class JaxBatch:
         return np.asarray(self._floor_lines(eyes, jnp.asarray(points, jnp.float32)))
 
     def _sight(self, s: State, tick: Any) -> tuple[State, Any]:
+        # A bot is in an attack while it remembers an enemy it saw, and its cone is narrower then.
+        attacks = (s["enemy_tick"] >= 0) & (tick - s["enemy_tick"] <= round(VIEW_MEMORY / TICK))
+        s = {**s, "view_cone": jnp.where(attacks, jnp.float32(ATTACK_CONE), jnp.float32(IDLE_CONE))}
         sight = self._lines_of_sight(s, tick) & self._enemies
+        enemy_tick = jnp.where(sight.any(axis=1), tick, s["enemy_tick"])
+        s["enemy_tick"] = jnp.where(s["alive"], enemy_tick, -1).astype(jnp.int32)
         new = sight.any(axis=1) & (s["seen_tick"] < 0)
         seen_tick = jnp.where(new, tick, s["seen_tick"])
         seen_enemy = jnp.where(new, jnp.argmax(sight, axis=1).astype(jnp.int32), s["seen_enemy"])

@@ -9,6 +9,7 @@ tests/sim/test_blast_suppression.py::test_an_armoured_and_an_unarmoured_agent_ta
 tests/sim/test_engine_rule_checks.py::test_a_bot_spawns_with_the_engines_100_health_and_does_not_heal_by_itself: "static read of `CINSPlayer::SharedSpawn`: 100"
 tests/sim/test_engine_rule_checks.py::test_a_player_blocks_a_player_of_the_other_team_and_not_a_teammate: "static read of `CINSPlayer::ShouldCollide` and `CINSPlayer::PlayerSolidMask`"
 tests/sim/test_engine_rule_checks.py::test_the_view_stops_89_degrees_up_and_down_and_the_yaw_wraps: "static read of the default of `cl_pitchup` and `cl_pitchdown`: 89"
+tests/sim/test_fire_perception.py::test_a_gunshot_is_heard_as_far_as_the_client_plays_it: "static read of `SND_GetGain` in the client's engine library, with its default settings"
 tests/sim/test_grenade_impact.py::test_a_molotov_thrown_at_a_wall_goes_off_where_it_hits: "the theater fuse of the molotov: 0"
 tests/sim/test_grenade_reaction.py::test_a_target_leaves_a_grenade_after_the_reaction_time_of_people: "the median reaction of people in 752 recorded rounds: 1.02 s"
 tests/sim/test_hullfall.py::test_a_250_unit_drop_takes_the_engines_damage_from_the_learners_health: "static read: damage from a landing speed of 560, death at 720"
