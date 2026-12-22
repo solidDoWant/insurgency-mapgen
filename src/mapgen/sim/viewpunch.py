@@ -10,9 +10,12 @@ learner sees its view thrown up, as a person does, and has to know that it comes
 * A bullet (`CINSPlayer::TraceAttack`) SETS the pitch of the punch from the damage of the bullet after the hit group's
   and the armour's factors: more for the head than for the chest or the stomach, nothing for an arm or a leg.
 * A blast (`CINSPlayer::OnDamagedByExplosion`) sets it from the damage of the blast.
-* A landing (`CINSGameMovement::DoFallEffects`) ADDS to the punch, up and to a random side. The keys are
-  `player_settings/stamina/land_viewpunch_*` of the theater. The simulator has no jump, so the steeper rule of a landing
-  after a jump is not here.
+* A landing first ADDS to the punch, up and to a random side, more the faster it is and more after a jump
+  (`CINSGameMovement::DoFallEffects`, with the keys `player_settings/stamina/land_viewpunch_*` of the theater). Then
+  `CGameMovement::CheckFalling` SETS the pitch to `LAND_DIP` down, so most landings throw the view down. It skips this
+  when the fall speed is at most `LAND_DIP_SPEED`. A landing that costs health has the safe speed taken off its fall
+  speed before (`CINSRules::FlPlayerFallDamage`), so one just above the safe speed throws the view up. Measured at 275,
+  282 and 562.5 units a second.
 * The punch decays (`CGameMovement::DecayViewPunchAngle`) by `view_punch_decay` per second, exponentially.
 
 A head hit also rolls the view. No model input has a roll, so it is left out.
@@ -26,6 +29,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim import theater_values
+from mapgen.sim.hullfield import SAFE_FALL_SPEED
 
 # The convar `view_punch_decay`: the punch falls by exp(-DECAY * seconds).
 DECAY: Final = 11.0
@@ -36,7 +40,7 @@ BLAST_PITCH: Final = 0.2
 BLAST_PITCH_MOST: Final = 4.0
 # From this landing speed on (units a second) a landing without a jump moves the view more the faster it is.
 LAND_FALL_SPEED: Final = 350.0
-# The random sideways part of a landing, as a share of its pitch.
+# The random sideways part of a landing, as a share of the pitch of `DoFallEffects`.
 LAND_YAW_SHARE: Final = 0.25
 _VALUES: Final = theater_values.load()
 
@@ -48,10 +52,15 @@ def _landing_key(key: str) -> float:
     return float(value)
 
 
-# A landing slower than the least speed does not move the view.
+# `CheckFalling`: a landing faster than this sets the pitch to the larger of the two, the second per unit of its speed.
+LAND_DIP_SPEED: Final = 16.0
+LAND_DIP: Final = 0.75
+LAND_DIP_PER_SPEED: Final = 0.001
+# A landing slower than the least speed does not move the view to the side.
 LAND_LEAST_SPEED: Final = _landing_key("minvel")
 LAND_PITCH: Final = _landing_key("basepitch")
 LAND_PITCH_PER_SPEED: Final = _landing_key("landpitch")
+LAND_PITCH_AFTER_JUMP: Final = _landing_key("jumppitch")
 LAND_PITCH_MOST: Final = _landing_key("maxangle")
 
 
@@ -75,21 +84,34 @@ def blast_pitch(damage: Any) -> jax.Array:
     return jnp.where(jnp.asarray(damage) > 0.0, pitch, jnp.nan)
 
 
-def landing_pitch(speed: Any) -> jax.Array:
-    """The pitch a landing at downward `speed` (units a second) adds."""
+def landing_kick(speed: Any, jumped: Any = False) -> jax.Array:
+    """The degrees up that a landing at downward `speed` (units a second) adds at first; more for one after a jump
+    (`jumped`). `LAND_YAW_SHARE` of it is the most that it turns the view to a side."""
     speed = jnp.asarray(speed, jnp.float32)
-    pitch = LAND_PITCH + jnp.where(speed >= LAND_FALL_SPEED, LAND_PITCH_PER_SPEED * (speed - LAND_LEAST_SPEED), 0.0)
+    fall = jnp.where(speed >= LAND_FALL_SPEED, LAND_PITCH_PER_SPEED * (speed - LAND_LEAST_SPEED), 0.0)
+    pitch = LAND_PITCH + jnp.where(jumped, LAND_PITCH_AFTER_JUMP * (speed - LAND_LEAST_SPEED), fall)
     return jnp.where(speed >= LAND_LEAST_SPEED, jnp.minimum(pitch, LAND_PITCH_MOST), 0.0)
 
 
-def step(punch: Any, dt: Any, *, landed: Any, side: Any, struck: Any) -> jax.Array:
-    """The punch (yaw, pitch) of one player after a step of `dt` seconds: it decays, a landing at speed `landed` (0:
-    none) adds to it with `side` (-1 to 1) as the draw of its sideways part, and a hit whose pitch is `struck` (NaN:
-    none) sets its pitch."""
-    left = punch * jnp.exp(-DECAY * dt)
-    up = landing_pitch(landed)
-    pitch = left[1] + up
-    return jnp.stack([left[0] + side * LAND_YAW_SHARE * up, jnp.where(jnp.isnan(struck), pitch, struck)])
+def landing_pitch(speed: Any) -> jax.Array:
+    """The pitch that a landing at downward `speed` sets the punch to; NaN for one that leaves what
+    `landing_kick` adds."""
+    speed = jnp.asarray(speed, jnp.float32)
+    left = jnp.where(speed > SAFE_FALL_SPEED, speed - SAFE_FALL_SPEED, speed)
+    return jnp.where(left > LAND_DIP_SPEED, -jnp.maximum(LAND_DIP, LAND_DIP_PER_SPEED * left), jnp.nan)
+
+
+def step(
+    punch: Any, dt: Any, *, landed: Any, side: Any, struck: Any, jumped: Any = False, added: Any = 0.0
+) -> jax.Array:
+    """The punch (yaw, pitch) of one player after a step of `dt` seconds. It decays. A landing at speed `landed`
+    (0: none; `jumped`: after a jump) moves it by `landing_kick` and `landing_pitch`, with `side` (-1 to 1) as the draw
+    of the side. A hit whose pitch is `struck` (NaN: none) sets its pitch. `added` (yaw, pitch) is the punch of a
+    take-off in the step."""
+    left = punch * jnp.exp(-DECAY * dt) + added
+    kick, dip = landing_kick(landed, jumped), landing_pitch(landed)
+    pitch = jnp.where(jnp.isnan(dip), left[1] + kick, dip)
+    return jnp.stack([left[0] + side * LAND_YAW_SHARE * kick, jnp.where(jnp.isnan(struck), pitch, struck)])
 
 
 def strongest(*pitches: Any) -> jax.Array:
@@ -99,4 +121,4 @@ def strongest(*pitches: Any) -> jax.Array:
     return jnp.where(most >= 0.0, most, jnp.nan)
 
 
-__all__ = ["blast_pitch", "hit_pitch", "initial", "landing_pitch", "step", "strongest"]
+__all__ = ["blast_pitch", "hit_pitch", "initial", "landing_kick", "landing_pitch", "step", "strongest"]

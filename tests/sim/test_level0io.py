@@ -12,7 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from mapgen.sim import fingerprint, level0env, level0order, rays, trainer, weapon_stats
+from mapgen.sim import fingerprint, level0env, level0io, level0order, rays, trainer, weapon_stats
 from mapgen.sim.level0env import Level0Config, Observation, reset, scripted_policy, step
 from mapgen.sim.level0hook import Level0Hook, Level0Input, learned_intents, learner_input, level0_features
 from mapgen.sim.level0io import (
@@ -327,6 +327,21 @@ def test_the_reserved_jump_is_never_chosen_and_costs_the_policy_nothing() -> Non
     assert not np.asarray(kernels[0])[:, JUMP].any()
     assert np.isfinite(np.asarray(kernels[0])).all()
     assert np.asarray(kernels[0])[:, 0].any()
+
+
+def test_with_the_jump_on_the_network_chooses_it_and_the_intent_carries_it() -> None:
+    config = TrainConfig(orders=True, hidden=8, falling=True, jumping=True)
+    net, params = level0_net(config), initial_params(level0_net(config), config)
+    out: Any = net.apply(params, jnp.zeros((2, trainer.feature_count(orders=True))))
+    assert bool((out[1][:, JUMP] > -100.0).all())
+    action = jnp.zeros((2, GAUSSIAN + CHOICES)).at[1, GAUSSIAN + JUMP].set(1.0)
+    asked = level0io.action_intents(jnp.zeros((2, 3)), action, lambda: jnp.zeros((2, 3)), jumps=True)
+    assert asked.jump is not None
+    assert np.asarray(asked.jump).tolist() == [False, True]
+    assert np.asarray(trainer.positional_bits(asked))[:, JUMP].tolist() == [0.0, 1.0]
+    assert level0io.action_intents(jnp.zeros((2, 3)), action, lambda: jnp.zeros((2, 3))).jump is None
+    prints = [fingerprint.level0_fingerprint(c) for c in (config, config.model_copy(update={"jumping": False}))]
+    assert fingerprint.compare(*prints).action == "retrain"
 
 
 def test_the_input_says_in_both_worlds_that_the_bot_lies_down() -> None:

@@ -40,6 +40,7 @@ MODEL_SOURCES: Final = {
         "jaxmotor.py",
         "movement.py",
         "stamina.py",
+        "jumping.py",
         "water.py",
         "drowning.py",
         "kinematics.py",

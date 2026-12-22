@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -13,7 +14,6 @@ import pytest
 
 from mapgen.sim import bullet_damage, level0env, viewpunch
 from mapgen.sim.explosive_use import ExplosiveCommand
-from mapgen.sim.hullfield import GRAVITY
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxmotor import idle_intents
 from tests.sim import parity_world as world
@@ -44,18 +44,39 @@ def test_a_blast_throws_the_view_up_by_its_damage_to_four_degrees() -> None:
     assert math.isnan(float(viewpunch.blast_pitch(0.0)))
 
 
-@pytest.mark.parametrize(("drop", "degrees"), [(13.0, 0.0), (15.0, 0.75), (77.0, 2.76), (196.0, 4.85)])
-def test_a_landing_throws_the_view_up_by_its_speed(drop: float, degrees: float) -> None:
-    speed = math.sqrt(2.0 * GRAVITY * drop)
-    assert float(viewpunch.landing_pitch(speed)) == pytest.approx(degrees, abs=0.01)
+@pytest.mark.parametrize(
+    ("speed", "pitch", "side", "measured_side"),
+    [
+        # Measured in the game, five drops each. The view starts still.
+        (275.0, -0.75, 0.1875, 0.18),
+        (562.5, 4.875, 1.219, 0.87),
+        # The rule on both sides of the narrow band in which the view goes up.
+        (150.0, -0.75, 0.1875, 0.0),
+        (559.0, -0.75, 1.21, 0.0),
+        (577.0, -0.75, 1.255, 0.0),
+        (632.0, -0.75, 1.393, 0.0),
+    ],
+)
+def test_a_landing_throws_the_view_as_measured(speed: float, pitch: float, side: float, measured_side: float) -> None:
+    still = jnp.zeros(2, jnp.float32)
+    right, left = (viewpunch.step(still, 0.0, landed=speed, side=s, struck=jnp.nan) for s in (1.0, -1.0))
+    assert np.asarray(right) == pytest.approx([side, pitch], abs=0.01)
+    assert np.asarray(left) == pytest.approx([-side, pitch], abs=0.01)
+    assert measured_side <= side
 
 
-def test_the_punch_is_a_quarter_after_an_eighth_of_a_second_and_a_hit_sets_where_a_landing_adds() -> None:
+@pytest.mark.parametrize("play", [world.landing_view_level0, world.landing_view_level1])
+def test_a_high_fall_throws_the_view_of_a_learner_down(play: Callable[..., float]) -> None:
+    down = play((96.0, 0.0, world.PLATEAU), world.FLOOR_START, 40)
+    assert down == pytest.approx(0.75, abs=0.01)
+
+
+def test_the_punch_is_a_quarter_after_an_eighth_of_a_second_and_a_hit_or_a_landing_sets_its_pitch() -> None:
     start = jnp.asarray([1.0, 4.0], jnp.float32)
     still = viewpunch.step(start, 0.125, landed=0.0, side=1.0, struck=jnp.nan)
     assert np.asarray(still) == pytest.approx([0.2528, 1.0113], abs=1e-3)
     landed = viewpunch.step(start, 0.125, landed=200.0, side=-1.0, struck=jnp.nan)
-    assert np.asarray(landed - still) == pytest.approx([-0.1875, 0.75], abs=1e-3)
+    assert np.asarray(landed) == pytest.approx([0.2528 - 0.1875, -0.75], abs=1e-3)
     struck = viewpunch.step(start, 0.125, landed=0.0, side=0.0, struck=0.5)
     assert np.asarray(struck) == pytest.approx([0.2528, 0.5], abs=1e-3)
 

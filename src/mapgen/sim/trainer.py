@@ -576,6 +576,9 @@ class TrainConfig(BaseModel):
     # bot its own health: the input grows by `HEALTH_FEATURES`, so a run with it does not load a checkpoint
     # without (not with `orders`, whose input has no health). Off by default.
     falling: bool = False
+    # Let the bot jump (`Level0Config.jumping`; needs `falling`): the network can choose the jump. Off by default: the
+    # choice is there and never taken.
+    jumping: bool = False
     # Let the target fire back at the bot in the shooting stages (`Level0Config.target_fires`; needs `falling`, whose
     # health the damage comes off): the bot's death ends the episode, and the `taken` term charges the damage. It
     # changes no input, so a checkpoint loads either way. Off by default.
@@ -896,13 +899,12 @@ def features(obs: Observation, senses: bool = False) -> Any:
 
 
 def positional_bits(actions: IntentArrays) -> Any:
-    """The choice bits of intents: fire, peek, pie corner, right side, use (the inverse of `to_intent`). The reload
-    is not one: level 0 takes it from its order."""
+    """The choice bits of intents: fire, peek, pie corner, right side, jump, use (the inverse of `to_intent`). The
+    reload is not one: level 0 takes it from its order."""
     kinds = actions.primitive
     use = jnp.zeros_like(actions.fire) if actions.use is None else actions.use
-    # No intent asks for the reserved jump.
-    no_jump = jnp.zeros_like(actions.fire)
-    columns = [actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0, no_jump, use]
+    jump = jnp.zeros_like(actions.fire) if actions.jump is None else actions.jump
+    columns = [actions.fire, kinds == PEEK, kinds == PIE_CORNER, actions.primitive_side > 0, jump, use]
     return jnp.stack(columns, axis=-1).astype(jnp.float32)
 
 
@@ -933,6 +935,8 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
     (around the offset point) replaces the move; the environment drops them unless its stage lets the intents
     carry a primitive.
 
+    The environment drops a jump unless its `jumping` switch is on.
+
     An action with one more column than `ACTION` (the slide bit, after the choices) also asks for a slide, which
     the environment drops unless the stage's `slide` switch is on. Two more after it (`LEAN_CHOICES` in all) ask
     for a lean left and a lean right (both or neither: upright); the environment drops a lean unless its `lean`
@@ -950,6 +954,7 @@ def to_intent(obs: Observation, action: Any) -> IntentArrays:
         (lambda: level0env.peek_line_point(obs)) if order is None else (lambda: order.primitive_point),
         lambda batch: jnp.full(batch, TARGET, jnp.int32),
         walks=None if order is None else may_walk(order),
+        jumps=True,
     )
 
 
@@ -1022,6 +1027,8 @@ class Level0Net(linen.Module):
     ring_encoder: str = "concat"
     # Choices after the `CHOICES` (`LEAN_CHOICES` with lean on).
     extra_choices: int = 0
+    # The network can choose the jump (`TrainConfig.jumping`).
+    jumps: bool = False
     # How many trailing inputs only the critic reads (`CRITIC_CONTEXT_FEATURES` with `critic_context` on): the
     # actor never sees them, so the policy still acts on what the bot can sense.
     critic_inputs: int = 0
@@ -1045,7 +1052,7 @@ class Level0Net(linen.Module):
             x = jnp.concatenate([flat, encoded.reshape(*ring.shape[:-2], -1)], axis=-1)
         actor = self._head(x)
         mean = linen.Dense(GAUSSIAN)(actor)
-        logits = level0io.with_reserved_off(linen.Dense(CHOICES + self.extra_choices)(actor))
+        logits = level0io.with_reserved_off(linen.Dense(CHOICES + self.extra_choices)(actor), self.jumps)
         critic = self._head(x if context is None else jnp.concatenate([x, context], axis=-1))
         # Zero at the start, so a term the network has never been paid for is valued at 0, not at a random value.
         zeros = linen.initializers.zeros_init()
@@ -1402,6 +1409,7 @@ def level0_net(c: TrainConfig) -> Level0Net:
         + (HEALTH_FEATURES if c.falling and not c.orders else 0),
         ring_encoder=c.ring_encoder,
         extra_choices=extra_choices(c),
+        jumps=c.jumping,
         critic_inputs=CRITIC_CONTEXT_FEATURES if c.critic_context else 0,
     )
 
@@ -1605,6 +1613,7 @@ class Trainer:
             follow_up_share=c.follow_up_share if c.stage == "movement" else 0.0,
             bot_collision=c.bot_collision,
             falling=c.falling,
+            jumping=c.jumping,
             target_fires=c.target_fires and c.guns != "off",
             urgency_value=self.exam_urgency,
             low_cover=c.low_cover,
