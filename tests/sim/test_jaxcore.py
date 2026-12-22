@@ -171,3 +171,9 @@ def test_a_capture_brings_back_the_dead_and_a_wiped_attack_team_loses_the_ported
     lost = off.outcome == 2
     assert lost.any()
     assert (off.ended_at[lost] < 120.0).any()
+
+
+def test_the_port_refuses_a_defender_pool_of_lives() -> None:
+    settings = replace(ROUND_SERVER, respawn_mode="lives")
+    with pytest.raises(WorkloadError, match="respawn mode"):
+        objective_scenario(corridor_map(), 4, 3, settings=settings)

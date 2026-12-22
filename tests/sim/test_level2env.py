@@ -751,6 +751,15 @@ def test_a_checkpoint_without_the_kit_columns_reads_retrain() -> None:
     assert fingerprint.compare(kits, kits) == fingerprint.Verdict("ok")
 
 
+def test_a_checkpoint_that_read_other_server_settings_reads_retrain(monkeypatch: pytest.MonkeyPatch) -> None:
+    from mapgen.sim import level2env  # noqa: PLC0415
+
+    now = fingerprint.level2_fingerprint(CONFIG)
+    monkeypatch.setattr(level2env, "SETTING_NAMES", (*level2env.SETTING_NAMES, "wave_count_attackers"))
+    before = fingerprint.level2_fingerprint(CONFIG)
+    assert fingerprint.compare(before, now) == fingerprint.Verdict("retrain", ("observation",))
+
+
 def test_a_new_gun_model_re_examines_a_checkpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     from mapgen.sim import model_versions  # noqa: PLC0415
 
