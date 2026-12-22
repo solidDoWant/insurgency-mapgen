@@ -76,9 +76,9 @@ def test_a_stock_bot_of_level_2_fires_with_its_sights_up_from_the_higher_crouche
         batch.step()
         shots.append(np.asarray(batch.state["shots_fired"])[:, 1])
         aimed.append(np.asarray(batch.state["sights"])[:, 1])
-        eyes.append(
-            np.where(np.asarray(batch.state["crouched"])[:, 1], np.asarray(batch.state["eye_offset"])[:, 1, 2], 0)
-        )
+        # A bot that lies down keeps `crouched` set, and `prone` counts before it.
+        crouches = np.asarray(batch.state["crouched"])[:, 1] & ~np.asarray(batch.state["prone"])[:, 1]
+        eyes.append(np.where(crouches, np.asarray(batch.state["eye_offset"])[:, 1, 2], 0))
     fired, up, eye = np.stack(shots) > 0, np.stack(aimed), np.stack(eyes)
     assert fired.sum() > 20
     assert (up[fired] == 1.0).mean() > 0.8
