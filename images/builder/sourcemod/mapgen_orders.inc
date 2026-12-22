@@ -36,7 +36,9 @@ char ORDER_MODES[][] = {"semi", "burst", "auto", "own"};
 #define ORDER_SLOT_SECONDARY 1
 // In the place of a gun: the launcher, or the gun before it.
 #define ORDER_PLACE_LAUNCHER -1
-// A sprint this long can slide, and the crouch key is held for as long as a slide runs (`mapgen.sim.jaxmotor`).
+// A sprint this long can slide, and the crouch key is held for as long as a slide runs with the stock theater
+// (`mapgen.sim.jaxmotor`). With the TUG theater a slide runs 0.1 s longer. Letting go of the key does not end it: measured,
+// one command with the key slides the whole way.
 #define ORDER_SLIDE_AFTER 1.2
 #define ORDER_SLIDE_SECONDS 0.531
 // Not a button of the game: the crouch key of a slide in the key lines.

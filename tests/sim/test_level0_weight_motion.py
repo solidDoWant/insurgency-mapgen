@@ -37,7 +37,8 @@ def _run_then_stop(weight: float, run_steps: int, stop_steps: int) -> tuple[floa
     then, with no order, in `stop_steps` more. Episodes that a wall stops short cover less, so the largest shows the
     unblocked ones."""
     state, _ = reset(jax.random.key(3), CONFIG)
-    motion = jnp.broadcast_to(jnp.asarray(weightmotion.curves_at(weight), jnp.float32), (BATCH, 3))
+    curves = jnp.asarray(weightmotion.curves_at(weight), jnp.float32)
+    motion = jnp.broadcast_to(curves, (BATCH, *curves.shape))
     state = state._replace(weight_motion=motion)
     start = np.asarray(state.motors.position[:, LEARNER])
     heading = np.asarray(state.motors.heading[:, LEARNER])
