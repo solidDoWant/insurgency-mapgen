@@ -6,6 +6,7 @@ The rules are static reads of the server library (`CINSPlayer::UpdateStepSound`,
 * **Which steps sound.** A step's volume is the walker's speed over its sprint speed. Below `QUIET_VOLUME` it makes no
   sound. The walk gait makes none, standing or crouched, and neither does a player who lies, who is in the air, or who
   crouches with the sights up. On a ladder the volume is the climbing speed over `LADDER_SPEED`.
+* **Jumps.** A take-off and a landing are heard too, much more quietly (`jump_volume`): to about 135 and 155 units.
 * **When.** The pause to the next step falls with the speed (`step_pause`), from 0.74 s to 0.34 s in a sprint.
 * **How far.** The client plays a step by the same rule as a shot (`mapgen.sim.fireperception.gunshot_gain`), times
   the volume, less `WALL_DB` behind a wall. Deafness lowers it too. It is heard down to `STEP_GAIN`.
@@ -40,6 +41,9 @@ LADDER_DB: Final = 75.0
 QUIET_VOLUME: Final = 0.1
 # The climbing speed of a ladder step at full volume, units per second.
 LADDER_SPEED: Final = 120.0
+# The volume of a take-off and of a landing, at `LADDER_DB` (measured in the running game on concrete).
+TAKE_OFF_VOLUME: Final = 0.07
+LANDING_VOLUME: Final = 0.08
 # The pause between two steps, seconds: `sv_footstep_low_time_sound`, `_run_time_sound` and `_sprint_time_sound`.
 LOW_PAUSE: Final = 0.9
 RUN_PAUSE: Final = 0.74
@@ -98,6 +102,13 @@ def step_volume(
     ladder = jnp.abs(velocity[:, 2]) / LADDER_SPEED
     volume = jnp.minimum(jnp.where(climbing, ladder, ground), 1.0)
     return jnp.where(volume < QUIET_VOLUME, 0.0, volume)
+
+
+def jump_volume(before: Any, airborne: Any, rises: Any) -> Any:
+    """How loud each player (A) leaves the ground by a jump or lands, 0 for neither: from who was in the air a tick
+    `before`, who is `airborne` now and who `rises`. A drop starts without a sound, and every landing has the same."""
+    volume = jnp.where(~before & airborne & rises, TAKE_OFF_VOLUME, 0.0)
+    return jnp.where(before & ~airborne, LANDING_VOLUME, volume)
 
 
 def step_range(share: Any) -> Any:
@@ -222,6 +233,7 @@ __all__ = [
     "StepRows",
     "empty_buffers",
     "hear_steps",
+    "jump_volume",
     "played_range",
     "rows",
     "step_pause",
