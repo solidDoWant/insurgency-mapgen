@@ -181,6 +181,30 @@ def test_a_gun_goes_into_its_own_slot(  # noqa: PLR0917 - the columns of the tab
     assert int(g["queue"][0]) == (2 if next(iter(carried)) == rows[hand] else 0)
 
 
+def test_the_agents_that_use_take_turns_and_the_others_take_nothing() -> None:
+    each = [_guns([RIFLE], 0, [30]), _guns([RIFLE], 0, [11]), _guns([PISTOL], 0, [12])]
+    g = {k: jnp.concatenate([one[k] for one in each]) for k in each[0]}
+    one = _rules()
+    many = {k: jnp.repeat(getattr(one, k), 3, axis=0) for k in ("capacity", "explosives", "keeps")}
+    items, g, _, taken = pickup_taking(
+        _item(FIREARM, gun=AKM, rounds=9),
+        g,
+        jnp.zeros((3, 2), jnp.int32),
+        jnp.zeros((3, 3), jnp.float32),
+        eyes=jnp.tile(jnp.asarray([[-20.0, 0.0, 2.0]], jnp.float32), (3, 1)),
+        views=jnp.tile(jnp.asarray([[1.0, 0.0, 0.0]], jnp.float32), (3, 1)),
+        alive=jnp.ones(3, bool),
+        want=jnp.asarray([False, True, True]),
+        draw=TABLES.draw,
+        rules=one._replace(**many),
+    )
+    # The first agent does not use. The second one takes the gun, and the third one the gun that the second one left.
+    assert taken.tolist() == [-1, FIREARM, FIREARM]
+    held = [_after({k: v[i : i + 1] for k, v in g.items()}) for i in range(3)]
+    assert held == [{RIFLE: 30}, {AKM: 9}, {RIFLE: 11, PISTOL: 12}]
+    assert _lying(items) == []
+
+
 def test_the_magazines_of_the_dropped_gun_stay_only_when_they_load_into_the_new_one() -> None:
     assert [takes_magazines_of(GUNS[g], GUNS[RIFLE]) for g in (AKM, CARBINE)] == [False, True]
     for takes in (RIFLE, AKM, CARBINE):
