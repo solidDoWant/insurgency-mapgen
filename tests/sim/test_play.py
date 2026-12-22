@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import functools
 import json
-import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -21,7 +20,7 @@ from mapgen.sim import record as records
 from mapgen.sim.bench import measure, summary_block
 from mapgen.sim.checkpoint import OUTCOMES
 from mapgen.sim.constants import TICK
-from mapgen.sim.jaxbatch import clear_loop_cache
+from mapgen.sim.jaxbatch import JaxBatch, clear_loop_cache
 from mapgen.sim.map import write_sim_map
 from mapgen.sim.sanity import SanitySettings
 from mapgen.sim.screen import load_sim_map
@@ -89,6 +88,23 @@ def test_only_the_named_rounds_are_recorded_and_each_matches_its_round_result(tm
     assert len(ends) == 2
 
 
+def test_a_batch_that_records_another_round_uses_the_compiled_loop_again() -> None:
+    timings: dict[str, float] = {}
+    _, _, first = play.play(_scenario(), seed=SEED, rounds=ROUNDS, record=(0,))
+    _, arrays, second = play.play(_scenario(), seed=SEED, rounds=ROUNDS, record=(1,), timings=timings)
+    assert timings["compile"] == 0.0
+    assert (list(first), list(second)) == ([0], [1])
+    for r, record in ((0, first[0]), (1, second[1])):
+        np.testing.assert_allclose(record["positions"][-1], arrays["positions_at_end"][r], rtol=1e-3, atol=0.5)
+    assert first[0]["positions"][-1].tobytes() != second[1]["positions"][-1].tobytes()
+    # Another number of recorded rounds is another program.
+    _, _, both = play.play(_scenario(), seed=SEED, rounds=ROUNDS, record=(0, 1))
+    assert {r: record["positions"].tobytes() for r, record in both.items()} == {
+        0: first[0]["positions"].tobytes(),
+        1: second[1]["positions"].tobytes(),
+    }
+
+
 def test_a_record_file_of_another_schema_is_refused(tmp_path: Path) -> None:
     path = tmp_path / "x.npz"
     records.write_npz(path, {"schema": np.asarray("sim_other"), "version": np.asarray(3, dtype=np.int16)})
@@ -96,38 +112,44 @@ def test_a_record_file_of_another_schema_is_refused(tmp_path: Path) -> None:
         records.read_record(path)
 
 
-def test_recording_a_few_rounds_costs_a_bounded_multiple_of_the_same_batch_without(tmp_path: Path) -> None:
-    rounds = 32
-    scenario = _scenario()
+def _work(monkeypatch: pytest.MonkeyPatch, rounds: int, record: tuple[int, ...]) -> tuple[list[tuple[int, int]], int]:
+    """What `play.play` makes the simulator do: the rounds and the loop passes of each batch it runs, and how many
+    single ticks it steps from the host. Counts, not seconds: a busy machine does not change them."""
+    batches: list[tuple[int, int]] = []
+    steps = 0
+    run, step = JaxBatch.run, JaxBatch.step
 
-    def timed(record: tuple[int, ...]) -> float:
-        start = time.perf_counter()
-        play.play(scenario, seed=SEED, rounds=rounds, record=record)
-        return time.perf_counter() - start
+    def counted_run(self: JaxBatch, *args: Any, **kwargs: Any) -> Any:
+        frames = run(self, *args, **kwargs)
+        batches.append((len(self.alive), self.loop_passes))
+        return frames
 
-    timed(())
-    timed((0, 3))
-    plain = timed(())
-    recorded = timed((0, 3))
-    assert recorded < 3 * plain + 2.0
+    def counted_step(self: JaxBatch, *args: Any, **kwargs: Any) -> Any:
+        nonlocal steps
+        steps += 1
+        return step(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(JaxBatch, "run", counted_run)
+        patch.setattr(JaxBatch, "step", counted_step)
+        play.play(_scenario(), seed=SEED, rounds=rounds, record=record)
+    return batches, steps
 
 
-def _play_timed(rounds: int) -> tuple[float, dict[str, Any], dict[str, Any]]:
-    start = time.perf_counter()
-    document, arrays, _ = play.play(_scenario(), seed=SEED, rounds=rounds)
-    return time.perf_counter() - start, document, arrays
+def test_play_runs_all_its_rounds_as_one_batch_that_ends_with_its_last_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    batches, steps = _work(monkeypatch, 4, ())
+    _, arrays, _ = play.play(_scenario(), seed=SEED, rounds=4)
+    assert batches == [(4, round(float(arrays["ended_at"].max()) / TICK))]
+    assert steps == 0
 
 
-def test_play_costs_a_bounded_multiple_of_the_bench_time_and_reports_the_bench_summary() -> None:
+def test_recording_a_few_rounds_plays_no_more_than_the_same_batch_without(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _work(monkeypatch, 4, (0, 3)) == _work(monkeypatch, 4, ())
+
+
+def test_play_reports_the_bench_summary() -> None:
     rounds = 64
-    # Each call compiles its own batch, so the cost of one round is the fixed part; the rest scales with rounds.
-    # Both sizes run once before the timed calls, so the compile cache is warm for them.
-    _play_timed(1)
-    _play_timed(rounds)
-    fixed = _play_timed(1)[0]
-    played, document, arrays = _play_timed(rounds)
-    record, _ = measure(_scenario(), "jax", seed=SEED, rounds=rounds, batch_size=rounds)
-    assert played - fixed < 20 * record["seconds"] + 1.0
+    document, arrays, _ = play.play(_scenario(), seed=SEED, rounds=rounds)
     results = RoundResults(arrays["outcome"], arrays["ended_at"], arrays["stage_done"])
     assert document["summary"]["objectives_per_round"] == summarize(results).objectives_per_round
     assert document["summary"]["seconds_per_objective"] == summary_block(summarize(results))["seconds_per_objective"]
@@ -176,7 +198,7 @@ def test_the_mp4_opens_with_the_requested_size(tmp_path: Path) -> None:
     except RuntimeError:
         pytest.skip("no ffmpeg binary is available (the CI image has none; the wheel's own binary is used locally)")
     video = tmp_path / "out.mp4"
-    play.run(_scenario(), seed=SEED, rounds=1, replay=video, record_base=tmp_path / "out", size=128, step=10)
+    play.run(_scenario(), seed=SEED, rounds=ROUNDS, replay=video, record_base=tmp_path / "out", size=128, step=10)
     ticks = len(records.read_record(tmp_path / "out.round-0.npz")["stage"])
     reader = imageio.get_reader(str(video))
     frames = list(reader.iter_data())
@@ -229,7 +251,7 @@ def test_a_replay_file_with_another_suffix_is_refused(tmp_path: Path) -> None:
 
 @functools.cache
 def _record() -> dict[str, Any]:
-    return play.play(_scenario(), seed=SEED, rounds=1, record=(0,))[2][0]
+    return play.play(_scenario(), seed=SEED, rounds=ROUNDS, record=(0,))[2][0]
 
 
 def _frame() -> Image.Image:
@@ -349,14 +371,14 @@ def test_a_suspect_batch_says_so_lists_its_rounds_and_records_the_first_flagged_
 
 
 def test_flagged_rounds_are_not_recorded_when_the_cap_is_zero(tmp_path: Path) -> None:
-    data = play.run(_scenario(), seed=SEED, rounds=3, record_base=tmp_path / "out", sanity=STRICT, record_flagged_max=0)
+    data = play.run(_scenario(), seed=SEED, rounds=6, record_base=tmp_path / "out", sanity=STRICT, record_flagged_max=0)
     assert "record_files" not in json.loads(data)
     assert not list(tmp_path.glob("out.round-*"))
 
 
 def test_the_replay_caption_names_the_flags_of_the_round(tmp_path: Path) -> None:
     # Round 0 is over in 2 s with no flag, and round 1 stalls.
-    _, arrays, records = play.play(_scenario(), seed=SEED, rounds=2, record=(0, 1), sanity=STRICT)
+    _, arrays, records = play.play(_scenario(), seed=SEED, rounds=6, record=(0, 1), sanity=STRICT)
     assert not records[0]["flags"].any()
     assert records[1]["flags"][0]
     assert records[1]["flags"].tolist() == arrays["flags"][1].tolist()
