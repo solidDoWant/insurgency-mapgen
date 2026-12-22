@@ -149,7 +149,7 @@ def gap_yard(room: float = EDGE) -> RegionSource:
         area(3, far, far + 200.0, 400.0, 600.0),
     )
     edges = tuple(SimEdge(a, b, 250.0, 1.5, "walk") for a, b in ((0, 1), (1, 0), (1, 2), (2, 1), (2, 3), (3, 2)))
-    boxes = [
+    boxes: list[tuple[float, ...]] = [
         (EDGE - room, 0.0, -300.0, EDGE, 200.0, 0.0),
         (EDGE, 0.0, BOTTOM - 20.0, far, 200.0, BOTTOM),
         (far, 0.0, -300.0, 700.0, 700.0, 0.0),

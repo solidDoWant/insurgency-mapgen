@@ -270,8 +270,8 @@ def find_jumps(
             tried = jax.device_get(_try_lines(*grid, starts, ends, borders + _PAST_BORDER))
             if tried.works.any():
                 k = int(np.argmax(tried.works))
-                ends_of = (tuple(map(float, side[k])) for side in (tried.foot, tried.top))
-                found[link] = (*ends_of, bool(tried.run_up[k]))
+                foot, top = tuple(map(float, tried.foot[k])), tuple(map(float, tried.top[k]))
+                found[link] = (foot, top, bool(tried.run_up[k]))
     return found
 
 
