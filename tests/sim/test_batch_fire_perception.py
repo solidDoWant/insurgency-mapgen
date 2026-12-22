@@ -3,6 +3,7 @@ is heard and its impact seen by a player facing it."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import jax.numpy as jnp
@@ -38,6 +39,11 @@ def _batch(*, perceive: bool, observer: int = OBSERVER) -> JaxBatch:
         AgentSpec(DEFEND, ((SHOOTER,),)),
     ]
     sim_map = corridor_map(sight=4)
+    # A ray matrix cast on a mesh holds no cell for an area and itself.
+    count = len(sim_map.areas)
+    assert sim_map.ray_visibility is not None
+    bits = np.unpackbits(sim_map.ray_visibility, axis=1, count=count) * (1 - np.eye(count, dtype=np.uint8))
+    sim_map = replace(sim_map, ray_visibility=np.packbits(bits, axis=1))
     init = lambda players: jnp.full((2, players, 4), jnp.nan, jnp.float32)  # noqa: E731
     teams = {
         ATTACK: JaxTeam(_record, init, jnp.float32(0)),
@@ -84,7 +90,11 @@ def test_a_player_sees_an_impact_in_its_own_area() -> None:
         batch.step()
     assert np.all(np.asarray(batch.state["area_index"])[:, 0] == np.asarray(batch.state["area_index"])[:, 1])
     assert np.all(np.asarray(batch.state["fired_at"])[:, 2] == 0)  # the shooter fires at the target
-    assert np.all(~np.isnan(_seen_by_attackers(batch)[:, 1, 1, 0]))
+    # Its teammate's own rounds land on the shooter, four areas away, so the place of the impact tells them apart.
+    seen = np.asarray(batch.hook_state[1][f"perceived.seen_fire_position.{ATTACK}"])[:, 1]  # R x SLOTS x 3
+    target = np.asarray(batch.state["positions"])[:, 0]
+    at_target = np.linalg.norm(seen - target[:, None], axis=-1) < 1.0
+    assert at_target.any(axis=1).all()
 
 
 def test_without_fire_perception_the_observation_has_no_fire_fields() -> None:
