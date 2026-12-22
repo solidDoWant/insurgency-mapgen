@@ -75,14 +75,14 @@ def test_the_order_input_holds_each_field_at_its_offset_scaled() -> None:
         watch_point=filled("watch_point", [-4096, 8192, 2048]),
         has_watch=filled("has_watch", [1]),
         order_age=filled("order_age", [60]),
-        utility_kind=filled("utility_kind", [0, 1, 0, 0]),
+        utility_kind=filled("utility_kind", [0, 1, 0, 0, 0]),
         utility_center=filled("utility_center", [1024, 0, -1024]),
         utility_age=filled("utility_age", [240]),
     )
     row = np.asarray(order_input(obs))[0, 0]
-    expected = [0, 0, 1, 0, 1, -0.5, 0.25, 0.25, *(0.1 * i for i in range(1, 10)), -1, 2, 0.5, 1, 0.5, 0, 1, 0, 0]
+    expected = [0, 0, 1, 0, 1, -0.5, 0.25, 0.25, *(0.1 * i for i in range(1, 10)), -1, 2, 0.5, 1, 0.5, 0, 1, 0, 0, 0]
     expected += [0.25, 0, -0.25, 1]  # the utility centre, then its age stopped at the cap
-    assert row.shape == (30,)
+    assert row.shape == (31,)
     np.testing.assert_allclose(row, expected, rtol=1e-6, atol=1e-6)
 
 
@@ -119,17 +119,21 @@ def test_the_area_set_removes_duplicates_and_keeps_at_most_its_rows() -> None:
 
 
 def test_an_ordered_bot_reads_its_goal_area_and_waypoints_in_the_area_set() -> None:
-    # One nearest row (its own area), then X and the three waypoints.
+    # Five rows: its own area, X, and up to three waypoints. The nearest areas take the rows that a short path leaves.
     env = _env(1, contract=True, area_rows=5)
     obs = env.observation()
     start = int(np.asarray(obs.area)[0, 0])
     graph = env.sim_map.graph()
     paths = {x: shortest_path(graph, start, x) for x in sorted(graph.nodes)}
-    goal = max((x for x in paths if paths[x]), key=lambda x: (len(paths[x]), x))
-    assert goal not in np.asarray(obs.area_ids)[0, 0].tolist()
+    # Without an order the row set holds the nearest areas, so an area outside them shows that the order adds it.
+    near = np.asarray(obs.area_ids)[0, 0].tolist()
+    goal = max((x for x in paths if paths[x] and x not in near), key=lambda x: (len(paths[x]), x))
     env.set_order(GoalOrder("move", goal, 0.0))
     ids = [a for a in np.asarray(env.observation().area_ids)[0, 0].tolist() if a >= 0]
-    assert ids[:3] == [start, goal, paths[goal][1]]  # the bot's area, X, then the first waypoint of the path
+    # The bot's area, then the nearest areas in the rows that are left, then X and the waypoints of the path to it.
+    ordered = list(dict.fromkeys([goal, *paths[goal][1 : 1 + level1order.WAYPOINTS]]))
+    assert ids[0] == start
+    assert ids[-len(ordered) :] == ordered
     assert len(ids) == len(set(ids)) <= 5
 
 

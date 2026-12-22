@@ -3,7 +3,7 @@ from __future__ import annotations
 from mapgen.sim.climbs import ClimbFeatures
 from mapgen.sim.curriculum import CURRICULUM, curriculum_json
 from mapgen.sim.doors import DoorFeatures
-from mapgen.sim.explosive_use import ExplosiveFeatures
+from mapgen.sim.explosive_use import FIRE, INCENDIARY, ExplosiveFeatures
 from mapgen.sim.features import Features
 
 _BASE = Features(
@@ -11,7 +11,7 @@ _BASE = Features(
     counterattacks=False,
     objectives="none",
     teammates=False,
-    explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=False),
+    explosives=ExplosiveFeatures(frag=True, smoke=True, launcher=False, fuse_timing=True),
     flash=True,
     loadout_variety=False,
     doors=DoorFeatures(doors=True, glass_blocks=True),
@@ -54,7 +54,7 @@ def test_fire_stage_is_the_respawn_stage_with_fire_switched_on() -> None:
             "training_waves": True,
             "loadout_variety": True,
             "drops": True,
-            "explosives": ExplosiveFeatures(frag=True, smoke=True, launcher=False, fire=True),
+            "explosives": ExplosiveFeatures(frag=True, smoke=True, launcher=False, fire=True, fuse_timing=True),
         }
     )
     assert _features("level1-4-many-v-many-fire") == expected
@@ -82,11 +82,12 @@ def test_the_fire_stage_throws_fire_from_a_scripted_opponent() -> None:
 
     config = Level1Config(stage=LEVEL1[-1].stage, learners=2, opponents_count=2, rounds=2, episode_seconds=30.0)
     env = Level1Env(_region_map(), config, 3, explosive_tables=_tables())
-    assert env.held_explosives().shape[-1] == 6
-    assert (env.held_explosives()[..., 4:] == 1).all(), "the kit has a molotov and an incendiary"
+    held = env.held_explosives()
+    assert held.shape[-1] == len(config.stage.features.explosives.kinds())
+    assert (held[..., [FIRE, INCENDIARY]] == 1).all(), "the kit has a molotov and an incendiary"
     hook = env._explosives
     assert hook is not None
     own = env.batch.hook_state[env.batch.hooks.index(hook)]
     thrown = [(int(k), int(a)) for k, a in zip(own["command_kind"][0], own["command_agent"][0], strict=True)][:2]
-    assert thrown == [(4, 2), (5, 2)], "the first opponent throws a molotov and then an incendiary"
+    assert thrown == [(FIRE, 2), (INCENDIARY, 2)], "the first opponent throws a molotov and then an incendiary"
     assert config.scripted_fire
