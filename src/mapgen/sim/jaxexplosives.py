@@ -554,7 +554,8 @@ class JaxExplosives(ExplosiveSettings):
         idle = (own["command_state"][slot] != PENDING) & (own["command_state"][slot] != WAITING)
         idle = idle | (own["command_tick"][slot] < 0)
         ready = (charge["charge_state"] == NO_CHARGE) & (charge["charge_tick"] <= tick)
-        able = live & self._plants & (count[:, C4] > 0) & ready & idle
+        # With the eyes under water nobody plants (`_take_requests`).
+        able = live & (core["under_water"] == 0.0) & self._plants & (count[:, C4] > 0) & ready & idle
 
         view = core.get("view")
         angles = jnp.radians(jnp.full((agents.shape[0], 2), jnp.nan) if view is None else view)

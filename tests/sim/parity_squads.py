@@ -676,10 +676,12 @@ def _window_env(level: str) -> tuple[Any, Callable[[], None]]:
             ),
             3,
             explosive_tables=_window_tables(),
-            level0=Level0Plug(_throws, carry=Asked(jnp.int32(-1), jnp.int32(-1))),
+            level0=Level0Plug(_throws, carry=Asked(jnp.int32(-1), jnp.int32(-1), jnp.bool_(False))),
             hull_field=world.field_of(source),
         )
-        world.set_carry(env, Asked(np.full((2, 1), FRAG, np.int32), np.full((2, 1), area, np.int32)))
+        world.set_carry(
+            env, Asked(np.full((2, 1), FRAG, np.int32), np.full((2, 1), area, np.int32), np.zeros((2, 1), bool))
+        )
         return env, lambda: env.step() and None
     from mapgen.sim.level2env import no_orders  # noqa: PLC0415
 
