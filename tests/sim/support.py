@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from mapgen.analyze.output import dumps
@@ -11,7 +13,9 @@ from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.jaxbatch import JaxBatch, JaxCheckpointRules, JaxEngagement, JaxPolicies
 from mapgen.sim.level0hook import Level0Hook
+from mapgen.sim.level0tables import map_world
 from mapgen.sim.map import SimMap
+from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import GameSettings
 
 # A world with nothing in it: no ray is ever blocked.
@@ -52,3 +56,10 @@ def engagement(backend: str, weapons: Sequence[str]) -> Any:
 def on_motor(policies: JaxPolicies, teams: Sequence[int]) -> Level0Hook:
     """`policies` with every bot of `teams` moved by the motor under the scripted level 0, at no order latency."""
     return Level0Hook(policies, teams[0], None, (), scripted_teams=tuple(teams), latency=0)
+
+
+@functools.cache
+def load_world(bsp: Path) -> SimMap:
+    """The whole map at `bsp` with its hull field, as training and the exams play a map: they refuse one without."""
+    sim = load_sim_map(bsp)
+    return map_world(sim, sim.collision_mesh(player_clip=True))

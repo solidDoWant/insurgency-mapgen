@@ -48,6 +48,7 @@ from mapgen.sim.level1exam import (
 from mapgen.sim.map import SimMap
 from mapgen.sim.ordercontract import GOAL_MOVE, GOAL_NAMES, GOAL_TAKE, URGENCIES
 from mapgen.sim.settings import GameSettings
+from mapgen.sim.sight import require_walls
 
 PROGRESS_SECONDS: Final = 10.0
 BOOTSTRAP_RESAMPLES: Final = 2000
@@ -106,6 +107,7 @@ def play_round_set(
     config = replace(config, opponents="goals", learners=seats[0], opponents_count=seats[1])
     mine, theirs = skill_knobs("mid", team, seed), skill_knobs("mid", 1, seed + 1)
     knobs = (*theirs, *mine) if swapped else (*mine, *theirs)
+    require_walls(sim_map)
     env = Level1Env(sim_map, config, seed, episode=Level1Episode(knobs, settings), explosive_tables=tables_for(sim_map))
     hold = Task("hold", task.area, LOW)
     tasks = (hold, task) if swapped else (task, hold)

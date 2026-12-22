@@ -22,7 +22,7 @@ from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1heads import HEAD_NAMES, HEAD_SIZES, heads_terms
 from mapgen.sim.level1trainer import Level1InputError, Level1TrainConfig, train
 from mapgen.sim.map import SimMap
-from mapgen.sim.screen import load_sim_map
+from tests.sim.support import load_world
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 LEVEL1 = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=1.0, area_rows=6)
@@ -37,7 +37,7 @@ CONFIG = Level1TrainConfig(
 
 @functools.cache
 def _sim() -> SimMap:
-    return load_sim_map(BSP)
+    return load_world(BSP)
 
 
 @functools.cache

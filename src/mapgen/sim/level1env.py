@@ -119,7 +119,7 @@ from mapgen.sim.level0hook import (
 )
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS
 from mapgen.sim.level0order import PICKUP_DONE, PICKUP_NOT_FOUND
-from mapgen.sim.level0tables import region_hull_field
+from mapgen.sim.level0tables import region_world
 from mapgen.sim.level1contract import AREA_COLUMNS, OWN_RESERVED, TEAM_RESERVED, reserved_columns
 from mapgen.sim.level1hints import EnemyHints
 from mapgen.sim.level1items import CLASS_WIDTH, FILL_PRIOR, GRENADE_KINDS, KnownItems, RepeatedPickups
@@ -141,7 +141,6 @@ from mapgen.sim.map import SimMap, SimStage, SimZone
 from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.ordercontract import URGENCIES, UTILITY_DEADLINE
 from mapgen.sim.policy import DECISION_STEP, ENGAGEMENT_CLASSES, TeamObservations, TeamOrders
-from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource, sample_regions
 from mapgen.sim.settings import (
     HUMAN_AIM,
@@ -1218,11 +1217,13 @@ class Level1Env:
         `seed` still decides the starts. Two envs with the same `seed` and `episode` and different `play_seed` begin
         from the same starts. `record_blast_damage` makes the explosives hook keep the damage of each blast, for the
         exam's blast tally (`mapgen.sim.level1blast`). `rays` is the size of the ray ring a level 0 reads, cast on
-        `hull_field` (the region's; without one the ring reads open space). Sight is level 0's
-        (`mapgen.sim.sight`): the coarse table of `region` when given, and the eye line in `hull_field`."""
+        `hull_field` (without one the ring reads open space). Sight is level 0's (`mapgen.sim.sight`): the coarse
+        table of `region`, and the eye line in `hull_field`. Both default to those `sim_map` carries."""
         features = config.stage.features
         if not sim_map.areas:
             raise Level1EnvError(f"map {sim_map.map_name!r} has no areas")
+        hull_field = sim_map.hull_field if hull_field is None else hull_field
+        region = sim_map.region if region is None else region
         if level0 is not None:
             _check_plugged_level0(config, hull_field)
         self.config, self.seed = config, seed
@@ -1417,6 +1418,8 @@ class Level1Env:
             bucket=next_power_of_two,
             sight_table=None if region is None else region_table(region, [a.id for a in self.sim_map.areas]),
             hull_field=hull_field,
+            # With a hull field but no cast table the eye line decides alone, never the area matrix.
+            coarse_sight=region is not None or hull_field is None,
         )
         if play_seed is not None:
             self.batch.keys = round_keys(play_seed, first_round, config.rounds)
@@ -3333,7 +3336,7 @@ def level1_envs(
 ) -> list[Level1Env]:
     """One environment for each of `count` sampled regions. Regions of the held-out maps are played only when
     `holdout` is set, and then only those. A `level0` plays the learners through the motor, with a ray ring of
-    `rays` cast on the region's hull field (`mapgen.sim.level0tables.region_hull_field`)."""
+    `rays` cast on the region's hull field (`mapgen.sim.level0tables.region_world`)."""
     regions: tuple[Region, ...] = sample_regions(
         sources, count, seed, holdout=holdout, held_out=held_out, min_height_span=min_height_span
     )
@@ -3342,7 +3345,7 @@ def level1_envs(
     envs = []
     for i, r in enumerate(regions):
         source = sources[r.map_name]
-        sim = region_sim_map(source.sim, r)
+        sim = region_world(r, source)
         mesh = source.mesh or CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64))
         envs.append(
             Level1Env(
@@ -3352,8 +3355,6 @@ def level1_envs(
                 explosive_tables=build_tables(sim, mesh) if throws else None,
                 level0=level0,
                 rays=rays,
-                hull_field=region_hull_field(r, source) if level0 is not None else None,
-                region=r,
             )
         )
     return envs

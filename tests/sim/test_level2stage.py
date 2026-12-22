@@ -20,8 +20,8 @@ from mapgen.sim.level2env import Level2Config, Level2Env, Level2EnvError, script
 from mapgen.sim.level2policy import TOKEN
 from mapgen.sim.level2stage import LEVEL2, Level2Environment
 from mapgen.sim.routes import DEFAULT_PARAMS
-from mapgen.sim.screen import load_sim_map
 from mapgen.sim.trainer import TrainConfig, TrainerError
+from tests.sim.support import load_world
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint"
 
@@ -170,7 +170,7 @@ def test_the_attackers_benchmark_is_half_scripted_defenders_and_half_stock_defen
 
 
 def test_stock_defenders_play_the_uncommanded_side_of_an_attack_learner() -> None:
-    sim = load_sim_map(FIXTURE / "fixture_checkpoint.bsp")
+    sim = load_world(FIXTURE / "fixture_checkpoint.bsp")
     where = []
     for stock in (False, True):
         config = Level2Config(attackers=3, defenders=3, rounds=2, time_limit=20.0, stock_defenders=stock)
@@ -220,7 +220,7 @@ def test_a_progress_line_prints_inside_the_iteration(
 
 
 def test_environments_of_one_map_share_its_tables() -> None:
-    sim = load_sim_map(FIXTURE / "fixture_checkpoint.bsp")
+    sim = load_world(FIXTURE / "fixture_checkpoint.bsp")
     config = Level2Config(attackers=3, defenders=3, rounds=1, time_limit=4.0)
     one, two = Level2Env(sim, config, 1), Level2Env(sim, config, 2)
     assert one.tables is two.tables
@@ -257,7 +257,7 @@ def _tables_of(sim: Any, **config: Any) -> Any:
 
 
 def test_the_map_cache_keys_on_the_scripted_parameters() -> None:
-    sim = load_sim_map(FIXTURE / "fixture_checkpoint.bsp")
+    sim = load_world(FIXTURE / "fixture_checkpoint.bsp")
     base = _tables_of(sim)
     other = _tables_of(sim, scripted=replace(DEFAULT_PARAMS, spread=DEFAULT_PARAMS.spread + 1))
     assert other is not base
@@ -265,7 +265,7 @@ def test_the_map_cache_keys_on_the_scripted_parameters() -> None:
 
 
 def test_the_map_cache_drops_its_entries_at_the_size_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    sim = load_sim_map(FIXTURE / "fixture_checkpoint.bsp")
+    sim = load_world(FIXTURE / "fixture_checkpoint.bsp")
     monkeypatch.setattr(level2env, "MAP_CACHE_SIZE", 2)
     level2env._MAP_TABLES.clear()
     first = _tables_of(sim)

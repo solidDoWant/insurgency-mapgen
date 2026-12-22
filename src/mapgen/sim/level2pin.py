@@ -200,6 +200,7 @@ def examine_level1(checkpoint: Path) -> list[str]:
     from mapgen.sim import level1exam, startup  # noqa: PLC0415
     from mapgen.sim.elo import BENCHMARK_NAME  # noqa: PLC0415
     from mapgen.sim.league import INITIAL_POLICY_NAME  # noqa: PLC0415
+    from mapgen.sim.level0tables import region_world  # noqa: PLC0415
     from mapgen.sim.level1areanet import AreaNet  # noqa: PLC0415
     from mapgen.sim.level1exam import CHECKPOINT_NAME  # noqa: PLC0415
     from mapgen.sim.level1run import explosive_tables_for, settings_of, training_sources  # noqa: PLC0415
@@ -211,7 +212,6 @@ def examine_level1(checkpoint: Path) -> list[str]:
         load_params,
         policy_factory,
     )
-    from mapgen.sim.regionmap import region_sim_map  # noqa: PLC0415
     from mapgen.sim.regions import sample_regions  # noqa: PLC0415
     from mapgen.sim.trainer import read_config  # noqa: PLC0415
 
@@ -221,7 +221,7 @@ def examine_level1(checkpoint: Path) -> list[str]:
         level1, trainer = settings_of(settings.level1)
         sources = training_sources(settings)
         drawn = sample_regions(sources, settings.region_count, trainer.seed, holdout=True)
-        regions = [(region_sim_map(sources[r.map_name].sim, r), sources[r.map_name]) for r in drawn]
+        regions = [(region_world(r, sources[r.map_name]), sources[r.map_name]) for r in drawn]
         net = AreaNet(
             urgency=level1.urgency,
             action_heads=level1.heads,

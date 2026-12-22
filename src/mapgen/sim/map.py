@@ -46,7 +46,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import networkx as nx
 import numpy as np
@@ -78,6 +78,10 @@ from mapgen.sim.breaks import bsp_brush_reader, stage_broken_areas
 from mapgen.sim.fog import FogController, FogVolume, area_fog_volume, read_fog
 from mapgen.sim.lighting import LightSource, area_lighting
 from mapgen.sim.movement import RUN_SPEED, area_speed
+
+if TYPE_CHECKING:
+    from mapgen.sim.hullfield import HullField
+    from mapgen.sim.regions import Region
 
 SCHEMA_NAME: Final = "sim_map"
 SCHEMA_VERSION: Final = 13
@@ -329,6 +333,12 @@ class SimMap:
     # map without fog.
     fog_controllers: tuple[FogController, ...] = ()
     fog_volumes: tuple[FogVolume, ...] = ()
+    # What decides sight between two players on the map (`mapgen.sim.sight`), and what the motor moves against. The
+    # hull field of the map's collision mesh, and the region the map was cut to, which holds its cast sight table.
+    # None for a map without them; the simulator map file stores neither (`mapgen.sim.level0tables.region_world`
+    # and `map_world` add them).
+    hull_field: HullField | None = None
+    region: Region | None = None
 
     @property
     def inferred_link_count(self) -> int:

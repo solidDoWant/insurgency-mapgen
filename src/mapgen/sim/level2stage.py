@@ -81,6 +81,7 @@ from mapgen.sim.level2policy import (
     token_width,
 )
 from mapgen.sim.map import SimMap
+from mapgen.sim.sight import require_walls
 from mapgen.sim.trainer import TrainConfig, TrainerError
 
 DISCOUNT_PER_SECOND: Final = 0.995
@@ -195,6 +196,7 @@ def scripted_of(side: Side, sim: SimMap, tables: AttackTables, *, contract: bool
 
 def _load(paths: tuple[str, ...]) -> dict[str, SimMap]:
     from mapgen.sim.hullroutes import with_hull_links  # noqa: PLC0415 - heavy import, only a level-2 run needs it
+    from mapgen.sim.level0tables import map_world  # noqa: PLC0415
     from mapgen.sim.map import sim_cache_dir  # noqa: PLC0415
     from mapgen.sim.screen import load_sim_map  # noqa: PLC0415
 
@@ -204,7 +206,9 @@ def _load(paths: tuple[str, ...]) -> dict[str, SimMap]:
         # A corpus folder holds `models/`, so the props block the hull; player clip blocks it too.
         models = Path(p).parent.parent
         mesh = sim.collision_mesh(models if (models / "models").is_dir() else None, player_clip=True)
-        maps[Path(p).stem] = with_hull_links(sim, mesh, sim_cache_dir())
+        linked = with_hull_links(sim, mesh, sim_cache_dir())
+        with startup.step("hull_field", Path(p).stem):
+            maps[Path(p).stem] = map_world(linked, mesh)
     return maps
 
 
@@ -504,6 +508,7 @@ class Level2Environment:
         kind = self._kind(state, step, i, side)
         stock = kind == "stock"
         config = replace(self.env, learner=side, opponent_commanded=not stock, stock_defenders=stock)
+        require_walls(sim)
         probe = Level2Env(sim, config, seed)
         limit = float(self.env.time_limit or 0.0)
         env = probe

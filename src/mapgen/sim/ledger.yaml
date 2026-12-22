@@ -284,6 +284,15 @@ rows:
     used_by: [level0, level1]
     owner: "#4029, #2995"
   # Sight, visibility and sound.
+  - id: sight.walls
+    rule: Two players see each other when no wall, floor or cover is on the line between their eyes. The nav area they stand in does not matter.
+    source: model_choice
+    value: "The line runs from eye to eye, each at the height of its stance, through the hull field (8-unit cells) of the collision mesh. Levels 0 and 1 also read a table cast from the centre of the viewer's area to 5 x 5 points of the target's area. Level 2 has no table."
+    implemented_at: [mapgen.sim.sight.pair_sight]
+    engine_check: none
+    parity_case: sight_same_area
+    used_by: [sight, level0, level1, level2]
+    owner: "#4292"
   - id: sight.fog
     rule: The chance to see a target falls with the fog on the line of sight, and a target at the fog end is never seen. The game's own bots ignore fog.
     source: model_choice

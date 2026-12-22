@@ -28,8 +28,8 @@ from mapgen.sim.level1env import Level1Config
 from mapgen.sim.level1trainer import RESUME_FILE, Level1TrainConfig, train
 from mapgen.sim.map import SimMap
 from mapgen.sim.regions import RegionSource
-from mapgen.sim.screen import load_sim_map
 from mapgen.sim.trainer import TrainerError, read_config
+from tests.sim.support import load_world
 from tests.sim.test_level1pinnedlevel0 import _checkpoint
 
 pytestmark = pytest.mark.xdist_group("level1trainer")
@@ -48,7 +48,7 @@ MESH = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
 
 @functools.cache
 def _sim() -> SimMap:
-    return load_sim_map(BSP)
+    return load_world(BSP)
 
 
 @functools.cache

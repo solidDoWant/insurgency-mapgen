@@ -31,10 +31,10 @@ def _record(obs: TeamObservations, state: Any, params: Any, key: Any) -> tuple[T
     return orders, jnp.stack([obs.heard_time, obs.seen_fire_time])
 
 
-def _batch(*, perceive: bool) -> JaxBatch:
+def _batch(*, perceive: bool, observer: int = OBSERVER) -> JaxBatch:
     agents = [
         AgentSpec(ATTACK, ((TARGET,),)),
-        AgentSpec(ATTACK, ((OBSERVER,),)),
+        AgentSpec(ATTACK, ((observer,),)),
         AgentSpec(DEFEND, ((SHOOTER,),)),
     ]
     sim_map = corridor_map(sight=4)
@@ -72,6 +72,19 @@ def test_a_player_facing_the_target_hears_the_hidden_shooter_and_sees_the_impact
     assert np.all(np.isnan(record[:, 1, 0, 0]))  # the target is hit from behind its view: it sees no impact
     fired = np.asarray(batch.state["fired_at"])
     assert np.all(fired[:, 2] == 0)  # the shooter fires at the target
+
+
+def test_a_player_sees_an_impact_in_its_own_area() -> None:
+    batch = _batch(perceive=True, observer=TARGET)
+    for _ in range(40):
+        # The observer stands beside the target, in the same area, and looks at it.
+        positions = np.asarray(batch.state["positions"]).copy()
+        positions[:, 1] = positions[:, 0] - np.array([40.0, 0.0, 0.0], np.float32)
+        batch.state["positions"] = positions
+        batch.step()
+    assert np.all(np.asarray(batch.state["area_index"])[:, 0] == np.asarray(batch.state["area_index"])[:, 1])
+    assert np.all(np.asarray(batch.state["fired_at"])[:, 2] == 0)  # the shooter fires at the target
+    assert np.all(~np.isnan(_seen_by_attackers(batch)[:, 1, 1, 0]))
 
 
 def test_without_fire_perception_the_observation_has_no_fire_fields() -> None:

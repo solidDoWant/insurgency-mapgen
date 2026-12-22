@@ -24,7 +24,7 @@ from mapgen.sim.level1exam import ExamError, scripted_benchmark, skill_knobs
 from mapgen.sim.level1learned import flat_input
 from mapgen.sim.level1trainer import policy_factory
 from mapgen.sim.map import SimMap
-from mapgen.sim.screen import load_sim_map
+from tests.sim.support import load_world
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=3.0, area_rows=6)
@@ -34,7 +34,7 @@ pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
 @functools.cache
 def _sim() -> SimMap:
-    return load_sim_map(BSP)
+    return load_world(BSP)
 
 
 @functools.cache

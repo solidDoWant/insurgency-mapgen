@@ -44,8 +44,8 @@ from mapgen.sim.level1trainer import (
     train,
 )
 from mapgen.sim.map import SimMap
-from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import ROUND_SERVER
+from tests.sim.support import load_world
 
 pytestmark = pytest.mark.xdist_group("level1trainer")
 
@@ -62,7 +62,7 @@ CONFIG = Level1TrainConfig(
 
 @functools.cache
 def _sim() -> SimMap:
-    return load_sim_map(BSP)
+    return load_world(BSP)
 
 
 @functools.cache

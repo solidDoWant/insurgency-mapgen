@@ -19,7 +19,7 @@ from mapgen.sim.level1exam import Task
 from mapgen.sim.level1observations import observations
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
-from mapgen.sim.screen import load_sim_map
+from tests.sim.support import load_world
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level1Config(stage=LEVEL1_1V1.stage, rounds=6, episode_seconds=3.0)
@@ -34,7 +34,7 @@ def _tables() -> ExplosiveTables:
 
 @functools.cache
 def _sim() -> SimMap:
-    return load_sim_map(BSP)
+    return load_world(BSP)
 
 
 @pytest.fixture(autouse=True)

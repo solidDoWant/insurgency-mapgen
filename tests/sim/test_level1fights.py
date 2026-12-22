@@ -14,7 +14,7 @@ from mapgen.sim.level1env import LEARNER_TEAM, OPPONENT_TEAM, Level1Config
 from mapgen.sim.level1fights import contact_to_end_seconds, fight_seconds, percentile
 from mapgen.sim.level1observations import Recorder, Recording
 from mapgen.sim.level1trainer import Level1InputError, Level1TrainConfig, discount_for, gae_lambda_for
-from mapgen.sim.screen import load_sim_map
+from tests.sim.support import load_world
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 
@@ -97,7 +97,7 @@ def test_a_horizon_gives_the_same_discount_per_second_whatever_the_step(horizon:
 
 def test_the_measurement_is_the_same_bytes_twice() -> None:
     config = Level1Config(stage=LEVEL1_1V1.stage, rounds=2, episode_seconds=3.0)
-    sim = load_sim_map(BSP)
+    sim = load_world(BSP)
     first = level1fights.measure([sim], config, groups=1, tables_for=level1fights._tables)
     second = level1fights.measure([sim], config, groups=1, tables_for=level1fights._tables)
     assert first == second

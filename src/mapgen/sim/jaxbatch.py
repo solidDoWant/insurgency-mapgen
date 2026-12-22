@@ -882,7 +882,10 @@ class JaxBatch:
         self._vis = shared_table(
             sim_map,
             ("sight", self.size(n)),
-            lambda: self.padded(np.unpackbits(packed, axis=1)[:, :n].astype(bool), False, (0, 1)),
+            # The ray matrix holds no cell for an area and itself, but a player sees its own area.
+            lambda: self.padded(
+                np.unpackbits(packed, axis=1)[:, :n].astype(bool) | np.eye(n, dtype=bool), False, (0, 1)
+            ),
         )
         self._sight_table = None
         if sight_table is None:
@@ -3474,7 +3477,8 @@ class JaxPolicies:
             p = jnp.asarray(players)
             names = fireperception.FireBuffers._fields
             buffers = fireperception.FireBuffers(*(own[f"{_FIRE}{name}.{team}"] for name in names))
-            visible = batch._vis[area[p][:, None], end[None, :]]
+            # A round that hits a bot lands on its own body, where it has no direction: it sees no impact of it.
+            visible = batch._vis[area[p][:, None], end[None, :]] & (core["fired_at"][None, :] != p[:, None])
             updated = fireperception.observe_fire(
                 buffers,
                 shots,

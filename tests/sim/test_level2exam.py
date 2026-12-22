@@ -26,8 +26,8 @@ from mapgen.sim.level2env import (
     scripted_commander,
 )
 from mapgen.sim.map import SimMap
-from mapgen.sim.screen import load_sim_map
 from mapgen.sim.settings import SETTING_RANGES
+from tests.sim.support import load_world
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 CONFIG = Level2Config(stage=LEVEL2_STAGES[1], attackers=3, defenders=3)
@@ -38,7 +38,7 @@ pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
 
 @functools.cache
 def _sim() -> SimMap:
-    return load_sim_map(BSP)
+    return load_world(BSP)
 
 
 @pytest.fixture(autouse=True)

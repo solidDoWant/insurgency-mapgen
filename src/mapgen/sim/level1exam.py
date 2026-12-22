@@ -80,6 +80,7 @@ from mapgen.sim.level1order import URGENCY_STREAM, GoalOrder
 from mapgen.sim.level1policy import Level1Policy, ScriptedLevel1Policy
 from mapgen.sim.map import SimMap
 from mapgen.sim.settings import SETTING_RANGES, GameSettings, Level0Knobs
+from mapgen.sim.sight import require_walls
 from mapgen.workerpool import worker_pool
 
 SCHEMA_NAME: Final = "level1_exam"
@@ -372,10 +373,15 @@ class LiveLevel0(NamedTuple):
 
 
 def live_arguments(level0: LiveLevel0 | None, sim_map: SimMap) -> dict[str, Any]:
-    """The `Level1Env` keyword arguments that play the learners through `level0` on `sim_map`; none without one."""
+    """The `Level1Env` keyword arguments that play the learners through `level0` on `sim_map`; none without one.
+    Every training and exam world is built with these, so a map whose walls would not decide sight is refused here
+    (`mapgen.sim.sight.require_walls`)."""
     if level0 is None:
+        require_walls(sim_map)
         return {}
-    return {"level0": level0.plug, "hull_field": level0.hull_field_for(sim_map), "rays": level0.rays}
+    field = level0.hull_field_for(sim_map)
+    require_walls(sim_map, field)
+    return {"level0": level0.plug, "hull_field": field, "rays": level0.rays}
 
 
 def _simulate(  # noqa: PLR0917

@@ -12,7 +12,7 @@ import functools
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -47,11 +47,13 @@ class Bench:
 
 @functools.cache
 def _source(bsp: Path) -> Any:
+    from mapgen.sim.level0tables import map_world  # noqa: PLC0415
     from mapgen.sim.screen import load_sim_map  # noqa: PLC0415
 
     if not bsp.exists():
         raise PerfBenchError(f"the fixture map {bsp} is missing; run the benchmarks from a checkout")
-    return load_sim_map(bsp)
+    sim = load_sim_map(bsp)
+    return map_world(sim, sim.collision_mesh(player_clip=True))
 
 
 def _region_map(bsp: Path) -> Any:
@@ -62,7 +64,7 @@ def _region_map(bsp: Path) -> Any:
     ids = tuple(a.id for a in source.areas)
     n = len(ids)
     region = Region("fixture", ids[0], ids, np.zeros((n, 3), np.float32), ((),) * n, np.eye(n, dtype=np.bool_))
-    return region_sim_map(source, region)
+    return replace(region_sim_map(source, region), hull_field=source.hull_field)
 
 
 def _tables(bsp: Path) -> Any:
@@ -197,8 +199,6 @@ def _prepare_warm_check(bsp: Path) -> Callable[[], float]:
 
 def _prepare_level2_exam(bsp: Path) -> Callable[[], float]:
     """One cell of the level-2 exam: the scripted commander on the first cross cell."""
-    from dataclasses import replace  # noqa: PLC0415
-
     from mapgen.sim import level2exam  # noqa: PLC0415
     from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, scripted_commander  # noqa: PLC0415
 
