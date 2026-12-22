@@ -62,6 +62,7 @@ from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.hullfield import HullField
 from mapgen.sim.inferbench import DEFAULT_BUDGET_MS
 from mapgen.sim.level1blast import NOT_MEASURED, BlastTally
+from mapgen.sim.level1cache import attacks_cache, cache_round, cache_sites
 from mapgen.sim.level1concentration import NOT_APPLICABLE, Concentration
 from mapgen.sim.level1env import (
     KNOB_NAMES,
@@ -94,6 +95,8 @@ SETTINGS_SKILLS: Final = (*SKILLS, "mixed")
 # The goals of the learner and of the other side; each pair is played with the learner on either side.
 GOAL_PAIRS: Final = (("take", "hold"), ("move", "hold"), ("leave", "take"))
 GOALS: Final = tuple(itertools.chain.from_iterable((p, p[::-1]) for p in GOAL_PAIRS))
+# The random stream that decides which games are about a weapon cache, and where it stands.
+CACHE_STREAM: Final = 0x0CAC
 DEFAULT_EPISODES: Final = 2000
 DEFAULT_ELO_GAMES: Final = 200
 DEFAULT_SECONDS: Final = 20.0
@@ -136,6 +139,8 @@ class Task:
     watch: tuple[float, float, float] | None = None
     utility_kind: str | None = None
     utility_area: int = -1
+    # The goal is the weapon cache in `area` (`mapgen.sim.level1cache`): `take` is to destroy it, `hold` to keep it.
+    cache: bool = False
 
 
 def task_order(task: Task, seed: int, side: int) -> GoalOrder:
@@ -165,8 +170,9 @@ def _no_tables(_map: SimMap) -> ExplosiveTables | None:
 
 
 def scripted_benchmark(env: Level1Env, task: Task) -> Level1Policy:
-    """The frozen benchmark: the scripted policy moves to the goal's area, whatever the goal."""
-    return ScriptedLevel1Policy(env, task.area)
+    """The frozen benchmark: the scripted policy moves to the goal's area, whatever the goal. It attacks a cache with
+    its explosives (`mapgen.sim.cacheattack`)."""
+    return ScriptedLevel1Policy(env, task.area, attacks_cache=attacks_cache(task))
 
 
 def wilson_lower(wins: float, games: int, z: float = WILSON_Z) -> float:
@@ -263,6 +269,16 @@ def goal_done(
     raise ExamError(f"unknown goal {kind!r}")
 
 
+def task_done(env: Level1Env, task: Task, mine: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    """Whether each round's goal `task` is done now for the side `mine`: `goal_done`, or for a cache whether it is
+    destroyed (`take`) or stands (`hold`)."""
+    if task.cache:
+        stands = env.cache_stands()
+        return ~stands if attacks_cache(task) else stands
+    batch = env.batch
+    return goal_done(task.kind, task.area, np.asarray(batch.area_ids), np.asarray(batch.state["alive"]), mine)
+
+
 class Outcome:
     """What the rounds of one group did: tracks whether either side ever took the area, then scores the goals."""
 
@@ -285,13 +301,13 @@ class Outcome:
         with other goals on the two teams (the first team's goal first); the default is the goals of the game."""
         batch = self.env.batch
         mine = batch.team == LEARNER_TEAM
-        ids, alive = np.asarray(batch.area_ids), np.asarray(batch.state["alive"])
+        alive = np.asarray(batch.state["alive"])
         done = []
         for side, (task, mask) in enumerate(zip(tasks or self.tasks, (mine, ~mine), strict=True)):
-            if task.kind == "hold":
+            if task.kind == "hold" and not task.cache:
                 done.append(~self.took[1 - side] & (alive & mask).any(axis=1))
             else:
-                done.append(goal_done(task.kind, task.area, ids, alive, mask))
+                done.append(task_done(self.env, task, mask))
         mine_done, other_done = done
         score = np.where(mine_done & ~other_done, 1.0, np.where(other_done & ~mine_done, 0.0, 0.5))
         deaths = self.env.death_counts
@@ -401,9 +417,9 @@ def _simulate(  # noqa: PLR0917
 ) -> Outcome:
     """Play the rounds of one group and return what happened, ready to be scored. With `play_seed` the starts stay
     those of `seed` and the rest of the randomness of the rounds comes from `play_seed` (`Level1Env`)."""
-    config = replace(config, opponents="goals")
+    round_map, config = cache_round(sim_map, replace(config, opponents="goals"), tasks)
     env = Level1Env(
-        sim_map,
+        round_map,
         config,
         seed,
         episode=episode,
@@ -444,15 +460,23 @@ def _simulate(  # noqa: PLR0917
 
 
 def group_inputs(
-    regions: Sequence[SimMap], config: Level1Config, group: int, seed: int
+    regions: Sequence[SimMap], config: Level1Config, group: int, seed: int, cache_share: float = 0.0
 ) -> tuple[SimMap, tuple[Task, Task], int]:
+    """The region, the goals of the two teams and the seed of the game `group`. With the chance `cache_share` the goal
+    is a weapon cache in a place that an attacker can throw at (`cache_sites`), if the region has one; the draws of the
+    other games stay the same. The first team attacks it: training plays each game with the learner on either side."""
     sim_map = regions[group % len(regions)]
     rng = np.random.default_rng(np.random.SeedSequence([seed, 3, group]))
     area = int(rng.choice(sorted(a.id for a in sim_map.areas)))
     first, second = GOALS[group % len(GOALS)]
     urgency: float | Literal["sample"] = "sample" if config.task_urgency is None else config.task_urgency
     tasks = (Task(first, area, urgency), Task(second, area, urgency))
-    return sim_map, tasks, int(rng.integers(2**31 - 1))
+    game_seed = int(rng.integers(2**31 - 1))
+    draw = np.random.default_rng(np.random.SeedSequence([seed, CACHE_STREAM, group]))
+    if draw.uniform() < cache_share and (sites := cache_sites(sim_map)):
+        site = int(draw.choice(sites))
+        tasks = (Task("take", site, urgency, cache=True), Task("hold", site, urgency, cache=True))
+    return sim_map, tasks, game_seed
 
 
 @dataclass(frozen=True)

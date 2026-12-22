@@ -784,7 +784,7 @@ rows:
   - id: round.cache_destroy
     rule: "Only in a scenario without explosives: an attacker destroys a cache by a stay at it for a fixed time. With no attacker there, the time restarts."
     source: model_choice
-    value: "5 s. The game has no such rule: there only explosives and fires destroy a cache (`w56.cache_by_explosive`). So a stage of level 2 with a cache plays explosives, and this rule is off in it. Level 1 plays the same checkpoint rules, but its stages have no cache objective."
+    value: "5 s. The game has no such rule: there only explosives and fires destroy a cache (`w56.cache_by_explosive`). So a stage of level 2 with a cache plays explosives, and this rule is off in it. Level 1 plays the same checkpoint rules, and a training round with a cache has explosives, so this rule is off there too."
     implemented_at: [mapgen.sim.settings.GameSettings]
     engine_check: none
     parity_case: none

@@ -26,7 +26,9 @@ from typing import Any
 import jax.numpy as jnp
 import numpy as np
 
+from mapgen.sim.cacheattack import CachePlan, cache_plan, cache_reach, resupply_areas
 from mapgen.sim.jaxskills import FALL_BACK, FOLLOW_ROUTE, HOLD_ANGLE, MOVE_TO
+from mapgen.sim.kitreport import REPORTED_KINDS
 from mapgen.sim.level1env import ROUTE_WIDTH, SCRIPTED_URGENCY, Action, Level1Env, Level1EnvError, Observation
 from mapgen.sim.level1heads import orders_from_choices, scripted_choices
 from mapgen.sim.level1order import GOALS
@@ -34,6 +36,10 @@ from mapgen.sim.ordercontract import GOAL_HOLD, GOAL_LEAVE, GOAL_MOVE, GOAL_NAME
 
 # The skill each goal kind of an order plays; no kind here is `CLEAR_ROOM`.
 _SKILL_OF_GOAL = {GOAL_MOVE: MOVE_TO, GOAL_TAKE: FOLLOW_ROUTE, GOAL_HOLD: HOLD_ANGLE, GOAL_LEAVE: FALL_BACK}
+
+# Seconds from an order to throw at the cache until the item has gone off, for every kind: the draw, the flight and the
+# longest fuse of a frag. The next throw waits for it.
+THROW_WAIT = 7.0
 
 Level1Policy = Callable[[Observation], Action]
 
@@ -46,10 +52,51 @@ def middle_area(env: Level1Env) -> int:
     return int(areas[nearest].id)
 
 
+class CacheAttack:
+    """The scripted attack on the weapon cache of a round, the one of level 2 (`mapgen.sim.cacheattack`): a bot that can
+    throw at the cache from its area stops and throws, and with no explosive left in the team all go back to their
+    spawn zone for new kits."""
+
+    def __init__(self, env: Level1Env) -> None:
+        tables = env.explosive_tables
+        stage = env.sim_map.stages[0]
+        if tables is None or stage.objective is None:
+            raise Level1EnvError("an attack on a cache needs a stage with a cache and the explosive tables of the map")
+        self._cache = stage.objective.nav_areas[0]
+        self._home = int(resupply_areas(env.sim_map)[0, 0])
+        self._reach = cache_reach(env.sim_map, tables, env.explosives.enabled())[0]
+        self._ids = np.asarray(sorted(a.id for a in env.sim_map.areas), np.int64)
+        self._free_at: np.ndarray[Any, Any] | None = None
+
+    def play(self, obs: Observation, kind: np.ndarray[Any, Any], area: np.ndarray[Any, Any], orders: Any) -> Any:
+        """`orders` with the throws at the cache; the goals `kind` and `area` of the bots that stop or go back are
+        overwritten in place."""
+        alive, own = np.asarray(obs.alive), np.asarray(obs.area)
+        time = np.asarray(obs.time)[:, None]
+        if self._free_at is None:
+            self._free_at = np.zeros(alive.shape)
+        held = np.zeros((*alive.shape, len(REPORTED_KINDS)), bool)
+        carried = np.asarray(obs.explosives_held) > 0
+        held[..., : carried.shape[-1]] = carried
+        row = np.minimum(np.searchsorted(self._ids, own), len(self._ids) - 1)
+        stands = np.asarray(obs.cache_stands)[:, None]
+        # Every bot knows what the others of its team have left: they start with the same kits and see each other throw.
+        plan = CachePlan(*map(np.asarray, cache_plan(held, self._reach[row], alive & stands, self._free_at > time)))
+        throws = plan.throws & stands
+        self._free_at = np.where(throws, time + THROW_WAIT, self._free_at)
+        area[:] = np.where(plan.stops & stands, own, np.where(plan.goes_back & stands, self._home, area))
+        kind[:] = np.where((plan.stops | plan.goes_back) & stands, MOVE_TO, kind)
+        return orders._replace(
+            throw_kind=jnp.where(throws, plan.kind, orders.throw_kind),
+            throw_area=jnp.where(throws, self._cache, orders.throw_area),
+            throw_only=jnp.where(throws, True, False if orders.throw_only is None else orders.throw_only),
+        )
+
+
 class ScriptedLevel1Policy:
     """Every learner moves to `target` (default: `middle_area`); the scripted skills do the rest."""
 
-    def __init__(self, env: Level1Env, target: int | None = None) -> None:
+    def __init__(self, env: Level1Env, target: int | None = None, *, attacks_cache: bool = False) -> None:
         ids = {int(a.id) for a in env.sim_map.areas}
         self.urgency = env.config.urgency
         self.heads = env.config.heads
@@ -61,6 +108,7 @@ class ScriptedLevel1Policy:
         self.target = middle_area(env) if target is None else target
         if self.target not in ids:
             raise Level1EnvError(f"area {self.target} is not in the region")
+        self._attack = CacheAttack(env) if attacks_cache else None
 
     def __call__(self, obs: Observation) -> Action:
         rounds, learners = np.asarray(obs.alive).shape
@@ -79,6 +127,8 @@ class ScriptedLevel1Policy:
             self._play_orders(obs, kind, area, point, route)
             if orders is not None:
                 orders = self._throw_ordered(obs, orders)
+        if self._attack is not None and orders is not None:
+            orders = self._attack.play(obs, kind, area, orders)
         return Action(
             jnp.asarray(kind),
             jnp.asarray(area),
