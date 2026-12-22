@@ -134,6 +134,6 @@ The check does all its usual runs too. The steps add the runs `hit-slow`, `spawn
 When the build is complete, download `measure.json` and return these sections:
 
 1. Return `hit_slow`. `lowest` is the lowest speed after the hit as a share of the top speed, and `back` is the seconds until the speed is back.
-2. Return `spawn_protection`. `hurt` is `yes` when the bullet took health. A case with `tries` 0 has no result, because no bullet met the player.
+2. Return `spawn_protection`. If the bullet took health, `hurt` is `yes`. A case with `tries` 0 has no result, because no bullet met the player.
 3. Return `bot_damage`, `bot_damage_values` and `bot_damage_victim`. If `is_bot` is `yes`, the game counted the player as a bot and did not apply `bot_damage`. The rows then do not show what `bot_damage` does to a person.
 4. Return the rows of the three steps in `steps`. If a step has the status `failed`, also return the `measure_failed` lines of the log of its run, for example `engine-hit-slow.log`.

@@ -132,10 +132,10 @@ To measure a throw after a sprint, add `"measure_steps": ["sprint_release_throw"
 `"measure_steps"` also takes three combat rule steps:
 
 - `"hit_slow"` measures how a hit in each hit group slows a moving player. It needs `"measure_armour"`, the `player_gear` name of the armor for the armored tries.
-- `"spawn_protection"` measures when a bullet hurts a player after its spawn.
+- `"spawn_protection"` measures how long a player takes no damage after its spawn.
 - `"bot_damage"` measures the damage of a stock bot at the values 1, 0.25 and 0 of `bot_damage`.
 
-The worker refuses the check when the theater does not have the armor, `weapon_m4a1` or `weapon_m67` and a step uses it. The rows go into the sections with the names of the steps in `measure.json`. The golden file has no values for them. [The engine check theater page](../admin/engine-check-theater.md) has an example.
+A step can use the armor, `weapon_m4a1` or `weapon_m67`. If the theater does not have an item that a step uses, the worker refuses the check. The rows go into the sections with the names of the steps in `measure.json`. The golden file has no values for them. [The engine check theater page](../admin/engine-check-theater.md) has an example.
 
 To measure the rounds and reloads of guns, add `"ammo": true` to `options.json`. If the theater of the server does not have one of the weapons or the vest, the worker refuses the check. The names come from the TUG checkpoint theater, so use the option with that theater. The rows go into `ammo_dry`, `ammo_reload`, `ammo_hold`, `ammo_spares` and `ammo_pickup` of `measure.json`. A document of a check without the option does not have these sections. [The engine check theater page](../admin/engine-check-theater.md) describes the rows.
 
