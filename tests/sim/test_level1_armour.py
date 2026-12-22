@@ -77,7 +77,7 @@ def test_the_armour_draw_follows_the_seed() -> None:
 
 
 def test_an_enemy_class_is_read_only_by_the_learner_that_saw_that_enemy() -> None:
-    env = _env()
+    env = _env(armour_misread=0.0)  # a glance is sometimes wrong, which other tests check
     enemy = int(np.flatnonzero(env.batch.team != LEARNER_TEAM)[0])
     assert (np.asarray(env.observation().enemy_armour) == 0).all()
     env.play(None, seconds=2.0)

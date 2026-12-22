@@ -15,6 +15,7 @@ from mapgen.sim import explosives
 from mapgen.sim.explosive_use import FRAG, KINDS, LAUNCHER, SMOKE, ExplosiveFeatures
 from mapgen.sim.explosives import ExplosiveTables
 from mapgen.sim.features import CurriculumStage, Features
+from mapgen.sim.jaxexplosives import JaxExplosives
 from mapgen.sim.level2env import (
     KNOB_RANGES,
     LEVEL2_STAGES,
@@ -104,15 +105,17 @@ def test_the_switches_are_off_by_default_and_change_no_scenario() -> None:
 
 
 def test_a_stage_with_no_explosive_on_plays_the_same_bytes_and_has_no_explosives_hook() -> None:
-    def run(stage: CurriculumStage) -> tuple[bytes, int]:
+    def run(stage: CurriculumStage) -> tuple[bytes, bool]:
         env = Level2Env(_sim(), Level2Config(stage=stage, attackers=3, defenders=3, rounds=2), 5)
         env.play(scripted_commander(env.sim_map), seconds=6.0)
-        return env.batch.positions.tobytes() + repr(env.outcomes()).encode(), len(env.batch.hooks)
+        return env.batch.positions.tobytes() + repr(env.outcomes()).encode(), any(
+            isinstance(hook, JaxExplosives) for hook in env.batch.hooks
+        )
 
     plain = run(LEVEL2_STAGES[1])
     explicit = run(CurriculumStage("x", replace(BASE, explosives=ExplosiveFeatures(), flash=False)))
     assert plain == explicit
-    assert plain[1] == 3
+    assert not plain[1]
 
 
 def test_a_utility_order_is_masked_off_when_the_stage_has_no_such_explosive() -> None:
