@@ -342,6 +342,8 @@ class EngineCheckOptions(pydantic.BaseModel):
     measure_steps: list[str] = pydantic.Field(default_factory=list)
     measure_grenades: list[str] = pydantic.Field(default_factory=list)
     measure_weapons: list[str] = pydantic.Field(default_factory=list)
+    # Add the ammunition run (``ec.ammo_run``), whose weapons and vest are fixed.
+    ammo: bool = False
 
     @pydantic.field_validator("damage_armour")
     @classmethod
@@ -799,11 +801,8 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         stored["magazine_sequence"] = options.magazine_sequence.model_dump()
     if options.light_rounds is not None:
         stored["light_rounds"] = options.light_rounds
-    if options.cache:
-        stored["cache"] = True
-    if options.burst:
-        stored["burst"] = True
-    for name in ("measure_steps", "measure_grenades", "measure_weapons"):
+    # The options that a request holds only when they ask for something.
+    for name in ("cache", "burst", "ammo", "measure_steps", "measure_grenades", "measure_weapons"):
         if getattr(options, name):
             stored[name] = getattr(options, name)
     (folder / REQUEST_FILE).write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n")
@@ -827,6 +826,7 @@ async def _post_engine_check(request: web.Request) -> web.Response:
         measure_steps=options.measure_steps,
         measure_grenades=options.measure_grenades,
         measure_weapons=options.measure_weapons,
+        ammo=options.ammo,
         option_keys=sorted(options.model_fields_set),
         gateway_builder_tag=builder_tag(os.environ),
     )

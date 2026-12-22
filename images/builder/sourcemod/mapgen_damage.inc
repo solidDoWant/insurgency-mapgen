@@ -282,6 +282,32 @@ bool DamageWearsGear(int client)
     return false;
 }
 
+// Puts gear `name` on `client` with the game's give_gear command, which needs sv_cheats and the client flag
+// for that one command.
+void DamageGiveGear(int client, const char[] name)
+{
+    ConVar cheats = FindConVar("sv_cheats");
+    int was = cheats == null ? 0 : cheats.IntValue;
+    if (cheats != null)
+    {
+        cheats.IntValue = 1;
+    }
+    int flags = GetCommandFlags("give_gear");
+    if (flags != INVALID_FCVAR_FLAGS)
+    {
+        SetCommandFlags("give_gear", flags | DAMAGE_CLIENT_CAN_RUN);
+    }
+    FakeClientCommand(client, "give_gear %s", name);
+    if (flags != INVALID_FCVAR_FLAGS)
+    {
+        SetCommandFlags("give_gear", flags);
+    }
+    if (cheats != null)
+    {
+        cheats.IntValue = was;
+    }
+}
+
 // Puts the target at its station, still, and dresses it in the try's armour; false (and the try fails)
 // when there is no target or the armour does not hold.
 bool DamageSetTarget(int client, int t)
@@ -302,26 +328,7 @@ bool DamageSetTarget(int client, int t)
     SDKCall(g_removeAllGear, g_damageVictim);
     if (!StrEqual(g_tryArmour[t], "none"))
     {
-        ConVar cheats = FindConVar("sv_cheats");
-        int was = cheats == null ? 0 : cheats.IntValue;
-        if (cheats != null)
-        {
-            cheats.IntValue = 1;
-        }
-        int flags = GetCommandFlags("give_gear");
-        if (flags != INVALID_FCVAR_FLAGS)
-        {
-            SetCommandFlags("give_gear", flags | DAMAGE_CLIENT_CAN_RUN);
-        }
-        FakeClientCommand(g_damageVictim, "give_gear %s", g_tryArmour[t]);
-        if (flags != INVALID_FCVAR_FLAGS)
-        {
-            SetCommandFlags("give_gear", flags);
-        }
-        if (cheats != null)
-        {
-            cheats.IntValue = was;
-        }
+        DamageGiveGear(g_damageVictim, g_tryArmour[t]);
     }
     if (DamageWearsGear(g_damageVictim) == StrEqual(g_tryArmour[t], "none"))
     {

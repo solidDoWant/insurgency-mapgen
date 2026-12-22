@@ -37,6 +37,11 @@ play at the same time (a lane plays its runs one after the other):
   step of a fire grenade takes minutes, so several in one run could outlast the worker's limit of a run. The
   underbarrel run plays the ``underbarrel_reload`` step of every named rifle. Each goes on the lane with the
   least planned time, after every other run.
+- ``ammo``: only when the check asks for it (``ammo_run``). The ammunition steps (``AMMO_STEPS``) with the fixed
+  weapons and vest of ``AMMO_DRY``, ``AMMO_HOLD``, ``AMMO_SPARES``, ``AMMO_VEST`` and ``AMMO_PICKUPS``: the rounds of a
+  full gun and its reload when clip and chamber are empty, a round-by-round load with the trigger held, the
+  reserve a kit gives a shotgun, and the magazines a picked-up gun loads. The items of the pickup step come from
+  a teammate puppet that dies, so the run starts two. It goes last, on the lane with the least planned time.
 - ``ladder``, after ``grenade`` on its round server: the ladder, crouch, lean and hit-group steps (``LADDER_STEPS``),
   with the kit of ``aim_range_weapon``.
 - ``light``: one stock Insurgent bot (``LIGHT_BOTS``) and one puppet. In each lit room of the fixture, the
@@ -89,6 +94,7 @@ from mapgen.build.aim import read_aim
 from mapgen.build.aim_burst import read_aim_burst
 from mapgen.build.aim_range import read_aim_range
 from mapgen.build.measure import WEAPON_CLASSES, read_measurements
+from mapgen.build.measure_ammo import STEPS as AMMO_STEPS
 from mapgen.build.playtest import MEASURE_FIXTURE, timescale_commands
 from mapgen.build.puppet_level0 import AimErrors
 from mapgen.sim.limits import AIM_ERROR_DEG, aim_spread_at
@@ -229,6 +235,19 @@ RELOAD_PRESS_STEPS = (SPRINT_THROW_STEP, UNDERBARREL_STEP)
 SPRINT_THROW_RUN = "sprint-throw"
 UNDERBARREL_RUN = "underbarrel"
 MAX_SPRINT_THROWABLES = 8
+# The ammunition run: the guns fired until dry and reloaded, those that load round by round, the shotguns whose
+# kit reserve is read with the vest every simulated kit wears, and the picked-up guns with the gun whose magazines
+# the puppet carries (another gun of the same ammo type, and one of another type).
+AMMO_RUN = "ammo"
+AMMO_DRY = ("weapon_uzi", "weapon_m16a1", "weapon_rpk", "weapon_mp5", "weapon_scar")
+AMMO_HOLD = ("weapon_m590", "weapon_m40a1")
+AMMO_SPARES = ("weapon_m590", "weapon_toz", "weapon_m1014")
+AMMO_VEST = "sec_chest_rig"
+AMMO_PICKUPS = (
+    ("weapon_m4a1", "weapon_mk18"),
+    ("weapon_mp5", "weapon_sterling"),
+    ("weapon_m4a1", "weapon_m249"),
+)
 UNDERBARREL_HOSTS = ("weapon_akm", "weapon_enfield", "weapon_m16a4", "weapon_m4a1")
 _PATTERN_FIRE = re.compile(r"fire ([1-9][0-9]{0,2})")
 # Every run name a plan can hold; the build service serves only the files of these runs.
@@ -250,6 +269,7 @@ RUN_NAMES = (
     SUPPRESSION_RUN,
     *(f"{SPRINT_THROW_RUN}-{number}" for number in range(1, MAX_SPRINT_THROWABLES + 1)),
     UNDERBARREL_RUN,
+    AMMO_RUN,
 )
 # The plugin's last line of every run, the fire-control test's included, whether it passed or failed.
 MEASURE_END = "mapgen_puppet measure_done "
@@ -379,6 +399,8 @@ SUPPRESSION_SECONDS = 58
 # Measured: the play of the pickup steps alone on a build-service round server (15 pickups and 6 loads,
 # 2 drop_life tries of a 120 game-second watch, one drop_limit try).
 PICKUP_SECONDS = 188
+# Not yet measured: 45 tries of 10 to 25 game seconds, about 800 game seconds at TIMESCALE.
+AMMO_SECONDS = 200
 
 
 # A theater name is the stem of a file under scripts/theaters; it is also a server console argument.
@@ -780,6 +802,7 @@ def plan(
     cache: bool = False,
     burst: bool = False,
     reload_press: ReloadPressWork | None = None,
+    ammo: bool = False,
 ) -> list[list[EngineRun]]:
     """The lanes of one check; each lane is a list of runs played one after the other.
 
@@ -789,7 +812,8 @@ def plan(
     planned time so far. ``light_rounds`` sets the rounds of light tries; ``None`` keeps the plugin's
     ``LIGHT_DEFAULT_ROUNDS``. ``cache`` adds the two cache runs after the light runs. ``burst`` adds the burst
     run of every weapon of the table (the lane with the least planned time takes it). ``reload_press`` adds
-    the sprint-throw and underbarrel runs last, each on the lane with the least planned time so far.
+    the sprint-throw and underbarrel runs last, each on the lane with the least planned time so far. ``ammo``
+    adds the ammunition run after them, in the same way.
     """
     names = check_weapons(weapons)
     light = _light_runs(light_rounds)
@@ -873,7 +897,37 @@ def plan(
     for run in reload_press.runs() if reload_press is not None else []:
         shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
         lanes[shortest].append(run)
+    if ammo:
+        shortest = min(range(len(lanes)), key=lambda n: (planned_seconds(lanes[n], weapons, damage), n))
+        lanes[shortest].append(ammo_run())
     return lanes
+
+
+def check_ammo_theater(weapons: Sequence[str], gear: Sequence[str]) -> None:
+    """Raise ``EngineCheckError`` when the theater the server plays, with these weapon and gear names, lacks a
+    weapon of the ammunition run or its vest: each of its tries would fail after minutes of play."""
+    known = {name.lower() for name in (*weapons, *gear)}
+    named = (*AMMO_DRY, *AMMO_HOLD, *AMMO_SPARES, *(name for pair in AMMO_PICKUPS for name in pair), AMMO_VEST)
+    unknown = [name for name in dict.fromkeys(named) if name not in known]
+    if unknown:
+        raise EngineCheckError(f"the ammunition run needs {', '.join(unknown)}: not in the theater the server plays")
+
+
+def ammo_run() -> EngineRun:
+    """The ammunition run: every step of ``AMMO_STEPS`` with its fixed weapons."""
+    return EngineRun(
+        name=AMMO_RUN,
+        puppets=PICKUP_PUPPETS,
+        convars=(
+            ("mapgen_puppet_measure", "1"),
+            ("mapgen_puppet_measure_steps", ",".join(AMMO_STEPS)),
+            ("mapgen_puppet_measure_ammo_dry", ",".join(AMMO_DRY)),
+            ("mapgen_puppet_measure_ammo_hold", ",".join(AMMO_HOLD)),
+            ("mapgen_puppet_measure_ammo_spares", ",".join(AMMO_SPARES)),
+            ("mapgen_puppet_measure_ammo_vest", AMMO_VEST),
+            ("mapgen_puppet_measure_ammo_pickup", ",".join(f"{picked}={carried}" for picked, carried in AMMO_PICKUPS)),
+        ),
+    )
 
 
 def _light_runs(rounds: int | None) -> list[EngineRun]:
@@ -943,6 +997,7 @@ FIXED_RUN_SECONDS = {
     LIGHT_RUN: LIGHT_SECONDS,
     CACHE_ATTACKER_RUN: CACHE_SECONDS,
     SUPPRESSION_RUN: SUPPRESSION_SECONDS,
+    AMMO_RUN: AMMO_SECONDS,
 }
 
 
