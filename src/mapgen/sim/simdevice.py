@@ -15,9 +15,14 @@ from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 import jax
+import jax.numpy as jnp
+import numpy as np
 
 DEVICE_ENV = "MAPGEN_SIM_DEVICE"
 CHOICES = ("cpu", "default")
+# `to_device` keeps arrays up to this size, and this many of them.
+KEPT_BYTES = 4096
+KEPT_ARRAYS = 4096
 
 
 def device_choice(environ: dict[str, str] | os._Environ[str] | None = None) -> str:
@@ -57,3 +62,19 @@ def on_sim_device[C: type](cls: C) -> C:
             continue
         setattr(cls, name, wrap(value))
     return cls
+
+
+@functools.lru_cache(maxsize=KEPT_ARRAYS)
+def _kept(data: bytes, dtype: np.dtype[Any], shape: tuple[int, ...], device: Any) -> Any:
+    del device  # part of the key: the array is on the default device of the call that made it
+    return jnp.asarray(np.frombuffer(data, dtype).reshape(shape))
+
+
+def to_device(value: Any) -> Any:
+    """`jnp.asarray(value)`, with one device array for all small host arrays of the same content.
+
+    An env's observation has some 70 small arrays, and nine in ten hold what they held a decision before. A transfer
+    costs 30 to 90 us whatever the size, more than the reading itself. A device array never changes, so it is shared."""
+    if not isinstance(value, np.ndarray) or value.nbytes > KEPT_BYTES:
+        return jnp.asarray(value)
+    return _kept(value.tobytes(), value.dtype, value.shape, jax.config.jax_default_device)

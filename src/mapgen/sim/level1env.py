@@ -160,7 +160,7 @@ from mapgen.sim.settings import (
     sample_training_waves,
 )
 from mapgen.sim.sight import DETECT_SEED, Flash, Smoke, flash_passes, region_table, smoke_hides
-from mapgen.sim.simdevice import on_sim_device
+from mapgen.sim.simdevice import on_sim_device, to_device
 from mapgen.sim.skill_params import SkillParams
 from mapgen.sim.skillknobs import DEFAULT_TEAM_SKILLS, TeamSkills
 from mapgen.sim.teamchannels import CHANNELS
@@ -1566,7 +1566,7 @@ class Level1Env:
             real = np.asarray(rows["area_mask"])[..., 0]
             for r, i in zip(*np.nonzero(real & np.isin(own, list(where))), strict=True):
                 offset[r, i] = position[r, i] - cache.centers[where[int(own[r, i])]]
-        return jnp.asarray(offset)
+        return to_device(offset)
 
     def _skill_reading(self, team: int, order: Any) -> dict[str, Any]:
         """The skills' last intent of each player of `team` and the enemy slot it aims at."""
@@ -1580,7 +1580,7 @@ class Level1Env:
         aim = np.asarray(last.aim_at)
         hit = agents == aim[..., None]
         slot = np.where(hit.any(axis=-1) & (aim >= 0), hit.argmax(axis=-1), -1).astype(np.int32)
-        return {"skill_intent": last, "skill_aim_slot": jnp.asarray(slot)}
+        return {"skill_intent": last, "skill_aim_slot": to_device(slot)}
 
     def _own_level0(self, players: np.ndarray[Any, Any], position: np.ndarray[Any, Any]) -> OwnLevel0:
         """The learners' own level-0 state now: the timers of `OwnTrack` and the reload under way."""
@@ -1618,24 +1618,22 @@ class Level1Env:
         heads = {}
         if self.config.heads:
             heads = {
-                "explosives_held": jnp.asarray(self.held_explosives(team)),
-                "magazine_capacity": jnp.asarray(self.magazine_capacity(team)),
+                "explosives_held": to_device(self.held_explosives(team)),
+                "magazine_capacity": to_device(self.magazine_capacity(team)),
                 "area_offset": self._area_offset(rows, position),
             }
             if self.config.secondary_gun:
-                heads["has_secondary"] = jnp.asarray(self.has_secondary(team))
+                heads["has_secondary"] = to_device(self.has_secondary(team))
         mapped: dict[str, Any] = {}
         if self.config.heads and team == LEARNER_TEAM:
             # The fire mask reads the round in play, so it is there with the heads on.
             in_play = ~np.asarray(batch.round_over)[:, None] & np.ones(position.shape[:2], bool)
-            mapped = {"round_in_play": jnp.asarray(in_play)}
+            mapped = {"round_in_play": to_device(in_play)}
         if self.config.level0_state and team == LEARNER_TEAM:
             level0 = self._own_level0(players, position)
             heads.update({n: getattr(level0, n) for n in LEVEL0_OWN_FIELDS})
             mapped = {"round_in_play": level0.round_in_play, "in_weapon_lower_zone": level0.in_weapon_lower_zone}
-        reserved = (
-            {n: jnp.asarray(v) for n, v in reserved_columns(rounds, count).items()} if self.config.contract else {}
-        )
+        reserved = {n: to_device(v) for n, v in reserved_columns(rounds, count).items()} if self.config.contract else {}
         if self.config.contract:
             reserved.update(self._ally_report_reading(team, alive))
             reserved.update(self._ally_plan_reading(team, players, position, alive))
@@ -1645,14 +1643,14 @@ class Level1Env:
         own_flames = {"own_flames": fire.pop("own_flames")} if fire else {}
         return Knowledge(
             own=OwnState(
-                alive=jnp.asarray(alive),
-                area=jnp.asarray(batch.area_ids[:, players].astype(np.int32)),
-                position=jnp.asarray(position),
-                goal_kind=jnp.asarray(own[f"state.{team}.0"]),
-                goal_area=jnp.asarray(own[f"state.{team}.1"]),
-                ammo=jnp.asarray(ammo),
-                magazines=jnp.asarray(magazines),
-                knobs=jnp.asarray(
+                alive=to_device(alive),
+                area=to_device(batch.area_ids[:, players].astype(np.int32)),
+                position=to_device(position),
+                goal_kind=to_device(own[f"state.{team}.0"]),
+                goal_area=to_device(own[f"state.{team}.1"]),
+                ammo=to_device(ammo),
+                magazines=to_device(magazines),
+                knobs=to_device(
                     self.episode.knob_matrix(self.learners)
                     if team == LEARNER_TEAM
                     else self.episode.knob_matrix(len(self.episode.knobs))[self.learners :]
@@ -1687,7 +1685,7 @@ class Level1Env:
             team=TeamChannels(
                 objective_status=jnp.zeros(rounds, jnp.int32),
                 capture_progress=jnp.zeros(rounds, jnp.float32),
-                ally_alive=jnp.asarray(np.broadcast_to(alive[:, None, :], ally.shape) & ally),
+                ally_alive=to_device(np.broadcast_to(alive[:, None, :], ally.shape) & ally),
                 **self._team_reading(team, players, alive, position, ally),
                 **(self._count_reading(team, alive, opponents) if self.config.team_counts else {}),
                 **(self._grenade_callouts(players, ally) if self.config.live_grenades else {}),
@@ -1696,8 +1694,8 @@ class Level1Env:
             map=MapKnowledge(
                 time=jnp.full(rounds, self.time, jnp.float32),
                 time_left=jnp.full(rounds, max(self.config.episode_seconds - self.time, 0.0), jnp.float32),
-                settings=jnp.asarray(self.episode.settings_vector()),
-                ally_mask=jnp.asarray(ally),
+                settings=to_device(self.episode.settings_vector()),
+                ally_mask=to_device(ally),
                 area_mask=rows["area_mask"],
                 **mapped,
             ),
@@ -1713,9 +1711,9 @@ class Level1Env:
         alive = np.asarray(state["alive"])[:, order]
         health = np.where(alive, np.clip(np.asarray(state["health"])[:, order], 0.0, 100.0), 0.0)
         return TeamTruth(
-            jnp.asarray(alive),
-            jnp.asarray(health.astype(np.float32)),
-            jnp.asarray(np.asarray(state["positions"])[:, order].astype(np.float32)),
+            to_device(alive),
+            to_device(health.astype(np.float32)),
+            to_device(np.asarray(state["positions"])[:, order].astype(np.float32)),
         )
 
     def _send_kit_reports(self) -> None:
@@ -1771,7 +1769,7 @@ class Level1Env:
         call = int(np.floor((now * TICK - CHANNELS.position_delay) / CHANNELS.position_period + 1e-9))
         sample = self._snapshot_at(round(call * CHANNELS.position_period / TICK)) if call >= 0 else None
         if sample is None:
-            return {"ally_velocity": jnp.asarray(velocity), "ally_next_waypoint": jnp.asarray(waypoint)}
+            return {"ally_velocity": to_device(velocity), "ally_next_waypoint": to_device(waypoint)}
         before = [h for h in self._history if h.tick < sample.tick]
         if before:
             span = (sample.tick - before[-1].tick) * TICK
@@ -1796,7 +1794,7 @@ class Level1Env:
                     for i in range(count):
                         if i != j:
                             waypoint[r, i, j] = point - position[r, i]
-        return {"ally_velocity": jnp.asarray(velocity), "ally_next_waypoint": jnp.asarray(waypoint)}
+        return {"ally_velocity": to_device(velocity), "ally_next_waypoint": to_device(waypoint)}
 
     def _ally_report_reading(self, team: int, alive: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The ally known flag and report age of `team`'s players (R x L x L rows): whether a teammate's `kit`
@@ -1809,8 +1807,8 @@ class Level1Env:
         known = np.broadcast_to(reports.known(ALLIES)[:, None, :], mates.shape) & mates
         age = np.broadcast_to(reports.report_age(ALLIES, self.time)[:, None, :], mates.shape)
         return {
-            "ally_known": jnp.asarray(known.astype(np.float32)),
-            "ally_report_age": jnp.asarray((age * known).astype(np.float32)),
+            "ally_known": to_device(known.astype(np.float32)),
+            "ally_report_age": to_device((age * known).astype(np.float32)),
         }
 
     def _record(self) -> None:
@@ -1908,8 +1906,8 @@ class Level1Env:
             called = sample.positions[:, players][:, None, :, :] + noise
             relative = ((called - position[:, :, None, :]) * ally[..., None]).astype(np.float32)
         return {
-            "ally_position": jnp.asarray(relative),
-            "ally_sees_enemy": jnp.asarray(sees_enemy),
+            "ally_position": to_device(relative),
+            "ally_sees_enemy": to_device(sees_enemy),
         }
 
     def _call_out(self, tick: int, sees: np.ndarray[Any, Any], call: np.ndarray[Any, Any]) -> None:
@@ -2162,14 +2160,14 @@ class Level1Env:
             level_db=world.get("level_db"),
         )
         return {
-            "grenade_known": jnp.asarray(rows.known),
-            "grenade_position": jnp.asarray(rows.position),
-            "grenade_landed_ago": jnp.asarray(rows.landed_ago),
-            "grenade_kind": jnp.asarray(rows.kind),
-            "grenade_heard_ago": jnp.asarray(heard.ago),
-            "grenade_heard_bearing": jnp.asarray(heard.bearing),
-            "grenade_heard_distance": jnp.asarray(heard.distance),
-            "grenade_heard_known": jnp.asarray(heard.known),
+            "grenade_known": to_device(rows.known),
+            "grenade_position": to_device(rows.position),
+            "grenade_landed_ago": to_device(rows.landed_ago),
+            "grenade_kind": to_device(rows.kind),
+            "grenade_heard_ago": to_device(heard.ago),
+            "grenade_heard_bearing": to_device(heard.bearing),
+            "grenade_heard_distance": to_device(heard.distance),
+            "grenade_heard_known": to_device(heard.known),
         }
 
     def grenade_callout_heard(self) -> np.ndarray[Any, Any]:
@@ -2188,7 +2186,7 @@ class Level1Env:
         told = self._snapshot_at(int(self.batch.tick) - round(CHANNELS.sighting_delay / TICK)) or self._history[0]
         assert told.sees_grenade is not None
         called = told.sees_grenade[:, players] & told.alive[:, players]
-        return {"ally_saw_grenade": jnp.asarray(np.broadcast_to(called[:, None, :], ally.shape) & ally)}
+        return {"ally_saw_grenade": to_device(np.broadcast_to(called[:, None, :], ally.shape) & ally)}
 
     def _count_reading(self, team: int, alive: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The alive counts of the two teams: the own team live (the scoreboard), the enemy team as the kill feed
@@ -2206,16 +2204,16 @@ class Level1Env:
                 reading = {"own_alive_count": own, **self._hints.reading(tick, self._feed_deaths(tick))}
             else:
                 reading.update(EnemyHints.silent(shape))
-        return {k: jnp.asarray(np.asarray(v).astype(np.float32)) for k, v in reading.items()}
+        return {k: to_device(np.asarray(v).astype(np.float32)) for k, v in reading.items()}
 
     def _event_reading(self, team: int, order: Any) -> dict[str, Any]:
         """The events `team`'s players noticed of each enemy slot, in the slot order of the sightings."""
         ago, known, count = self._events[team].reading(int(self.batch.tick))
         slots = order[..., None]
         return {
-            "enemy_event_ago": jnp.asarray(np.take_along_axis(ago, slots, axis=2)),
-            "enemy_event_known": jnp.asarray(np.take_along_axis(known, slots, axis=2)),
-            "enemy_shot_count": jnp.asarray(np.take_along_axis(count, order, axis=2).astype(np.float32)),
+            "enemy_event_ago": to_device(np.take_along_axis(ago, slots, axis=2)),
+            "enemy_event_known": to_device(np.take_along_axis(known, slots, axis=2)),
+            "enemy_shot_count": to_device(np.take_along_axis(count, order, axis=2).astype(np.float32)),
         }
 
     def _fire_reading(
@@ -2264,17 +2262,17 @@ class Level1Env:
 
         def zero(values_: np.ndarray[Any, Any], known: np.ndarray[Any, Any]) -> Any:
             shape = known.shape + (1,) * (values_.ndim - known.ndim)
-            return jnp.asarray(np.where(known.reshape(shape), values_, 0.0).astype(np.float32))
+            return to_device(np.where(known.reshape(shape), values_, 0.0).astype(np.float32))
 
         return {
             "flame_seen_position": zero(pick(gap, order_seen), seen_known),
             "flame_seen_ago": zero(pick(age, order_seen), seen_known),
-            "flame_seen_known": jnp.asarray(seen_known),
+            "flame_seen_known": to_device(seen_known),
             "flame_heard_bearing": zero((pick(bearing, order_heard) + 180.0) % 360.0 - 180.0, heard_known),
             "flame_heard_distance": zero(pick(heard_distance, order_heard), heard_known),
-            "flame_heard_known": jnp.asarray(heard_known),
+            "flame_heard_known": to_device(heard_known),
             # The learner feels the flames on itself: how many burn now (`mapgen.sim.fire`).
-            "own_flames": jnp.asarray(
+            "own_flames": to_device(
                 (np.asarray(state["flame_until"])[:, players] > tick).sum(axis=-1).astype(np.float32)
             ),
         }
@@ -2382,7 +2380,7 @@ class Level1Env:
             struck = struck & (ago <= self.config.health_noise.mark + 1e-6)
             ago = np.where(struck, ago, 0.0).astype(np.float32)
         direction = np.where(struck, side, HIT_NONE).astype(np.int32)
-        return {"hit_direction": jnp.asarray(direction), "hit_ago": jnp.asarray(ago)}
+        return {"hit_direction": to_device(direction), "hit_ago": to_device(ago)}
 
     def _heard_fire(self, team: int) -> dict[str, Any]:
         """The heard-fire slots of `team`'s players, from the buffers of the fire perception hook."""
@@ -2391,13 +2389,13 @@ class Level1Env:
         known = ~np.isnan(time)
 
         def zero(values: Any) -> Any:
-            return jnp.asarray(np.where(known, values, 0.0).astype(np.float32))
+            return to_device(np.where(known, values, 0.0).astype(np.float32))
 
         return {
             "heard_ago": zero(float(self.batch.time) - time),
             "heard_bearing": zero(np.asarray(own[f"perceived.heard_yaw.{team}"])),
             "heard_distance": zero(np.asarray(own[f"perceived.heard_distance.{team}"])),
-            "heard_known": jnp.asarray(known),
+            "heard_known": to_device(known),
         }
 
     def _area_rows(
@@ -2449,7 +2447,7 @@ class Level1Env:
                         features[r, i, :, len(FEATURES) + AREA_COLUMNS.index("ally_goal_here")] = np.isin(
                             view.ids, list(mates_goal)
                         )
-        return {"area_ids": jnp.asarray(ids), "area_features": jnp.asarray(features), "area_mask": jnp.asarray(mask)}
+        return {"area_ids": to_device(ids), "area_features": to_device(features), "area_mask": to_device(mask)}
 
     def _order_waypoints(self, held: HeldOrder | None, position: Any, bot_area: int) -> tuple[int, ...]:
         """The goal area X followed by the next waypoints of a held order with a goal; empty with none."""
@@ -2490,7 +2488,7 @@ class Level1Env:
             # The flash is the only sign of a hit: once it fades the reading is 0.
             age = np.where(since <= self.config.health_noise.flash + 1e-6, since, 0.0).astype(np.float32)
         health = np.where(alive, np.clip(belief[:, players], 0.0, 100.0), 0.0).astype(np.float32)
-        return {"health": jnp.asarray(health), "health_age": jnp.asarray(age)}
+        return {"health": to_device(health), "health_age": to_device(age)}
 
     def _remembered(self, players: np.ndarray[Any, Any], opponents: np.ndarray[Any, Any]) -> dict[str, Any]:
         """The enemy slots of each of `players`, newest sighting first (ties by agent number).
@@ -2550,17 +2548,17 @@ class Level1Env:
             relative = np.where(known[..., None], relative + error, 0.0)
         uncertainty = {}
         if noise is not None:
-            uncertainty = {"enemy_uncertainty": jnp.asarray(np.where(known, sd, 0.0).astype(np.float32))}
+            uncertainty = {"enemy_uncertainty": to_device(np.where(known, sd, 0.0).astype(np.float32))}
         own_seen = np.take_along_axis(tick != NEVER, order, axis=-1)
         return {
             **uncertainty,
             "order": order,
             "enemies": enemies,
             "own_seen": own_seen,
-            "enemy_position": jnp.asarray(relative.astype(np.float32)),
-            "enemy_seen_ago": jnp.asarray(ago.astype(np.float32)),
-            "enemy_known": jnp.asarray(known),
-            "enemy_in_sight": jnp.asarray(in_sight & known),
+            "enemy_position": to_device(relative.astype(np.float32)),
+            "enemy_seen_ago": to_device(ago.astype(np.float32)),
+            "enemy_known": to_device(known),
+            "enemy_in_sight": to_device(in_sight & known),
         }
 
     def _dark_share(self, where: Any, order: Any, enemies: Any, glare: Glare | None, dark: Darkness) -> Any:
@@ -2578,7 +2576,7 @@ class Level1Env:
         if self._kits is None:
             return {}
         kits = self._kits[players]
-        return {"own_kit": jnp.asarray(np.broadcast_to(kits[None], (rounds, *kits.shape)))}
+        return {"own_kit": to_device(np.broadcast_to(kits[None], (rounds, *kits.shape)))}
 
     def _enemy_kit(self, remembered: Mapping[str, Any]) -> dict[str, Any]:
         """R x L x E x `weapon_stats.KIT_WIDTH`: the kit block of each enemy slot, known only for an enemy the
@@ -2588,13 +2586,13 @@ class Level1Env:
         order, seen = np.asarray(remembered["order"]), np.asarray(remembered["own_seen"])
         kits = self._kits[np.asarray(remembered["enemies"])[order]]
         blocks = np.where(seen[..., None], kits, weapon_stats.unknown_kit())
-        return {"enemy_kit": jnp.asarray(blocks.astype(np.float32))}
+        return {"enemy_kit": to_device(blocks.astype(np.float32))}
 
     def _own_armour(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
         """R x L x `ARMOUR_CLASSES`: the one-hot class each of `players` wears; nothing without `armour_classes`."""
         if self.armour_class is None:
             return {}
-        return {"own_armour": jnp.asarray(np.eye(len(ARMOUR_CLASSES), dtype=np.float32)[self.armour_class[:, players]])}
+        return {"own_armour": to_device(np.eye(len(ARMOUR_CLASSES), dtype=np.float32)[self.armour_class[:, players]])}
 
     def _enemy_armour(self, remembered: Mapping[str, Any]) -> dict[str, Any]:
         """R x L x E x `ARMOUR_CLASSES`: the one-hot class of each enemy slot, set only for an enemy the player itself
@@ -2605,7 +2603,7 @@ class Level1Env:
         enemies = np.asarray(remembered["enemies"])[order]
         classes = np.take_along_axis(self.armour_class[:, None, :], enemies, axis=-1)
         hot = np.eye(len(ARMOUR_CLASSES), dtype=np.float32)[classes] * seen[..., None]
-        return {"enemy_armour": jnp.asarray(hot)}
+        return {"enemy_armour": to_device(hot)}
 
     def _glare_miss(self, players: Any, where: Any, order: Any, enemies: Any, glare: Glare) -> Any:
         """R x P x E: the chance that each player misses each enemy slot because a light shines at it.
@@ -3044,7 +3042,7 @@ class Level1Env:
             centers=self._area_centers,
             graph=self._nav_graph,
         )
-        return {n: jnp.asarray(v) for n, v in rows.items()}
+        return {n: to_device(v) for n, v in rows.items()}
 
     def known_items(self, team: int = LEARNER_TEAM) -> KnownItems:
         """The memory of the dropped items that `team`'s bots saw (`mapgen.sim.level1items`). Needs the contract
@@ -3141,7 +3139,7 @@ class Level1Env:
 
     def _item_reading(self, team: int, position: Any) -> dict[str, Any]:
         rows = self.known_items(team).rows(np.asarray(position), self.time)
-        return {n: jnp.asarray(v) for n, v in rows.items()}
+        return {n: to_device(v) for n, v in rows.items()}
 
     def _team_players(self, team: int) -> np.ndarray[Any, Any]:
         return self._players if team == LEARNER_TEAM else np.flatnonzero(self.batch.team == OPPONENT_TEAM)
