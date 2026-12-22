@@ -160,7 +160,7 @@ Each row is one game rule. `source` says where the value comes from: `theater`, 
 
 ## Measured, not checked
 
-26 rows come from the engine or a measurement and have no engine check:
+27 rows come from the engine or a measurement and have no engine check:
 
 - `move.weight`
 - `stance.prone.rise_wait`
