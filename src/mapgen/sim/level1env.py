@@ -4132,7 +4132,7 @@ class Level1Env:
         plants = np.asarray(state["can_plant"])[:, players]
         surface = np.asarray(state["plant_point"])[:, players] - at
         # `[lying, from, to]`: the reach of a standing and of a prone thrower.
-        reach = np.asarray(hook.charge_reach)
+        reach = hook.charge_reach
         prone = np.asarray(state["prone"]).astype(np.int64) if "prone" in state else 0 * np.asarray(state["area_index"])
         lookup = np.asarray(hook.area_index)
         # Behind the area rows: the weapon cache of the stage.

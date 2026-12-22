@@ -226,8 +226,11 @@ class JaxExplosives(ExplosiveSettings):
 
     @property
     def charge_reach(self) -> Any:
-        """2 x areas x areas: whether a standing, then a prone player in an area can throw a charge at an area."""
-        return self._land_valid[..., self._land_kind[C4]]
+        """2 x areas x areas, on the host: whether a standing, then a prone player in an area can throw a charge at an
+        area. It is copied from the device once: level 1 reads a few rows of it at every decision."""
+        if self._charge_reach is None:
+            self._charge_reach = np.asarray(self._land_valid[..., self._land_kind[C4]])
+        return self._charge_reach
 
     @property
     def area_index(self) -> Any:
@@ -274,6 +277,7 @@ class JaxExplosives(ExplosiveSettings):
             return press_seconds(np.arange(len(ENTITIES)), np.zeros(len(ENTITIES), np.int64), t.cook)
 
         self._land_valid = both(lambda t: t.valid, bool)
+        self._charge_reach: np.ndarray[Any, Any] | None = None
         self._land_point = both(lambda t: t.landing, jnp.float32)
         self._land_gravity = jnp.asarray(GRAVITIES, jnp.float32)
         self._land_air = both(lambda t: t.air, jnp.float32)
