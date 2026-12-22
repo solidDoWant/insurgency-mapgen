@@ -250,7 +250,14 @@ UP = (48.0, 48.0, world.PLATEAU)
 
 
 def _held_fire(
-    level: str, source: Any, field: Any, path: Any, monkeypatch: pytest.MonkeyPatch, *, wait: int = 0, steady: bool = False
+    level: str,
+    source: Any,
+    field: Any,
+    path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    wait: int = 0,
+    steady: bool = False,
 ) -> tuple[Any, Any]:
     """The level's world in which the first bot stands at `UP` and holds its trigger after `wait` steps, aimed at the
     enemy, which stands at one place of `path` in each step and has 1e6 health at its start. A `steady` gun
