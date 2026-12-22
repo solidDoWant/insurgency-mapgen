@@ -31,7 +31,8 @@ SHORT = _runs(0.1, "skipped", "skipped", "skipped", "skipped", "success")
         ([SHORT, _runs(6, *["success"] * 4)], True),
         ([_runs(1, "failure", "success", "success", "success")], False),  # a failure is a result too
         ([_runs(1, "success", "cancelled", None, None), _runs(6, *["success"] * 4)], True),  # it died early
-        ([_runs(1, "success", "failure", None, None)], False),  # half of the stages is enough
+        ([_runs(1, "success", "success", "failure", "failure")], False),  # half of the stages is enough
+        ([_runs(1, "success", "failure", "failure", "failure")], True),  # its pod died after the first stage
         ([[]] * 20 + [_runs(2, *["success"] * 4)], False),  # superseded runs have no stages
         ([SHORT] * 5, True),  # never seen
         ([], True),
@@ -39,6 +40,12 @@ SHORT = _runs(0.1, "skipped", "skipped", "skipped", "skipped", "success")
 )
 def test_the_stages_run_when_they_last_ended_hours_ago(history: list[list[dict[str, Any]]], due: bool) -> None:
     assert sd.decide([str(i) for i in range(len(history))], NAMES, NOW, lambda sha: history[int(sha)])[0] is due
+
+
+def test_only_simulator_stages_are_left_out() -> None:
+    names = set(sd.stages())
+    assert {"sim", "sim-15", "sim-slow", "sim-pipeline"} <= names
+    assert {name for name in names if name.split("-")[0] != "sim"} == set()
 
 
 def _lines(capsys: pytest.CaptureFixture[str]) -> list[str]:

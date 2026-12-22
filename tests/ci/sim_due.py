@@ -7,8 +7,8 @@ master waiting. Now a push run runs them when they last ended over MAX_AGE_S ago
 and refills their part of the golden cache (the saved JAX compiles), which the pull request runs start from.
 `SIM_STAGES_PERIODIC: "1"` in ci.yaml turns this on; without it every push run runs every stage.
 
-When they last ended comes from the check runs of master's newest LOOKBACK commits. A stage counts when it passed or
-failed, not when it was skipped. A run counts when at least half of the stages did: one that died early tested nothing.
+When they last ended comes from the check runs of master's newest LOOKBACK commits. A run counts
+when at least half of the stages passed. A run that died does not: ci-report marks its unfinished stages as failed.
 They also run when GitHub or git does not answer.
 Only the standard library: this runs before any environment exists.
 """
@@ -49,10 +49,10 @@ def check_runs(sha: str) -> list[dict[str, Any]]:
 
 
 def ended(runs: list[dict[str, Any]], names: list[str]) -> float | None:
-    """When the simulator stages of a commit ended, or None when too few of them have a result."""
+    """When the simulator stages of a commit ended, or None when too few of them passed."""
     wanted = {f"stage: {name}" for name in names}
     done = [r for r in runs if r["name"] in wanted and r.get("conclusion") in ("success", "failure")]
-    if 2 * len({r["name"] for r in done}) < len(wanted):
+    if 2 * len({r["name"] for r in done if r["conclusion"] == "success"}) < len(wanted):
         return None
     return max(datetime.fromisoformat(r["completed_at"]).timestamp() for r in done)
 
