@@ -328,8 +328,13 @@ def _with_wall(state: Any, wall: bool) -> Any:
     if wall:
         free[0, int((100 + 40) / CELL), :, 0] = 10.0
     heights, corners = pack_fields(floors, free, np.array([[-40.0, -40.0]], np.float32))
+    solid = np.zeros((1, nx, ny, 8), np.uint32)
+    if wall:
+        solid[0, int((100 + 40) / CELL)] = 0xFFFFFFFF
     batch = state.time.shape[0]
     return state._replace(
+        sight_solid=jnp.asarray(solid),
+        sight_origin=jnp.tile(jnp.array([-40.0, -40.0, -64.0, CELL]), (batch, 1)),
         hull_heights=jnp.asarray(heights),
         hull_origin=jnp.tile(jnp.asarray(corners[0]), (batch, 1)),
         has_hull=jnp.ones(batch, jnp.bool_),

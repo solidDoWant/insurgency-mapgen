@@ -31,8 +31,8 @@ import functools
 import math
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
-from typing import Any, Final, NamedTuple
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -40,6 +40,9 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
+
+if TYPE_CHECKING:
+    from mapgen.sim.sightfield import SightField
 
 HULL_SOURCE_SHA256: Final = "5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483"
 HULL_HALF_WIDTH: Final = 17.0
@@ -105,10 +108,11 @@ class HullField:
     (0, 0) is at `origin` (x, y). `materials` (the same shape) holds, for each floor, the material code of the
     solid under it (`UNKNOWN_MATERIAL` where there is no floor), and is None for a field built without codes. A
     cell that is solid over the whole height window has one floor, at inf, with no free height: a cell with
-    no floor at all is one where nothing is known.
+    no floor at all is one where nothing is known. `sight` is what stops a view over the same box
+    (`mapgen.sim.sightfield`), None for a field that only a mover reads.
 
     With doors that a player opens, `gates` holds them (`mapgen.sim.doors.DoorGates`) and `passage` is the field without
-    them, which a hull moves against. The field itself keeps them closed, for sight. Without such doors both
+    them, which a hull moves against. The field itself keeps them closed, and so does `sight`. Without such doors both
     are None."""
 
     origin: npt.NDArray[np.float32]
@@ -117,6 +121,7 @@ class HullField:
     materials: npt.NDArray[np.uint8] | None = None
     passage: HullField | None = None
     gates: Any = None
+    sight: SightField | None = None
 
 
 @dataclass(frozen=True)
@@ -124,7 +129,8 @@ class MeshTriangles:
     """A mesh's triangles (faces x 3 x 3), their bounds, which are displacement sheets and, when they are
     known, their material codes: gathered once, so the many fields over one mesh do not each gather and bound
     every face of it. `mesh` answers whether a point is inside one of its solids; without it no line starts inside
-    one."""
+    one. `clip` is whether player clip counts as solid there. `sight` holds the faces that stop a view: without
+    player clip, and with every displacement that stops a ray, also those the mover walks through."""
 
     tri: npt.NDArray[np.float64]
     lo: npt.NDArray[np.float64]
@@ -132,6 +138,13 @@ class MeshTriangles:
     sheet: npt.NDArray[np.bool_]
     material: npt.NDArray[np.uint8] | None = None
     mesh: CollisionMesh | None = None
+    clip: bool = True
+    sight: MeshTriangles | None = None
+
+
+def sight_triangles(triangles: MeshTriangles) -> MeshTriangles:
+    """The faces that stop a view: `triangles.sight`, or `triangles` when its mesh is not known."""
+    return triangles if triangles.sight is None else triangles.sight
 
 
 def mesh_triangles(
@@ -144,14 +157,17 @@ def mesh_triangles(
     codes = None if materials is None else np.asarray(materials, np.uint8)
     if codes is not None and codes.shape != (len(mesh.faces),):
         raise ValueError("materials needs one code per face")
-    faces = np.asarray(mesh.faces)
-    sheets = np.asarray(mesh.sheet_faces, np.bool_)
-    if honour_no_hull:
-        keep = ~np.asarray(mesh.no_floor_faces, np.bool_)
-        faces, sheets = faces[keep], sheets[keep]
-        codes = None if codes is None else codes[keep]
-    tri = np.asarray(mesh.vertices, np.float64)[faces]
-    return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), sheets, codes, mesh)
+
+    def taken(keep: npt.NDArray[np.bool_], **more: Any) -> MeshTriangles:
+        tri = np.asarray(mesh.vertices, np.float64)[np.asarray(mesh.faces)[keep]]
+        sheets = np.asarray(mesh.sheet_faces, np.bool_)[keep]
+        return MeshTriangles(
+            tri, tri.min(axis=1), tri.max(axis=1), sheets, None if codes is None else codes[keep], mesh, **more
+        )
+
+    sight = taken(~np.asarray(mesh.clip_faces, np.bool_), clip=False)
+    keep = ~np.asarray(mesh.no_floor_faces, np.bool_) if honour_no_hull else np.ones(len(mesh.faces), np.bool_)
+    return taken(keep, sight=sight)
 
 
 class SheetWalls(NamedTuple):
@@ -209,21 +225,23 @@ _CLIP_BLOCK: Final = 1 << 18
 _WALL_EDGE: Final = 0.002
 
 
-def _upright_walls(triangles: MeshTriangles, box: npt.NDArray[np.float64], cell: float) -> SheetWalls:
-    """The displacement faces over the grid of `box` that its vertical lines can miss: too steep to stand on, and
-    either upright or with a shadow narrower than a cell. A displacement is an open sheet, so no other face marks
-    such a wall. Each stands in every cell of the grid its shadow crosses, over the heights it has in that cell; the
-    ones that meet or overlap in a cell are one wall."""
+def sheet_columns(
+    triangles: MeshTriangles, box: npt.NDArray[np.float64], cell: float, *, upright: bool = False
+) -> SheetWalls:
+    """The displacement faces over the grid of `box`, each in every cell that its shadow crosses, over the heights it
+    has in that cell. With `upright`, only those that the grid's vertical lines can miss: too steep to stand on, and
+    either upright or with a shadow narrower than a cell."""
     lo, hi = triangles.lo, triangles.hi
     corner, nx, ny = _grid(box, cell)
     half = cell / 2
     near = triangles.sheet & (hi[:, 0] >= box[0] - half) & (lo[:, 0] <= box[2] + half)
     ids = np.flatnonzero(near & (hi[:, 1] >= box[1] - half) & (lo[:, 1] <= box[3] + half))
     tri = triangles.tri[ids]
-    normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-    nz = np.abs(normals[:, 2]) / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
-    keep = _is_wall(tri, nz) | ((nz < WALKABLE_NZ) & (_shadow_width(tri) < cell))
-    ids, tri = ids[keep], tri[keep]
+    if upright:
+        normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        nz = np.abs(normals[:, 2]) / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+        keep = _is_wall(tri, nz) | ((nz < WALKABLE_NZ) & (_shadow_width(tri) < cell))
+        ids, tri = ids[keep], tri[keep]
     first = np.maximum(np.ceil((lo[ids, :2] - half - corner) / cell).astype(np.int64), 0)
     last = np.minimum(np.floor((hi[ids, :2] + half - corner) / cell).astype(np.int64), [nx - 1, ny - 1])
     size = np.maximum(last - first + 1, 0)
@@ -238,7 +256,13 @@ def _upright_walls(triangles: MeshTriangles, box: npt.NDArray[np.float64], cell:
         middle = corner + np.stack([i[part], j[part]], axis=1) * cell
         low[part], high[part] = _heights_in_cells(tri[owner[part]], middle, half)
     cut = high >= low
-    return _joined_walls(SheetWalls((i * ny + j)[cut], low[cut], high[cut], ids[owner[cut]]))
+    return SheetWalls((i * ny + j)[cut], low[cut], high[cut], ids[owner[cut]])
+
+
+def _upright_walls(triangles: MeshTriangles, box: npt.NDArray[np.float64], cell: float) -> SheetWalls:
+    """The upright displacement faces over the grid of `box` (`sheet_columns`). A displacement is an open sheet, so no
+    other face marks such a wall. The ones that meet or overlap in a cell are one wall."""
+    return _joined_walls(sheet_columns(triangles, box, cell, upright=True))
 
 
 def _heights_in_cells(
@@ -354,36 +378,58 @@ class FieldHits:
     inner: npt.NDArray[np.bool_] | None = None
 
 
+def _depths(
+    hits: FieldHits, some: npt.NDArray[np.int64], start: npt.NDArray[np.int64] | None = None
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]:
+    """The hits `some` sorted by grid point, highest first: each one's grid point, its height, and how many solids the
+    line is in below it (never under zero, as `_scan_layers` counts), when it starts in `start` of them (none)."""
+    steps = hits.crossing[hits.faces]
+    some = some[_hit_order(hits.rays[some], hits.faces[some], steps[some], hits.heights[some])]
+    rays, z, step = hits.rays[some], hits.heights[some], steps[some].copy()
+    if len(rays) == 0:
+        return rays, z, step
+    step[_repeats(rays, z, step, None if hits.inner is None else hits.inner[some])] = 0
+    first = np.flatnonzero(np.concatenate([[True], rays[1:] != rays[:-1]]))
+    size = np.diff(np.concatenate([first, [len(rays)]]))
+    total = np.cumsum(step)
+    total = total - np.repeat(total[first] - step[first], size) + (0 if start is None else start[rays])
+    # The lowest sum so far in the same column: each column's sums are lifted under those of the column before it.
+    lift = np.repeat(np.arange(len(first)), size) * (2 * int(np.abs(total).max()) + 2)
+    lowest = np.minimum.accumulate(np.minimum(total, 0) - lift) + lift
+    return rays, z, total - lowest
+
+
+def solid_stretches(
+    hits: FieldHits, bottom: float
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """The stretches of each vertical line that lie in a closed solid: the grid point, the top and the bottom of each. A
+    line that is still in a solid after its last hit stays in it down to `bottom`."""
+    rays, z, depth = _depths(hits, np.arange(len(hits.rays)))
+    below = np.full(len(z), bottom)
+    same = rays[1:] == rays[:-1]
+    below[:-1][same] = z[1:][same]
+    at = np.flatnonzero((depth > 0) & (z > below))
+    return rays[at], z[at], below[at]
+
+
 def _open_undersides(
-    hits: FieldHits, mesh: CollisionMesh, start: npt.NDArray[np.int64], cell: float
+    hits: FieldHits, triangles: MeshTriangles, start: npt.NDArray[np.int64], cell: float
 ) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.float64], npt.NDArray[np.int64]]:
     """The exits that the export left out: for each, its grid point, its height and its step. The export drops some
     sides of brushes (sky), and a solid without its underside would fill the whole line below it. Such a line leaves
     fewer solids than it enters (`start` holds the solids each line starts in). On those lines alone, the middle of
     every stretch counted as solid is tested, and one that lies in the open ends the solids above it."""
     steps = hits.crossing[hits.faces]
-    count = hits.nx * hits.ny
-    left = start + np.bincount(hits.rays, weights=steps, minlength=count).astype(np.int64)
-    some = np.flatnonzero(left[hits.rays] > 0)
-    some = some[_hit_order(hits.rays[some], hits.faces[some], steps[some], hits.heights[some])]
-    rays, z, step = hits.rays[some], hits.heights[some], steps[some].copy()
-    none = np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.int64)
+    left = start + np.bincount(hits.rays, weights=steps, minlength=hits.nx * hits.ny).astype(np.int64)
+    rays, z, depth = _depths(hits, np.flatnonzero(left[hits.rays] > 0), start)
     if len(rays) < 2:
-        return none
-    step[_repeats(rays, z, step, None if hits.inner is None else hits.inner[some])] = 0
-    first = np.flatnonzero(np.concatenate([[True], rays[1:] != rays[:-1]]))
-    size = np.diff(np.concatenate([first, [len(rays)]]))
-    # The solids each stretch lies in: the sum so far, never under zero (as `_scan_layers` counts).
-    total = np.cumsum(step)
-    total = total - np.repeat(total[first] - step[first], size) + start[rays]
-    lift = np.repeat(np.arange(len(first)), size) * (2 * int(np.abs(total).max()) + 2)
-    lowest = np.minimum.accumulate(np.minimum(total, 0) - lift) + lift
-    depth = total - lowest
+        return np.zeros(0, np.int64), np.zeros(0, np.float64), np.zeros(0, np.int64)
     solid = (rays[1:] == rays[:-1]) & (depth[:-1] > 0) & (z[:-1] - z[1:] > _SAME)
     at = np.flatnonzero(solid)
     ground = hits.origin.astype(np.float64) + np.stack(np.divmod(rays[at], hits.ny), axis=1) * cell
-    inside = mesh.solid_faces(np.column_stack([ground, (z[at] + z[at + 1]) / 2]))
-    at = at[(inside[0] < 0) & (inside[1] < 0)]
+    assert triangles.mesh is not None
+    inside = triangles.mesh.solid_faces(np.column_stack([ground, (z[at] + z[at + 1]) / 2]))
+    at = at[(inside[0] < 0) & ((inside[1] < 0) | (not triangles.clip))]
     return rays[at], z[at] - _WALL_EDGE, -depth[at]
 
 
@@ -411,7 +457,7 @@ def _with_solids(
         point = np.arange(count)
         # The field's own corner is rounded to 32 bits, exactly at these half units.
         xy = hits.origin.astype(np.float64) + np.stack(np.divmod(point, hits.ny), axis=1) * cell
-        inside = triangles.mesh.solid_faces(np.column_stack([xy, np.full(count, top)]))
+        inside = triangles.mesh.solid_faces(np.column_stack([xy, np.full(count, top)]))[: 2 if triangles.clip else 1]
         # A solid entered through a face above the window is counted already.
         entered = np.zeros(count, np.int64)
         np.add.at(entered, hits.rays[over], hits.crossing[hits.faces[over]])
@@ -424,7 +470,7 @@ def _with_solids(
         # Player clip stops a player and no view: a cell it fills has no floor, which stops the mover and not sight.
         full, full_code = rays[0], codes[0]
         started = np.bincount(np.concatenate(rays), minlength=count)
-        ray, height, step = _open_undersides(hits, triangles.mesh, started, cell)
+        ray, height, step = _open_undersides(hits, triangles, started, cell)
         rays.append(ray)
         heights.append(height)
         steps.append(step)
@@ -516,7 +562,11 @@ def build_field(
     `z_span`. Every face counts (player clip blocks a player as a wall does). Faces other than displacements
     bound closed solids and face out of them, so a floor under a crate (the crate's underside on it) has no
     room. Deterministic: the hits are sorted. Many fields over one mesh take its `mesh_triangles`."""
-    return fields_from_hits([field_hits(mesh, box, z_span, cell)])[0]
+    from mapgen.sim.sightfield import build_sight_field  # noqa: PLC0415
+
+    triangles = mesh if isinstance(mesh, MeshTriangles) else mesh_triangles(mesh)
+    field = fields_from_hits([field_hits(triangles, box, z_span, cell)])[0]
+    return replace(field, sight=build_sight_field(triangles, box, z_span, cell))
 
 
 def field_hits(

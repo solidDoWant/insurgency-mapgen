@@ -15,6 +15,7 @@ The cover is a feature of the simulator's exam maps only; nothing here reads or 
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 from typing import TYPE_CHECKING, Final
 
 import numpy as np
@@ -149,12 +150,17 @@ def _box_corners_and_faces(boxes: npt.NDArray[np.float64]) -> tuple[npt.NDArray[
 def with_cover(triangles: MeshTriangles, boxes: npt.NDArray[np.float64]) -> MeshTriangles:
     """`triangles` with the closed boxes added, each as twelve triangles."""
     corners, faces = _box_corners_and_faces(boxes)
-    tri = np.concatenate([triangles.tri, corners[faces]])
-    sheet = np.concatenate([triangles.sheet, np.zeros(len(tri) - len(triangles.sheet), np.bool_)])
-    material = triangles.material
-    if material is not None:
-        material = np.concatenate([material, np.full(len(tri) - len(material), UNKNOWN_MATERIAL, np.uint8)])
-    return MeshTriangles(tri, tri.min(axis=1), tri.max(axis=1), sheet, material, triangles.mesh)
+
+    def covered(part: MeshTriangles) -> MeshTriangles:
+        tri = np.concatenate([part.tri, corners[faces]])
+        sheet = np.concatenate([part.sheet, np.zeros(len(faces), np.bool_)])
+        material = part.material
+        if material is not None:
+            material = np.concatenate([material, np.full(len(faces), UNKNOWN_MATERIAL, np.uint8)])
+        return replace(part, tri=tri, lo=tri.min(axis=1), hi=tri.max(axis=1), sheet=sheet, material=material)
+
+    both = covered(triangles)
+    return both if triangles.sight is None else replace(both, sight=covered(triangles.sight))
 
 
 def mesh_with_cover(mesh: CollisionMesh, boxes: npt.NDArray[np.float64]) -> CollisionMesh:

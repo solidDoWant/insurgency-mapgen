@@ -19,7 +19,7 @@ straight line with it, to 0 at the radius. One line goes from the explosion to t
   behind a nearer wall is not measured: here it is all of it;
 - another player on the line takes a share of the damage off (`BODY_SHARE`).
 
-The walls are those of the batch's hull field, as for sight (`mapgen.sim.hullfield.blast_lines`). A batch without a
+The walls are those of the batch's hull field (`mapgen.sim.hullfield.blast_lines`). A batch without a
 field knows its walls only between areas, so there the blast table of the areas decides.
 """
 

@@ -19,6 +19,7 @@ from mapgen.sim.level0env import scripted_policy
 from mapgen.sim.map import SimArea, SimEdge, SimMap, visibility_matrix
 from mapgen.sim.map import eye_height as area_eye_height
 from mapgen.sim.settings import Level0Knobs
+from mapgen.sim.sightfield import grid_of
 from mapgen.spec import rays
 from tests.sim.support import BACKENDS, engagement, new_batch, with_rays_like_nav
 from tests.sim.test_hullfield import _field
@@ -114,7 +115,7 @@ def test_a_climber_in_a_level_1_round_is_shot_at_and_shoots_nothing(backend: str
 
 def test_a_standing_eye_sees_over_a_66_unit_wall_in_level_0() -> None:
     field = _field((-10.0, -200.0, 0.0, 10.0, 200.0, 66.0))
-    grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    grid = grid_of(field)
     standing = jnp.array([100.0, 0.0, 69.0])
     other = jnp.array([-100.0, 0.0, 69.0])
     assert bool(level0env.sight_clear(grid, standing, other))

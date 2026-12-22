@@ -175,7 +175,7 @@ def test_a_slope_under_the_blast_is_no_cover() -> None:
     """A ramp of 1 in 2 in steps finer than a cell, uphill from the blast to a prone player."""
     steps: list[Any] = [(8.0 * i, -100.0, 0.0, 8.0 * (i + 1), 100.0, 4.0 * i + 2.0) for i in range(1, 25)]
     from mapgen.sim.hullfield import blast_lines  # noqa: PLC0415
-    from tests.sim.test_one_sight import _grid  # noqa: PLC0415
+    from tests.sim.test_field_walls import _grid  # noqa: PLC0415
 
     grid = _grid(_field(steps))
     for x in (40.0, 80.0, 160.0):

@@ -1,19 +1,16 @@
 """Who sees whom: the one sight test of every level.
 
 Level 0's environment, and the match simulator of levels 1 and 2 (`mapgen.sim.jaxbatch.JaxBatch`), decide sight
-with these functions, so a fix to sight reaches every level. The test has two steps:
+with these functions, so a fix to sight reaches every level. One of two tests decides about walls:
 
-- the coarse step, a table cast on the collision mesh: for an eye at the centre of area i, whether it sees an
-  eye standing at each point of a G x G grid over area j (`mapgen.sim.regions.Region.sight`). Levels 0 and 1
-  play regions, which carry the table. Level 2 plays whole maps, where the table would be area count squared
-  times G x G rays, so it skips this step: the eye line decides alone, as it does in a level-1 world that has a
-  hull field but no region. A world with neither (tests and measurements only: `require_walls` refuses one to
-  training and the exams) reads the map's ray matrix as the table, one cell per area (G = 1), as level 0's
-  tables hold for a region cast without a mesh;
-- the eye line: the straight line from one bot's eye to the other's stays in open space of the hull field
-  (`mapgen.sim.hullfield.hull_sight`). Each bot looks from its own eye, at the height of its stance, so a bot
-  crouched behind low cover is hidden from an eye that would see it standing. The field holds every floor and
-  roof of each cell, so the line is also blocked by a floor between two storeys.
+- the eye line, in every world with a collision mesh: the straight line from one bot's eye to the other's stays in
+  open space of the sight field (`mapgen.sim.sightfield`). Each bot looks from its own eye, at the height of its
+  stance, so a bot crouched behind low cover is hidden from an eye that would see it standing. A line is the same
+  in both directions, so of two bots at their eyes' places both see the other or neither does;
+- the coarse step, a table, in a world without one: for an eye at the centre of area i, whether it sees an eye
+  standing at each point of a G x G grid over area j (`mapgen.sim.regions.Region.sight`). A match world with
+  neither (tests and measurements only: `require_walls` refuses one to training and the exams) reads the map's ray
+  matrix as the table, one cell per area (G = 1), as level 0's tables hold for a region cast without a mesh.
 
 Then the obscurants (`Obscurants`) filter the pairs: smoke clouds and flames block a line, a burning or backlit
 player is a silhouette, fog hides a target with a chance that falls with range, and a blinded viewer detects with
@@ -36,7 +33,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.sim import hullfield
+from mapgen.sim import sightfield
 from mapgen.sim.explosive_use import blind_strength, smoke_blocks
 from mapgen.sim.firesight import backlit, flames_block
 from mapgen.sim.fogsight import see_chance
@@ -180,8 +177,8 @@ def grid_seen(sight: Any, bounds: Any, viewer_area: Any, area: Any, point: Any, 
 
 
 def eye_line_clear(grid: tuple[Any, ...], from_eye: Any, to_eye: Any) -> jax.Array:
-    """Whether the line between two eyes stays in open space of the hull field `grid`."""
-    return hullfield.hull_sight(grid, from_eye, to_eye)
+    """Whether the line between two eyes stays in open space of the sight field `grid` (`sightfield.lines_clear`)."""
+    return sightfield.line_clear(grid, from_eye, to_eye)
 
 
 def sees(  # noqa: PLR0917
@@ -195,12 +192,12 @@ def sees(  # noqa: PLR0917
     feet: Any = None,
     tick: Any = 0,
 ) -> jax.Array:
-    """The sight test of one pair: the coarse step's answer (`coarse`) and, with a hull field (`grid`, and
-    `has_hull` true), a clear eye line from `from_eye` to `to_eye`; then, with `obscurants`, what they let
-    through at `tick` for the viewer and the target standing at `feet` (2 x 3, the viewer first)."""
+    """The sight test of one pair: with a sight field (`grid`, and `has_hull` true), a clear eye line from `from_eye`
+    to `to_eye`, else the coarse step's answer (`coarse`); then, with `obscurants`, what they let through at `tick`
+    for the viewer and the target standing at `feet` (2 x 3, the viewer first)."""
     result: jax.Array = jnp.asarray(coarse)
     if grid is not None:
-        result = result & (eye_line_clear(grid, from_eye, to_eye) | ~jnp.asarray(has_hull))
+        result = jnp.where(jnp.asarray(has_hull), eye_line_clear(grid, from_eye, to_eye), result)
     if obscurants is not None:
         result = result & clear_of(feet, feet, tick, obscurants)[0, 1]
     return result
@@ -218,20 +215,20 @@ def pair_sight(  # noqa: PLR0917
     tick: Any = 0,
 ) -> jax.Array:
     """A x A: `sees` for every ordered pair of bots (row sees column), from each bot's area (`areas`, A), the
-    point it stands on (`points`, A x 3) and its eye (`eyes`, A x 3). `table` is the coarse step's
-    (`sight`, `bounds`), or None to skip it. With `obscurants`, only the pairs they let through at `tick`, for
-    bots standing at `feet` (A x 3, `points` when None) on `points`."""
+    point it stands on (`points`, A x 3) and its eye (`eyes`, A x 3). `grid` is the world's
+    sight field, and `table` the coarse step's (`sight`, `bounds`), read only without one. With `obscurants`, only the
+    pairs they let through at `tick`, for bots standing at `feet` (A x 3, `points` when None) on `points`."""
     count = areas.shape[0]
-    if table is None:
-        coarse = jnp.ones((count, count), jnp.bool_)
+    result: jax.Array
+    if grid is not None:
+        result = jax.vmap(lambda eye: jax.vmap(lambda other: eye_line_clear(grid, eye, other))(eyes))(eyes)
+    elif table is None:
+        result = jnp.ones((count, count), jnp.bool_)
     else:
         sight, bounds = table
-        coarse = jax.vmap(
+        result = jax.vmap(
             lambda viewer: jax.vmap(lambda area, point: grid_seen(sight, bounds, viewer, area, point))(areas, points)
         )(areas)
-    result: jax.Array = coarse
-    if grid is not None:
-        result = result & jax.vmap(lambda eye: jax.vmap(lambda other: eye_line_clear(grid, eye, other))(eyes))(eyes)
     if obscurants is not None:
         result = result & clear_of(points if feet is None else feet, points, tick, obscurants)
     return result

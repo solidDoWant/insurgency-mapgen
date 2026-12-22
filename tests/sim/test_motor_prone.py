@@ -23,6 +23,7 @@ from mapgen.sim.jaxmotor import (
     motor_step,
 )
 from mapgen.sim.level0env import Level0Config, reset, sight_clear
+from mapgen.sim.sightfield import grid_of
 from tests.sim.test_hullfield import _field
 
 DT = 1 / 64
@@ -109,7 +110,7 @@ def test_a_prone_bot_that_moves_turns_within_the_crawl_limit() -> None:
 # crouched eye (44), so a crouch is seen, and at 42.5 for a prone eye (16), so prone is hidden.
 def _low_wall() -> tuple[Any, ...]:
     field = _field((-10.0, -200.0, 0.0, 10.0, 200.0, 50.0))
-    return (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
+    return grid_of(field)
 
 
 @pytest.mark.parametrize(("height", "seen"), [(CROUCH_EYE_HEIGHT, True), (PRONE_EYE_HEIGHT, False)])

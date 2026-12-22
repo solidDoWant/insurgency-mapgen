@@ -57,6 +57,8 @@ MAX_ROUNDS: Final = 256
 STEP_SECONDS: Final = 100.0 / 220.0
 SIDE: Final = 100.0
 RULES: Final = ("safe_drop_is_taken", "damaging_drop_is_avoided", "ordered_drop_is_taken")
+# Where the wall between the ledge and the opponent's area begins: a standing bot has room on both sides of it.
+WALL_Y: Final = -32.0
 # How deep each area's block reaches under the lowest floor.
 BLOCK_DEPTH: Final = 64.0
 
@@ -69,8 +71,8 @@ def _area(ident: int, x: float, y: float, z: float) -> SimArea:
 def ledge_map(height: float) -> SimMap:
     """Areas 1 to 4 round a square: 1 on a ledge `height` units above 4, a one-way drop edge from 1 to 4, and a
     walk round by 2 and 3 on the slope between. Area 5 lies beside the ledge, at its height, and joins area 1 only:
-    the opponent holds it, off both ways. Nobody sees anybody, so a fall is the only damage: the ledge has no walls,
-    so the map carries a sight table in which no area sees any area, itself included."""
+    the opponent holds it, off both ways, behind the wall of `ledge_field`. So a fall is the only damage. The map's own
+    sight table, for what is seen by area alone, has no area see any area."""
     places = {
         1: (0.0, 0.0, height),
         2: (SIDE, 0.0, height * 2 / 3),
@@ -105,7 +107,7 @@ def ledge_field(height: float) -> HullField:
     """The hull field of `ledge_map(height)`: a floor of solid blocks, one per field cell. The walk round
     descends in steps lower than a bot's step height by the angle round the middle of the square, so each detour
     area's centre sits at its nav height, and only the edge from the ledge to the goal is a cliff of the full
-    height, which a bot falls down as in level 0."""
+    height, which a bot falls down as in level 0. A wall across the field hides the opponent's area."""
     side = 2 * SIDE
     count = round(side / CELL)
     # The field also reaches one area south of the ledge, where area 5 lies on a floor of the ledge's height.
@@ -119,10 +121,13 @@ def ledge_field(height: float) -> HullField:
     top = height * np.interp(turned, (0.0, 90.0, 180.0, 225.0), (1.0, 2 / 3, 1 / 3, 0.0))
     top = np.where(y0 < 0.0, height, top)
     boxes = np.stack([x0, y0, np.full_like(x0, -BLOCK_DEPTH), x0 + CELL, y0 + CELL, top], axis=-1).reshape(-1, 6)
+    ceiling = height + PAD * 4
+    wall = np.array([[-PAD, WALL_Y, -BLOCK_DEPTH, side + PAD, WALL_Y + CELL, ceiling]])
+    boxes = np.concatenate([boxes, wall])
     empty = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64))
     mesh = mesh_with_cover(empty, cast("NDArray[np.float64]", boxes))
     box = np.array([-PAD, -SIDE - PAD, side + PAD, side + PAD])
-    return build_field(mesh, box, (-BLOCK_DEPTH - PAD, height + PAD * 4))
+    return build_field(mesh, box, (-BLOCK_DEPTH - PAD, ceiling))
 
 
 def _config(config: Level1Config, rounds: int) -> Level1Config:

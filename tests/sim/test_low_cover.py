@@ -82,7 +82,7 @@ def test_behind_the_cover_a_crouched_bot_is_hidden_from_a_standing_eye_and_a_sta
 ) -> None:
     config = _config(True)
     tables = map_tables(config)
-    grid = (tables.hull_heights, None, tables.hull_origin[0], jnp.int32(0))
+    grid = (tables.sight_solid, tables.sight_origin[0], jnp.int32(0))
     region = cast(Region, config.maps()[0])
     box = lowcover.cover_boxes(region)[12]
     hidden, watcher, _ = _across(box, height)
@@ -92,7 +92,7 @@ def test_behind_the_cover_a_crouched_bot_is_hidden_from_a_standing_eye_and_a_sta
 def test_without_the_cover_a_crouched_bot_in_the_same_place_is_seen() -> None:
     config = _config(False)
     tables = map_tables(config)
-    grid = (tables.hull_heights, None, tables.hull_origin[0], jnp.int32(0))
+    grid = (tables.sight_solid, tables.sight_origin[0], jnp.int32(0))
     box = lowcover.cover_boxes(cast(Region, config.maps()[0]))[12]
     hidden, watcher, _ = _across(box, CROUCH_EYE_HEIGHT)
     assert bool(sight_clear(grid, watcher, hidden))
