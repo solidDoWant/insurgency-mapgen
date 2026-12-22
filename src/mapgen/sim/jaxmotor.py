@@ -1020,7 +1020,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     melee: Any = None,
     kick_ahead: Any = None,
     body_fits: Any = None,
-    through: Callable[[MotorState, Any], Any] | None = None,
+    through: Callable[[MotorState, Any, Any], Any] | None = None,
     foe: Any = None,
 ) -> MotorState:
     """Move and turn one bot for the step that ends at `now + dt`.
@@ -1050,7 +1050,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     tested against `foe`, not against the place it aims at.
 
     `through` gives the share of its damage that a round of the bot (its state after the move) keeps on the way to a
-    point, for the walls between; 0 stops the round. Every round of the step reads the walls along the bot's view, at
+    point, for the walls between; 0 stops the round. It also gets whether the bot holds the trigger: without a round
+    the share is not read. Every round of the step reads the walls along the bot's view, at
     the height it aims at. Without it nothing stands in the way.
 
     A bot with `climbing` set is on a ladder and fires no round, as in the game.
@@ -1347,7 +1348,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         shooter = state._replace(position=new, yaw=yaw, lean_offsets=lean_offsets, eye=eye)
         off_target = jnp.stack([_wrap(yaw + shot_error[0] - yaw_t), pitch + shot_error[1] - pitch_t])
         aimed_at = jnp.float32(_HULL_HALF_HEIGHT) if hits is None else hits.aim_height
-        passed = through(shooter, target + _beside(off_target, yaw_t, distance) + jnp.array([0.0, 0.0, 1.0]) * aimed_at)
+        end = target + _beside(off_target, yaw_t, distance) + jnp.array([0.0, 0.0, 1.0]) * aimed_at
+        passed = through(shooter, end, intent.fire)
     # Each pellet is on target inside the hit box, and a round is when any pellet that it fires is.
     in_box = hit_box_offset(_wrap(off[0] - turns.turn[:, 0]), off[1] - turns.turn[:, 1], distance) <= 1.0
     on_target = turning & jnp.any(in_box & pellets_fired, axis=1)

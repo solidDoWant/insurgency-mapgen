@@ -40,11 +40,13 @@ WALL = (-3.0, -200.0, 0.0, 3.0, 200.0, 200.0)
 LOW_WALL = (-40.0, -200.0, 0.0, 40.0, 200.0, 32.0)
 
 
-def _scene(*boxes: Any, material: str | None = BRUSH_MATERIAL) -> tuple[Level0State, Any]:
+def _scene(*boxes: Any, material: str | None = BRUSH_MATERIAL, seen: bool = True) -> tuple[Level0State, Any]:
     """The bots on open ground on both sides of `boxes`, in areas that see each other, each looking at the other. Nobody
-    dies and no gun kicks. Also the hull field as `walls_on_line` reads it."""
+    dies and no gun kicks. Without `seen` sight passes the boxes. Also the hull field as `walls_on_line` reads it."""
     state, _ = reset(jax.random.key(0), CONFIG)
     field = _field(*boxes)
+    view = (field if seen else _field()).sight
+    assert view is not None
     heights, corners = pack_fields(field.floors[None], field.free[None], np.asarray(field.origin, np.float32)[None])
     codes = jnp.where(jnp.isfinite(jnp.asarray(field.floors[None])), 0 if material is None else CODE[material], 0)
     position = state.motors.position.at[:, 0].set(jnp.array([APART / 2, 0.0, 0.0]))
@@ -65,6 +67,8 @@ def _scene(*boxes: Any, material: str | None = BRUSH_MATERIAL) -> tuple[Level0St
         round_origin=jnp.broadcast_to(jnp.asarray(corners[0]), (batch, *corners[0].shape)),
         hull_origin=jnp.broadcast_to(jnp.asarray(corners[0]), (batch, *corners[0].shape)),
         has_hull=jnp.ones(batch, jnp.bool_),
+        sight_solid=jnp.asarray(view.solid)[None],
+        sight_origin=jnp.broadcast_to(jnp.asarray(view.origin, jnp.float32), (batch, 4)),
         map_id=jnp.zeros(batch, jnp.int32),
         visible=jnp.ones_like(state.visible),
         sight=jnp.ones_like(state.sight),
@@ -116,8 +120,14 @@ def test_a_thin_wall_takes_the_share_of_the_wall_rule() -> None:
     assert 0.0 < expected < 100.0
     # No bot of the one side sees an area of the other: the field alone decides on a round.
     dealt, taken = _lost(state._replace(visible=jnp.zeros_like(state.visible)))
-    # The scene has no wall in its sight field, so the target fires too.
-    assert (dealt, taken) == (expected, expected)
+    # The target does not see the learner through the wall, so it does not fire.
+    assert (dealt, taken) == (expected, 0.0)
+
+
+def test_a_wall_that_sight_passes_takes_nothing_off_the_round() -> None:
+    # A player clip stops only bodies: the hull field has it and the sight field does not.
+    state, _ = _scene((-20.0, -200.0, 0.0, 20.0, 200.0, 200.0), seen=False)
+    assert _lost(state) == (100.0, 100.0)
 
 
 @pytest.mark.parametrize("box", [WALL, (-20.0, -200.0, 0.0, 20.0, 200.0, 200.0)])

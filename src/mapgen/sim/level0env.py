@@ -119,6 +119,7 @@ from mapgen.sim.regions import MAX_AREAS, RADIUS, SIGHT_GRID, Region, RegionSour
 from mapgen.sim.round_order import rounds_that_count
 from mapgen.sim.settings import DEFAULT_KNOBS
 from mapgen.sim.skillknobs import DEFAULT_SKILLS, SkillOverrides
+from mapgen.sim.somerows import for_some
 
 logger = logging.getLogger(__name__)
 
@@ -2822,24 +2823,44 @@ def _pierce_rows(weapons: Sequence[str], upgrades: Sequence[Sequence[str]] | Non
     return tuple(jnp.asarray(a, jnp.float32) for a in (table.power_x, table.power_y, table.scale_x, table.scale_y))
 
 
+def _sees_along(start: Any, end: Any, map_id: Any, origin: Any, solid: Any) -> jax.Array:
+    """Whether the sight field of the map is open from `start` to `end`: such a line meets no wall."""
+    return sight_clear((solid, origin, map_id), start, end)
+
+
+def _walls_along(start: Any, end: Any, map_id: Any, origin: Any, field: tuple[Any, Any]) -> jax.Array:
+    """The power that the walls from `start` to `end` take from a round (`bullet_pierce.wall_use`)."""
+    heights, materials = field
+    return bullet_pierce.wall_use(
+        (heights, None, origin, map_id),
+        start,
+        end,
+        materials=materials,
+        costs=_wall_costs(),
+        longest=bullet_pierce.longest_way(),
+    )
+
+
+# Few shooters fire in a step, and few of those at a target behind a wall. Only these read the fields.
+_OPEN_LINE: Final = for_some(_sees_along, True)
+_WALL_USE: Final = for_some(_walls_along, 0.0)
+
+
 def _through(state: Level0State, model: Any) -> dict[str, Any]:
     """The `through` argument of `motor_step` for a shooter whose hit model is `model` (None without one): the walls
-    of the hull field on the way of its rounds. Empty where no map has a field."""
+    on the way of its rounds. A line that is open in the sight field meets none, so what sight passes (a player clip, a
+    fence, glass) takes nothing. Empty where no map has a field."""
     if state.round_materials is None:
         return {}
-    grid = (state.round_heights, None, state.round_origin, state.map_id)
+    field = (state.round_heights, state.round_materials)
     row = 0 if model is None or model.shooter is None else model.shooter
 
-    def passed(shooter: MotorState, end: Any) -> jax.Array:
+    def passed(shooter: MotorState, end: Any, fires: Any) -> jax.Array:
         start = leaned_points(shooter)[0] + jnp.array([0.0, 0.0, 1.0]) * eye_height(shooter)
-        used = bullet_pierce.wall_use(
-            grid,
-            start,
-            end,
-            materials=state.round_materials,
-            costs=_wall_costs(),
-            longest=bullet_pierce.longest_way(),
-        )
+        line = (start, end, state.map_id)
+        fires = fires & state.has_target & state.has_hull
+        shut = ~_OPEN_LINE(fires, (*line, state.sight_origin), state.sight_solid)
+        used = _WALL_USE(shut, (*line, state.round_origin), field)
         if model is None or model.pierce is None:
             factor = (used <= 0.0).astype(jnp.float32)
         else:
