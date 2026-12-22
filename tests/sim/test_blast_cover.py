@@ -96,6 +96,8 @@ def _hurt(
     state = batch.state
     positions, crouched = np.array(state["positions"]), np.zeros((1, len(victims) + 1), bool)
     prone = crouched.copy()
+    # Beside every line of these tests: a player on the line of a flash or a blast would be in its way.
+    positions[0, 0] = (480.0, 90.0, 0.0)
     for i, (x, y, stance) in enumerate(victims, start=1):
         positions[0, i] = (x, y, 0.0)
         crouched[0, i], prone[0, i] = stance == CROUCH, stance == PRONE
