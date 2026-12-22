@@ -27,6 +27,8 @@
 # MAPGEN_CURRENT_TEST_FILE); when the command ends, a stage that went over fails and names that test.
 # With several pytest workers the named test is one of those running at the time.
 #
+# On a push run it stamps the end of the stage on the cache volume, for tests/ci/sim_refill.py.
+#
 # When the command fails, the `FAILED`/`ERROR` test lines pytest recorded are repeated last.
 #
 # Usage: scripts/ci/stage-memory.sh LABEL COMMAND [ARGS...]
@@ -147,4 +149,10 @@ if [ "$status" -ne 0 ] && [ -r "$failed_file" ]; then
 	head -n 10 "$failed_file" | cut -c 1-200
 fi
 rm -f "$failed_file"
+# A failed stage counts too: what it compiled is in the cache.
+if [ "${CI_EVENT:-}" = push ]; then
+	stamps=$(uv cache dir 2>/dev/null)/sim-refill
+	case $label in sim | sim-*) set -- "$stamps/any" "$stamps/$label" ;; *) set -- "$stamps/any" ;; esac
+	{ [ "$stamps" != /sim-refill ] && mkdir -p "$stamps" && touch "$@"; } 2>/dev/null || echo "::: no refill stamp for $label" >&2
+fi
 exit "$status"

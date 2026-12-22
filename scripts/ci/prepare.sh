@@ -11,6 +11,8 @@
 #   - On a push, a `skip` line for each split stage whose test files are all paused
 #     (tests/paused_model_tests.txt), so it starts no container either. On a pull request the plan
 #     already leaves such a stage empty.
+#   - On a push, a `skip` line for each simulator stage while the test runner tests them, except in the runs that
+#     refill their cache (tests/ci/sim_refill.py, off without MASTER_SIM_ON_RUNNER=1).
 # The two run side by side. A part that fails leaves nothing behind, and the stages then do it themselves
 # as before; the command always exits 0.
 #
@@ -91,12 +93,23 @@ paused() {
   echo "prepare: skipped before they start, every test file paused: ${stages//$'\n'/ }"
 }
 
+on_runner() {
+  local lines
+  # The lines are added only when the command succeeds, so a failure leaves every stage to run.
+  lines=$(python3 -m tests.ci.sim_refill "$(uv cache dir)") || {
+    echo "prepare: cannot tell whether the simulator cache needs a refill; the simulator stages run" >&2
+    return 0
+  }
+  [ -z "$lines" ] || printf '%s\n' "$lines" >>"$shared/skip"
+}
+
 environment &
 env_pid=$!
 if [ "${CI_EVENT:-}" = pull_request ]; then
   plan
 else
   paused
+  on_runner
 fi
 wait "$env_pid"
 exit 0

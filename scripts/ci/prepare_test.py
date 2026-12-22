@@ -36,6 +36,10 @@ case "$*" in
       [ -z "$file" ] || echo "$file" >"$4/$stage"
     done ;;
   *"select_tests --empty-stages"*) printf '%s\n' $FAKE_EMPTY ;;
+  *"tests.ci.sim_refill"*)
+    [ "$MASTER_SIM_ON_RUNNER" = 1 ] || exit 0
+    echo "sim left to $3"
+    [ -z "$FAKE_REFILL_FAIL" ] ;;
   *) exec {PYTHON} "$@" ;;
 esac
 """
@@ -70,6 +74,8 @@ def run_in(root: pathlib.Path, event: str, **fakes: str) -> tuple[subprocess.Com
         "FAKE_UV_FAIL": "",
         "FAKE_PLAN_FAIL": "",
         "FAKE_EMPTY": "",
+        "FAKE_REFILL_FAIL": "",
+        "MASTER_SIM_ON_RUNNER": "",
         **fakes,
     }
     result = subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
@@ -110,6 +116,20 @@ class Prepare(unittest.TestCase):
             skipped = [line.split(" ", 1) for line in (shared / "skip").read_text().splitlines()]
             self.assertEqual([stage for stage, _ in skipped], ["sim-slow-2", "sim-slow-3"])
             self.assertIn("every test file of it is paused", dict(skipped)["sim-slow-2"])
+
+    def test_a_push_skips_the_simulator_stages_the_test_runner_tests(self) -> None:
+        result, shared, tmp = run("push", FAKE_EMPTY="sim-slow-2", MASTER_SIM_ON_RUNNER="1")
+        with tmp:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = (shared / "skip").read_text().splitlines()
+            self.assertEqual([line.split(" ", 1)[0] for line in lines], ["sim-slow-2", "sim"])
+            self.assertEqual(lines[1], f"sim left to {pathlib.Path(tmp.name) / 'cache'}")
+
+    def test_a_push_runs_the_simulator_stages_when_the_refill_check_fails(self) -> None:
+        result, shared, tmp = run("push", MASTER_SIM_ON_RUNNER="1", FAKE_REFILL_FAIL="1")
+        with tmp:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((shared / "skip").exists())
 
     def test_a_failed_plan_leaves_no_plan_and_skips_nothing(self) -> None:
         result, shared, tmp = run("pull_request", FAKE_PLAN_FAIL="1")

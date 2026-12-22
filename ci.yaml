@@ -39,6 +39,11 @@ superseded-check: sh scripts/ci/run-superseded.sh "$(git rev-parse HEAD)"
 # Python environment every stage uses, and on a pull request writes every stage's test files at
 # once and skips the stages with none, so no container starts for them. If it fails, the stages do both themselves.
 prepare: ./scripts/ci/prepare.sh
+env:
+  # "1": the test runner tests the simulator files of master (commit status `master-sim`), and a push run runs its `sim`
+  # stages only to refill their compile cache (tests/ci/sim_refill.py). "0": every push run runs them. Set it to "0"
+  # when the test runner is down for long: nothing does that by itself.
+  MASTER_SIM_ON_RUNNER: "1"
 stages:
   # The run's prepare command builds one environment for all stages (the Makefile uses it, and
   # UV_PROJECT_ENVIRONMENT below is then ignored). Without it: stages run at the same time in one source tree, so each uv-using stage
