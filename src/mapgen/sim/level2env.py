@@ -20,8 +20,8 @@ The reward (`step`) is outcomes only and zero-sum: objectives taken, objectives 
 the round won, enemy lives taken and own lives lost. No term names an order, a route or a place.
 
 What an episode samples (`sample_episode`, from the seed, one draw for the rounds of one environment):
-each agent's skill (applied as the engagement model's reaction time), the team skill composition, the server
-settings (`mapgen.sim.settings.sample_settings`) and the commander knobs
+each agent's skill (its reaction time, aim error, tracking lag and turn speed, `mapgen.sim.level1env.knobs_at`), the
+team skill composition, the server settings (`mapgen.sim.settings.sample_settings`) and the commander knobs
 (`CommanderKnobs`). All of them are in `CommanderObs`, so a policy can adapt to them. The re-plan interval, the
 group limit and the number of routes considered change what happens; the other commander knobs are inputs
 only until a commander that uses them exists.
@@ -112,7 +112,7 @@ from mapgen.sim.level0hook import (
 )
 from mapgen.sim.level0loadout import ARMOUR_CLASSES, ARMOUR_ITEMS
 from mapgen.sim.level0order import ORDER_LATENCY
-from mapgen.sim.level1env import ARMOUR_FACTORS, carry_out_throw
+from mapgen.sim.level1env import ARMOUR_FACTORS, carry_out_throw, knobs_at
 from mapgen.sim.loadout import engagement_class
 from mapgen.sim.map import SimMap, sim_cache_dir
 from mapgen.sim.ordercontract import (
@@ -209,8 +209,6 @@ LEVEL2_STAGES: Final = (
 )
 
 COMPOSITIONS: Final = ("all_low", "all_high", "mixed", "strong_attackers", "strong_defenders")
-# A bot's skill runs from 0 (slowest) to 1 (fastest); its reaction time runs from the slowest to the fastest.
-SLOWEST_REACTION, FASTEST_REACTION = 0.6, 0.15
 SETTING_NAMES: Final = (
     "capture_time",
     "cache_destroy_time",
@@ -486,8 +484,8 @@ def draw_defenders(config: Level2Config, seed: int) -> tuple[int, ...] | None:
 
 
 def reaction_of(skill: float) -> float:
-    """The reaction time of a bot of that skill, seconds."""
-    return SLOWEST_REACTION + (FASTEST_REACTION - SLOWEST_REACTION) * skill
+    """The reaction time of a bot of that skill (0, the worst, to 1, the best), seconds."""
+    return knobs_at(skill).reaction_time
 
 
 class Orders(NamedTuple):
@@ -1529,7 +1527,10 @@ class Level2Env:
         )
 
     def _motor(self, hull_field: HullField | None) -> Level0Hook:
-        """The policies of both teams, with every bot moved by the motor under the scripted level 0."""
+        """The policies of both teams, with every bot moved by the motor under the scripted level 0. Every bot aims and
+        turns by its skill; the game's own bots have settings of their own (`mapgen.sim.jaxstock`)."""
+        stock = self.config.defenders if self.config.stock_defenders else 0
+        skilled = self.episode.skill[: len(self.episode.skill) - stock]
         return Level0Hook(
             self.policies,
             self.attack_team,
@@ -1538,6 +1539,7 @@ class Level2Env:
             scripted_teams=(self.attack_team, self.defend_team),
             # The bots' intents reach their motor as late as level 1's orders reach level 0.
             latency=latency_steps(ORDER_LATENCY, TICK),
+            knobs=[knobs_at(skill) for skill in skilled],
             field=hull_field,
             jumps=self.config.jumping,
             pickups=self.config.stage.features.drops,

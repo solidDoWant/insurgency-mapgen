@@ -6,12 +6,14 @@ The map is built in code: a yard of nav areas on a collision mesh with a plateau
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import itertools
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
+from unittest import mock
 
 import jax
 import jax.numpy as jnp
@@ -30,12 +32,12 @@ from mapgen.sim.kits import attacker_weapons
 from mapgen.sim.level0hook import Level0Hook, Level0Switches, scripted_level0
 from mapgen.sim.level0recoil import kick_before_shot, kick_between
 from mapgen.sim.level0tables import _field_with_doors, region_world
-from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, no_action
+from mapgen.sim.level1env import Action, Level0Plug, Level1Config, Level1Env, knobs_at, no_action
 from mapgen.sim.map import SimArea, SimDoor, SimEdge, SimMap, visibility_matrix, with_water
 from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource
-from mapgen.sim.settings import Concealment, Darkness, GameSettings, PositionNoise
+from mapgen.sim.settings import DEFAULT_KNOBS, Concealment, Darkness, GameSettings, PositionNoise
 from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh
 
 TICK = 0.1  # a decision step: level 0's step and level 1's
@@ -502,6 +504,7 @@ def level2_env(
     field: HullField | None = None,
     drawn_delay: bool = False,
     beside: Sequence[float] = (0.0,),
+    skill: float | None = None,
     **config: Any,
 ) -> Any:
     """Level 2's world with one bot of `side` spawned in the area of `start`, ordered aggressively to the area of `goal`
@@ -512,7 +515,9 @@ def level2_env(
     `zone`: more areas of the objective. A bot can be ordered only to an area that the stage's plans name, and these
     are named. `field` is the hull field, built from `source` unless given. `drawn_delay` is as in
     `level1_env`. Each side has a spawn point in its area for each of `beside`, so far from the middle along y: an area
-    of the yard is too narrow for a second one."""
+    of the yard is too narrow for a second one. Every bot has the `skill`, or, without one, the default knobs of level 0
+    under its motor."""
+    from mapgen.sim import level2env  # noqa: PLC0415
     from mapgen.sim.level2env import (  # noqa: PLC0415
         UTILITY_NONE,
         CommanderKnobs,
@@ -545,14 +550,21 @@ def level2_env(
     settings = Level2Config(stage=stage or ONE, attackers=size, defenders=size, rounds=rounds, learner=side, **config)  # ty: ignore[invalid-argument-type]
     # The commander hears every report at once: no order is late or refused by chance.
     drawn = replace(sample_episode(settings, 3), knobs=CommanderKnobs())
-    env = Level2Env(
-        replace(nav, attacking_team=2, stages=(zones,)),
-        settings,
-        3,
-        episode=drawn if server is None else replace(drawn, settings=server),
-        hull_field=field_of(source) if field is None else field,
-        explosive_tables=tables,
-    )
+    if skill is None:
+        fixed = mock.patch.multiple(
+            level2env, knobs_at=lambda _skill: DEFAULT_KNOBS, reaction_of=lambda skill: knobs_at(skill).reaction_time
+        )
+    else:
+        drawn, fixed = replace(drawn, skill=(skill,) * len(drawn.skill)), contextlib.nullcontext()
+    with fixed:
+        env = Level2Env(
+            replace(nav, attacking_team=2, stages=(zones,)),
+            settings,
+            3,
+            episode=drawn if server is None else replace(drawn, settings=server),
+            hull_field=field_of(source) if field is None else field,
+            explosive_tables=tables,
+        )
     if not drawn_delay:
         wait_whole_step(env)
 
