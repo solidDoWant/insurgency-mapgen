@@ -40,22 +40,24 @@ AIM_ERROR_DEG: Final = DEFAULT_KNOBS.aim_spread
 AIM_NEAR_RANGE: Final = 500.0
 # ... but never below this angle, in degrees.
 AIM_FLOOR_DEG: Final = 0.25
-# The measured aim model, used when `MAPGEN_HUMAN_LIMITS` switches the aim on (`settings.HUMAN_AIM`). An aim
+# The measured aim model, played unless `MAPGEN_HUMAN_LIMITS` switches the aim off (`settings.HUMAN_AIM`). An aim
 # error is a Student-t draw (`AIM_TAIL_DF` degrees of freedom: people's misses have a heavier tail than a
 # normal's, so one scale cannot match both the median and the 90th percentile) times a scale in units at the
 # target: `hypot(distance * tan(angle), offset)`, an angle plus a small offset that matters up close.
-# Sideways, the angle is the knob `aim_spread` (degrees). The numbers were fitted to the miss of every shot of
-# people within 10 degrees of the bullet line (`docs/dev/human-trace.md`).
+# Sideways, the angle is the knob `aim_spread` (degrees). The numbers were fitted to the miss of the first round of
+# each burst of people at an enemy they could see (`docs/dev/human-trace.md`, `tests/fixtures/human_limits.json`):
+# later rounds hold recoil, which the simulator plays by itself. The knob scales the whole error: the offsets are for
+# the measured `aim_spread` (`settings.MEASURED_AIM_SPREAD`) and grow with the knob, so a spread of 0 is a perfect aim.
 AIM_TAIL_DF: Final = 3.25
-AIM_OFFSET_UNITS: Final = 17.5
-# Vertically the error is centred on the target, with the angle `AIM_VERTICAL_RATIO * aim_spread` (1.5 degrees
-# at the measured `aim_spread` of 2.63) and its own offset.
+AIM_OFFSET_UNITS: Final = 16.3
+# Vertically the error is centred on the target, with the angle `AIM_VERTICAL_RATIO * aim_spread` (0.81
+# degrees at the measured `aim_spread` of 1.42) and its own offset.
 AIM_VERTICAL_RATIO: Final = 0.57
-AIM_VERTICAL_OFFSET_UNITS: Final = 10.75
+AIM_VERTICAL_OFFSET_UNITS: Final = 11.0
 # With the measured aim, the final yaw or pitch error is clipped to this many degrees either way. The heavy
 # tail times a scale that grows toward 90 degrees at point-blank would otherwise turn a bot away from its target
 # (35% of the draws at 20 units are over 45 degrees). 30 degrees is a miss of 58
-# units at 100 units, well past the measured near-band 90th percentile of 44 units.
+# units at 100 units, well past the measured near-band 90th percentile of 37 units.
 AIM_MAX_ERROR_DEG: Final = 30.0
 # Degrees per game second; the same as the puppet plugin's default.
 TURN_RATE: Final = DEFAULT_KNOBS.turn_rate
@@ -77,15 +79,14 @@ def aim_spread_at(spread: float, distance: float) -> float:
     """The scale, in degrees, of the sideways aim error at a target `distance` units away: its standard
     deviation, or with the measured aim the scale of a Student-t draw.
 
-    With the measured aim (`settings.HUMAN_AIM`): the angle of `hypot(distance * tan(spread),
-    AIM_OFFSET_UNITS)` units at the target. Otherwise: the angle of the offset that `spread` (the
-    `aim_spread` knob) makes at `AIM_NEAR_RANGE`, at the target's distance, never below `AIM_FLOOR_DEG` and
-    never above `spread`: so `spread` up to `AIM_NEAR_RANGE`, and a smaller angle farther away.
+    With the measured aim (`settings.HUMAN_AIM`): the angle of `hypot(distance * tan(spread), offset)` units at
+    the target, where the offset is `AIM_OFFSET_UNITS` at the measured spread. Otherwise: the angle of the offset
+    that `spread` (the `aim_spread` knob) makes at `AIM_NEAR_RANGE`, at the target's distance, never below
+    `AIM_FLOOR_DEG` and never above `spread`: so `spread` up to `AIM_NEAR_RANGE`, and a smaller angle farther away.
     """
     if settings.HUMAN_AIM:
-        return math.degrees(
-            math.atan2(math.hypot(distance * math.tan(math.radians(spread)), AIM_OFFSET_UNITS), distance)
-        )
+        offset = AIM_OFFSET_UNITS * spread / settings.MEASURED_AIM_SPREAD
+        return math.degrees(math.atan2(math.hypot(distance * math.tan(math.radians(spread)), offset), distance))
     offset = AIM_NEAR_RANGE * math.tan(math.radians(spread))
     return min(spread, max(AIM_FLOOR_DEG, math.degrees(math.atan2(offset, distance))))
 
@@ -94,11 +95,13 @@ def aim_pitch_at(spread: float, distance: float) -> float:
     """The scale, in degrees, of the vertical aim error at a target `distance` units away.
 
     Without the measured aim, the same as `aim_spread_at`. With it, the angle of `hypot(distance *
-    tan(AIM_VERTICAL_RATIO * spread), AIM_VERTICAL_OFFSET_UNITS)` units at the target.
+    tan(AIM_VERTICAL_RATIO * spread), offset)` units at the target, where the offset is `AIM_VERTICAL_OFFSET_UNITS`
+    at the measured spread.
     """
     if settings.HUMAN_AIM:
         vertical = distance * math.tan(math.radians(AIM_VERTICAL_RATIO * spread))
-        return math.degrees(math.atan2(math.hypot(vertical, AIM_VERTICAL_OFFSET_UNITS), distance))
+        offset = AIM_VERTICAL_OFFSET_UNITS * spread / settings.MEASURED_AIM_SPREAD
+        return math.degrees(math.atan2(math.hypot(vertical, offset), distance))
     return aim_spread_at(spread, distance)
 
 

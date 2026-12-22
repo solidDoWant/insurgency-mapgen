@@ -214,13 +214,16 @@ class Concealment:
     length of it inside each ball times that ball's density, summed. A seen enemy's position gets an extra
     standard deviation of `per_depth * depth`, and the enemy is missed (not observed as seen) with probability
     `1 - exp(-miss_per_depth * depth)`. A target that is holding still is hidden by the full depth; one that
-    is moving by `moving_scale` of it. All values are interim until measured in game.
+    is moving by `moving_scale` of it. `per_depth` and `miss_per_depth` are measured from human traces through smoke
+    (`tests/fixtures/human_limits.json`); the other two are not.
     """
 
-    # Extra standard deviation, in units, of the position for each unit of depth.
-    per_depth: float = 0.25
-    # The rate, per unit of depth, at which a target is missed.
-    miss_per_depth: float = 0.004
+    # Extra standard deviation, in units, of the position for each unit of depth: people miss by 0.05 to 0.1 units more
+    # for each unit of smoke on the line, and 84% of those targets move (`moving_scale`).
+    per_depth: float = 0.15
+    # The rate, per unit of depth, at which a target is missed. It gives the share of looks in which people act on an
+    # enemy behind up to 500 units of smoke; through more smoke people act more often than this.
+    miss_per_depth: float = 0.003
     # The share of the depth that hides a moving target.
     moving_scale: float = 0.5
     # The density of a smoke cloud, as the depth sums it: how much of a line through the cloud hides a target
@@ -246,8 +249,9 @@ class Darkness:
     The share of missing light is `max(0, 1 - light / full_light)`, where `light` is the light level of the area
     the target stands in (`mapgen.sim.lighting`; a map fact, not a knob). At `full_light` or above the share is 0
     and nothing changes. A seen enemy's position gets an extra standard deviation of `per_dark * share`, and the
-    enemy is missed with probability `miss_dark * share` on each look. Both sizes are placeholders: no
-    human trace or engine measurement gives them yet (stock bots show no effect of light).
+    enemy is missed with probability `miss_dark * share` on each look. Both sizes are placeholders: people in human
+    traces show no effect of this light level, but it says little about how dark a place looks to them (they turn a
+    flashlight on almost as often in full light). Stock bots show no effect of light.
     """
 
     # The light level at and above which there is no darkness effect.
@@ -360,30 +364,35 @@ class HealthNoise:
             raise SettingsError(f"flash must be a finite number above 0, not {self.flash!r}")
 
 
-# The aim angle and the turn rate that human traces measured (`mapgen trace measure`, 752 rounds).
-# Each is the default of `Level0Knobs` only when `MAPGEN_HUMAN_LIMITS` switches it on (`turn`, `aim` or `all`);
-# otherwise the interim value stays.
-# `MEASURED_TURN_RATE` is the 99th percentile of the faster view axis of people (579.2 degrees per second),
-# rounded: `turn_rate` is a cap, so it is compared with an upper percentile. `MEASURED_AIM_SPREAD` is the angle,
-# in degrees, of the sideways aim error in the measured model (`mapgen.sim.limits.aim_spread_at`: an angle plus
-# a small offset in units), fitted to the sideways miss of all shots of people.
+# The limits of people that human traces measured (`scripts/sim/measure-human-limits.py`, the totals are in
+# `tests/fixtures/human_limits.json`). They are the defaults of `Level0Knobs`. `MAPGEN_HUMAN_LIMITS` can switch the
+# turn rate and the aim off, which gives the values of before.
+# `MEASURED_TURN_RATE` is the 99th percentile of the faster view axis of people (579 degrees per second), rounded:
+# `turn_rate` is a cap, so it is compared with an upper percentile. `MEASURED_AIM_SPREAD` is the angle, in degrees, of
+# the sideways aim error in the measured model (`mapgen.sim.limits.aim_spread_at`: an angle plus an offset in units).
 MEASURED_TURN_RATE: Final = 580.0
-MEASURED_AIM_SPREAD: Final = 2.63
-# `MAPGEN_HUMAN_LIMITS` is `turn` (the measured turn rate), `aim` (the measured aim spread), `all` (both; `1` means
-# the same) or unset (`off`). One source for both consumers: the simulator's limits (`mapgen.sim.limits`) and
+MEASURED_AIM_SPREAD: Final = 1.42
+# How long ago the target was where people aim. The view is 0.20 to 0.24 s behind a target that crosses it. The server
+# takes 0.18 to 0.19 s of that back when it checks a hit (the delay of the network and of the picture). The simulator
+# checks a hit against the target's present place, so only the rest counts: 0.02 to 0.05 s, with a range up to 0.07.
+MEASURED_TRACKING_LAG: Final = 0.05
+# `MAPGEN_HUMAN_LIMITS` is `all` (the default: the measured turn rate and aim; `1` means the same), `turn`, `aim` or
+# `off`. One source for both consumers: the simulator's limits (`mapgen.sim.limits`) and
 # the puppets' `AimKnobs` read `Level0Knobs`, which reads these.
 HUMAN_LIMITS_MODES: Final = ("off", "turn", "aim", "all")
 
 
 def human_limits_mode(value: str | None) -> str:
-    """The mode that a `MAPGEN_HUMAN_LIMITS` value names. Raises `SettingsError` for any other value."""
-    if value in (None, "", "0", "off"):
+    """The mode that a `MAPGEN_HUMAN_LIMITS` value names, `all` when it is not set.
+
+    Raises `SettingsError` for any other value."""
+    if value in ("0", "off"):
         return "off"
-    if value == "1":
+    if value in (None, "", "1"):
         return "all"
     if value in HUMAN_LIMITS_MODES:
         return value
-    raise SettingsError(f"MAPGEN_HUMAN_LIMITS must be turn, aim, all or unset, not {value!r}")
+    raise SettingsError(f"MAPGEN_HUMAN_LIMITS must be turn, aim, all or off, not {value!r}")
 
 
 HUMAN_LIMITS_MODE: Final = human_limits_mode(os.environ.get("MAPGEN_HUMAN_LIMITS"))
@@ -391,16 +400,17 @@ HUMAN_TURN: Final = HUMAN_LIMITS_MODE in ("turn", "all")
 HUMAN_AIM: Final = HUMAN_LIMITS_MODE in ("aim", "all")
 # Added to the version of every exam document, so runs and exams made with measured limits never mix with the
 # others, and each part has its own offset.
-# The measured aim adds 2100: 2000 for its part, and 100 for the model (an angle plus an offset in units),
-# which replaced an earlier per-axis angle that used the same switch.
-HUMAN_LIMITS_VERSION_OFFSET: Final = 1000 * int(HUMAN_TURN) + 2100 * int(HUMAN_AIM)
+# The measured aim adds 2200: 2000 for its part, and 100 for each change of its model (an angle for each axis, then an
+# angle plus an offset in units, then the same fitted to first rounds at enemies in sight).
+HUMAN_LIMITS_VERSION_OFFSET: Final = 1000 * int(HUMAN_TURN) + 2200 * int(HUMAN_AIM)
 
 
 @dataclass(frozen=True)
 class Level0Knobs:
     """One agent's level-0 skill knobs: the limits on how it reacts and aims, set at run time.
 
-    The defaults are interim values until calibration fits them on the puppet baselines.
+    The turn rate, the aim spread and the tracking lag are measured from human traces. The reaction time is not: the
+    traces hold it to 0.2 to 0.6 s, no closer (`docs/dev/human-trace.md`).
     """
 
     # Seconds from a new aim target to the first turn toward it.
@@ -408,7 +418,7 @@ class Level0Knobs:
     # Standard deviation, in degrees, of the error drawn for every new aim target.
     aim_spread: float = MEASURED_AIM_SPREAD if HUMAN_AIM else 1.5
     # Seconds: the agent aims at where the target was this long ago.
-    tracking_lag: float = 0.1
+    tracking_lag: float = MEASURED_TRACKING_LAG
     # Degrees per second the view turns at most.
     turn_rate: float = MEASURED_TURN_RATE if HUMAN_TURN else 360.0
 

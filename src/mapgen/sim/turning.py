@@ -1,8 +1,8 @@
 """The turn limit of a player in each state, read from the stock theater values.
 
 The theater gives no turn rate in degrees per second. Its ``turning`` block holds fractions that scale a
-turn rate the theater does not name, and a prone yaw range. So the rate is an assumption: `BASE_TURN_RATE`
-is a conservative cap for yaw and for pitch. It needs an engine measurement before anyone trusts it.
+turn rate the theater does not name, and a prone yaw range. So the rate is a limit of people and not of the
+game: the 99th percentile of the faster view axis in human traces (`settings.MEASURED_TURN_RATE`).
 
 `turn_limit` gives the limit of one state: the cap times the theater fraction of that state. A state with no
 fraction in the theater (standing, crouching, prone and still) gets fraction 1, so it gets the cap itself.
@@ -19,9 +19,9 @@ from typing import Final
 from mapgen.sim import settings, theater_values
 
 # Degrees per second, yaw and pitch. A placeholder, not a measurement: the game has no fixed base turn cap for a
-# player's mouse. It is the base only while `MAPGEN_HUMAN_LIMITS` leaves the turn part off.
+# player's mouse. It is the base only while `MAPGEN_HUMAN_LIMITS` switches the turn part off.
 BASE_TURN_RATE: Final = 180.0
-# The base with `MAPGEN_HUMAN_LIMITS=turn` (or `all`): the 99th percentile of the faster view axis of people
+# The base that is played: the 99th percentile of the faster view axis of people
 # (`settings.MEASURED_TURN_RATE`, from human traces). The theater fractions below are game values and scale it.
 ACTIVE_BASE_TURN_RATE: Final = settings.MEASURED_TURN_RATE if settings.HUMAN_TURN else BASE_TURN_RATE
 

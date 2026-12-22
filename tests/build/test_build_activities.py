@@ -1553,20 +1553,20 @@ def test_a_puppet_round_sets_the_aim_knobs_and_records_them_with_its_aim_path(
     assert result.puppet_aim == PuppetAim(
         path=path,  # type: ignore[arg-type]
         reaction_time=0.3,
-        aim_spread=1.5,
-        tracking_lag=0.1,
-        turn_rate=360.0,
+        aim_spread=1.42,
+        tracking_lag=0.05,
+        turn_rate=580.0,
         decision_noise=0.0,
-        turn_limits={"stand": 180.0, "crouch": 180.0, "prone": 180.0, "sprint": 153.0, "crawl": 90.0},
+        turn_limits={"stand": 580.0, "crouch": 580.0, "prone": 580.0, "sprint": 493.0, "crawl": 290.0},
         sprint_speed=170.17,
     )
     config = (tmp_path / "server" / pt.GAME / pt.PUPPET_CONFIG).read_text()
     assert "mapgen_puppet_reaction_time 0.3\n" in config
-    assert "mapgen_puppet_tracking_lag 0.1\n" in config
-    assert "mapgen_puppet_turn_rate 360.0\n" in config
+    assert "mapgen_puppet_tracking_lag 0.05\n" in config
+    assert "mapgen_puppet_turn_rate 580.0\n" in config
     assert "mapgen_puppet_decision_noise 0.0\n" in config
-    assert "mapgen_puppet_turn_limit_sprint 153.0\n" in config
-    assert "mapgen_puppet_turn_limit_crawl 90.0\n" in config
+    assert "mapgen_puppet_turn_limit_sprint 493.0\n" in config
+    assert "mapgen_puppet_turn_limit_crawl 290.0\n" in config
     assert "mapgen_puppet_sprint_speed 170.17\n" in config
 
 

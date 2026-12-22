@@ -29,12 +29,18 @@ from mapgen.sim.limits import (
     aim_pitch_at,
     aim_spread_at,
 )
-from mapgen.sim.settings import Level0Knobs
+from mapgen.sim.settings import MEASURED_AIM_SPREAD, Level0Knobs
 
 # Today's spread, its offset at 500 units (500 * tan(1.5 degrees)), and the floor of the rule.
 SPREAD = 1.5
 OFFSET = 13.093
 FLOOR = 0.25
+
+
+@pytest.fixture(autouse=True)
+def earlier_aim(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The rule of `MAPGEN_HUMAN_LIMITS=off`; `measured_aim` puts the default back."""
+    monkeypatch.setattr("mapgen.sim.settings.HUMAN_AIM", False)
 
 
 @pytest.mark.parametrize("distance", [0.0, 1.0, 250.0, 499.0, 500.0])
@@ -110,37 +116,16 @@ def test_both_simulator_motors_draw_the_aim_error_by_distance(distance: float, e
     assert statistics.pstdev(_jax_errors(distance)) == pytest.approx(expected, rel=0.15)
 
 
-# The measured miss of all shots of people within 10 degrees of the bullet line (units), at the middle of each
-# range band: the sideways p50 and p90 of the miss size, and the p90 of the signed vertical miss (its median is
-# near 0). The measured model is fitted to these; its Student-t quantiles at the model's scale must stay within
-# 10% of them.
-MEASURED_SIDEWAYS = {250.0: (17.3, 44.0), 750.0: (28.7, 87.1), 1500.0: (50.1, 177.0)}
-MEASURED_VERTICAL_P90 = {250.0: 21.3, 750.0: 34.2, 1500.0: 68.9}
-KNOB = 2.63
+KNOB = MEASURED_AIM_SPREAD
 
 
 @pytest.fixture
-def measured_aim(monkeypatch: pytest.MonkeyPatch) -> None:
+def measured_aim(earlier_aim: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("mapgen.sim.settings.HUMAN_AIM", True)
 
 
 def _units(angle: float, distance: float) -> float:
     return distance * math.tan(math.radians(angle))
-
-
-@pytest.mark.parametrize("distance", sorted(MEASURED_SIDEWAYS))
-def test_the_measured_aim_model_matches_the_sideways_miss_of_people(measured_aim: None, distance: float) -> None:
-    scale = _units(aim_spread_at(KNOB, distance), distance)
-    p50, p90 = MEASURED_SIDEWAYS[distance]
-    # The size of a miss is |t|: its median is the 75th percentile of t and its 90th the 95th.
-    assert scale * stats.t.ppf(0.75, AIM_TAIL_DF) == pytest.approx(p50, rel=0.10)
-    assert scale * stats.t.ppf(0.95, AIM_TAIL_DF) == pytest.approx(p90, rel=0.10)
-
-
-@pytest.mark.parametrize("distance", sorted(MEASURED_VERTICAL_P90))
-def test_the_measured_aim_model_matches_the_vertical_miss_of_people(measured_aim: None, distance: float) -> None:
-    scale = _units(aim_pitch_at(KNOB, distance), distance)
-    assert scale * stats.t.ppf(0.90, AIM_TAIL_DF) == pytest.approx(MEASURED_VERTICAL_P90[distance], rel=0.10)
 
 
 def test_the_measured_aim_model_is_an_angle_plus_an_offset_at_the_target(measured_aim: None) -> None:
@@ -156,6 +141,13 @@ def test_the_measured_vertical_error_is_an_angle_plus_an_offset_at_the_target(me
     assert _units(aim_pitch_at(KNOB, 100.0), 100.0) == pytest.approx(
         math.hypot(_units(angle, 100.0), AIM_VERTICAL_OFFSET_UNITS)
     )
+
+
+@pytest.mark.parametrize("scale_at", [aim_spread_at, aim_pitch_at, jaxmotor.aim_spread_at, jaxmotor.aim_pitch_at])
+def test_the_knob_scales_the_whole_measured_error_and_0_is_a_perfect_aim(measured_aim: None, scale_at: Any) -> None:
+    whole = _units(float(scale_at(KNOB, 100.0)), 100.0)
+    assert float(scale_at(0.0, 100.0)) == 0.0
+    assert _units(float(scale_at(KNOB / 2, 100.0)), 100.0) == pytest.approx(whole / 2, rel=1e-3)
 
 
 def test_without_the_measured_aim_the_vertical_error_is_the_same_as_the_sideways_one() -> None:

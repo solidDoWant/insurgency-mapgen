@@ -6,8 +6,8 @@ same rules and the same constants: the speed limits of `mapgen.sim.limits`, the 
 smaller of `turn_rate` and the theater's turn limit toward where the target was `tracking_lag` seconds ago,
 not before `reaction_time` seconds after a new aim target appeared, with an error drawn once for each
 new target: yaw with the scale `aim_spread_at` and pitch with `aim_pitch_at` (`mapgen.sim.limits`, from
-`aim_spread` and the distance). The draw is normal, and with the measured aim (`MAPGEN_HUMAN_LIMITS=aim`) a
-Student-t draw, so that its scale is an angle plus an offset in units.
+`aim_spread` and the distance). The draw is a Student-t draw whose scale is an angle plus an offset in units (without
+the measured aim, `MAPGEN_HUMAN_LIMITS=off` or `turn`, a normal draw).
 The knobs live in the bot's `MotorState`, so each bot has its own.
 When the intent carries a `view_change` (yaw and pitch, in degrees, for the tick), the bot turns its own
 view instead (the operator's decision on the level-0 aim command, in `docs/design/phase-4.md`). Both the
@@ -764,8 +764,8 @@ def hit_box_offset(yaw_error: Any, pitch_error: Any, distance: Any) -> Any:
 def aim_spread_at(spread: Any, distance: Any) -> Any:
     """`mapgen.sim.limits.aim_spread_at` on arrays: the sideways aim error's scale at `distance`."""
     if settings.HUMAN_AIM:
-        # The error at the target, in units, is `hypot(distance * tan(spread), AIM_OFFSET_UNITS)`.
-        sideways = jnp.hypot(distance * jnp.tan(jnp.radians(spread)), AIM_OFFSET_UNITS)
+        offset = AIM_OFFSET_UNITS / settings.MEASURED_AIM_SPREAD * spread
+        sideways = jnp.hypot(distance * jnp.tan(jnp.radians(spread)), offset)
         return jnp.degrees(jnp.arctan2(sideways, distance))
     offset = AIM_NEAR_RANGE * jnp.tan(jnp.radians(spread))
     return jnp.minimum(spread, jnp.maximum(AIM_FLOOR_DEG, jnp.degrees(jnp.arctan2(offset, distance))))
@@ -775,7 +775,8 @@ def aim_pitch_at(spread: Any, distance: Any) -> Any:
     """`mapgen.sim.limits.aim_pitch_at` on arrays: the vertical aim error's scale at `distance`."""
     if settings.HUMAN_AIM:
         vertical = distance * jnp.tan(jnp.radians(AIM_VERTICAL_RATIO * spread))
-        return jnp.degrees(jnp.arctan2(jnp.hypot(vertical, AIM_VERTICAL_OFFSET_UNITS), distance))
+        offset = AIM_VERTICAL_OFFSET_UNITS / settings.MEASURED_AIM_SPREAD * spread
+        return jnp.degrees(jnp.arctan2(jnp.hypot(vertical, offset), distance))
     return aim_spread_at(spread, distance)
 
 
