@@ -1632,7 +1632,11 @@ class JaxBatch:
     def point_sight(self, s: State, points: Any, areas: Any, tick: Any) -> Any:
         """A x S: the agents that see each of `points` (S x 3, in the areas `areas`) this tick, by the walls, the eye
         line and the smoke that decide which players they see."""
-        clear = self.no_wall(s, points, areas)
+        return self.through_smoke(s, points, self.no_wall(s, points, areas), tick)
+
+    def through_smoke(self, s: State, points: Any, clear: Any, tick: Any) -> Any:
+        """A x S: `clear` (no wall is between each agent and each of `points`) for the living agents whom no smoke keeps
+        from seeing the point."""
         smoke = self._obscurants(s, tick).smoke
         if smoke is not None:
             # Smoke is a solid ball to a stock bot, and our bots see into it by depth, as with players.
@@ -4133,8 +4137,9 @@ class JaxPolicies:
         self.position_noise = position_noise
         # The batch's low light (`Darkness`), which adds to the error; set when the batch is known.
         self._low_light: Darkness | None = None
-        # Whether any gun has a flashlight or a laser; set when the batch is known.
-        self._lights = False
+        # Whether any gun has a flashlight or a laser, and whether any has rounds that draw a line; set when the batch
+        # is known.
+        self._lights = self._tracers = False
         self.recent_fire = recent_fire
         self.sim_map = sim_map
         self.teams = dict(sorted(teams.items()))
@@ -4155,6 +4160,7 @@ class JaxPolicies:
             tuple((team, tuple(int(p) for p in players)) for team, players in self._players.items()),
             tuple((team, fn) for team, (fn, _) in self._fns.items()),
             self.fire_perception,
+            self._tracers,
             self.footsteps,
             self._mates_under_fire,
             self._reloads_on_order,
@@ -4732,8 +4738,10 @@ class JaxPolicies:
         end = fireperception.nearest_area(ends, batch._centers)
         seen_from = batch.point_sight(core, shots.impact, end, tick)
         walled = batch.muffled(core, batch._eyes(core), core["area_index"])
-        # Who sees each gun, for the line of a tracer.
-        guns_seen = batch.point_sight(core, batch._eyes(core), core["area_index"], tick)
+        # Who sees each gun, for the line of a tracer: by the walls that the sight of this tick has read.
+        guns_seen = jnp.zeros_like(seen_from)
+        if self._tracers:
+            guns_seen = batch.through_smoke(core, batch._eyes(core), core["open_line"], tick)
         now = jnp.asarray(tick, jnp.float32) * jnp.float32(TICK)
         hearing = deafness.hearing(jnp, core, tick)
         out: State = {f"{_FIRE}view_yaw": yaw, f"{_FIRE}view_from": positions}
@@ -4908,11 +4916,15 @@ class JaxPolicies:
 
     def _setup_lights(self, batch: JaxBatch, rounds: int) -> None:
         """Whether any gun of the batch has a flashlight or a laser, and then the fields they publish. With none, no
-        light is computed."""
+        light is computed. In the same way, whether any gun has rounds that draw a line."""
         tables = [h._guns for h in batch.hooks if isinstance(h, JaxEngagement) and h._guns is not None]
         self._lights = self.fire_perception and any(
             bool(np.any(np.asarray(t.flashlight)) or np.any(np.asarray(t.laser))) for t in tables
         )
+        self._tracers = self.fire_perception and any(bool(np.any(np.asarray(t.tracer))) for t in tables)
+        if self._lights or self._tracers:
+            # Lights, and the line of a tracer, are seen along open lines, whatever hides the body of their user.
+            batch.state["open_line"] = np.zeros((rounds, len(batch.team), len(batch.team)), dtype=bool)
         if not self._lights:
             return
         team = np.asarray(batch.team)
@@ -4921,8 +4933,6 @@ class JaxPolicies:
         shape = (rounds, len(team))
         batch.state["beam_light"] = np.zeros((*shape, len(team)), dtype=np.float32)
         batch.state["light_shows"] = np.zeros((*shape, len(team)), dtype=bool)
-        # Lights are seen and fall along open lines: a target that is missed in the dark can still light up.
-        batch.state["open_line"] = np.zeros((*shape, len(team)), dtype=bool)
         batch.state["light_noticed_tick"] = np.full(shape, -1, dtype=np.int32)
         batch.state["light_noticed_user"] = np.full(shape, -1, dtype=np.int32)
 

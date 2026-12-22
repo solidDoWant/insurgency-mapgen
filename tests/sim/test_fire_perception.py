@@ -254,6 +254,8 @@ def _heard_of(tracer: tuple[int, int]) -> tuple[np.ndarray[Any, Any], np.ndarray
     fight = JaxEngagement(["rifle"] * 3, rate_scales=[0.0] * 3, guns=[gun] * 3)
     views = JaxPolicies(sim_map, {ATTACK: team, DEFEND: team}, [3], fire_perception=True)
     batch = JaxBatch(sim_map, agents, seed=5, rounds=2, time_limit=30.0, hooks=(fight, views), ends_on_arrival=False)
+    # Without such a gun the batch keeps no lines of sight for it.
+    assert ("open_line" in batch.state) is any(tracer)
     for _ in range(30):
         batch.step()
     own, at = batch.hook_state[1], np.asarray(batch.state["positions"])
