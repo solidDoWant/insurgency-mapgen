@@ -9,7 +9,7 @@ import pytest
 
 from mapgen.sim import grenadeperception
 from mapgen.sim.constants import TICK
-from mapgen.sim.explosive_use import EYE_HEIGHT, FLASH, FRAG, GONE_OFF, PENDING
+from mapgen.sim.explosive_use import EYE_HEIGHT, FLASH, FRAG, GONE_OFF, KINDS, PENDING
 from mapgen.sim.fireperception import RECENT_SECONDS, hearing_range
 from mapgen.sim.hullfield import build_field
 from mapgen.sim.jaxexplosives import JaxExplosives
@@ -219,7 +219,7 @@ def test_the_fields_are_absent_with_the_switch_off_and_the_input_grows_by_the_ne
     assert off.ally_saw_grenade is None
     slots = grenadeperception.SLOTS
     learners = np.asarray(on.alive).shape[1]
-    added = slots * 3 + slots + slots + slots * 4 + 4 * slots + learners
+    added = slots * 3 + slots + slots + slots * len(KINDS) + 4 * slots + learners
     assert flat_input(on).shape[-1] - flat_input(off).shape[-1] == added
 
 
