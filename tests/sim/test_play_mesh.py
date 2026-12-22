@@ -95,14 +95,15 @@ def test_the_command_plays_on_the_mesh_saved_beside_the_map_and_warns_without_on
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     target = write_sim_map(_ledge_map(), tmp_path)
-    code, _, bare = _command(target)
-    assert code == 0
+    links = tmp_path / "ledge_map.simhull.json"  # what the command keeps of the links the hull cannot pass
+    assert _command(target)[0] == 0
     assert WARNING in capsys.readouterr().err
+    assert not links.exists()
     write_mesh(tmp_path / "ledge_map.simmesh.npz", LEDGE_MESH)
     first = _command(target)
     assert first[0] == 0
     assert WARNING not in capsys.readouterr().err
-    assert first[2] != bare
+    assert links.is_file()
     assert _command(target) == first
 
 
@@ -122,3 +123,29 @@ def test_the_bench_warns_without_a_mesh_only_when_it_plays_the_rounds_of_play(
     target = write_sim_map(_ledge_map(), tmp_path)
     assert _command(target, "--policies", policies, "--batch-size", "2", command="bench")[0] == 0
     assert (WARNING in capsys.readouterr().err) is warns
+
+
+def test_a_bot_between_two_nav_areas_that_do_not_touch_is_not_in_an_impossible_place() -> None:
+    # Each area ends 20 units short of its square, so a bot on its way crosses gaps that no area covers.
+    sim = _ledge_map()
+    inset = ((20.0, 20.0, 0.0), (-20.0, 20.0, 0.0), (-20.0, -20.0, 0.0), (20.0, -20.0, 0.0))
+    areas = tuple(
+        replace(a, corners=tuple(tuple(np.add(c, d).tolist()) for c, d in zip(a.corners, inset, strict=True)))
+        for a in sim.areas
+    )
+    document, arrays, _ = play.play(
+        objective_scenario(replace(sim, areas=areas), 2, 2, time_limit=8.0), seed=1, rounds=2
+    )
+    assert (arrays["positions_at_end"][:, arrays["team"] == ATTACK, 0] > ON_LEDGE * SIZE).all()
+    assert document["flags"]["impossible"]["rounds"] == 0
+
+
+def test_the_record_holds_the_yaw_of_each_bots_view() -> None:
+    # The attackers walk east (yaw 0) all the way, and no bot fires, so they look where they go or at an enemy ahead.
+    scenario = objective_scenario(_ledge_map(), 2, 2, time_limit=8.0)
+    record = play.play(scenario, seed=1, rounds=1, record=(0,))[2][0]
+    yaw = record["facing"].astype(float) * (360.0 / 65536)
+    attackers = record["team"] == ATTACK
+    off = np.abs((yaw[:, attackers] + 180.0) % 360.0 - 180.0)
+    assert off.max() < 5.0
+    assert (record["facing"][0] == record["facing"][1]).all()

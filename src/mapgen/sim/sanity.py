@@ -13,7 +13,8 @@ the jitted tick loop from what the core already tracks (no per-tick Python):
 * `camping`: attackers inside or next to (one nav edge from) the active objective's zone for more
   than `camp_seconds` while the objective makes no progress and no agent dies there;
 * `impossible`: a position that is not a finite number, outside the map, or outside the nav area
-  the agent counts as in; an area index off the nav graph; a stage that moves by other than 0 or +1
+  the agent counts as in (a bot the motor moves may stand up to `MOTOR_SLACK` units off its area);
+  an area index off the nav graph; a stage that moves by other than 0 or +1
   in a tick, or a stage count that jumps by more than one. The core keeps health only from 0 to
   100 and no ammo, so those two cannot be negative and are not checked.
 
@@ -37,6 +38,7 @@ from scipy.sparse import csr_array
 from scipy.sparse.csgraph import dijkstra
 
 from mapgen.sim.constants import TICK
+from mapgen.sim.hullfield import PAD
 
 if TYPE_CHECKING:
     from mapgen.sim.jaxbatch import JaxBatch
@@ -60,6 +62,10 @@ MAX_LISTED_ROUNDS: Final = 20
 DEFAULT_RECORD_FLAGGED_MAX: Final = 8
 # Positions may sit this far outside a nav area's rectangle (float32 noise, the clip to the rectangle).
 _SLACK: Final = 1.0
+# The same for a bot the motor moves (`mapgen.sim.level0hook.Level0Hook`). It walks on the floor, which reaches past
+# the nav areas and lies between two that do not touch. The hull field ends this far from the areas, so a bot
+# farther out has left the world.
+MOTOR_SLACK: Final = PAD
 
 
 @dataclass(frozen=True)
@@ -99,6 +105,7 @@ class SanityTables(NamedTuple):
     camp_ticks: int
     idle_radius: float
     stall_stages: int  # the stall clock runs while the stage index is below this
+    slack: float = _SLACK  # how far a position may sit outside its area and the map
 
 
 def neighbour_lists(source: Any, target: Any, count: int) -> list[list[int]]:
@@ -136,6 +143,7 @@ def sanity_tables(
     settings: SanitySettings,
     cost: np.ndarray[Any, Any] | None = None,
     stall_stages: int | None = None,
+    slack: float = _SLACK,
 ) -> SanityTables:
     """Tables from the stages' zone areas (S x N bool), each area's neighbour indices, and the area rectangles.
     `cost` is `zone_costs` (without it no walking counts as progress) and `stall_stages` the number of stages whose
@@ -158,6 +166,7 @@ def sanity_tables(
         _ticks_over(settings.camp_seconds),
         settings.idle_radius,
         zone.shape[0] if stall_stages is None else stall_stages,
+        slack,
     )
 
 
@@ -235,8 +244,8 @@ def sanity_tick(
 
     safe = jnp.clip(area, 0, t.rects.shape[0] - 1)
     rect = t.rects[safe]
-    outside_area = (xy < rect[:, :2] - _SLACK).any(axis=1) | (xy > rect[:, 2:] + _SLACK).any(axis=1)
-    outside_map = (xy < t.bounds[:2] - _SLACK).any(axis=1) | (xy > t.bounds[2:] + _SLACK).any(axis=1)
+    outside_area = (xy < rect[:, :2] - t.slack).any(axis=1) | (xy > rect[:, 2:] + t.slack).any(axis=1)
+    outside_map = (xy < t.bounds[:2] - t.slack).any(axis=1) | (xy > t.bounds[2:] + t.slack).any(axis=1)
     off_graph = (area < 0) | (area >= t.rects.shape[0])
     bad_position = ~jnp.isfinite(position).all(axis=1) | outside_area | outside_map | off_graph
     jumped = (stage - own["prev_stage"] < 0) | (stage - own["prev_stage"] > 1) | (stages_done - own["prev_done"] > 1)
@@ -286,10 +295,11 @@ class JaxSanity:
             settings=self.settings,
             cost=zone_costs(zone, g.source, g.target, g.distance),
             stall_stages=compared_stages(batch.sim_map.map_name, len(stages)),
+            slack=MOTOR_SLACK if "motor_driven" in batch.state else _SLACK,
         )
         # Only the arrays are device inputs of the compiled loop; the tick counts are part of `trace_key`.
         self.arrays = (tables.attackers, tables.near, tables.has_objective, tables.rects, tables.bounds, tables.cost)
-        self.stall_stages = tables.stall_stages
+        self.stall_stages, self.slack = tables.stall_stages, tables.slack
         rounds, count = batch.alive.shape
         one = sanity_init(count)
         return {k: np.broadcast_to(v, (rounds, *v.shape)).copy() for k, v in one.items()}
@@ -302,6 +312,7 @@ class JaxSanity:
             _ticks_over(s.camp_seconds),
             s.idle_radius,
             self.stall_stages,
+            self.slack,
         )
 
     def tick(self, batch: JaxBatch, core: State, own: State, *, sight: Any, key: Any, tick: Any) -> tuple[State, State]:
@@ -313,6 +324,7 @@ class JaxSanity:
             _ticks_over(s.camp_seconds),
             s.idle_radius,
             self.stall_stages,
+            self.slack,
         )
         new = sanity_tick(
             tables,
