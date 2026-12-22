@@ -113,14 +113,14 @@ FAMILIES: Final[tuple[Family, ...]] = (
     Family(
         "hit_rate_in_sight",
         "Hit rate in sight",
-        "Share of the shots fired while the target was in sight that hit it{scope}",
+        "Share of the steps with the target in sight, and fire ordered, in which a shot hit it{scope}",
         "higher",
         ", {kind} targets only",
     ),
     Family(
         "time_to_first_hit",
         "Time to first hit",
-        "Mean seconds from the start of an exam episode to the first hit (the whole episode when none){scope}",
+        "Mean seconds from the start of an exam episode to the first hit ordered (the whole episode when none){scope}",
         "lower",
         ", {kind} targets only",
     ),

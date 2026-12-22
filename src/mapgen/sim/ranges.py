@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 import numpy as np
+import numpy.typing as npt
 
 CLOSE_MAX: Final = 300.0
 MID_MAX: Final = 1000.0
@@ -78,16 +79,28 @@ def summarise(
     return dict(sorted(out.items()))
 
 
+def fire_asked(info: Any) -> npt.NDArray[np.bool_]:
+    """The counted steps (of a `level0env.StepInfo`) in which a hit counts: all of them, and with orders only those
+    whose order says fire. If a hit against an order to hold fire counted, a bot that ignores the order would beat one
+    that obeys it."""
+    counted = np.asarray(info.counted, np.bool_)
+    ordered = getattr(info, "order_fire", None)
+    return counted if ordered is None else counted & np.asarray(ordered, np.bool_)
+
+
 def from_rollout(played: Any, dt: float, fell: Any = None) -> list[RangeEpisode]:
     """The episodes of a played batch (`level0env.Rollout`): the bot to target distance at the first step, the
-    hits over the counted steps, the time of the first counted hit and whether the goal was reached. An episode
+    hits over the counted steps, the time of the first counted hit and whether the goal was reached. With orders, the
+    first hit and the hits in sight are of the steps that ask for fire (`fire_asked`). An episode
     flagged in `fell` (the batch's bool array: its drawn range bucket was not held, so its start is a shorter
     or longer distance than the bucket it was drawn for) is left out: it is no sample of any bucket."""
     obs = played.observations
     start = np.linalg.norm(np.asarray(obs.target_position)[0] - np.asarray(obs.position)[0], axis=-1)
     counted = np.asarray(played.info.counted)
     hit = np.asarray(played.info.hit) & counted
-    seen = counted & np.asarray(played.info.in_sight)
+    asked = fire_asked(played.info)
+    asked_hit = hit & asked
+    seen = asked & np.asarray(played.info.in_sight)
     seen_hit = hit & seen
     reached = np.asarray(played.info.reached).any(axis=0)
     return [
@@ -95,7 +108,7 @@ def from_rollout(played: Any, dt: float, fell: Any = None) -> list[RangeEpisode]
             float(start[i]),
             int(hit[:, i].sum()),
             int(counted[:, i].sum()),
-            float(hit[:, i].argmax() * dt) if hit[:, i].any() else None,
+            float(asked_hit[:, i].argmax() * dt) if asked_hit[:, i].any() else None,
             bool(reached[i]),
             int(seen[:, i].sum()),
             int(seen_hit[:, i].sum()),
@@ -105,4 +118,4 @@ def from_rollout(played: Any, dt: float, fell: Any = None) -> list[RangeEpisode]
     ]
 
 
-__all__ = ["RANGE_BUCKETS", "RANGE_NAMES", "RangeEpisode", "bucket_of", "from_rollout", "summarise"]
+__all__ = ["RANGE_BUCKETS", "RANGE_NAMES", "RangeEpisode", "bucket_of", "fire_asked", "from_rollout", "summarise"]
