@@ -56,6 +56,7 @@ def _lines(capsys: pytest.CaptureFixture[str]) -> list[str]:
 def test_nothing_is_skipped_without_the_switch_or_an_answer(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.setattr(sd, "newest_commits", lambda head: [head])
     monkeypatch.setattr(sd, "decide", lambda *_: (False, "fresh"))
     monkeypatch.delenv(sd.SWITCH, raising=False)
     assert _lines(capsys) == []
@@ -69,3 +70,23 @@ def test_nothing_is_skipped_without_the_switch_or_an_answer(
 
     monkeypatch.setattr(sd, "decide", no_answer)
     assert _lines(capsys) == []
+
+
+def test_earlier_commits_come_from_github(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """CI's clone holds one commit, so git alone can't say when the stages last ended."""
+    monkeypatch.setenv(sd.SWITCH, "1")
+    fresh = [
+        {"name": f"stage: {name}", "conclusion": "success", "completed_at": sd.datetime.now().astimezone().isoformat()}
+        for name in sd.stages()
+    ]
+
+    def answer(path: str) -> Any:
+        if path.startswith("commits?"):
+            return [{"sha": "new"}, {"sha": "old"}]
+        return {"check_runs": fresh if path.startswith("commits/old/") else []}
+
+    monkeypatch.setattr(sd, "ask", answer)
+    sd.main()
+    printed = capsys.readouterr()
+    assert "on old" in printed.err
+    assert len(printed.out.splitlines()) == len(sd.stages())
