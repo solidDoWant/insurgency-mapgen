@@ -20,8 +20,7 @@ from mapgen.sim.level0env import Level0Config, Level0State
 from mapgen.sim.limits import RUN_SPEED
 from mapgen.sim.regions import Region
 from mapgen.sim.trainer import TrainConfig, Trainer, stage_reward_weights
-
-pytestmark = pytest.mark.usefixtures("free_compiled_loops_each_test")
+from tests.sim.level0_shared import episode
 
 SEED = 3
 
@@ -34,9 +33,9 @@ def _line() -> Region:
     return Region("flat", 0, tuple(range(n)), centers, neighbors, np.ones((n, n), np.bool_), kinds)
 
 
-def _config(collision: bool = True) -> Level0Config:
+def _config() -> Level0Config:
     training = Level0Config(
-        episode_seconds=5.0, batch=8, with_target=True, bot_collision=collision, stage=LEVEL0_MOVEMENT.stage
+        episode_seconds=5.0, batch=8, with_target=True, bot_collision=True, stage=LEVEL0_MOVEMENT.stage
     )
     return movementexam.exam_config(training, (_line(),), 8, holdout=False)
 
@@ -74,8 +73,10 @@ def test_a_target_off_the_route_never_blocks_the_bot() -> None:
     assert scores["blocked_time"] == 0.0
 
 
-def test_without_bot_collision_the_exam_reports_no_blocking_numbers() -> None:
-    scores = movementexam.scores(movementexam.play(level0env.walking_policy, _config(False), SEED, _target_at(60.0)))
+def test_without_bot_collision_the_exam_reports_no_blocking_numbers(tmp_path: Path) -> None:
+    # The exam the stage itself sits, which `test_with_bot_collision_off_the_movement_stage_is_as_it_was` plays too.
+    config = movementexam.exam_config(_movement_trainer(tmp_path, False)._env(8), None, 8, holdout=True)
+    scores = movementexam.scores(movementexam.play(level0env.walking_policy, config, SEED, _target_at(60.0)))
     assert not [k for k in scores if k.startswith("blocked_")]
     assert "schema_version" not in scores
 
@@ -185,22 +186,23 @@ def test_the_movement_teacher_keeps_firing_unless_the_target_is_only_an_obstacle
     assert not bool(jnp.any(on.fire))
 
 
+def _walk_replay(tmp_path: Path, collision: bool) -> Any:
+    """The replay the movement stage writes of its episodes, played by the walking policy."""
+    trainer = _movement_trainer(tmp_path / str(collision), collision)
+    trainer.run_dir.mkdir(parents=True, exist_ok=True)
+    played = episode(2, trainer._env(8), level0env.walking_policy)
+    trainer._write_replay(trainer._initial(), played)
+    return json.loads(next((trainer.run_dir / "replays").glob("step-*.json")).read_text())
+
+
 def test_the_movement_replay_flags_an_obstacle_target_only_with_bot_collision(tmp_path: Path) -> None:
     for collision in (True, False):
-        trainer = _movement_trainer(tmp_path / str(collision), collision)
-        trainer.run_dir.mkdir(parents=True, exist_ok=True)
-        played = level0env.rollout(jax.random.key(2), trainer._env(8), level0env.walking_policy)
-        trainer._write_replay(trainer._initial(), played)
-        document = json.loads(next((trainer.run_dir / "replays").glob("step-*.json")).read_text())
+        document = _walk_replay(tmp_path, collision)
         assert ("target_obstacle" in document) is collision
 
 
 def test_the_replay_records_each_goal_on_the_route_before_its_end(tmp_path: Path) -> None:
-    trainer = _movement_trainer(tmp_path, False)
-    trainer.run_dir.mkdir(parents=True, exist_ok=True)
-    played = level0env.rollout(jax.random.key(2), trainer._env(8), level0env.walking_policy)
-    trainer._write_replay(trainer._initial(), played)
-    document = json.loads(next((trainer.run_dir / "replays").glob("step-*.json")).read_text())
+    document = _walk_replay(tmp_path, False)
     assert len(document["goals"]) == len(document["route_points"])
     for goal, route in zip(document["goals"], document["route_points"], strict=True):
         distances = np.hypot(*(np.asarray(route)[:, :2] - np.asarray(goal)[:2]).T)
@@ -225,6 +227,6 @@ def test_the_recorded_goal_is_the_goal_of_the_seeded_episode_in_both_records(tmp
     reached = np.asarray(played.info.reached).astype(bool)
     last = np.asarray(state.steps) - 1
     assert document["goal_reached"] == [bool(reached[t, e]) for e, t in enumerate(last)]
-    for episode in range(len(document["goals"])):
-        light = json.loads(next(folder.glob(f"step-*.episode-{episode}.light.json")).read_text())
-        np.testing.assert_allclose(light["goal"], np.asarray(state.goal)[episode], atol=0.01)
+    for index in range(len(document["goals"])):
+        light = json.loads(next(folder.glob(f"step-*.episode-{index}.light.json")).read_text())
+        np.testing.assert_allclose(light["goal"], np.asarray(state.goal)[index], atol=0.01)
