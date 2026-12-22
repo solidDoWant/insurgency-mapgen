@@ -58,7 +58,13 @@ def _corner_map() -> SimMap:
 
 
 def _play(
-    *, rounds: int, first_round: int = 0, seed: int = 3, sim: SimMap | None = None, defending: int = SIDE
+    *,
+    rounds: int,
+    first_round: int = 0,
+    seed: int = 3,
+    sim: SimMap | None = None,
+    defending: int = SIDE,
+    defenders_hit: float = 1.0,
 ) -> tuple[JaxBatch, JaxCheckpointRules]:
     guns = None if sim is None else kit_guns(["weapon_akm"] * (SIDE + defending))
     sim = load_sim_map(BSP) if sim is None else sim
@@ -74,7 +80,9 @@ def _play(
     rules = JaxCheckpointRules(sim, ROUND_SERVER)
     hooks = (
         on_motor(scripted_policies(sim, attackers=attackers, defenders=defenders), (attackers, defenders)),
-        JaxEngagement(["rifle"] * (SIDE + defending), guns=guns),
+        JaxEngagement(
+            ["rifle"] * (SIDE + defending), rate_scales=[1.0] * SIDE + [defenders_hit] * defending, guns=guns
+        ),
         rules,
     )
     batch = JaxBatch(
@@ -103,6 +111,19 @@ def _round_bytes(batch: JaxBatch, rules: JaxCheckpointRules, r: int) -> bytes:
 def _batch_bytes(rounds: int, first_round: int = 0) -> tuple[bytes, ...]:
     batch, rules = _play(rounds=rounds, first_round=first_round)
     return tuple(_round_bytes(batch, rules, r) for r in range(rounds))
+
+
+@pytest.mark.parametrize(("defenders_hit", "at_least"), [(1.0, 10), (0.0, 64)])
+def test_scripted_attackers_capture_the_first_objective_on_the_fixture_map(defenders_hit: float, at_least: int) -> None:
+    # The defenders spawn on the objective, in sight of the attackers' spawn. Measured over 64 rounds, before the
+    # attackers fired as early as the defenders: 22 captures, and in the other rounds all attackers are dead. Against
+    # defenders who cannot hit, every round is a capture: nothing stops the attackers on their way.
+    batch, rules = _play(rounds=64, defenders_hit=defenders_hit)
+    rounds = rules.document(batch)["rounds"]
+    assert isinstance(rounds, list)
+    taken = np.array([r["stages_done"][0] is not None for r in rounds])
+    assert taken.sum() >= at_least
+    assert (taken | ~np.asarray(batch.alive)[:, :SIDE].any(axis=1)).all()
 
 
 def test_scripted_attackers_capture_an_objective_around_the_corner() -> None:
