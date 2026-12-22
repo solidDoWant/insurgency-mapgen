@@ -1066,7 +1066,8 @@ def pickup_level0(offset: Point) -> float:
         yaw=motors.yaw.at[:, LEARNER].set(0.0), pitch=motors.pitch.at[:, LEARNER].set(_pickup_pitch(offset))
     )
     state = level0env.with_order(state, order)._replace(motors=motors, pickup_search=jnp.full(1, 10.0, jnp.float32))
-    return float(np.asarray(level0env.step(state, idle_intents(1)).state.picked)[0])
+    presses = idle_intents(1)._replace(use=jnp.ones(1, bool))
+    return float(np.asarray(level0env.step(state, presses).state.picked)[0])
 
 
 def pickup_level1(offset: Point) -> float:

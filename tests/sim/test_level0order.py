@@ -247,12 +247,12 @@ def test_a_primitive_puts_the_pickup_off() -> None:
 def test_a_pickup_in_reach_turns_the_aim_to_the_item() -> None:
     out, flag = _run(24, _order(aim_at=2, has_pickup=True, pickup_point=ITEM))
     assert (int(out.aim_at), bool(out.has_aim_point), flag) == (-1, True, lo.CHANGED)
-    np.testing.assert_array_equal(np.asarray(out.aim_point), np.asarray(ITEM, np.float32))
+    np.testing.assert_array_equal(np.asarray(out.aim_point), np.asarray(lo.item_aim_point(ITEM)))
     far, flag = _run(24, _order(aim_at=2, has_pickup=True, pickup_point=FAR_ITEM))
     assert (int(far.aim_at), flag) == (2, lo.KEPT)
     unaimed, flag = _run(24, _order(has_pickup=True, pickup_point=ITEM))
     assert (bool(unaimed.has_aim_point), flag) == (True, lo.KEPT)
-    np.testing.assert_array_equal(np.asarray(unaimed.aim_point), np.asarray(ITEM, np.float32))
+    np.testing.assert_array_equal(np.asarray(unaimed.aim_point), np.asarray(lo.item_aim_point(ITEM)))
 
 
 def test_a_throw_puts_the_pickup_off() -> None:

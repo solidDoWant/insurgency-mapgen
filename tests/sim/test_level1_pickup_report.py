@@ -97,11 +97,11 @@ def test_a_pickup_order_ends_done_when_the_bot_takes_the_ordered_item() -> None:
     _lay_item_in_front_of_learner_0(env)
     _decide(env, env.observation(), pickup=1)
     assert env.pickup_orders()[0].all()
-    env.batch.state["use_press"][:, int(env._players[0])] = True
     env.step()
     env.step()
     held, _ = env.pickup_orders()
-    # Learner 0 pressed use at the item: its order is done. Learner 1 took nothing and is still under way.
+    # Learner 0 looks at the item, so its press of use takes it: its order is done. Learner 1 took nothing and is
+    # still under way.
     assert not held[:, 0].any()
     assert held[:, 1].all()
     # A done order keeps the slot: the item is still in the bot's memory.
@@ -116,7 +116,7 @@ def test_a_level_1_bot_draws_the_gun_it_picked_up_before_the_gun_can_fire() -> N
     own = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
     own["item_gun"][:, 0] = opponent
     assert np.asarray(own["gun_kit"])[:, learner].tolist() == [learner]
-    env.batch.state["use_press"][:, learner] = True
+    _decide(env, env.observation(), pickup=1)
     env.batch.step()
     own = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
     assert np.asarray(own["gun_kit"])[:, learner].tolist() == [opponent]
@@ -142,3 +142,32 @@ def test_a_pickup_order_ends_not_found_two_seconds_after_the_bot_reaches_an_empt
     _decide(env, env.observation(), pickup=1)
     assert not env.pickup_orders()[0][:, 0].any()
     assert not np.asarray(env.observation().item_known)[:, 0].any()
+
+
+def test_a_bot_walks_to_the_gun_of_its_pickup_order_takes_it_and_keeps_it() -> None:
+    env = _env()
+    env.step()
+    learner, opponent = int(env._players[0]), int(np.flatnonzero(env.batch.team == OPPONENT_TEAM)[0])
+    _lay_item_in_front_of_learner_0(env)
+    own = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+    own["item_gun"][:, 0] = opponent
+    # On the floor, 150 units from the bot on the way to the other learner: out of the reach of a use press.
+    here, mate = _learner_positions(env)[:, 0], _learner_positions(env)[:, 1]
+    way = mate - here
+    own["item_pos"][:, 0] = here + 150.0 * way / np.linalg.norm(way, axis=-1, keepdims=True)
+    _remember_item_at(env, np.asarray(own["item_pos"])[:, 0].copy())
+    _decide(env, env.observation(), pickup=1)
+
+    def held() -> int:
+        own = env.batch.hook_state[env.batch.hooks.index(env._engagement)]
+        return int(np.asarray(own["gun_kit"])[0, learner])
+
+    guns = []
+    for _ in range(40):
+        env.step()
+        guns.append(held())
+    assert guns[0] == learner
+    assert guns[-1] == opponent
+    # It takes the gun once: its own gun lies at its feet then, and it does not take that back.
+    assert int(np.count_nonzero(np.diff(guns))) == 1
+    assert not env.pickup_orders()[0][0, 0]

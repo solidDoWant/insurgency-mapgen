@@ -63,6 +63,7 @@ def _carried_out(own: Level0Input, order: Order, look_at: Any, looks: Any) -> In
         primitive=order.primitive,
         primitive_point=jnp.where(under_way, order.primitive_point, own.position),
         primitive_side=order.primitive_side,
+        use=jnp.asarray(order.has_pickup, jnp.bool_),
     )
 
 

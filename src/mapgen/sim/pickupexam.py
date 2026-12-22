@@ -1,14 +1,14 @@
 """The pickup check of level 0: each stage's orders with an item to pick up, on the hold-out maps.
 
-For each stage whose orders can carry a pickup (`STAGES`) the exam draws the stage's orders, adds a
-pickup of an item lying on the floor at the episode's goal, and plays the policy for the whole episode. The item is
-taken when the game's use search from the bot's eye along its view finds it within `Level0Config.pickup_search`
-seconds (the environment's `pickup_done` rule). For each stage the check reports the success rate and the mean seconds
-until the item was picked up (the search limit for an episode that never picked it up).
+For each stage whose orders can carry a pickup (`STAGES`) the exam draws the stage's orders, adds a pickup of an item
+lying on the floor at the episode's goal, and plays the policy for the whole episode. The item is taken when the bot
+presses use and the game's use search from its eye along its view finds it within `Level0Config.pickup_search` seconds
+(the environment's `pickup_done` rule). For each stage the check reports the success rate and the mean seconds until
+the item was picked up (the search limit for an episode that never picked it up).
 
 The policy passes a stage when its success rate is no more than `SUCCESS_MARGIN` below the reference policy's, and its
 time to pick up is at most `TIME_MARGIN` seconds above it. The reference follows the pickup order: it walks to the
-item and looks at it. A policy that ignores the order walks the route and looks at the target, and fails.
+item, looks at it and presses use. A policy that ignores the order walks the route and looks at the target, and fails.
 """
 
 from __future__ import annotations
@@ -22,12 +22,11 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.model.spawnsafety import EYE_HEIGHT
 from mapgen.sim import level0env
-from mapgen.sim.jaxdrops import ITEM_CENTRE_HEIGHT
 from mapgen.sim.jaxmotor import idle_intents
 from mapgen.sim.level0env import Level0Config, Observation, Policy
 from mapgen.sim.level0exam import ExamError
+from mapgen.sim.level0order import item_aim_point
 from mapgen.sim.level0orderinput import STAGES as ORDER_STAGES
 
 # The stages whose orders can carry a pickup. The positional stage's order always holds a primitive, and the pickup
@@ -43,9 +42,6 @@ SUCCESS_MARGIN: Final = 0.1
 TIME_MARGIN: Final = 1.0
 # The distance the reference stops from the item, in units (inside `jaxdrops.PICKUP_RANGE`).
 STOP_SHORT: Final = 40.0
-# The motor turns the view from the bot's feet, so the point that puts the eye's line on an item on the floor lies the
-# eye height less the item's centre height below it.
-_EYE_TO_ITEM: Final = jnp.asarray([0.0, 0.0, ITEM_CENTRE_HEIGHT - EYE_HEIGHT], jnp.float32)
 
 
 def following_policy(obs: Observation, key: jax.Array) -> Any:
@@ -61,7 +57,8 @@ def following_policy(obs: Observation, key: jax.Array) -> Any:
         has_move_point=order.has_pickup,
         move_point=stop,
         has_aim_point=order.has_pickup,
-        aim_point=order.pickup_point + _EYE_TO_ITEM,
+        aim_point=item_aim_point(order.pickup_point),
+        use=order.has_pickup,
     )
 
 
