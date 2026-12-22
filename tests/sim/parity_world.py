@@ -1612,3 +1612,71 @@ def rounds_level1(case: RoundCase) -> np.ndarray[Any, Any]:
         return UNHURT - after["health"][1]
 
     return np.asarray(jax.jit(jax.vmap(health_lost))(jax.random.split(jax.random.key(5), SEEDED_ROUNDS)))
+
+
+HOLD_DISTANCE = 400.0
+HOLD_STEPS = 8
+HOLD_ROUNDS = 256
+
+
+def _corrections(errors: Sequence[Any]) -> np.ndarray[Any, Any]:
+    """How often each bot's aim error changed from one step of `errors` (steps of bots x yaw and pitch) to the next."""
+    drawn = np.asarray(errors)
+    assert (drawn != 0.0).all(), "a bot has no aim error"
+    return (drawn[1:] != drawn[:-1]).any(axis=-1).sum(axis=0).astype(np.float64)
+
+
+def corrections_level0() -> np.ndarray[Any, Any]:
+    """How often each of `SEEDED_ROUNDS` learners of level 0 draws its aim error again in `HOLD_STEPS` steps of looking
+    at one point `HOLD_DISTANCE` units away."""
+    state, action, stepper = _draw_batch()
+    start = jnp.asarray(FLOOR_START, jnp.float32)
+    state = state._replace(
+        motors=state.motors._replace(
+            position=state.motors.position.at[:, 0].set(start),
+            aim_spread=jnp.full_like(state.motors.aim_spread, 2.0),
+        )
+    )
+    action = action._replace(
+        aim_at=jnp.full_like(action.aim_at, -1),
+        has_aim_point=jnp.ones_like(action.has_aim_point),
+        aim_point=jnp.broadcast_to(start + jnp.asarray((HOLD_DISTANCE, 0.0, 0.0)), action.aim_point.shape),
+        fire=jnp.zeros_like(action.fire),
+        has_move_point=jnp.zeros_like(action.has_move_point),
+        move_to=jnp.full_like(action.move_to, -1),
+    )
+    errors = []
+    for _ in range(HOLD_STEPS + 1):
+        result = stepper(state, action)
+        assert not np.asarray(result.done).any(), "an episode ended, and the next one draws a new error"
+        state = result.state
+        errors.append(np.asarray(state.motors.error)[:, 0])
+    return _corrections(errors)
+
+
+def _look_at_a_point(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+    from mapgen.sim.level0order import to_intents  # noqa: PLC0415
+
+    del params, own
+    point = jnp.asarray((FLOOR_START[0] + HOLD_DISTANCE, *FLOOR_START[1:]), jnp.float32)
+    intents = to_intents(order)
+    return intents._replace(
+        aim_at=jnp.full_like(intents.aim_at, -1),
+        has_aim_point=jnp.ones_like(intents.has_aim_point),
+        aim_point=point,
+        fire=jnp.zeros_like(intents.fire),
+    ), carry
+
+
+def corrections_level1() -> np.ndarray[Any, Any]:
+    """`corrections_level0` for the learner of each of `HOLD_ROUNDS` rounds of level 1."""
+    source = yard()
+    env = level1_env(source, FLOOR_START, _look_at_a_point, rounds=HOLD_ROUNDS)
+    stay = move_to_area(env, nearest_area(source, FLOOR_START))
+    hook: Any = env._level0_hook
+    slot = env.batch.hooks.index(hook)
+    errors = []
+    for _ in range(HOLD_STEPS + 1):
+        env.step(stay)
+        errors.append(np.asarray(_hook_tree(env, hook, slot)["motor"].error)[:, 0])
+    return _corrections(errors)
