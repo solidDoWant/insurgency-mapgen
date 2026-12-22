@@ -22,7 +22,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
-from mapgen.sim.jaxmotor import IntentArrays, command
+from mapgen.sim.jaxmotor import IntentArrays, command, scripted_command
 from mapgen.sim.jaxscripted import (
     AttackState,
     AttackTables,
@@ -88,7 +88,7 @@ def orders_of(intent_fn: IntentFn, *, requests: bool = False) -> PolicyFn:
 
     def act(obs: TeamObservations, state: Any, params: Any, key: jax.Array) -> tuple[Any, Any]:
         intents, new = intent_fn(obs, state, params, key)
-        return command(intents, requests=requests), new
+        return command(intents, requests=True) if requests else scripted_command(intents, obs), new
 
     return act
 
@@ -117,14 +117,14 @@ def _layered_attack(
     tables: AttackTables, obs: TeamObservations, state: LayeredState, params: LayeredParams, key: jax.Array
 ) -> tuple[Any, LayeredState]:
     intents, new = _layered_attack_intents(tables, obs, state, params, key)
-    return command(intents), new
+    return scripted_command(intents, obs), new
 
 
 def _layered_defend(
     bound: tuple[DefendTables, Any], obs: TeamObservations, state: LayeredState, params: LayeredParams, key: jax.Array
 ) -> tuple[Any, LayeredState]:
     intents, new = _layered_defend_intents(bound, obs, state, params, key)
-    return command(intents), new
+    return scripted_command(intents, obs), new
 
 
 def _layered_attack_intents(

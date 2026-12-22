@@ -63,7 +63,7 @@ from mapgen.sim.jaxlayered import (
     layered_defenders,
     layered_params,
 )
-from mapgen.sim.jaxmotor import SLACK, command
+from mapgen.sim.jaxmotor import SLACK, scripted_command
 from mapgen.sim.jaxscripted import (
     AttackTables,
     attack_tables,
@@ -583,12 +583,12 @@ def _commanded_attack(
     goals = goals._replace(kind=jnp.where(live, goals.kind, NO_GOAL).astype(jnp.int32))
     intents, skill = skills(obs, goals, state.skills, params.skills, key)
     if not throws:
-        return command(intents), state._replace(playing=playing, playing_stage=stage, skills=skill)
+        return scripted_command(intents, obs), state._replace(playing=playing, playing_stage=stage, skills=skill)
     # A utility order is carried out once: level 1 makes the throw at the first decision from its start time on, and
     # the order is spent.
     asked = live & due & (state.orders.utility > UTILITY_NONE) & (state.orders.utility_area >= 0)
     intents = carry_out_throw(intents, state.orders.utility - 1, state.orders.utility_area, asked)
-    orders = command(intents)._replace(throw_kind=intents.throw_kind, throw_area=intents.throw_area)
+    orders = scripted_command(intents, obs)._replace(throw_kind=intents.throw_kind, throw_area=intents.throw_area)
     spent = state.orders._replace(
         utility=jnp.where(asked, UTILITY_NONE, state.orders.utility).astype(jnp.int32),
         utility_area=jnp.where(asked, -1, state.orders.utility_area).astype(jnp.int32),

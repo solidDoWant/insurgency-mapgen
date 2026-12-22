@@ -44,6 +44,7 @@ import numpy as np
 
 from mapgen.sim.climbs import stock_bot_policy
 from mapgen.sim.jaxbatch import JaxPolicies, JaxTeam
+from mapgen.sim.jaxmotor import scripted_reload
 from mapgen.sim.jaxscripted import (
     AttackTables,
     JaxTeamPolicy,
@@ -393,6 +394,7 @@ def _stock_defend(
         stance=jnp.where(holds & seen, _CROUCH, 0).astype(jnp.int32),
         aim_agent=target,
         fire=seen,
+        reload=scripted_reload(obs),
     )
     new = StockState(
         mode.astype(jnp.int32),
