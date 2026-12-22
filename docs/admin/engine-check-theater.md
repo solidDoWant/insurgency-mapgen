@@ -86,3 +86,25 @@ The worker looks for each name in the theater that the server plays. If a name i
 The check does all its usual runs too. Each grenade adds one run: `sprint-throw-1`, `sprint-throw-2` and so on, in the order of the names. A run takes about 2 minutes for a frag or a stun grenade, and about 5 minutes for a fire grenade. The rifles add one run, `underbarrel`, of about 1 minute.
 
 Download `measure.json` from the build. The results are in its `sprint_release_throw` and `underbarrel_reload` rows. If a try failed, the log of its run (for example `engine-underbarrel.log`) has a `measure_failed` line with the reason.
+
+## Measure the ammunition
+
+Add `"ammo": true` to `options.json` to measure how guns hold and load their rounds:
+
+```json
+{"map_name": "fixture_measure", "weapons": {...}, "theater": "NAME", "ammo": true}
+```
+
+The weapons and the vest are fixed. The theater must have all of them, and the TUG checkpoint theater does. If a name is not in the theater that the server plays, the check stops at once with the error `the ammunition run needs NAME: not in the theater the server plays`.
+
+The check does all its usual runs too. The option adds one run, `ammo`, of about 4 minutes. This time is an estimate.
+
+Download `measure.json` from the build. Each number has the value of every try (`values`) and the median (`median`). The results are in these rows:
+
+- `ammo_dry`: the number of shots (`shots`) that empty the clip and the chamber of a full gun.
+- `ammo_reload`: the time of the reload of that empty gun (`seconds`). `clip_before` and `chambered_before` must be 0.
+- `ammo_spares`: the rounds of a shotgun that the puppet buys with the default vest: the tube (`clip`), the chamber (`chambered`) and the reserve (`reserve`).
+- `ammo_hold`: a load round by round with the trigger held. `last` is the time of the last round in, `shot` is the time of the first shot, and `after_last` is the time between them. In the rows with `press` = `start`, the puppet holds the trigger from the start of the load. In the rows with `press` = `full`, it holds the trigger from the time that the gun is full.
+- `ammo_pickup`: a gun that the puppet picks up while it carries only magazines of another gun (`carried`). `loaded` is 1 for a try in which the reload loaded a round, and 0 for the other tries.
+
+If a try failed, `engine-ammo.log` has a `measure_failed` line with the reason.

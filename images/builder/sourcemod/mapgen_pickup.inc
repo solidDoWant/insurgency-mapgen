@@ -937,6 +937,13 @@ bool PickupCarry(int client, int t)
     return true;
 }
 
+// The seconds a load try waits for a gun to be drawn. An ammo_pickup try waits out the rack of any gun: its
+// guns are new, and some rack for longer than a load try waits.
+float PickupDrawLimit()
+{
+    return AmmoPickupTry(g_measureTry) ? MEASURE_RACK_SECONDS : MEASURE_PICKUP_LOAD_DRAW;
+}
+
 // Reloads a load try's carried firearm once, then fills the magazines of its ammo type as a reload try
 // does. The player has no magazine inventory of an ammo type until the game's own first use of it, and
 // the fill adds none, so without this reload the puppet carries no magazine at the pickup. Returns
@@ -954,11 +961,21 @@ bool PickupCarryReload(int client, int &buttons, float now, int uid)
     {
         if (GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") == carried && WeaponReady(carried) && !InReload(carried))
         {
+            if (AmmoPickupTry(g_measureTry))
+            {
+                if (AmmoCarry(client, carried, EntRefToEntIndex(g_pickupItem), uid))
+                {
+                    return true;
+                }
+                PickupRespawnTeammate();
+                MeasureFail(client, "no_magazines");
+                return false;
+            }
             buttons |= INS_RELOAD;
             g_pickupSince = now;
             g_measureStep = 8;
         }
-        else if (now - g_pickupSince >= MEASURE_PICKUP_LOAD_DRAW)
+        else if (now - g_pickupSince >= PickupDrawLimit())
         {
             PickupRespawnTeammate();
             MeasureFail(client, "carried_equip");
@@ -997,7 +1014,7 @@ void PickupLoadAct(int client, int &buttons, float now, const char[] map, int ui
         // A press counts only once the drawn weapon can act, as for a reload try.
         if (GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon") != item || !WeaponReady(item) || InReload(item))
         {
-            if (now - g_pickupSince >= MEASURE_PICKUP_LOAD_DRAW)
+            if (now - g_pickupSince >= PickupDrawLimit())
             {
                 PickupRespawnTeammate();
                 MeasureFail(client, "equip");
@@ -1012,6 +1029,10 @@ void PickupLoadAct(int client, int &buttons, float now, const char[] map, int ui
         }
         LogToGame("mapgen_puppet measure_pickup_load_press uid=%d weapon=%s carried=%s clip=%d reserve=%d magazines=%s",
             uid, g_tryWeapon[t], g_tryCarried[t], g_pickupClipBefore, MeasureReserve(client, item), list);
+        if (AmmoPickupTry(t))
+        {
+            AmmoPickupPress(client, item);
+        }
         g_pickupPressAt = now;
         buttons |= INS_RELOAD;
         g_measureStep = 6;
@@ -1020,6 +1041,17 @@ void PickupLoadAct(int client, int &buttons, float now, const char[] map, int ui
     bool loaded = MeasureClip(item) > g_pickupClipBefore;
     if (!loaded && now - g_pickupPressAt < MEASURE_PICKUP_LOAD_SECONDS)
     {
+        return;
+    }
+    if (AmmoPickupTry(t))
+    {
+        // The chamber fills at the end of the reload, after the clip rose.
+        if (loaded && InReload(item) && now - g_pickupPressAt < MEASURE_RELOAD_SECONDS)
+        {
+            return;
+        }
+        AmmoPickupLog(client, item, loaded, map, uid);
+        PickupEnd(client);
         return;
     }
     LogToGame("mapgen_puppet measure pickup_load map=%s uid=%d weapon=%s carried=%s loaded=%d",

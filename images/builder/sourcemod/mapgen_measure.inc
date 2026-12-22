@@ -215,6 +215,8 @@
 #define MEASURE_DROP_SETTLE 34
 // The grenade_bounce tries are in mapgen_bounce.inc.
 #define MEASURE_BOUNCE 35
+// The ammunition tries (mapgen_ammo.inc); the input is the step.
+#define MEASURE_AMMO 36
 // The variants of a reload-press try, each its own step.
 #define RELOAD_PRESS_FIRE 0
 #define RELOAD_PRESS_THROW 1
@@ -411,7 +413,12 @@ char MEASURE_RELOAD_KINDS[][] = {"tactical", "empty", "interrupt"};
 #define MEASURE_STEP_KIT_CHANGE 40
 #define MEASURE_STEP_DROP_SETTLE 41
 #define MEASURE_STEP_BOUNCE 42
-char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim", "reload_fire", "reload_throw", "sprint_throw", "sprint_reload", "sprint_release_throw", "underbarrel_reload", "launcher_fire", "kit_change_at", "drop_settle", "grenade_bounce"};
+// An ammunition step is MEASURE_STEP_AMMO plus the try's variant.
+#define MEASURE_STEP_AMMO 43
+#define MEASURE_STEP_AMMO_PICKUP 46
+// The input of a load try (MEASURE_PICKUP_LOAD) that starts from emptied magazines.
+#define AMMO_PICKUP_INPUT 1
+char MEASURE_STEP_NAMES[][] = {"jump", "mantle", "reload_tactical", "reload_empty", "reload_interrupt", "wall", "slide", "rack", "rack_kit", "grenade", "grenade_cancel", "grenade_death", "door", "door_shot", "breakable", "pickup", "pickup_load", "drop_life", "drop_limit", "damage", "ladder", "ladder_exit", "crouch", "crouch_gap", "lean", "hitgroup", "magazine_sequence", "flash", "light", "cache", "suppression", "stance", "pickup_aim", "reload_fire", "reload_throw", "sprint_throw", "sprint_reload", "sprint_release_throw", "underbarrel_reload", "launcher_fire", "kit_change_at", "drop_settle", "grenade_bounce", "ammo_dry", "ammo_hold", "ammo_spares", "ammo_pickup"};
 
 // The inputs of a rack try (MeasureRackAct) and how the puppet gets the weapon, as the rack line names them.
 #define MEASURE_RACK_WAIT 0
@@ -690,7 +697,7 @@ void MeasureCreateConVars()
     g_measureAimLevels = CreateConVar("mapgen_puppet_measure_aim_range_levels", "", "The suppression levels the aim-distance test holds, separated by commas: 0, 50, 100; empty holds none");
     g_measureBurst = CreateConVar("mapgen_puppet_measure_burst", "0", "1: the measurement runs only the burst test: one try per weapon and measure_aim_range_<distance> wall that holds the trigger for 10 rounds, each command with its own seed; the walls are the distances of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
     g_measureAimRange = CreateConVar("mapgen_puppet_measure_aim_range", "0", "1: the measurement runs only the aim-distance test: one try per measure_aim_range_<distance> wall, each shot turned by the next offset of data/mapgen_aim_range.txt", _, true, 0.0, true, 1.0);
-    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light, cache, suppression, stance, pickup_aim, reload_fire, reload_throw, sprint_throw, sprint_reload, sprint_release_throw, underbarrel_reload, launcher_fire, kit_change_at, drop_settle); empty runs every step");
+    g_measureSteps = CreateConVar("mapgen_puppet_measure_steps", "", "Comma-separated measurement steps to run (jump, mantle, reload_tactical, reload_empty, reload_interrupt, wall, slide, rack, rack_kit, grenade, grenade_cancel, grenade_death, door, door_shot, breakable, pickup, pickup_load, drop_life, drop_limit, damage, ladder, ladder_exit, crouch, crouch_gap, lean, hitgroup, magazine_sequence, flash, light, cache, suppression, stance, pickup_aim, reload_fire, reload_throw, sprint_throw, sprint_reload, sprint_release_throw, underbarrel_reload, launcher_fire, kit_change_at, drop_settle, ammo_dry, ammo_hold, ammo_spares, ammo_pickup); empty runs every step");
     GrenadeCreateConVars();
     FlashCreateConVars();
     CacheCreateConVars();
@@ -702,6 +709,7 @@ void MeasureCreateConVars()
     LauncherCreateConVars();
     DropCreateConVars();
     BounceCreateConVars();
+    AmmoCreateConVars();
 }
 
 // Prepares the call of CBasePlayer::Weapon_Switch(CBaseCombatWeapon *weapon, int viewmodelindex)
@@ -767,6 +775,7 @@ void MeasurePrepareMagazines()
         PrepSDKCall_SetReturnInfo(SDKType_PlainOldData, SDKPass_Plain);
         g_getMaxClip = EndPrepSDKCall();
     }
+    AmmoPrepare(conf);
     delete conf;
 }
 
@@ -894,7 +903,7 @@ int MeasureStepOf(int kind, int input)
     }
     if (kind == MEASURE_PICKUP_LOAD)
     {
-        return MEASURE_STEP_PICKUP_LOAD;
+        return input == AMMO_PICKUP_INPUT ? MEASURE_STEP_AMMO_PICKUP : MEASURE_STEP_PICKUP_LOAD;
     }
     if (kind == MEASURE_DROP_LIFE)
     {
@@ -979,6 +988,10 @@ int MeasureStepOf(int kind, int input)
     if (kind == MEASURE_BOUNCE)
     {
         return MEASURE_STEP_BOUNCE;
+    }
+    if (kind == MEASURE_AMMO)
+    {
+        return MEASURE_STEP_AMMO + input;
     }
     return MEASURE_STEP_WALL;
 }
@@ -1334,6 +1347,7 @@ void MeasureBegin(int client)
         HitGroupAddTries();
         LauncherAddTries();
         KitChangeAddTries(zone);
+        AmmoAddTries(zone);
         if (MeasureStation("measure_reload", station))
         {
             MagazineAddTries(station, firstWeapon);
@@ -1447,7 +1461,8 @@ void MeasureNext(int client)
         || g_tryKind[t] == MEASURE_RACK || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT
         || BreakGivesWeapon(t) || PickupKind(g_tryKind[t]) || DamageKind(g_tryKind[t])
         || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE || CacheGivesWeapon(t) || SuppressionKind(g_tryKind[t])
-        || StanceKind(g_tryKind[t]) || ReloadPressKind(g_tryKind[t]) || LauncherKind(g_tryKind[t]) || DropKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_KIT_CHANGE;
+        || StanceKind(g_tryKind[t]) || ReloadPressKind(g_tryKind[t]) || LauncherKind(g_tryKind[t]) || DropKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_KIT_CHANGE
+        || AmmoKind(g_tryKind[t]);
     if (g_tryKind[t] == MEASURE_KIT_CHANGE)
     {
         KitChangeEnd();
@@ -2135,7 +2150,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT || BreakGivesWeapon(t)
             || DamageKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE || CacheGivesWeapon(t)
             || SuppressionKind(g_tryKind[t]) || StanceKind(g_tryKind[t]) || ReloadPressKind(g_tryKind[t])
-            || LauncherKind(g_tryKind[t])
+            || LauncherKind(g_tryKind[t]) || AmmoGivesWeapon(t)
             || DropKind(g_tryKind[t]))
         {
             g_measureClipBefore = -1;
@@ -2266,7 +2281,7 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
             || GrenadeKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_DOOR_SHOT || BreakGivesWeapon(t)
             || DamageKind(g_tryKind[t]) || g_tryKind[t] == MEASURE_MAGAZINE_SEQUENCE || CacheGivesWeapon(t)
             || SuppressionKind(g_tryKind[t]) || StanceKind(g_tryKind[t]) || ReloadPressKind(g_tryKind[t])
-            || LauncherKind(g_tryKind[t])
+            || LauncherKind(g_tryKind[t]) || AmmoGivesWeapon(t)
             || DropKind(g_tryKind[t]))
         {
             int weapon = EntRefToEntIndex(g_measureWeapon);
@@ -2489,6 +2504,12 @@ Action MeasureRunCmd(int client, int &buttons, float vel[3], float angles[3])
     if (ReloadPressKind(g_tryKind[t]))
     {
         ReloadPressAct(client, buttons, vel, now, map, uid);
+        return Plugin_Changed;
+    }
+
+    if (AmmoKind(g_tryKind[t]))
+    {
+        AmmoAct(client, buttons, now, map, uid);
         return Plugin_Changed;
     }
 

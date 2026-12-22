@@ -469,6 +469,7 @@ char COST_NAMES[][] = {"run_cmd", "game_frame"};
 #include "mapgen_ladder.inc"
 #include "mapgen_pickup.inc"
 #include "mapgen_bounce.inc"
+#include "mapgen_ammo.inc"
 #include "mapgen_fire_control.inc"
 #include "mapgen_door_state.inc"
 
@@ -1001,11 +1002,12 @@ public void Event_PlayerSpawn(Event event, const char[] name, bool dontBroadcast
 }
 
 // A shot the game fired: the measurement times the shot of an interrupt try and a stock bot's first
-// shot in a light try from it.
+// shot in a light try from it, and an ammunition try counts its shots.
 public void Event_WeaponFire(Event event, const char[] name, bool dontBroadcast)
 {
     MeasureWeaponFire(GetClientOfUserId(event.GetInt("userid")));
     DamageWeaponFire(GetClientOfUserId(event.GetInt("userid")));
+    AmmoWeaponFire(GetClientOfUserId(event.GetInt("userid")));
     LightWeaponFire(GetClientOfUserId(event.GetInt("userid")));
 }
 

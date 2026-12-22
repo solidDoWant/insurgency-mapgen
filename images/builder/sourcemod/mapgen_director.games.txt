@@ -147,6 +147,15 @@
 				"library"	"server"
 				"linux"		"@_ZN19CINSWeaponMagazines7AddMagsEi"
 			}
+			// CINSWeaponMagazines::RemoveAll(): sets the object's magazine count to 0 and the player's
+			// ammo count with it. Args: (this CINSWeaponMagazines*). Called with SDKCall by the
+			// ammo_ steps of mapgen_puppet, not detoured. The symbol of server_srv.so (sha256
+			// 5d7fa54153211d0e850092d2d430b94f24fad6a2df38d77d7d851fde1f67b483).
+			"CINSWeaponMagazines::RemoveAll"
+			{
+				"library"	"server"
+				"linux"		"@_ZN19CINSWeaponMagazines9RemoveAllEv"
+			}
 			// CINSPlayer::Resupply(): the game's own refill of a player's ammo, the fill of the
 			// magazine inventory when AddMags does not resolve. Args: (this CINSPlayer*). The symbol
 			// comes from the same tug2 gamedata file and commit.
