@@ -101,7 +101,7 @@ def test_the_bot_sees_its_urgency_as_its_last_input() -> None:
 
 def _env(folder: Path, stage: str) -> Level0Config:
     folder.mkdir()
-    config = TrainConfig(hidden=8, rollout_episodes=4, exam_rewards=True, urgency=True)
+    config = TrainConfig(hidden=8, rollout_episodes=4, urgency=True)
     env = Trainer(folder, replace_stage(config, stage)).env
     if stage == LEVEL0_AIM.name:
         return aimexam.aim_config(env)
@@ -133,10 +133,8 @@ def test_every_level0_stage_observes_the_urgency_with_one_input_width(tmp_path: 
 def test_the_positional_stage_pays_for_time_only_with_the_urgency_switch() -> None:
     on = stage_reward_weights(TrainConfig(urgency=True, reward_positional_time=0.7), LEVEL0_POSITIONAL.name)
     assert on["time"] == 0.7
-    on_exam = stage_reward_weights(
-        TrainConfig(urgency=True, exam_rewards=True, reward_positional_time=0.7), LEVEL0_POSITIONAL.name
-    )
+    on_exam = stage_reward_weights(TrainConfig(urgency=True, reward_positional_time=0.7), LEVEL0_POSITIONAL.name)
     assert on_exam["time"] == 0.7
     assert "time" not in stage_reward_weights(TrainConfig(), LEVEL0_POSITIONAL.name)
-    assert "time" not in stage_reward_weights(TrainConfig(exam_rewards=True), LEVEL0_POSITIONAL.name)
+    assert "time" not in stage_reward_weights(TrainConfig(), LEVEL0_POSITIONAL.name)
     assert TrainConfig().reward_positional_time == 0.5

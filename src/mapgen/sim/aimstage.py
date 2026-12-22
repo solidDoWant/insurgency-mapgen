@@ -26,7 +26,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from mapgen.sim import aimexam, fingerprint, level0env, level0reference, ranges
+from mapgen.sim import aimexam, episodetable, fingerprint, level0env, level0reference, ranges
 from mapgen.sim.curriculum import LEVEL0_AIM
 from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
@@ -159,7 +159,14 @@ class AimEnvironment(Rehearsing):
         trainer.write_records(run_dir, step, lambda: aimexam.rollout(jax.random.key(seed), env, policy, kinds))
 
     def _moving_scores(
-        self, policy: Any, env: Any, seed: int, result: dict[str, float], pool: list[ranges.RangeEpisode]
+        self,
+        policy: Any,
+        env: Any,
+        seed: int,
+        *,
+        result: dict[str, float],
+        pool: list[ranges.RangeEpisode],
+        tables: dict[str, episodetable.Table],
     ) -> dict[str, float]:
         """The scores of the moving kind, and into `result` its lead (`aimexam.lead_angle`) and its share of
         shots on target (`aimexam.fire_on_target`) when a step qualifies.
@@ -169,6 +176,7 @@ class AimEnvironment(Rehearsing):
         played, trace = aimexam.rollout_with_views(jax.random.key(seed), env, policy, kinds)
         setups = aimexam.reset_counted(jax.random.split(jax.random.key(seed))[0], env, kinds)[2]
         pool.extend(ranges.from_rollout(played, env.dt, setups.fell))
+        tables["moving"] = aimexam.outcome_table(played, env.dt, "moving")
         lead = aimexam.lead_angle(trace)
         result["lead_measured"] = 0.0 if lead is None else 1.0
         if lead is not None:
@@ -180,7 +188,7 @@ class AimEnvironment(Rehearsing):
             result["fire_on_target"] = round(on_target, 4)
         return {**aimexam.aim_scores(played, env), **level0env.setup_totals(setups)}
 
-    def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, float]:
+    def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, Any]:
         c = self.config
         env = replace(self.train_config, batch=c.exam_episodes, holdout=holdout)
         if holdout:
@@ -190,11 +198,12 @@ class AimEnvironment(Rehearsing):
         fire_rates: list[float] = []
         ordered: dict[str, list[float]] = {name: [] for name in level0env.ORDER_FIRE_KEYS}
         pool: list[ranges.RangeEpisode] = []
+        tables: dict[str, episodetable.Table] = {}
         for kind in aimexam.KINDS:
             if kind == "moving":
-                scores = self._moving_scores(policy, env, seed, result, pool)
+                scores = self._moving_scores(policy, env, seed, result=result, pool=pool, tables=tables)
             else:
-                scores = aimexam.kind_scores(policy, env, seed, kind, pool)
+                scores = aimexam.kind_scores(policy, env, seed, kind, pool, tables=tables)
             # An episode asked to be above or below on a map with no such floor is none of its kind.
             result[f"episodes_{kind}"] = scores.get("episodes", float(env.batch))
             result[f"hit_rate_{kind}"] = round(scores["hit_rate"], 4)
@@ -216,14 +225,15 @@ class AimEnvironment(Rehearsing):
         result.update(aimexam.range_setup_counts(seed, env))
         result.update(aimexam.map_fallback_counts(seed, env))
         measured = ranges.summarise(pool, env.steps * env.dt, reach=True)
-        return {**result, **{k: v for k, v in measured.items() if v is not None}}
+        found = {**result, **{k: v for k, v in measured.items() if v is not None}}
+        return episodetable.with_table(found, episodetable.joined(tables))
 
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in any stage's checkpoint, without training it."""
         params = self.trainer.params_from_bytes(level0_checkpoint(checkpoint))
         return self.exam(_State(params, self.trainer.ppo_optimizer.init(params), 1))
 
-    def _benchmark(self, holdout: bool, seed: int) -> dict[str, float]:
+    def _benchmark(self, holdout: bool, seed: int) -> dict[str, Any]:
         stops, walks = aimexam.stop_and_aim_policy, scripted_policy
         if self.config.orders:  # with orders the references read only what the learner reads
             stops, walks = level0reference.stops_and_shoots, level0reference.walks_and_shoots
@@ -237,11 +247,8 @@ class AimEnvironment(Rehearsing):
             holdout = split == "holdout"
             first = self._score(policy, holdout, seed)
             second = self._score(policy, holdout, seed + 1)
-            out[split] = {
-                "policy": first,
-                "scripted": self._scripted.get(split, self._benchmark, holdout, seed, context=stage_context(self)),
-                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
-            }
+            bench = self._scripted.get(split, self._benchmark, holdout, seed, context=stage_context(self))
+            out[split] = episodetable.split_entry(first, bench, second)
         return out
 
 

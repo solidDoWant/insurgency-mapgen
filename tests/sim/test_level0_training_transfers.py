@@ -29,7 +29,7 @@ def test_training_steps_upload_nothing_from_the_host() -> None:
 @pytest.mark.parametrize("orders", [False, True])
 def test_the_curriculum_aim_step_charges_no_miss_cost_and_moves_the_skill_estimate(orders: bool) -> None:
     # The path the curriculum runs (`AimEnvironment.step`), not `train_steps`.
-    update = {"exam_rewards": True, "episode_seconds": 3.0, "orders": orders}
+    update = {"episode_seconds": 3.0, "orders": orders}
     env = aimstage.AimEnvironment(CONFIG.model_copy(update=update))
     state = env.start(None)
     assert state.aim_skill is None
@@ -45,7 +45,7 @@ def test_the_curriculum_aim_step_charges_no_miss_cost_and_moves_the_skill_estima
 
 
 def test_the_aim_skill_estimate_survives_a_checkpoint() -> None:
-    config = CONFIG.model_copy(update={"exam_rewards": True, "episode_seconds": 3.0})
+    config = CONFIG.model_copy(update={"episode_seconds": 3.0})
     env = aimstage.AimEnvironment(config)
     state = env.step(env.start(None), 0)
     resumed = env.start(env.save(state))
@@ -53,7 +53,7 @@ def test_the_aim_skill_estimate_survives_a_checkpoint() -> None:
 
 
 def test_the_trainer_loop_carries_the_skill_estimate_in_its_state() -> None:
-    config = CONFIG.model_copy(update={"exam_rewards": True, "episode_seconds": 3.0})
+    config = CONFIG.model_copy(update={"episode_seconds": 3.0})
     trainer = aimstage.AimEnvironment(config).trainer
     state, logged, _ = trainer.train_steps(trainer._initial(), jax.random.key(1), 3)
     assert float(logged["aim_missed"]) > 0.0

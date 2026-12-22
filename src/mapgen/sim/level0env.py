@@ -4552,7 +4552,7 @@ def with_orders(state: Level0State, config: Level0Config, key: jax.Array) -> Lev
     # A movement order points at the route's next area, not at the far goal: the bot sees the order and no route,
     # and walks straight to its move point, so a far goal behind a wall would leave it no way round. Arrival and time
     # are still graded at the goal.
-    follows = jnp.full(state.step.shape[0], config.order_stage == "movement")
+    follows = jnp.full(state.step.shape[0], config.order_stage in {"movement", "move-and-shoot"})
     turns = jnp.full(state.step.shape[0], config.order_stage == "turn")
     state = state._replace(order=order, route_order=follows, turns=turns)
     state = _with_follow_ups(state, config, jax.random.fold_in(key, FOLLOW_STREAM))

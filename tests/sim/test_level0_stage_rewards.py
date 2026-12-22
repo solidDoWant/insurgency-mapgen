@@ -28,13 +28,16 @@ STAGES = (LEVEL0_MOVEMENT, LEVEL0_AIM, LEVEL0_MOVE_AND_SHOOT, LEVEL0_POSITIONAL)
 # dropped). Any one of them with a weight above 0 trains the rule.
 RULE_TERMS = {
     "hit_rate_in_sight": ("hit",),
+    "health_removed": ("hit",),
     "time_to_first_hit": ("hit",),
     "reach_rate": ("goal", "time"),
     "time": ("time",),
+    "time_to_goal": ("time",),
     "fall_health": ("fall",),
     "path_error": ("path_error",),
     "fire_on_target": ("shot",),
     "bad_reload_seconds": ("bad_reload",),
+    "reload_seconds": ("bad_reload",),
     "exposed_seconds": ("exposed",),
     "sight_after_hold_over_limit": ("exposed",),
 }
@@ -56,7 +59,7 @@ def _metric_name(key: str) -> str:
 
 @pytest.mark.parametrize("decl", STAGES, ids=lambda d: d.name)
 def test_every_outcome_rule_of_a_level0_stage_has_a_reward_term(decl: object) -> None:
-    weights = stage_reward_weights(TrainConfig(exam_rewards=True), decl.name)  # ty: ignore[missing-attribute]
+    weights = stage_reward_weights(TrainConfig(), decl.name)  # ty: ignore[missing-attribute]
     for rule in decl.rules:  # ty: ignore[missing-attribute]
         terms = RULE_TERMS[_metric_name(rule.metric)] if rule.metric not in EXEMPT else ()
         # A rule on how the bot played (the route, firing, reloads, exposure) has no reward term by design.
@@ -67,37 +70,26 @@ def test_every_outcome_rule_of_a_level0_stage_has_a_reward_term(decl: object) ->
 
 def _trainer(folder: Path, **update: object) -> Trainer:
     folder.mkdir()
-    return Trainer(folder, TrainConfig(hidden=8, rollout_episodes=4, exam_rewards=True, **update))  # ty: ignore[invalid-argument-type]
+    return Trainer(folder, TrainConfig(hidden=8, rollout_episodes=4, **update))  # ty: ignore[invalid-argument-type]
 
 
-def test_the_aim_stage_trains_with_hits_goal_and_time_and_charges_no_round(tmp_path: Path) -> None:
+def test_the_aim_stage_trains_with_hits_alone_and_charges_no_round(tmp_path: Path) -> None:
     trainer = _trainer(tmp_path / "a", reward_goal=7.0, reward_time=0.7)
     weights = aimexam.aim_config(trainer.env).reward_weights
-    assert {t: w for t, w in weights.items() if w != 0.0} == {"hit": 1.0, "goal": 7.0, "time": 0.7}
+    assert {t: w for t, w in weights.items() if w != 0.0} == {"hit": 1.0}
     assert not trainer.env.end_at_goal
 
 
 def test_the_positional_stage_pays_hits_and_charges_no_exposure_or_round(tmp_path: Path) -> None:
-    config = TrainConfig(hidden=8, rollout_episodes=4, reward_hit=1.5, exam_rewards=True)
+    config = TrainConfig(hidden=8, rollout_episodes=4, reward_hit=1.5)
     trainer = _trainer(tmp_path / "a", reward_hit=1.5)
     given = replace(trainer.env, reward_weights=stage_reward_weights(config, LEVEL0_POSITIONAL.name))
     assert positionalexam.positional_config(given).reward_weights == {"path_error": 0.0, "hit": 1.5}
 
 
 def test_the_move_and_shoot_stage_trains_with_hits_goal_and_time() -> None:
-    weights = stage_reward_weights(TrainConfig(exam_rewards=True), LEVEL0_MOVE_AND_SHOOT.name)
+    weights = stage_reward_weights(TrainConfig(), LEVEL0_MOVE_AND_SHOOT.name)
     assert weights == {"path_error": 0.0, "hit": 1.0, "goal": 5.0, "time": 0.5}
-
-
-@pytest.mark.parametrize("decl", STAGES, ids=lambda d: d.name)
-def test_with_exam_rewards_off_the_shooting_stages_train_on_hits_alone(decl: object) -> None:
-    earlier = {
-        LEVEL0_MOVEMENT.name: {"path_error": 0.0, "hit": 0.0, "goal": 5.0, "time": 0.5, "fall": 20.0},
-        LEVEL0_AIM.name: {"path_error": 0.0, "hit": 1.0},
-        LEVEL0_MOVE_AND_SHOOT.name: {"path_error": 0.0, "hit": 1.0},
-        LEVEL0_POSITIONAL.name: {"path_error": 0.0, "hit": 1.0},
-    }
-    assert stage_reward_weights(TrainConfig(), decl.name) == earlier[decl.name]  # ty: ignore[missing-attribute]
 
 
 SMALL = Level0Config(batch=8, episode_seconds=1.0, map_seeds=2)

@@ -1,8 +1,8 @@
 """The environment of the move-and-shoot sub-stage in the curriculum trainer (`mapgen.sim.curriculum_trainer`).
 
 It trains the level-0 actor-critic of `mapgen.sim.trainer` with PPO on episodes where the bot follows its
-route and fires at a walking target (`mapgen.sim.shootexam`). The reward counts outcomes only (hits, and with
-`exam_rewards` reaching the goal and time), and nothing names a move. It starts from the checkpoint of the aim
+route and fires at a walking target (`mapgen.sim.shootexam`). The reward counts what the exam judges:
+the health removed, reaching the goal and the time to it. Nothing names a move. It starts from the checkpoint of the aim
 sub-stage (the network weights);
 with none it starts from a new network. A checkpoint holds the weights only: the optimiser starts again with
 each stage.
@@ -22,7 +22,7 @@ from typing import Any, Final
 
 import jax
 
-from mapgen.sim import fingerprint, level0env, level0guns, level0reference, shootexam
+from mapgen.sim import episodetable, fingerprint, level0env, level0guns, level0reference, shootexam
 from mapgen.sim.curriculum import LEVEL0_MOVE_AND_SHOOT
 from mapgen.sim.examcache import ScriptedReference, stage_context
 from mapgen.sim.jaxmotor import IntentArrays
@@ -170,16 +170,12 @@ class MoveAndShootEnvironment(Rehearsing):
         seed, policy = self.config.exam_seed, self._policy(state)
         self.trainer.write_records(run_dir, step, lambda: level0env.rollout(jax.random.key(seed), env, policy))
 
-    def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, float]:
+    def _score(self, policy: Any, holdout: bool, seed: int) -> dict[str, Any]:
         c = self.config
         env = replace(self.train_config, batch=c.exam_episodes, holdout=holdout)
         if holdout:
             env = exam_config(env, "mixed", c.exam_episodes)
-        scores = shootexam.play_scores(policy, env, seed)
-        return {
-            **{k: round(v, 4) for k, v in scores.items() if v is not None},
-            "episodes": float(env.batch),
-        }
+        return {**shootexam.play_table(policy, env, seed), "episodes": float(env.batch)}
 
     def examine(self, checkpoint: bytes) -> dict[str, Any]:
         """This stage's exam of the network in any stage's checkpoint, without training it."""
@@ -196,13 +192,8 @@ class MoveAndShootEnvironment(Rehearsing):
             holdout = split == "holdout"
             first = self._score(policy, holdout, seed)
             second = self._score(policy, holdout, seed + 1)
-            out[split] = {
-                "policy": first,
-                "scripted": self._scripted.get(
-                    split, self._score, reference, holdout, seed, context=stage_context(self)
-                ),
-                "spread": {k: round(abs(first[k] - second[k]), 4) for k in first if k in second},
-            }
+            bench = self._scripted.get(split, self._score, reference, holdout, seed, context=stage_context(self))
+            out[split] = episodetable.split_entry(first, bench, second)
         return out
 
 

@@ -235,7 +235,7 @@ def test_the_stage_score_runs_the_hold_exam_on_the_holdout_with_orders_on() -> N
     from mapgen.sim.positionalstage import PositionalEnvironment  # noqa: PLC0415
     from mapgen.sim.trainer import TrainConfig  # noqa: PLC0415
 
-    config = TrainConfig(hidden=8, rollout_episodes=4, exam_episodes=4, exam_rewards=True, orders=True)
+    config = TrainConfig(hidden=8, rollout_episodes=4, exam_episodes=4, orders=True)
     scores = PositionalEnvironment(config)._score(scripted_positional, True, 3)
     assert scores["sight_after_hold_episodes"] == 4 * len(PRIMITIVE_HOLDS) * len(positionalexam.GAITS)
     assert all(f"sight_after_hold_over_limit_{g}" in scores for g in positionalexam_gaits())
