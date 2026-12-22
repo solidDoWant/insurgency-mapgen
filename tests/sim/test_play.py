@@ -308,14 +308,12 @@ def test_play_splits_the_simulate_time_into_compile_and_run() -> None:
     assert again["compile"] == 0.0
 
 
-def test_bench_with_the_scripted_policies_plays_the_rounds_play_plays() -> None:
+def test_bench_plays_the_rounds_play_plays() -> None:
     rounds = 4
-    record, _ = measure(_scenario(), "jax", seed=SEED, rounds=rounds, batch_size=2, policies="scripted")
+    record, _ = measure(_scenario(), "jax", seed=SEED, rounds=rounds, batch_size=2)
     document, _, _ = play.play(_scenario(), seed=SEED, rounds=rounds)
     assert record["rounds"] == rounds
     assert record["summary"] == {k: document["summary"][k] for k in ("objectives_per_round", "seconds_per_objective")}
-    walk, _ = measure(_scenario(), "jax", seed=SEED, rounds=rounds, batch_size=2)
-    assert walk["summary"] != record["summary"]
 
 
 def test_play_rounds_plays_the_rounds_from_its_first_round_as_play_does() -> None:

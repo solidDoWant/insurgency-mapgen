@@ -2,11 +2,11 @@
 
 For: developers of the simulator and the operator who runs the GPU half.
 
-`mapgen sim bench` times the JAX simulator on one scenario. The code is `mapgen.sim.bench`, `mapgen.sim.workload` and `mapgen.sim.jaxcore`. The JAX core is described in [the simulator core](sim-core.md#the-jax-core).
+`mapgen sim bench` times the JAX simulator on one scenario. The code is `mapgen.sim.bench` and `mapgen.sim.workload`. The JAX core is described in [the simulator core](sim-core.md#the-jax-core).
 
 ## The scenario
 
-The bench plays rounds of one simulator map. Attackers walk to the objective of the active stage by the quickest path and wait there. Defenders stand where they spawn. By default each side has 6 agents with rifles. Each objective gets 900 game seconds: the round clock resets at each capture. Sight is the ray matrix of the map, with no ray refinement. Counterattacks, `bm2_respawn` and the lives respawn mode are not in this benchmark core, so a scenario refuses settings that turn them on. The core includes movement, sight, the engagement model, captures, caches, stages, the respawns at a capture and elimination.
+The bench plays the rounds that `mapgen sim play` plays, on one simulator map: the scripted attackers and defenders, engagement and the checkpoint rules. The collision mesh loads as for `play` ([How the bots move](#how-the-bots-move)). By default each side has 6 agents with rifles. Each objective gets 900 game seconds: the round clock resets at each capture. Sight is the ray matrix of the map, with no ray refinement. A scenario refuses settings that turn on counterattacks, `bm2_respawn` or the lives respawn mode.
 
 The core uses 32-bit floats. The same seed gives the same bytes on the same backend and device. A round depends on the seed and its index only, not on the batch size.
 
@@ -17,15 +17,14 @@ Run `mapgen sim bench MAP.simmap.json --backend jax|jax-gpu`. Without `--backend
 - `--rounds N` and `--batch-size B`: time N rounds (rounded up to whole batches) in batches of B.
 - `--sweep-batch [SIZES]`: also time each batch size in a comma list, to find where the device stops getting faster. Without a list, the sizes are 1,4,16,64,256,1024, and for `jax-gpu` 256,1024,4096,16384. A sweep run plays at most 16 batches, so small sizes stay short.
 - Progress goes to stderr: the batch size, rounds done, rounds per minute and the ETA, about every 5 seconds. JAX prints `compiling for batch N...` first. stdout holds only the JSON when `--out` is not set.
-- `--policies scripted`: play the rounds that `mapgen sim play` plays, with the scripted attackers and defenders, engagement and the checkpoint rules. The collision mesh loads as for `play` ([How the bots move](#how-the-bots-move)). The default `none` plays the objective walk. Compare this run with the default run to find the cost of the policies in each round.
 - `--agents`, `--time-limit`, `--seed`: scenario settings. Without `--time-limit`, the round clock of the checkpoint rules ends each round (a full `round_time` for each objective).
 - `--out FILE`: write the JSON to a file instead of stdout.
 - `--explosives`: also time the JAX core without and with explosives. The command reads the explosive tables `NAME.simexp.npy` beside the map. If the file does not exist, pass `--bsp`, and the command builds the tables and saves them there. In the run with explosives, every explosive kind is on. Each agent has 2 of each kind and uses one every 10 game seconds at the first objective. Both runs play the objective scenario with the checkpoint rules only.
 
-The JSON has the schema `sim_bench`, version 6. It holds `backend`, `policies`, `device`, `threads`, `versions`, `batch_size`, `rounds`, `seconds`, `rounds_per_minute`, `sweep` with one entry per batch size, and `explosives`. Without `--explosives`, `explosives` is null. With it, `explosives` holds `rounds`, `batch_size`, `rounds_per_minute_without`, `rounds_per_minute_with` and `speed_cost`, the share of speed that explosives cost (1 minus the ratio of the two rates). The main run and every sweep entry carry the same checks of the run:
+The JSON has the schema `sim_bench`, version 7. It holds `backend`, `device`, `threads`, `versions`, `batch_size`, `rounds`, `seconds`, `rounds_per_minute`, `sweep` with one entry per batch size, and `explosives`. Without `--explosives`, `explosives` is null. With it, `explosives` holds `rounds`, `batch_size`, `rounds_per_minute_without`, `rounds_per_minute_with` and `speed_cost`, the share of speed that explosives cost (1 minus the ratio of the two rates). The main run and every sweep entry carry the same checks of the run:
 
 - `summary`: `objectives_per_round` and `seconds_per_objective` (null when no objective was taken). Compare them across batch sizes and backends. If a large batch gives fewer objectives than a small one, the batch is wrong.
-- `flags`: the sanity flags of the rounds, as in [Sanity flags](#sanity-flags).  The bench scenario has defenders that stand where they spawn, so the bench counts them as holding.
+- `flags`: the sanity flags of the rounds, as in [Sanity flags](#sanity-flags).
 - `live_round_ticks`: the total of the ticks in which a round had not yet ended, over all rounds. It comes from the end time of each round.
 - `loop_ticks`: the ticks the batch loop ran, summed over batches. The loop runs until the longest round of a batch ends.
 - `agent_updates_per_second`: `live_round_ticks` times the agents in a round, over `seconds`.
@@ -88,7 +87,7 @@ With a mesh:
 - A bot that walks off a ledge falls, and the landing costs health by the rule of the game.
 - The line between two eyes in the mesh decides who sees whom, in place of the ray matrix.
 
-Without a mesh, `play` prints a warning, and a fall costs no health. Nothing then stops a bot that cuts the corner between two linked nav areas. On a stock map a bot can walk more than 64 units away from them. So a run without a mesh on a stock map gets the flag `impossible`, and `suspect` is true (see [Sanity flags](#sanity-flags)). If you want results to trust, give a mesh. The same rules apply to `mapgen sim bench --policies scripted`, which plays the same rounds.
+Without a mesh, `play` prints a warning, and a fall costs no health. Nothing then stops a bot that cuts the corner between two linked nav areas. On a stock map a bot can walk more than 64 units away from them. So a run without a mesh on a stock map gets the flag `impossible`, and `suspect` is true (see [Sanity flags](#sanity-flags)). If you want results to trust, give a mesh. The same rules apply to `mapgen sim bench`, which plays the same rounds.
 
 ### What `play` writes
 

@@ -1175,8 +1175,7 @@ def _sim_bench(arguments: argparse.Namespace) -> int:
             sim = sim.with_ray_visibility(sim.collision_mesh())
             write_sim_map(sim, arguments.sim_map.parent)
         scenario = objective_scenario(sim, arguments.agents, arguments.agents, time_limit=arguments.time_limit)
-        if arguments.policies != "none":
-            scenario = _on_mesh(scenario, arguments.sim_map, arguments.bsp, allow_stale=arguments.allow_stale_export)
+        scenario = _on_mesh(scenario, arguments.sim_map, arguments.bsp, allow_stale=arguments.allow_stale_export)
         data = benchmark_bytes(
             scenario,
             arguments.backend,
@@ -1184,7 +1183,6 @@ def _sim_bench(arguments: argparse.Namespace) -> int:
             rounds=arguments.rounds,
             batch_size=arguments.batch_size,
             sweep=sizes,
-            policies=arguments.policies,
             explosive_tables=_bench_tables(arguments.sim_map, sim, arguments.bsp) if arguments.explosives else None,
         )
         if arguments.out is None:
@@ -1662,12 +1660,6 @@ def _add_bench_parser(sim_commands: "argparse._SubParsersAction[argparse.Argumen
         default=None,
         metavar="SIZES",
         help="also time each batch size of this comma list (default 1,4,16,64,256,1024; GPU 256,1024,4096,16384)",
-    )
-    bench.add_argument(
-        "--policies",
-        choices=("none", "scripted"),
-        default="none",
-        help="none (default): the objective walk; scripted: the batch `mapgen sim play` plays (JAX backends only)",
     )
     bench.add_argument(
         "--explosives",

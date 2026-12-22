@@ -121,13 +121,10 @@ def test_the_command_plays_on_the_mesh_of_the_bsp(tmp_path: Path, capsys: pytest
     assert (tmp_path / "fixture_checkpoint.simhull.json").is_file()
 
 
-@pytest.mark.parametrize(("policies", "warns"), [("scripted", True), ("none", False)])
-def test_the_bench_warns_without_a_mesh_only_when_it_plays_the_rounds_of_play(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], policies: str, warns: bool
-) -> None:
+def test_the_bench_warns_without_a_mesh(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     target = write_sim_map(_ledge_map(), tmp_path)
-    assert _command(target, "--policies", policies, "--batch-size", "2", command="bench")[0] == 0
-    assert (WARNING in capsys.readouterr().err) is warns
+    assert _command(target, "--batch-size", "2", command="bench")[0] == 0
+    assert WARNING in capsys.readouterr().err
 
 
 def test_a_bot_between_two_nav_areas_that_do_not_touch_is_not_in_an_impossible_place() -> None:

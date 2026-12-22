@@ -1,42 +1,34 @@
-"""The JAX port of the core step: determinism and the benchmark report."""
+"""The rounds the benchmark times: determinism, and the benchmark report."""
 
 from __future__ import annotations
 
 import json
 import math
 from dataclasses import replace
-from typing import Any
 
 import jax
 import numpy as np
-import numpy.typing as npt
 import pytest
 
 from mapgen.sim.bench import SCHEMA_NAME, SCHEMA_VERSION, benchmark_bytes, default_sweep, live_ticks
-from mapgen.sim.jaxcore import JaxSimulator, play_jax
+from mapgen.sim.play import play_rounds
 from mapgen.sim.settings import ROUND_SERVER
 from mapgen.sim.workload import RoundResults, WorkloadError, objective_scenario
 from tests.sim.jax_support import corridor_map, corridor_scenario
 
-_SIMULATOR = JaxSimulator(corridor_scenario())
+
+def _play(seed: int, rounds: int, first_round: int = 0) -> RoundResults:
+    return play_rounds(corridor_scenario(), seed=seed, rounds=rounds, first_round=first_round)
 
 
-def _bytes(seed: int, rounds: int = 64) -> bytes:
-    results = _SIMULATOR.play(seed=seed, rounds=rounds)
+def _bytes(seed: int) -> bytes:
+    results = _play(seed, 16)
     return results.outcome.tobytes() + results.ended_at.tobytes() + results.stage_done.tobytes()
 
 
 def test_the_same_seed_gives_byte_identical_results_and_another_seed_differs() -> None:
     assert _bytes(5) == _bytes(5)
     assert _bytes(5) != _bytes(6)
-
-
-def test_a_round_gives_the_same_result_in_a_small_and_a_large_batch() -> None:
-    simulator = _SIMULATOR
-    small = simulator.play(seed=9, rounds=8, first_round=8)
-    large = simulator.play(seed=9, rounds=32)
-    assert np.array_equal(small.stage_done, large.stage_done[8:16], equal_nan=True)
-    assert np.array_equal(small.outcome, large.outcome[8:16])
 
 
 def test_the_benchmark_report_has_the_fields() -> None:
@@ -66,9 +58,9 @@ def test_the_gpu_backend_refuses_to_run_without_a_cuda_device() -> None:
 
 def test_small_sweep_batches_play_at_most_sixteen_batches() -> None:
     document = json.loads(
-        benchmark_bytes(corridor_scenario(time_limit=10.0), "jax", seed=1, rounds=100, batch_size=50, sweep=[1, 4, 256])
+        benchmark_bytes(corridor_scenario(time_limit=10.0), "jax", seed=1, rounds=40, batch_size=40, sweep=[1, 2, 40])
     )
-    assert [run["rounds"] for run in document["sweep"]] == [16, 64, 256]
+    assert [run["rounds"] for run in document["sweep"]] == [16, 32, 40]
 
 
 def test_the_gpu_sweep_starts_at_large_batches() -> None:
@@ -84,40 +76,18 @@ def test_progress_goes_to_stderr_and_the_report_stays_on_stdout(capsys: pytest.C
     assert json.loads(data)["rounds"] == 4
 
 
-def _same(a: npt.NDArray[Any], b: npt.NDArray[Any]) -> bool:
-    return bool(np.array_equal(a, b, equal_nan=True))
-
-
-def _batch_size_independent(simulator: JaxSimulator, seed: int, large: int, small: int) -> None:
-    whole = simulator.play(seed=seed, rounds=large)
+def test_a_batch_gives_the_same_outcome_end_time_and_stage_times_as_smaller_batches() -> None:
+    large, small = 24, 8
+    whole = _play(3, large)
     # The scenario must play real rounds, or equal results would prove nothing.
     assert float(np.nanmax(whole.ended_at)) > 5.0
     assert np.isfinite(whole.stage_done).any()
     for first in range(0, large, small):
-        part = simulator.play(seed=seed, rounds=small, first_round=first)
+        part = _play(3, small, first)
         end = first + small
-        assert _same(part.outcome, whole.outcome[first:end])
-        assert _same(part.ended_at, whole.ended_at[first:end])
-        assert _same(part.stage_done, whole.stage_done[first:end])
-
-
-def test_a_batch_gives_the_same_outcome_end_time_and_stage_times_as_smaller_batches() -> None:
-    _batch_size_independent(_SIMULATOR, seed=3, large=48, small=16)
-    _batch_size_independent(_SIMULATOR, seed=4, large=48, small=3)
-
-
-def test_a_batch_of_65536_rounds_gives_the_same_results_as_smaller_batches_on_the_gpu() -> None:
-    if jax.devices()[0].platform not in ("gpu", "cuda"):
-        pytest.skip("JAX sees no CUDA device")
-    simulator = JaxSimulator(corridor_scenario())
-    whole = simulator.play(seed=3, rounds=65536)
-    assert float(np.nanmax(whole.ended_at)) > 5.0
-    for first in (0, 4096, 30000, 61440):
-        part = simulator.play(seed=3, rounds=4096, first_round=first)
-        end = first + 4096
-        assert _same(part.outcome, whole.outcome[first:end])
-        assert _same(part.ended_at, whole.ended_at[first:end])
-        assert _same(part.stage_done, whole.stage_done[first:end])
+        assert np.array_equal(part.outcome, whole.outcome[first:end])
+        assert np.array_equal(part.ended_at, whole.ended_at[first:end], equal_nan=True)
+        assert np.array_equal(part.stage_done, whole.stage_done[first:end], equal_nan=True)
 
 
 def test_every_sweep_entry_reports_its_summary_and_live_ticks() -> None:
@@ -148,7 +118,7 @@ def test_live_ticks_count_each_round_until_it_ended() -> None:
 def test_the_ported_round_clock_resets_at_each_capture() -> None:
     settings = replace(ROUND_SERVER, round_time=25.0)
     scenario = objective_scenario(corridor_map(), 4, 3, settings=settings)
-    results = play_jax(scenario, seed=3, rounds=16)
+    results = play_rounds(scenario, seed=3, rounds=16, first_round=0)
     on_time = results.outcome == 0
     last_capture = np.where(np.isnan(results.stage_done), 0.0, results.stage_done).max(axis=1)
     # A round that ends on time ends a full round time after its last capture (or the start).
@@ -160,9 +130,9 @@ def test_the_ported_round_clock_resets_at_each_capture() -> None:
 
 def test_a_capture_brings_back_the_dead_and_a_wiped_attack_team_loses_the_ported_round() -> None:
     settings = replace(ROUND_SERVER, round_time=120.0)
-    on = play_jax(objective_scenario(corridor_map(), 4, 3, settings=settings), seed=3, rounds=64)
+    on = play_rounds(objective_scenario(corridor_map(), 4, 3, settings=settings), seed=3, rounds=64, first_round=0)
     without = replace(settings, capture_respawns=False)
-    off = play_jax(objective_scenario(corridor_map(), 4, 3, settings=without), seed=3, rounds=64)
+    off = play_rounds(objective_scenario(corridor_map(), 4, 3, settings=without), seed=3, rounds=64, first_round=0)
     first, last = (slice(None), 0), (slice(None), -1)
     # Nothing differs up to the first capture; then the side that got its dead back takes more last stages.
     assert np.array_equal(on.stage_done[first], off.stage_done[first], equal_nan=True)

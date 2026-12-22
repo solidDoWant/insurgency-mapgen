@@ -174,7 +174,7 @@ class Rounds:
     flags: RoundFlags
 
     def results(self) -> RoundResults:
-        return RoundResults(self.outcome, self.ended_at, self.stage_done)
+        return RoundResults(self.outcome, self.ended_at, self.stage_done, self.flags)
 
 
 def play_rounds(scenario: Scenario, *, seed: int, rounds: int, first_round: int) -> RoundResults:

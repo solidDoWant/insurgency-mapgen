@@ -1,17 +1,7 @@
-"""The workload the JAX port (`mapgen.sim.jaxcore`) plays.
+"""The scenario that `mapgen.sim.play` and `mapgen.sim.bench` play, and the results of its rounds.
 
-A *scenario* is the agents, weapons, game settings and a fixed
-simple policy, so results can be compared and timed. The policy is fixed
-because a Python policy cannot be jitted:
-
-* attackers walk the quickest path to the nearest nav area of the active stage's
-  objective and wait there; when the stage changes (or they respawn) they walk to
-  the new objective;
-* defenders stand where they spawn.
-
-Sight is the map's ray matrix, with no refinement by rays on the collision mesh
-(it is skipped, so a timing is not about ray casting). Counterattacks,
-the `bm2_respawn` placement and the lives respawn mode are not ported; a scenario
+A *scenario* is the agents, their spawns and weapons, the game settings and the time limit on one map.
+Counterattacks, the `bm2_respawn` placement and the lives respawn mode are not ported; a scenario
 refuses settings that turn them on.
 """
 
@@ -20,11 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final
 
-import networkx as nx
 import numpy as np
 import numpy.typing as npt
 
-from mapgen.sim.areageometry import _Geometry
 from mapgen.sim.checkpoint import round_limit
 from mapgen.sim.engagement import DEFAULT_PARAMS
 from mapgen.sim.map import SimMap
@@ -111,35 +99,6 @@ def objective_scenario(
         settings,
         time_limit=round_limit(settings, len(sim_map.stages)) if time_limit is None else time_limit,
     )
-
-
-@dataclass(frozen=True)
-class Guidance:
-    """For each stage and area (by index): the next edge on the quickest walk to the stage's objective, or -1."""
-
-    next_edge: npt.NDArray[np.int64]  # S x N
-    target_area: npt.NDArray[np.int64]  # S x N, the objective area the walk ends in (an area id), or -1
-
-
-def guidance(sim_map: SimMap, geometry: _Geometry) -> Guidance:
-    count = len(sim_map.areas)
-    stages = len(sim_map.stages)
-    next_edge = np.full((stages, count), -1, dtype=np.int64)
-    target = np.full((stages, count), -1, dtype=np.int64)
-    reverse = sim_map.graph().reverse(copy=False)
-    for s, stage in enumerate(sim_map.stages):
-        sources = sorted(a for a in stage.objective_areas if a in reverse)
-        if not sources:
-            continue
-        _, paths = nx.multi_source_dijkstra(reverse, sources, weight="time")
-        assert isinstance(paths, dict)
-        for area, path in paths.items():
-            if len(path) < 2:
-                continue  # an objective area: already there
-            i = geometry.index[area]
-            next_edge[s, i] = geometry.edge_index[(area, path[-2])]
-            target[s, i] = path[0]
-    return Guidance(next_edge, target)
 
 
 @dataclass(frozen=True)
