@@ -52,7 +52,9 @@ def test_each_gun_takes_its_own_range_from_the_theater() -> None:
     # The measured pair lies on both sides of the toz's range.
     assert GOLDEN["maxrange.weapon_toz.hit_share_1400"] == 1.0
     assert GOLDEN["maxrange.weapon_toz.hit_share_1600"] == 0.0
-    assert 1400 < guns.stat_row("weapon_toz").cutoff < 1600  # type: ignore[operator]
+    toz_cutoff = guns.stat_row("weapon_toz").cutoff
+    assert toz_cutoff is not None
+    assert 1400 < toz_cutoff < 1600
 
 
 def test_the_toz_range_cutoff_matches_the_engine() -> None:
