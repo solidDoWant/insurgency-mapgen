@@ -234,7 +234,7 @@ class Concealment:
     # The density of a smoke cloud, as the depth sums it: how much of a line through the cloud hides a target
     # (the skill knob `smoke.concealment`). To a stock bot a cloud is a solid ball, whatever this value.
     smoke_density: float = 1.0
-    # Foliage volumes from the map: (x, y, z, radius, density). The map export gives none yet.
+    # More foliage volumes: (x, y, z, radius, density). The plants of a map come from `mapgen.sim.foliage`.
     foliage: tuple[tuple[float, float, float, float, float], ...] = ()
 
     def __post_init__(self) -> None:

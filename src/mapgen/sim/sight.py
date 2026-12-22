@@ -17,8 +17,9 @@ silhouette. Fog, smoke, foliage, darkness and glare each leave a chance to see a
 with the chance `1 - strength`. The chances of one viewer and one target are multiplied and meet one draw, which holds
 for `LOOK_SECONDS` (`held_draws`): a target that is missed stays missed for a time, and one in light fog does not
 blink. A miss is a miss for every reader: the memory, the callouts and the gun. The game's own bots (`Viewers.stock`)
-see otherwise: smoke is a solid ball to them, fog hides a target only near its full density, and darkness, glare and
-foliage do nothing. Each obscurant is an optional input, None when none is in play: level 0's world has no clouds,
+see otherwise: smoke is a solid ball to them, fog hides a target only near its full density, a plant hides a target far
+away and nothing near (`mapgen.sim.foliage`), and darkness and glare do nothing.
+Each obscurant is an optional input, None when none is in play: level 0's world has no clouds,
 fires, fog or flash timers and passes none; the match simulator passes those of its state and map. Smoke, foliage,
 flames and silhouettes are tested from each player's eye at the height of its stance, and fog over the distance
 between the players' feet.
@@ -37,7 +38,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.sim import sightfield
+from mapgen.sim import foliage, sightfield
 from mapgen.sim.concealment import cover_volumes, depth_through
 from mapgen.sim.constants import TICK
 from mapgen.sim.explosive_use import blind_strength, smoke_blocks
@@ -54,6 +55,8 @@ DETECT_SEED: Final = 0x10_0007
 LOOK_SEED: Final = 0x10_000B
 # The draws of the looks at points (a bullet impact) through smoke.
 POINT_SEED: Final = 0x10_000E
+# The draws of the looks at points through plants.
+PLANT_SEED: Final = 0x10_0014
 # The draw of each round's strength of low light (`mapgen.sim.settings.Darkness`).
 LOW_LIGHT_SEED: Final = 0x10_0012
 # The seconds for which one draw of a viewer holds. A choice of this project: no measurement gives it.
@@ -122,18 +125,19 @@ class Viewers(NamedTuple):
     """How the players of a round see: the round's key (`key`, None for a fixed one), who is one of the game's own
     bots (`stock`, A, or False for nobody), the chance that each player misses each other one because of darkness and
     glare (`miss`, A x A or 0), what cover does to a line (`cover`) and the share of it that hides each target
-    (`hidden`, A or 1)."""
+    (`hidden`, A or 1), and the map's plants and view brushes (`veils`, None without any)."""
 
     key: Any = None
     stock: Any = False
     miss: Any = 0.0
     cover: Concealment = DEFAULT_COVER
     hidden: Any = 1.0
+    veils: foliage.Veils | None = None
 
     @property
     def partly(self) -> bool:
         """Whether these viewers miss targets with neither smoke nor fog in play."""
-        return bool(self.cover.foliage) or not isinstance(self.miss, float)
+        return bool(self.cover.foliage) or self.veils is not None or not isinstance(self.miss, float)
 
 
 class Obscurants(NamedTuple):
@@ -192,6 +196,11 @@ def cover_chance(
     return jnp.exp(-cover.miss_per_depth * hidden * depth_through(jnp, eyes, targets, **volumes))
 
 
+def plant_chance(depth: Any, cover: Concealment, hidden: Any = 1.0) -> Any:
+    """The chance that one of our bots sees a target through `depth` of plants: the rule of `cover_chance`."""
+    return jnp.exp(-cover.miss_per_depth * hidden * depth)
+
+
 def clear_of(feet: Any, floors: Any, tick: Any, obscurants: Obscurants, eyes: Any = None) -> jax.Array:
     """A x A: the pairs (row sees column) that the obscurants let through at `tick`, for players standing at `feet`
     (A x 3, the floor height under each eye) on `floors` (A x 3, where each stands, which a fire on another storey
@@ -209,6 +218,10 @@ def clear_of(feet: Any, floors: Any, tick: Any, obscurants: Obscurants, eyes: An
     if obscurants.smoke is not None:
         clear = clear & ~(stock & smoke_hides(jnp, eyes, obscurants.smoke, tick))
     lit: Any = False
+    if viewers.veils is not None:
+        depth = foliage.depth_in(viewers.veils, eyes, eyes)
+        chance = chance * plant_chance(depth, viewers.cover, viewers.hidden)
+        clear = clear & ~(stock & foliage.hides_from_stock(viewers.veils, feet, eyes, eyes, depth))
     if obscurants.fire is not None:
         fire = obscurants.fire
         clear = clear & ~flames_block(jnp, eyes, fire.centres, fire.radius, fire.live)
@@ -347,6 +360,7 @@ __all__ = [
     "LOOK_SECONDS",
     "LOOK_SEED",
     "LOW_LIGHT_SEED",
+    "PLANT_SEED",
     "POINT_SEED",
     "Fire",
     "Flash",
@@ -363,6 +377,7 @@ __all__ = [
     "held_draws",
     "in_cone",
     "pair_sight",
+    "plant_chance",
     "region_table",
     "require_walls",
     "sees",

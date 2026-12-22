@@ -44,7 +44,7 @@ from mapgen.analyze.output import dumps
 from mapgen.atomic import write_bytes_atomic
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.memory import device_memory_stats, process_memory_bytes
-from mapgen.sim import level1handover, setuptiming, startup
+from mapgen.sim import foliage, level1handover, setuptiming, startup
 from mapgen.sim.breakage import attached
 from mapgen.sim.curriculum import LEVEL1
 from mapgen.sim.explosives import ExplosiveTables, build_tables
@@ -336,7 +336,17 @@ def training_sources(config: TrainConfig) -> dict[str, RegionSource]:
     # With the `jumping` switch of `level1:` the links that only a jump passes are open.
     jumps = config.level1.get("jumping") is True
     sources = shared_sources(Path(folder), config.region_maps or STOCK_MAPS, exported=exported, jumps=jumps)
-    return attached(sources, Path(folder), exported=exported)
+    return _planted(attached(sources, Path(folder), exported=exported), Path(folder), exported=exported)
+
+
+def _planted(sources: dict[str, RegionSource], folder: Path, *, exported: bool) -> dict[str, RegionSource]:
+    """`sources` of `folder`, with their plants and view brushes (`mapgen.sim.foliage`)."""
+    meshes = {name: source.mesh for name, source in sources.items()}
+    if exported:
+        foliage.attach_exported(meshes, folder)
+    else:
+        foliage.attach_compiled(meshes, {name: folder / name / f"{name}.bsp" for name in meshes}, folder)
+    return sources
 
 
 def training_regions(config: TrainConfig, seed: int) -> list[tuple[SimMap, RegionSource]]:

@@ -15,7 +15,7 @@ import numpy as np
 import numpy.typing as npt
 
 from mapgen.geometry.collision import CollisionMesh
-from mapgen.sim import breakage, hullfield, hullroutes, lowcover, roundfield, water
+from mapgen.sim import breakage, foliage, hullfield, hullroutes, lowcover, roundfield, water
 from mapgen.sim.curriculum import TERRAIN_KINDS
 from mapgen.sim.doors import DoorGates, all_gates, gates_of
 from mapgen.sim.micromaps import MicroMap
@@ -202,7 +202,8 @@ def region_hull_field(
     if mesh is None or bounds is None:
         return None
     assert source is not None
-    key: tuple[Any, ...] = (m.name, m.area_ids, source.digest, source.sim.doors, breakage.facts_key(mesh))
+    plants = foliage.key_of(mesh)
+    key: tuple[Any, ...] = (m.name, m.area_ids, source.digest, source.sim.doors, breakage.facts_key(mesh), plants)
     if low_cover:
         key += ("cover",)
     if key not in _FIELDS:
@@ -216,7 +217,8 @@ def region_hull_field(
             if low_cover:
                 triangles = lowcover.with_cover(triangles, lowcover.cover_boxes(m))
             cover = lowcover.cover_boxes(m) if low_cover else None
-            _FIELDS[key] = _field_with_doors(source.sim, mesh, triangles, box=box, span=span, cover=cover)
+            field = _field_with_doors(source.sim, mesh, triangles, box=box, span=span, cover=cover)
+        _FIELDS[key] = foliage.in_field(field, mesh, box)
     return _FIELDS[key]
 
 
@@ -236,7 +238,8 @@ def map_world(sim: SimMap, mesh: CollisionMesh) -> SimMap:
     span = (float(corners[:, 2].min()) - pad * 4, float(corners[:, 2].max()) + pad * 4)
     triangles = hullfield.mesh_triangles(mesh, materials=mesh.face_materials)
     field = _field_with_doors(sim, mesh, triangles, box=box, span=span)
-    return replace(breakage.with_objective_walls(sim, mesh), hull_field=field)
+    planted = foliage.in_field(field, mesh, box)
+    return replace(breakage.with_objective_walls(sim, mesh), hull_field=planted)
 
 
 # The words of a column of the shared sight field are a multiple of this (1024 units), so that the maps of two draws

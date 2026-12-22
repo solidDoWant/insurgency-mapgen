@@ -42,7 +42,7 @@ import numpy as np
 import optax
 from flax import serialization
 
-from mapgen.sim import breakage, fingerprint, level2exam, startup
+from mapgen.sim import breakage, fingerprint, foliage, level2exam, startup
 from mapgen.sim.curriculum import ExamRule, StageDeclaration, StageMetric
 from mapgen.sim.examcache import ScriptedReference
 from mapgen.sim.inferbench import LEVEL_RATES, TICK_RATE
@@ -211,7 +211,7 @@ def _load(maps: tuple[str, ...], exported: Path | None = None, *, jumping: bool 
     `mapgen sim export-regions` wrote, from its maps of these names. With `jumping` their jump links are open."""
     from mapgen.sim.jumplinks import with_jump_links  # noqa: PLC0415 - heavy import, only a level-2 run needs it
     from mapgen.sim.level0tables import map_world  # noqa: PLC0415 - heavy import, only a level-2 run needs it
-    from mapgen.sim.map import sim_cache_dir  # noqa: PLC0415
+    from mapgen.sim.map import models_folder, sim_cache_dir  # noqa: PLC0415
     from mapgen.sim.regions import load_exported_maps, with_checked_links  # noqa: PLC0415
     from mapgen.sim.screen import load_sim_map  # noqa: PLC0415
 
@@ -223,11 +223,15 @@ def _load(maps: tuple[str, ...], exported: Path | None = None, *, jumping: bool 
         read = {name: (linked[name], mesh) for name, (_, mesh) in read.items()}
         facts = {Path(p).stem: breakage.facts_of_bsp(Path(p)) for p in maps}
         read = {name: (sim, breakage.with_facts(sim, mesh, facts[name])) for name, (sim, mesh) in read.items()}
+        bsps = {Path(p).stem: Path(p) for p in maps}
+        for name, (_, mesh) in read.items():
+            foliage.attach_compiled({name: mesh}, bsps, models_folder(bsps[name]))
     else:
         read = load_exported_maps(exported, maps)
         read = {
             name: (sim, breakage.with_exported_facts(sim, mesh, exported, name)) for name, (sim, mesh) in read.items()
         }
+        foliage.attach_exported({name: mesh for name, (_, mesh) in read.items()}, exported)
     worlds: dict[str, SimMap] = {}
     for name, (sim, mesh) in read.items():
         if jumping:

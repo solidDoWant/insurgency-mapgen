@@ -1,0 +1,130 @@
+"""Plants and view brushes: the game's own bots lose a target behind a plant from 250 units on, behind a view brush
+at every range, and our bots see into a plant by its depth."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from mapgen.geometry.collision import BrushPlanes
+from mapgen.geometry.phy import ConvexPiece
+from mapgen.sim import foliage
+from mapgen.sim import sight as sightrule
+from mapgen.sim.hullfield import PAD, HullField
+from mapgen.sim.jaxbatch import JaxBatch
+from mapgen.sim.settings import Concealment
+from tests.sim.test_hull_clip import _box_mesh
+from tests.sim.test_one_sight import AREAS, FLOOR, SPACING, TARGET_X, _batch, _field, _seen, _strip
+
+BUSH = (TARGET_X - 110.0, -40.0, 0.0, TARGET_X - 60.0, 40.0, 120.0)
+BOX = (-100.0 - PAD, -100.0 - PAD, AREAS * SPACING + PAD, 100.0 + PAD)
+NEAR, FAR = TARGET_X - 200.0, TARGET_X - 300.0
+
+
+def _plant() -> np.ndarray:
+    """The balls of a plant that fills the box `BUSH`."""
+    solid = _box_mesh([BUSH])
+    return foliage.fitted_balls(foliage.shape_of([ConvexPiece(solid.vertices, solid.faces)]))
+
+
+def test_a_wide_flat_plant_is_a_row_of_balls_and_a_round_one_is_one_ball() -> None:
+    def balls(box: tuple[float, ...]) -> np.ndarray:
+        solid = _box_mesh([box])
+        return foliage.fitted_balls(foliage.shape_of([ConvexPiece(solid.vertices, solid.faces)]))
+
+    assert len(balls((0.0, 0.0, 0.0, 100.0, 100.0, 80.0))) == 1
+    flat = balls((0.0, 0.0, 0.0, 100.0, 480.0, 120.0))
+    assert len(flat) == 4
+    assert flat[:, 1].min() - flat[:, 3].max() < 60.0  # a line near its end meets a ball
+
+
+def _view_brush() -> BrushPlanes:
+    normals = np.concatenate([np.eye(3), -np.eye(3)])
+    dists = np.array([*BUSH[3:], *(-c for c in BUSH[:3])])
+    return BrushPlanes(normals, dists, np.zeros(6, np.bool_))
+
+
+def _planted_field(found: foliage.Foliage) -> HullField:
+    mesh = _box_mesh([FLOOR])
+    foliage.attach(mesh, found)
+    return foliage.in_field(_field([]), mesh, BOX)
+
+
+def _veils(field: HullField) -> foliage.Veils | None:
+    assert field.sight is not None
+    veils: foliage.Veils | None = field.sight.veils
+    return veils
+
+
+def _world(found: foliage.Foliage, *, stock: bool) -> JaxBatch:
+    batch = _batch(_strip(), _planted_field(found))
+    batch._stock_viewers = jnp.full(len(batch.agents), stock)
+    return batch
+
+
+def test_a_plant_hides_a_player_from_a_stock_bot_at_300_units_and_not_at_200() -> None:
+    batch = _world(foliage.foliage_of(_plant()), stock=True)
+    assert _seen(batch, viewer_x=NEAR)
+    assert not _seen(batch, viewer_x=FAR)
+    assert _seen(_world(foliage.foliage_of(), stock=True), viewer_x=FAR)
+
+
+def test_a_view_brush_hides_a_player_from_a_stock_bot_at_every_range_and_from_nobody_else() -> None:
+    found = foliage.foliage_of(brushes=[_view_brush()])
+    batch = _world(found, stock=True)
+    assert not _seen(batch, viewer_x=NEAR)
+    assert not _seen(batch, viewer_x=FAR)
+    ours = _world(found, stock=False)
+    assert _seen(ours, viewer_x=NEAR)
+    assert _seen(ours, viewer_x=FAR)
+
+
+@pytest.mark.parametrize("viewer_x", [NEAR, FAR])
+def test_our_bots_see_into_a_plant_by_its_depth_at_every_range(viewer_x: float) -> None:
+    veils = foliage.veils_of(_planted_field(foliage.foliage_of(_plant())))
+    assert veils is not None
+    feet = jnp.array([[viewer_x, 0.0, 0.0], [TARGET_X, 0.0, 0.0]])
+    eyes = feet + jnp.array([0.0, 0.0, 64.0])
+    depth = float(foliage.depth_in(veils, eyes, eyes)[0, 1])
+    assert 25.0 < depth < 100.0  # the box is 50 units deep, its ball is deeper in the middle
+    cover = Concealment(miss_per_depth=0.02)
+
+    def look(key: jax.Array) -> jax.Array:
+        obscurants = sightrule.Obscurants(viewers=sightrule.Viewers(key=key, cover=cover, veils=veils))
+        return sightrule.clear_of(feet, feet, 1, obscurants, eyes)[0, 1]
+
+    seen = float(jax.vmap(look)(jax.random.split(jax.random.PRNGKey(0), 4000)).mean())
+    assert seen == pytest.approx(math.exp(-0.02 * depth), abs=0.03)
+
+
+def test_the_file_beside_an_export_brings_back_the_plants_and_refuses_another_map(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    found = foliage.foliage_of(_plant(), [_view_brush()])
+    foliage.write_foliage(found, "a" * 64, tmp_path / f"m{foliage.SUFFIX}")
+    (tmp_path / "m.simmap.simsrc.json").write_text(json.dumps({"bsp_sha256": "a" * 64}))
+    mesh, bare = _box_mesh([FLOOR]), _box_mesh([FLOOR])
+    with caplog.at_level(logging.WARNING):
+        foliage.attach_exported({"m": mesh, "without": bare}, tmp_path)
+    assert [r.getMessage().count("without") for r in caplog.records] == [1]
+    read = _veils(foliage.in_field(_field([]), mesh, BOX))
+    assert read is not None
+    np.testing.assert_allclose(read.balls[: len(found.balls)], found.balls, atol=1e-2)
+    np.testing.assert_allclose(read.dists[0, :6], found.dists[0])
+    assert _veils(foliage.in_field(_field([]), bare, BOX)) is None
+    with pytest.raises(foliage.FoliageError):
+        foliage.load_foliage(tmp_path / f"m{foliage.SUFFIX}", "b" * 64)
+
+
+@pytest.mark.corpus
+def test_heights_holds_the_plants_and_view_brushes_that_were_counted(corpus_dir: Path) -> None:
+    found, missing = foliage.read_foliage(corpus_dir / "heights_coop" / "heights_coop.bsp", corpus_dir)
+    assert len(found.balls) + sum(missing.values()) == 152
+    assert len(found.dists) == 19

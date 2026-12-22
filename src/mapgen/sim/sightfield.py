@@ -68,13 +68,15 @@ class SightField:
     """`solid` (nx x ny x words, 32-bit): bit b of word w is the box number 32 w + b from the bottom.
     `origin` (4): the x and y of the middle of cell (0, 0), the height of the bottom, and the side of a cell. `glass`
     and `grate` hold the boxes of the glass and of the fences and grates in the same form, which `solid` leaves out:
-    None when there is none. `fixed_glass` holds the part of the glass that never breaks (`mapgen.sim.breakage`)."""
+    None when there is none. `fixed_glass` holds the part of the glass that never breaks (`mapgen.sim.breakage`).
+    `veils` holds the plants and view brushes (`mapgen.sim.foliage.Veils`), or None."""
 
     solid: npt.NDArray[np.uint32]
     origin: npt.NDArray[np.float32]
     glass: npt.NDArray[np.uint32] | None = None
     grate: npt.NDArray[np.uint32] | None = None
     fixed_glass: npt.NDArray[np.uint32] | None = None
+    veils: Any = None
 
 
 def build_sight_field(

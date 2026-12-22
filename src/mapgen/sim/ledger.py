@@ -65,6 +65,7 @@ CARRIED_BY: Final[dict[str, str]] = {
     "mapgen.geometry.collision": "mapgen.sim.hullfield",
     "mapgen.sim.hullfield.mesh_triangles": "mapgen.sim.hullfield",
     "mapgen.sim.doors": "mapgen.sim.features",
+    "mapgen.sim.foliage": "mapgen.sim.jaxbatch.JaxBatch",
 }
 
 # A rule whose code a level imports but can never play, with the reason. `used_by` then leaves the level out.
