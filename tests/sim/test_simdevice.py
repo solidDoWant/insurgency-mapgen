@@ -4,11 +4,13 @@ from contextlib import contextmanager
 from typing import Any
 
 import jax
+import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from mapgen.sim.level1env import Level1Env
 from mapgen.sim.level2env import Level2Env
-from mapgen.sim.simdevice import DEVICE_ENV, device_choice, on_sim_device
+from mapgen.sim.simdevice import DEVICE_ENV, KEPT_BYTES, device_choice, on_sim_device, to_device
 
 
 @pytest.fixture
@@ -79,3 +81,24 @@ def test_level_envs_are_wrapped(env: type, monkeypatch: pytest.MonkeyPatch, ente
     # `step` is the call that dominates a team exam; it must enter the CPU device context.
     assert env.step.__wrapped__ is not None  # ty: ignore[missing-attribute]
     assert env.__init__.__wrapped__ is not None  # ty: ignore[missing-attribute]
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int32, np.int64, np.bool_])
+def test_an_array_put_on_the_device_is_the_one_jax_makes_and_later_writes_do_not_reach_it(dtype: Any) -> None:
+    host = np.array([[0, 1, 0], [1, 1, 0]], dtype)
+    plain, kept = jnp.asarray(host), to_device(host)
+    assert (kept.dtype, kept.shape, kept.weak_type) == (plain.dtype, plain.shape, plain.weak_type)
+    np.testing.assert_array_equal(kept, plain)
+    host[0, 0] = 1
+    np.testing.assert_array_equal(kept, plain)
+    np.testing.assert_array_equal(to_device(host), host)
+
+
+def test_small_arrays_of_the_same_content_share_one_device_array() -> None:
+    zeros = np.zeros((2, 3), np.float32)
+    assert to_device(zeros) is to_device(zeros.copy())
+    # The same bytes in another shape or type are another array.
+    assert to_device(zeros.reshape(3, 2)).shape == (3, 2)
+    assert to_device(np.zeros((2, 3), np.int32)).dtype == jnp.int32
+    large = np.zeros(KEPT_BYTES, np.float32)
+    assert to_device(large) is not to_device(large)

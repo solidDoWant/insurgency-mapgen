@@ -33,6 +33,8 @@ match a new sighting of the same item; it never reaches the observation.
 
 from __future__ import annotations
 
+import itertools
+import math
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -86,10 +88,10 @@ LAYOUT: Final = {
 }
 
 
-@dataclass
+@dataclass(eq=False)
 class _Slot:
     item: int  # the world item index: the host's handle, never observed
-    position: np.ndarray[Any, Any]
+    position: tuple[float, ...]
     seen_at: float
     kind: int  # `jaxdrops.FIREARM` or `jaxdrops.GRENADE`
     gun: int
@@ -98,6 +100,24 @@ class _Slot:
     count: int
     gen: int  # new each time the slot is made or its belief starts again; part of the handle
     not_found: bool = False
+
+
+class _Near:
+    """The order of one bot's slots, as seen from `here`: newest sighting first, then nearest, then the world index so
+    a tie has one order. The distances are kept, because every item in sight is seen again at every tick."""
+
+    def __init__(self, here: np.ndarray[Any, Any]) -> None:
+        self._here = here.tolist()
+        self._gaps: dict[tuple[float, ...], float] = {}
+
+    def rank(self, seen_at: float, position: tuple[float, ...], item: int) -> tuple[float, float, int]:
+        gap = self._gaps.get(position)
+        if gap is None:
+            gap = self._gaps[position] = math.dist(position, self._here)
+        return (-seen_at, gap, item)
+
+    def key(self, slot: _Slot) -> tuple[float, float, int]:
+        return self.rank(slot.seen_at, slot.position, slot.item)
 
 
 @dataclass
@@ -148,43 +168,50 @@ class KnownItems:
     def _find(self, r: int, i: int, item: int) -> _Slot | None:
         return next((s for s in self.slots[r][i] if s.item == item), None)
 
-    def _order(self, r: int, i: int, here: np.ndarray[Any, Any]) -> None:
-        """Newest sighting first, then nearest, then the world index so a tie has one order."""
-        self.slots[r][i].sort(key=lambda s: (-s.seen_at, float(np.linalg.norm(s.position - here)), s.item))
-
-    def _keep(self, r: int, i: int, slot: _Slot, here: np.ndarray[Any, Any]) -> None:
-        self.slots[r][i].append(slot)
-        self._order(r, i, here)
-        del self.slots[r][i][SLOTS:]
+    def _keep(self, r: int, i: int, slot: _Slot, near: _Near) -> None:
+        """Add `slot`; when the bot then holds too many, its last one in the order of `near` goes."""
+        mine = self.slots[r][i]
+        mine.append(slot)
+        if len(mine) > SLOTS:
+            mine.remove(max(mine, key=near.key))
 
     def see_items(self, items: Any, visible: np.ndarray[Any, Any], positions: np.ndarray[Any, Any], now: float) -> None:
         """Each bot sees the items marked in `visible` (R x L x capacity, the sight test from its eye) of the world
         `items` (`jaxdrops.ItemTables` with R x capacity rows); `positions` is R x L x 3. A seen item updates its
         slot (position, kind, class and grenade kind; fill and count stay what the bot believed) and clears the
         `not found` mark, or makes a slot. Items not seen change nothing."""
-        kind = np.asarray(items.kind)
-        pos = np.asarray(items.pos, np.float64)
-        gun = np.asarray(items.gun)
-        grenade = np.asarray(items.grenade_kind)
-        hits = np.argwhere(np.asarray(visible, bool) & (kind[:, None, :] != FREE)).tolist()
-        for r, i, n in hits:
-            k = int(kind[r, n])
-            g = int(gun[r, n]) if k == FIREARM else 0
-            nade = self._grenade_kind(int(grenade[r, n])) if k == GRENADE else -1
-            slot = self._find(r, i, n)
-            if slot is None:
+        kinds, guns, grenades = (np.asarray(x).tolist() for x in (items.kind, items.gun, items.grenade_kind))
+        spots = [[tuple(spot) for spot in row] for row in np.asarray(items.pos, np.float64).tolist()]
+        hits = np.argwhere(np.asarray(visible, bool) & (np.asarray(items.kind)[:, None, :] != FREE)).tolist()
+        for (r, i), group in itertools.groupby(hits, key=lambda hit: (hit[0], hit[1])):
+            near = _Near(np.asarray(positions[r, i], np.float64))
+            last: tuple[float, float, int] | None = None  # the rank of the full list's last slot, None when not known
+            mine = self.slots[r][i]
+            for _, _, n in group:
+                where = spots[r][n]
+                # Looked up each time: an item seen earlier in this loop can have pushed the slot out.
+                slot = self._find(r, i, n)
+                if slot is None and len(mine) == SLOTS:
+                    last = last or max(map(near.key, mine))
+                    if last < near.rank(now, where, n):
+                        self._new_gen()  # it would go again at once: only its generation is used up
+                        continue
+                last = None
+                k = kinds[r][n]
+                g = guns[r][n] if k == FIREARM else 0
+                nade = self._grenade_kind(grenades[r][n]) if k == GRENADE else -1
                 fill = self.fill_prior if k == FIREARM else 0.0
-                fresh = _Slot(n, pos[r, n].copy(), now, k, g, fill, nade, 1, self._new_gen())
-                self._keep(r, i, fresh, np.asarray(positions[r, i], np.float64))
-                continue
-            moved = float(np.linalg.norm(pos[r, n] - slot.position)) > REUSE_DISTANCE
-            if slot.kind != k or slot.gun != g or moved:
-                # The index holds another item than the one remembered: the belief starts again.
-                slot.fill, slot.count = (self.fill_prior if k == FIREARM else 0.0), 1
-                slot.gen = self._new_gen()
-            slot.position, slot.seen_at, slot.kind, slot.gun, slot.grenade_kind = pos[r, n].copy(), now, k, g, nade
-            slot.not_found = False
-            self._order(r, i, np.asarray(positions[r, i], np.float64))
+                if slot is None:
+                    self._keep(r, i, _Slot(n, where, now, k, g, fill, nade, 1, self._new_gen()), near)
+                    continue
+                moved = where != slot.position and math.dist(where, slot.position) > REUSE_DISTANCE
+                if slot.kind != k or slot.gun != g or moved:
+                    # The index holds another item than the one remembered: the belief starts again.
+                    slot.fill, slot.count = fill, 1
+                    slot.gen = self._new_gen()
+                slot.position, slot.seen_at, slot.kind, slot.gun, slot.grenade_kind = where, now, k, g, nade
+                slot.not_found = False
+            mine.sort(key=near.key)
 
     def see_drop(
         self,
@@ -204,6 +231,7 @@ class KnownItems:
         and knows the fill and count exactly; else the fill is the prior less `rounds_seen_fired` (the rounds it saw
         the owner fire since its last seen reload) over the gun's magazine, and the count is 1."""
         kind = np.asarray(items.kind)[r]
+        near = _Near(np.asarray(here, np.float64))
         for n in dropped:
             k = int(kind[n])
             if k == FREE:
@@ -223,8 +251,9 @@ class KnownItems:
             old = self._find(r, i, n)
             if old is not None:
                 self.slots[r][i].remove(old)
-            slot = _Slot(n, np.asarray(where, np.float64).copy(), now, k, g, fill, nade, count, self._new_gen())
-            self._keep(r, i, slot, np.asarray(here, np.float64))
+            spot = tuple(np.asarray(where, np.float64).tolist())
+            self._keep(r, i, _Slot(n, spot, now, k, g, fill, nade, count, self._new_gen()), near)
+        self.slots[r][i].sort(key=near.key)
 
     def ordered_item(self, r: int, i: int, slot: int) -> tuple[int, int] | None:
         """The handle `(item, gen)` of the item in observation slot `slot` of bot `i` in round `r` as the last
@@ -286,10 +315,13 @@ class KnownItems:
         sight = np.zeros((rounds, learners, SLOTS), bool) if in_sight is None else np.asarray(in_sight, bool)
         for r, row in enumerate(self.slots):
             for i, mine in enumerate(row):
+                if not mine:
+                    continue
                 here = np.asarray(positions[r, i], np.float64)
+                spots = np.array([slot.position for slot in mine])
+                out["item_position"][r, i, : len(mine)] = (spots - here) / POSITION_SCALE
                 for s, slot in enumerate(mine):
                     out["item_known"][r, i, s] = 1.0
-                    out["item_position"][r, i, s] = (slot.position - here) / POSITION_SCALE
                     out["item_seen_ago"][r, i, s] = max(now - slot.seen_at, 0.0)
                     out["item_in_sight"][r, i, s] = float(sight[r, i, s])
                     out["item_not_found"][r, i, s] = float(slot.not_found)
