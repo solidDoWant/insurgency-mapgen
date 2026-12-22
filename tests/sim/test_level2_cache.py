@@ -50,11 +50,11 @@ def _tables() -> explosives.ExplosiveTables:
     return explosives.build_tables(_sim(), NO_MESH)
 
 
-def _env(*, guarded: bool = False, seconds: float | None = None) -> Level2Env:
+def _env(*, guarded: bool = False, seconds: float | None = None, rounds: int = 1) -> Level2Env:
     knobs = {**KNOB_RANGES, "report_delay": (0.0, 0.0), "report_drop": (0.0, 0.0), "latency": (0.0, 0.0)}
     knobs["replan_interval"] = (1.0, 1.0)
     config = Level2Config(
-        stage=CACHE_STAGE, attackers=PLAYERS, defenders=1, rounds=1, knob_ranges=knobs, time_limit=seconds
+        stage=CACHE_STAGE, attackers=PLAYERS, defenders=1, rounds=rounds, knob_ranges=knobs, time_limit=seconds
     )
     env = Level2Env(_sim(), config, 4, explosive_tables=_tables())
     if not guarded:
@@ -72,7 +72,8 @@ def _throw(env: Level2Env, kind: int, throwers: int) -> None:
         utility=jnp.asarray(np.where(here, kind + 1, orders.utility), jnp.int32),
         utility_area=jnp.asarray(np.where(here, CACHE, -1), jnp.int32),
     )
-    env.set_orders(Orders(*(None if v is None else v[None] for v in orders)))
+    rounds = len(env.batch.state["alive"])
+    env.set_orders(Orders(*(None if v is None else jnp.broadcast_to(v, (rounds, *v.shape)) for v in orders)))
 
 
 def _health(env: Level2Env) -> float:
@@ -105,15 +106,18 @@ def test_ordered_frags_take_the_health_of_the_cache_and_the_second_one_destroys_
 
 
 def test_one_ordered_launcher_round_at_the_cache_destroys_it() -> None:
-    # One bot fires its only round in each try, so no second hit helps; a round may miss.
-    won = 0
-    for _ in range(3):
-        env = _env()
-        without_resupply(env)
-        _throw(env, LAUNCHER, 1)
-        _play(env, 8.0)
-        won += _won(env)
-    assert won
+    # One bot fires its only round in each game, so no second hit helps; a round may fly past.
+    env = _env(rounds=32)
+    without_resupply(env)
+    _throw(env, LAUNCHER, 1)
+    for _ in range(80):
+        env.tick()
+    assert not np.asarray(env.batch.state["explosive_count"])[:, 0, LAUNCHER].any()
+    rules = env.batch.hook_state[env.batch.hooks.index(env.rules)]
+    # Measured: 32 of 64 rounds hit the cache itself, and most others go off near enough to take a part of its health.
+    won = np.asarray(rules["outcome"]) == 1
+    assert won.mean() >= 0.25
+    assert (np.asarray(rules["cache_health"])[~won] < CACHE_HEALTH).mean() >= 0.5
 
 
 def test_a_bot_of_the_cache_stage_throws_its_flash_with_fuse_timing_on() -> None:
