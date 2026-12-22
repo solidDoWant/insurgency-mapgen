@@ -4050,7 +4050,8 @@ class JaxEngagement:
         has = ready.any(axis=1) & free
         pulls = core.get("own_trigger", jnp.zeros_like(has))
         has = jnp.where(pulls, core["alive"] & free, has)
-        if self._has_mates and "motor_driven" in core:
+        if self._bullets is not None and self._has_mates and "motor_driven" in core:
+            # Without the bullet damage a shot reaches no one but its target, and its hit rate is a fitted one.
             has = has & ~self._mate_in_line(batch, core, own, nearest, lines)
         off = self._off_line(core, nearest)
         walls = batch.shot_walls(core, lines, jnp.where(has[:, None], off, jnp.inf))
