@@ -799,7 +799,7 @@ rows:
     value: "all 10 shots at each of the four measured doors hit the target behind it. Behind a closed brush door 8 units thick (`func_door_rotating`) a round of the m4a1 keeps 0.107 of its damage, and nothing of the m9 comes through; the wall rule gives 0.10 and 0. Every level charges a closed door by the material and thickness of its faces, like a wall (`w37.penetration`). A door that stands open is still charged there, because the field of a bullet is made once for a round; the sight line to a target behind it is shut too."
     implemented_at: [mapgen.sim.roundfield.round_field]
     engine_check: "tests/sim/test_roundfield.py::test_a_pane_or_a_door_leaves_a_round_what_the_game_measured"
-    parity_case: unguarded
+    parity_case: shot_damage_through_door
     used_by: [level0, level1, level2]
     owner: "#4314, #4058"
   - id: collision.breakable
@@ -1537,7 +1537,7 @@ rows:
     value: "the damage factor of `friendly_fire.damage_factor`: 0.25, and 0 when either player stands in the spawn area of its team. It multiplies the damage before the cap and the rounding. The teammate takes penetration power from the round as an enemy does. A round passes a teammate whose hull overlaps the shooter's: in the game two players never overlap, but bots without a motor stand on one point. Level 0 has no teammate."
     implemented_at: [mapgen.sim.jaxresupply.friendly_factor]
     engine_check: "tests/sim/test_trigger_and_hits.py::test_a_teammate_loses_the_share_of_a_bullet_that_the_game_measured"
-    parity_case: unguarded
+    parity_case: friendly_round
     used_by: [level1, level2]
     owner: "#4255"
   - id: bullet.leaves_at_the_trigger
@@ -1564,7 +1564,7 @@ rows:
     value: "rounds of one tick have no order. When more than one player hit the dead player in that tick, one of them gets the kill at random. So a death is never counted twice. A kill of a teammate is no kill of an enemy, and it has its own count."
     implemented_at: [mapgen.sim.jaxbatch.JaxEngagement]
     engine_check: none
-    parity_case: unguarded
+    parity_case: kill_credit
     used_by: [level1, level2]
     owner: "#4299"
   - id: friendly_fire.damage_factor
