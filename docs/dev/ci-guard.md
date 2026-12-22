@@ -99,6 +99,16 @@ The `ci` task of a master push run has the same limit as the run: `.tekton/push.
 
 Each stage prints one line when it finishes, from `scripts/ci/stage-memory.sh`: `::: stage-table: <name> wall <s> s, cpu <s> s, peak <MiB> MiB, queued <s> s`. The wall time includes `queued`, the seconds the stage waited at the memory gate for the other stages of its pod to finish, so subtract it before you call a stage slow. A run that a timeout stops still shows these lines in the logs of the stages that finished. The shared stage runner sets `STAGE_TABLE_FILE` to `/workspace/source/ci/out/<stage>.table` for each stage (after `ci.yaml`'s env, so this repository cannot change it), and the script appends the line there when the stage ends. The runner stops the stages shortly before the run's time limit, so a run near its limit still reports. Read a run's table in three places: the summary of the check run `stage: <name>`, the log of the `report` task, and the `output` result of the `ci` TaskRun. They survive the pod. If `STAGE_TABLE_FILE` is set, the script also appends each line to that file.
 
+## Ending a red run
+
+One master run runs at a time, so a red run that goes on for an hour also holds back the run of the newest commit, and the guard acts only when a run has ended. After a stage fails, and then every 2 minutes, the shared stage runner asks `scripts/ci/run-red.py` (`stop-check` in `ci.yaml`) whether to end the run. It ends when all of this holds:
+
+- A newer commit is `master`'s head.
+- `unit`, `solve` or a `sim` stage failed, and names a test that did not fail when that stage last ran on `master`. `lint`, `docs`, `scripts` and `perf` never end a run, and neither does a stage that a time limit or a kill stopped.
+- The two runs before it did not both end early. So of three runs in a row, at least one goes to its end and tests every stage.
+
+The failed stages keep their reports, so the guard finds the failing tests and the culprit as usual, only sooner. The stages that had not ended are reported as `skipped`, with the reason `stopped: a new test failure and <sha12> waits`. The guard takes a skipped stage as not tested. What is lost: the other failures of that commit show in a later run, on a newer commit.
+
 ## Cancelling superseded runs
 
 Merges arrive faster than a master run ends, so old runs can pile up in Pending behind the CI pod's anti-affinity (one master run at a time). A CronJob in the cluster (infra-mk3) cancels the Pending runs that a newer master push run supersedes, and keeps the newest. The scheduler does not cancel runs: Pipelines-as-Code refuses `/cancel` on a commit that is not the branch head, so a comment cannot cancel a superseded run. A superseded run whose pod starts skips every stage, so a cancel loses no test result. `.tekton/push.yaml` does not use `cancel-in-progress`, because that would cancel every started run and master would never finish one. The guard counts a cancelled run as finished and judges the next finished run.

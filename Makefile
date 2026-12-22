@@ -324,6 +324,7 @@ SCRIPT_TESTS += scripts/ci/image-superseded_test.py
 SCRIPT_TESTS += scripts/ci/master-lane_test.py
 SCRIPT_TESTS += scripts/ci/memory-gate_test.py
 SCRIPT_TESTS += scripts/ci/prepare_test.py
+SCRIPT_TESTS += scripts/ci/run-red_test.py
 SCRIPT_TESTS += scripts/ci/run-superseded_test.py
 SCRIPT_TESTS += scripts/ci/stage-memory_test.py
 SCRIPT_TESTS += scripts/ci/test-guard_test.py
