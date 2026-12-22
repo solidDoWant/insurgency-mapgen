@@ -213,6 +213,33 @@ SETTING_NAMES: Final = (
 COMMANDER_STEP: Final = 1.0
 # The checkpoint rules' round outcome when the defenders retake the objective.
 _RETAKEN: Final = 2
+# What `Level2Env.tick` reads of the core state and of the explosives' state after every step.
+CORE_READ: Final = (
+    "alive",
+    "area_index",
+    "counterattack",
+    "kit_row",
+    "night_vision_gear",
+    "positions",
+    "respawns",
+    "resupplied",
+    "round_over",
+    "seen_enemy",
+    "sight",
+    "stage",
+    "stages_done",
+)
+EXPLOSIVES_READ: Final = (
+    "blast_tick",
+    "command_kind",
+    "command_state",
+    "command_target",
+    "command_tick",
+    "count",
+    "drop_area",
+    "drop_tick",
+    "local",
+)
 Side = Literal["attack", "defend"]
 SIDES: Final[tuple[Side, ...]] = ("attack", "defend")
 # The most groups a commander forms; the per-group credit has this many columns.
@@ -1205,14 +1232,26 @@ class Level2Env:
         self._engage = self.batch.hooks.index(next(h for h in self.batch.hooks if isinstance(h, JaxEngagement)))
         self._kills_seen = np.zeros((config.rounds, len(agents)), np.int64)
         self._zones = self.rules.zones()
+        self._read_each_tick()
         self._before = self._where_now()
         self._note_stage()
         self._snapshot()
 
+    def _read_each_tick(self) -> None:
+        """Name what `tick` reads of the batch, so that it comes to the host in one transfer."""
+        goals = [self._order_names.index(name) for name in ("goal_kind", "area")]
+        hooks: dict[int, tuple[str, ...]] = {
+            0: tuple(f"state.{side.team}.{k}" for side in self._sides.values() if side.commanded for k in goals),
+            self._engage: ("kills", *(("gun_list_kit",) if self.kits is not None else ())),
+            self.batch.hooks.index(self.rules): ("outcome",),
+        }
+        hooks |= {i: EXPLOSIVES_READ for i, h in enumerate(self.batch.hooks) if isinstance(h, JaxExplosives)}
+        self.batch.read_each_tick(CORE_READ, hooks)
+
     def _where_now(self) -> tuple[np.ndarray[Any, Any], np.ndarray[Any, Any]]:
         """The area index of every agent and the active stage, per round."""
         state = self.batch.state
-        return np.asarray(state["area_index"]).copy(), np.asarray(state["stage"]).copy()
+        return peek(state, "area_index").copy(), peek(state, "stage").copy()
 
     def _snapshot(self) -> None:
         """Remember what the commanded sides' reports say now, for `report_delay`."""
@@ -1221,18 +1260,18 @@ class Level2Env:
         for side in self._sides.values():
             if not side.commanded:
                 continue
-            alive = np.asarray(state["alive"])[:, side.players]
-            sees = np.asarray(state["seen_enemy"])[:, side.players] >= 0
+            alive = peek(state, "alive")[:, side.players]
+            sees = peek(state, "seen_enemy")[:, side.players] >= 0
             area = batch_area[:, side.players].astype(np.int32)
-            position = np.asarray(state["positions"])[:, side.players]
+            position = peek(state, "positions")[:, side.players]
             self._update_known(side)
             status = (self._goal_status(side), self._utility_status(side), self._thrown(side))
             report: Report = (alive.copy(), sees.copy(), area.copy(), position.copy(), *status)
             side.snapshots.append((self.time, report))
             if side.sightings is not None:
                 foes = np.flatnonzero(self.batch.team != side.team)
-                sight = np.asarray(state["sight"])[:, side.players][:, :, foes]
-                where = np.asarray(state["positions"])[:, foes]
+                sight = peek(state, "sight")[:, side.players][:, :, foes]
+                where = peek(state, "positions")[:, foes]
                 side.sightings.record(self.time, sight, where, self.episode.knobs.report_drop)
                 side.sightings.prune(self.time, self.episode.knobs.report_delay, side.decided_at)
             # Nothing older than the longest delay a report can have is read again.
@@ -1273,18 +1312,18 @@ class Level2Env:
             [ENGAGEMENT_CLASSES.index(c) if (c := engagement_class(w)) else -1 for w in names]
         )
         self._kit_armour = None if self.kits is None else kit_table.armour_classes(self.kits)
-        self._kit_respawns = np.asarray(self.batch.state["respawns"]).copy()
+        self._kit_respawns = peek(self.batch.state, "respawns").copy()
 
     def _send_kit_reports(self) -> None:
         """Queue the `kit` report events of this tick: each spawn, each resupply and each pickup that changed a kit."""
         state = self.batch.state
-        respawns = np.asarray(state["respawns"])
+        respawns = peek(state, "respawns")
         spawned = respawns > self._kit_respawns
         self._kit_respawns = respawns.copy()
-        resupplied = np.asarray(state.get("resupplied", np.zeros_like(spawned)), bool)
+        resupplied = peek(state, "resupplied") if "resupplied" in state else np.zeros_like(spawned)
         rounds = self.config.rounds
         if self._throws:
-            counts = np.asarray(self._explosive_state()["count"])
+            counts = peek(self._explosive_state(), "count")
         else:
             counts = np.zeros((rounds, len(self.weapons), len(KINDS)), np.int32)
         guns, armour = self._kit_classes()
@@ -1296,7 +1335,7 @@ class Level2Env:
             if side.kit_reports is None:
                 continue
             p = side.players
-            goggles = np.asarray(state["night_vision_gear"])[:, p]
+            goggles = peek(state, "night_vision_gear")[:, p]
             stats = kit_stats(counts[:, p], guns[..., p], armour[..., p], goggles)
             side.kit_reports.send(self.time, stats, spawned[:, p], resupplied[:, p], self.episode.knobs.report_drop)
 
@@ -1357,7 +1396,7 @@ class Level2Env:
         if self.batch.sight is None:
             return
         seen = np.asarray(self.batch.sight)[:, side.players] & (self.batch.team != side.team)[None, None, :]
-        alive = np.asarray(self.batch.state["alive"])[:, None, :]
+        alive = peek(self.batch.state, "alive")[:, None, :]
         areas = np.broadcast_to(self.batch.area_ids[:, None, :], seen.shape).astype(np.int32)
         known = np.where(seen, areas, side.status["known_area"])
         side.status["known_area"] = np.where(seen & ~alive, -1, known).astype(np.int32)
@@ -1367,8 +1406,8 @@ class Level2Env:
         done in X, take in X when the bot knows of no living enemy in X (`_update_known`), leave out of X; hold is
         never done; blocked (no nav path to X when the order came) stays until another order."""
         own = self.batch.hook_state[0]
-        kind = np.asarray(own[f"state.{side.team}.{self._order_names.index('goal_kind')}"])
-        goal = np.asarray(own[f"state.{side.team}.{self._order_names.index('area')}"])
+        kind = peek(own, f"state.{side.team}.{self._order_names.index('goal_kind')}")
+        goal = peek(own, f"state.{side.team}.{self._order_names.index('area')}")
         here = self.batch.area_ids[:, side.players]
         in_x = here == goal
         known = side.status["known_area"]
@@ -1412,12 +1451,12 @@ class Level2Env:
         st = side.status
         if self._throws:
             own = self._explosive_state()
-            slots = np.asarray(own["command_state"]).shape[1] - len(self.batch.team) + side.players
-            state = np.asarray(own["command_state"])[:, slots]
-            kind = np.asarray(own["command_kind"])[:, slots]
+            slots = peek(own, "command_state").shape[1] - len(self.batch.team) + side.players
+            state = peek(own, "command_state")[:, slots]
+            kind = peek(own, "command_kind")[:, slots]
             left = (state == PENDING) | (state == GONE_OFF)
             since = np.maximum(st["utility_since"], st["full_since"])
-            now = left & (np.asarray(own["command_tick"])[:, slots] >= since) & (kind == st["utility_kind"] - 1)
+            now = left & (peek(own, "command_tick")[:, slots] >= since) & (kind == st["utility_kind"] - 1)
             st["thrown"] = np.where(now, st["thrown"] | (1 << np.maximum(kind, 0)), st["thrown"]).astype(np.int32)
         return st["thrown"].copy()
 
@@ -1574,7 +1613,7 @@ class Level2Env:
         batch, rounds = self.batch, self.config.rounds
         state = batch.state
         players = self._players(side)
-        stage = np.asarray(state["stage"], np.int32)
+        stage = np.asarray(peek(state, "stage"), np.int32)
         skill = np.asarray(self.episode.skill, np.float32)
         alive, sees, area, position, *statuses = self._reports(side)
         goal_status, utility_status, thrown = (jnp.asarray(s) for s in statuses)
@@ -1597,7 +1636,7 @@ class Level2Env:
                     ),
                     kit=None
                     if self._kits is None
-                    else jnp.asarray(self._kits[np.asarray(state["kit_row"])[:, players]])
+                    else jnp.asarray(self._kits[peek(state, "kit_row")[:, players]])
                     if self.kits is not None
                     else jnp.broadcast_to(jnp.asarray(self._kits[players]), (rounds, len(players), KIT_WIDTH)),
                 ),
@@ -1607,8 +1646,8 @@ class Level2Env:
                     stage_time=jnp.asarray(np.float32(self.time) - self._stage_began),
                     alive=jnp.asarray(alive),
                     sees_enemy=jnp.asarray(sees),
-                    objective_progress=jnp.asarray(np.asarray(state["objective_progress"], np.float32)),
-                    counterattack=jnp.asarray(np.asarray(state["counterattack"])),
+                    objective_progress=jnp.asarray(np.asarray(peek(state, "objective_progress"), np.float32)),
+                    counterattack=jnp.asarray(peek(state, "counterattack")),
                     # The bots' places as their last reports gave them (`_reports`).
                     area=jnp.asarray(area),
                     position=jnp.asarray(position),
@@ -1636,7 +1675,7 @@ class Level2Env:
             return None
         team = self._sides[side].team
         by_id = np.argsort(self.batch.geometry.ids, kind="stable")
-        fire = np.asarray(self.batch.hook_state[0][f"area_fire.{team}"], np.float32)
+        fire = np.asarray(peek(self.batch.hook_state[0], f"area_fire.{team}"), np.float32)
         return jnp.asarray(fire[:, by_id])
 
     def set_orders(self, orders: Orders, *, decision: int | None = None, side: Side = "attack") -> None:
@@ -1660,7 +1699,7 @@ class Level2Env:
         for name, leaf, value in zip(names, old, new, strict=True):
             if value.shape != leaf.shape:
                 raise Level2EnvError(f"orders.{name} must have shape {leaf.shape}, not {value.shape}")
-        stage = np.asarray(self.batch.state["stage"], np.int32)
+        stage = np.asarray(peek(self.batch.state, "stage"), np.int32)
         fresh = stage != mine.ordered_stage
         mine.ordered_stage = stage
         # A spent or new utility order is no change of the walk.
@@ -1818,9 +1857,9 @@ class Level2Env:
     def tick(self) -> None:
         """One level-1 step (a decision step of the policies). Its outcomes go to the step's reward."""
         state = self.batch.state
-        alive, done = np.asarray(state["alive"]).copy(), np.asarray(state["stages_done"]).copy()
-        counter = np.asarray(state["counterattack"]).copy()
-        respawns = np.asarray(state["respawns"]).copy()
+        alive, done = peek(state, "alive").copy(), peek(state, "stages_done").copy()
+        counter = peek(state, "counterattack").copy()
+        respawns = peek(state, "respawns").copy()
         self.batch.step()
         self._note_stage()
         self._snapshot()
@@ -1828,7 +1867,7 @@ class Level2Env:
 
     def _note_stage(self) -> None:
         """Keep the game second at which each round's stage began."""
-        stage = np.asarray(self.batch.state["stage"], np.int32)
+        stage = np.asarray(peek(self.batch.state, "stage"), np.int32)
         self._stage_began = np.where(stage != self._last_stage, np.float32(self.time), self._stage_began)
         self._last_stage = stage.copy()
 
@@ -1850,13 +1889,13 @@ class Level2Env:
         counterattack was on, R) and `respawns` (each agent's respawn count, R x A) were read. With `respawns`, an
         agent a respawn put back on its feet in the same tick still counts as dead."""
         state = self.batch.state
-        died = alive & ~np.asarray(state["alive"])
+        died = alive & ~peek(state, "alive")
         if respawns is not None:
-            died = alive & (~np.asarray(state["alive"]) | (np.asarray(state["respawns"]) > respawns))
+            died = alive & (~peek(state, "alive") | (peek(state, "respawns") > respawns))
         attackers = self.batch.team == self.attack_team
         taken = died[:, ~attackers].sum(axis=1)
         lost = died[:, attackers].sum(axis=1)
-        now = np.asarray(state["stages_done"])
+        now = peek(state, "stages_done")
         objectives = np.maximum(now - done, 0)
         self._score_members(alive, died, objectives, attackers)
         won = (now >= self._objectives) & (done < self._objectives) & (self._objectives > 0)
@@ -1864,8 +1903,8 @@ class Level2Env:
         kept = np.zeros(len(done), bool)
         if counter is not None:
             # A counterattack that ended without the defenders retaking the objective.
-            retaken = np.asarray(self.batch.hook_state[self.batch.hooks.index(self.rules)]["outcome"]) == _RETAKEN
-            kept = counter & ~np.asarray(state["counterattack"]) & ~retaken
+            retaken = peek(self.batch.hook_state[self.batch.hooks.index(self.rules)], "outcome") == _RETAKEN
+            kept = counter & ~peek(state, "counterattack") & ~retaken
         attack = w.objective * objectives + w.kept * kept + w.win * won + w.life * (taken - lost)
         self._reward += np.stack([attack, -attack])
 
@@ -1873,7 +1912,7 @@ class Level2Env:
         self, alive: np.ndarray[Any, Any], died: np.ndarray[Any, Any], objectives: np.ndarray[Any, Any], attackers: Any
     ) -> None:
         """Add what each agent's own actions did since `alive` was read to the member credit."""
-        kills = np.asarray(self.batch.hook_state[self._engage]["kills"], np.int64)
+        kills = np.asarray(peek(self.batch.hook_state[self._engage], "kills"), np.int64)
         area, stage = self._before
         # The agents of the zone that fell: those that were alive in it when the stage was still the active one.
         in_zone = self._zones[stage[:, None], area] & alive & attackers[None, :]
