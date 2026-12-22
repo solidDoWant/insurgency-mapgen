@@ -20,7 +20,7 @@ from mapgen.sim import aimed_zoom, theater_values
 from mapgen.sim.agentspec import AgentSpec
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.jaxbatch import JaxEngagement
-from mapgen.sim.jaxmotor import MotorState, idle_intents, motor_state, motor_step
+from mapgen.sim.jaxmotor import MotorState, idle_intents, motor_state, motor_step, standing_on_ladder
 from mapgen.sim.level0order import gait_fields, ordered_speed
 from mapgen.sim.movement import WALK_SPEED
 from tests.sim.jax_support import ATTACK, DEFEND, corridor_map
@@ -84,11 +84,15 @@ def test_the_view_stops_89_degrees_up_and_down_and_the_yaw_wraps(way: float) -> 
     assert float(state.yaw) == pytest.approx(-175.0)
 
 
-@pytest.mark.parametrize("name", ["ladder.up.eye_low", "ladder.up.eye_high", "ladder.down.eye_low"])
+@pytest.mark.parametrize(
+    "name", ["ladder.up.eye_low", "ladder.up.eye_high", "ladder.down.eye_low", "ladder_crouch.up.eye_low"]
+)
 def test_the_eye_of_a_climbing_bot_is_at_the_measured_height(name: str) -> None:
     state = motor_state((0.0, 0.0, 0.0))._replace(eye=jnp.float32(69.0))
+    pressed = idle_intents(1)._replace(crouch=jnp.asarray([name.startswith("ladder_crouch")]))
+    crouch = standing_on_ladder(pressed, jnp.asarray([True])).crouch[0]
     for _ in range(4):
-        state = _stepped(state, 0.1, climbing=True)
+        state = _stepped(state, 0.1, climbing=True, crouch=crouch)
     assert float(state.eye) == pytest.approx(VALUES[name], abs=0.5)
 
 
