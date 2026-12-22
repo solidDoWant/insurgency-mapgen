@@ -658,7 +658,8 @@ class Observation(NamedTuple):
     # now, nearest first (`grenade_known` marks a used row): the position relative to the learner, the seconds since
     # it landed and its kind (an `explosive_use.KINDS` index, -1 in an empty row). Never the fuse time left. And the
     # landings it heard in the last `fireperception.RECENT_SECONDS`, newest first: seconds since, a noisy bearing
-    # (degrees, +x is 0, +y is 90) and a noisy distance, never the kind or the thrower. Empty rows hold 0.
+    # (degrees, +x is 0, +y is 90) and a noisy distance, never the kind or the thrower. The bearing and the distance
+    # are from where the learner stood when the grenade landed. Empty rows hold 0.
     grenade_known: Any = None
     grenade_position: Any = None
     grenade_landed_ago: Any = None
@@ -1517,6 +1518,15 @@ class Level1Env:
                 for x in no_orders(len(self._players))
             )
         )
+        # With live grenades: the sounds every agent heard, and which agent heard the landing of each grenade command
+        # (R x A x C; a command's next landing replaces its entry).
+        self._sounds: grenades.SoundLog | None = None
+        self._landing_heard: np.ndarray[Any, Any] | None = None
+        if config.live_grenades:
+            count, agents = np.asarray(self.batch.state["alive"]).shape
+            self._sounds = grenades.SoundLog(count, agents, jax.random.fold_in(jax.random.PRNGKey(self.seed), 5))
+            commands = self._grenade_hook()[1]["command_kind"].shape[1]
+            self._landing_heard = np.zeros((count, agents, commands), bool)
         if config.voice_lines:
             self._voice = VoiceLog(*np.asarray(self.batch.state["alive"]).shape)
         self._history: list[_Snapshot] = []
@@ -1745,7 +1755,7 @@ class Level1Env:
                 **self._heard_fire(team),
                 **self._seen_fire(team, position),
                 **self._hit_reading(players, alive),
-                **(self._grenade_reading(team, players) if self.config.live_grenades else {}),
+                **(self._grenade_reading(players) if self.config.live_grenades else {}),
                 **fire,
                 **item_sight,
             ),
@@ -1901,11 +1911,13 @@ class Level1Env:
         self._watch_mates(tick, sees, sees_mate)
         grenade = None
         if self.config.live_grenades:
-            grenade = self._grenade_sight()[1].any(axis=-1)
+            world, in_sight = self._grenade_sight()
+            grenade = in_sight.any(axis=-1)
+            if self._voice is not None:
+                self._speak(tick, world)
+            self._hear(tick, world)
         if self._kit_reports:
             self._send_kit_reports()
-        if self._voice is not None:
-            self._speak(tick)
         self._history.append(
             _Snapshot(
                 tick,
@@ -2086,33 +2098,37 @@ class Level1Env:
             }
         return self._grenade_static
 
-    def _round_world(self) -> dict[str, Any] | None:
-        """The launcher rounds of every round, in the same keys as `_grenade_world` (None when launchers are off):
-        three blocks of C columns, the round in flight, its firing sound and its impact (`grenadeperception.
-        round_events`). `level_db` is the sound level of each column."""
+    def _round_events(self) -> grenades.RoundEvents | None:
+        """The launcher round of every command: in flight, fired and stopped (None when launchers are off)."""
         hook, own = self._grenade_hook()
         if not hook.features.launcher:
             return None
         assert hook.round is not None
-        tick = int(self.batch.tick)
-        kind = np.asarray(own["command_kind"])
-        agent = np.asarray(own["command_agent"])
-        stop_area = np.asarray(own["command_target"])
-        ev = grenades.round_events(
-            is_round=kind == EXPLOSIVE_KINDS.index("launcher"),
+        return grenades.round_events(
+            is_round=np.asarray(own["command_kind"]) == EXPLOSIVE_KINDS.index("launcher"),
             state=np.asarray(own["command_state"]),
             fired_tick=np.asarray(own["command_tick"]),
             impact_tick=np.asarray(own["blast_tick"]),
             origin=np.asarray(own["launch_origin"], np.float64),
             stop=np.asarray(own["launch_point"], np.float64),
             armed=np.asarray(own["launch_armed"]),
-            tick=tick,
+            tick=int(self.batch.tick),
             pending=PENDING,
             gone_off=GONE_OFF,
             impact_seen_seconds=hook.round.impact_seen_seconds,
             dud_seen_seconds=hook.round.dud_seen_seconds,
         )
-        none = np.zeros(kind.shape, bool)
+
+    def _round_world(self) -> dict[str, Any] | None:
+        """What can be seen of the launcher rounds of every round, in the keys `_grenade_reading` takes from
+        `_grenade_world` (None when launchers are off): two blocks of C columns, the round in flight and its impact
+        (`grenadeperception.round_events`)."""
+        ev = self._round_events()
+        if ev is None:
+            return None
+        hook, own = self._grenade_hook()
+        kind = np.asarray(own["command_kind"])
+        stop_area = np.asarray(own["command_target"])
         # A round in flight is in the area under its place now; past the nav mesh (or at a wall) it is in its stop area.
         flight = hook._flight
         rects, heights = np.asarray(flight[0]), np.asarray(flight[1])
@@ -2121,25 +2137,12 @@ class Level1Env:
         for r in range(kind.shape[0]):
             under, covered, _ = area_under(np, ev.flight_where[r], rects, heights, grid)
             flight_area[r] = np.where(covered, under, stop_area[r])
-        blocks = (
-            (ev.flight_where, none, ev.flight_live, ev.fired_tick, np.asarray(agent)),
-            (ev.fired_where, ev.fired, none, ev.fired_tick, np.asarray(agent)),
-            (ev.impact_where, ev.impact, ev.impact_live, ev.impact_tick, np.full(kind.shape, -1)),
-        )
-        level = (
-            np.full(kind.shape, grenades.LANDING_DB, np.float32),
-            np.full(kind.shape, grenades.LAUNCHER_DB[hook.launcher_entity], np.float32),
-            ev.impact_db,
-        )
         return {
-            "where": np.concatenate([b[0] for b in blocks], axis=1),
-            "target": np.concatenate([flight_area, stop_area, stop_area], axis=1),
-            "landed": np.concatenate([b[1] for b in blocks], axis=1),
-            "live": np.concatenate([b[2] for b in blocks], axis=1),
-            "landed_tick": np.concatenate([b[3] for b in blocks], axis=1),
-            "kind": np.concatenate([kind] * 3, axis=1),
-            "thrower": np.concatenate([b[4] for b in blocks], axis=1),
-            "level_db": np.concatenate(level, axis=1),
+            "where": np.concatenate([ev.flight_where, ev.impact_where], axis=1),
+            "target": np.concatenate([flight_area, stop_area], axis=1),
+            "live": np.concatenate([ev.flight_live, ev.impact_live], axis=1),
+            "landed_tick": np.concatenate([ev.fired_tick, ev.impact_tick], axis=1),
+            "kind": np.concatenate([kind, kind], axis=1),
         }
 
     def _grenade_sight(self) -> tuple[Any, Any]:
@@ -2225,50 +2228,21 @@ class Level1Env:
         draws = np.asarray(jax.random.uniform(key, through.shape))
         return np.asarray(~(through & (draws < hidden)))
 
-    def _grenade_reading(self, team: int, players: np.ndarray[Any, Any]) -> dict[str, Any]:
-        """The `Observation.grenade_*` fields of `team`'s players: grenades in sight now and landings heard."""
+    def _grenade_reading(self, players: np.ndarray[Any, Any]) -> dict[str, Any]:
+        """The `Observation.grenade_*` fields of `players`: grenades in sight now, and the sounds the log has."""
+        assert self._sounds is not None
         world, seen = self._grenade_sight()
         rounds = self._round_world()
         if rounds is not None:
-            # A launcher round adds its columns: in flight in sight, the firing and the impact heard.
-            plain = {**world, "level_db": np.full(world["landed"].shape, grenades.LANDING_DB, np.float32)}
-            world = {k: np.concatenate([plain[k], rounds[k]], axis=1) for k in rounds}
+            # A launcher round adds its columns: in flight and where it stopped.
+            world = {k: np.concatenate([world[k], rounds[k]], axis=1) for k in rounds}
             seen = np.concatenate([seen, self._seen_in(rounds)], axis=-1)
-        if self._voice is not None:
-            # Shouts are heard, never seen: their columns are not live.
-            if "level_db" not in world:
-                world = {**world, "level_db": np.full(world["landed"].shape, grenades.LANDING_DB, np.float32)}
-            if "level_db" not in world:
-                world = {**world, "level_db": np.full(world["landed"].shape, grenades.LANDING_DB, np.float32)}
-            voice = self._voice.world()
-            shouts = voice["landed"].shape[1]
-            seen = np.concatenate([seen, np.zeros((*seen.shape[:2], shouts), bool)], axis=-1)
-            world = {
-                **{k: np.concatenate([world[k], voice[k]], axis=1) for k in voice},
-                "kind": np.concatenate(
-                    [world["kind"], np.full(voice["landed"].shape, -1, world["kind"].dtype)], axis=1
-                ),
-            }
         tick = int(self.batch.tick)
         state = self.batch.state
-        positions = np.asarray(state["positions"])
+        positions = np.asarray(state["positions"])[:, players]
         ago = np.maximum(tick - world["landed_tick"], 0) * TICK
-        rows = grenades.seen_rows(seen[:, players], world["where"], positions[:, players], ago, world["kind"])
-        key = jax.random.fold_in(jax.random.PRNGKey(self.seed), 5 + team)
-        noise = grenades.landing_noise(key, world["landed_tick"], players)
-        heard = grenades.heard_rows(
-            world["landed"],
-            world["where"],
-            world["landed_tick"],
-            world["thrower"],
-            tick=tick,
-            step_seconds=TICK,
-            players=players,
-            positions=positions,
-            alive=np.asarray(state["alive"]),
-            noise=noise,
-            level_db=world.get("level_db"),
-        )
+        rows = grenades.seen_rows(seen[:, players], world["where"], positions, ago, world["kind"])
+        heard = self._sounds.rows(players, tick=tick, alive=np.asarray(state["alive"]))
         return {
             "grenade_known": to_device(rows.known),
             "grenade_position": to_device(rows.position),
@@ -3328,13 +3302,49 @@ class Level1Env:
         size = np.asarray(capacity(tables))
         return np.asarray(size[np.asarray(gun["gun_kit"])[:, players]], np.float32)
 
-    def _speak(self, tick: int) -> None:
-        """Let the agents whose reload began, or whose grenade left the hand, in this tick shout it."""
+    def _hear(self, tick: int, world: dict[str, Any]) -> None:
+        """Log who hears the sounds made in this tick: the landings of `world` (`_grenade_world`), the firings and
+        impacts of launcher rounds, and the shouts."""
+        assert self._sounds is not None
+        assert self._landing_heard is not None
+        landing = world["landed"] & (world["landed_tick"] == tick)
+        level = np.full(landing.shape, grenades.LANDING_DB, np.float32)
+        blocks = [grenades.Sounds(landing, world["where"], world["thrower"], level)]
+        rounds = self._round_events()
+        if rounds is not None:
+            launcher = grenades.LAUNCHER_DB[self._grenade_hook()[0].launcher_entity]
+            fired = rounds.fired & (rounds.fired_tick == tick)
+            impact = rounds.impact & (rounds.impact_tick == tick)
+            nobody = np.full(landing.shape, -1)
+            blocks += [
+                grenades.Sounds(fired, rounds.fired_where, world["thrower"], np.full_like(level, launcher)),
+                grenades.Sounds(impact, rounds.impact_where, nobody, rounds.impact_db),
+            ]
+        if self._voice is not None:
+            blocks.append(self._voice.sounds(tick))
+        state = self.batch.state
+        heard = self._sounds.hear(
+            grenades.joined(blocks),
+            tick=tick,
+            positions=np.asarray(state["positions"]),
+            alive=np.asarray(state["alive"]),
+        )
+        self._landing_heard = np.where(landing[:, None, :], heard[..., : landing.shape[1]], self._landing_heard)
+
+    def landings_heard(self, world: dict[str, Any]) -> np.ndarray[Any, Any]:
+        """R x A x C: which living agent has a heard row of the landing of each grenade of `world`
+        (`_grenade_world`), also when newer sounds took its slot in the observation."""
+        assert self._landing_heard is not None
+        now = world["landed"] & grenades.recent(world["landed_tick"], int(self.batch.tick))
+        return np.asarray(self._landing_heard & now[:, None, :] & np.asarray(self.batch.state["alive"])[:, :, None])
+
+    def _speak(self, tick: int, world: dict[str, Any]) -> None:
+        """Let the agents whose reload began, or whose grenade left the hand (`world` is `_grenade_world`), in this
+        tick shout it."""
         assert self._voice is not None
         state = self.batch.state
         positions, alive = np.asarray(state["positions"]), np.asarray(state["alive"])
         self._voice.reload_state(state["reloading"], tick=tick, positions=positions, alive=alive)
-        world = self._grenade_world()
         thrown = np.zeros(alive.shape, bool)
         rows, columns = np.nonzero(world["landed"] & (world["landed_tick"] == tick))
         thrown[rows, world["thrower"][rows, columns]] = True

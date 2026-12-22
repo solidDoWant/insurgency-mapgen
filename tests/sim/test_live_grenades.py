@@ -73,6 +73,14 @@ def _throw(
     return centre
 
 
+def _listen(env: Level1Env, ago: int) -> None:
+    """The sounds of the last `ago` ticks are made while every bot stands where it stands now."""
+    now = int(env.batch.tick)
+    for tick in range(now - ago, now + 1):
+        env.batch.tick = tick
+        env._hear(tick, env._grenade_world())
+
+
 def _offset(spot: Any, dx: float, dy: float = 0.0) -> np.ndarray[Any, Any]:
     moved: np.ndarray[Any, Any] = np.asarray(spot, np.float64) + np.array([dx, dy, 0.0])
     return moved
@@ -116,6 +124,7 @@ def test_a_grenade_outside_the_view_and_the_hearing_range_never_appears() -> Non
     reach = float(hearing_range(grenadeperception.LANDING_DB))
     _stand(env, 0, _offset(spot, reach + 1.0, 0.0), 0.0, 0)  # beyond hearing, looking away
     _stand(env, 1, _offset(spot, reach + 1.0, 50.0), 0.0, 0)
+    _listen(env, 5)
     obs = env.observation()
     assert not np.asarray(obs.grenade_known)[:, :2].any()
     assert not np.asarray(obs.grenade_heard_known)[:, :2].any()
@@ -126,6 +135,7 @@ def test_a_landing_behind_the_bot_is_heard_but_not_seen() -> None:
     env = _env()
     spot = _throw(env, thrower=2, target=0, landed_ago=3)
     _stand(env, 0, _offset(spot, -500.0, 0.0), 180.0, 0)  # the grenade is behind, 500 units away
+    _listen(env, 3)
     obs = env.observation()
     assert not np.asarray(obs.grenade_known)[:, 0].any()
     known = np.asarray(obs.grenade_heard_known)[:, 0]
@@ -142,6 +152,7 @@ def test_a_landing_is_heard_for_the_recent_window_only_and_never_by_its_thrower(
     for env, ago in ((old, edge + 1), (fresh, edge)):
         spot = _throw(env, thrower=0, target=0, landed_ago=ago, fuse_left=0)
         _stand(env, 1, _offset(spot, -500.0, 0.0), 180.0, 0)
+        _listen(env, ago)
     assert np.asarray(fresh.observation().grenade_heard_known)[:, 1, 0].all()
     assert not np.asarray(fresh.observation().grenade_heard_known)[:, 0].any()  # the thrower
     assert not np.asarray(old.observation().grenade_heard_known)[:, 1].any()
@@ -184,6 +195,7 @@ def test_the_observation_is_the_same_bytes_in_two_runs() -> None:
         spot = _throw(env, thrower=2, target=0, landed_ago=4)
         _facing(env, 0, spot, area=0)
         _stand(env, 1, _offset(spot, -700.0, 0.0), 180.0, 0)
+        _listen(env, 4)
         out = b""
         for _ in range(3):
             env.step(None)
@@ -321,6 +333,7 @@ def test_a_holder_killed_by_its_own_in_hand_grenade_leaves_no_landing_to_see_or_
     env = _env()
     spot = _in_hand_grenade_of_a_dead_holder(env, fuse_left=0, drop_ago=None)
     _stand(env, 1, _offset(spot, -500.0), 180.0, 0)
+    _listen(env, 20)
     obs = env.observation()
     assert not np.asarray(obs.grenade_known)[:, 0].any()
     assert not np.asarray(obs.grenade_heard_distance)[:, 1].any()
@@ -331,6 +344,7 @@ def test_two_landings_from_one_thrower_are_heard_with_their_own_errors() -> None
         env = _env()
         spot = _throw(env, thrower=2, target=0, landed_ago=landed_ago)
         _stand(env, 0, _offset(spot, -1500.0), 180.0, 0)
+        _listen(env, landed_ago)
         obs = env.observation()
         return np.asarray(obs.grenade_heard_bearing)[0, 0, 0], np.asarray(obs.grenade_heard_distance)[0, 0, 0]
 
@@ -344,7 +358,9 @@ def test_the_kind_and_thrower_of_an_unseen_grenade_change_neither_the_heard_rows
         env = _env()
         spot = _throw(env, thrower=thrower, target=0, kind=kind, landed_ago=3)
         _stand(env, 0, _offset(spot, -500.0), 180.0, 0)  # behind the bot: heard, not seen
+        _listen(env, 3)
         obs = env.observation()
+        assert np.asarray(obs.grenade_heard_known)[:, 0, 0].all()
         fields = [f for f in obs._fields if f.startswith("grenade_heard") or f == "ally_saw_grenade"]
         return b"".join(np.asarray(getattr(obs, f))[:, 0].tobytes() for f in fields)
 

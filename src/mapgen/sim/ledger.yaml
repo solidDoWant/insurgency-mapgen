@@ -510,9 +510,9 @@ rows:
     used_by: [level2]
     owner: "#4506"
   - id: sound.landing
-    rule: A grenade landing is heard inside a hearing range that depends on its sound level.
+    rule: A grenade landing is heard once, by the living players inside a hearing range that depends on its sound level when it lands. A player who comes into range or respawns later does not hear it.
     source: model_choice
-    value: "90 dB (`LANDING_DB`) for every landing"
+    value: "90 dB (`LANDING_DB`) for every landing. A bot keeps the noisy bearing and distance from where it stood at the landing for 5 s, as for heard gunfire. Launcher firings, launcher impacts and shouts follow the same rule."
     implemented_at: [mapgen.sim.grenadeperception.LANDING_DB]
     engine_check: none
     parity_case: none

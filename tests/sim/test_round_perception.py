@@ -20,7 +20,7 @@ from mapgen.sim.level1env import Level1Env
 from tests.sim.support import BACKENDS
 from tests.sim.test_launcher_flight import _fired
 from tests.sim.test_level1env import _config, _region_map, _tables
-from tests.sim.test_live_grenades import _facing, _offset, _stand
+from tests.sim.test_live_grenades import _facing, _listen, _offset, _stand
 
 LAUNCHER = KINDS.index("launcher")
 
@@ -119,6 +119,7 @@ def test_the_firing_is_heard_by_everyone_but_the_shooter_inside_its_range() -> N
     _round(env, shooter=0, origin=spot, stop=_offset(spot, 400.0), fired_ago=2, flight=10)
     _stand(env, 0, _offset(spot, 0.0), 0.0, 0)
     _stand(env, 1, _offset(spot, -500.0), 180.0, 0)  # behind it, heard but not seen
+    _listen(env, 2)
     obs = env.observation()
     assert not np.asarray(obs.grenade_heard_known)[:, 0].any()
     known = np.asarray(obs.grenade_heard_known)[:, 1]
@@ -134,6 +135,7 @@ def test_the_firing_is_not_heard_past_its_range() -> None:
     _round(env, shooter=2, origin=spot, stop=_offset(spot, 400.0), fired_ago=2, flight=10)
     _stand(env, 0, _offset(spot, -(reach + 1.0)), 180.0, 0)
     _stand(env, 1, _offset(spot, -(reach - 1.0)), 180.0, 0)
+    _listen(env, 2)
     obs = env.observation()
     assert not np.asarray(obs.grenade_heard_known)[:, 0].any()
     assert np.asarray(obs.grenade_heard_known)[:, 1, 0].all()
@@ -145,6 +147,7 @@ def test_the_impact_is_heard_and_seen_where_it_is_and_the_shooter_hears_it_too()
     stop = _offset(spot, 400.0)
     _round(env, shooter=0, origin=spot, stop=stop, fired_ago=12, flight=10)  # stopped 2 ticks ago
     _stand(env, 0, _offset(spot, 0.0), 0.0, 0)
+    _listen(env, 12)
     obs = env.observation()
     assert np.asarray(obs.grenade_heard_known)[:, 0, 0].all()
     np.testing.assert_allclose(np.asarray(obs.grenade_heard_ago)[:, 0, 0], 2 * TICK, atol=1e-6)
@@ -174,6 +177,7 @@ def test_a_dud_is_heard_at_its_own_level_and_never_seen() -> None:
         env = _env()
         _round(env, shooter=2, origin=spot, stop=_offset(spot, 400.0), fired_ago=12, flight=10, armed=armed)
         _stand(env, 0, _offset(spot, 400.0 - gap), 0.0, 0)  # the impact is `gap` units ahead
+        _listen(env, 12)
         obs = env.observation()
         heard = np.asarray(obs.grenade_heard_ago)[:, 0, np.asarray(obs.grenade_heard_known)[0, 0]]
         assert bool((np.abs(heard - 2 * TICK) < 1e-6).any()) is armed
@@ -217,6 +221,7 @@ def test_the_rows_are_the_same_bytes_in_two_runs() -> None:
         spot = np.asarray(_hook_tables(env)["centers"])[0]
         _round(env, shooter=2, origin=spot, stop=_offset(spot, 400.0), fired_ago=3, flight=10)
         _facing(env, 0, _offset(spot, 150.0), area=0)
+        _listen(env, 3)
         obs = env.observation()
         return b"".join(np.asarray(getattr(obs, f)).tobytes() for f in obs._fields if f.startswith("grenade_"))
 
@@ -309,5 +314,6 @@ def test_the_firing_is_heard_at_the_level_of_the_launcher_the_environment_plays(
         spot = np.asarray(_hook_tables(env)["centers"])[0]
         _round(env, shooter=2, origin=spot, stop=_offset(spot, 400.0), fired_ago=2, flight=10)
         _stand(env, 0, _offset(spot, -distance), 180.0, 0)
+        _listen(env, 2)
         known = np.asarray(env.observation().grenade_heard_known)[:, 0]
         assert bool(known[:, 0].all()) == heard

@@ -8,9 +8,11 @@ it goes off.
 * **Seen.** A grenade is seen when its position is inside the observer's field of view and its area is in sight of
   the observer's area (`area_sees`). The row holds the position relative to the observer, the seconds since it
   landed and its kind. The simulator has no flight: a grenade lands in the tick it leaves the hand.
-* **Heard.** A landing is heard from its tick for `RECENT_SECONDS` inside the hearing range of `LANDING_DB`
-  (`mapgen.sim.fireperception.hearing_range`), by every player but the thrower. The row holds a noisy bearing and
-  a noisy distance (the noise of heard fire) and never the kind or the thrower.
+* **Heard.** A sound plays once. A landing is heard by every living player but the thrower who is inside the hearing
+  range of `LANDING_DB` (`mapgen.sim.fireperception.hearing_range`) in the tick it lands. The row holds a noisy
+  bearing and a noisy distance (the noise of heard fire) from where the player stood in that tick, and never the kind
+  or the thrower. It then stays as it is for `RECENT_SECONDS`, as a row of heard gunfire does: only its age grows. A
+  player who comes into range, or back to life, later gets no row (`SoundLog`).
 * **Launcher rounds** (with launchers on, `round_events`). A round in flight is a seen row of kind `launcher` at
   its place now, which is on the line from the muzzle to where it stops; it is seen from the area under that
   place. The firing is a heard row at the muzzle, at `LAUNCHER_DB` for its weapon, from the firing tick. The
@@ -26,6 +28,7 @@ commands (C).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, Final, NamedTuple
 
 import jax
@@ -67,6 +70,9 @@ DUD_DB: Final = 80.0
 ROUND_ROWS_LAYOUT: Final = 1
 # The rows of each kind an observer keeps.
 SLOTS: Final = 4
+# The tick of an empty row of heard sounds: older than any tick a row can be read at. Not the least integer, so that
+# its negative still fits.
+_NEVER: Final = np.iinfo(np.int64).min // 2
 
 
 class SeenRows(NamedTuple):
@@ -79,7 +85,7 @@ class SeenRows(NamedTuple):
 
 
 class HeardRows(NamedTuple):
-    """The heard landings of P players, newest first (R x P x SLOTS)."""
+    """The sounds P players heard, newest first (R x P x SLOTS)."""
 
     known: Any
     ago: Any
@@ -128,90 +134,73 @@ def seen_rows(seen: Any, where: Any, positions: Any, landed_ago: Any, kind: Any)
     )
 
 
-def _reach(level_db: Any, shape: Any) -> Any:
-    """R x C: the hearing range of each sound, from its level (`LANDING_DB` for all when none is given)."""
-    level = np.full(shape, LANDING_DB, np.float32) if level_db is None else np.asarray(level_db, np.float32)
-    return np.asarray(hearing_range(level), np.float64)
+class Sounds(NamedTuple):
+    """The sounds of one tick as S columns: whether column `s` made one in this tick (R x S), where (R x S x 3), the
+    agent that made it and so does not hear it (R x S, -1 for nobody), and its sound level, dB (R x S)."""
+
+    made: Any
+    where: Any
+    maker: Any
+    level_db: Any
 
 
-def heard_mask(
-    landed: Any,
-    where: Any,
-    landed_tick: Any,
-    thrower: Any,
-    *,
-    tick: int,
-    step_seconds: float,
-    players: Any,
-    positions: Any,
-    alive: Any,
-    level_db: Any = None,
-) -> np.ndarray[Any, np.dtype[np.bool_]]:
-    """R x P x C: player (agent id in `players`) hears landing `c` now. The arguments are those of `heard_rows`."""
-    distance = np.linalg.norm(where[:, None, :, :] - positions[:, players, None, :], axis=-1)
-    age = (tick - landed_tick) * step_seconds
-    return np.asarray(
-        landed[:, None, :]
-        & (age[:, None, :] >= 0.0)
-        & (age[:, None, :] <= RECENT_SECONDS)
-        & (distance <= _reach(level_db, landed.shape)[:, None, :])
-        & (thrower[:, None, :] != np.asarray(players)[None, :, None])
-        & alive[:, players, None]
-    )
+def joined(blocks: Sequence[Sounds]) -> Sounds:
+    """The columns of all `blocks`, in order."""
+    return Sounds(*(np.concatenate(field, axis=1) for field in zip(*blocks, strict=True)))
 
 
-def heard_rows(
-    landed: Any,
-    where: Any,
-    landed_tick: Any,
-    thrower: Any,
-    *,
-    tick: int,
-    step_seconds: float,
-    players: Any,
-    positions: Any,
-    alive: Any,
-    noise: Any,
-    level_db: Any = None,
-) -> HeardRows:
-    """The landings each player (agent ids `players`) hears. `landed` is R x C (the grenade has landed),
-    `landed_tick` and `thrower` R x C, `where` R x C x 3, `positions` R x A x 3 and `alive` R x A for every agent.
-    `noise` is R x P x C x 2 of standard normals, one pair per player and grenade slot, so a landing keeps its
-    error for as long as it is heard."""
-    gap = where[:, None, :, :] - positions[:, players, None, :]
-    distance = np.linalg.norm(gap, axis=-1)
-    age = (tick - landed_tick) * step_seconds
-    reach_all = _reach(level_db, landed.shape)
-    heard = heard_mask(
-        landed,
-        where,
-        landed_tick,
-        thrower,
-        tick=tick,
-        step_seconds=step_seconds,
-        players=players,
-        positions=positions,
-        alive=alive,
-        level_db=level_db,
-    )
-    idx, known = _first(np.broadcast_to(age[:, None, :], heard.shape), heard)
-    d = np.take_along_axis(distance, idx, axis=-1)
-    delta = np.take_along_axis(gap, idx[..., None], axis=2)
-    reach = np.take_along_axis(np.broadcast_to(reach_all[:, None, :], heard.shape), idx, axis=-1)
-    far = np.clip(d / reach, 0.0, 1.0)
-    z = np.take_along_axis(noise, idx[..., None], axis=2)
-    bearing_sd = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * far
-    distance_sd = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * far
-    bearing = np.degrees(np.arctan2(delta[..., 1], delta[..., 0])) + bearing_sd * z[..., 0]
-    bearing = (bearing + 180.0) % 360.0 - 180.0
-    noisy = np.maximum(d * (1.0 + distance_sd * z[..., 1]), 0.0)
-    ago = np.take_along_axis(np.broadcast_to(age[:, None, :], heard.shape), idx, axis=-1)
-    return HeardRows(
-        known=known,
-        ago=np.where(known, ago, 0.0).astype(np.float32),
-        bearing=np.where(known, bearing, 0.0).astype(np.float32),
-        distance=np.where(known, noisy, 0.0).astype(np.float32),
-    )
+class SoundLog:
+    """The last `SLOTS` sounds each agent of R rounds heard, newest first, as they were in the tick they were made."""
+
+    def __init__(self, rounds: int, agents: int, key: Any) -> None:
+        self._key = key
+        self._tick = np.full((rounds, agents, SLOTS), _NEVER, np.int64)
+        self._bearing = np.zeros((rounds, agents, SLOTS), np.float64)
+        self._distance = np.zeros((rounds, agents, SLOTS), np.float64)
+
+    def hear(self, sounds: Sounds, *, tick: int, positions: Any, alive: Any) -> np.ndarray[Any, np.dtype[np.bool_]]:
+        """Give the agents alive (R x A) and in range at `tick`, from their `positions` (R x A x 3), the sounds made
+        in it. Returns who heard which (R x A x S). A second call for the same tick replaces the first."""
+        made = np.asarray(sounds.made)
+        rounds, agents = alive.shape
+        self._tick = np.where(self._tick == tick, _NEVER, self._tick)
+        if not made.any():
+            return np.zeros((rounds, agents, made.shape[1]), bool)
+        gap = sounds.where[:, None, :, :] - positions[:, :, None, :]
+        distance = np.linalg.norm(gap, axis=-1)
+        reach = np.asarray(hearing_range(np.asarray(sounds.level_db, np.float32)), np.float64)[:, None, :]
+        own = sounds.maker[:, None, :] == np.arange(agents)[None, :, None]
+        heard = made[:, None, :] & alive[:, :, None] & (distance <= reach) & ~own
+        far = np.clip(distance / reach, 0.0, 1.0)
+        z = landing_noise(self._key, tick, rounds, agents)[:, :, None, :]
+        bearing_sd = BEARING_NOISE[0] + (BEARING_NOISE[1] - BEARING_NOISE[0]) * far
+        distance_sd = DISTANCE_NOISE[0] + (DISTANCE_NOISE[1] - DISTANCE_NOISE[0]) * far
+        bearing = np.degrees(np.arctan2(gap[..., 1], gap[..., 0])) + bearing_sd * z[..., 0]
+        bearing = (bearing + 180.0) % 360.0 - 180.0
+        noisy = np.maximum(distance * (1.0 + distance_sd * z[..., 1]), 0.0)
+        ticks = np.concatenate([np.where(heard, tick, _NEVER), self._tick], axis=-1)
+        newest = np.argsort(-ticks, axis=-1, kind="stable")[..., :SLOTS]
+        self._tick = np.take_along_axis(ticks, newest, axis=-1)
+        self._bearing = np.take_along_axis(np.concatenate([bearing, self._bearing], axis=-1), newest, axis=-1)
+        self._distance = np.take_along_axis(np.concatenate([noisy, self._distance], axis=-1), newest, axis=-1)
+        return np.asarray(heard)
+
+    def rows(self, players: Any, *, tick: int, alive: Any) -> HeardRows:
+        """What the living agents of `players` (agent ids) heard in the last `RECENT_SECONDS`, at `tick`."""
+        made = self._tick[:, players]
+        known = recent(made, tick) & alive[:, players, None]
+        ago = np.where(known, tick - made, 0) * TICK
+        return HeardRows(
+            known=known,
+            ago=ago.astype(np.float32),
+            bearing=np.where(known, self._bearing[:, players], 0.0).astype(np.float32),
+            distance=np.where(known, self._distance[:, players], 0.0).astype(np.float32),
+        )
+
+
+def recent(made: Any, tick: int) -> Any:
+    """Whether a sound made at tick `made` is still in the rows at `tick`."""
+    return made >= tick - round(RECENT_SECONDS / TICK)
 
 
 def _one_landing(key: Any, r: Any, player: Any, tick: Any) -> Any:
@@ -221,25 +210,21 @@ def _one_landing(key: Any, r: Any, player: Any, tick: Any) -> Any:
     return jax.random.normal(k, (2,))
 
 
-_landing_normals = jax.jit(jax.vmap(_one_landing, in_axes=(None, 0, 0, 0)))
+_landing_normals = jax.jit(jax.vmap(_one_landing, in_axes=(None, 0, 0, None)))
 
 
-def landing_noise(key: Any, landed_tick: Any, players: Any) -> Any:
-    """R x P x C x 2 standard normals, one pair for each player and landing: a function of the round, the player and
-    the tick the grenade landed, never of the command slot (which would tell the thrower), so a landing keeps its
-    error while it is heard and a later landing, from the same thrower or not, gets its own. Two grenades that land in
-    the same tick share their error."""
-    rounds, commands = landed_tick.shape
-    ids = np.asarray(players)
-    r, p, _ = np.meshgrid(np.arange(rounds), np.arange(len(ids)), np.arange(commands), indexing="ij")
-    ticks = np.broadcast_to(landed_tick[:, None, :], r.shape)
+def landing_noise(key: Any, tick: int, rounds: int, agents: int) -> np.ndarray[Any, Any]:
+    """R x A x 2 standard normals, one pair for each agent and tick: a function of the round, the agent and the tick
+    the sound was made, never of the command slot (which would tell the thrower), so a later landing, from the same
+    thrower or not, gets its own error. Two sounds made in the same tick share their error."""
+    r, a = np.meshgrid(np.arange(rounds), np.arange(agents), indexing="ij")
     out = _landing_normals(
         key,
         jnp.asarray(r.ravel(), jnp.uint32),
-        jnp.asarray(ids[p].ravel(), jnp.uint32),
-        jnp.asarray(ticks.ravel().astype(np.int64) & 0xFFFFFFFF, jnp.uint32),
+        jnp.asarray(a.ravel(), jnp.uint32),
+        jnp.asarray(tick & 0xFFFFFFFF, jnp.uint32),
     )
-    return np.asarray(out).reshape(rounds, len(ids), commands, 2)
+    return np.asarray(out).reshape(rounds, agents, 2)
 
 
 class RoundEvents(NamedTuple):
