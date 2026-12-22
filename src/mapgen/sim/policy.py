@@ -767,6 +767,12 @@ class TeamObservations(NamedTuple):
     reloading: Any = None
     # P: the player waits for its gun's rack after a spawn or a resupply; None: nobody does.
     racking: Any = None
+    # P each, None where no bot carries a second weapon: the place in its gun list of the gun to take in a fight
+    # (`mapgen.sim.jaxguns.best_gun`), the reach of the knife in its hand (0 with a gun), and A: every agent's nav area,
+    # of which only the seen enemies' are read.
+    best_gun: Any = None
+    swing_reach: Any = None
+    agent_area: Any = None
     # P: each player's own suppression level, 0 to 100; None where suppression is off.
     suppression: Any = None
     # P x `EVENT_HISTORY`, newest first: what each player recently observed, as the one-round `Observation`'s

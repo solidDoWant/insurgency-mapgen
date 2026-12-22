@@ -2,7 +2,7 @@
 
 `JaxKits` is a hook (`mapgen.sim.jaxbatch.JaxHook`). Put it before every hook that reads a kit: the explosives, the
 engagement and level 0. At the start of each new life it takes the bot's kit of that life from the table and publishes
-it in the core state: ``kit_row`` (A, the row of the kit table), ``kit_guns`` (A x `MAX_GUNS` rows of the gun
+it in the core state: ``kit_row`` (A, the row of the kit table), ``kit_guns`` (A x `LIST_PLACES` rows of the gun
 catalogue, -1 for none), ``kit_explosives`` (A x the explosive kinds), ``kit_launcher``
 (A, which of `launcher_flight.KIT_LAUNCHERS` a launcher of the kit is), ``kit_armour`` (A x hit groups, the damage
 factors), ``kit_motion`` (A x 3, `mapgen.sim.weightmotion.curves_at` the weight of the kit), ``kit_weight`` (A, that

@@ -62,7 +62,7 @@ from mapgen.sim.explosive_use import LAUNCHER
 from mapgen.sim.hullfield import HULL_HALF_WIDTH
 from mapgen.sim.jaxbatch import STAND_EYE_HEIGHT, JaxPolicies, JaxTeam, bodies_beside_lines
 from mapgen.sim.jaxguns import BODY_RADIUS, DRAW_SECONDS
-from mapgen.sim.jaxmotor import scripted_reload
+from mapgen.sim.jaxmotor import armed_orders, scripted_reload
 from mapgen.sim.jaxscripted import (
     AttackTables,
     JaxTeamPolicy,
@@ -1218,7 +1218,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         positions=obs.positions,
         time=now,
     )
-    return _stand_flashed(obs, facts, state, orders, new)
+    return _stand_flashed(obs, facts, state, armed_orders(obs, orders, busy=busy), new)
 
 
 # The routes and the stock tables depend on the map and on the route limits alone, never on a fit candidate, and

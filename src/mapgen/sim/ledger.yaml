@@ -1151,12 +1151,12 @@ rows:
   - id: perception.map_look
     rule: "A player looks at the tactical map now and then, and a look takes time."
     source: placeholder
-    value: "A look every 10 s (`team.map_period`) that takes 1 s (`team.map_look`). Not measured: a recorded round does not show when a player opens the map."
+    value: "A look every 10 s (`team.map_period`) that takes 1 s (`team.map_look`). Both are guesses, not measured: a recorded round does not show when a player opens the map."
     implemented_at: [mapgen.sim.skillknobs.TeamSkills]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4551"
+    owner: "#50: the default stays by the owner's choice (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4551 holds what to record."
   - id: w1.fire_cycle
     rule: "A living agent with a round in its clip and no reload under way fires while it holds the trigger. Rounds follow one fire cycle apart, rounded up to a whole game tick of 1/64 s, and several can leave in one 0.1 s tick. Each of them lands on its own, with its own spread and pellets."
     source: engine
@@ -1431,15 +1431,6 @@ rows:
     parity_case: shot_damage_from_the_side
     used_by: [level0, level1, level2]
     owner: "#3928"
-  - id: w28.aim_disc
-    rule: "The view is on target when it is inside a disc of 16 units around the aim point, at the target's distance. No round hits by it."
-    source: model_choice
-    value: "rewards and the scripted player measure the aim with it. What a round hits is up to the silhouette (row `w27.hit_silhouette`)."
-    implemented_at: [mapgen.sim.jaxmotor.hit_box_offset]
-    engine_check: none
-    parity_case: none
-    used_by: [level0]
-    owner: "#3928"
   - id: w29.hit_accounting
     rule: "A hit is a round fired with the target in sight. The target's health falls by the damage of the landing cell, and the reward pays health removed over 100."
     source: model_choice
@@ -1614,7 +1605,7 @@ rows:
   - id: stock_bot.fire_control
     rule: "The game's own bots fire in bursts. The first shot waits until the bot has recognised the target, until the attack delay is over and until its head is still."
     source: engine
-    value: "The pairs are the game's default and our servers' value: training draws between them for each round, the exam plays our servers'. `bot_vis_recognizetime_base` 0.08, 0.8, `bot_attackdelay_base` 1, 0.75, `bot_attackdelay_frac_hipfirerange` 0.07, 0.75, `bot_attackdelay_frac_desiredrange` 0.26, 0.3, `bot_attackdelay_frac_maxrange` 1.1, 1, `bot_attackdelay_frac_outofrange` 1.8, 0.5, `bot_attack_burst_mintime` 0.2, 1, `bot_attack_burst_maxtime` 0.8, 3. The head must be still for 0.3 s up to 500 units and 0.75 s from 3,000. The ranges of the delay factors are those of the assault rifle, at 300, 1,200 and 3,600 units. The game has a set for each class of gun."
+    value: "The pairs are the game's default and our servers' value: training draws between them for each round, the exam plays our servers'. `bot_vis_recognizetime_base` 0.08, 0.8, `bot_attackdelay_base` 1, 0.75, `bot_attackdelay_frac_hipfirerange` 0.07, 0.75, `bot_attackdelay_frac_desiredrange` 0.26, 0.3, `bot_attackdelay_frac_maxrange` 1.1, 1, `bot_attackdelay_frac_outofrange` 1.8, 0.5, `bot_attack_burst_mintime` 0.2, 1, `bot_attack_burst_maxtime` 0.8, 3. The head must be still for 0.3 s up to 500 units and 0.75 s from 3,000. The ranges of the delay factors are those of the assault rifle, at 300, 1,200 and 3,600 units. The game has a set for each class of gun. In 22 of 40 engine tries a held bot did not fire within 10 s. That says nothing about this rule: those bots were on their way back to cover while the plugin held them in place."
     implemented_at: [mapgen.sim.jaxstock.first_shot_delay]
     engine_check: tests/sim/test_jax_stock.py::test_the_policy_plays_the_numbers_read_from_the_game
     parity_case: none
@@ -1674,6 +1665,15 @@ rows:
     parity_case: none
     used_by: [level2]
     owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4375"
+  - id: stock_bot.weapon_choice
+    rule: "A stock bot in a fight takes the first of its guns that has a round, and its knife when none has. With the knife it sprints at the enemy, jogs from 360 units on and swings from 150 units on."
+    source: engine
+    value: "static read of `CINSNextBot::ChooseBestWeapon`, `CINSBotAttackMelee::Update` and `CINSNextBot::GetMaxAttackRange`. The scripted bots of levels 1 and 2 do the same. Not modelled: a sniper that takes its pistol at a near enemy, and the choice of the stance on the way (stand or crouch, half and half)."
+    implemented_at: [mapgen.sim.jaxmotor.armed_orders]
+    engine_check: tests/sim/test_knife_levels.py::test_a_bot_with_a_knife_swings_and_sprints_at_the_distances_of_the_server_library
+    parity_case: knife_charge
+    used_by: [level1, level2]
+    owner: "#4377"
   - id: stock_bot.chase
     rule: "A stock bot that lost its enemy goes to where it last knew them."
     source: model_choice
@@ -2389,11 +2389,11 @@ rows:
   - id: gun.melee
     rule: "A player can attack with a knife or a bayonet."
     source: engine
-    value: "Knife range 75, damage 60 (chest, no armour), one swing each 56 ticks (0.875 s), measured with the kabar: the next one starts when the swing's animation ends, and the three view models have the same length. A swing hits with 80 units between the feet and not with 82 (view on the chest, two tries each); the simulator reaches 81. From behind it does 260: measured with the two views 0 and 45 degrees apart, and 60 at 90 degrees and more. The angles between come from the library (`CINSPlayer::IsBehindAndFacingTarget`: the target looks away, the attacker looks within 60 degrees of it, and both look roughly the same way). The swing sweeps an 8 unit box from 45 degrees on one side of the view to 45 on the other (static read of `CINSWeaponMeleeBase::DoSwing` and the swing directions of the theater). Measured at 60 units: it hits with the view 0 to 30 degrees beside the target, one try for each 5 degrees; the angle at which it misses is not measured. The simulator adds the widths of the box and of a player's hull. The damage comes 12 to 15 ticks after the start of the swing in the game and at once in the simulator. Not modelled: the bayonet of a firearm and a change between gun and knife in one episode. Only level 0 with `weapon` set to a knife and `guns` aim or full plays it. Level 0 refuses a knife with `guns` off."
+    value: "Knife range 75, damage 60 (chest, no armour), one swing each 56 ticks (0.875 s), measured with the kabar: the next one starts when the swing's animation ends, and the three view models have the same length. A swing hits with 80 units between the feet and not with 82 (view on the chest, two tries each); the simulator reaches 81. From behind it does 260: measured with the two views 0 and 45 degrees apart, and 60 at 90 degrees and more. The angles between come from the library (`CINSPlayer::IsBehindAndFacingTarget`: the target looks away, the attacker looks within 60 degrees of it, and both look roughly the same way). The swing sweeps an 8 unit box from 45 degrees on one side of the view to 45 on the other (static read of `CINSWeaponMeleeBase::DoSwing` and the swing directions of the theater). Measured at 60 units: it hits with the view 0 to 30 degrees beside the target, one try for each 5 degrees; the angle at which it misses is not measured. The simulator adds the widths of the box and of a player's hull. The damage comes 12 to 15 ticks after the start of the swing in the game and at once in the simulator. Each bot with a drawn kit carries the melee weapon of its class (a medic's is the defibrillator) in the last place of its gun list, and takes it out by an order, as it does a gun. At levels 1 and 2 the damage of a swing takes the armour factor of the chest. A swing is no shot: it has no sound, flash or recoil here. Not modelled: the sound of a swing. No strike with a firearm or its bayonet is played: a static read finds nothing in the server library that calls `CINSWeapon::MeleeBash`, `ChargeBayonet` or `ReleaseBayonet`. Tried in the engine with an empty M16A4 and a living bot 40 units ahead, standing, 26 single buttons for 1 s each, in two runs: no strike, where a knife did 60 damage. Not tried: other guns, other distances, and buttons pressed together."
     implemented_at: [mapgen.sim.jaxmotor.melee_hits]
     engine_check: tests/sim/test_melee.py::test_the_motor_hits_up_to_the_reach_and_not_past_it
-    parity_case: none
-    used_by: [level0]
+    parity_case: knife_swing
+    used_by: [level0, level1, level2]
     owner: "#4028"
   - id: gun.jams
     rule: "A gun can jam."

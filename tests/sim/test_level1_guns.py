@@ -64,12 +64,12 @@ def test_the_row_in_hand_follows_a_switch_a_pickup_and_a_respawn() -> None:
 def test_each_carried_gun_has_a_row_with_its_own_rounds_and_an_empty_place_none() -> None:
     batch = _batch(RIFLE, PISTOL)
     batch.step()
-    batch.hook_state[GUNS]["gun_list_estimate"] = np.asarray([[[99.0, 5.0, 99.0], [0.0] * 3]], np.float32)
+    batch.hook_state[GUNS]["gun_list_estimate"] = np.asarray([[[99.0, 5.0, 99.0, 0.0], [0.0] * ROWS]], np.float32)
     rows, mask = _rows(batch)
-    assert mask.tolist() == [True, True, False]
+    assert mask.tolist() == [True, True, False, False]
     assert rows[0, LOADED] == 1.0  # a full rifle, whatever the list says of the gun in hand
     assert 0.0 < rows[1, LOADED] < 1.0
-    assert not rows[2].any()
+    assert not rows[2:].any()
 
 
 def test_the_order_of_the_rows_differs_between_bots_and_lives_and_moves_whole_rows() -> None:
@@ -81,8 +81,8 @@ def test_the_order_of_the_rows_differs_between_bots_and_lives_and_moves_whole_ro
     batch = _batch(RIFLE, SHOTGUN, PISTOL)
     batch.step()
     rows, _ = _rows(batch)
-    shuffled, _ = _rows(batch, place=[2, 0, 1])
-    assert (shuffled == rows[[2, 0, 1]]).all()
+    shuffled, _ = _rows(batch, place=[2, 0, 1, 3])
+    assert (shuffled == rows[[2, 0, 1, 3]]).all()
 
 
 def test_a_theater_that_swaps_the_slots_gives_the_same_rows() -> None:
@@ -107,9 +107,9 @@ def test_shuffled_rows_give_the_same_move_and_the_same_choice_of_gun() -> None:
     areas, mask = jnp.asarray(rng.random((2, 1, 4, 5)), jnp.float32), jnp.ones((2, 1, 4), jnp.bool_)
     flat = jnp.asarray(rng.random((2, 1, 7)), jnp.float32)
     rows = jnp.asarray(rng.random((2, 1, ROWS, len(FIELDS))), jnp.float32)
-    real = jnp.asarray([[[True, True, False]], [[True, True, True]]])
+    real = jnp.asarray([[[True, True, False, False]], [[True, True, True, True]]])
     net = AreaNet(action_heads=True, switch=True, guns=True)
-    order = jnp.asarray([2, 0, 1])
+    order = jnp.asarray([2, 0, 1, 3])
     straight = jnp.concatenate([flat, tail(rows, real)], axis=-1)
     shuffled = jnp.concatenate([flat, tail(rows[..., order, :], real[..., order])], axis=-1)
     params = net.init(jax.random.key(0), areas, mask, straight)

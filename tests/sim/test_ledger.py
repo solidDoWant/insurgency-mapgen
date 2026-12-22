@@ -119,7 +119,8 @@ def test_a_row_with_a_missing_column_is_reported() -> None:
 
 def test_every_weapon_rule_of_the_inventory_has_a_row() -> None:
     ids = {str(r["id"]).split(".")[0] for r in ledger.load()}
-    assert {f"w{n}" for n in range(1, 67)} <= ids
+    # Number 28 was the disc around the aim point that a reward measures the aim with: no rule of the game.
+    assert {f"w{n}" for n in range(1, 67)} - {"w28"} <= ids
 
 
 def test_the_spread_factor_is_an_engine_value_of_one() -> None:

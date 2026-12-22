@@ -12,10 +12,10 @@ import pytest
 
 from mapgen.sim import kit_values, level0env, theater_reads
 from mapgen.sim import weapon_stats as ws
-from mapgen.sim.bullet_damage import FULL_HEALTH
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxmotor import idle_intents, is_behind, motor_state, motor_step
 from mapgen.sim.settings import DEFAULT_KNOBS
+from tests.sim.knife_scenes import STEPS, level0_attack
 
 KNIVES = ("weapon_gurkha", "weapon_kabar")
 # Measured in the game with the kabar and the view on the chest, units between the feet: hits at 75 and 80, none at 82,
@@ -24,10 +24,6 @@ REACH, TOO_FAR = 80.0, 82.0
 # Measured in the game with the kabar and the attack held: one swing each 56 ticks. The view models of all three melee
 # weapons have a swing of 26 frame steps at 30 a second, and the game takes the next swing when it ends.
 SWING_SECONDS = 56 / 64
-# Steps of 0.1 s in which the bot turns to the target before it attacks, then the steps of the attack (fewer than one
-# swing lasts).
-AIM_STEPS = 10
-STEPS = 8
 
 
 @pytest.mark.parametrize("knife", KNIVES)
@@ -103,53 +99,13 @@ def test_the_motor_misses_outside_the_arc_of_the_swing() -> None:
     assert not _swing(80.0, yaw=59.1)[0]
 
 
-def _level0_attack(distance: float, steps: int = STEPS, *, turned: float = 180.0) -> tuple[float, int]:
-    """The target's health lost and the swings made by a level-0 knife bot that attacks a target put `distance`
-    ahead of it, over `steps` steps. The target looks `turned` degrees off the bot's own view (180: at the bot)."""
-    config = level0env.Level0Config(
-        batch=1, episode_seconds=6.0, map_seeds=1, weapon="weapon_kabar", guns="full", target_health=True
-    )
-    state, _ = level0env.reset(jax.random.key(3), config)
-    motors = state.motors
-    learner = motors.position[:, level0env.LEARNER]
-    # Along the line to the drawn target, which is open ground: a point off the map would be moved back onto it.
-    way = motors.position[:, level0env.TARGET] - learner
-    way = way / jnp.linalg.norm(way, axis=-1, keepdims=True)
-    target = learner + distance * way
-    heading = jnp.degrees(jnp.arctan2(way[:, 1], way[:, 0]))
-    motors = motors._replace(
-        yaw=jnp.stack([heading, heading + turned], axis=1),
-        pitch=jnp.zeros_like(motors.pitch),
-        reaction_time=jnp.zeros_like(motors.reaction_time),
-        aim_spread=jnp.zeros_like(motors.aim_spread),
-        tracking_lag=jnp.zeros_like(motors.tracking_lag),
-    )
-    state = state._replace(motors=motors, has_target=jnp.ones(1, jnp.bool_))
-    aim = idle_intents(1)._replace(aim_at=jnp.full(1, level0env.TARGET, jnp.int32))
-    swings = 0
-    for step in range(AIM_STEPS + steps):
-        # The target stays put: it would otherwise walk its route out of the test's distance.
-        state = state._replace(
-            motors=state.motors._replace(
-                position=state.motors.position.at[:, level0env.TARGET].set(target),
-                yaw=state.motors.yaw.at[:, level0env.TARGET].set(heading + turned),
-            )
-        )
-        state = level0env.step(state, aim._replace(fire=jnp.full(1, step >= AIM_STEPS))).state
-        swings += int(state.motors.fired[0, level0env.LEARNER])
-    # The target holds still within one step's walk of where it was put.
-    apart = float(jnp.linalg.norm(state.motors.position[0, level0env.TARGET] - learner[0]))
-    assert abs(apart - distance) < 20.0
-    return float(FULL_HEALTH - state.target_health[0]), swings
-
-
 def test_a_level0_knife_bot_hurts_a_target_in_reach_once_each_cycle_and_no_other() -> None:
     # The attack is shorter than one swing, so one swing lands.
-    lost, swings = _level0_attack(50.0)
+    lost, swings = level0_attack(50.0)
     assert (lost, swings) == (60.0, 1)
-    assert _level0_attack(200.0)[0] == 0.0
+    assert level0_attack(200.0)[0] == 0.0
     # Past the cycle the knife swings again: it has no ammunition to run out of.
-    assert _level0_attack(50.0, steps=2 * STEPS)[1] == 2
+    assert level0_attack(50.0, steps=2 * STEPS)[1] == 2
 
 
 @pytest.mark.parametrize(
@@ -195,7 +151,7 @@ def test_a_level0_knife_bot_weighs_what_the_default_primary_carries(monkeypatch:
 def test_a_swing_from_behind_does_the_damage_measured_in_the_game(turned: float, damage: float) -> None:
     # Measured with the kabar, no armour, at these angles between the two views (95 stands for the measured 90, which
     # is the edge of the rule).
-    assert _level0_attack(50.0, turned=turned)[0] == damage
+    assert level0_attack(50.0, turned=turned)[0] == damage
 
 
 @pytest.mark.parametrize(

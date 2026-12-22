@@ -319,6 +319,22 @@ def _shot_from_the_side(level: str) -> float:
     return shot(1.4, "sec_light_armor")
 
 
+def _knife_swing(level: str) -> float:
+    """The health that one swing of a knife takes from the front plus that from behind. Levels 1 and 2 share the
+    fight."""
+    from tests.sim import knife_scenes  # noqa: PLC0415
+
+    return knife_scenes.swing_damage_level0() if level == "level0" else knife_scenes.swing_damage_level1()
+
+
+def _knife_charge(level: str) -> float:
+    """The health that a bot with an empty gun takes with the first swing of its knife, after it drew it and ran to its
+    enemy: a scripted bot of level 1, a bot of the server at level 2."""
+    from tests.sim import knife_scenes  # noqa: PLC0415
+
+    return knife_scenes.first_cut("scripted" if level == "level1" else "stock")
+
+
 def _shot_kills_from_full_health(level: str) -> float:
     """The health a round on the chest takes from a target in no armour: all of it."""
     return _shot(level, "none", 0.0)
@@ -882,6 +898,8 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "spawn_rack_wait": (_rack_wait, 1e-5),
     "spread_cone": (functools.partial(_round_hits, SPREAD_CASE), None),
     "aim_error": (functools.partial(_round_hits, AIM_ERROR_CASE), None),
+    "knife_swing": (_knife_swing, 0.01),
+    "knife_charge": (_knife_charge, 0.01),
     "rounds_in_one_step": (functools.partial(_round_damage, BURST_CASE), None),
     "rounds_in_one_step_near": (functools.partial(_round_damage, NEAR_BURST_CASE), None),
     "shotgun_pellets": (functools.partial(_round_damage, PELLETS_CASE), None),
@@ -946,6 +964,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
 NO_LEVEL_0: tuple[str, ...] = (
     "explosives_used",
     "throw_reaches_area",
+    "knife_charge",
     "armed_grenade_at_death",
     "frag_damage_own_side",
     "launcher_flight",

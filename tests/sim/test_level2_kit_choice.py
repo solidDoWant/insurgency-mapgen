@@ -26,6 +26,7 @@ from mapgen.sim.level2env import (
     scripted_commander,
 )
 from mapgen.sim.level2kits import KitCommander, KitPolicy, fixed_kits
+from mapgen.sim.weapon_slots import MAX_GUNS
 from tests.sim.test_level2_cache import SPAWN, _sim, _tables
 
 PLAYERS, FOES, ROUNDS = 3, 2, 2
@@ -84,10 +85,10 @@ def _holder(env: Level2Env, *names: str) -> KitCommander:
 
 
 def _worn(env: Level2Env, player: int = 0) -> tuple[list[str], dict[str, int]]:
-    """The guns and the explosives of a bot's kit, from the state that the batch plays."""
+    """The guns (without the knife) and the explosives of a bot's kit, from the state that the batch plays."""
     state, kits = env.batch.state, env.kits
     assert kits is not None
-    guns = [kits.names[int(i)].weapon for i in np.asarray(state["kit_guns"])[0, player] if i >= 0]
+    guns = [kits.names[int(i)].weapon for i in np.asarray(state["kit_guns"])[0, player, :MAX_GUNS] if i >= 0]
     counts = np.asarray(state["explosive_count"])[0, player]
     return guns, {ALL_KINDS[k]: int(n) for k, n in enumerate(counts) if n}
 

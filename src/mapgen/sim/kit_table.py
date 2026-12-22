@@ -29,6 +29,7 @@ import numpy as np
 
 from mapgen.sim import (
     bullet_damage,
+    guns,
     kit_draw,
     kit_values,
     live_classes,
@@ -39,7 +40,7 @@ from mapgen.sim import (
 from mapgen.sim.bullet_hits import DamageTable
 from mapgen.sim.bullet_pierce import PierceTable
 from mapgen.sim.explosive_use import ALL_KINDS
-from mapgen.sim.guns import Gun
+from mapgen.sim.guns import MELEE_CLASS, Gun
 from mapgen.sim.jaxbullets import BulletRows
 from mapgen.sim.jaxdrops import GUN_SLOTS, NO_LIMIT
 from mapgen.sim.kit_draw import DrawnGun, DrawnKit, DrawSettings, Pool
@@ -82,6 +83,10 @@ NIGHT_VISION: Final = frozenset({"sec_nightvision", "ins_nightvision"})
 # The most magazines a drawn gun carries, with the largest vest. A filler row holds as many, so every padded table has
 # arrays of the same shape.
 MOST_MAGAZINES: Final = 24
+# The stats of a knife that the simulator plays.
+KNIFE_STATS: Final = ("class_melee", "fire_cycle", "melee_range", "melee_damage")
+# The slot numbers of the catalogue: those of `mapgen.sim.jaxdrops`, which drops and takes guns only, then the knife's.
+_LIST_SLOTS: Final = (*GUN_SLOTS, weapon_slots.MELEE_SLOT)
 LIVES: Final = 8
 CELL_KITS: Final = 8
 
@@ -95,14 +100,18 @@ class KitTable:
     ammo: tuple[str, ...]  # the theater ammunition each row fires
     bullets: BulletRows  # what the rounds of each row do
     kits: tuple[DrawnKit, ...]
-    kit_guns: np.ndarray[Any, Any]  # K x MAX_GUNS catalogue rows, -1 for none; the first is the gun in hand
+    kit_guns: np.ndarray[
+        Any, Any
+    ]  # K x LIST_PLACES catalogue rows, -1 for none; the first is the gun in hand, the last the knife
     explosives: np.ndarray[Any, Any]  # K x len(ALL_KINDS)
     launchers: np.ndarray[Any, Any]  # K: which of `launcher_flight.KIT_LAUNCHERS` it holds, 0 with none
     armour: np.ndarray[Any, Any]  # K x G damage factors
     weights: np.ndarray[Any, Any]  # K: what the kit weighs, for how its bearer speeds up and stops
     night_vision: np.ndarray[Any, Any]  # K: whether the kit has night vision goggles
     kit_class: np.ndarray[Any, Any]  # K: the class of the kit, an index into `live_classes.names`; -1 for a filler row
-    slots: np.ndarray[Any, Any]  # C: the slot of each catalogue row (`jaxdrops.GUN_SLOTS`), -1 for the empty hand
+    slots: np.ndarray[
+        Any, Any
+    ]  # C: the slot of each catalogue row (`jaxdrops.GUN_SLOTS`, then the knife), -1 for the empty hand
     capacity: np.ndarray[Any, Any]  # K x (`jaxdrops.GUN_SLOTS` and the explosive slot): what the worn gear lets it hold
     lives: np.ndarray[Any, Any]  # R x A x L kit rows
     budgets: np.ndarray[Any, Any]  # R x A supply points; 0 for a bot of the server
@@ -115,7 +124,7 @@ class KitTable:
         if self.padded:
             return (self.most_pellets(),) * self.lives.shape[1]
         pellets = np.asarray([g.pellets for g in self.guns])
-        rows = self.kit_guns[self.lives]  # R x A x L x MAX_GUNS
+        rows = self.kit_guns[self.lives]  # R x A x L x LIST_PLACES
         most = np.where(rows >= 0, pellets[np.maximum(rows, 0)], 1).max(axis=(0, 2, 3))
         return tuple(int(n) for n in most)
 
@@ -324,7 +333,9 @@ def _stats_of(gun: DrawnGun) -> np.ndarray[Any, Any]:
     doc = Pool.live().stats
     if gun.weapon not in doc["weapons"]:
         return np.zeros(len(weapon_stats.LAYOUT), np.float32)
-    played = weapon_stats.played_columns(bullet_damage=True)
+    # A knife has the values of its swing only.
+    knife = doc["weapons"][gun.weapon]["class"] == MELEE_CLASS
+    played = KNIFE_STATS if knife else weapon_stats.played_columns(bullet_damage=True)
     values = weapon_stats.vector(doc, gun.weapon, gun.upgrades)
     return np.where(np.isin(np.asarray(weapon_stats.LAYOUT), played), values, 0.0).astype(np.float32)
 
@@ -363,8 +374,17 @@ def holders(t: KitTable, kind: str, players: Sequence[int]) -> list[int]:
     return [int(players[i]) for i in held.argmax(axis=1)]
 
 
+def _knife(pool: Pool, kit: DrawnKit) -> str | None:
+    """The melee weapon among the tools of the class; None without one."""
+    slots = pool.slots["weapons"]
+    return next((n for n in kit.class_tools if slots.get(n, {}).get("slot") == weapon_slots.MELEE_SLOT), None)
+
+
 def _played(pool: Pool, gun: DrawnGun, extra: int) -> tuple[Gun, str]:
-    """The gun that the simulator plays for a drawn one, with the `extra` magazines of the worn vest."""
+    """The gun that the simulator plays for a drawn one, with the `extra` magazines of the worn vest. A knife has no
+    ammunition; its row names that of the empty hand, and no round of it is ever fired."""
+    if pool.stats["weapons"][gun.weapon]["class"] == MELEE_CLASS:
+        return guns.table_row(pool.stats, gun.weapon), _no_ammo(pool)
     configured = weapon_stats.configure(pool.stats, gun.weapon, gun.upgrades)
     played = with_extra(weapon_stats.gun(pool.stats, configured, kit_gear=False), gun.weapon, extra)
     if configured.ammo is None:
@@ -376,6 +396,11 @@ def _played(pool: Pool, gun: DrawnGun, extra: int) -> tuple[Gun, str]:
     pellets = weapon_stats.pellets_of(pool.stats, configured.ammo)
     # The magazines hold the ammunition that the upgrades load, so a gun with another one cannot take them.
     return replace(played, spread=spread, pellets=pellets, ammo=configured.ammo), configured.ammo
+
+
+def _no_ammo(pool: Pool) -> str:
+    """The ammunition named by a row that fires none."""
+    return weapon_stats.configure(pool.stats, _ANY_GUN).ammo or ""
 
 
 def _curve(cells: Mapping[str, Any], prefix: str) -> list[tuple[float, float]]:
@@ -451,9 +476,19 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
     """The arrays of `kits`; `lives` (R x A x L) names each life's kit by its index."""
     rows: dict[tuple[DrawnGun, int], int] = {}
     # Row 0 is the empty hand of a kit with no gun: a gun with no round and no magazine.
-    guns: list[Gun] = [EMPTY_HAND]
-    ammo: list[str] = [weapon_stats.configure(pool.stats, _ANY_GUN).ammo or ""]
-    kit_guns = np.full((len(kits), weapon_slots.MAX_GUNS), -1, np.int32)
+    catalogue: list[Gun] = [EMPTY_HAND]
+    ammo: list[str] = [_no_ammo(pool)]
+    kit_guns = np.full((len(kits), weapon_slots.LIST_PLACES), -1, np.int32)
+
+    def row_of(gun: DrawnGun, extra: int) -> int:
+        key = (gun, extra)
+        if key not in rows:
+            played, fired = _played(pool, *key)
+            rows[key] = len(catalogue)
+            catalogue.append(played)
+            ammo.append(fired)
+        return rows[key]
+
     explosives = np.zeros((len(kits), len(ALL_KINDS)), np.int32)
     launchers = np.zeros(len(kits), np.int32)
     for k, kit in enumerate(kits):
@@ -462,13 +497,10 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
             slot = weapon_slots.slot_of(pool.slots, gun.weapon)
             position = places.get(slot, 0)
             places[slot] = position + 1
-            key = (gun, weapon_slots.extra_ammo(pool.slots, kit.gear, gun.weapon, position))
-            if key not in rows:
-                played, fired = _played(pool, *key)
-                rows[key] = len(guns)
-                guns.append(played)
-                ammo.append(fired)
-            kit_guns[k, i] = rows[key]
+            kit_guns[k, i] = row_of(gun, weapon_slots.extra_ammo(pool.slots, kit.gear, gun.weapon, position))
+        knife = _knife(pool, kit)
+        if knife is not None:
+            kit_guns[k, weapon_slots.MELEE_PLACE] = row_of(DrawnGun(knife), 0)
         if not kit.guns:
             kit_guns[k, 0] = 0
         for name, count in kit.explosives:
@@ -479,16 +511,16 @@ def table(pool: Pool, kits: Sequence[DrawnKit], lives: np.ndarray[Any, Any], bud
             elif name not in kit_draw.NOT_PLAYED:
                 raise kit_draw.KitDrawError(f"no rule for the explosive {name!r}")
     return KitTable(
-        guns=tuple(guns),
+        guns=tuple(catalogue),
         names=(DrawnGun(kit_values.NO_WEAPON), *(gun for gun, _ in rows)),
         ammo=tuple(ammo),
-        bullets=bullet_rows(pool.stats, ammo, [g.cutoff for g in guns]),
+        bullets=bullet_rows(pool.stats, ammo, [g.cutoff for g in catalogue]),
         kits=tuple(kits),
         kit_guns=kit_guns,
         explosives=explosives,
         launchers=launchers,
         slots=np.asarray(
-            [-1, *(GUN_SLOTS.index(weapon_slots.slot_of(pool.slots, gun.weapon)) for gun, _ in rows)], np.int32
+            [-1, *(_LIST_SLOTS.index(weapon_slots.slot_of(pool.slots, gun.weapon)) for gun, _ in rows)], np.int32
         ),
         capacity=np.asarray(
             [[weapon_slots.capacities(pool.slots, k.gear)[s] for s in (*GUN_SLOTS, "explosive")] for k in kits],

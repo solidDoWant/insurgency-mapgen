@@ -207,6 +207,7 @@ class BulletHits:
         health: Any = None,
         first_at: Any = None,
         cycle: Any = None,
+        cuts: Any = None,
     ) -> Hits:
         """The `Hits` of this tick's rounds. `armour` (A x G, or None for none) is the damage
         factor each agent's armour has for each hit group: a round takes the factor of the group it hits, as level 0's
@@ -233,6 +234,9 @@ class BulletHits:
         shooter leaves and `cycle` (A, seconds) the time between its rounds. With them the rounds play in the order of
         their server ticks, and a shooter that an earlier round killed fires no more
         (`mapgen.sim.round_order`, the rule of level 0). Without them every round leaves.
+
+        `cuts` (A x A, or None for no knife) is the health that the swing of each shooter's knife takes from each agent.
+        A swing has its place in the order of the rounds (`first_at`), and it is no round that was fired.
 
         `weapon_rows` (A, or None for each agent's own row) is the damage row of the gun each shooter holds.
 
@@ -329,9 +333,15 @@ class BulletHits:
             errors.append((aim_yaw, aim_pitch))
             unblinded.append(round_fired)
         takes, hits, pitches = jnp.stack(taken_by), jnp.stack(hit_by), jnp.stack(pitch_by)
+        # A swing is in no group: it slows nobody.
         groups = jnp.stack(group_by).reshape(-1, count)
+        ordered = shots
+        if cuts is not None:
+            takes = takes.at[0].add(cuts)
+            hits = hits.at[0].max(((cuts > 0.0) & (True if mates is None else ~mates)).any(axis=1))
+            ordered = jnp.where((cuts > 0.0).any(axis=1), 1, shots)
         leaves, killer, last = self._in_order(
-            key, shots, takes, groups >= 0, health=health, first_at=first_at, cycle=cycle
+            key, ordered, takes, groups >= 0, health=health, first_at=first_at, cycle=cycle
         )
         dealt = jnp.where(leaves[:, :, None], takes, 0.0).sum(axis=0)
         most = jnp.where(leaves[:, :, None], pitches, -1.0).max(axis=(0, 1))
@@ -356,7 +366,8 @@ class BulletHits:
                     enemies=enemies,
                 )
             gained = jnp.minimum(gained, jaxsuppression.MAX_LEVEL)
-        fired = None if killer is None else leaves.sum(axis=0).astype(jnp.int32)
+        # A shooter with a knife has no `shots`.
+        fired = None if killer is None else jnp.minimum(leaves.sum(axis=0), shots).astype(jnp.int32)
         return Hits(dealt.sum(axis=0), landed, gained, dealt, punch, last_group, fired, killer)
 
     def _in_order(
