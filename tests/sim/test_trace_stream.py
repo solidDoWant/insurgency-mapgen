@@ -54,6 +54,20 @@ def test_a_table_longer_than_a_row_group_keeps_every_row_in_order(
     assert load_trace(written[0]) == load_trace(V2)
 
 
+def test_each_sample_has_the_time_of_its_life_and_rate(tmp_path: Path) -> None:
+    doc = json.loads(TEXT)
+    times: dict[tuple[str, int], list[float]] = {}
+    for row in pq.read_table(convert_trace(V2, tmp_path / "round")[0]).to_pylist():
+        times.setdefault((row["player"], row["life"]), []).append(row["t"])
+    lives = {(p["id"], i): (p, life) for p in doc["players"] for i, life in enumerate(p["lives"]) if life["samples"]}
+    assert times.keys() == lives.keys()
+    assert any(life["start"] > 0 for _, life in lives.values())
+    assert any(player["bot"] for player, _ in lives.values())
+    for key, (player, life) in lives.items():
+        rate = doc["bot_rate_hz"] if player["bot"] else doc["rate_hz"]
+        assert times[key] == pytest.approx([life["start"] + i / rate for i in range(len(life["samples"]))])
+
+
 def _set(path: str, value: object) -> Callable[[dict[str, Any]], None]:
     *parents, last = (int(part) if part.isdigit() else part for part in path.split("."))
 
