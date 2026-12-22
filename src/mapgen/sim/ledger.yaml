@@ -729,12 +729,12 @@ rows:
   - id: move.drowning
     rule: "A player with the eyes under water cannot fire, and drowns when the air runs out."
     source: not_modelled
-    value: "no drowning. Static read: after 12 s with the eyes under water without a break a player loses 2 health a second, and up to 5 later. On the 13 checkpoint maps a standing player's eyes are under water in 2 nav areas, both on heights. A crouched player's are in 46 areas of buhriz, heights and market. Nobody has a reason to crouch there for 12 s."
+    value: "no drowning yet: it follows as its own change. Static read: after 12 s with the eyes under water without a break a player loses 2 health a second, and up to 5 later. On the 13 checkpoint maps a standing player's eyes are under water in 2 nav areas, both on heights. A crouched player's are in 46 areas of buhriz, heights and market."
     implemented_at: []
     engine_check: none
     parity_case: not_modelled
     used_by: [level0]
-    owner: "#4505: left out for the reason in the value. This is an agent's decision of 2026-12-22, not the owner's"
+    owner: "#4505: the owner wants it played (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536)"
   # Death, objectives and round flow.
   - id: round.cache_destroy
     rule: An attacker must stay at a cache for a fixed time to destroy it. With no attacker there, the time restarts.
