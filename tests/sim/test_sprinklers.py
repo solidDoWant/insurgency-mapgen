@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -109,3 +111,19 @@ def test_a_map_gets_the_sprinklers_of_the_file_beside_its_export(
     assert np.isinf(near[1:]).all()
     with pytest.raises(sprinklers.SprinklerError):
         sprinklers.parse({**document, "schema_version": 2})
+
+
+def _nothing(*_args: Any) -> None:
+    """A start of a process that does nothing of its own."""
+
+
+def test_a_new_process_knows_the_sprinklers_that_this_one_has_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sprinklers, "_LEARNED", {"some_map": np.asarray([OVER], np.float32)})
+    spawn = multiprocessing.get_context("spawn")
+    found = {}
+    for start in (_nothing, sprinklers.shared(_nothing)):
+        with ProcessPoolExecutor(1, mp_context=spawn, initializer=start) as pool:
+            found[start is _nothing] = pool.submit(sprinklers.of_map, "some_map").result()
+    assert np.isinf(found[True]).all()
+    np.testing.assert_array_equal(found[False], sprinklers.of_map("some_map"))
+    np.testing.assert_array_equal(found[False][0], OVER)

@@ -9,6 +9,7 @@ be cooked after `COOKED_OUT_SECONDS`.
 The map export holds no sprinklers, so they are in a file of their own beside it, `MAP` + `SUFFIX`: a point and the
 height of the floor below it for each. `python -m mapgen.sim.sprinklers CORPUS OUT` writes one for each map with
 sprinklers, from the map's .bsp and .nav. `learn` reads the files of a folder. A map whose file nobody read has none.
+A new process has read none either: `shared` gives it those of this one.
 
 Simplified: a blast or a fire reaches a sprinkler of its own storey by distance alone, also around a wall. Bullets do
 not start one.
@@ -16,10 +17,11 @@ not start one.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -67,6 +69,17 @@ def learn(folder: Path, names: Sequence[str]) -> None:
             _LEARNED[name] = parse(json.loads(path.read_text(encoding="utf-8")))
         elif name in KNOWN:
             _LOG.warning("%s has %d sprinklers, but %s is missing: no fire goes out there", name, KNOWN[name], path)
+
+
+def _start(learned: Mapping[str, np.ndarray[Any, Any]], initializer: Callable[..., None], *args: Any) -> None:
+    _LEARNED.update(learned)
+    initializer(*args)
+
+
+def shared(initializer: Callable[..., None]) -> Callable[..., None]:
+    """`initializer` of a pool of processes that play rounds. Each then starts with the sprinklers that this process has
+    read."""
+    return functools.partial(_start, dict(_LEARNED), initializer)
 
 
 def of_map(name: str, low: Any = None, high: Any = None) -> np.ndarray[Any, Any]:
@@ -156,4 +169,16 @@ if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
 
 
-__all__ = ["KNOWN", "SUFFIX", "SprinklerError", "hit", "learn", "looks_at", "of_map", "parse", "reached", "start_state"]
+__all__ = [
+    "KNOWN",
+    "SUFFIX",
+    "SprinklerError",
+    "hit",
+    "learn",
+    "looks_at",
+    "of_map",
+    "parse",
+    "reached",
+    "shared",
+    "start_state",
+]

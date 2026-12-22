@@ -37,7 +37,7 @@ import jax
 import numpy as np
 
 from mapgen.analyze.output import dumps
-from mapgen.sim import fingerprint, level1exam
+from mapgen.sim import fingerprint, level1exam, sprinklers
 from mapgen.sim.explosives import ExplosiveTables, build_tables
 from mapgen.sim.level1areanet import AreaNet
 from mapgen.sim.level1cache import cache_round
@@ -340,7 +340,7 @@ def start_pool(workers: int, shipped: Shipped) -> ProcessPoolExecutor:
     return ProcessPoolExecutor(
         workers,
         mp_context=multiprocessing.get_context("spawn"),
-        initializer=functools.partial(_init_worker, shipped),
+        initializer=sprinklers.shared(functools.partial(_init_worker, shipped)),
     )
 
 
