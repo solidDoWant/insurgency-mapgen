@@ -16,9 +16,9 @@ and the smoke tests, without the paused ones. The longest start first.
   passes then and a test had failed before, it is `flaky`: the run stays green, and the failed tests go to flaky.tsv. A
   file without a result in both runs never counts as passed.
 - It shares the 14 CPUs with the agents' runs. It runs SHARE files at a time, and more on idle CPUs while no run waits.
-  Its ticket in the queue of run-queue.sh takes only HOLD CPUs, so agents' runs start while its long files go on. The
-  CPU weight of its unit (master-sim.py) is lower than theirs: they come first, and it gets what they leave. No file
-  starts while memory is low.
+  It takes no place in their queue (run-queue.sh), so they never wait for it. The CPU weight of its unit
+  (master-sim.py) is lower than theirs: they come first, and it gets what they leave. No file starts while memory is
+  low; the reserve is large enough for the largest agents' run.
 
 All files are in ~/.cache/master-sim (MASTER_SIM_DIR):
 
@@ -48,7 +48,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CPUS = int(os.environ.get("PYTEST_REMOTE_CPUS", "14"))
 SHARE = int(os.environ.get("MASTER_SIM_SHARE", "10"))
-HOLD = int(os.environ.get("MASTER_SIM_HOLD", "6"))
 PYTEST_ARGS = ["-p", "no:xdist", "-q", "--timeout=900"]
 # The settings of the CI stages that can change what a test does or how much memory it takes.
 ENV = {
@@ -62,7 +61,7 @@ ENV = {
     "JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES": "0",
 }
 GIB = 1 << 30
-MEMORY_RESERVE = 8 * GIB
+MEMORY_RESERVE = 20 * GIB  # an agents' run with 3 workers starts with 17 GiB free (pytest-remote-inner.sh)
 MEMORY_PER_FILE = 3 * GIB
 SETTLE_SECONDS = 60  # a process younger than this may not have taken its memory yet
 # Seconds one file may run. A test that hangs ends at pytest's own limit above. After a change to core simulator code a
@@ -92,25 +91,11 @@ def available_memory(path=None):
 
 
 class Queue:
-    """This run's place in the queue of the agents' runs (scripts/agents/run-queue.sh)."""
+    """The queue of the agents' runs (scripts/agents/run-queue.sh). This run only looks at it and takes no place in it,
+    so an agents' run never waits for this one."""
 
-    def __init__(self, folder, scopes, what="simulator tests"):
-        folder.mkdir(parents=True, exist_ok=True)
-        self.folder, self.scopes, self.what = folder, scopes, what
-        self.ticket = folder / f"run-0.{os.getpid()}"
-        with self._locked():
-            self.file = open(self.ticket, "w+")
-            fcntl.flock(self.file, fcntl.LOCK_EX)
-            self._write(0)
-
-    def _locked(self):
-        lock = open(self.folder / "lock", "a")
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        return lock
-
-    def _write(self, cost):
-        # In place and in one write: other runs read the first number at any time.
-        os.pwrite(self.file.fileno(), f"{cost:<4d} {self.what}\n".encode(), 0)
+    def __init__(self, folder, scopes):
+        self.folder, self.scopes = folder, scopes
 
     def _held(self, ticket):
         """Whether the run of a ticket lives. Stale tickets are left to run-queue.sh."""
@@ -142,17 +127,11 @@ class Queue:
         return min(cost, workers) if workers else cost
 
     def take(self, running, left):
-        """Whether one more file may start now, with `running` files going and `left` waiting. Updates the ticket."""
-        with self._locked():
-            others = sum(self._cost(t) for t in self.folder.glob("run-*") if t != self.ticket and self._held(t))
-            waiters = any(self._held(t) for t in self.folder.glob("wait-*"))
-            start = left > 0 and (running < SHARE or (not waiters and running + others < CPUS))
-            self._write(min(HOLD, running + left))
-            return start
-
-    def close(self):
-        self.ticket.unlink(missing_ok=True)
-        self.file.close()
+        """Whether one more file may start now, with `running` files going and `left` waiting."""
+        if left == 0 or running < SHARE:
+            return left > 0
+        others = sum(self._cost(t) for t in self.folder.glob("run-*") if self._held(t))
+        return running + others < CPUS and not any(self._held(t) for t in self.folder.glob("wait-*"))
 
 
 class File:
@@ -402,13 +381,9 @@ def main():
 
     scopes = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice")
     command = [str(tree / ".venv" / "bin" / "pytest"), *PYTEST_ARGS]
-    queue = Queue(Path.home() / ".cache" / "mapgen-test-queue", scopes, f"{tree}: master-sim-run {args.commit[:12]}")
-    try:
-        state = Run(
-            args.commit, costs, {f: key(f) for f in names}, home, queue, command, tree=tree, partial=bool(args.files)
-        )()
-    finally:
-        queue.close()
+    queue = Queue(Path.home() / ".cache" / "mapgen-test-queue", scopes)
+    keys = {f: key(f) for f in names}
+    state = Run(args.commit, costs, keys, home, queue, command, tree=tree, partial=bool(args.files))()
     if programs != shared:
         share_programs(programs, shared)
     print(f"master-sim-run: {args.commit[:12]} {state}")

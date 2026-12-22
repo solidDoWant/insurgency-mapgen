@@ -287,6 +287,8 @@ class Trees(unittest.TestCase):
         done, ran = self.script(self.commit)
         self.assertEqual((done.returncode, ran), (1, []))
         self.assertIn("another run is going", done.stderr)
+        # Agents' runs count the tickets there, so with none of this run they start as if it did not go.
+        self.assertEqual(list((self.home / ".cache/mapgen-test-queue").glob("*-*")), [])
         script.terminate()
         self.assertEqual(script.wait(20), 128 + msr.signal.SIGTERM)
         for _ in range(200):
@@ -393,7 +395,7 @@ class SharesTheQueue(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
         self.queue = msr.Queue(self.dir / "queue", self.dir / "scopes")
-        self.addCleanup(self.queue.close)
+        (self.dir / "queue").mkdir()
 
     def ticket(self, name, cost, held=True):
         path = self.dir / "queue" / name
@@ -403,9 +405,6 @@ class SharesTheQueue(unittest.TestCase):
             self.addCleanup(f.close)
             fcntl.flock(f, fcntl.LOCK_EX)
         return path
-
-    def cost(self):
-        return int(self.queue.ticket.read_text().split()[0])
 
     def test_it_uses_every_cpu_while_nobody_waits_and_its_share_when_a_run_does(self):
         self.assertTrue(self.queue.take(13, 5))
@@ -420,11 +419,6 @@ class SharesTheQueue(unittest.TestCase):
         self.assertTrue(self.queue.take(9, 20))
         self.assertFalse(self.queue.take(10, 20))
         self.assertFalse(self.queue.take(9, 0))
-
-    def test_its_ticket_leaves_cpus_to_agents_runs_whatever_it_runs(self):
-        for running, left, cost in ((0, 50, 6), (14, 5, 6), (8, 0, 6), (3, 0, 3), (0, 2, 2)):
-            self.queue.take(running, left)
-            self.assertEqual(self.cost(), cost)
 
     def test_tickets_of_ended_runs_do_not_count(self):
         self.ticket("run-5.77", 14, held=False)
@@ -447,14 +441,6 @@ class SharesTheQueue(unittest.TestCase):
         (scope / "cgroup.procs").write_text(f"{os.getpid()}\n{worker.pid}\n")
         self.assertTrue(self.queue.take(12, 5))
         self.assertFalse(self.queue.take(13, 5))
-
-    def test_agents_runs_see_its_share(self):
-        """run-queue.sh reads the ticket: with 6 of 14 taken, runs of 8 start and no more."""
-        self.queue.take(0, 50)
-        script = f'source "{Path(__file__).with_name("run-queue.sh")}"; _run_queue_turn "$1" none 14 "$2"'
-        for cost, code in (("8", 0), ("9", 1)):
-            done = msr.subprocess.run(["bash", "-c", script, "bash", str(self.dir / "queue"), cost])
-            self.assertEqual(done.returncode, code, cost)
 
 
 if __name__ == "__main__":
