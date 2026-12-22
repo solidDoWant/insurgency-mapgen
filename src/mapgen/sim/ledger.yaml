@@ -286,7 +286,7 @@ rows:
   - id: move.jump
     rule: "A player can jump. A jump clears a ledge of at most 48 units."
     source: not_modelled
-    value: "no bot jumps. The level contract keeps a place for the jump. No objective of the 13 stock maps is known to need one: on the map export of 2026-12-18, 99 of 106 can be reached by walking. The other 7 have no route in the simulator, and it is not known yet if a jump would open one."
+    value: "no bot jumps. The level contract keeps a place for the jump. How many objectives of the stock maps need one is not known yet."
     implemented_at: []
     engine_check: none
     parity_case: none

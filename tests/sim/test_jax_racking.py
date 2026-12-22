@@ -219,6 +219,10 @@ def test_the_rack_times_of_the_golden_weapons_are_their_measured_ready_times_aft
     for weapon in [w for w in weapons if w != "weapon_ump45"]:
         assert GUNS[weapon].rack == values[f"rack.{weapon}.give.wait.ready"]
         assert GUNS[weapon].rack == values[f"rack.{weapon}.resupply.wait.ready"]
+        # The gun also plays that time: its first shot after the spawn comes no sooner, and at most a tick later.
+        ready = float(values[f"rack.{weapon}.give.wait.ready"])
+        first = _first_shot(_steps(_duel(racking=True, gun=GUNS[weapon]), round(ready / TICK) + 20), 0)
+        assert ready - 1e-4 <= first <= ready + TICK, weapon
 
 
 def test_the_racking_switch_is_off_by_default_and_leaves_the_scenario_as_it_is() -> None:
