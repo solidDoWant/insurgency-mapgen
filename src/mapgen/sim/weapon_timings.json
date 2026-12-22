@@ -1,5 +1,49 @@
 {
   "bipod": {
+    "weapon_fal": {
+      "down": 1.1718,
+      "up": 1.1718
+    },
+    "weapon_g33": {
+      "down": 1.1718,
+      "up": 1.1718
+    },
+    "weapon_galil_sar": {
+      "down": 1.7343,
+      "up": 1.9531
+    },
+    "weapon_gol": {
+      "down": 1.0,
+      "up": 1.0
+    },
+    "weapon_hk417": {
+      "down": 1.5781,
+      "up": 1.875
+    },
+    "weapon_kar98": {
+      "down": 1.0,
+      "up": 1.0
+    },
+    "weapon_l1a1": {
+      "down": 1.1718,
+      "up": 1.1718
+    },
+    "weapon_m107": {
+      "down": 1.1718,
+      "up": 1.1718
+    },
+    "weapon_m14": {
+      "down": 1.1718,
+      "up": 1.1718
+    },
+    "weapon_m16a4": {
+      "down": 1.5781,
+      "up": 1.875
+    },
+    "weapon_m1918bar": {
+      "down": 0.8437,
+      "up": 1.3125
+    },
     "weapon_m240": {
       "down": 1.3437,
       "up": 1.3437
@@ -7,6 +51,10 @@
     "weapon_m249": {
       "down": 1.3437,
       "up": 1.3437
+    },
+    "weapon_m40a1": {
+      "down": 1.0,
+      "up": 1.0
     },
     "weapon_m60": {
       "down": 1.3437,
@@ -20,13 +68,41 @@
       "down": 1.3437,
       "up": 1.3437
     },
+    "weapon_mosin": {
+      "down": 1.0,
+      "up": 1.0
+    },
     "weapon_pecheneg": {
       "down": 1.3437,
       "up": 1.3437
     },
+    "weapon_remingtonmsr": {
+      "down": 1.0,
+      "up": 1.0
+    },
     "weapon_rpk": {
       "down": 1.5,
       "up": 1.9375
+    },
+    "weapon_scar": {
+      "down": 1.5781,
+      "up": 1.875
+    },
+    "weapon_sks": {
+      "down": 1.1718,
+      "up": 1.1718
+    },
+    "weapon_sr25": {
+      "down": 1.5312,
+      "up": 1.8437
+    },
+    "weapon_stg44": {
+      "down": 1.1718,
+      "up": 1.1718
+    },
+    "weapon_svd": {
+      "down": 1.2031,
+      "up": 1.1406
     }
   },
   "by_round": {

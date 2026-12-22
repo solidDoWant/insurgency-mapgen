@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from mapgen.sim import level0recoil, weapon_stats
+from mapgen.sim import level0recoil, theater_reads, weapon_stats
 from mapgen.sim import mdl_sequences as M
 from mapgen.sim import weapon_timings as T
 from mapgen.sim.guns import GUNS, MEASURED, PISTOLS, stat_row
@@ -370,7 +370,7 @@ def test_a_read_keeps_the_committed_rows_it_has_no_view_model_for(tmp_path: Path
     assert doc["underbarrel"] == T.load_underbarrel()
 
 
-def test_the_bipod_times_are_the_deploy_sequences_and_every_built_in_bipod_has_them() -> None:
+def test_the_bipod_times_are_the_deploy_sequences_and_every_gun_that_can_have_a_bipod_has_them() -> None:
     files = {
         "v_a.mdl": build_mdl(
             [
@@ -382,4 +382,6 @@ def test_the_bipod_times_are_the_deploy_sequences_and_every_built_in_bipod_has_t
     }
     assert T.derive_bipod(M.load(reader(files), "v_a.mdl")) == {"down": 1.5, "up": 1.0}
     assert T.derive_bipod(M.load(reader(files), "v_b.mdl")) is None
-    assert set(T.load_bipod()) == {w for w in GUNS if level0recoil.has_bipod(w)}
+    fitted = theater_reads.load()["bipod"]["upgrades"].values()
+    can = {w for w in GUNS if level0recoil.has_bipod(w)} | {w for up in fitted for w in up["allowed"]}
+    assert set(T.load_bipod()) == can

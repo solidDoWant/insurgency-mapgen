@@ -131,10 +131,11 @@ def _catalogue() -> Catalogue:
     recoils = []
     for config, gun in zip(configs, guns, strict=True):
         values = weapon_stats.fitted_values(doc, config)
-        form = (config.weapon, gun.cycle, repr(sorted(values.items())))
+        bipod = level0recoil.has_bipod(config.weapon, config.upgrades)
+        form = (config.weapon, gun.cycle, bipod, repr(sorted(values.items())))
         if form not in tables_of:
             kit = {"weapons": {config.weapon: {k: {"value": v} for k, v in values.items()}}}
-            tables_of[form] = level0recoil.table_of(config.weapon, kit, cycle=gun.cycle)
+            tables_of[form] = level0recoil.table_of(config.weapon, kit, cycle=gun.cycle, upgrades=config.upgrades)
         recoils.append(tables_of[form])
     recoil = jax.tree.map(lambda *xs: jnp.stack([jnp.asarray(x, jnp.float32) for x in xs]), *recoils)
     curves = [_curve(doc, w) for w in weapons]

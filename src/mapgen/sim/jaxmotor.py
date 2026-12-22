@@ -475,6 +475,8 @@ class MotorState(NamedTuple):
     bipod_ready_at: Any = None
     # With `bipod_stance`: the yaw of the view when the bipod went down, which the view stays near (`bipod_view`).
     bipod_yaw: Any = None
+    # With `bipod_stance`: the height of the eye above the feet while the bipod is down (`mapgen.sim.bipod.deploy`).
+    bipod_eye: Any = None
     # With stamina in play (`with_stamina`; None without it): the sprint stamina left and the full bar of the carried
     # weight (`mapgen.sim.stamina`).
     stamina: Any = None
@@ -983,6 +985,21 @@ BIPOD_PITCH_LIMITS: Final = (
 )
 
 
+# The eye moves to its height over the bipod in at most this long (`CINSGameMovement::SetWeaponEyeOffset`), units a
+# second for the longest way, from the standing to the crouched eye.
+BIPOD_EYE_SECONDS: Final = 0.25
+BIPOD_EYE_SPEED: Final = (STAND_EYE_HEIGHT - CROUCH_EYE_HEIGHT) / BIPOD_EYE_SECONDS
+
+
+def low_stance(motor: MotorState) -> jax.Array:
+    """Whether a bot with an eye state is low: its eye is below halfway between the standing and the crouched eye. A
+    bipod that is down moves the eye and not the body, so then its stance says it."""
+    low = motor.eye < jnp.float32((STAND_EYE_HEIGHT + CROUCH_EYE_HEIGHT) / 2)
+    if motor.bipod_stance is None:
+        return jnp.asarray(low)
+    return jnp.where(motor.bipod_stance >= 0, motor.bipod_stance != 0, low)
+
+
 def clamp_view(yaw: Any, pitch: Any) -> tuple[jax.Array, jax.Array]:
     """The view as the game keeps it: yaw wrapped to [-180, 180) and pitch clamped to +-`MAX_VIEW_PITCH`."""
     return _wrap(jnp.asarray(yaw)), jnp.clip(jnp.asarray(pitch), -MAX_VIEW_PITCH, MAX_VIEW_PITCH)
@@ -1277,6 +1294,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     turns: RoundTurns | None = None,
     climbing: Any = False,
     bipod_surface: Any = False,
+    bipod_eye: Any = STAND_EYE_HEIGHT,
     bipod_seconds: Any = (0.0, 0.0),
     melee: Any = None,
     kick_ahead: Any = None,
@@ -1338,12 +1356,13 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     `PEEK_HOLD`).
 
     A caller gives a bipod order only to a bot that holds a weapon with a bipod. A bipod order deploys where
-    `bipod_surface` says the geometry allows it (`mapgen.sim.bipod.can_deploy`), and on a prone bot that is going down.
+    `bipod_surface` says the geometry allows it (`mapgen.sim.bipod.deploy`), and on a prone bot that is going down.
     It stays until the order ends or the stance changes. A move folds it, unless the bot is prone
     (`CINSWeapon::ShouldBeInBipod` in the server library; the
     engine folds on the side, back, jump and use keys, and the simulator, which has no keys, on any move). A standing
     or crouched bot deploys only when it does not move.
 
+    `bipod_eye` is how high above its feet the eye of a bot that deploys then is.
     `bipod_seconds` (2) is how long the bipod takes to go down and to come up: the gun fires no round until then.
 
     `water` is how deep the bot stands in water, in units over its feet (None: out of it). Water slows it, and in water
@@ -1713,6 +1732,13 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     eye = (
         None if state.eye is None else next_eye(state.eye, intent.crouch | sliding, dt, prone, change_left, sights=lift)
     )
+    eye_down = None
+    if deployed is not None:
+        eye_down = jnp.where(state.bipod_stance >= 0, state.bipod_eye, bipod_eye).astype(jnp.float32)
+        if eye is not None:
+            step = BIPOD_EYE_SPEED * dt
+            lowered = state.eye + jnp.clip(eye_down - state.eye, -step, step)
+            eye = jnp.where(deployed & ~prone, lowered, eye).astype(jnp.float32)
     if prone_yaw is not None:
         prone_yaw = jnp.where(body_held, prone_yaw, yaw)
     # Where the rounds go: the view, the aim error of a bot that turns its own view, and the turn of each bullet.
@@ -1795,6 +1821,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         bipod_yaw=None
         if deploy_yaw is None or deployed is None
         else jnp.where(deployed, deploy_yaw, 0.0).astype(jnp.float32),
+        bipod_eye=eye_down,
         stamina=left,
         stamina_max=state.stamina_max,
         sights=sights,
@@ -1881,6 +1908,7 @@ __all__ = [
     "lean_shot_offset",
     "limit_speed",
     "look_at",
+    "low_stance",
     "motor_state",
     "motor_step",
     "next_eye",
