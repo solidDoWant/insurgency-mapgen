@@ -10,8 +10,8 @@ rows:
     value: "170 units/s (player `speed/speed_run`)"
     implemented_at: [mapgen.sim.movement.RUN_SPEED]
     engine_check: none
-    parity_case: none
-    used_by: [movement, level0]
+    parity_case: flat_walk_distance
+    used_by: [movement, level0, level1, level2]
     owner: "#50"
   - id: move.speed.sprint
     rule: A sprinting player goes at the theater sprint speed. It is the fastest speed a bot can ask for.
@@ -191,7 +191,7 @@ rows:
     implemented_at: [mapgen.sim.level0env.ladder_steps, mapgen.sim.jaxbatch.JaxPolicies._walk]
     engine_check: tests/sim/test_ladder_values.py::test_a_climb_waits_for_the_measured_mount_time
     parity_case: ladder_climb_steps
-    used_by: [movement, level0, level2]
+    used_by: [movement, level0, level1, level2]
     owner: "#3865"
   - id: ladder.mount_angle
     rule: If a standing player on the ground faces the ladder within 60 degrees, it can mount the ladder. Otherwise it cannot.
@@ -280,8 +280,8 @@ rows:
     value: "0.1 s. A hit on a moving enemy cannot separate the lag from the aim error, so it is not measured."
     implemented_at: [mapgen.sim.settings.Level0Knobs]
     engine_check: none
-    parity_case: none
-    used_by: [level0]
+    parity_case: unguarded
+    used_by: [level0, level1]
     owner: "#4029, #2995"
   # Sight, visibility and sound.
   - id: sight.fog
@@ -346,7 +346,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4026"
+    owner: "#4205"
   - id: sight.glare
     rule: A bright light that shines at a viewer hides what is near it in the viewer's view. It is close to blinding at short range. It is weaker with distance and with the angle between the beam and the viewer. A lit flashlight makes its bearer easier to see in the dark. It never hides its bearer.
     source: placeholder
@@ -382,7 +382,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4045: bodies #4057, walls #4058"
+    owner: "#50: signed as later, with the hearing of level 1"
   - id: sound.voice_lines
     rule: A character makes sounds through the chat wheel and other triggers (callouts, reload and grenade shouts), and others hear them like other sounds.
     source: engine
@@ -396,29 +396,29 @@ rows:
   - id: door.blocks
     rule: A closed `func_door` and `prop_door_rotating` block players. A Starts-Open `func_door` stands moved along `movedir` by its size.
     source: measured
-    value: "found in the game (build `build-01M9EZNBFRP056K3G124SAVE1M`)"
-    implemented_at: [mapgen.sim.doors.apply_doors]
+    value: "found in the game (build `build-01M9EZNBFRP056K3G124SAVE1M`). The collision mesh of every level holds the closed doors, so a bot that walks into one stops there. The curriculum door rules also change the map: they block sight, remove the links of a door that no player opens, and add the opening time to the others. Only the level-1 stages turn them on."
+    implemented_at: [mapgen.geometry.collision.DOOR_BRUSH_ENTITIES, mapgen.sim.doors.apply_doors]
     engine_check: none
-    parity_case: none
-    used_by: [level1]
-    owner: "#3925"
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#4314, #3925"
   - id: door.times
-    rule: A door opens and closes in a time, and a player opens it by touch or by use.
+    rule: A door opens and closes in a time. A player opens it by touch, by use or by coming near.
     source: engine
-    value: "touch: open 1.20 s, pass 1.46 s, closes after 3.63 s. Use: open 0.92 s, pass 1.31 s, closes after 3.91 s. Each crossing pays open plus pass, because the door closes again."
+    value: "Sliding door (`func_door`): on touch, open 1.20 s, pass 1.46 s. When near, open 0.64 s, pass 1.47 s. Both close after 3.63 s. Rotating door (`func_door_rotating`): on touch, open 1.48 s, pass 1.21 s. On use, open 0.92 s, pass 1.31 s. Both close after 3.91 s. The simulator has two of the four: it plays the sliding times for every door that opens on touch, and the rotating times for every door that opens on use. Each crossing pays open plus pass, because the door closes again. The time is only a cost on a route. In the collision mesh of every level the door stays closed."
     implemented_at: [mapgen.sim.doors.DOOR_TIMES]
     engine_check: none
-    parity_case: none
-    used_by: [level1]
-    owner: "#4025, #3925"
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
+    owner: "#4314, #4025, #3925"
   - id: collision.breakable
     rule: A `func_breakable` and `func_breakable_surf` block players until shots break them. Nothing breaks in the simulator, so they stay solid.
     source: measured
     value: "found in the game: they break. The simulator keeps them solid."
     implemented_at: [mapgen.geometry.collision.SOLID_BRUSH_ENTITIES]
     engine_check: none
-    parity_case: none
-    used_by: [level0]
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
     owner: "#3921"
   - id: collision.wall_toggle
     rule: A `func_wall_toggle` stays where it was compiled.
@@ -426,27 +426,27 @@ rows:
     value: "found in the game"
     implemented_at: [mapgen.geometry.collision.SOLID_BRUSH_ENTITIES]
     engine_check: none
-    parity_case: none
-    used_by: [level0]
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
     owner: "#50"
   - id: collision.clip
     rule: A `func_clip_vphysics` lets players and bullets through. A player clip blocks players and lets bullets through.
     source: measured
-    value: "found in the game. The no-hull and player-clip path exists behind `MAPGEN_HONOUR_NO_HULL` and is off by default."
+    value: "found in the game. The no-hull and player-clip path exists behind `MAPGEN_HONOUR_NO_HULL` and is off by default. The hull field of level 0 and the route links of every level read the switch. The hull fields of levels 1 and 2 do not, so they always block at a no-hull displacement."
     implemented_at: [mapgen.sim.hullfield.honour_no_hull_setting]
     engine_check: none
-    parity_case: none
-    used_by: [level0]
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
     owner: "#3921"
   - id: collision.glass
-    rule: Intact glass is see-through in the game, and breaking it is loud. The simulator blocks sight, movement and shots with intact glass at level 0. At level 1 it does so with `glass_blocks`.
+    rule: Intact glass is see-through in the game, and breaking it is loud. The simulator blocks movement and shots with intact glass at every level, because the collision mesh holds it.
     source: measured
-    value: "the game: see-through until broken. The simulator: blocks, and nothing breaks."
+    value: "the game: see-through until broken. The simulator: blocks, and nothing breaks. Routes avoid glass at level 0, and at level 1 with `glass_blocks`. Level 2 has it off, so its routes lead through glass that stops the bot."
     implemented_at: [mapgen.sim.doors.DoorFeatures]
     engine_check: none
     parity_case: unguarded
-    used_by: [level0, level1]
-    owner: "#3921"
+    used_by: [level0, level1, level2]
+    owner: "#4314, #3921"
   - id: collision.team_blockers
     rule: Team blocker brushes do not stop a player of the other team.
     source: not_modelled
@@ -455,7 +455,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#4045: bodies #4057, walls #4058"
+    owner: "#50: signed as later, with the map features"
   - id: collision.destructible_cover
     rule: Destructible cover does not break.
     source: not_modelled
@@ -464,16 +464,16 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#4045: bodies #4057, walls #4058"
+    owner: "#50: signed as later, with the map features"
   # Death, objectives and round flow.
   - id: round.cache_destroy
     rule: An attacker must stay at a cache for a fixed time to destroy it. With no attacker there, the time restarts.
     source: model_choice
-    value: "5 s"
+    value: "5 s. Level 1 plays the same checkpoint rules, but its stages have no cache objective."
     implemented_at: [mapgen.sim.settings.GameSettings]
     engine_check: none
-    parity_case: none
-    used_by: [level2]
+    parity_case: unguarded
+    used_by: [level1, level2]
     owner: "#50: signed as a model choice"
   - id: round.counterattack
     rule: A counterattack gives the defenders a clock after the point is taken, with its own capture speed.
@@ -493,15 +493,24 @@ rows:
     parity_case: none
     used_by: [level2]
     owner: "#3925"
+  - id: round.clock_and_end
+    rule: The round clock starts again at each objective. If the clock runs out, the round ends. If no attacker is alive, the attackers lose. Dead defenders do not end the round.
+    source: engine
+    value: "`mp_roundtime` for each objective: the game default is 210 s, and the servers and the simulator use 900 s. A counterattack has its own clock (row `round.counterattack`). The capture of the last objective wins the round for the attackers. A round that the clock ends has the outcome `time_limit`. Level 1 plays the same rules in the stages with respawns."
+    implemented_at: [mapgen.sim.jaxbatch.JaxCheckpointRules]
+    engine_check: none
+    parity_case: unguarded
+    used_by: [level1, level2]
+    owner: "#50"
   - id: round.preround
-    rule: The game freezes players for a time before the round starts.
+    rule: The game stops movement and blocks damage for a time before the round starts.
     source: not_modelled
-    value: "the round starts after the freeze and the freeze is not played"
+    value: "15 s, and 10 s in the first round. The simulated round starts after it. Every simulated round starts fresh. Nobody can move or be hurt in that time, so it is safe to leave it out."
     implemented_at: []
     engine_check: none
     parity_case: none
     used_by: [level2]
-    owner: "#4045: bodies #4057, walls #4058"
+    owner: "#50: signed as later, with level 2"
   - id: round.owner_respawn
     rule: The owner plugin respawns defenders from a shared pool of lives, with its own placement retries.
     source: not_modelled
@@ -510,7 +519,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level2]
-    owner: "#4045: bodies #4057, walls #4058"
+    owner: "#4036, #50: signed as later"
   - id: settings.ranges
     rule: Each game setting has a low, a centre and a high value, and the ends of the range are not all tied to a source.
     source: model_choice
@@ -567,14 +576,14 @@ rows:
     used_by: [level1]
     owner: "#4055"
   - id: perception.low_health
-    rule: A low-health cue is not shown, because none is measured.
+    rule: A low-health cue is not shown, because the engine has none.
     source: not_modelled
-    value: "no cue. The measurement is in the issue on the low-health cue."
+    value: "no cue. The engine tells a player only that it is unhurt or hurt."
     implemented_at: [mapgen.sim.settings.HealthNoise]
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#3368, #4026"
+    owner: "#50: signed as one bit, unhurt or hurt (row `perception.own_health_bit`)"
   - id: perception.team_channels
     rule: A player learns of teammates only through channels, each with its own refresh, delay and noise.
     source: placeholder
@@ -682,7 +691,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#4045: bodies #4057, walls #4058"
+    owner: "#4264, #50: signed as later"
   - id: w11.magazines
     rule: "A gun has a clip with a chambered round and a list of carried magazines with the rounds in each."
     source: theater
@@ -952,7 +961,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level1]
-    owner: "#4045: bodies #4057, walls #4058"
+    owner: "#4255"
   - id: w40.target_shoots_back
     rule: "In the level 0 aim stage the target has an unlimited gun that never reloads. Its round lands on an exposed learner."
     source: model_choice
@@ -1005,7 +1014,7 @@ rows:
     implemented_at: [mapgen.sim.grenadeenv.throw, mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
     parity_case: unguarded
-    used_by: [level0, level1]
+    used_by: [level0, level1, level2]
     owner: "#4025, #4030, #3929"
   - id: w45.impact_explosives
     rule: "If the theater gives an explosive a fuse, the fuse sets it off. If the theater gives it no fuse, it goes off at its first contact."
@@ -1024,7 +1033,7 @@ rows:
     engine_check: none
     parity_case: not_modelled
     used_by: [level0, level1]
-    owner: "#4025"
+    owner: "#4362"
   - id: w46.release_and_fuse
     rule: "A grenade leaves the hand a measured time after the press, and the fuse starts at a measured time. Cooking shortens the flight."
     source: measured
@@ -1040,8 +1049,8 @@ rows:
     value: "measured rules, behind `fuse_timing`."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_engine_value_checks.py::test_a_holder_killed_with_an_armed_grenade_drops_it_and_it_goes_off_after_the_measured_time
-    parity_case: none
-    used_by: [level1]
+    parity_case: unguarded
+    used_by: [level1, level2]
     owner: "#3921"
   - id: w48.blast_damage
     rule: "A blast does its damage times one minus distance over radius, to living agents in areas the blast table reaches."
@@ -1121,8 +1130,8 @@ rows:
     value: "13 measured rows for flight and timing. Spread is 0 for stand and move. The aimed spread is not measured and keeps 0. The rocket wobble is not modelled. No level turns launchers on."
     implemented_at: [mapgen.sim.launcher_flight.fly, mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: none
-    parity_case: none
-    used_by: [level1]
+    parity_case: unguarded
+    used_by: [level1, level2]
     owner: "#3962, #50: signed as later"
   - id: w55.launcher_level0
     rule: "In level 0 a launcher is a one-round gun with a cycle of its reload or 1 s and spread from the table. A shot is scored by the hit test."
@@ -1226,11 +1235,11 @@ rows:
   - id: w65.class_kits
     rule: "A player carries a class kit. A new gun asked for is held until the next respawn or resupply, then replaces the old one with a full kit."
     source: model_choice
-    value: "stock class kits (22 classes, 25 weapons). The live bot supply budget and the kit-change timing are interim."
+    value: "stock class kits (22 classes, 25 weapons). The live bot supply budget and the kit-change timing are interim. Level 0 reads only the weights of the kit table."
     implemented_at: [mapgen.sim.kit_values.load]
     engine_check: none
     parity_case: unguarded
-    used_by: [level1, level2]
+    used_by: [level0, level1, level2]
     owner: "#50: signed as a model choice"
   - id: w66.weapon_draw_and_vector
     rule: "Each level 0 episode draws a weapon and an armour class, and the network sees the gun as a stat vector."
@@ -1249,7 +1258,7 @@ rows:
     engine_check: none
     parity_case: none
     used_by: [level0]
-    owner: "#4045: bodies #4057, walls #4058"
+    owner: "#50: signed as later"
   - id: damage.bot_scale
     rule: "The game scales damage taken by bots (server default 0.25). The simulator plays a skill knob instead, with the default 1, so bots learn one damage model."
     source: model_choice
@@ -1274,8 +1283,8 @@ rows:
     value: "no effect. The game reads the gear hit-group factor only on the bullet trace path (static read, `armour.applies_to_blasts`). Armour applies to bullets only. The simulator's blast damage ignores it, as in the game."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_blast_suppression.py::test_an_armoured_and_an_unarmoured_agent_take_the_same_blast_damage
-    parity_case: none
-    used_by: [level0]
+    parity_case: unguarded
+    used_by: [level0, level1, level2]
     owner: "#4034"
   - id: gun.melee
     rule: "A player can attack with a knife or a bayonet."

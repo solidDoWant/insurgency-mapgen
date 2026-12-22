@@ -129,3 +129,19 @@ def test_precheck_reads_the_paused_list_from_the_shared_file() -> None:
     listed = precheck.sim_groups.paused(precheck.ROOT)
     assert listed
     assert precheck.split_paused(sorted(listed), listed) == ([], sorted(listed))
+
+
+def test_precheck_asks_for_the_ledger_owners_only_when_the_ledger_changed(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[list[str]] = []
+
+    def run(cmd: list[str]) -> tuple[bool, str]:
+        ran.append(cmd)
+        return False, "a.b: not_modelled, and its owner is closed"
+
+    monkeypatch.setattr(precheck, "run", run)
+    assert precheck.ledger_owners_check(["src/mapgen/sim/ledger.py"])[0]
+    assert ran == []
+    ok, detail = precheck.ledger_owners_check(["src/mapgen/sim/ledger.yaml"])
+    assert not ok
+    assert "a.b" in detail
+    assert ran[0][-2:] == ["mapgen.sim.ledger", "--owners"]
