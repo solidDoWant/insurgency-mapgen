@@ -1505,12 +1505,30 @@ rows:
   - id: friendly_fire.damage_factor
     rule: "A teammate takes a quarter of the damage of a blast or a fire. If it or the attacker is in a spawn zone of their team, it takes none. The attacker itself takes all of it."
     source: engine
-    value: "`mp_friendlyfire_damage` 0.25 and `mp_friendlyfire_damage_spawnarea` 0, the defaults of the server library. The server cfg sets neither. The game applies them to every damage type. The simulator has them as `GameSettings` fields and does not apply them to bullets yet."
+    value: "`mp_friendlyfire_damage` 0.25 and `mp_friendlyfire_damage_spawnarea` 0, the defaults of the server library. The server cfg sets neither. The game applies them to every damage type. The simulator has them as `GameSettings` fields. Bullets are in `w39.bullet_friendly_fire`."
     implemented_at: [mapgen.sim.jaxexplosives.JaxExplosives]
     engine_check: tests/sim/test_friendly_damage.py::test_the_teammates_loss_agrees_with_the_loss_measured_in_the_game
     parity_case: frag_damage_own_side
     used_by: [level1, level2]
     owner: "#4255: bullets"
+  - id: friendly_fire.bots_hold
+    rule: "One of our bots does not fire while a teammate is near the line to its target or the way its rounds leave."
+    source: model_choice
+    value: "the check of the plugin that drives our bots in the game (`docs/dev/puppet-protocol.md`, Line of fire), for scripted and learned bots: 32 units, or 64 with a shotgun, from the feet, the eyes and the point between to the line, as far as the target. A bot that aims at no enemy is not checked, as in the plugin. Unlike there, a teammate behind a wall does not count, nor does one that overlaps the shooter, which no round hits here. Throws and launchers, which fire by a throw order, are not checked, and the plugin does not check them either. The check runs in every world of `Level1Env` and `Level2Env`, whose bots all move by a level 0, the scripted one when none is named. It does not run in the rounds of `mapgen sim play` and of the calibration, where a shot hits only its target at a fitted rate, nor in a bare `JaxBatch` without a level 0."
+    implemented_at: [mapgen.sim.jaxbatch.JaxEngagement]
+    engine_check: none
+    parity_case: teammate_in_line
+    used_by: [level1, level2]
+    owner: "#4255"
+  - id: friendly_fire.bots_step_aside
+    rule: "One of our bots that a teammate blocks walks sideways out of the line. It fires again only when every teammate is 32 units further from the line than the radius that held it."
+    source: not_modelled
+    value: "neither is played: a blocked bot goes on with its order, and fires as soon as the teammate is outside the radius."
+    implemented_at: []
+    engine_check: none
+    parity_case: not_modelled
+    used_by: [level1, level2]
+    owner: "#4255"
   - id: w40.target_shoots_back
     rule: "In the level 0 aim stage the target has an unlimited gun that never reloads. Each of its rounds lands on an exposed learner, with the spread and the pellets of its weapon."
     source: model_choice
@@ -1538,6 +1556,15 @@ rows:
     parity_case: none
     used_by: [level2]
     owner: "#50: values read from the game library are accepted where the engine runs do not finish (https://github.com/solidDoWant/insurgency-mapgen/issues/50#issuecomment-7947760536). #4379, #4250"
+  - id: stock_bot.teammate_in_line
+    rule: "A bot of the game does not fire when a teammate or a wall is on the line from its eye to its target."
+    source: engine
+    value: "Static read of `CINSNextBot::FireActiveWeapon`, which asks `CINSBotVision::IsLineOfFireClear` right before each shot: one thin trace from the eye to the last known place of the enemy. It passes through enemies and stops at teammates (`INSVisionTraceFilterIgnoreTeam`). Here the line ends at the eye of the target, and the body of a teammate is 16 units around its feet, its eyes and the point between."
+    implemented_at: [mapgen.sim.jaxbatch.JaxEngagement]
+    engine_check: none
+    parity_case: none
+    used_by: [level2]
+    owner: "#4255"
   - id: stock_bot.hearing
     rule: "A stock bot out of combat goes to look at a shot, at an enemy's weapon light or laser, at footsteps and at the place where a teammate died. A silencer cuts the range of a shot. A bot that is hit knows the shooter."
     source: engine

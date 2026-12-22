@@ -3115,6 +3115,12 @@ _THROW_FIELDS: Final = ("throw_kind", "throw_area")
 _GUN: Final = "gun_"
 # The random stream (`jax.random.fold_in` of the engagement's key) of who gets a kill that several shooters share.
 CREDIT_STREAM: Final = 6
+# How near a teammate comes to the line of fire of one of our bots before the bot holds its fire, in units
+# (`mapgen.build.puppet_level0`: `LINE_OF_FIRE_RADIUS`, and `SHOTGUN_LINE_OF_FIRE_RADIUS` for a gun with pellets), and
+# how far off its line of fire (degrees) the enemy is that such a bot aims at.
+HOLD_RADIUS: Final = 32.0
+HOLD_RADIUS_SHOTGUN: Final = 64.0
+HOLD_CONE: Final = 10.0
 # The longest line the engine traces (units).
 LONGEST_SHOT: Final = 56755.84
 # How many lines through walls one tick of a round reads, and how far off a line of fire (degrees) a player behind a
@@ -3458,6 +3464,7 @@ class JaxEngagement:
     def _place_teams(self, batch: JaxBatch) -> None:
         """Each agent's team and the device tables of `_friendly_factors`."""
         self._team = jnp.asarray(batch.team)
+        self._has_mates = len(batch.team) > len(set(np.asarray(batch.team).tolist()))
         self._friendly = jnp.asarray(self.friendly_factors, jnp.float32)
         zone, self._spawn_side = spawn_zone_table(batch)
         self._spawn_zone = zone & self.spawn_areas
@@ -3676,7 +3683,7 @@ class JaxEngagement:
         lines = batch.shot_lines(core)
         ready = sight & lines & (visible_for >= self._ready_at[:, None])
         squared = agent_squared_distances(core["positions"])
-        has, nearest, walls = self._triggers(batch, core, ready, lines, squared)
+        has, nearest, walls = self._triggers(batch, core, own, ready, lines=lines, squared=squared)
         # The square root of the one distance each shooter's rate needs, not of the whole matrix.
         d = jnp.sqrt(jnp.take_along_axis(squared, nearest[:, None], axis=1)[:, 0])
         target = jnp.where(self._crouch_only[core["area_index"]], self._crouch_target, self._target)
@@ -4026,13 +4033,16 @@ class JaxEngagement:
         apart = jnp.abs(core["positions"][:, None, :2] - core["positions"][None, :, :2]).max(axis=-1)
         return (self._team[:, None] == self._team[None, :]) & (apart < 2 * HULL_HALF_WIDTH)
 
-    def _triggers(self, batch: JaxBatch, core: State, ready: Any, lines: Any, squared: Any) -> tuple[Any, Any, Any]:
+    def _triggers(
+        self, batch: JaxBatch, core: State, own: State, ready: Any, *, lines: Any, squared: Any
+    ) -> tuple[Any, Any, Any]:
         """Who holds the trigger this tick (A), the agent each one's line of fire goes to or passes nearest (A), and the
         power the walls before each agent take from a round (A x A: `JaxBatch.shot_walls`).
 
         A scripted or stock agent fires at the nearest enemy that it has seen for its reaction time (`ready`, A x A). An
         agent whose level 0 pulls the trigger (``own_trigger``, `mapgen.sim.level0hook.Level0Hook`) fires whenever it
-        does, along its view, with or without an enemy there."""
+        does, along its view, with or without an enemy there. A teammate in the way holds the fire
+        (`_mate_in_line`)."""
         # A player on a ladder or with the eyes under water cannot fire, and an agent whose level 0 holds its fire fires
         # no round.
         free = ~core["climbing"] & (core["under_water"] == 0.0) & ~core.get("fire_hold", jnp.asarray(False))
@@ -4040,10 +4050,53 @@ class JaxEngagement:
         has = ready.any(axis=1) & free
         pulls = core.get("own_trigger", jnp.zeros_like(has))
         has = jnp.where(pulls, core["alive"] & free, has)
+        if self._bullets is not None and self._has_mates and "motor_driven" in core:
+            # Without the bullet damage a shot reaches no one but its target, and its hit rate is a fitted one.
+            has = has & ~self._mate_in_line(batch, core, own, nearest, lines)
         off = self._off_line(core, nearest)
         walls = batch.shot_walls(core, lines, jnp.where(has[:, None], off, jnp.inf))
         # Any player when a round of the agent can reach none.
         return has, jnp.where(pulls, jnp.argmin(off + jnp.where(jnp.isfinite(walls), 0.0, 1e6), axis=1), nearest), walls
+
+    def _mate_in_line(self, batch: JaxBatch, core: State, own: State, nearest: Any, lines: Any) -> Any:
+        """Who has a teammate in its line of fire (A), as the places are after the moves of the tick.
+
+        One of our bots, scripted or learned, plays the check of the plugin that drives it in the game: a teammate
+        whose feet, eyes or the point between come within `HOLD_RADIUS` (`HOLD_RADIUS_SHOTGUN` with pellets) of the
+        line from its eye to its target, or of the way its rounds leave, as far as the target. A bot that aims at no
+        enemy it has an open line to is not checked. A bot of the game has the library's one thin line to its target,
+        which passes enemies and stops at the body of a teammate.
+
+        A teammate behind a wall, and one whose body overlaps the shooter's (no round hits it), are not in the way."""
+        same = self._team[:, None] == self._team[None, :]
+        eyes = batch._eyes(core)
+        toward = eyes[None, :, :] - eyes[:, None, :]
+        yaw, pitch = jnp.radians(self._shot_line(core, nearest)).T
+        level = jnp.cos(pitch)
+        leaves = jnp.stack([level * jnp.cos(yaw), level * jnp.sin(yaw), jnp.sin(pitch)], axis=-1)
+        along = jnp.sum(toward * leaves[:, None], axis=-1)
+        # A bot that pulls its own trigger names no target here: it is the enemy closest to its line. The squared cosine
+        # of the angle keeps the root of the whole matrix away.
+        cosine = along * jnp.abs(along) / jnp.maximum(jnp.sum(toward**2, axis=-1), 1.0)
+        cosine = jnp.where(~same & lines, cosine, -1.0)
+        pulls = core.get("own_trigger", jnp.zeros(nearest.shape, jnp.bool_))
+        target = jnp.where(pulls, jnp.argmax(cosine, axis=1), nearest)
+        shooter = jnp.arange(nearest.shape[0])
+        aims = ~pulls | (cosine[shooter, target] > jnp.cos(jnp.radians(HOLD_CONE)) ** 2)
+        ends = jnp.stack([toward[shooter, target], leaves * along[shooter, target][:, None]])  # 2 x A x 3
+        feet = core["positions"]
+        body = jnp.stack([feet, (feet + eyes) / 2.0, eyes])[:, None, None] - eyes[:, None]  # 3 x 1 x A x A x 3
+        ends = ends[None, :, :, None]
+        share = jnp.sum(body * ends, axis=-1) / jnp.maximum(jnp.sum(ends**2, axis=-1), 1.0)
+        miss = jnp.sum((body - jnp.clip(share, 0.0, 1.0)[..., None] * ends) ** 2, axis=-1).min(axis=0)  # 2 x A x A
+        radius = jnp.full(nearest.shape, HOLD_RADIUS, jnp.float32)
+        if self._guns is not None:
+            radius = jnp.where(self._guns.pellets[own[_GUN + "kit"]] > 1, HOLD_RADIUS_SHOTGUN, radius)
+        near = miss < radius[:, None] ** 2
+        blocks = near.any(axis=0)
+        if self._punched is not None:
+            blocks = jnp.where(self._punched[:, None], miss[0] < BODY_RADIUS**2, blocks)
+        return aims & (blocks & same & lines & ~self._inside_teammate(core)).any(axis=1)
 
     def _kill_counts(self, own: State, killed: Any, before: Any, after: Any) -> tuple[State, Any]:
         """The new ``kills``, ``killer`` and (with the count on) ``team_kills``, and how many players a teammate killed:

@@ -304,6 +304,7 @@ def level1_env(
     switches: Level0Switches | None = None,
     carry: Any = (),
     rounds: int = 1,
+    learners: int = 1,
     field: HullField | None = None,
     combat: bool = True,
     secondary_gun: bool = False,
@@ -315,7 +316,7 @@ def level1_env(
     drawn_delay: bool = False,
     **more: Any,
 ) -> Level1Env:
-    """A level-1 world of one learner and one opponent on `source`, the learner moved to `start`. The opponent stands
+    """A level-1 world of `learners` and one opponent on `source`, the learners moved to `start`. The opponent stands
     in the far corner, or with `ahead` where a learner that never turns looks, unless `opponents` says otherwise.
     `carry` is what one bot's `level0` starts with, `field` the hull field of `source`, built here unless given, and
     `more` are other fields of `Level1Config`. Without `combat` no level 0 plays the learner. With `drops` the items of
@@ -330,8 +331,9 @@ def level1_env(
     sim_map = region_sim_map(nav, region)
     tables = explosives.build_tables(sim_map, CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int)))
     config = Level1Config(
-        stage=LEVEL1[0].stage,
-        learners=1,
+        # The first stage has no teammates.
+        stage=LEVEL1[min(learners, 2) - 1].stage,
+        learners=learners,
         opponents_count=1,
         rounds=rounds,
         episode_seconds=60.0,
@@ -357,8 +359,8 @@ def level1_env(
         hull_field=None if not hull else field_of(source) if field is None else field,
     )
     far = np.asarray(env.batch.state["positions"]).copy()
-    far[:, 0] = np.asarray(start, np.float32)
-    far[:, 1] = np.asarray((SIDE * SPACING, start[1] if ahead else SIDE * SPACING, 0.0), np.float32)
+    far[:, :learners] = np.asarray(start, np.float32)
+    far[:, learners] = np.asarray((SIDE * SPACING, start[1] if ahead else SIDE * SPACING, 0.0), np.float32)
     env.batch.state["positions"] = far
     env.batch.state["shot_from"] = far.copy()
     if not drawn_delay:
