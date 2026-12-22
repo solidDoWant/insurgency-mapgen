@@ -146,6 +146,18 @@ The corpus determinism test reads its first pass through the cache. It runs the 
 - Fixture maps are small maps that this project wrote. The operator compiles them and adds them to `tests/fixtures/`. Their tests are unit tests and run in CI.
 - Corpus tests run on the official maps. They have the `corpus` marker and take the `corpus_dir` or `corpus_maps` fixture from `tests/conftest.py`. When the corpus is missing, they skip with a message. They do not run in CI, because CI has no game files.
 
+### Cheap simulator tests
+
+Most of the time and memory of a simulator test goes to compiled programs, not to the simulation. Each new environment configuration compiles its own reset (about 6 s) and often its own step (about 4 s). The programs of a file stay in memory until the file ends. So the goal is few programs per file. `tests/sim/level0_shared.py` has the helpers:
+
+- `SMALL`: the configuration to use when the test needs no other. Configurations that differ only in their knob ranges share one reset.
+- `episode(seed, config, policy)`: a finished episode, kept for the next test that asks for it. It is read-only and holds NumPy arrays only, so it keeps no program in memory.
+- `play(seed, config, policy)`: the same, but played now. Use it to compare two runs. A policy of the test's own also plays as one compiled scan.
+- `reset_shapes(config)`: the shapes of a reset, without a compile. Use it when the test asks only for a size or counts calls.
+- `quick_compiles()`: less optimisation by the compiler. Use it only for tests that ask if training runs at all. Do not use it where a test pins values, compares bytes or measures time.
+
+Do not keep an environment or a compiled function for the whole session: it keeps its programs in memory for files that do not need them.
+
 ### Live tests
 
 Tests with the `corpus` or `service` marker run only when the environment has `MAPGEN_LIVE_TESTS=1`. Any other value, or no value, skips them with a message, whatever `-m` selects. `tests/conftest.py` does this check once for all tests. `make corpus-check` and `make build-check` do not set the variable. They stop and say how to set it.
