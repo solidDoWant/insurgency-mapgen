@@ -18,6 +18,9 @@ A gun that loads round by round (``by_round`` in the table) plays a start sequen
 round and an end sequence (`derive_rounds`). The rule gives the measured ``first_round`` and ``per_round`` of 13 of the
 14 measured guns. The ksg has no fill event.
 
+A built-in bipod plays ``ACT_VM_DEPLOYED_IN`` as it goes down and ``ACT_VM_DEPLOYED_OUT`` as it comes up (``bipod`` in
+the table), and the gun fires no round before the sequence ends (`CINSWeapon::ToggleBipod`).
+
 An underbarrel launcher is drawn and loaded with its host rifle's view model, so its times are per host rifle
 (``underbarrel`` in the table, launcher then host): ``empty``, the fill event of ``ACT_VM_RELOADEMPTY_GLSETUP``,
 and ``draw``, the length of ``ACT_VM_DRAW_GLSETUP``, both at rate 1. The reload times of the
@@ -47,7 +50,7 @@ from typing import Any, Final
 from mapgen.analyze.output import dumps
 from mapgen.sim import mdl_sequences
 
-SCHEMA_VERSION: Final = 5
+SCHEMA_VERSION: Final = 6
 TICK: Final = 1 / 64
 FILL_EVENT: Final = 46
 COLUMNS: Final = ("tactical", "empty", "rack", "draw", "holster", "reload_fire_gap", "empty_fire_gap")
@@ -57,8 +60,8 @@ TABLE_FILE: Final = Path(__file__).with_name("weapon_timings.json")
 # The cells the documented formulas do not settle from the theater and the models: these take the engine-measured
 # value (`mapgen.sim.guns.MEASURED`), and every other cell takes the derived one (`apply`).
 # * draw and rack of five weapons whose models play about 1.5 times slower than the game, with no theater rate
-#   that explains it. The rack of the two of them in the secondary slot (c96carbine, sten) was measured outside a spawn
-#   zone, where it is the redraw: too short in a zone, and interim.
+#   that explains it. The rack of the two of them in the secondary slot (c96carbine, sten) was measured after a
+#   resupply in the spawn zone: the sten racks, the c96carbine does not.
 # * draw of the m1014 and the Day of Infamy m1897, and the reloads and draw of the two class-kit pistols, which were
 #   measured with the engine check.
 # * the reload-to-fire gaps that the engine check measured.
@@ -218,6 +221,14 @@ def derive_underbarrel_all(
     return out
 
 
+def derive_bipod(models: list[mdl_sequences.Model]) -> dict[str, float] | None:
+    """How long the bipod of the weapon whose view model and includes are `models` takes to go down (``down``) and to
+    come up (``up``); `None` when they do not hold both sequences."""
+    down = _length(_first(models, "ACT_VM_DEPLOYED_IN"), 1.0)
+    up = _length(_first(models, "ACT_VM_DEPLOYED_OUT"), 1.0)
+    return None if down is None or up is None else {"down": down, "up": up}
+
+
 def _document() -> dict[str, Any]:
     doc: dict[str, Any] = json.loads(TABLE_FILE.read_text(encoding="utf-8"))
     if doc.get("schema_version") != SCHEMA_VERSION:
@@ -235,6 +246,12 @@ def load_rounds() -> dict[str, dict[str, float]]:
     """The committed table's loading times of the guns that load round by round."""
     by_round: dict[str, dict[str, float]] = _document()["by_round"]
     return by_round
+
+
+def load_bipod() -> dict[str, dict[str, float]]:
+    """The committed table's bipod times: weapon, then ``down`` and ``up``."""
+    bipod: dict[str, dict[str, float]] = _document()["bipod"]
+    return bipod
 
 
 def load_underbarrel() -> dict[str, dict[str, dict[str, float | None]]]:
@@ -272,11 +289,13 @@ def table_json(
     timings: Mapping[str, Mapping[str, float | None]],
     underbarrel: Mapping[str, Mapping[str, Mapping[str, float | None]]] | None = None,
     by_round: Mapping[str, Mapping[str, float]] | None = None,
+    bipod: Mapping[str, Mapping[str, float]] | None = None,
 ) -> bytes:
     """The committed table: numbers and weapon names only (no model content)."""
     doc = {
         "schema_version": SCHEMA_VERSION,
         "tick": TICK,
+        "bipod": bipod or {},
         "by_round": by_round or {},
         "underbarrel": underbarrel or {},
         "weapons": timings,
@@ -314,14 +333,17 @@ def main(argv: list[str] | None = None) -> int:
     underbarrel = load_underbarrel()
     for launcher, rows in derive_underbarrel_all(view_models, read, underbarrel_hosts(stats["upgrades"])).items():
         underbarrel[launcher] = {**underbarrel.get(launcher, {}), **rows}
-    by_round = load_rounds()
+    by_round, bipod = load_rounds(), load_bipod()
     for weapon in sorted(view_models):
+        change = derive_bipod(mdl_sequences.load(read, view_models[weapon]))
+        if change is not None:
+            bipod[weapon] = change
         if weapon in stats["weapons"] and weapon_stats.single_reload(stats, weapon):
             rounds = derive_rounds(mdl_sequences.load(read, view_models[weapon]))
             if rounds is not None:
                 by_round[weapon] = rounds
     out = Path(args[2]) if len(args) == 3 else TABLE_FILE
-    out.write_bytes(table_json(timings, underbarrel, by_round))
+    out.write_bytes(table_json(timings, underbarrel, by_round, bipod))
     return 0
 
 

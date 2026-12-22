@@ -60,8 +60,10 @@ MEASURED_TIMES: Mapping[str, tuple[float, float, float, float]] = {
     "weapon_uzi": (4.203, 2.437, 0.75, 0.75),
 }
 
-# These two read a rack ready before the redraw ready: no rack, so the rack is the redraw.
-NO_RACK = {"weapon_c96carbine", "weapon_sten"}
+# Ready after a resupply in the spawn zone, measured: the c96carbine takes its redraw there, so it does not rack. The
+# sten racks. Both runs above gave the gun outside the zone.
+NO_RACK = {"weapon_c96carbine"}
+RACKS_IN_ZONE = {"weapon_c96carbine": 1.016, "weapon_sten": 1.531}
 
 
 def _near(got: float | None, measured: float) -> bool:
@@ -85,8 +87,10 @@ def _plays_as_measured(gun: Gun, weapon: str) -> None:
     if _near(rack, redraw) and gun.rack_in_zone and weapon not in NO_RACK:
         # The runs gave the gun outside a spawn zone, where a gun of the secondary slot takes its redraw.
         assert gun.rack == model["rack"]
+    elif weapon in RACKS_IN_ZONE:
+        assert _near(gun.rack, RACKS_IN_ZONE[weapon])
     else:
-        assert _near(gun.rack, redraw if weapon in NO_RACK else rack)
+        assert _near(gun.rack, rack)
 
 
 def test_there_are_45_tug_only_weapons() -> None:

@@ -168,8 +168,7 @@ FAMILIES: Final[tuple[Family, ...]] = (
     Family(
         "rounds_against_order",
         "Rounds against the order",
-        "Mean rounds per episode fired while the order says fire = no, or while a sprint drops fire, in a run with"
-        " orders{scope}",
+        "Mean rounds per episode fired while the order says fire = no, in a run with orders{scope}",
         "lower",
     ),
     Family(

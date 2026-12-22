@@ -80,6 +80,7 @@ from mapgen.sim.level0env import (
     DEFAULT_RAY_STEP,
     WEAPON_HALF_WIDTH,
     EpisodeLadders,
+    _with_bipod,
     _with_crouch,
     _with_lean,
     _with_weapon_lowering,
@@ -684,7 +685,7 @@ class Level0Hook:
             ),
         )
         if bipods:
-            one_round = one_round._replace(bipod_stance=jnp.full(len(players), -1, jnp.int32))
+            one_round = _with_bipod(one_round, True)
         placed_at = jnp.asarray(positions, jnp.float32)
         motors = jax.tree.map(lambda leaf: jnp.broadcast_to(leaf, (rounds, *leaf.shape)), one_round)
         motors = motors._replace(position=placed_at, origin=placed_at, slide_origin=placed_at)
@@ -870,8 +871,21 @@ class Level0Hook:
         intents = self._bipod_in_hand(core, intents)
         surface = self._bipod_surface(motors, intents)
         step = jax.vmap(
-            lambda m, i, w, h, k, a, c, s, f: motor_step(
-                m, i, now, TICK, positions, present, w, h, k, a, climbing=c, bipod_surface=s, body_fits=f
+            lambda m, i, w, h, k, a, c, s, f, b: motor_step(
+                m,
+                i,
+                now,
+                TICK,
+                positions,
+                present,
+                w,
+                h,
+                k,
+                a,
+                climbing=c,
+                bipod_surface=s,
+                body_fits=f,
+                bipod_seconds=b,
             )
         )
         bots = (
@@ -884,6 +898,7 @@ class Level0Hook:
             mine["climb_link"] >= 0,
             surface,
             self._body_fits(motors),
+            self._bipod_seconds(core),
         )
         if intents.view_change is None or count == p.shape[0]:
             moved = step(*bots)
@@ -932,6 +947,8 @@ class Level0Hook:
         lowered = jnp.zeros(p.shape[0], jnp.bool_)
         if moved.weapon_ready_at is not None:
             lowered = moved.weapon_ready_at > now + jnp.float32(TICK)
+        if moved.bipod_ready_at is not None:
+            lowered = lowered | (moved.bipod_ready_at > now + jnp.float32(TICK))
         hold = jnp.zeros(core["alive"].shape, jnp.bool_).at[p].set(~intents.fire | lowered | (climb_link >= 0))
         shot, head = jax.vmap(leaned_points)(moved)
         head_from = positions.at[p].set(head)
@@ -1303,6 +1320,17 @@ class Level0Hook:
         field = self.field if self.field.passage is None else self.field.passage
         grid = (jnp.asarray(field.floors), jnp.asarray(field.free), jnp.asarray(field.origin))
         return jax.vmap(lambda at: body_fits(grid, at))(motors.position)
+
+    def _bipod_seconds(self, core: State) -> Any:
+        """P x 2: how long the bipod of the gun in each bot's hands takes to go down and to come up. A learner that
+        takes its second gun puts the first one away with the bipod as it is, so that change takes no time."""
+        seconds = jnp.zeros((len(self._players), 2), jnp.float32)
+        if self.recoil_tables is None:
+            return seconds
+        own = jnp.asarray(self.recoil_tables.bipod_seconds, jnp.float32)
+        if "secondary_active" in core:
+            own = jnp.where(core["secondary_active"][self._players[: self._learners]][:, None], 0.0, own)
+        return seconds.at[: self._learners].set(own)
 
     def _bipod_surface(self, motors: MotorState, intents: IntentArrays) -> Any:
         """Whether each bot can deploy a bipod where it stands (`mapgen.sim.bipod.can_deploy`): only a learner with a

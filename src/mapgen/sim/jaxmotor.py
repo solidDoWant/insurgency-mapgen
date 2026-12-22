@@ -428,6 +428,8 @@ class MotorState(NamedTuple):
     # With a bipod weapon in play (None without it): the stance the bipod was deployed in (an index into `STANCES`),
     # -1 while it is folded.
     bipod_stance: Any = None
+    # With `bipod_stance`: the time from which the gun fires again after its bipod went down or came up.
+    bipod_ready_at: Any = None
     # With stamina in play (`with_stamina`; None without it): the sprint stamina left and the full bar of the carried
     # weight (`mapgen.sim.stamina`).
     stamina: Any = None
@@ -995,6 +997,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     turns: RoundTurns | None = None,
     climbing: Any = False,
     bipod_surface: Any = False,
+    bipod_seconds: Any = (0.0, 0.0),
     melee: Any = None,
     kick_ahead: Any = None,
     body_fits: Any = None,
@@ -1041,6 +1044,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     (`CINSWeapon::ShouldBeInBipod` in the server library; the
     engine folds on the side, back, jump and use keys, and the simulator, which has no keys, on any move). A standing
     or crouched bot deploys only when it does not move.
+
+    `bipod_seconds` (2) is how long the bipod takes to go down and to come up: the gun fires no round until then.
 
     With a `hits` model, the state's `landing` holds the hit group and damage of the round of the step.
 
@@ -1099,6 +1104,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
             intent.speed, (stance_from, ordered_stance), seconds - change_left, seconds, dt
         )
         speed = jnp.where(stance_held, jnp.minimum(asked, change_limit), speed)
+    # The attack button ends a sprint, and keeps one from starting.
+    speed = jnp.where(intent.fire & ~jnp.asarray(sprint_shoot, jnp.bool_), jnp.minimum(speed, RUN_SPEED), speed)
     # A primitive runs at the run speed at most: a sprint lowers the weapon a peek needs.
     primitive_speed = jnp.minimum(speed, RUN_SPEED)
     # Movement: a primitive replaces the walk.
@@ -1115,8 +1122,10 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     )
     goal = jnp.where(intent.has_move_point, intent.move_point, walk_to)
     has_goal = intent.has_move_point | ((intent.move_to >= 0) & has_walk_to)
-    # A prone bot that holds the trigger does not move.
-    bipod_stance, pinned = state.bipod_stance, prone & intent.fire & ~stance_held
+    # Going prone from standing is a crouch first. The body goes down in the last part of the change, which takes as
+    # long as the whole change of a crouched bot: from there on the weapon is down, and a bot that fires stays put.
+    crouches_down = prone & stance_held & (change_left > (PRONE_FROM_CROUCH_SECONDS or 0.0) + SLACK)
+    bipod_stance, pinned = state.bipod_stance, prone & intent.fire & ~crouches_down
     if bipod_stance is not None:
         # A bot walks on the ground, so a move point above or below its feet takes it nowhere.
         moves = (intent.primitive != NO_PRIMITIVE) | (has_goal & jnp.any(jnp.abs(goal - pos)[:2] > SLACK))
@@ -1231,8 +1240,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     if crawl_time is not None:
         crawl_time = jnp.where(prone & ~stance_held & (step_length > 0.0), crawl_time + dt, 0.0).astype(jnp.float32)
         crawls = crawl_time > CRAWL_LOWER_SECONDS + SLACK
-    # No weapon fires in a sprint, a prone change or a crawl, with or without the weapon-lowering switch.
-    banned = (sprinting & ~jnp.asarray(sprint_shoot, jnp.bool_)) | stance_held | crawls
+    # No weapon fires in a sprint, a prone change (after its crouch) or a crawl, with or without the lowering switch.
+    banned = (sprinting & ~jnp.asarray(sprint_shoot, jnp.bool_)) | (stance_held & ~crouches_down) | crawls
     heading = jnp.where(~sliding & (step_length > 0.0), (new - pos)[:2] / jnp.maximum(step_length, 1e-9), state.heading)
     one_round = turns is None
     # Aim: the target, by agent, then point, then a peek or strafe's point.
@@ -1354,6 +1363,12 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         lowered = banned | sliding | wall_blocked
         ready_at = jnp.where(lowered, now + dt + RAISE_SECONDS, ready_at).astype(jnp.float32)
         can_fire = ~lowered & (now + dt >= ready_at - SLACK)
+    bipod_ready_at = state.bipod_ready_at
+    if bipod_ready_at is not None:
+        was, down = state.bipod_stance >= 0, bipod_stance >= 0
+        change = jnp.asarray(bipod_seconds, jnp.float32)[jnp.where(down, 0, 1)]
+        bipod_ready_at = jnp.where(was != down, now + change, bipod_ready_at).astype(jnp.float32)
+        can_fire = can_fire & (now + dt >= bipod_ready_at - SLACK)
     return MotorState(
         position=new,
         yaw=yaw,
@@ -1398,6 +1413,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         prone_ready_at=prone_ready_at,
         crawl_time=crawl_time,
         bipod_stance=bipod_stance,
+        bipod_ready_at=bipod_ready_at,
         stamina=left,
         stamina_max=state.stamina_max,
     )

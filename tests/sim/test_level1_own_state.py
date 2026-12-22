@@ -12,7 +12,7 @@ import pytest
 from mapgen.sim.jaxmotor import CROUCH_SECONDS, idle_intents
 from mapgen.sim.level0hook import level0_carry, scripted_level0, under_order_rules
 from mapgen.sim.level0order import (
-    DROPPED,
+    CHANGED,
     PICKUP_DONE,
     PICKUP_NONE,
     PICKUP_NOT_FOUND,
@@ -90,7 +90,7 @@ def test_a_repeated_primitive_order_does_not_restart_its_hold() -> None:
     assert (four < two).all()
 
 
-def test_a_sprint_with_fire_flags_the_row_that_drops_the_fire() -> None:
+def test_a_sprint_with_fire_flags_the_row_that_ends_the_sprint() -> None:
     env = _env()
     obs = env.observation()
     shape = np.asarray(obs.alive).shape
@@ -102,7 +102,7 @@ def test_a_sprint_with_fire_flags_the_row_that_drops_the_fire() -> None:
     assert rows.shape == (*shape, ROW_WIDTH)
     assert rows[..., 16].all()
     assert not rows[..., 0].any()
-    assert (np.asarray(seen.conflict_flag) == DROPPED).all()
+    assert (np.asarray(seen.conflict_flag) == CHANGED).all()
     quiet = np.asarray(_step(_env(), _choices(shape)).conflict_rows)
     assert quiet[..., 0].all()
     assert not quiet[..., 1:].any()

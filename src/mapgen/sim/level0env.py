@@ -1090,7 +1090,7 @@ class StepInfo(NamedTuple):
     hit_sight: Any = None
     # With a gun (else None): a reload is under way at the end of the step with the target in sight.
     reloading: Any = None
-    # With `orders` (else None): the order's fire after the conflict rows (a sprint drops it), whether the weapon was
+    # With `orders` (else None): the order's fire after the conflict rows, whether the weapon was
     # lowered this step (it fired no round whatever the trigger), and the learner's ground speed over the step.
     order_fire: Any = None
     lowered: Any = None
@@ -2543,7 +2543,11 @@ def _bipod_in_play(config: Level0Config) -> bool:
 
 def _with_bipod(motors: MotorState, bipod_in_play: bool) -> MotorState:
     """The bots' motor states with a folded bipod when one is in play, else unchanged."""
-    return motors._replace(bipod_stance=jnp.full(motors.yaw.shape, -1, jnp.int32)) if bipod_in_play else motors
+    if not bipod_in_play:
+        return motors
+    return motors._replace(
+        bipod_stance=jnp.full(motors.yaw.shape, -1, jnp.int32), bipod_ready_at=jnp.zeros(motors.yaw.shape, jnp.float32)
+    )
 
 
 def _bipod_surface(state: Level0State, motor: MotorState, prone: Any) -> jax.Array:
@@ -2924,6 +2928,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         applied = applied._replace(bipod=applied.bipod & _recoil_table_of(state).has_bipod)
     if before.bipod_stance is not None:
         lowering["bipod_surface"] = _bipod_surface(state, before, applied.prone)
+        lowering["bipod_seconds"] = _recoil_table_of(state).bipod_seconds
     model = _episode_hits(state)
     if model is not None:
         model = model._replace(facing=body_yaw(target))
@@ -4785,7 +4790,7 @@ def order_fire_scores(info: StepInfo, dt: float) -> dict[str, float]:
     """How the fire matches the order (empty without `orders`; steps are the first axis).
 
     `rounds_against_order` is the mean rounds per episode fired while the order, after the conflict rows, says
-    fire = no (a sprint order says it too). `ordered_fire_rate` is the rounds per second over the counted steps in
+    fire = no. `ordered_fire_rate` is the rounds per second over the counted steps in
     sight where the order says fire = yes, leaving out the steps with the weapon lowered: a lowered weapon fires
     nothing whatever the bot does, so those steps say nothing of it (left out when no step qualifies).
     `fire_on_target_run` is the share of the rounds fired in sight at a ground speed of at least `RUN_FLOOR` that the

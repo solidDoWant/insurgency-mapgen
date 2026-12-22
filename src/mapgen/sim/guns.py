@@ -286,8 +286,8 @@ def _measured(**fields: Any) -> Gun:
 # The reloads equal the stock theater's, and the base reload is not scaled by the theater's ``reload_speed``
 # (only `with_rates` scales it). The SMGs do not rack under TUG (the rack is the redraw), unlike the stock
 # theater, where `weapon_ump45` and `weapon_mp5` racked in 1.1718 s and `weapon_sterling` in 2.6718 s.
-# `weapon_c96carbine` and `weapon_sten` measured the rack ready before the redraw ready (a negative extra): they do
-# not rack, and their rack is the redraw.
+# `weapon_c96carbine` does not rack: after a resupply in the spawn zone it is ready after its redraw. The rack of
+# `weapon_sten` was measured there too (1.531 s).
 TUG_TIMES: Final[Mapping[str, tuple[float, float, float]]] = {
     "weapon_ak74": (2.281, 2.281, 2.1875),
     "weapon_akm": (2.171, 2.171, 2.0468),
@@ -347,7 +347,7 @@ TUG_TIMES: Final[Mapping[str, tuple[float, float, float]]] = {
     "weapon_sig553": (2.171, 2.171, 2.0468),
     "weapon_spectre": (1.171, 1.171, 0.8437),
     "weapon_sr25": (3.015, 3.015, 1.9062),
-    "weapon_sten": (2.437, 2.437, 0.8593),
+    "weapon_sten": (2.437, 2.437, 1.5312),
     "weapon_steyraug": (2.328, 2.328, 1.5),
     "weapon_stg44": (2.234, 2.234, 1.8125),
     "weapon_svd": (2.281, 2.281, 1.6406),

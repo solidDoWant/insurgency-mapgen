@@ -15,7 +15,7 @@ from mapgen.sim.level0env import Level0Config, Level0State, Observation
 from mapgen.sim.level0hook import Level0Input, level0_carry, under_order_rules
 from mapgen.sim.level0orderinput import _blank
 from mapgen.sim.limits import MAX_SPEED
-from mapgen.sim.movement import CROUCH_RUN_SPEED
+from mapgen.sim.movement import CROUCH_RUN_SPEED, RUN_SPEED
 
 CONFIG = Level0Config(batch=4, episode_seconds=1.0, map_seeds=2, orders=True, guns="full")
 
@@ -49,10 +49,11 @@ def test_an_order_with_no_conflict_is_kept_and_marks_no_row() -> None:
     assert np.asarray(obs.order.has_move_point).all()
 
 
-def test_sprint_with_fire_drops_the_fire_before_the_net_sees_it() -> None:
+def test_sprint_with_fire_becomes_a_run_before_the_net_sees_it() -> None:
     obs = _after_a_step(_with_order(_reset(), fire=jnp.bool_(True), speed=jnp.float32(MAX_SPEED)))
-    assert np.asarray(obs.conflict_flag).tolist() == [level0order.DROPPED] * 4
-    assert not np.asarray(obs.order.fire).any()
+    assert np.asarray(obs.conflict_flag).tolist() == [level0order.CHANGED] * 4
+    assert np.asarray(obs.order.fire).all()
+    np.testing.assert_allclose(np.asarray(obs.order.speed), RUN_SPEED)
     rows = np.asarray(obs.conflict_rows)
     assert rows[:, 16].all()
     assert rows.sum() == 4
