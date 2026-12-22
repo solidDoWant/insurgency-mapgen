@@ -14,9 +14,7 @@ from mapgen.sim.jaxbullets import BulletHits
 
 pytestmark = pytest.mark.xdist_group("heavy-sim-files")
 
-# Power 1100 near and 600 far: a body costs 35 * 16 = 560.
 STRONG = "weapon_m14"
-# Power 150 near: it cannot pay for one body.
 WEAK = "weapon_ak74"
 
 
@@ -46,10 +44,19 @@ def test_a_strong_round_hits_the_second_player_with_less_damage() -> None:
     assert 0 < lost[2] < lost[1]
 
 
-def test_a_round_with_too_little_power_stops_at_the_first_player() -> None:
+def test_a_body_does_not_stop_a_round_of_little_power() -> None:
+    # Measured on the game server: some rounds of an AK-74 and of an M9 hurt the second of two players in line. Every
+    # round here keeps the mean share.
     lost = _fire(WEAK, switch=True)
-    assert lost[1] > 0
-    assert lost[2] == 0
+    assert 0 < lost[2] < lost[1]
+
+
+@pytest.mark.parametrize(
+    ("group", "side", "share"), [("chest", False, 0.13), ("chest", True, 0.7), ("leftarm", True, 0.9)]
+)
+def test_a_body_leaves_the_measured_share_of_the_damage(group: str, side: bool, share: float) -> None:
+    found = bullet_pierce.body_share(jnp.asarray([bullet_damage.HIT_GROUPS.index(group)]), side)
+    assert float(found[0]) == pytest.approx(share)
 
 
 def test_a_player_off_the_line_is_not_hit() -> None:
@@ -66,8 +73,8 @@ def test_the_first_body_takes_the_same_damage_with_and_without_body_positions() 
     assert _fire(STRONG, switch=True)[1] == _fire(STRONG, switch=False)[1]
 
 
-def test_the_chain_stops_after_the_body_that_the_power_cannot_pay_for() -> None:
-    # Power 700 flat, a use of 560 a body: the first body passes the round on with 140 left, the second takes it.
+def test_the_chain_stops_after_the_hit_that_the_power_cannot_pay_for() -> None:
+    # Power 700 flat, a use of 560 a hit: the first passes the round on with 140 left, the second takes it.
     flat = np.asarray([[0.0, 1000.0]]), np.asarray([[700.0, 700.0]])
     scale = np.asarray([[0.0, 1000.0]]), np.asarray([[1.0, 1.0]])
     factors = bullet_pierce.chain_factors(
@@ -77,6 +84,7 @@ def test_the_chain_stops_after_the_body_that_the_power_cannot_pay_for() -> None:
         scale_y=scale[1],
         distance=jnp.asarray([[300.0, 100.0, 200.0]]),
         hit=jnp.asarray([[True, True, True]]),
+        use=560.0,
     )
     # Taken nearest first: 100 passes, 200 gets 140 power and a use of 560: hit, stops, 300 is never reached.
     assert np.asarray(factors).tolist() == [[0.0, 1.0, 1.0]]
@@ -92,10 +100,11 @@ def test_the_bullet_model_gives_the_factors_of_the_shared_chain_for_two_bodies()
             scale_y=jnp.asarray(table.scale_y, jnp.float32),
             distance=jnp.asarray([[100.0, 200.0]]),
             hit=jnp.asarray([[True, True]]),
+            share=bullet_pierce.BODY_SHARE_FRONT,
         )
     )[0]
     lost = _fire(STRONG, switch=True)
-    assert factors[0] == 1.0
+    assert factors.tolist() == [1.0, pytest.approx(bullet_pierce.BODY_SHARE_FRONT)]
     # Both bodies are hit in the chest. The factor scales the whole damage of the round, before the cap at full health.
     table = bullet_hits.damage_table([STRONG])
     chest = table.factors[0, bullet_damage.HIT_GROUPS.index("chest")]

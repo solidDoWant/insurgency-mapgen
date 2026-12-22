@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from mapgen.sim import bullet_damage as bd
-from mapgen.sim import bullet_hits, level0loadout, level0weapons, theater_values
+from mapgen.sim import bullet_hits, bullet_pierce, level0loadout, level0weapons, theater_values
 from mapgen.sim.armour import group_factor
 from mapgen.sim.jaxbullets import BulletHits
 from mapgen.sim.jaxmotor import hit_model, landing_damage
@@ -70,12 +70,11 @@ def test_levels_1_and_2_take_the_measured_health_in_armour(measured: Measured, b
 
 
 def test_the_second_body_in_heavy_armour_loses_the_scaled_damage_of_the_whole_round() -> None:
-    # TUG m40a1 at 300 and 400 units, chest, by hand. A body costs 35 x 16 = 560 of the round's power (1100 near, 600
-    # at 20000 units: 1090 left at 400 before the use), and the penetration damage curve ends at 0.1 (at 200 and more).
-    # So the bare first body loses all its health and a bare second one the damage D x 0.1 x 3 (chest), rounded once.
+    # TUG m40a1 at 300 and 400 units, chest, by hand. The bare first body loses all its health and leaves its share to
+    # the second, which loses the damage D x share x 3 (chest), rounded once and at most a full health.
     curve = bd.curve_damage(bd.ammo_curve(theater_values.load(), "weapon_m40a1", "tug"), 400.0)
-    bare = math.floor(curve * 3.0 * 0.1 + 0.5)
-    heavy = math.floor(curve * 3.0 * 0.1 * 0.1 + 0.5)
+    behind = curve * 3.0 * bullet_pierce.BODY_SHARE_FRONT
+    bare, heavy = min(math.floor(behind + 0.5), 100), math.floor(behind * 0.1 + 0.5)
     first, second = _fire("weapon_m40a1", ["none", "none", "none"], (0.0, 0.0), 300.0, bodies=True)[1:]
     assert (first, second) == (100.0, bare)
     assert bare > 10

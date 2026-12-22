@@ -514,12 +514,14 @@ class BulletHits:
         group = group.reshape(count, keep)
         struck = (group != bullet_hits.MISS) & reachable & fired[:, None]
         spared = mate & (walls > 0.0)
+        from_side = False if seen is None else bullet_hits.seen_view(seen, jnp)[0] == 1
         factor = bullet_pierce.chain_factors(
             **{name: curve[weapon_rows] for name, curve in self.pierce.items()},
             distance=reach,
             hit=struck,
-            use=jnp.where(spared, jnp.inf, bullet_pierce.BODY_COST * bullet_pierce.BODY_THICKNESS),
+            use=jnp.where(spared, jnp.inf, 0.0),
             walls=walls,
+            share=bullet_pierce.body_share(group, from_side),
         )
         taken = bullet_hits.jax_health_taken(
             group.reshape(-1),

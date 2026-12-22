@@ -6,15 +6,16 @@ round carries a penetration value ``P`` that starts at 0. At a hit:
 1. The power left is the ammo's ``PenetrationPower`` curve at the distance of the hit, minus ``P``. At 0 or less
    the round stops before it damages the body.
 2. The damage of the hit is scaled by the ammo's ``PenetrationDamage`` curve read at ``P`` (1 for no curve).
-3. The use is the cost of a body (`BODY_COST`) times its thickness (`BODY_THICKNESS`). ``P`` grows by the use. A use
-   above the power left leaves no power for the bodies further on, so the round stops after this hit.
+3. The use is the cost of a wall times its thickness. ``P`` grows by the use. A use above the power left leaves no
+   power for what is further on, so the round stops there.
+4. A body leaves a fixed share of the damage to what is behind it (`body_share`) and takes no power.
 
 A wall is one more hit on the line, which takes no damage: `wall_hits` gives its use from the walls that
 `mapgen.sim.hullfield.walls_on_line` finds. `chain_factors` takes bodies and walls together, so ``P`` runs over both.
 
 A body that the round misses changes nothing. The armour loss is 0 in both theaters, so armour adds nothing to
-``P``. The cost of flesh is the TUG 3.9 value (the stock value is not read) and the thickness of a body is an
-assumed width: both are what the operator check of the page would confirm.
+``P``. The shares of a body are measured on the game server with two players in line. They do not follow from one
+thickness of a body, so the simulator plays the measured shares and not the use of the page.
 """
 
 from __future__ import annotations
@@ -30,14 +31,17 @@ import numpy.typing as npt
 
 from mapgen.geometry.materials import NAMES
 from mapgen.sim import bullet_damage, theater_values, wall_penetration
-from mapgen.sim.bullet_damage import _cells
+from mapgen.sim.bullet_damage import HIT_GROUPS, _cells
 from mapgen.sim.bullet_hits import interp
 from mapgen.sim.hullfield import _GRAZE, CELL, UNKNOWN_MATERIAL, Walls, _extent, _heights
 
-# The power a body takes per unit of distance (`CHAR_TEX_FLESH`), TUG 3.9.
-BODY_COST: Final = 35.0
-# The distance in units that a round travels inside one body (about half the player's hull width).
-BODY_THICKNESS: Final = 16.0
+# The share of a round's damage that a body leaves to the players behind it, measured: through the front or the back
+# (the mean of 60 rounds up the chest, 0 for the 37 that stop in the body: 0.13 for an AK-74 and 0.12 for an M9), through
+# a side, and through an arm first.
+BODY_SHARE_FRONT: Final = 0.13
+BODY_SHARE_SIDE: Final = 0.7
+BODY_SHARE_ARM: Final = 0.9
+_ARMS: Final = tuple(HIT_GROUPS.index(arm) for arm in ("leftarm", "rightarm"))
 _POWER: Final = "penetrationpower/"
 _SCALE: Final = "penetrationdamage/"
 
@@ -128,6 +132,14 @@ def wall_hits(walls: Walls, costs: Any, longest: float) -> tuple[jax.Array, jax.
     return distance, there, jnp.where(there, use, 0.0)
 
 
+def body_share(group: Any, from_side: Any) -> jax.Array:
+    """The share of its damage that a round keeps after a body it hit at `group` (an index into `HIT_GROUPS`), entering
+    through a side (`from_side`) or through the front or the back. A head or a leg counts as the chest: only the chest
+    and the arms are measured."""
+    side = jnp.where(jnp.isin(group, jnp.asarray(_ARMS)), BODY_SHARE_ARM, BODY_SHARE_SIDE)
+    return jnp.where(from_side, side, BODY_SHARE_FRONT)
+
+
 def chain_factors(
     *,
     power_x: Any,
@@ -136,36 +148,39 @@ def chain_factors(
     scale_y: Any,
     distance: Any,
     hit: Any,
-    use: Any = BODY_COST * BODY_THICKNESS,
+    use: Any = 0.0,
     walls: Any = 0.0,
+    share: Any = 1.0,
 ) -> jax.Array:
     """The damage factor of each body a round meets (0 where the round never gets there or misses).
 
     `power_x`, `power_y`, `scale_x` and `scale_y` are the curves of the round's weapon (each R x P, one row for each
     round). `distance` and `hit` (R x K) are the distance of each of the K bodies from the shooter and whether the
-    round hits it, in any order: the bodies are taken nearest first. `use` (one number or R x K) is the power each one
-    takes; a wall is a body with the use of `wall_hits`. `walls` (one number or R x K) is the power that walls which are
-    not in the K take before each one (`wall_use`), inf where they stop the round. Gives R x K, in the order given."""
+    round hits it, in any order: the bodies are taken nearest first. `share` (one number or R x K) is the part of
+    the damage that each one leaves to those behind it (`body_share`), and `use` the power it takes: 0 for a body, that of
+    `wall_hits` for a wall. `walls` (one number or R x K) is the power that walls which are not in the K take before each
+    one (`wall_use`), inf where they stop the round. Gives R x K, in the order given."""
     order = jnp.argsort(distance, axis=-1)
     near = jnp.take_along_axis(distance, order, axis=-1)
     struck = jnp.take_along_axis(hit, order, axis=-1)
     uses = jnp.take_along_axis(jnp.broadcast_to(jnp.asarray(use, jnp.float32), distance.shape), order, axis=-1)
     before = jnp.take_along_axis(jnp.broadcast_to(jnp.asarray(walls, jnp.float32), distance.shape), order, axis=-1)
+    shares = jnp.take_along_axis(jnp.broadcast_to(jnp.asarray(share, jnp.float32), distance.shape), order, axis=-1)
     curve = jax.vmap(interp)
 
-    def step(used: Any, column: tuple[Any, Any, Any, Any]) -> tuple[Any, Any]:
-        at, hits, takes, wall = column
+    def step(carry: tuple[Any, Any], column: tuple[Any, Any, Any, Any, Any]) -> tuple[tuple[Any, Any], Any]:
+        (used, kept), (at, hits, takes, wall, leaves) = carry, column
         passes = hits & (curve(at, power_x, power_y) - used - wall > 0.0)
-        factor = jnp.where(passes, curve(jnp.where(passes, used + wall, 0.0), scale_x, scale_y), 0.0)
+        factor = jnp.where(passes, kept * curve(jnp.where(passes, used + wall, 0.0), scale_x, scale_y), 0.0)
         # A body with power left takes its damage and adds its use to `used`. When the use is above the power left,
         # `used` ends above the power of every body further on (the power curve never rises), so the round stops
         # there: the stop needs no test of its own.
-        return jnp.where(passes, used + takes, used), factor
+        return (jnp.where(passes, used + takes, used), jnp.where(passes, kept * leaves, kept)), factor
 
     # Few bodies stand on a line, so the steps are written out: a loop costs the GPU a copy to the host at every pass.
-    used, factors = jnp.zeros(distance.shape[0], jnp.float32), []
+    carry, factors = (jnp.zeros(distance.shape[0], jnp.float32), jnp.ones(distance.shape[0], jnp.float32)), []
     for k in range(distance.shape[1]):
-        used, factor = step(used, (near[:, k], struck[:, k], uses[:, k], before[:, k]))
+        carry, factor = step(carry, (near[:, k], struck[:, k], uses[:, k], before[:, k], shares[:, k]))
         factors.append(factor)
     ordered = jnp.stack(factors, axis=1)
     result: jax.Array = jnp.take_along_axis(ordered, jnp.argsort(order, axis=-1), axis=-1)
@@ -269,10 +284,12 @@ def factor_after(used: Any, away: Any, curves: tuple[Any, ...]) -> jax.Array:
 
 
 __all__ = [
-    "BODY_COST",
-    "BODY_THICKNESS",
+    "BODY_SHARE_ARM",
+    "BODY_SHARE_FRONT",
+    "BODY_SHARE_SIDE",
     "PierceTable",
     "ammo_pierce_table",
+    "body_share",
     "chain_factors",
     "factor_after",
     "line_use",
