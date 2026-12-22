@@ -3,7 +3,7 @@ infrastructure reasons once.
 
 The scheduler calls `MasterGuard.step` on every poll. The rules are in docs/dev/ci-guard.md:
 
-- The newest finished push run of master decides. A test failure (a failed stage names a failing test, or shows
+- The newest finished push run of master decides, also when many newer commits have no finished run yet. A test failure (a failed stage names a failing test, or shows
   a pytest failure summary or a collection error, and was not stopped at its time limit) opens a revert PR for the first red merge commit, arms
   auto-merge on it (squash, like every change) and reopens the issue that merge closed.
 - A revert needs a failing test tied to the merge: the merge changed a file the test depends on (its import
@@ -47,6 +47,9 @@ INFRA_MARKERS = (
     # must count before a report is read as a run that only started.
     ("pipelinerun start failure", "the run failed to start"),
 )
+
+# Kinds of a commit (see `classify`) whose run has no result to judge.
+NO_RESULT = ("pending", "cancelled")
 
 FAILED = {"failure", "timed_out", "startup_failure", "action_required"}
 CLOSING_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[ \t]*:?[ \t]+#(\d+)", re.I)
@@ -377,11 +380,21 @@ class MasterGuard:
             verdicts.append((sha, verdict, runs))
             if verdict["kind"] == "success" and is_selective(runs):
                 continue  # it ran only some tests: a red run below it can still stand
-            if verdict["kind"] not in ("pending", "cancelled"):
+            if verdict["kind"] not in NO_RESULT:
                 break
         if not verdicts:
             self.decide("-", "no action: no commits")
             return
+        if all(verdict["kind"] in NO_RESULT for _, verdict, _ in verdicts):
+            # More merges than the window holds landed while the newest finished run was going. The commits read
+            # here join the window: the searches for a fix must see every commit above the failed one.
+            for sha in self.below(commits):
+                commits = [*commits, sha]
+                runs = self.gh.commit_check_runs(sha)
+                verdict = classify(runs)
+                verdicts.append((sha, verdict, runs))
+                if verdict["kind"] not in NO_RESULT:
+                    break
         sha, verdict, runs = verdicts[-1]
         name = verdict.get("run") or f"{sha[:10]} ({verdict['kind']})"
         if self.state.get("revert"):
@@ -419,6 +432,13 @@ class MasterGuard:
                 self.revert(culprit, verdict)
         else:
             self.decide(name, f"no action: {verdict['kind']}")
+
+    def below(self, commits: list[str]) -> list[str]:
+        """The commits below the window `commits`, newest first, up to `history_commits` of master's history.
+
+        They are found by the window's last commit, because a merge can land between the two reads."""
+        longer = self.gh.master_commits(self.cfg.get("history_commits", 100))
+        return longer[longer.index(commits[-1]) + 1 :] if commits[-1] in longer else []
 
     def fixed_on_newer(self, commits: list[str], sha: str, verdict: dict) -> str | None:
         """The newest commit above `sha` whose push run shows the failing tests fixed, or None.

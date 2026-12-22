@@ -3365,6 +3365,85 @@ class MasterGuardTest(unittest.TestCase):
         self.assertEqual(self.kinds(gh), ["issue"])
         self.assertIn("flaky test:", gh.writes[0][1])
 
+    def unfinished_above(self, count, below):
+        """Master with `count` commits whose runs were cancelled or are pending above the commits of `below`, and
+        a log of the commits whose runs the guard reads."""
+        above = [f"{i:040x}" for i in range(1, count + 1)]
+        runs = dict(below)
+        for i, sha in enumerate(above):
+            runs[sha] = (
+                [push_run(100 + i, "cancelled", f"run-{i}")]
+                if i % 2
+                else [push_run(100 + i, None, f"run-{i}", status="in_progress")]
+            )
+        gh = FakeGuardGitHub([*above, *below], runs)
+        for sha in above:
+            gh.changes[sha] = (None, ["docs/user/z.md"])
+        read, check_runs = [], gh.commit_check_runs
+        gh.commit_check_runs = lambda sha: read.append(sha) or check_runs(sha)
+        return gh, above, read
+
+    def test_a_failed_run_below_twelve_unfinished_commits_is_judged(self):
+        gh, _, _ = self.unfinished_above(12, {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
+        self.guard(gh)[0].step()
+        self.assertEqual(self.decisions(), [f"run-c: test failure, revert {self.C[:10]}"])
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
+    def test_a_failure_below_the_first_commits_waits_for_a_pending_run_that_changes_the_failing_test(self):
+        # The 3rd and the 11th newest commits are pending; the search for a fix must reach both.
+        for index in (2, 10):
+            gh, above, _ = self.unfinished_above(12, {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
+            gh.changes[above[index]] = (None, ["tests/sim/test_walk.py"])
+            self.guard(gh)[0].step()
+            self.assertEqual(gh.writes, [])
+            self.assertEqual(
+                self.decisions(),
+                [f"run-c: no action: waiting for {above[index][:10]}, which changes the failing test's inputs"],
+            )
+
+    def test_the_guard_reads_no_commit_below_the_newest_finished_run(self):
+        # At 9 the finished run is the last of the first 10 commits; at 10 it is the first one after them.
+        for count in (9, 10, 12):
+            gh, above, read = self.unfinished_above(count, {self.C: green(10, "run-c"), self.B: red(1, "run-b")})
+            asked, master_commits = [], gh.master_commits
+            gh.master_commits = lambda n: asked.append(n) or master_commits(n)
+            self.guard(gh)[0].step()
+            self.assertEqual(self.decisions(), ["run-c: no action: success"])
+            self.assertEqual(read, [*above, self.C])
+            self.assertEqual(asked, [10] if count == 9 else [10, 100])
+
+    def test_a_green_selective_run_in_the_first_commits_keeps_the_search_there(self):
+        # The newest finished run is among the first 10 commits, so the red run below them is not looked for.
+        gh, above, read = self.unfinished_above(12, {self.C: red(10, "run-c")})
+        gh.runs[above[4]] = self.selective_green(50, "run-s")
+        self.guard(gh)[0].step()
+        self.assertEqual(self.decisions(), ["run-9: no action: cancelled"])
+        self.assertEqual(read, above[:10])
+
+    def test_the_search_for_a_finished_run_ends_at_the_history_limit(self):
+        for count, judged in ((99, True), (100, False)):
+            gh, above, read = self.unfinished_above(count, {self.C: red(10, "run-c")})
+            self.guard(gh)[0].step()
+            self.assertEqual(self.kinds(gh)[:1], ["revert"] if judged else [])
+            if not judged:
+                self.assertEqual(self.decisions(), ["run-99: no action: cancelled"])
+                self.assertEqual(read, above)
+
+    def test_a_merge_that_lands_during_the_search_does_not_shift_the_commits_read(self):
+        gh, above, read = self.unfinished_above(12, {self.C: red(10, "run-c"), self.B: green(1, "run-b")})
+        master_commits = gh.master_commits
+
+        def lands_after_the_first_read(count):
+            out = master_commits(count)
+            if self.D not in gh.master:
+                gh.master = [self.D, *gh.master]
+            return out
+
+        gh.master_commits = lands_after_the_first_read
+        self.guard(gh)[0].step()
+        self.assertEqual(read[:13], [*above, self.C])
+        self.assertEqual(gh.writes[0][:2], ("revert", self.C))
+
     def selective_green(self, n, run):
         return [
             push_run(n, "success", run),
