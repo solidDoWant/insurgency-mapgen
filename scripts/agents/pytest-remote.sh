@@ -58,7 +58,7 @@ rsync -a --delete --exclude=/.git --exclude=/.venv --exclude=/.claude/worktrees 
 	local_instead "copying the worktree to the runner failed"
 
 command="cd wt/$name || exit 255; exec ./scripts/agents/pytest-remote-inner.sh"
-for setting in PYTEST_ADDOPTS XLA_FLAGS JAX_PLATFORMS HYPOTHESIS_PROFILE; do
+for setting in PYTEST_ADDOPTS XLA_FLAGS JAX_PLATFORMS HYPOTHESIS_PROFILE RUN_CAPPED_TIMEOUT; do
 	[[ -n ${!setting:-} ]] && command="export $setting=$(printf %q "${!setting}"); $command"
 done
 command+=$(printf ' %q' "$@")
