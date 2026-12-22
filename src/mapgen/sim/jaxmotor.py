@@ -345,12 +345,13 @@ def scripted_reload(obs: TeamObservations, share: float = LOW_MAGAZINE) -> Any:
     A bot reloads a gun it believes dry, and with no enemy in sight one that has `share` of its magazine or less, or its
     last round of several. It goes by its own count of the
     rounds, as a learned bot does; a gun that clicks empty sets the count to 0. It asks for none during a reload: the
-    order would start another one as soon as the full gun has fired a round."""
+    order would start another one as soon as the full gun has fired a round. Before the first tick no gun has a size or
+    a count yet, and such a gun is not dry."""
     if obs.magazine_size is None:
         return None
     rounds = jnp.round(obs.ammo_estimate)
     low = (rounds <= share * obs.magazine_size) | ((rounds <= 1) & (obs.magazine_size > 1))
-    return ((rounds <= 0) | (low & ~obs.enemies.any(axis=1))) & ~obs.reloading
+    return ((rounds <= 0) | (low & ~obs.enemies.any(axis=1))) & (obs.magazine_size > 0) & ~obs.reloading
 
 
 def scripted_command(intents: IntentArrays, obs: TeamObservations) -> TeamOrders:
