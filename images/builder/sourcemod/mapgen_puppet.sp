@@ -167,6 +167,8 @@
 // plugin does not check the library when it loads.
 #define INS_LEAN_LEFT (1 << 13)
 #define INS_LEAN_RIGHT (1 << 14)
+// CINSWeapon::ItemPostFrame toggles the bipod on this button.
+#define INS_BIPOD (1 << 17)
 
 #define MOVE_POINT -1
 #define AIM_NONE 0

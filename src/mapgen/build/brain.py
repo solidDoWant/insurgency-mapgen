@@ -364,6 +364,7 @@ def _intent(row: IntentArrays, p: int) -> Intent:
         weapon_switch=row.weapon_switch is not None and flag(row.weapon_switch),
         switch=row.switch is not None and flag(row.switch),
         use=row.use is not None and flag(row.use),
+        bipod=row.bipod is not None and flag(row.bipod),
         slide=flag(row.slide) and not (row.slide_off is not None and flag(row.slide_off)),
         view_change=None if row.view_change is None else _turn(np.asarray(row.view_change)[0, p]),
         aim_heights=None if row.aim_group is None else aim_heights(integer(row.aim_group)),

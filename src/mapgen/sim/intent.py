@@ -22,7 +22,7 @@ STRAFE_SHOOT = "strafe_shoot"
 PRIMITIVES = (PIE_CORNER, PEEK, STRAFE_SHOOT)
 # The fire modes in the order of `mapgen.sim.jaxmotor` (FIRE_AUTO, FIRE_SEMI, FIRE_BURST).
 FIRE_MODES = ("auto", "semi", "burst")
-FLAGS = ("prone", "weapon_switch", "switch", "slide", "use")
+FLAGS = ("prone", "weapon_switch", "switch", "slide", "use", "bipod")
 
 
 @dataclass(frozen=True)
@@ -60,9 +60,10 @@ class Intent:
     on that area; they come together, and level 0 refuses a throw the bot cannot make. `prone` overrides `crouch`.
     `lean` is -1 (left), 0 or 1 (right). `fire_mode` is one of `FIRE_MODES`, None for the gun's own. `weapon_switch`
     swaps the primary and the secondary, `switch` takes the launcher out or puts it away.
-    `slide` asks for a slide out of a sprint. `view_change` is the yaw and the pitch (up) in degrees that the bot turns
-    its own view by until the next decision, and 0. `aim_heights` are the heights above a target's feet to aim at
-    when it stands, crouches and lies. `primitive_hold` is the seconds that a peek stays out, None for `PEEK_HOLD`.
+    `slide` asks for a slide out of a sprint. `bipod` holds the bipod down. `view_change` is the yaw and the pitch (up)
+    in degrees that the bot turns its own view by until the next decision, and 0. `aim_heights` are the heights above a
+    target's feet to aim at when it stands, crouches and lies. `primitive_hold` is the seconds that a peek stays out,
+    None for `PEEK_HOLD`.
     `use` presses the use key, which takes the item that the bot looks at.
     """
 
@@ -85,6 +86,7 @@ class Intent:
     switch: bool = False
     slide: bool = False
     use: bool = False
+    bipod: bool = False
     view_change: Vec3 | None = None
     aim_heights: Vec3 | None = None
     primitive_hold: float | None = None

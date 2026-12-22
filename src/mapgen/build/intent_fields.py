@@ -38,6 +38,7 @@ READ: Final[dict[str, str]] = {
     "fire_mode": "fire_mode",
     "weapon_switch": "weapon_switch",
     "switch": "switch",
+    "bipod": "bipod",
     "primitive_hold": "primitive_hold",
     "slide": "slide",
     "slide_off": "slide",
@@ -53,18 +54,19 @@ MADE_FROM: Final[dict[str, str]] = {"aim_heights": "aim_group"}
 NOT_NEEDED: Final[dict[str, str]] = {
     "urgency": "a weight that level 0 reads as an input; the body does nothing with it",
     "pickup": "level 0 walks to the item and turns the order into `use`",
+    "aim_error": "only the simulator's stock bots set it; the brain draws the aim error of a puppet itself",
     "move_next": "the area after the next one, which level 0 reads as its lookahead; the motor never reads it",
 }
 
 # Field: what a puppet does instead, because the plugin does not carry the order out yet.
-MISSING: Final[dict[str, str]] = {
-    "bipod": "the brain drops it; a puppet never deploys one",
-}
+MISSING: Final[dict[str, str]] = {}
 
 # Orders of the simulator that are not in its intent, by the place that holds them, and what a puppet does.
 ELSEWHERE: Final[dict[str, str]] = {
     "weapon light and laser": "`siderail_order` of `mapgen.sim.jaxbatch`: off from the start and no policy sets it",
     "night vision goggles": "`night_vision_order` of `mapgen.sim.jaxbatch`: off from the start and no policy sets it",
     "shouts": "`mapgen.sim.voiceperception`: come with a reload or a throw, without an order",
+    "C4 and its detonator": "no order in the intent yet; a puppet places no charge",
+    "underbarrel launchers": "a puppet switches only to a launcher that is a weapon of its own",
     "sights": "no order in the simulator; a puppet shoots from the hip",
 }

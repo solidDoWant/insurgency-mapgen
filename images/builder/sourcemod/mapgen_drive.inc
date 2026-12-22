@@ -1445,7 +1445,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         side = 0.0;
     }
     buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1 | INS_JUMP
-        | INS_RELOAD | INS_SPRINT | INS_FIREMODE | INS_USE | INS_LEAN_LEFT | INS_LEAN_RIGHT);
+        | INS_RELOAD | INS_SPRINT | INS_FIREMODE | INS_USE | INS_LEAN_LEFT | INS_LEAN_RIGHT | INS_BIPOD);
     if (jump)
     {
         buttons |= INS_JUMP;
@@ -1492,6 +1492,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     if (!throwing)
     {
         buttons |= OrderLeanKey(client, prone || wantProne);
+        buttons |= OrderBipodKey(client);
     }
     if (throwing)
     {

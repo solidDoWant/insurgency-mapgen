@@ -81,6 +81,13 @@ def test_the_brain_sends_a_slide_a_turn_of_the_view_and_the_heights_of_the_hit_g
     assert head[0] > head[1] > head[2]
 
 
+def test_the_brain_sends_the_bipod_and_an_order_without_it() -> None:
+    down, up = _command(prone=True, bipod=True), _command(prone=True)
+    assert down.intent is not None
+    assert up.intent is not None
+    assert (down.intent.bipod, up.intent.bipod) == (True, False)
+
+
 def test_the_brain_sends_how_long_a_peek_stays_out() -> None:
     peek = PRIMITIVES.index("peek") + 1
     command = _command(primitive=peek, primitive_side=1, primitive_hold=1.5)
@@ -105,6 +112,7 @@ def test_a_stage_without_slides_sends_none() -> None:
 
 def test_an_intent_without_the_orders_has_none_of_their_keys() -> None:
     assert not {
+        "bipod",
         "primitive_hold",
         "slide",
         "view_change",
