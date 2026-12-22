@@ -101,6 +101,7 @@ from mapgen.sim.jaxmotor import (
     with_jump,
 )
 from mapgen.sim.jumplinks import TAKE_OFF_ROOM, JumpEdge
+from mapgen.sim.keepapart import push_of, pushed
 from mapgen.sim.level0env import (
     DEFAULT_RAY_STEP,
     WEAPON_HALF_WIDTH,
@@ -861,6 +862,7 @@ class Level0Hook:
         # engagement's count of them kicks its view, as in level 0's own environment. A learner stands for a puppet, so
         # its aim punch turns no bullet and the engagement's `aim_punch` stays 0.
         self.recoil_tables: Any = None
+        self._stock_mates: Any = None
         if level0 is not None and gun_catalogue:
             self.recoil_tables = gun_recoils(gun_catalogue)
         if switches is not None and switches.loadout_guns is not None:
@@ -950,6 +952,7 @@ class Level0Hook:
         batch.state.update({name: np.zeros(batch.alive.shape, bool) for name in ("crouched", "prone")})
         knobs = [self.knobs[i] if i < len(self.knobs) else DEFAULT_KNOBS for i in players]
         positions = np.asarray(batch.state["positions"])[:, players]
+        self._stock_mates = self._mates_of_stock_bots(batch, players)
         switches = self.switches
         # A bot carries a bipod state when a learner's own weapon has a bipod.
         bipods = self.recoil_tables is not None and bool(np.any(np.asarray(self.recoil_tables.has_bipod)))
@@ -1220,6 +1223,7 @@ class Level0Hook:
         guard, intents = self._unstuck(mine, intents, positions[p], walk_to, has_walk, tick)
         if self.jumping and "hands_free_at" in core:
             intents = intents._replace(jump=intents.jump & self._no_throw_runs(core, hands, now))
+        intents, walk_to = self._kept_apart(intents, positions, walk_to, has_walk, present, mine["climb_link"] >= 0)
         keys = jax.random.split(jax.random.fold_in(key, MOTOR_STREAM), p.shape[0])
         wall = self._wall_ahead(motors, core["gun_length"][p])
         intents = standing_on_ladder(self._bipod_in_hand(core, intents, hands, now), mine["climb_link"] >= 0)
@@ -2023,6 +2027,25 @@ class Level0Hook:
             return jnp.zeros_like(moved.error)
         turns = (jnp.arange(moved.yaw.shape[0]) < learners) & (moved.aim_kind != AIM_NONE)
         return jnp.where(turns[:, None], moved.error, 0.0)
+
+    def _mates_of_stock_bots(self, batch: JaxBatch, players: Any) -> Any:
+        """Which agents push the move of each player (`mapgen.sim.keepapart`): the teammates of the game's own bots.
+        None without such a bot."""
+        stock = [t for t, moves in getattr(self.policies, "movements", {}).items() if moves == "stock_bot"]
+        team, players = np.asarray(batch.team), np.asarray(players)
+        mates = (team[players][:, None] == team[None]) & (players[:, None] != np.arange(team.size))
+        return jnp.asarray(mates & np.isin(team[players], stock)[:, None]) if stock else None
+
+    def _kept_apart(  # noqa: PLR0917 - the walk of each player
+        self, intents: IntentArrays, positions: Any, walk_to: Any, has_walk: Any, present: Any, climbs: Any
+    ) -> tuple[IntentArrays, Any]:
+        """The intents and walk points with the stock bots pushed away from their teammates."""
+        if self._stock_mates is None:
+            return intents, walk_to
+        at, live = positions[self._players], present[self._players]
+        pushes = push_of(at, positions, self._stock_mates & present)
+        speed = jnp.where(jnp.isnan(intents.speed), RUN_SPEED, intents.speed)
+        return pushed(intents, at, walk_to, has_walk, jnp.where((live & ~climbs)[:, None], pushes, 0.0), speed, TICK)
 
     def _taught(self, intents: IntentArrays) -> IntentArrays:
         """Level 0's intents with what its switches leave out taken out, as its own environment does: no lean

@@ -79,12 +79,21 @@ rows:
   - id: move.players_block
     rule: "Enemies block each other. Teammates walk through each other."
     source: engine
-    value: "Static read of the server library: `CINSPlayer::ShouldCollide` (0x282890) and `CINSPlayer::PlayerSolidMask` (0x2829d0). Two boxes 32 units wide. No rule pushes teammates apart: no convar changes this mask, and the two push-away rules of the library act on props and on a prone player at a wall. But a stock bot steers: `CINSNextBot::AvoidPlayers` adds up to 50 units a second to its move, away from living teammates within 72 units. That is not played. The switch `bot_collision` of level 0 is off by default."
+    value: "Static read of the server library: `CINSPlayer::ShouldCollide` (0x282890) and `CINSPlayer::PlayerSolidMask` (0x2829d0). Two boxes 32 units wide. No rule pushes teammates apart: no convar changes this mask, and the two push-away rules of the library act on props and on a prone player at a wall. But a stock bot steers: `CINSNextBot::AvoidPlayers` adds up to 50 units a second to its move, away from living teammates within 72 units. Row `move.stock_apart` plays that. The switch `bot_collision` of level 0 is off by default."
     implemented_at: [mapgen.sim.hullfield.players_move]
     engine_check: tests/sim/test_engine_rule_checks.py::test_a_player_blocks_a_player_of_the_other_team_and_not_a_teammate
     parity_case: players_block
     used_by: [level0, level1, level2]
     switch: {level0: bot_collision}
+    owner: "#3916"
+  - id: move.stock_apart
+    rule: "A stock bot steers away from its teammates. Players and puppets do not."
+    source: engine
+    value: "Static read of `CINSNextBot::AvoidPlayers` (0x73beb0), which `NextBotPlayer::PhysicsSimulate` calls on every finished move command, also of a bot that stands. Each living teammate within 72 units pushes with the weight 1 minus the distance over 72. The sum is made one unit long, and 50 units a second along it go onto the move. The simulator turns the walk of a bot aside by that much and lets a standing one drift. Not played: on a peek, a strafe or a pie of a corner, and on a ladder. Only level 2 and the calibration rounds have stock bots."
+    implemented_at: [mapgen.sim.keepapart.push_of]
+    engine_check: tests/sim/test_keepapart.py::test_the_push_is_fifty_units_a_second_away_from_the_teammates_within_reach
+    parity_case: none
+    used_by: [level2]
     owner: "#3916"
   - id: move.stock_hurry
     rule: A stock bot sprints while its goal is far, and runs the rest. It does not fire while it sprints.
@@ -719,6 +728,15 @@ rows:
     parity_case: door
     used_by: [level0, level1, level2]
     owner: "#4314, #3925"
+  - id: door.opens_on_capture
+    rule: "A door that a captured point opens is shut until the capture and open after it."
+    source: not_modelled
+    value: "such a door stays a wall for the whole round, for a walk, for sight and for bullets. Read from the files of the 13 checkpoint maps: siege has five, a shop front that opens 0.5 to 2 s after security takes `cp_5`. On the next stage the attackers walk 4,688 units from `cp_5` to the cache instead of 2,583, over the nav links. On every other stage the way is the same within 20 units. Sinjar has one, and no nav link crosses it. No door of these maps opens when a player only comes near."
+    implemented_at: []
+    engine_check: none
+    parity_case: not_modelled
+    used_by: [level2]
+    owner: "#4824: open"
   - id: door.times
     rule: A door opens and closes in a time. A player opens it by touch, by use or by coming near.
     source: engine
@@ -926,7 +944,7 @@ rows:
     value: "Static read of `CSpawnSystem_Default::GetNextSpawnPoint` and `CINSRules::IsSpawnPointValid`: a random one of the points of the team that are switched on and in which the player's box fits. The simulator takes the points from the map export, at the start and at each respawn. A player starts at its point (x and y) on the floor of the nav area under it. Not played: the direction a point faces (it is not in the export). With fewer points than players, which happens only on maps cut for tests and in the training regions of level 1, the others stand spread inside the zone's areas."
     implemented_at: [mapgen.sim.spawnplaces.zone_places]
     engine_check: tests/sim/test_spawn_points.py::test_players_start_at_random_spawn_points_and_never_two_at_one
-    parity_case: unguarded
+    parity_case: respawn_gap
     used_by: [level1, level2]
     owner: "#3916"
   - id: round.capture_heal
@@ -2055,13 +2073,14 @@ rows:
     owner: "#4505"
   - id: explosives.sprinkler
     rule: "A sprinkler on the ceiling that takes damage runs for a time and puts out the fires under it."
-    source: not_modelled
-    value: "no sprinklers. Static read of `CINSSprinkler`: any damage starts it, and it runs for 30 s. Damage other than fire breaks and stops it when it was already hit once by such damage. While it runs it looks once a second for a molotov or incendiary fire within 112 units to each side (a square) and down to the floor. It puts that fire out 2 s later (4 s for a grenade that can be cooked). Two of the 13 checkpoint maps have them: embassy 41, ministry 42. How often a fire burns under one was not counted. The library also has a map trigger that puts out fires. No checkpoint map has one."
-    implemented_at: []
-    engine_check: none
-    parity_case: not_modelled
-    used_by: [level0]
-    owner: "#4505: open. Left out by an agent on 2026-12-22, because the map files hold no sprinklers. The owner has not decided it"
+    source: engine
+    value: "Static read of `CINSSprinkler`: any damage starts it, and it runs for 30 s. The second hit that is not fire breaks it. While it runs it looks once a second, first after 1 s, for a molotov or incendiary fire within 112 units to each side (a square) and down to the floor. It puts that fire out 2 s later (4 s for a grenade that can be cooked). Two of the 13 checkpoint maps have them: embassy 41, ministry 42. Most hang 160 to 190 units over the floor, and the first hit of a fire grenade reaches 240 units. So a fire right under one starts it and is out after about 3 s of its 15. The points are read from a file beside the map export (`python -m mapgen.sim.sprinklers`); without the file a run warns and has none. Simplified: a blast or fire reaches a sprinkler on its own storey by distance alone, also around a wall. Not played: a bullet that hits one. The library also has a map trigger that puts out fires. No checkpoint map has one."
+    implemented_at: [mapgen.sim.sprinklers.looks_at]
+    engine_check: tests/sim/test_sprinklers.py::test_a_fire_under_a_sprinkler_goes_out_three_seconds_after_it_starts
+    parity_case: sprinkler
+    used_by: [level1, level2]
+    switch: {level1: stage.features.explosives.fire, level2: stage.features.explosives.fire}
+    owner: "#4505"
   - id: w53.grenade_reaction
     rule: "A target runs straight away from a grenade that has lain for the reaction time."
     source: human_trace
@@ -2151,7 +2170,7 @@ rows:
   - id: w58.suppression_sway
     rule: "Suppression widens a player's sway by its stance."
     source: measured
-    value: "standing angle measured, crouch fraction from the theater, prone 0.2 from the design. No round reads the sway. The screen effect is not modelled."
+    value: "standing angle measured, crouch fraction from the theater, prone 0.2 from the design. No round reads the sway, because it does not move a puppet's shots: measured with sights up, the spread stays about 0.09 degrees at suppression 0, 50 and 100 while the sway radius goes from 0.4 to 1.2 degrees. A person's shots may follow it (row `w6.client_sway`). The screen effect is not modelled."
     implemented_at: [mapgen.sim.jaxsuppression.sway_degrees]
     engine_check: tests/sim/test_suppression.py::test_the_sway_radius_at_a_held_level_matches_the_engine_s_sway_angle
     parity_case: unguarded
