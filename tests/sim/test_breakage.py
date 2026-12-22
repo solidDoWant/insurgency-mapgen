@@ -40,6 +40,8 @@ from tests.sim.test_door_walk import GOAL, ROW, START, WALL
 from tests.sim.test_parity_guard import cases, check
 
 WINDOW, BOARD = world.WINDOW, replace(world.WINDOW, glass=False)
+# A shut door in the place of the board, which only an output opens: a shop door of siege.
+DOOR = replace(BOARD, kind="door", opening_mode="none")
 STAND = 75.0
 GOLDEN = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text(encoding="utf-8"))
 _source, _field = world.window_yard, world.window_field
@@ -443,12 +445,12 @@ def test_the_file_of_a_map_belongs_to_one_mesh(tmp_path: Path) -> None:
 
 
 @functools.cache
-def _objective_wall() -> tuple[RegionSource, HullField]:
-    """The yard with a board in its doorway that the first objective breaks, and nothing else does."""
-    source = _source(BOARD)
+def _objective_wall(door: SimDoor = BOARD) -> tuple[RegionSource, HullField]:
+    """The yard with a board or a door in its doorway that the first objective takes away, and nothing else does."""
+    source = _source(door)
     assert source.mesh is not None
     mesh = CollisionMesh(source.mesh.vertices, source.mesh.faces)
-    mesh = breakage.with_facts(source.sim, mesh, {BOARD.entity: Fact(None, False, 0)})
+    mesh = breakage.with_facts(source.sim, mesh, {door.entity: Fact(None, False, 0)})
     field = map_world(source.sim, mesh).hull_field
     assert field is not None
     return RegionSource(source.sim, mesh), field
@@ -464,6 +466,53 @@ def test_the_outputs_of_an_objective_name_the_walls_that_it_breaks() -> None:
     at = {id(e): i for i, e in enumerate(vmf.entities)}
     found = breakage.walls_of_objectives(vmf, [(), ("cp3",), ("cache_b", "cache_b_zone")])
     assert found == {at[id(wall[0])]: 1, at[id(wall[1])]: 1, at[id(wall[2])]: 2}
+
+
+def test_the_outputs_of_an_objective_name_the_doors_that_it_opens() -> None:
+    """The three outputs of siege's fifth point open five doors, each name some seconds after the capture."""
+    vmf = VMF()
+    shops = [vmf.create_ent("func_door", targetname=f"GR_Doors_Shop{k}") for k in (1, 3, 2, 1, 2)]
+    other = [vmf.create_ent("func_door", targetname="gate"), vmf.create_ent("prop_door_rotating", targetname="house")]
+    point = vmf.create_ent("point_controlpoint", targetname="cp_5")
+    point.add_out(*(Output("OnCapturedBySecurity", f"GR_Doors_Shop{k}", "Open", delay=k) for k in (1, 2, 3)))
+    point.add_out(Output("OnCapturedBySecurity", "gate", "Close"), Output("OnCapturedBySecurity", "house", "Open"))
+    at = {id(e): i for i, e in enumerate(vmf.entities)}
+    assert breakage.walls_of_objectives(vmf, [("cp_4",), ("CP_5",)]) == {at[id(d)]: 1 for d in shops}
+    assert not {at[id(d)] for d in other} & set(breakage.walls_of_objectives(vmf, [("cp_5",)]))
+
+
+def test_the_capture_opens_a_door_in_its_own_round_for_rounds_and_for_sight() -> None:
+    source, field = _objective_wall(DOOR)
+    env = world.level2_env(source, START, GOAL, field=field, rounds=2)
+    batch = env.batch
+    waits = np.asarray(batch.breaking.falls[0]) == 0
+    assert waits.sum() == 1
+    taken = np.asarray(batch.state["breaking_taken"]).copy()
+    # The objective of the second round is taken.
+    taken[1, waits] = np.inf
+    places = np.asarray(batch.state["positions"]).copy()
+    through, beside = world.BOARD_PAIRS
+    places[:] = np.asarray(through, np.float32)
+    batch.state |= {"positions": places, "breaking_taken": taken}
+    seen = batch.eyes_to_floor(np.full((2, 1, 3), (WALL + 60.0, ROW, 0.0), np.float32))
+    assert seen is not None
+    assert np.asarray(seen)[:, 0, 0].tolist() == [False, True]
+
+    def open_line(r: int, pair: tuple[Any, Any]) -> bool:
+        core = {name: jnp.asarray(leaf[r]) for name, leaf in batch.state.items()}
+        at = jnp.asarray(pair, jnp.float32)
+        return bool(batch.shot_lines({**core, "positions": at, "eye_z": at[:, 2]})[0, 1])
+
+    assert [open_line(r, through) for r in range(2)] == [False, True]
+    assert [open_line(r, beside) for r in range(2)] == [False, False]
+
+
+def test_a_door_that_no_objective_opens_stays_a_wall() -> None:
+    source = _source(DOOR)
+    assert source.mesh is not None
+    mesh = CollisionMesh(source.mesh.vertices, source.mesh.faces)
+    field = map_world(source.sim, breakage.with_facts(source.sim, mesh, {})).hull_field
+    assert breakage.breakables_in(field) is None
 
 
 def test_no_damage_breaks_a_wall_that_waits_for_its_objective() -> None:
@@ -515,9 +564,10 @@ def test_the_taken_objective_opens_the_wall_for_the_rest_of_the_round_and_no_lon
     assert not np.asarray(fresh.batch.state["breaking_taken"]).any()
 
 
+@pytest.mark.parametrize("door", [BOARD, DOOR], ids=["wall", "door"])
 @pytest.mark.parametrize("level", world.LEVELS)
-def test_a_fallen_wall_is_open_at_each_level_and_a_standing_one_is_not(level: str) -> None:
-    source, field = _objective_wall()
+def test_a_fallen_wall_is_open_at_each_level_and_a_standing_one_is_not(level: str, door: SimDoor) -> None:
+    source, field = _objective_wall(door)
     assert world.doorway_walk(level, source, field, broken=False) < WALL
     assert world.doorway_walk(level, source, field, broken=True) > WALL + 24.0
 
