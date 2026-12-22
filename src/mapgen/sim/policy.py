@@ -733,6 +733,7 @@ class StockFacts(NamedTuple):
     agent_stance: Any  # A: the stance each agent is hit in, an index into `STANCES`
     lit_time: Any  # P: when the player last noticed an enemy's weapon light or laser, below 0 before the first
     lit_user: Any  # P: the agent whose light that was, or -1
+    flashed: Any = None  # P: a flash stops the player; None in a world without flashbangs
 
 
 class TeamObservations(NamedTuple):

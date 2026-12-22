@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from mapgen.corpus.roles import STOCK_MAPS
 from mapgen.sim.level1env import Level1Config
 
 READS = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "perception_reads.json").read_text())
@@ -34,3 +35,9 @@ def test_the_order_delay_is_not_shorter_than_one_client_command() -> None:
 def test_a_harder_difficulty_gives_a_wider_cone() -> None:
     easy, hard, impossible = (VALUE[f"bot_vis_fov_frac_{n}"] for n in ("easy", "hard", "impossible"))
     assert easy < 1 < hard < impossible
+
+
+def test_no_stock_map_turns_night_lighting_on() -> None:
+    maps = READS["nightlighting"]["maps"]
+    assert sorted(maps) == sorted(STOCK_MAPS)
+    assert not any(maps.values())

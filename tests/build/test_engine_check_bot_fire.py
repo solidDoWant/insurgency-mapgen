@@ -70,6 +70,7 @@ def test_the_run_gives_the_bot_the_settings_of_our_servers() -> None:
     # and the run gives the difficulty in its own cvar.
     assert set(dict(BOT_SETTINGS)) - set(settings) == {"bot_damage", "ins_bot_difficulty"}
     assert settings.items() <= dict(BOT_SETTINGS).items()
+    assert str(ec.BOT_FIRE_DIFFICULTY) == dict(BOT_SETTINGS)["ins_bot_difficulty"]
 
 
 def test_the_run_goes_after_the_ammunition_run_on_the_lane_with_the_least_planned_time() -> None:

@@ -29,6 +29,8 @@ rest.
 A bot that sees the first enemy of a fight calls it out. When the line ends (`VOICE_SECONDS`), the teammates in range
 know the enemy: `share_seen` units for those the speaker sees, `share_unseen` for the others.
 
+A bot that a flash stops does nothing until its time is over (`_stand_flashed`).
+
 The game's "defensive" bots, who stay at hiding spots around the point, are not modelled: that is the sharpshooter
 class, and no defender of the simulator carries its weapon.
 
@@ -718,6 +720,39 @@ def _learn(  # noqa: PLR0917 - the pieces of one call
     )
 
 
+def _stand_flashed(
+    obs: TeamObservations, facts: StockFacts, state: StockState, orders: TeamOrders, new: StockState
+) -> tuple[TeamOrders, StockState]:
+    """The orders and the state with the bots that a flash stops: the game suspends all that they do. Such a bot stands
+    where it is in the stance it has, does not aim, fire, reload or throw, and begins no callout. It goes on seeing and
+    hearing, keeps its task, and aims anew afterwards, with the wait before the first shot."""
+    if facts.flashed is None:
+        return orders, new
+    off = facts.flashed & obs.alive & obs.active
+
+    def held(value: Any, other: Any) -> Any:
+        return None if value is None else jnp.where(off, other, value).astype(value.dtype)
+
+    orders = orders._replace(
+        move_area=held(orders.move_area, obs.nav_area),
+        stance=held(orders.stance, facts.agent_stance[obs.players]),
+        aim_agent=held(orders.aim_agent, -1),
+        fire=held(orders.fire, False),
+        reload=held(orders.reload, False),
+        throw_kind=held(orders.throw_kind, -1),
+        throw_area=held(orders.throw_area, -1),
+    )
+    task = ("mode", "area", "stage", "leave_at", "called", "counter_since", "look_after")
+    new = new._replace(
+        **{name: held(getattr(new, name), getattr(state, name)) for name in task},
+        # A callout that has begun ends in its time.
+        say_at=held(new.say_at, jnp.where(jnp.isinf(state.say_at), jnp.inf, new.say_at)),
+        target=held(new.target, -1),
+        burst=held(new.burst, jnp.nan),
+    )
+    return orders, new
+
+
 @stock_bot_policy
 def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
     tables: StockTables, obs: TeamObservations, state: StockState, params: StockParams, key: jax.Array
@@ -867,7 +902,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         positions=obs.positions,
         time=now,
     )
-    return orders, new
+    return _stand_flashed(obs, facts, state, orders, new)
 
 
 # The routes and the stock tables depend on the map and on the route limits alone, never on a fit candidate, and

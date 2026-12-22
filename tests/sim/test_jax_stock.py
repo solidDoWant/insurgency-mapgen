@@ -142,6 +142,8 @@ class _Bots:
         light: float = 1.0,
         suppression: float | None = None,
         lit_by: tuple[int, ...] = (),
+        flashed: tuple[int, ...] = (),
+        empty: bool = False,
     ) -> Any:
         positions = np.zeros((4, 3), np.float32)
         positions[ATTACKER, 0] = CENTRES[attacker] + moved
@@ -165,6 +167,7 @@ class _Bots:
             agent_stance=jnp.zeros(4, jnp.int32),
             lit_time=jnp.asarray([time if p in lit_by else -1.0 for p in range(3)], jnp.float32),
             lit_user=jnp.asarray([ATTACKER if p in lit_by else -1 for p in range(3)], jnp.int32),
+            flashed=jnp.asarray([p in flashed for p in range(3)]),
         )
         obs = TeamObservations(
             time=jnp.float32(time),
@@ -180,6 +183,10 @@ class _Bots:
             stock=facts,
             suppression=None if suppression is None else jnp.full(3, suppression),
         )
+        if empty:
+            obs = obs._replace(
+                ammo_estimate=jnp.zeros(3), magazine_size=jnp.full(3, 30), reloading=jnp.zeros(3, jnp.bool_)
+            )
         orders, self.state = self.fn(obs, self.state, self.params, jax.random.fold_in(self.key, round(time * 10)))
         return orders
 
@@ -302,6 +309,35 @@ def test_a_bot_fights_who_it_sees_and_goes_after_them_3_seconds_after_it_lost_th
     bots.nav[0] = 5
     bots.call(QUIET + CHASE_AFTER + 0.1, attacker=3)
     assert bots.mode[0] != COMBAT
+
+
+def test_a_flash_stops_a_bot_and_it_aims_anew_afterwards() -> None:
+    bots = _Bots(_hold_map())
+    # Long enough in sight that both fire.
+    t = QUIET
+    for _ in range(100):
+        orders = bots.call(t, attacker=5, seen_by=(0, 1))
+        t += 0.1
+        if orders.fire[0] and orders.fire[1]:
+            break
+    assert bool(orders.fire[0])
+    task = bots.mode[0]
+    stopped = bots.call(t, attacker=5, seen_by=(0, 1), flashed=(0,), empty=True)
+    assert (bool(stopped.fire[0]), int(stopped.aim_agent[0]), int(stopped.move_area[0])) == (False, -1, bots.nav[0])
+    assert stopped.reload[:2].tolist() == [False, True], "both guns are empty"
+    assert int(stopped.aim_agent[1]) == ATTACKER, "the other bot fights on"
+    assert bots.mode[0] == task
+    after = bots.call(t + 0.1, attacker=5, seen_by=(0, 1))
+    assert int(after.aim_agent[0]) == ATTACKER
+    assert not bool(after.fire[0]), "it waits before its first shot again"
+
+
+def test_the_stock_bots_play_at_the_normal_difficulty_everywhere() -> None:
+    reads = json.loads((Path(__file__).parents[1] / "fixtures" / "perception_reads.json").read_text())["values"]
+    server = next(r["expected"] for r in reads if r["name"] == "owner_server_bot_difficulty")
+    assert server == int(dict(BOT_SETTINGS)["ins_bot_difficulty"]) == 1
+    # The policy has no value of another difficulty: it plays the settings without a factor.
+    assert not [name for name in STOCK_CVARS.values() if re.search("easy|hard|impossible", name)]
 
 
 def test_a_bot_forgets_an_enemy_after_30_seconds_without_news() -> None:

@@ -29,6 +29,8 @@ GOLDEN_FILE: Final = (
 FLASH_RADIUS: Final = 1500.0
 # Seconds a flash at the eye of a player facing it lasts: the theater's 12 s (`DetonateFlashDuration`) over 1.4.
 FLASH_SECONDS: Final = 12.0 / 1.4
+# Seconds a flash at the eye of a player facing it holds before it fades: the theater's damage of the grenade.
+FLASH_HOLD: Final = 6.0
 # The distance at which the duration would reach 0.
 FLASH_FADE_DISTANCE: Final = 2.0 * FLASH_RADIUS
 # Degrees off the view where a flash is no longer in front, and where it is behind.
@@ -45,6 +47,16 @@ def facing_side(xp: Any, angle: Any) -> Any:
     """0 for a flash in front of a player, 1 beside it, 2 behind it. `angle` is degrees off its view."""
     off = xp.abs(angle)
     return (off >= FACING_ANGLES[0]).astype(xp.int32) + (off > FACING_ANGLES[1]).astype(xp.int32)
+
+
+def flash_stops(xp: Any, distance: Any, angle: Any, sight: Any) -> Any:
+    """How many seconds a flash stops a stock bot: the hold, which falls to 0 at `FLASH_RADIUS`, and half of the
+    duration of `flash_peaks`. This is the timer of `CINSPlayer::Blind` (static read of the server library). It is not
+    the duration that a client sees."""
+    side = xp.asarray(SIDE_SECONDS, xp.float32)[facing_side(xp, angle)]
+    hold = FLASH_HOLD * xp.maximum(1.0 - distance / FLASH_RADIUS, 0.0) * side
+    seconds = flash_peaks(xp, distance, angle, sight)[1]
+    return xp.where(seconds > 0.0, hold + 0.5 * seconds, 0.0)
 
 
 def flash_peaks(xp: Any, distance: Any, angle: Any, sight: Any) -> tuple[Any, Any]:

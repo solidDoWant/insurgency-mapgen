@@ -1362,7 +1362,7 @@ class JaxBatch:
         fog = None if self._fog is None else Fog(*self._fog)
         flash = None
         if "blind_peak" in s:
-            flash = Flash(s["blind_peak"], s["blind_from"], s["blind_ticks"])
+            flash = Flash(_flash_peak(s), s["blind_from"], s["blind_ticks"])
         return Obscurants(smoke=smoke, fire=fire, fog=fog, flash=flash, viewers=self._viewers(s))
 
     def _viewers(self, s: State) -> Viewers:
@@ -3159,7 +3159,7 @@ class JaxEngagement:
             rate = rate * own["armour_groups"][nearest, aimed]
         # A blinded shooter aims worse by its flash strength.
         blind = (
-            blind_strength(jnp, core["blind_peak"], core["blind_from"], core["blind_ticks"], tick)
+            blind_strength(jnp, _flash_peak(core), core["blind_from"], core["blind_ticks"], tick)
             if "blind_peak" in core
             else None
         )
@@ -3583,7 +3583,12 @@ class JaxEngagement:
 def _clear_eyes(s: State, mask: Any) -> State:
     """The flash fields of `s` with no flash for the agents in `mask` (dead, or placed again): the game ends a flash
     at every change of a player's state. Nothing in a state without flashes."""
-    return {k: jnp.where(mask, 0, s[k]) for k in ("blind_peak", "blind_from", "blind_ticks") if k in s}
+    return {k: jnp.where(mask, 0, s[k]) for k in ("blind_peak", "blind_from", "blind_ticks", "flashed_until") if k in s}
+
+
+def _flash_peak(s: State) -> Any:
+    """A: the peak of each agent's flash blindness, 0 for a stock bot: its sight and its aim take none."""
+    return jnp.where(s["sees_in_flash"], 0.0, s["blind_peak"]) if "sees_in_flash" in s else s["blind_peak"]
 
 
 def agent_squared_distances(positions: Any) -> Any:
@@ -3768,6 +3773,8 @@ class JaxPolicies:
         if stock_teams:
             # The distance to its goal beyond which each agent sprints (`TeamOrders.hurry_over`).
             batch.state["hurry_over"] = np.full(batch.alive.shape, np.inf, np.float32)
+            # A flash stops a stock bot, but does not dim its sight or its aim.
+            batch.state["sees_in_flash"] = np.broadcast_to(np.isin(batch.team, stock_teams), batch.alive.shape).copy()
         self._by_class = bool(stock_teams and self.targets) and any(not e.stock_bots for e in batch.sim_map.edges)
         # Padded, each movement class's walks have one row for each padded target, so the stock bots'
         # rows start after the padded targets.
@@ -3875,7 +3882,7 @@ class JaxPolicies:
             f"{_STOCK}shot_target": jnp.where(fired, core["fired_at"], own[f"{_STOCK}shot_target"]),
         }
 
-    def _stock_facts(self, core: State, own: State, mates: Any, team: int) -> StockFacts | None:
+    def _stock_facts(self, core: State, own: State, mates: Any, team: int, tick: Any) -> StockFacts | None:
         """What the engine tells the bots of `team`; None for a team of ours."""
         if team not in self._stock_teams:
             return None
@@ -3894,6 +3901,7 @@ class JaxPolicies:
             agent_stance=(core.get("crouched", False) | self._low[core["area_index"]]).astype(jnp.int32),
             lit_time=core.get("light_noticed_tick", never)[players] * jnp.float32(TICK),
             lit_user=core.get("light_noticed_user", never)[players],
+            flashed=core["flashed_until"][players] > tick if "flashed_until" in core else None,
         )
 
     def _area_fire_state(self, batch: JaxBatch, rounds: int) -> State:
@@ -4290,7 +4298,7 @@ class JaxPolicies:
                 smoke_life=batch.smoke_life_ticks,
                 lives=own["lives"],
             )
-            observed = observed._replace(stock=self._stock_facts(core, own, seen_mates, team))
+            observed = observed._replace(stock=self._stock_facts(core, own, seen_mates, team, tick))
             for name, value in events.items():
                 new_own[f"{name}.{team}"] = value
             bound, params = self._team_inputs[team]

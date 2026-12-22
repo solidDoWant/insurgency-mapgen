@@ -53,7 +53,7 @@
       "name": "owner_server_bot_difficulty",
       "expected": 1,
       "unit": "ins_bot_difficulty",
-      "source": "server config test cfg/server_checkpoint.cfg, key ins_bot_difficulty; the main config does not set it. The game library was not read for which name the number 1 means, so the cone factor for it is not fixed here"
+      "source": "server config test cfg/server_checkpoint.cfg, key ins_bot_difficulty; the main config does not set it. The game library has no factor for 1, which is normal: 0 is easy, 2 hard and 3 impossible (static read)"
     },
     {
       "name": "mp_voice_max_distance_friendly",
@@ -91,5 +91,23 @@
       "unit": "factor on the volume",
       "source": "game library server_srv.so (sha256 5d7fa541...b483), ConVar constructor call at offset 0x12738f, default string read from its arguments"
     }
-  ]
+  ],
+  "nightlighting": {
+    "source": "the text file of each stock map, key nightlighting in any case: null where the file has no key, for which the game library takes 0",
+    "maps": {
+      "buhriz_coop": null,
+      "contact_coop": null,
+      "district_coop": null,
+      "drycanal_coop": null,
+      "embassy_coop": null,
+      "heights_coop": null,
+      "market_coop": null,
+      "ministry_coop": null,
+      "revolt_coop": null,
+      "siege_coop": null,
+      "sinjar_coop": null,
+      "tell_coop": null,
+      "verticality_coop": 0
+    }
+  }
 }
