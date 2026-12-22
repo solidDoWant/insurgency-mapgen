@@ -1191,8 +1191,8 @@ AIM_SKILL_SMOOTHING: Final = 0.1
 # same base weight as the movement stage's time term.
 POSITIONAL_TIME_COST: Final = MOVEMENT_REWARD["time"]
 # The grenade sub-stage is examined by the geometry of the throw (`mapgen.sim.grenadeexam`). Its pass rule: on the
-# hold-out maps, for each thrown kind (frag, smoke) and each geometry (open: the low arc is clear, over: only the high
-# arc is clear; both found with the map's collision mesh) the share of throws that go off within
+# hold-out maps, for each thrown kind (frag, smoke, flash) and each geometry (open: the low arc is clear, over: only
+# the high arc is clear; both found with the map's collision mesh) the share of throws that go off within
 # `grenadeenv.SUCCESS_RADIUS` of the target is at least the scripted thrower's and the mean distance of the blast to
 # the target is at most its; and the return on the training maps is at least the scripted thrower's. The seconds the
 # grenade lies on the ground are shown and gate nothing: a target that has the time runs off, which the distance
@@ -1206,6 +1206,9 @@ THROW_ERROR_MARGIN: Final = 0.0
 # The smallest difference in the mean distance that matters, in units: the blast's damage falls off over 750 units, so
 # this is a hundredth of the damage (as a rate rule's resolution is a hundredth of the episodes).
 THROW_ERROR_RESOLUTION: Final = 7.5
+# The fuse of a flash (1.8 s) ends before a high arc comes down (2.8 s), so a flash thrown over cover goes off in the
+# air, far above the target, and no thrower succeeds. Its distance and the return judge it.
+THROWS_THAT_NEVER_SUCCEED: Final = ("flash_over",)
 _THROW_METRICS: Final = tuple(
     metric
     for kind in THROW_KINDS
@@ -1214,10 +1217,8 @@ _THROW_METRICS: Final = tuple(
         StageMetric(f"error_{kind}", f"Landing error, {kind}", "lower", " units"),
         StageMetric(f"dwell_{kind}", f"Seconds on the ground, {kind}", "lower", " s"),
     )
+    if not metric.key.startswith("success_") or kind not in THROWS_THAT_NEVER_SUCCEED
 )
-# The fuse of a flash (1.8 s) ends before a high arc comes down (2.8 s), so a flash thrown over cover goes off in the
-# air, far above the target, and no thrower succeeds. Its distance and the return judge it.
-THROWS_THAT_NEVER_SUCCEED: Final = ("flash_over",)
 _THROW_RULES: Final = tuple(
     ExamRule(
         f"{name}_{kind}",

@@ -101,12 +101,14 @@ def _careless(obs: Observation) -> Any:
 
 
 def _unsteady_thrower() -> grenadeenv.Policy:
-    """The reference's throw with a shaking hand, another shake at each throw: some throws land and some miss."""
+    """The reference's throw with a shaking hand, another shake at each throw: some throws land and some miss. Every
+    other throw leaves the hand at once, so its grenade lies on the ground before it goes off."""
     rng = np.random.default_rng(0)
 
     def thrower(ep: Episode, seed: int) -> Action:
         action = scripted_policy(ep, seed)
-        return action._replace(yaw=action.yaw + rng.normal(0.0, 1.0, action.yaw.shape))
+        cook = np.where(np.arange(len(action.cook)) % 2, action.cook, 0.0)
+        return action._replace(yaw=action.yaw + rng.normal(0.0, 1.0, action.yaw.shape), cook=cook)
 
     return thrower
 

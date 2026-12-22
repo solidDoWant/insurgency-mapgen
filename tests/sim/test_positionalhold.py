@@ -109,6 +109,27 @@ def test_the_ordered_gait_and_stance_reach_the_policy_and_the_motor() -> None:
     assert slow["total_seconds"] != fast["total_seconds"]
 
 
+def test_the_hold_exam_orders_the_sights_down_because_its_speeds_are_those_without_them() -> None:
+    asked = []
+
+    def watching(obs: Observation, key: jax.Array) -> IntentArrays:
+        assert obs.order is not None
+        asked.append(np.asarray(obs.order.sights))
+        return scripted_positional(obs, key)
+
+    row = positionalexam.sight_after_hold(
+        watching,
+        _ordered(sights=True, guns="full"),
+        hold=PRIMITIVE_HOLDS[0],
+        speed=RUN_SPEED,
+        crouch=False,
+        batch=16,
+        seed=3,
+    )
+    assert not np.any(asked)
+    assert row["over_limit_share"] == 0.0
+
+
 def test_the_exam_rule_fails_a_bot_that_overstays_and_passes_the_scripted_one() -> None:
     training = _ordered()
     report = positionalexam.run(
