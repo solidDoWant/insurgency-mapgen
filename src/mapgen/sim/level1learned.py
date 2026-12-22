@@ -83,7 +83,7 @@ ENEMY_ROWS: Final = (
     "enemy_event_ago",
     "enemy_event_known",
     "enemy_shot_count",
-    "enemy_kit",
+    "enemy_gun",
     "enemy_armour",
 )
 

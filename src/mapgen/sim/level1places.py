@@ -8,47 +8,18 @@ or count a player that is only a row.
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import Any
 
 import jax.numpy as jnp
 
-from mapgen.sim import weapon_stats
 from mapgen.sim.level1env import Level1Config, Observation
 from mapgen.sim.level1exam import PolicyFactory, Task
+from mapgen.sim.level1learned import ENEMY_ROWS, MATE_ROWS
 from mapgen.sim.level1policy import Level1Policy
-
-# The fields with a row per teammate and per enemy on axis 2 (R x L x rows ...). A row nothing is known of holds 0, but
-# for the two fields of `_filled`.
-MATE_ROWS: Final = (
-    "ally_position",
-    "ally_in_sight",
-    "ally_place_known",
-    "ally_place_ago",
-    "ally_place_error",
-    "ally_alive",
-    "ally_sees_enemy",
-    "ally_mask",
-    "ally_saw_grenade",
-    "ally_velocity",
-    "ally_known",
-    "ally_report_age",
-    "ally_next_waypoint",
-)
-ENEMY_ROWS: Final = (
-    "enemy_position",
-    "enemy_seen_ago",
-    "enemy_known",
-    "enemy_in_sight",
-    "enemy_uncertainty",
-    "enemy_event_ago",
-    "enemy_event_known",
-    "enemy_shot_count",
-    "enemy_kit",
-    "enemy_armour",
-)
 
 
 def _filled(name: str, value: Any, rows: int) -> Any:
+    """`value` with `rows` rows. A row nothing is known of holds 0, but for `ally_mask`."""
     value = jnp.asarray(value)
     missing = rows - value.shape[2]
     if missing <= 0:
@@ -56,8 +27,6 @@ def _filled(name: str, value: Any, rows: int) -> Any:
     empty = jnp.zeros((*value.shape[:2], missing, *value.shape[3:]), value.dtype)
     if name == "ally_mask":  # a dead teammate is still a teammate
         empty = jnp.ones_like(empty)
-    elif name == "enemy_kit":
-        empty = empty + jnp.asarray(weapon_stats.unknown_kit(), value.dtype)
     return jnp.concatenate([value, empty], axis=2)
 
 
@@ -70,7 +39,13 @@ def filled_places(obs: Observation, team: int, enemies: int) -> Observation:
 
 
 def at_trained_size(policy: PolicyFactory, config: Level1Config) -> PolicyFactory:
-    """`policy` for a world with fewer players than `config`: it reads the rows of the teams of `config`."""
+    """`policy` for a world with fewer players than `config`: it reads the rows of the teams of `config`.
+
+    With `Level1Config.player_slots` the network's input has a fixed number of rows in every world
+    (`level1learned.with_player_slots`), so there is nothing to fill up. A dead teammate added here would take one of
+    those rows, which is empty in training."""
+    if config.player_slots:
+        return policy
     team, enemies = config.team_sizes()
 
     def build(env: Any, task: Task) -> Level1Policy:
@@ -80,4 +55,4 @@ def at_trained_size(policy: PolicyFactory, config: Level1Config) -> PolicyFactor
     return build
 
 
-__all__ = ["ENEMY_ROWS", "MATE_ROWS", "at_trained_size", "filled_places"]
+__all__ = ["at_trained_size", "filled_places"]
