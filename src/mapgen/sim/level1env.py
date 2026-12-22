@@ -2228,7 +2228,7 @@ class Level1Env:
         reaches = {
             (r, int(a)): area in self._throw_reach(int(a), r) for r in range(shape[0]) for a in np.unique(bot_areas[r])
         }
-        reach = [[reaches[r, int(a)] for a in row] for r, row in enumerate(bot_areas)]
+        reach = [[reaches[r, int(bot_areas[r, i])] for i in range(shape[1])] for r in range(shape[0])]
         return {
             "cache_position": to_device((middle - position).astype(np.float32)),
             "cache_area": jnp.full(shape[0], area, jnp.int32),
@@ -3133,7 +3133,7 @@ class Level1Env:
         ahead = next_waypoints(held, np.asarray(position, np.float64), bot_area, self._area_centers, path)
         return (held.order.area, *ahead)
 
-    def _throw_reach(self, area: int, r: int) -> frozenset[int]:
+    def _throw_reach(self, area: int, r: int = 0) -> frozenset[int]:
         """The ids of the areas a throw from `area` reaches in round `r`, by the throw table of the map (none without
         one). A throw through a window that is far from its target counts once the window is gone."""
         tables = self._throw_tables
@@ -3145,7 +3145,7 @@ class Level1Env:
         bits = np.unpackbits(np.asarray(tables.throw[self._area_row[area]]), bitorder="big")[: len(order)]
         reached = np.flatnonzero(bits)
         windows = self._grenade_hook()[0].window_throws
-        table = self.batch.breaking
+        table = self.batch._breaking
         if windows is not None and table is not None:
             here, there, panes = windows
             rows = np.flatnonzero(here == self._area_row[area])

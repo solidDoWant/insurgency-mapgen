@@ -266,11 +266,11 @@ class JaxExplosives(ExplosiveSettings):
         self._through_row, self._through, self.window_throws = None, None, None
         stances = [t.through for t in (standing, lying)]
         count = sum(len(t.here) for t in stances)
-        if batch.breaking is None or count == 0:
+        if batch._breaking is None or count == 0:
             return
         joined = {k: np.concatenate([getattr(t, k) for t in stances]) for k in stances[0]._fields}
         stance = np.repeat([0, 1], [len(t.here) for t in stances])
-        panes = breakage.rows_at(batch.breaking, joined["panes"])
+        panes = breakage.rows_at(batch._breaking, joined["panes"])
         # A pane that nothing breaks is always whole: its throws have the landings of the table alone.
         breaks = ((panes >= 0) | np.isnan(joined["panes"][..., 0])).all(axis=-1)
         size = batch.size(count) if batch.bucket is not None else count
@@ -325,18 +325,18 @@ class JaxExplosives(ExplosiveSettings):
             self._land_release[entry],
             self._land_blast[entry],
         )
-        if self._through is None:
+        if self._through is None or self._through_row is None:
             return *own, jnp.full(own[0].shape, -1, jnp.int32)
         row = self._through_row[entry]
         panes = self._through["panes"][jnp.maximum(row, 0)]
         gone = breakage.broken(batch._breaking, 0, core["breaking_taken"])
         opened = (row >= 0) & ((panes < 0) | gone[jnp.maximum(panes, 0)]).all(axis=-1)
         free = [self._through[k][jnp.maximum(row, 0)] for k in ("point", "air", "release", "blast")]
-        picked = [
+        point, air, release, blast = (
             jnp.where(opened.reshape(opened.shape + (1,) * (a.ndim - opened.ndim)), a, b)
             for a, b in zip(free, own[1:], strict=True)
-        ]
-        return (own[0] | opened, *picked, jnp.where(opened, -1, row))
+        )
+        return own[0] | opened, point, air, release, blast, jnp.where(opened, -1, row)
 
     def _shift(self, batch: JaxBatch, point: Any, area: Any, shift: Any) -> tuple[Any, Any]:
         """Where a landing `point` over `area` ends when the grenade is carried `shift` (x, y) further, and the area

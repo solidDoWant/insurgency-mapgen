@@ -81,9 +81,11 @@ class Through(NamedTuple):
 
 
 def no_panes() -> Through:
-    whole = [np.zeros(0, np.int32)] * 3
-    shapes = ((0, 3), (0,), (0,), (0,), (0, PANES, 3), (0, PANES))
-    return Through(*whole, *(np.zeros(shape, np.float32) for shape in shapes))
+    def none(*shape: int) -> Numbers:
+        return np.zeros((0, *shape), np.float32)
+
+    of = np.zeros(0, np.int32)
+    return Through(of, of, of, none(3), none(), none(), none(), none(PANES, 3), none(PANES))
 
 
 class LandingTable(NamedTuple):
