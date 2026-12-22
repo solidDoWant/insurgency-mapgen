@@ -835,6 +835,15 @@ rows:
     parity_case: round_end
     used_by: [level1, level2]
     owner: "#50"
+  - id: round.defender_count
+    rule: The number of defending bots depends on the number of players and stays the same for a round. Each capture gives the full number again.
+    source: engine
+    value: "`GetDesiredBotCount` of the checkpoint mode (server library sha256 5d7fa541, static read): 5 bots against one player and 15 against six, on a straight line between them. The owner's servers go up to 24. Level 2 trains against 5 to 24, drawn for each round, and its exam plays 15 against 6 attackers. Level 1 has the team sizes of its stages."
+    implemented_at: [mapgen.sim.level2env.draw_defenders]
+    engine_check: tests/sim/test_team_cap.py::test_training_draws_5_to_24_defenders_and_the_exam_has_what_the_engine_sets_for_six
+    parity_case: unguarded
+    used_by: [level2]
+    owner: "#4312, #50"
   - id: round.no_waves
     rule: Checkpoint has no reinforcement waves. A dead player waits for the next capture.
     source: engine
@@ -1530,14 +1539,24 @@ rows:
     used_by: [level2]
     owner: "#4377: to be built"
   - id: stock_bot.grenades
-    rule: "A stock bot throws a grenade at a lost target, at a contested point or at a point in a counterattack, and runs from one it hears."
+    rule: "A stock bot throws a grenade at a lost target, at a contested point or at a point in a counterattack."
     source: not_modelled
-    value: "No stock bot throws or runs. In the game `CINSBotThrowGrenade::CanIThrowGrenade` allows a throw up to `ins_bot_max_grenade_range`, thought of each `ins_bot_grenade_think_time`; it hears a live grenade within `ins_bot_grenade_hearing_range`."
+    value: "No stock bot throws. In the game `CINSBotThrowGrenade::CanIThrowGrenade` allows a throw up to `ins_bot_max_grenade_range`, thought of each `ins_bot_grenade_think_time`."
     implemented_at: []
     engine_check: none
     parity_case: none
     used_by: [level2]
     owner: "#4377: to be built"
+  - id: stock_bot.grenade_flight
+    rule: "A stock bot runs to cover from a live grenade or C4 that it sees within its damage radius."
+    source: not_modelled
+    value: "No simulated bot runs. In the game (`CINSBotTacticalMonitor::OnSight`, a static read, not measured) a bot that catches sight of a detonator with damage above 0, nearer than its damage radius, runs to cover for up to 15 s. The detonator must be in its view cone. The test comes once each time it comes into view (`IVision::UpdateKnownEntities`), after the bot's time to recognize it, so a bot that walks up to a C4 it already sees does not run. No team is tested. Thrown grenades and thrown C4 enter the list that its sight reads. Not read: a planted C4, and what `ins_bot_grenade_hearing_range` does."
+    implemented_at: []
+    engine_check: none
+    parity_case: none
+    used_by: [level2]
+    owner: "#4377: to be built"
+
   - id: stock_bot.cover
     rule: "A stock bot goes to cover with little ammunition, when it is hurt and under fire, and to reload."
     source: not_modelled

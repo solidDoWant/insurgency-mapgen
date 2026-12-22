@@ -2438,15 +2438,22 @@ class JaxCheckpointRules:
     """The checkpoint rules of `mapgen.sim.checkpoint` as a JAX hook; the same rules and documents.
 
     Whether a capture starts a counterattack is drawn from the hook's tick key. `waves` adds the reinforcement waves
-    of a training stage, which the game does not have in this mode. Create one for each batch."""
+    of a training stage, which the game does not have in this mode. `defender_counts` (one for each round) plays a round
+    with fewer defenders than the batch has; None plays them all. Create one for each batch."""
 
     def __init__(
-        self, sim_map: SimMap, settings: GameSettings = ROUND_SERVER, *, waves: TrainingWaves | None = None
+        self,
+        sim_map: SimMap,
+        settings: GameSettings = ROUND_SERVER,
+        *,
+        waves: TrainingWaves | None = None,
+        defender_counts: Sequence[int] | None = None,
     ) -> None:
         self._host_rules = CheckpointRules(sim_map, settings)
         self.sim_map = sim_map
         self.settings = settings
         self.waves = waves
+        self.defender_counts = None if defender_counts is None else tuple(int(n) for n in defender_counts)
         self._lives = settings.respawn_mode == "lives"
         self.stages = sim_map.stages
         self.attacking_team = sim_map.attacking_team
@@ -2459,7 +2466,12 @@ class JaxCheckpointRules:
         # Every setting is a loop input (`_rates`, `_limits`, the tick tables), so batches with other drawn settings
         # share the compiled loop; the shapes of the inputs are the rest of the key. The respawn mode and the
         # training waves change the traced code.
-        switches = [name for name, on in (("lives", self._lives), ("waves", self.waves is not None)) if on]
+        parts = (
+            ("lives", self._lives),
+            ("waves", self.waves is not None),
+            ("present", self.defender_counts is not None),
+        )
+        switches = [name for name, on in parts if on]
         return ("checkpoint-rules", *switches) if switches else "checkpoint-rules"
 
     def setup(self, batch: JaxBatch) -> State:
@@ -2498,6 +2510,7 @@ class JaxCheckpointRules:
             ]
         )
         i32 = jnp.int32
+        present = self._absent_leave(batch, attacks)
         self._last = jnp.asarray(count - 1, i32)
         # Ticks from the capture to each wave of a counterattack (an ordinary stage has one, the last stage two), to
         # its early end and to its end, for an ordinary stage and for the last one.
@@ -2547,9 +2560,10 @@ class JaxCheckpointRules:
                 "pool": np.full(rounds, size, dtype=np.int32),
                 "countdown": np.full(rounds, _ticks(s.reinforce_time), dtype=np.int32),
                 "respawn_at": np.full(batch.alive.shape, _NEVER_TICK, dtype=np.int32),
-                "was_alive": np.ones(batch.alive.shape, dtype=bool),
+                "was_alive": np.asarray(batch.state["alive"]).copy(),
             }
         return {
+            **present,
             **lives,
             **waves,
             "stage": np.zeros(rounds, dtype=np.int32),
@@ -2561,6 +2575,27 @@ class JaxCheckpointRules:
             "outcome": np.zeros(rounds, dtype=np.int32),
             "stage_done": np.full((rounds, count), -1, dtype=np.int32),
         }
+
+    def _absent_leave(self, batch: JaxBatch, attacks: np.ndarray[Any, Any]) -> State:
+        """Take the defenders that a round plays without off the map: with `defender_counts`, each round keeps that many
+        of its defenders, drawn over all of them so that every weapon keeps its share. The state says who plays."""
+        if self.defender_counts is None:
+            return {}
+        alive = np.asarray(batch.state["alive"])
+        counts = np.asarray(self.defender_counts, np.int64)
+        if counts.shape != (len(alive),) or counts.min() < 1 or counts.max() > (~attacks).sum():
+            raise SimCoreError("defender_counts needs one count for each round, from 1 to the defenders of the batch")
+        rng = np.random.default_rng(np.random.SeedSequence([batch.seed, batch.first_round, 8]))
+        rank = np.zeros(alive.shape, np.int64)
+        rank[:, ~attacks] = rng.random((len(alive), int((~attacks).sum()))).argsort(axis=1).argsort(axis=1)
+        present = attacks[None, :] | (rank < counts[:, None])
+        batch.state["alive"] = alive & present
+        batch.state["health"] = np.where(present, np.asarray(batch.state["health"]), np.float32(0.0))
+        return {"present": present}
+
+    def _defending(self, own: State) -> Any:
+        """The defenders that play this round (A)."""
+        return ~self._attacks & own["present"] if "present" in own else ~self._attacks
 
     def _wave_state(self, w: TrainingWaves, rounds: int) -> State:
         """The inputs of `_waves` and its state: the waves left (attackers, defenders, defenders in this stage) and
@@ -2658,16 +2693,17 @@ class JaxCheckpointRules:
             "objective_progress": own["progress"],
             "stages_done": (stage_done >= 0).sum().astype(jnp.int32),
         }
-        core = self._heal(core, captured)
         # A stage that moves on brings back all the dead, a wave of a counterattack a part of the dead defenders.
         wave = countering & ~held & ~retaken & (elapsed == self._wave_ticks[at]).any()
-        size = jnp.where(moves_on, (~self._attacks).sum(), jnp.where(wave, self._wave_size(alive), 0))
+        defending = self._defending(own)
+        size = jnp.where(moves_on, defending.sum(), jnp.where(wave, self._wave_size(alive, defending.sum()), 0))
         core = self._respawn_dead(
             batch,
-            core,
+            self._heal(core, captured),
             own["stage"],
             (moves_on | (counters & finale)) & self._capture_respawns,
             jnp.where(self._capture_respawns, size, 0),
+            defending,
             key,
         )
         if self.waves is not None:
@@ -2677,11 +2713,11 @@ class JaxCheckpointRules:
             core, own = self._lives_tick(batch, core, own, tick, captured | held, key)
         return self._eliminated(core, own, tick)
 
-    def _wave_size(self, alive: Any) -> Any:
-        """The defenders that a wave of a counterattack may bring back with `alive` attackers alive."""
+    def _wave_size(self, alive: Any, defenders: Any) -> Any:
+        """How many of a team of `defenders` a wave of a counterattack may bring back with `alive` attackers alive."""
         share = WAVE_SHARE[0] + WAVE_SHARE[1] * alive / self._attacks.sum()
         # The small term keeps a whole number whole in single precision.
-        return jnp.floor((~self._attacks).sum() * share + 1e-3).astype(jnp.int32)
+        return jnp.floor(defenders * share + 1e-3).astype(jnp.int32)
 
     def _heal(self, core: State, captured: Any) -> State:
         """A capture gives each living attacker half of the health it misses, in whole points as the game counts it."""
@@ -2701,10 +2737,10 @@ class JaxCheckpointRules:
         return self._places[stage, side, slot], points[slot, :2]
 
     def _respawn_dead(  # noqa: PLR0917 - who comes back at which stage
-        self, batch: JaxBatch, core: State, stage: Any, attackers: Any, defenders: Any, key: Any
+        self, batch: JaxBatch, core: State, stage: Any, attackers: Any, defenders: Any, defending: Any, key: Any
     ) -> State:
-        """The dead attackers (if `attackers`) and up to `defenders` dead defenders come back at the spawns of
-        `stage`, the one that is active now. Living agents stay where they are.
+        """The dead attackers (if `attackers`) and up to `defenders` of the dead among `defending` come back at the
+        spawns of `stage`, the one that is active now. Living agents stay where they are.
 
         An attack team that died out in this same tick is not saved by it: the round is over (`_eliminated`). In
         lives mode the defenders come back from their pool only."""
@@ -2713,7 +2749,7 @@ class JaxCheckpointRules:
         mask = jnp.zeros_like(dead)
         area, points = jnp.zeros(dead.shape, jnp.int32), jnp.zeros((*dead.shape, 2), jnp.float32)
         for side in (0,) if self._lives else (0, 1):
-            who = dead & (self._attacks if side == 0 else ~self._attacks)
+            who = dead & (self._attacks if side == 0 else defending)
             back = attackers if side == 0 else jnp.cumsum(who) <= defenders
             mask |= who & back & going_on & (self._sizes[stage, side] > 0)
             areas, at = self._side_places(core, stage, side, who, key)
@@ -2725,8 +2761,7 @@ class JaxCheckpointRules:
     ) -> tuple[State, State]:
         size, low_line, first, later, delay, infinite_setting = (self._lives_limits[i] for i in range(6))
         live = ~core["round_over"]
-        defends = ~self._attacks
-        dead = ~core["alive"] & defends & live
+        dead = ~core["alive"] & self._defending(own) & live
         died = dead & own["was_alive"]
         # A capture or the end of a counterattack fills the pool and restarts the countdown.
         pool = jnp.where(refill, size, own["pool"])
@@ -2790,7 +2825,7 @@ class JaxCheckpointRules:
         waves = own["waves"]
         log_tick, log_side, log_count = own["log_tick"], own["log_side"], own["log_count"]
         for side in (0, 1):
-            members = self._attacks if side == 0 else ~self._attacks
+            members = self._attacks if side == 0 else self._defending(own)
             ratio = (dead & members).sum() / members.sum()
             if side == 0:
                 threshold = jnp.where(finale, thresholds[1], thresholds[0])

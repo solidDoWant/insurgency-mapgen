@@ -6236,6 +6236,16 @@
           1,
           2,
           -2.0
+        ],
+        [
+          1,
+          4,
+          -2.0
+        ],
+        [
+          0,
+          3,
+          -3.0
         ]
       ],
       "source": "server_library",
@@ -6318,6 +6328,34 @@
       "source": "server_library",
       "key": "CINSRules_Checkpoint::ShouldStartCounterWave, CounterWaveStarted, Think",
       "note": "A wave is the team quota times base + per_share x share of the attackers alive, at most the dead defenders."
+    },
+    {
+      "name": "round.defender_count",
+      "expected": [
+        [
+          1,
+          5
+        ],
+        [
+          2,
+          7
+        ],
+        [
+          3,
+          9
+        ],
+        [
+          6,
+          15
+        ],
+        [
+          8,
+          15
+        ]
+      ],
+      "source": "server_library",
+      "key": "CINSRules_Checkpoint::GetDesiredBotCount",
+      "note": "Rows of human players and defending bots with the stock cvars: ins_bot_count_checkpoint_min 5, _max 15 and mp_coop_lobbysize 6. The count is min + (max - min) x (players - 1) / (lobby size - 1), at most max, cut to a whole number."
     },
     {
       "name": "smoke.fade",

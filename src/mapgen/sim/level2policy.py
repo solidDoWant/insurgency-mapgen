@@ -339,12 +339,18 @@ def decode_orders(actions: Any, tables: AttackTables, stage: Any, side: Any = 0)
     )
 
 
-def head_shares(actions: Any) -> dict[str, float]:
+def head_shares(actions: Any, alive: Any = None) -> dict[str, float]:
     """The training log's order metrics of a batch of actions (N x P x heads): the mean number of distinct groups per
-    row, and the share of orders with a sync and with a utility. The columns are taken by head name."""
+    row, and the share of orders with a sync and with a utility. The columns are taken by head name. With `alive`
+    (N x P), only the orders of living bots count."""
     a = np.asarray(actions)
     column = head_columns()
-    groups = [len(set(row)) for row in a[..., column["group"]].reshape(-1, a.shape[-2]).tolist()]
+    counted = np.ones(a.shape[:-1], bool) if alive is None else np.asarray(alive, bool)
+    if not counted.any():
+        return {"groups_mean": 0.0, "sync_share": 0.0, "utility_share": 0.0}
+    rows = zip(a[..., column["group"]].reshape(-1, a.shape[-2]), counted.reshape(-1, a.shape[-2]), strict=True)
+    groups = [len(set(row[mine].tolist())) for row, mine in rows if mine.any()]
+    a = a[counted]
     return {
         "groups_mean": round(float(np.mean(groups)), 6),
         "sync_share": round(float(np.mean(a[..., column["sync"]] > 0)), 6),

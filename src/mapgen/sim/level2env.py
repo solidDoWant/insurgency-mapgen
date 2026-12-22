@@ -331,6 +331,10 @@ class Level2Config:
     stage: CurriculumStage = LEVEL2_STAGES[2]
     attackers: int = 6
     defenders: int = 6
+    # The fewest and the most defenders of a round, each round drawing its own count; `defenders` is then how many
+    # the arrays hold and is at least the most. A defender that a round plays without counts as dead for the whole
+    # round. None plays all of `defenders`.
+    defender_range: tuple[int, int] | None = None
     rounds: int = 4
     time_limit: float | None = None
     # The settings the stages' switches start from: the round server's, with counterattacks allowed.
@@ -381,6 +385,11 @@ class Level2Config:
             raise Level2EnvError("a drawn kit has its own armour: turn armour_classes off")
         if self.kit_budget is not None and (not self.drawn_kits or self.kit_budget < 0):
             raise Level2EnvError("kit_budget needs the drawn kits and must be at least 0")
+        if (
+            self.defender_range is not None
+            and not 1 <= self.defender_range[0] <= self.defender_range[1] <= self.defenders
+        ):
+            raise Level2EnvError("defender_range must be (fewest, most), from 1 up to `defenders`")
         if sorted(self.knob_ranges) != sorted(KNOB_NAMES):
             raise Level2EnvError(f"knob_ranges must name exactly {list(KNOB_NAMES)}")
 
@@ -425,6 +434,15 @@ def sample_episode(config: Level2Config, seed: int) -> Episode:
         value = float(rng.uniform(lowest, highest))
         drawn[name] = float(round(value)) if name in _WHOLE_KNOBS else value
     return Episode(composition, tuple(float(s) for s in skill), settings, CommanderKnobs(**drawn), low_light=None)
+
+
+def draw_defenders(config: Level2Config, seed: int) -> tuple[int, ...] | None:
+    """How many defenders each round plays with: drawn from `defender_range`, or None to play them all."""
+    if config.defender_range is None:
+        return None
+    low, high = config.defender_range
+    rng = np.random.default_rng(np.random.SeedSequence([seed, 7]))
+    return tuple(int(n) for n in rng.integers(low, high + 1, config.rounds))
 
 
 def reaction_of(skill: float) -> float:
@@ -1103,7 +1121,7 @@ class Level2Env:
         self._defenders_commanded = config.learner == "defend" or config.opponent_commanded
         agents = spawning(self.sim_map, stage0.attacker_spawn, self.attack_team, config.attackers)
         agents += spawning(self.sim_map, stage0.defender_spawn, self.defend_team, config.defenders)
-        self.rules = JaxCheckpointRules(self.sim_map, self.settings)
+        self.rules = JaxCheckpointRules(self.sim_map, self.settings, defender_counts=draw_defenders(config, seed))
         self.explosives = replace(features.explosives, flash=features.flash)
         self._throws = any(self.explosives.enabled())
         explosive_tables = self._with_explosives(shared, explosive_tables)
@@ -1414,8 +1432,8 @@ class Level2Env:
         old = next((snap for snap in reversed(mine.snapshots) if snap[0] <= wanted + 1e-6), mine.snapshots[0])
         alive, sees, area, position, *statuses = old[1]
         if mine.reported is None:
-            # Before any report: alive, no sighting, no place, and no goal or utility status.
-            first = (np.ones_like(alive), np.zeros_like(sees), np.full_like(area, -1), np.zeros_like(position))
+            # Before any report: the bots the round began with, no sighting, no place, and no goal or utility status.
+            first = (mine.snapshots[0][1][0], np.zeros_like(sees), np.full_like(area, -1), np.zeros_like(position))
             mine.reported = (*first, *(np.zeros_like(s) for s in statuses))
         entropy = [self.seed, 4, self._decisions] + ([1] if side == "defend" else [])
         rng = np.random.default_rng(np.random.SeedSequence(entropy))

@@ -18,7 +18,7 @@ from mapgen.sim.curriculum_run import environments, stages_for
 from mapgen.sim.curriculum_trainer import FingerprintedEnvironment
 from mapgen.sim.level2env import Level2Config, Level2Env, Level2EnvError, scripted_commander
 from mapgen.sim.level2policy import token_width
-from mapgen.sim.level2stage import LEVEL2, Level2Environment
+from mapgen.sim.level2stage import LEVEL2, Level2Environment, _one_batch
 from mapgen.sim.routes import DEFAULT_PARAMS
 from mapgen.sim.trainer import TrainConfig, TrainerError
 from tests.sim.support import load_world
@@ -43,6 +43,7 @@ def _config(tmp_path: Path, **extra: Any) -> TrainConfig:
         level2_holdout_maps=(str(hold),),
         level2_attackers=3,
         level2_defenders=3,
+        level2_defender_range=(3, 3),
         level2_rounds=2,
         level2_seconds=8.0,
         level2_exam_rounds=1,
@@ -151,10 +152,34 @@ def test_a_checkpoint_joins_the_hall_of_fame_at_each_interval(tmp_path: Path, mo
     assert len(state.hall) == 1
 
 
-def test_teams_of_unequal_size_are_refused_because_one_model_plays_both_sides(tmp_path: Path) -> None:
-    config = _config(tmp_path).model_copy(update={"level2_defenders": 4})
-    with pytest.raises(TrainerError, match="both sides"):
-        Level2Environment(config, tmp_path, 1)
+def test_one_step_trains_both_sides_against_a_drawn_number_of_defenders(tmp_path: Path) -> None:
+    update = {"level2_defenders": 4, "level2_defender_range": (2, 5), "rollout_episodes": 2}
+    env = Level2Environment(_config(tmp_path).model_copy(update=update), tmp_path, 1)
+    assert (env.env.defenders, env.env.defender_range) == (5, (2, 5))
+    exam = env._exam_config()
+    assert (exam.attackers, exam.defenders, exam.defender_range) == (3, 4, None)
+    state = env.step(env.start(None), 0)
+    row = json.loads((tmp_path / "metrics.jsonl").read_text().splitlines()[-1])
+    assert state.step == 1
+    assert row["defend_share"] == 0.5
+    assert np.isfinite([row["value_loss"], row["approx_kl"], row["grad_norm"]]).all()
+
+
+def test_the_smaller_team_of_a_batch_is_filled_up_with_bots_that_are_not_alive() -> None:
+    rows = [
+        {
+            "alive": np.ones((2, p), bool),
+            "tokens": np.ones((2, p, 4)),
+            "advantage": np.ones((2, p)),
+            "context": np.ones((2, 7)),
+        }
+        for p in (3, 5)
+    ]
+    batch = _one_batch(rows)
+    assert batch["alive"].sum(axis=1).tolist() == [3, 3, 5, 5]
+    assert batch["tokens"].shape == (4, 5, 4)
+    assert not batch["advantage"][:2, 3:].any()
+    assert batch["context"].shape == (4, 7)
 
 
 def test_the_attackers_benchmark_is_half_scripted_defenders_and_half_stock_defenders(tmp_path: Path) -> None:
@@ -176,7 +201,8 @@ def test_stock_defenders_play_the_uncommanded_side_of_an_attack_learner() -> Non
         config = Level2Config(attackers=3, defenders=3, rounds=2, time_limit=20.0, stock_defenders=stock)
         env = Level2Env(sim, config, 3)
         env.play(scripted_commander(sim, tables=env.tables), seconds=20.0)
-        where.append(np.asarray(env.batch.state["positions"])[:, 3:])
+        # Every bot: this map's point is one area, which both kinds of defenders hold until they die.
+        where.append(np.asarray(env.batch.state["positions"]))
     assert not np.array_equal(where[0], where[1])
     with pytest.raises(Level2EnvError, match="stock defenders"):
         Level2Config(learner="defend", stock_defenders=True)
