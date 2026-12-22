@@ -719,9 +719,7 @@ class Level0Hook:
             one_round = _with_bipod(one_round, True)
         placed_at = jnp.asarray(positions, jnp.float32)
         motors = jax.tree.map(lambda leaf: jnp.broadcast_to(leaf, (rounds, *leaf.shape)), one_round)
-        motors = motors._replace(
-            position=placed_at, origin=placed_at, slide_origin=placed_at, yaw=self._first_views(batch)
-        )
+        motors = motors._replace(position=placed_at, origin=placed_at, slide_origin=placed_at)
         # Where each agent's rounds start: its position, or a learner's leaned shot start.
         batch.state["shot_from"] = np.asarray(batch.state["positions"]).copy()
         # Where each agent's eye is from where it stands, which the batch's sight looks from (`mapgen.sim.sight`):
@@ -792,13 +790,6 @@ class Level0Hook:
         yaw = jnp.degrees(positions_to(jnp, positions[self._players], middle))
         return jnp.where((jnp.arange(count.shape[0]) >= self._learners) & (count > 0), yaw, 0.0).astype(jnp.float32)
 
-    def _first_views(self, batch: JaxBatch) -> Any:
-        """R x P: `_first_view` of every round where the batch placed its bots."""
-        state = batch.state
-        return jax.vmap(lambda places, alive: self._first_view(batch, places, alive))(
-            jnp.asarray(state["positions"]), jnp.asarray(state["alive"])
-        )
-
     def _script_queue(self) -> Any:
         """One scripted bot's queue of intents on their way before the first step: idle ones."""
         idle = idle_intents(1)._replace(aim_error=jnp.zeros((1, 3), jnp.float32))
@@ -850,7 +841,11 @@ class Level0Hook:
         p, count = self._players, self._learners
         learners = p[:count]
         positions = core["positions"]
-        mine = self._renew(mine, core["respawned"][p], positions[p], self._first_view(batch, positions, core["alive"]))
+        facing = self._first_view(batch, positions, core["alive"])
+        mine = self._renew(mine, core["respawned"][p], positions[p], facing)
+        # The first tick of the round: no motor has set a view yet.
+        starts = ~jnp.isfinite(core["view"][p, 0])
+        mine["motor"] = mine["motor"]._replace(yaw=jnp.where(starts, facing, mine["motor"].yaw))
         present = core["alive"] & ~core["round_over"]
         ahead = core["kick_ahead"]
         if "recoil" in mine:
