@@ -130,9 +130,13 @@ def test_the_goal_status_arrives_after_exactly_the_report_delay_and_a_hold_stays
     assert (late[lag:] == now).all()
     assert (late[:lag] == GOAL_STATUS_NONE).all()
     # Move, take and leave go from in progress to done; the hold never does; the unreachable order is blocked.
+    # The status says where the bot is now and combat moves and respawns bots, so only the first arrival is fixed.
     for bot in (0, 1, 2):
-        assert now[0, 0, bot] == GOAL_STATUS_IN_PROGRESS
-        assert now[-1, 0, bot] == GOAL_STATUS_DONE
+        column = now[:, 0, bot]
+        arrived = int(np.argmax(column == GOAL_STATUS_DONE))
+        assert column[arrived] == GOAL_STATUS_DONE
+        assert arrived > 0
+        assert (column[:arrived] == GOAL_STATUS_IN_PROGRESS).all()
     assert (now[:, 1, 0] == GOAL_STATUS_IN_PROGRESS).all()
     assert (now[:, 1, 1] == GOAL_STATUS_BLOCKED).all()
 

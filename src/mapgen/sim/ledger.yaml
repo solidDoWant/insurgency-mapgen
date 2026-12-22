@@ -94,6 +94,33 @@ rows:
     parity_case: none
     used_by: [sight, level0]
     owner: "#50"
+  - id: stance.eye.prone
+    rule: The eye of a prone player is at a fixed height above the feet.
+    source: measured
+    value: "16 units"
+    implemented_at: [mapgen.sim.jaxmotor.PRONE_EYE_HEIGHT]
+    engine_check: tests/sim/test_motor_prone.py::test_the_prone_eye_is_the_engine_view_height_and_the_eye_goes_down_to_it
+    parity_case: none
+    used_by: [sight, level0]
+    owner: "#3933"
+  - id: stance.prone.time
+    rule: A change into prone takes the measured number of ticks, from standing and from crouched, and the player cannot move during it.
+    source: measured
+    value: "30 ticks from standing and 17 from crouched at 64 ticks/s, the same for every weapon. The eye goes from 69 or 44 to 16. Getting up from prone is not measured, so the simulator gives it no time."
+    implemented_at: [mapgen.sim.jaxmotor.PRONE_DOWN_SECONDS]
+    engine_check: tests/sim/test_motor_prone.py::test_going_prone_holds_the_bot_and_lowers_the_eye_over_the_measured_ticks
+    parity_case: none
+    used_by: [level0]
+    owner: "#3933"
+  - id: stance.prone.rise_wait
+    rule: A player cannot leave prone for a while after going prone.
+    source: engine
+    value: "1.35 s from standing and 0.85 s from crouched. A static read of the server library (`UTIL_ProneThreshold`), not tested in game."
+    implemented_at: [mapgen.sim.jaxmotor.PRONE_RISE_WAIT_SECONDS]
+    engine_check: none
+    parity_case: none
+    used_by: [level0]
+    owner: "#3933"
   - id: stance.lean.offset
     rule: A lean moves the shot start and the head box by the measured offsets, by stance.
     source: measured
@@ -560,7 +587,7 @@ rows:
   - id: w1.fire_cycle
     rule: "A living agent with a round in its clip and no reload under way fires while it holds the trigger. Rounds follow one fire cycle apart, and several can leave in one 0.1 s tick."
     source: placeholder
-    value: "Theater: cycle = 60 / rounds per minute. Measured in the game for bolt, pump and round-by-round guns. The theater cycle of `weapon_doi2ins_m1897` is 0.06 s against 0.7794 s measured, so production, which feeds theater values, plays a wrong cycle for it."
+    value: "Theater: cycle = 60 / rounds per minute. Measured in the game for bolt, pump and round-by-round guns. The theater cycle of `weapon_doi2ins_m1897` is a placeholder of 0.06 s, against 0.7794 s measured. The simulator plays the measured value. Production, which feeds theater values, still gets 0.06 s for it."
     implemented_at: [mapgen.sim.jaxguns.gun_tick]
     engine_check: none
     parity_case: fire_cycle
@@ -641,7 +668,7 @@ rows:
   - id: w9.recoil_scale
     rule: "Carried weight, stance, movement and lean scale each round's kick."
     source: theater
-    value: "theater `Recoil*FracByWeight` curves, played only behind `recoil_by_weight`. The learner has no bipod, sights, prone stance or stamina, so those parts are 1."
+    value: "theater `Recoil*FracByWeight` curves, played only behind `recoil_by_weight`. The learner has no sights, prone curve or stamina, so those parts are 1 (the bipod is row `gun.bipod`)."
     implemented_at: [mapgen.sim.level0recoil.recoil_scale]
     engine_check: none
     parity_case: none
@@ -677,7 +704,7 @@ rows:
   - id: w13.reload_time
     rule: "A reload is empty or tactical, each with its own measured time, and the magazine swaps at its end."
     source: placeholder
-    value: "measured table of 76 weapons at 1/64 s. A weapon with no measurement takes the values of a stand-in weapon of its class (see `weapon_stats.INTERIM_STAND_INS`). 28 weapons have an empty reload equal to the tactical one."
+    value: "table of 104 weapons read from their view models, at 1/64 s. A value the models do not give takes a stand-in weapon of its class (see `weapon_stats.INTERIM_STAND_INS`). 28 measured weapons have an empty reload equal to the tactical one. Underbarrel launchers have a reload and draw per host rifle, unverified. The name `ACT_VM_RELOADEMPTY_GLSETUP` does not show which reload it is: that of the launcher, or that of the rifle with the launcher set up. Only the kit vector reads these times. A played launcher keeps the reload of the launcher table."
     implemented_at: [mapgen.sim.jaxguns.GunTables]
     engine_check: none
     parity_case: reload_time
@@ -730,9 +757,9 @@ rows:
     owner: "#4024, #3703"
   - id: w19.draw_after_throw
     rule: "After a throw the gun can fire again only once it is drawn."
-    source: placeholder
-    value: "`DRAW_SECONDS` 0.7187 s, the m4a1 value, for every weapon."
-    implemented_at: [mapgen.sim.level0order.DRAW_SECONDS]
+    source: derived
+    value: "each gun's own draw time: the length of its model's draw sequence, or the measured value where the model does not settle it. `DRAW_SECONDS` 0.7187 s serves until the engagement publishes the times, at the first tick."
+    implemented_at: [mapgen.sim.level0hook.learner_input]
     engine_check: none
     parity_case: none
     used_by: [level0]
@@ -1260,13 +1287,13 @@ rows:
     used_by: [level0]
     owner: "#50: signed as out"
   - id: gun.bipod
-    rule: "A bipod changes recoil and spread."
-    source: not_modelled
-    value: "the learner has no bipod."
-    implemented_at: []
-    engine_check: none
-    parity_case: none
-    used_by: [level0]
+    rule: "An order deploys a built-in bipod. The bot needs a ledge of the right height, or it lies prone. A deployed bipod changes recoil and sway."
+    source: engine
+    value: "static read of `CINSWeapon::CanBipod` with the theater `bipod_height` 10, `bipod_length` 26, sway fractions 0.25 (radius) and 0.5 (speed) and the weapon's `RecoilBipodFracByWeight`. A move, a stance change or a switch to the second gun folds it. A prone bot cannot move while it fires. Not modelled: the view limits (`bipod_yaw_limit`, `bipod_pitch_*`), view pitch and surface normal in the test, the lowered eye, the deploy time, bipod upgrades. The sway fraction is a function only: no round reads sway. `level1` plays it through a level 0. No level-1 head gives the order."
+    implemented_at: [mapgen.sim.bipod.can_deploy]
+    engine_check: tests/sim/test_bipod.py::test_a_bot_ordered_at_a_ledge_deploys_and_sways_less_only_at_the_right_height
+    parity_case: unguarded
+    used_by: [level0, level1]
     owner: "#4027"
   - id: resupply.ammo_caches
     rule: "An ammo cache and a supply gain give ammunition near the cache. An ammo pickup also gives it."
