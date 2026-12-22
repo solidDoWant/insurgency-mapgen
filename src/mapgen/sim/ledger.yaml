@@ -1127,7 +1127,7 @@ rows:
   - id: w52.burning_players
     rule: "A fire hit adds a flame of 7 s to a player. Each flame takes 0.5 health per flame tick, also after leaving the fire. Going prone puts it out."
     source: placeholder
-    value: "read from the plugin source. The flame tick of 0.5 s is not measured."
+    value: "read from the plugin source. The flame tick of 0.5 s is not measured. A flame does full damage to a teammate: whether the game scales it is not measured."
     implemented_at: [mapgen.sim.fire.FLAME_TICK_SECONDS]
     engine_check: none
     parity_case: none
