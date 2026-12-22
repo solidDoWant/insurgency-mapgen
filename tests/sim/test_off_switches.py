@@ -57,7 +57,6 @@ OFF: Final[dict[str, dict[str, tuple[str, ...]]]] = {
         "one launcher for a whole run, which excludes the mix": ("launcher",),
         "open: the slide": ("stage.features.slide",),
         "open: `stages` turns the jump on with the stage and the exam of the jump": ("jumping",),
-        "open: TUG allows a reload in a sprint": ("allow_reload_sprint",),
     },
     "level1": {
         "`supply_share` in trainer/level1.yaml turns it on for a share of the training rounds": ("supply",),
