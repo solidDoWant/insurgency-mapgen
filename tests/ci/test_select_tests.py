@@ -1,6 +1,8 @@
 """The unit tests a pull request runs: those that import a changed file."""
 
 import re
+import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -365,7 +367,7 @@ def test_the_plan_writes_every_stage_once_from_one_selection(tmp_path: Path, mon
     left = st.write_plan(tmp_path / "plan", ["src/mapgen/x.py"])
     assert calls == [["src/mapgen/x.py"]]
     assert left == ["tests/generate/test_held_territory.py"]
-    assert sorted(p.name for p in (tmp_path / "plan").iterdir()) == sorted(["unit", *st.SPLIT_STAGES])
+    assert sorted(p.name for p in (tmp_path / "plan").iterdir()) == sorted(["unit", "scripts", *st.SPLIT_STAGES])
     assert (tmp_path / "plan" / "unit").read_text() == "tests/ci\ntests/test_a.py\n"
     assert (tmp_path / "plan" / "solve").read_text() == "tests/generate/test_solvers.py\n"
     assert (tmp_path / "plan" / "sim").read_text() == ""
@@ -401,3 +403,28 @@ def test_every_test_file_that_pins_a_run_is_in_the_pinned_set() -> None:
     assert named - NOT_RUN_PINS <= set(st.SIM_PINNED_TESTS)
     assert all((sc.ROOT / f).is_file() for f in st.SIM_PINNED_TESTS)
     assert not NOT_RUN_PINS & set(st.SIM_PINNED_TESTS)
+
+
+@pytest.mark.parametrize(
+    "changed", ["scripts/ci/memory-gate_test.py", "tests/compile_budget.py", "tests/ci/sim_groups.py"]
+)
+def test_a_pull_request_runs_the_memory_gate_test_when_its_code_changes(changed: str, tmp_path: Path) -> None:
+    st.write_plan(tmp_path, [changed])
+    assert (tmp_path / "scripts").read_text() == "scripts/ci/memory-gate_test.py\n"
+
+
+def test_a_pull_request_leaves_the_scripts_stage_out_when_no_script_test_is_reached(tmp_path: Path) -> None:
+    st.write_plan(tmp_path, ["src/mapgen/cli.py"])
+    assert (tmp_path / "scripts").read_text() == ""
+
+
+def test_the_memory_gate_test_imports_with_the_standard_library_only() -> None:
+    # `-S` leaves out site-packages, as the system Python of the CI `scripts` stage has none of them.
+    done = subprocess.run(
+        [sys.executable, "-S", str(sc.ROOT / "scripts/ci/memory-gate_test.py"), "--help"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
