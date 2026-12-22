@@ -352,6 +352,16 @@ def test_the_scale_multiplies_the_vertical_and_lateral_kick() -> None:
     assert np.asarray(kick).tolist() == pytest.approx([-0.75 * played, 1.5 * played])
 
 
+def test_a_round_of_the_m4a1_kicks_by_the_curves_of_the_theater() -> None:
+    # The theater at a weight of 350: base 0.99, crouched 0.75, moving 1.5 in full from 180 units per second on.
+    factors = lr.table_of("weapon_m4a1", weight=350.0).by_weight
+    assert factors is not None
+    assert float(lr.recoil_scale(factors, False, 0.0)) == pytest.approx(0.99)
+    assert float(lr.recoil_scale(factors, True, 0.0)) == pytest.approx(0.7425)
+    assert float(lr.recoil_scale(factors, False, 90.0)) == pytest.approx(1.2375)
+    assert float(lr.recoil_scale(factors, False, 250.0)) == pytest.approx(1.485)
+
+
 def test_without_the_curves_the_stance_and_speed_change_nothing() -> None:
     table = _table(lateral=[1.0, 1.0])
     plain = lr.after_shots(table, _state(), jnp.int32(3), KEY, 0.1)

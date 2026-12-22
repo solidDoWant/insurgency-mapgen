@@ -45,7 +45,7 @@ import numpy as np
 from jax.core import Tracer
 
 from mapgen.model.navgraph import JUMP_HEIGHT, STEP_HEIGHT
-from mapgen.sim import bipod, kit_values, level0recoil, viewpunch, water, weightmotion
+from mapgen.sim import bipod, kit_values, leaning, level0recoil, viewpunch, water, weightmotion
 from mapgen.sim import rays as ray_ring
 from mapgen.sim.constants import TICK
 from mapgen.sim.doors import walk_through
@@ -1010,7 +1010,7 @@ class Level0Hook:
         intents = held_by_bipod(intents, motors.bipod_stance, surface)
         has_walk = has_walk & (intents.move_to >= 0)
         step = jax.vmap(
-            lambda m, i, w, h, k, a, c, s, f, b, g, d: motor_step(
+            lambda m, i, w, h, k, a, c, s, f, b, g, n, d: motor_step(
                 m,
                 i,
                 now,
@@ -1026,6 +1026,7 @@ class Level0Hook:
                 body_fits=f,
                 bipod_seconds=b,
                 grounded=g,
+                lean_blocked=n,
                 water=d,
             )
         )
@@ -1042,6 +1043,7 @@ class Level0Hook:
             self._body_fits(motors),
             self._bipod_seconds(core),
             climbs | (mine["fall_speed"] <= 0.0),
+            self._lean_blocked(motors, intents),
             water.depth(jnp, self._water, positions[p]),
         )
         if intents.view_change is None or count == p.shape[0]:
@@ -1531,6 +1533,15 @@ class Level0Hook:
         can = jax.vmap(lambda at, yaw, down: bipod.can_deploy(grid, at, yaw, down))(motors.position, motors.yaw, prone)
         has = jnp.zeros(players, jnp.bool_).at[: self._learners].set(self._recoil_in_hand(core).has_bipod)
         return can & has
+
+    def _lean_blocked(self, motors: MotorState, intents: IntentArrays) -> Any:
+        """Whether a wall beside each bot stops the lean it asks for (False without a lean switch or a hull field)."""
+        if motors.lean is None or intents.lean is None or self.field is None:
+            return jnp.zeros(motors.yaw.shape[0], jnp.bool_)
+        grid = (jnp.asarray(self.field.floors), jnp.asarray(self.field.free), jnp.asarray(self.field.origin))
+        return jax.vmap(lambda m, lean, low: leaning.blocked(grid, m, eye_height(m), lean, low))(
+            motors, intents.lean, intents.crouch
+        )
 
     def _wall_ahead(self, motors: MotorState, length: Any) -> Any:
         """Whether a wall of the sight field is within the weapon's reach of each learner's eye along its view

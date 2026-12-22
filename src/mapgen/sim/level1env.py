@@ -2267,8 +2267,8 @@ class Level1Env:
 
     def _grenade_world(self) -> dict[str, Any]:
         """The thrown grenades of every round (C commands), as numpy arrays: where each lies, whether it is live
-        (landed, not yet gone off), whether it has landed at all, when, its kind and its thrower. A grenade in the
-        hand (a cooked one) is neither: nobody sees or hears it."""
+        (landed, not yet gone off), whether it has landed at all, when, whether it leaves the hand in this tick, its
+        kind and its thrower. A grenade in the hand (a cooked one) is neither: nobody sees or hears it."""
         _, own = self._grenade_hook()
         tick = int(self.batch.tick)
         kind, state = np.asarray(own["command_kind"]), np.asarray(own["command_state"])
@@ -2293,6 +2293,10 @@ class Level1Env:
             "landed": landed,
             "live": landed & (state == PENDING),
             "landed_tick": landed_tick,
+            "released": thrown
+            & ~local
+            & ((state == PENDING) | (state == GONE_OFF))
+            & (np.asarray(own["land_release"]) == tick),
             "kind": kind,
             "thrower": agent,
         }
@@ -3522,7 +3526,7 @@ class Level1Env:
         positions, alive = np.asarray(state["positions"]), np.asarray(state["alive"])
         self._voice.reload_state(state["reloading"], tick=tick, positions=positions, alive=alive)
         thrown = np.zeros(alive.shape, bool)
-        rows, columns = np.nonzero(world["landed"] & (world["landed_tick"] == tick))
+        rows, columns = np.nonzero(world["released"])
         thrown[rows, world["thrower"][rows, columns]] = True
         self._voice.speak(GRENADE, thrown, tick=tick, positions=positions, alive=alive)
 

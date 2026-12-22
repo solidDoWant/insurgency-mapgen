@@ -335,6 +335,14 @@ def _lean_crouched(level: str) -> float:
     return float(_gun(level, "leaning_crouched").leaned[-1])
 
 
+def _lean_waits(level: str) -> float:
+    """The steps that a lean waits when the bot goes into a crouch at the same time, after the same bot standing."""
+    crouched, standing = (_first_step(_gun(level, name).leaned > 0.01) for name in ("leaning_crouched", "leaning"))
+    waits = int(crouched) - int(standing)
+    assert waits > 0, "the change into the crouch did not hold the lean back"
+    return float(waits)
+
+
 def _sight(level: str) -> float:
     source = _yard("plain")
     return {"level0": world.sight_level0, "level1": world.sight_level1, "level2": world.sight_level2}[level](source)
@@ -563,6 +571,7 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "recoil_aim_punch": (_recoil_punch, 0.0),
     "lean_shot_start_standing": (_lean_standing, 0.01),
     "lean_shot_start_crouched": (_lean_crouched, 0.01),
+    "lean_waits_for_crouch": (_lean_waits, 0.0),
     "sight": (_sight, 0.0),
     "sight_closed_door": (_sight_door, 0.0),
     "sight_same_area": (_sight_same_area, 0.0),
@@ -638,6 +647,7 @@ NO_LEVEL_2 = (
     "recoil_aim_punch",
     "lean_shot_start_standing",
     "lean_shot_start_crouched",
+    "lean_waits_for_crouch",
 )
 
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
@@ -686,6 +696,7 @@ PUPPET_RULES = (
     "recoil_aim_punch",
     "lean_shot_start_standing",
     "lean_shot_start_crouched",
+    "lean_waits_for_crouch",
 )
 SIGHT_RULES = (
     "sight",

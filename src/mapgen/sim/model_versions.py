@@ -96,6 +96,7 @@ RULE_SOURCES: Final = {
         "launcher_flight",
         "launchers",
         "level0draw",
+        "leaning",
         "level0env",
         "level0hook",
         "level0io",

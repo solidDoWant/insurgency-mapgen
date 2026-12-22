@@ -90,10 +90,17 @@ def test_the_motor_hits_up_to_the_reach_and_not_past_it() -> None:
     assert _swing(TOO_FAR) == (False, 0.0)
 
 
-def test_the_motor_misses_outside_the_cone_of_the_swept_box() -> None:
-    # At 80 units the widths of the box and the hull subtend 14.04 degrees each way.
-    assert _swing(80.0, yaw=14.0)[0]
-    assert not _swing(80.0, yaw=14.1)[0]
+@pytest.mark.parametrize("yaw", [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0])
+def test_a_swing_beside_the_target_hits_at_every_angle_measured_in_the_game(yaw: float) -> None:
+    # Measured with the kabar at 60 units.
+    assert _swing(60.0, yaw=yaw) == (True, 60.0)
+    assert _swing(60.0, yaw=-yaw) == (True, 60.0)
+
+
+def test_the_motor_misses_outside_the_arc_of_the_swing() -> None:
+    # The library sweeps 45 degrees each way. At 80 units the widths of the box and the hull add 14.04 degrees.
+    assert _swing(80.0, yaw=59.0)[0]
+    assert not _swing(80.0, yaw=59.1)[0]
 
 
 def _level0_attack(distance: float, steps: int = STEPS, *, turned: float = 180.0) -> tuple[float, int]:

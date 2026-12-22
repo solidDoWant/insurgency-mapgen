@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import functools
+import json
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -12,7 +14,17 @@ import numpy as np
 import pytest
 
 from mapgen.sim import positionalexam, trainer
-from mapgen.sim.jaxmotor import LEAN_LEFT, LEAN_NONE, LEAN_RIGHT, MotorState, idle_intents, motor_state, motor_step
+from mapgen.sim.jaxmotor import (
+    CROUCH_EYE_HEIGHT,
+    LEAN_LEFT,
+    LEAN_NONE,
+    LEAN_RIGHT,
+    STAND_EYE_HEIGHT,
+    MotorState,
+    idle_intents,
+    motor_state,
+    motor_step,
+)
 from mapgen.sim.level0env import Level0Config, Level0State, reset, scripted_policy, step
 from mapgen.sim.regions import SIGHT_GRID, Region
 from tests.sim.level0_shared import SMALL, play, tree_bytes
@@ -67,6 +79,59 @@ def test_a_lean_takes_the_measured_ticks_to_reach_full_and_comes_back_upright() 
     back = _stepped(full, ticks, None)
     assert float(back.lean) == pytest.approx(0.0, abs=1e-6)
     np.testing.assert_allclose(np.asarray(back.lean_offsets), 0.0, atol=1e-4)
+
+
+def _walking_lean(state: MotorState, ticks: int, lean: int, crouch: bool, speed: float) -> MotorState:
+    """The bot walks at `speed` toward a point far ahead and holds the lean."""
+    nowhere = jnp.zeros((1, 3), jnp.float32)
+    intent = jax.tree.map(lambda a: a[0], idle_intents(1))._replace(
+        crouch=jnp.bool_(crouch),
+        lean=jnp.int32(lean),
+        has_move_point=jnp.bool_(speed > 0),
+        move_point=jnp.array([1e6, 0.0, 0.0], jnp.float32),
+        speed=jnp.float32(speed),
+    )
+    for i in range(ticks):
+        state = motor_step(
+            state, intent, jnp.float32(i * DT), DT, nowhere, jnp.zeros(1, jnp.bool_), nowhere[0], jnp.bool_(False),
+            jax.random.key(0),
+        )  # fmt: skip
+    return state
+
+
+@pytest.mark.parametrize(
+    ("crouch", "side", "sideways"),
+    [(False, LEAN_LEFT, 8.0), (False, LEAN_RIGHT, -12.0), (True, LEAN_LEFT, 5.0), (True, LEAN_RIGHT, -8.0)],
+)
+def test_a_walking_bot_leans_to_the_moving_offset_of_the_theater_and_all_the_way_once_it_stops(
+    crouch: bool, side: int, sideways: float
+) -> None:
+    full, down, _ = MEASURED[crouch, side]
+    upright = motor_state([0.0, 0.0, 0.0])._replace(lean=jnp.float32(0.0), lean_offsets=jnp.zeros(3, jnp.float32))
+    walking = _walking_lean(upright, 40, side, crouch, 40.0)
+    assert float(walking.position[0]) > 1.0
+    shot = np.asarray(walking.lean_offsets)[:2]
+    np.testing.assert_allclose(shot, [sideways, down * sideways / full], atol=1e-3)
+    # Stopped, and still holding the key: the full lean.
+    stopped = _walking_lean(walking, 60, side, crouch, 0.0)
+    np.testing.assert_allclose(np.asarray(stopped.lean_offsets)[:2], [full, down], atol=1e-3)
+
+
+GOLDEN = json.loads((Path(__file__).parents[1] / "fixtures" / "engine_golden.json").read_text())
+MEASURED_OFFSETS = {r["name"]: r for r in GOLDEN["values"] if r["name"].startswith("lean_offset.")}
+
+
+@pytest.mark.parametrize("side", [LEAN_LEFT, LEAN_RIGHT], ids=["left", "right"])
+@pytest.mark.parametrize("stance", ["stand", "walk", "crouch", "crouch_walk"])
+def test_a_held_lean_puts_the_eye_where_the_game_does(stance: str, side: int) -> None:
+    crouch = stance.startswith("crouch")
+    upright = motor_state([0.0, 0.0, 0.0])._replace(lean=jnp.float32(0.0), lean_offsets=jnp.zeros(3, jnp.float32))
+    leaned = _walking_lean(upright, 40, side, crouch, 40.0 if stance.endswith("walk") else 0.0)
+    across, down = (float(x) for x in np.asarray(leaned.lean_offsets)[:2])
+    eye = (CROUCH_EYE_HEIGHT if crouch else STAND_EYE_HEIGHT) + down
+    for name, played in (("side", abs(across)), ("eye", eye)):
+        row = MEASURED_OFFSETS[f"lean_offset.{stance}.{'left' if side < 0 else 'right'}.{name}"]
+        assert played == pytest.approx(row["expected"], abs=row["tolerance"])
 
 
 def test_a_bot_without_a_lean_state_ignores_a_lean_intent() -> None:

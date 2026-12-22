@@ -13,7 +13,7 @@ from mapgen.sim.fireperception import hearing_range
 from mapgen.sim.level1env import Level1Env
 from mapgen.sim.voiceperception import GRENADE, RELOAD, VoiceLog
 from tests.sim.test_level1env import _config, _region_map, _tables
-from tests.sim.test_live_grenades import _offset, _set_state, _stand, _throw
+from tests.sim.test_live_grenades import _offset, _own, _set_state, _stand, _throw
 
 SECOND = round(1 / TICK)
 SPEAKER = 2
@@ -39,14 +39,16 @@ def _heard(env: Level1Env) -> np.ndarray[Any, Any]:
     return np.asarray(env.observation().grenade_heard_known)[:, :2].any(axis=-1)
 
 
-def test_the_close_voice_range_is_what_the_hearing_rule_gives_its_level() -> None:
-    assert float(hearing_range(voiceperception.VOICE_DB)) == voiceperception.CLOSE_VOICE_RANGE == 500.0
+def test_a_voice_carries_as_far_as_the_engines_sound_filter_lets_a_60_db_sound() -> None:
+    # The engine's filter drops a player farther than 2000 / attenuation, and 60 dB has the attenuation 20 / (60 - 50).
+    assert voiceperception.VOICE_DB == 60.0
+    assert float(hearing_range(voiceperception.VOICE_DB)) == voiceperception.CLOSE_VOICE_RANGE == 1000.0
 
 
 def test_an_enemy_inside_the_voice_range_hears_a_reload_and_one_outside_does_not() -> None:
     env = _env()
     spot = _speaker_at(env)
-    _listeners(env, spot, near=499.0, far=501.0)
+    _listeners(env, spot, near=999.0, far=1001.0)
     _set_state(env, "reloading", {SPEAKER: True})
     env._record()
     heard = _heard(env)
@@ -57,9 +59,10 @@ def test_an_enemy_inside_the_voice_range_hears_a_reload_and_one_outside_does_not
 def test_an_enemy_inside_the_voice_range_hears_a_grenade_shout_and_one_outside_does_not() -> None:
     env = _env()
     spot = _speaker_at(env)
-    _listeners(env, spot, near=499.0, far=501.0)
+    _listeners(env, spot, near=999.0, far=1001.0)
     _throw(env, thrower=SPEAKER, target=0, kind=FRAG, landed_ago=0)
-    # The landing is far from both listeners, so only the shout can reach them.
+    # The grenade leaves the hand now and flies for a second, so only the shout can reach the listeners.
+    _own(env)["land_air"][:] = 1.0
     env._record()
     heard = _heard(env)
     assert heard[:, 0].all()

@@ -6,7 +6,7 @@ bot gets a noisy bearing and a noisy distance, and never the speaker or the word
 a policy learns what to do with the shout.
 
 * **Range.** The close voice is the sound script's `TALKING` level, 60 dB. The engine's range for it, from the
-  sound level, is `CLOSE_VOICE_RANGE` (500 units). Enemies hear it too: the scripts carry no team filter. Past
+  sound level, is `CLOSE_VOICE_RANGE` (1000 units). Enemies hear it too: the scripts carry no team filter. Past
   1000 units the game swaps a callout for its radio version; whether enemies hear that version is not decided, so
   it is not modelled (`sound.voice_lines` in the mechanics ledger).
 * **Repeat gate.** A speaker shouts one trigger again only after its respeak delay: 30 s for a reload, 7 s for a
@@ -24,11 +24,10 @@ import numpy as np
 from mapgen.sim.constants import TICK
 from mapgen.sim.grenadeperception import Sounds
 
-# What the sound scripts give the close voice, and the range the engine makes of it.
-CLOSE_VOICE_RANGE: Final = 500.0
-# The sound level that `mapgen.sim.fireperception.hearing_range` turns into `CLOSE_VOICE_RANGE`. The scripts' own
-# `TALKING` level is 60 dB, which that rule would make 1000 units; the read of the engine's filter gives 500.
-VOICE_DB: Final = 55.0
+# What the sound scripts give the close voice (their `TALKING` level), and the range that the engine makes of it
+# (`mapgen.sim.fireperception.hearing_range`; `CPASAttenuationFilter::Filter` in the server library).
+VOICE_DB: Final = 60.0
+CLOSE_VOICE_RANGE: Final = 1000.0
 # The triggers, by index, and the seconds before a speaker shouts the same one again (the sound scripts'
 # respeak delays).
 RELOAD, GRENADE = 0, 1
