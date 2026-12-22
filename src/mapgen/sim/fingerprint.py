@@ -335,8 +335,8 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
     # level 1 plays them through `kit_guns`, and the kit stats it reads are built from them. With combat, the rounds
     # hit by hit group, so a new hit model means re-examining the checkpoint.
     models = {
+        **mv.played_models(),
         "exam": level1exam.SCHEMA_VERSION,
-        "gun": mv.GUN_VERSION,
         "level0": level0 if level0 is not None else "scripted",
         "order_latency": config.order_latency,
         # How much noise and which sounds the bots learnt with: the values fill the same inputs, whatever they are.
@@ -380,9 +380,8 @@ def level2_fingerprint(config: Level2Config, params: Any = None) -> Fingerprint:
         layout["armour_classes"] = True
     if params is not None:
         layout["input_width"] = _rows(_network(params), "Dense_1")
-    # The bots fire the gun rows and their rounds hit by hit group, so a new gun or hit model means re-examining the
-    # checkpoint.
-    models = {"gun": mv.GUN_VERSION, "hit_model": mv.HIT_MODEL_VERSION}
+    # The bots play every rule of the simulator, so a change to any of them means re-examining the checkpoint.
+    models = {**mv.played_models(), "hit_model": mv.HIT_MODEL_VERSION}
     return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
 
 
