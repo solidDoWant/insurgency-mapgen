@@ -214,6 +214,8 @@ int TriggerButtons(int client, bool fire)
     int buttons = 0;
     if (weapon != -1)
     {
+        // Before anything here can change it.
+        OrderNoteMode(weapon);
         if (ReloadPress(client, weapon, rounds))
         {
             buttons |= INS_RELOAD;
@@ -1181,7 +1183,8 @@ bool GuardStuck(int client, float wished, float &dx, float &dy)
         g_blockedSince[client] = -1.0;
         g_recoverSide[client] = -g_recoverSide[client];
         g_recoverUntil[client] = now + RECOVER_SECONDS;
-        jump = true;
+        // A policy that can jump decides itself when to.
+        jump = !g_hasIntent[client] || !g_orderJumps[client];
         float origin[3];
         GetClientAbsOrigin(client, origin);
         LogToGame("mapgen_puppet stuck uid=%d side=%d x=%.1f y=%.1f z=%.1f t=%.2f", GetClientUserId(client),
@@ -1452,7 +1455,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         side = 0.0;
     }
     buttons &= ~(INS_FORWARD | INS_BACKWARD | INS_LEFT | INS_RIGHT | INS_DUCK | INS_PRONE | INS_ATTACK1 | INS_JUMP
-        | INS_RELOAD | INS_SPRINT | INS_FIREMODE | INS_USE | INS_LEAN_LEFT | INS_LEAN_RIGHT | INS_BIPOD);
+        | INS_RELOAD | INS_SPRINT | INS_FIREMODE | INS_USE | INS_LEAN_LEFT | INS_LEAN_RIGHT | INS_BIPOD | INS_AIM);
     if (jump)
     {
         buttons |= INS_JUMP;
@@ -1498,8 +1501,10 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     }
     if (!throwing)
     {
+        buttons |= OrderJumpKey(client, prone || wantProne);
         buttons |= OrderLeanKey(client, prone || wantProne);
         buttons |= OrderBipodKey(client);
+        buttons |= OrderAimKey(client);
     }
     if (throwing)
     {
@@ -1513,6 +1518,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
         buttons |= TriggerButtons(client, fire);
     }
     buttons |= UseButtons(client, origin);
+    OrderLogKeys(client, buttons);
     g_runCmds[client]++;
     g_setButtons[client] = buttons;
     g_setVel[client] = vel;

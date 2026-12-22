@@ -40,6 +40,8 @@ READ: Final[dict[str, str]] = {
     "switch_to": "weapon_switch",
     "switch": "switch",
     "bipod": "bipod",
+    "jump": "jump",
+    "sights": "sights",
     "primitive_hold": "primitive_hold",
     "slide": "slide",
     "slide_off": "slide",

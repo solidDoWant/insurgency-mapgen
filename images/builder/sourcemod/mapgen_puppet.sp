@@ -1290,6 +1290,7 @@ public Action Timer_Step(Handle timer)
             g_intentMove[g_puppets[i]] = false;
             g_intentPrimitive[g_puppets[i]] = PRIMITIVE_NONE;
             g_intentFire[g_puppets[i]] = false;
+            g_orderJump[g_puppets[i]] = false;
         }
     }
     for (int i = 0; i < g_puppetCount; i++)

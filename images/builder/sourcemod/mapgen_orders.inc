@@ -1,9 +1,17 @@
 // The orders of an intent for the body and the gun: included by mapgen_puppet.sp.
 //
-// `lean` (-1 left, 1 right) holds the lean key. `fire_mode` (semi, burst or auto) taps the fire-mode button until the
-// gun in the hands is in that mode; a gun without the mode keeps its own. `weapon_switch` changes between the primary and
+// `lean` (-1 left, 1 right) holds the lean key. `fire_mode` (semi, burst, auto or own) taps the fire-mode button until the
+// gun in the hands is in that mode; a gun without the mode keeps its own. `own` is the mode that the gun starts in. `weapon_switch` changes between the primary and
 // the secondary, and `switch` between the launcher and the gun that was in the hands before it: one change for each
 // order, however many answers it stands for. Prone is the command's stance.
+//
+// `jump` holds the jump key for as long as the answers ask for it. The game takes one press as one jump and wants the key
+// up before the next, as the simulator does, so an order that stands is one jump. The game itself refuses a jump that
+// starts crouched, prone, in the air or less than a second after the last one. A puppet whose intent has the field, true or
+// false, jumps by order only: the stuck recovery then steps aside without a jump.
+//
+// `sights` holds the aim button while a gun is in the hands. The game lowers the sights in a sprint, a reload, a slide or a
+// stance change and raises them again while the button is down. With a grenade in the hands that button is a throw.
 //
 // A `speed` above the run speed is a sprint, as in the simulator (`mapgen.sim.jaxmotor`): not with an order to fire, a
 // primitive or another stance. `slide` presses crouch once the sprint has lasted long enough. `view_change` (yaw and
@@ -11,30 +19,44 @@
 // target. `aim_heights` (standing, crouched, prone) moves the aim to that height above the target's feet.
 
 // The game's numbers of the fire modes (m_iActiveFiremode), and the names of the wire in that order.
-char ORDER_MODES[][] = {"semi", "burst", "auto"};
+char ORDER_MODES[][] = {"semi", "burst", "auto", "own"};
+#define ORDER_MODE_OWN 3
 #define ORDER_MODE_NONE -1
 // A gun has at most three modes, so two taps reach each of them, and they bring a gun with two back to its own.
 #define ORDER_MODE_TAPS 2
-// The bit of m_iPlayerFlags that a deployed bipod sets, and the seconds between two presses of its key.
+// The bit of m_iPlayerFlags that a deployed bipod sets.
 #define ORDER_BIPOD_FLAG (1 << 1)
+// The bit that a sprint sets.
+#define ORDER_SPRINT_FLAG (1 << 2)
+// The seconds between two presses of the bipod key.
 #define ORDER_BIPOD_WAIT 1.0
 #define ORDER_SLOT_PRIMARY 0
 #define ORDER_SLOT_SECONDARY 1
 // A sprint this long can slide, and the crouch key is held for as long as a slide runs (`mapgen.sim.jaxmotor`).
 #define ORDER_SLIDE_AFTER 1.5
 #define ORDER_SLIDE_SECONDS 0.531
+// Not a button of the game: the crouch key of a slide in the key lines.
+#define ORDER_SLIDE_KEY (1 << 30)
+#define ORDER_KEY_COUNT 12
 
 int g_orderLean[MAXPLAYERS + 1];
+int g_orderKeyHeld[MAXPLAYERS + 1][ORDER_KEY_COUNT];
 int g_orderMode[MAXPLAYERS + 1];
 bool g_orderBipod[MAXPLAYERS + 1];
 float g_orderBipodAt[MAXPLAYERS + 1];
 float g_orderPeek[MAXPLAYERS + 1] = {PEEK_HOLD, ...};
+// The mode in which a puppet first had each gun in its hands, by the edict of the gun, and the gun it stands for.
+int g_orderOwnMode[2049];
+int g_orderOwnGun[2049] = {INVALID_ENT_REFERENCE, ...};
 int g_orderTaps[MAXPLAYERS + 1];
 int g_orderTapped[MAXPLAYERS + 1];
 bool g_orderTapDown[MAXPLAYERS + 1];
 int g_orderBefore[MAXPLAYERS + 1];
 bool g_orderSwapped[MAXPLAYERS + 1];
 bool g_orderTubed[MAXPLAYERS + 1];
+bool g_orderSights[MAXPLAYERS + 1];
+bool g_orderJump[MAXPLAYERS + 1];
+bool g_orderJumps[MAXPLAYERS + 1];
 bool g_orderSlide[MAXPLAYERS + 1];
 float g_orderSlideUntil[MAXPLAYERS + 1];
 float g_orderSprintSince[MAXPLAYERS + 1];
@@ -79,12 +101,19 @@ void OrdersReset(int client)
     g_orderBefore[client] = INVALID_ENT_REFERENCE;
     g_orderSwapped[client] = false;
     g_orderTubed[client] = false;
+    g_orderSights[client] = false;
+    g_orderJump[client] = false;
+    g_orderJumps[client] = false;
     g_orderSlide[client] = false;
     g_orderSlideUntil[client] = 0.0;
     g_orderSprintSince[client] = -1.0;
     g_orderTurns[client] = false;
     OrderErrorForget(client);
     g_orderAims[client] = false;
+    for (int k = 0; k < ORDER_KEY_COUNT; k++)
+    {
+        g_orderKeyHeld[client][k] = 0;
+    }
 }
 
 // Reads the orders out of an intent; false when one is malformed.
@@ -120,6 +149,9 @@ bool ReadOrders(JSONObject intent, int client)
     g_orderHeights[client] = heights;
     g_orderPeek[client] = intent.HasKey("primitive_hold") ? intent.GetFloat("primitive_hold") : PEEK_HOLD;
     g_orderBipod[client] = intent.HasKey("bipod") && intent.GetBool("bipod");
+    g_orderSights[client] = intent.HasKey("sights") && intent.GetBool("sights");
+    g_orderJumps[client] = intent.HasKey("jump");
+    g_orderJump[client] = g_orderJumps[client] && intent.GetBool("jump");
     g_orderSlide[client] = intent.HasKey("slide") && intent.GetBool("slide");
     g_orderLean[client] = lean;
     if (mode != g_orderMode[client])
@@ -212,6 +244,49 @@ int OrderBipodKey(int client)
     return INS_BIPOD;
 }
 
+// The jump key of this command. In the game the key gets a prone player up; in the simulator it does nothing there.
+int OrderJumpKey(int client, bool prone)
+{
+    return !prone && g_hasIntent[client] && g_orderJump[client] ? INS_JUMP : 0;
+}
+
+// The aim button of this command.
+int OrderAimKey(int client)
+{
+    int held = GetEntPropEnt(client, Prop_Send, "m_hActiveWeapon");
+    if (!g_hasIntent[client] || !g_orderSights[client] || held <= 0 || !IsValidEntity(held))
+    {
+        return 0;
+    }
+    bool gun = held == GetPlayerWeaponSlot(client, ORDER_SLOT_PRIMARY) || held == GetPlayerWeaponSlot(client, ORDER_SLOT_SECONDARY);
+    return gun || OrderIsLauncher(held) ? INS_AIM : 0;
+}
+
+// The keys whose presses are logged, with their names. INS_DUCK stands as `slide` while a slide by order runs.
+int ORDER_KEYS[] = {INS_JUMP, INS_LEAN_LEFT, INS_LEAN_RIGHT, INS_DUCK, ORDER_SLIDE_KEY, INS_SPRINT, INS_PRONE, INS_RELOAD, INS_FIREMODE,
+    INS_BIPOD, INS_AIM, INS_USE};
+char ORDER_KEY_NAMES[][] = {"jump", "lean_left", "lean_right", "crouch", "slide", "sprint", "prone", "reload", "fire_mode", "bipod", "aim", "use"};
+
+// Logs each key that goes down or up in this command. An `up` line has the user commands that the key was down.
+void OrderLogKeys(int client, int buttons)
+{
+    if ((buttons & INS_DUCK) != 0 && GetGameTime() < g_orderSlideUntil[client])
+    {
+        buttons = (buttons & ~INS_DUCK) | ORDER_SLIDE_KEY;
+    }
+    for (int k = 0; k < sizeof(ORDER_KEYS); k++)
+    {
+        bool down = (buttons & ORDER_KEYS[k]) != 0;
+        int held = g_orderKeyHeld[client][k];
+        if (down != (held > 0))
+        {
+            LogToGame("mapgen_puppet key uid=%d key=%s state=%s commands=%d t=%.3f", GetClientUserId(client), ORDER_KEY_NAMES[k],
+                down ? "down" : "up", held, RoundTime());
+        }
+        g_orderKeyHeld[client][k] = down ? held + 1 : 0;
+    }
+}
+
 // The lean key of this command. A prone player does not lean.
 int OrderLeanKey(int client, bool prone)
 {
@@ -222,6 +297,17 @@ int OrderLeanKey(int client, bool prone)
     return g_orderLean[client] < 0 ? INS_LEAN_LEFT : INS_LEAN_RIGHT;
 }
 
+// Remembers the mode of a gun that no puppet has held before. Each gun starts in the highest mode it has.
+void OrderNoteMode(int weapon)
+{
+    int ref = EntIndexToEntRef(weapon);
+    if (g_orderOwnGun[weapon] != ref && HasEntProp(weapon, Prop_Send, "m_iActiveFiremode"))
+    {
+        g_orderOwnGun[weapon] = ref;
+        g_orderOwnMode[weapon] = GetEntProp(weapon, Prop_Send, "m_iActiveFiremode");
+    }
+}
+
 // Whether the gun must still change its mode; the button is tapped every second command, in place of the trigger.
 bool OrderModeStep(int client, int weapon, int &buttons)
 {
@@ -229,13 +315,14 @@ bool OrderModeStep(int client, int weapon, int &buttons)
     {
         return false;
     }
+    int wanted = g_orderMode[client] == ORDER_MODE_OWN ? g_orderOwnMode[weapon] : g_orderMode[client];
     int ref = EntIndexToEntRef(weapon);
     if (g_orderTapped[client] != ref)
     {
         g_orderTapped[client] = ref;
         g_orderTaps[client] = 0;
     }
-    if (GetEntProp(weapon, Prop_Send, "m_iActiveFiremode") == g_orderMode[client] || g_orderTaps[client] >= ORDER_MODE_TAPS)
+    if (GetEntProp(weapon, Prop_Send, "m_iActiveFiremode") == wanted || g_orderTaps[client] >= ORDER_MODE_TAPS)
     {
         g_orderTapDown[client] = false;
         return false;
@@ -273,11 +360,13 @@ int OrderRunButtons(int client, bool ahead)
         g_orderSprintSince[client] = -1.0;
         return 0;
     }
-    if (g_orderSprintSince[client] < 0.0)
+    // By the game's own sprint: after a slide it starts about 0.1 s later than the key goes down, and a crouch pressed too
+    // early is no slide.
+    if (g_orderSprintSince[client] < 0.0 && (GetEntProp(client, Prop_Send, "m_iPlayerFlags") & ORDER_SPRINT_FLAG) != 0)
     {
         g_orderSprintSince[client] = now;
     }
-    if (g_orderSlide[client] && now - g_orderSprintSince[client] >= ORDER_SLIDE_AFTER)
+    if (g_orderSlide[client] && g_orderSprintSince[client] >= 0.0 && now - g_orderSprintSince[client] >= ORDER_SLIDE_AFTER)
     {
         g_orderSlideUntil[client] = now + ORDER_SLIDE_SECONDS;
         g_orderSprintSince[client] = -1.0;
