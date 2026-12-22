@@ -1699,6 +1699,13 @@ def _face_the_enemy(env: Level1Env, hook: Any, slot: int) -> None:
     env.batch.hook_state[slot].update(dict(zip(hook._names, jax.tree_util.tree_leaves(tree), strict=True)))
 
 
+def _hold_trigger_without_aim(params: Any, carry: Any, own: Any, order: Any) -> tuple[Any, Any]:
+    """`_hold_trigger` that names no target: the rounds of a bot that aims at one carry its aim error, and then a miss
+    says nothing about recoil."""
+    intents, carry = _hold_trigger(params, carry, own, order)
+    return intents._replace(aim_at=jnp.int32(-1), has_aim_point=jnp.bool_(False)), carry
+
+
 def hold_level1(
     ticks: int = CLIMB_TICKS, respawn: bool = False, punch_share: float | None = None, kick: float = 1.0
 ) -> Held:
@@ -1710,7 +1717,7 @@ def hold_level1(
     # The recoil table is a constant of the compiled tick, and envs over one level 0 can share that tick. So a run with
     # a changed table gets a level 0 of its own.
     changed = punch_share is not None or kick != 1.0
-    level0 = functools.partial(_hold_trigger) if changed else _hold_trigger
+    level0 = functools.partial(_hold_trigger_without_aim) if changed else _hold_trigger_without_aim
     env = level1_env(source, FLOOR_START, level0)
     hook: Any = env._level0_hook
     table = hook.recoil_tables
