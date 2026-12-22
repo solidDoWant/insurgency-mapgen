@@ -17,7 +17,8 @@ from mapgen.sim.map import SimMap
 from mapgen.sim.screen import load_sim_map
 
 # The round document of the fixture round below, played with the loadout variety off.
-PLAYED_SHA256 = "bd72569135f4fc8c7b3057bb30d5846b842ac53908d0c9277d60a2f9d4ff180b"
+# Re-pinned when a fire cycle began to play in whole game ticks: the rounds change, the loadouts do not.
+PLAYED_SHA256 = "3b3294edc6bdb043ba89db4ee329ccc45b39211c21cdeb88da53ab72aaeea324"
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 
 

@@ -29,7 +29,8 @@ from tests.sim import jax_support
 
 BSP = Path(__file__).parents[1] / "fixtures" / "fixture_checkpoint" / "fixture_checkpoint.bsp"
 # The round document of `_played` before the loadout entered the observation.
-PLAYED_SHA256 = "bd72569135f4fc8c7b3057bb30d5846b842ac53908d0c9277d60a2f9d4ff180b"
+# Re-pinned when a fire cycle began to play in whole game ticks: the rounds change, the observation does not.
+PLAYED_SHA256 = "3b3294edc6bdb043ba89db4ee329ccc45b39211c21cdeb88da53ab72aaeea324"
 KIT_ITEMS = {
     "primary",
     "engagement_class",
