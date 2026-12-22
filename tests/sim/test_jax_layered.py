@@ -37,7 +37,7 @@ from mapgen.sim.jaxskills import (
     skill_state,
     skills,
 )
-from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION, RUN_SPEED
+from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION, RUN_SPEED, TURN_RATE
 from mapgen.sim.motorconstants import CORNER_RADIUS, PEEK_OFFSET
 from mapgen.sim.policy import TeamObservations
 from mapgen.sim.screen import load_sim_map
@@ -93,7 +93,7 @@ def test_aim_never_reaches_a_target_before_the_reaction_delay_on_the_jax_motor()
 def test_aim_turns_no_faster_than_the_turn_rate_on_the_jax_motor() -> None:
     _, poses = _run(motor_state((0.0, 0.0, 0.0)), _intent(aim_at=7), 1.0, agents={7: (0.0, 500.0, 0.0)})
     yaws = [float(p.yaw) for p in poses]
-    assert max(b - a for a, b in pairwise(yaws)) <= 360.0 * DT + 1e-4
+    assert max(b - a for a, b in pairwise(yaws)) <= TURN_RATE * DT + 1e-4
     assert max(yaws) > 45.0  # it does turn, in more than one step
 
 
@@ -292,8 +292,8 @@ def _bytes(rounds: int, first_round: int = 0) -> tuple[bytes, ...]:
 
 
 def test_the_jax_layered_policy_captures_the_first_objective_inside_the_core_loop() -> None:
-    # Nobody comes back before a capture, and in most rounds the attackers die out first. In round 2 they take it.
-    batch, rules = _play(1, first_round=2)
+    # Nobody comes back before a capture, and in most rounds the attackers die out first. In round 0 they take it.
+    batch, rules = _play(1, first_round=0)
     rounds = rules.document(batch)["rounds"]
     assert isinstance(rounds, list)
     assert rounds[0]["stages_done"][0] is not None

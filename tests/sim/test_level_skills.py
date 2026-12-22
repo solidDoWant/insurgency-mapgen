@@ -13,7 +13,7 @@ from mapgen.analyze.output import dumps
 from mapgen.sim.commander import FollowRoute, MoveTo
 from mapgen.sim.intent import PEEK, PIE_CORNER, STRAFE_SHOOT, Intent, Primitive
 from mapgen.sim.kinematics import Motor, Pose
-from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION, RUN_SPEED
+from mapgen.sim.limits import MAX_CROUCH_SPEED, MAX_SPEED, MIN_REACTION, RUN_SPEED, TURN_RATE
 from mapgen.sim.lookat import look_at
 from mapgen.sim.motorconstants import CORNER_RADIUS, PEEK_OFFSET
 from mapgen.sim.policy import Contact, Observation, Vec3, read_observations, write_observations
@@ -54,7 +54,7 @@ def test_aim_turns_smoothly_not_in_one_step() -> None:
     m = motor()
     poses = run(m, Intent(aim_at=7), 1.0, agents={7: (0.0, 500.0, 0.0)})
     yaws = [p.yaw for p in poses]
-    assert max(b - a for a, b in pairwise(yaws)) <= 360.0 * DT + 1e-6
+    assert max(b - a for a, b in pairwise(yaws)) <= TURN_RATE * DT + 1e-6
 
 
 @pytest.mark.parametrize(("crouch", "cap"), [(False, MAX_SPEED), (True, MAX_CROUCH_SPEED)])

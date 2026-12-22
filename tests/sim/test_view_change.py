@@ -131,8 +131,9 @@ def test_teacher_view_changes_reproduce_the_scripted_aim(turn_rate: float) -> No
 
 
 def test_teacher_view_change_stays_within_the_turn_limit() -> None:
-    state = motor_state((0.0, 0.0, 0.0), knobs=Level0Knobs(turn_rate=360.0, reaction_time=0.0))
+    state = motor_state((0.0, 0.0, 0.0), knobs=Level0Knobs(turn_rate=10_000.0, reaction_time=0.0))
     table, present = _world(0.0)
+    table[TARGET] = (0.0, 500.0, 40.0)  # 90 degrees off: more than one step
     walk_to = jnp.zeros(3, jnp.float32)
     change = _teacher(state, _intent(aim=True), 0.0, DT, table, present, walk_to, False, jax.random.key(5))
     limit = turn_limit("stand")
