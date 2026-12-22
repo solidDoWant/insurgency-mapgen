@@ -670,8 +670,9 @@ class Level0Switches(NamedTuple):
     (`ladder_training`: the network reads the next link of the order's route, `level0io.next_link_input`).
     `loadout_guns` is the gun mode (`off`, `aim`, `full`) of a network trained with `episode_loadout`, which reads its
     own weapon's stat vector (`level0loadout.weapon_vectors`, with the bursts columns when `loadout_bursts`); None when
-    it reads none. `own_armour` and `own_weight`: the network reads the armour class it wears and the weight it
-    carries."""
+    it reads none. `loadout_drawn`: it was trained with drawn guns (`weapon_draw`), so it reads the vector of a drawn
+    gun (`level0weapons.own_vector`), which also has the rack time and the pellets.
+    `own_armour` and `own_weight`: the network reads the armour class it wears and the weight it carries."""
 
     lean: bool = False
     crouch: bool = True
@@ -682,6 +683,7 @@ class Level0Switches(NamedTuple):
     loadout_bursts: bool = False
     own_armour: bool = False
     own_weight: bool = False
+    loadout_drawn: bool = False
 
 
 def _with_weight(curves: Any, motors: MotorState) -> MotorState:
@@ -689,17 +691,26 @@ def _with_weight(curves: Any, motors: MotorState) -> MotorState:
     return motors._replace(walk=weightmotion.at_rest(RUN_SPEED, curves.shape[0]), motion=curves)
 
 
-def gun_vectors(catalogue: Sequence[str | DrawnGun], guns: str, bursts: bool) -> np.ndarray:
+def gun_vectors(catalogue: Sequence[str | DrawnGun], guns: str, bursts: bool, drawn: bool = False) -> np.ndarray:
     """The stat vector that a learner reads of each gun of `catalogue` while it holds it (a weapon of the class kits, or
     a drawn gun with its upgrades): the row that level 0's training draws for the weapon's ammunition
-    (`level0loadout.weapon_vectors`), else the gun's own row of the stat table, with the same columns played."""
-    from mapgen.sim import level0loadout, weapon_stats  # noqa: PLC0415
+    (`level0loadout.weapon_vectors`), else the gun's own row of the stat table, with the same columns played. With
+    `drawn` it is the vector of the same gun drawn by an episode with every factor 1 (`level0weapons.own_vector`)."""
+    from mapgen.sim import level0draw, level0loadout, level0weapons, weapon_stats  # noqa: PLC0415
 
     ammo = level0loadout.ammo_types()
-    played = np.isin(np.asarray(list(weapon_stats.LAYOUT)), level0loadout.played_columns(guns, bursts=bursts))
+    columns = level0loadout.played_columns(guns, drawn=drawn, bursts=bursts)
+    forms = zip(level0weapons.catalogue_weapons(), level0weapons.catalogue_upgrades(), strict=True) if drawn else ()
+    pool = {form: row for row, form in enumerate(forms)}
+    ones = jnp.ones(len(level0draw.FACTOR_NAMES), jnp.float32)
+    played = np.isin(np.asarray(list(weapon_stats.LAYOUT)), columns)
     rows: dict[str | DrawnGun, np.ndarray] = {}
     for gun in dict.fromkeys(catalogue):
-        if isinstance(gun, str) and gun in ammo:
+        form = (gun, ()) if isinstance(gun, str) else (gun.weapon, tuple(gun.upgrades))
+        if form in pool:
+            own = level0weapons.own_vector(jnp.int32(pool[form]), ones, columns, level0loadout.ARMOUR_ITEMS)
+            rows[gun] = np.asarray(own, np.float32)
+        elif isinstance(gun, str) and gun in ammo and not drawn:
             rows[gun] = level0loadout.weapon_vectors(gun, None, guns, bursts)[ammo.index(gun)]
         else:
             rows[gun] = np.where(played, _stat_vector(gun), 0.0).astype(np.float32)
@@ -810,7 +821,9 @@ class Level0Hook:
         if switches is not None and switches.loadout_guns is not None:
             if not gun_catalogue:
                 raise ValueError("level 0 reads the stat vector of its own weapon, so it needs the gun catalogue")
-            self.gun_vectors = jnp.asarray(gun_vectors(gun_catalogue, switches.loadout_guns, switches.loadout_bursts))
+            self.gun_vectors = jnp.asarray(
+                gun_vectors(gun_catalogue, switches.loadout_guns, switches.loadout_bursts, switches.loadout_drawn)
+            )
         self.policies, self.team, self.level0 = policies, team, level0
         self.carry, self.latency, self.knobs, self.rays = carry, latency, tuple(knobs), rays
         self.field, self.switches, self.slides = field, switches or Level0Switches(), slides

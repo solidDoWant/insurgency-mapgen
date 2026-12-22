@@ -375,6 +375,7 @@ def pinned_plug(pinned: PinnedLevel0) -> LiveLevel0 | None:
         and level0loadout.plays_bursts(loadout_guns, weapon_draw=config.weapon_draw, launcher=False),
         own_armour=config.own_armour,
         own_weight=config.own_weight,
+        loadout_drawn=loadout_guns is not None and drawn,
     )
     # The run's config.yaml gives the lean switch (a different choice builds a network of other shapes, refused
     # above). Crouch is an order field, always on here, so the config's `crouch` switch has no say. The checkpoint's

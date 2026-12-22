@@ -26,6 +26,7 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim import jaxguns
 from mapgen.sim.constants import TICK
 from mapgen.sim.guns import GUNS, Gun, stat_row
 from mapgen.sim.jaxguns import GunTables, gun_state, gun_tables, gun_tick, magazines_carried, racking_now
@@ -291,6 +292,7 @@ def tick(
     switch: Any = None,
     burst: Any = False,
     semi: Any = False,
+    next_gun: Any = None,
 ) -> tuple[dict[str, Any], Any]:
     """One step of an episode's gun (an agent axis of 1). `firing`: the trigger is held; `reload`: the bot asks for
     a reload. `unlimited` (the ``aim`` mode) keeps the gun full and unreloading.
@@ -301,7 +303,13 @@ def tick(
     stays as it is). A change of level makes the gun wait the switch time (at least what it already waited). While
     the launcher is away nothing fires, no reload starts and a reload under way does not advance; the step that
     puts it away fires nothing either.
+    `next_gun` (a bot with a list of guns, `mapgen.sim.jaxguns.gun_list`): whether the order asks for the other gun now.
+    As in the engagement of levels 1 and 2, the switch comes before the rest of the step: the gun put away keeps its
+    rounds, its reload stops, and the new one waits the holster and draw times.
     Returns the new state and the rounds fired (a scalar)."""
+    if next_gun is not None:
+        to = jnp.where(jnp.asarray(next_gun), jaxguns.next_gun(g), -1)
+        g = jaxguns.switch_guns(tables, g, to)
     if tables.melee is not None:
         # A knife has no ammunition: it swings once each cycle and never runs dry.
         unlimited = jnp.bool_(True)

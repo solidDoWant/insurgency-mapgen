@@ -65,8 +65,7 @@ DRAWN_CLASSES: Final = (*RIFLE_CLASSES, BOLT_CLASS, "smg", "lmg", "shotgun")
 GROUPS: Final = ("rifle", "bolt", "shotgun", "smg", "lmg")
 
 # Every group has the same share, so each class gets as much practice as the others whatever its size in the table.
-# Pistols are not drawn: playing one needs the switch to the secondary weapon. They are planned as a sixth group,
-# `pistol` (the table's pistol class, with one pistol held out), at an equal share of 1/6 like every other group.
+# Pistols are no group: a bot plays one as its second gun, after a switch order (`Level0Config.switch_share`).
 BALANCED_SHARE: Final = 1.0 / len(GROUPS)
 # How far `adapted_shares` moves a group: a lagging group's weight is this times its base share, before the shares
 # are scaled to sum to 1 again. So no group ever gets more than this times, or less than its inverse times, its base.
