@@ -17,7 +17,8 @@ Times are in game seconds and speeds in units per second.
 ``sections`` gives these parts of the document, each only when the run logged its lines:
 
 - ``hit_slow``: one row per weapon, gait, case and armour. An attempt whose bullet met another hit group than
-  the planned one counts only in ``mismatches``, and one of a runner that did not move only in ``stuck``. ``lowest`` is the lowest speed after the hit as a share of
+  the planned one counts only in ``mismatches``, and one of a runner that did not move only in ``stuck``.
+  ``lowest`` is the lowest speed after the hit as a share of
   ``top`` and ``back`` the time of the last command below ``BACK_SHARE`` of ``top`` (0 when there is none,
   null when the runner was still slow at the end). ``modifier_lowest`` and ``modifier_back`` say the same of
   the game's factor, which has no noise from the runner's own steps.

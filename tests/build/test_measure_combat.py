@@ -201,13 +201,14 @@ def test_the_bot_damage_rows_keep_each_value_and_hit_group_apart() -> None:
 
 def test_a_bot_damage_value_that_the_game_did_not_hold_gives_no_damage_rows_and_keeps_the_others() -> None:
     lines = [hit_line(1.0, 40), try_line(1.0, 1, 1), hit_line(0.25, 40), try_line(0.25, 1, 1, held=1.0)]
-    document = read_measurements([*lines, *slow_lines("chest", SLOWED)], {})
+    document = read_measurements(lines, {})
     assert document["bot_damage_values"] == [
         {"value": 0.25, "tries": 0, "not_held": 1, "pellets": 0, "hits": 0},
         {"value": 1.0, "tries": 1, "not_held": 0, "pellets": 1, "hits": 1},
     ]
-    assert [row["value"] for row in document["bot_damage"]] == [1.0]
-    assert document["hit_slow"][0]["tries"] == 1
+    # The other sections of the document are there as before.
+    ((held,), (runner,)) = (section([*lines, *slow_lines("chest", SLOWED)], n) for n in ("bot_damage", "hit_slow"))
+    assert (held["value"], runner["tries"]) == (1.0, 1)
 
 
 def test_a_runner_that_did_not_move_counts_as_stuck_and_keeps_the_other_tries() -> None:

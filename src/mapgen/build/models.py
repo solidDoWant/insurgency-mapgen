@@ -563,6 +563,7 @@ ENGINE_CHECK_OPTION_KEYS: Final = frozenset(
         "ammo",
         "measure_armour",
         "stock_fire",
+        "movement",
     }
 )
 
@@ -610,6 +611,8 @@ class EngineCheckInput:
     ammo: bool = False
     # Add the stock-fire run (``mapgen.build.engine_check.stock_fire_run``).
     stock_fire: bool = False
+    # Add the movement run (``mapgen.build.engine_check.movement_run``).
+    movement: bool = False
     # The ``options.json`` keys the upload set, and the builder image tag of the gateway that took it. A worker
     # refuses a key it does not know; the workflow fails the build when the worker's tag differs.
     option_keys: list[str] = field(default_factory=list)

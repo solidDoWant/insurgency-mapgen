@@ -1588,8 +1588,9 @@ def test_a_puppet_that_dies_in_a_try_is_respawned_and_its_step_ends_with_the_rea
     assert logged < timer
     end = _function_body(grenade, "public Action Timer_MeasureDied(Handle timer, int userid)")
     respawn = end.index("ForceRespawnPuppet(client);")
-    assert end.index("if (!IsPlayerAlive(client))") < respawn < end.index("g_stepAbort = true;")
-    assert end.index("g_stepAbort = true;") < end.index('MeasureFail(client, "died");')
+    drop = "g_stepAbort = !MeasureGoesOnAfterDeath("
+    assert end.index("if (!IsPlayerAlive(client))") < respawn < end.index(drop)
+    assert end.index(drop) < end.index('MeasureFail(client, "died");')
     readme = (SOURCEMOD / "README.md").read_text()
     assert "`mapgen_puppet measure_died uid=U kind=K weapon=W cause=C seconds=S detonated=D`" in readme
 
@@ -1888,7 +1889,7 @@ def test_the_last_try_of_each_step_logs_the_step_with_its_status_and_reason() ->
         ' "reload_fire", "reload_throw", "sprint_throw", "sprint_reload", "sprint_release_throw",'
         ' "underbarrel_reload", "launcher_fire", "kit_change_at",'
         ' "drop_settle", "grenade_bounce", "ammo_dry", "ammo_hold", "ammo_spares", "ammo_pickup",'
-        ' "hit_slow", "spawn_protection", "bot_damage", "stock_fire"};' in measure
+        ' "hit_slow", "spawn_protection", "bot_damage", "stock_fire", "movement"};' in measure
     )
     of = _function_body(measure, "int MeasureStepOf(int kind, int input)")
     assert "return MEASURE_STEP_RELOAD + input;" in of

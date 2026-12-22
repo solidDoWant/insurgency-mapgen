@@ -2809,6 +2809,34 @@
       "tolerance": 0.016
     },
     {
+      "expected": 38.8,
+      "name": "sights_speed.side.crouch_run",
+      "reason": "steady sideways speed of a crouched run with the sights up, from the aim_range_mode lines of the operator's spread runs with six weapons (the most frequent value, the same for each weapon); the engine check strafes in no run",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 16.5,
+      "name": "sights_speed.side.crouch_walk",
+      "reason": "steady sideways speed of a crouched walk with the sights up, from the aim_range_mode lines of the operator's spread runs with six weapons (the most frequent value, the same for each weapon); the engine check strafes in no run",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 61.2,
+      "name": "sights_speed.side.run",
+      "reason": "steady sideways speed of a run with the sights up, from the aim_range_mode lines of the operator's spread runs with six weapons (the most frequent value, the same for each weapon); the engine check strafes in no run",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
+      "expected": 28.8,
+      "name": "sights_speed.side.walk",
+      "reason": "steady sideways speed of a walk with the sights up, from the aim_range_mode lines of the operator's spread runs with six weapons (the most frequent value, the same for each weapon); the engine check strafes in no run",
+      "status": "pending",
+      "tolerance": 0.2
+    },
+    {
       "expected": "yes",
       "name": "slide.fire.flat.weapon_m4a1.aims",
       "status": "measured"
