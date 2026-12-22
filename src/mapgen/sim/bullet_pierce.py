@@ -31,7 +31,7 @@ import numpy.typing as npt
 from mapgen.geometry.materials import NAMES
 from mapgen.sim import bullet_damage, theater_values, wall_penetration
 from mapgen.sim.bullet_damage import _cells
-from mapgen.sim.hullfield import Walls
+from mapgen.sim.hullfield import _GRAZE, CELL, UNKNOWN_MATERIAL, Walls, _extent, _heights
 
 # The power a body takes per unit of distance (`CHAR_TEX_FLESH`), TUG 3.9.
 BODY_COST: Final = 35.0
@@ -81,14 +81,33 @@ def pierce_table(
     return PierceTable(power_x, power_y, scale_x, scale_y)
 
 
+def ammo_pierce_table(ammos: Sequence[Mapping[str, float]]) -> PierceTable:
+    """The `PierceTable` of rounds given by their stat rows (`weapon_stats`, TUG). Raises `ValueError` for a row without
+    a power curve."""
+    power, scale = [], []
+    for row in ammos:
+        power.append(bullet_damage._points(row, _POWER))
+        scale.append(bullet_damage._points(row, _SCALE) or [(0.0, 1.0)])
+        if not power[-1]:
+            raise ValueError("a round has no penetration power")
+    return PierceTable(*_pad(power), *_pad(scale))
+
+
 def wall_costs(values: Mapping[str, object] | None = None, theater: str = "tug") -> Floats:
     """The power that a unit of each material code (`mapgen.geometry.materials`, 256) takes from a round; inf for a code
-    of no material. The costs of the stock theater are not read."""
+    of no material. A grate costs nothing: the trace of a bullet goes through it (static read of the server library).
+    The costs of the stock theater are not read."""
     player = _cells(theater_values.load() if values is None else values, "player", "player_settings", theater)
     costs = np.full(256, np.inf)
     for code, name in NAMES.items():
-        costs[code] = wall_penetration.cost_per_unit(player, name)
+        costs[code] = 0.0 if name == "char_tex_grate" else wall_penetration.cost_per_unit(player, name)
     return costs
+
+
+def longest_way(values: Mapping[str, object] | None = None, theater: str = "tug") -> float:
+    """The longest way through one wall that a round can go (``damage/max_penetration_distance``), in units."""
+    player = _cells(theater_values.load() if values is None else values, "player", "player_settings", theater)
+    return player["damage/max_penetration_distance"]
 
 
 def wall_hits(walls: Walls, costs: Any, longest: float) -> tuple[jax.Array, jax.Array, jax.Array]:
@@ -143,4 +162,92 @@ def chain_factors(
     return result
 
 
-__all__ = ["BODY_COST", "BODY_THICKNESS", "PierceTable", "chain_factors", "pierce_table", "wall_costs", "wall_hits"]
+def _crossed_cells(start: Any, delta: Any, corner: Any, cells: int) -> tuple[Any, Any, Any]:
+    """The cells that the ground line `start` + t x `delta` (t from 0 to 1) crosses in a field of at most `cells` cells
+    on a side whose corner is `corner`: their numbers (2 x `cells`, 2) and the range of t in each (empty for a cell that
+    is not crossed). In a row of cells across the longer way of the line, the line crosses at most two."""
+    flip = jnp.abs(delta[1]) > jnp.abs(delta[0])
+
+    def along(point: Any) -> tuple[Any, Any]:
+        return jnp.where(flip, point[1], point[0]), jnp.where(flip, point[0], point[1])
+
+    (start_a, start_b), (delta_a, delta_b), (corner_a, corner_b) = along(start), along(delta), along(corner)
+    delta_a = jnp.where(jnp.abs(delta_a) < 1e-6, 1e-6, delta_a)
+    number = jnp.arange(cells, dtype=jnp.float32)
+    one = (corner_a + (number - 0.5) * CELL - start_a) / delta_a
+    two = one + CELL / delta_a
+    first, last = jnp.clip(jnp.minimum(one, two), 0.0, 1.0), jnp.clip(jnp.maximum(one, two), 0.0, 1.0)
+    enters = jnp.round((start_b + delta_b * first - corner_b) / CELL)
+    leaves = jnp.round((start_b + delta_b * last - corner_b) / CELL)
+    border = corner_b + jnp.minimum(enters, leaves) * CELL + CELL / 2
+    turn = (border - start_b) / jnp.where(jnp.abs(delta_b) < 1e-6, 1e-6, delta_b)
+    turn = jnp.where(enters == leaves, last, jnp.clip(turn, first, last))
+    across = jnp.concatenate([enters, leaves])
+    number = jnp.concatenate([number, number])
+    cell = jnp.stack([jnp.where(flip, across, number), jnp.where(flip, number, across)], axis=1).astype(jnp.int32)
+    return cell, jnp.concatenate([first, turn]), jnp.concatenate([turn, last])
+
+
+def solid_on_line(grid: tuple[Any, ...], materials: Any, start: Any, end: Any, weights: Any) -> tuple[Any, Any]:
+    """How far (units) the line from `start` to `end` (points, 3) goes through solid of the field `grid`, and the sum
+    over its solid parts of their length times the weight of their material code (`weights`, 256). `grid` and
+    `materials` are those of `walls_on_line`, which gives the walls one by one at many times the cost. A touch of a
+    solid (`_GRAZE`) counts for nothing, and neither does a material of weight 0."""
+    floors, free, origin = grid[:3]
+    nx, ny = _extent(floors)
+    delta = end - start
+    length = jnp.linalg.norm(delta)
+    cell, first, last = _crossed_cells(start[:2], delta[:2], origin[:2], max(nx, ny))
+    inside = (cell[:, 0] >= 0) & (cell[:, 0] < nx) & (cell[:, 1] >= 0) & (cell[:, 1] < ny) & (last > first)
+    i, j = jnp.clip(cell[:, 0], 0, nx - 1), jnp.clip(cell[:, 1], 0, ny - 1)
+    at = (i, j) if len(grid) == 3 else (grid[3], i, j)
+    f, room = _heights(floors, free, at, origin)
+    has = jnp.isfinite(f)
+    codes = jnp.zeros(f.shape, jnp.uint8) if materials is None else materials[at]
+    # The solid spans of a cell, lowest first: under each floor, and above the last one (of unknown material).
+    edge = jnp.full((len(first), 1), jnp.inf)
+    low = jnp.concatenate([-edge, jnp.where(has, f + room, jnp.inf)], axis=1)
+    high = jnp.concatenate([jnp.where(has, f, jnp.inf), edge], axis=1)
+    codes = jnp.concatenate([jnp.where(has, codes, UNKNOWN_MATERIAL), jnp.zeros((len(first), 1), jnp.uint8)], axis=1)
+    rise = jnp.where(jnp.abs(delta[2]) < 1e-3, 1e-3, delta[2])
+    one, two = (low - start[2]) / rise, (high - start[2]) / rise
+    enter = jnp.maximum(jnp.minimum(one, two), first[:, None])
+    leave = jnp.minimum(jnp.maximum(one, two), last[:, None])
+    long = (leave - enter) * length
+    # A cell with no floor at all is not read as a wall, as in `hull_sight`.
+    long = jnp.where((long > _GRAZE) & (jnp.any(has, axis=1) & inside)[:, None], long, 0.0)
+    weight = jnp.asarray(weights, jnp.float32)[codes]
+    long = jnp.where(weight > 0.0, long, 0.0)
+    return jnp.sum(long), jnp.sum(jnp.where(long > 0.0, long * weight, 0.0))
+
+
+def wall_use(grid: tuple[Any, ...], start: Any, end: Any, *, materials: Any, costs: Any, longest: float) -> jax.Array:
+    """The power (a scalar) that the walls between `start` and `end` (points, 3) take from a round; inf where nothing
+    passes. `grid` and `materials` are those of `mapgen.sim.hullfield.walls_on_line`, `costs` and `longest` those of
+    `wall_hits`. Solid of more than `longest` units in all counts as one wall that is too thick."""
+    solid, use = solid_on_line(grid, materials, start, end, costs)
+    return jnp.where(solid > longest, jnp.inf, use)
+
+
+def factor_after(used: Any, away: Any, curves: tuple[Any, ...]) -> jax.Array:
+    """The damage factor (a scalar) of a round that gave `used` of its power to the walls and bodies before the target
+    `away`; 0 when they stopped it. `curves` are the four curves of the round's row of a `PierceTable`. The power left
+    never grows with the distance, so a round that has power left at the target had it at every wall before."""
+    power_x, power_y, scale_x, scale_y = curves
+    return jnp.where(jnp.interp(away, power_x, power_y) > used, jnp.interp(used, scale_x, scale_y), 0.0)
+
+
+__all__ = [
+    "BODY_COST",
+    "BODY_THICKNESS",
+    "PierceTable",
+    "ammo_pierce_table",
+    "chain_factors",
+    "factor_after",
+    "longest_way",
+    "pierce_table",
+    "solid_on_line",
+    "wall_costs",
+    "wall_hits",
+    "wall_use",
+]

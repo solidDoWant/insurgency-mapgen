@@ -152,7 +152,7 @@ def _triangles(map_name: str, mesh: CollisionMesh) -> hullfield.MeshTriangles:
     """The triangles of `mesh`, gathered once for all the regions cut from its map."""
     kept = _TRIANGLES.get(map_name)
     if kept is None or kept[0] is not mesh:
-        kept = (mesh, hullfield.mesh_triangles(mesh))
+        kept = (mesh, hullfield.mesh_triangles(mesh, materials=mesh.face_materials))
         _TRIANGLES[map_name] = kept
     return kept[1]
 
@@ -172,7 +172,8 @@ def _field_with_doors(
     gates = gates_of(sim, (*box[:2], span[0]), (*box[2:], span[1]))
     if gates is None:
         return built
-    open_mesh = hullfield.mesh_triangles(hullroutes.without_doors(sim, mesh))
+    bare = hullroutes.without_doors(sim, mesh)
+    open_mesh = hullfield.mesh_triangles(bare, materials=bare.face_materials)
     if cover is not None:
         open_mesh = lowcover.with_cover(open_mesh, cover)
     return replace(built, passage=hullfield.build_field(open_mesh, box, span), gates=gates)
@@ -287,6 +288,30 @@ def _map_gates(maps: tuple[MicroMap | Region, ...], sources: Mapping[str, Region
         return None
     rows = np.asarray([names.index(m.map_name) if isinstance(m, Region) else len(names) for m in maps])
     return DoorGates(*(leaf[rows] for leaf in gates))
+
+
+def _round_arrays(
+    maps: tuple[MicroMap | Region, ...], config: Level0Config, shape: tuple[int, ...]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """The fields that a round meets, padded to `shape` (that of the floors of `_hull_arrays`): the hull fields without
+    the doors that a player opens (`HullField.passage`). The packed heights, the corners (`hullfield.pack_fields`), and
+    the material code of each solid, unknown where the mesh has none. None when no map has a field."""
+    floors, free = np.full(shape, -np.inf, np.float32), np.zeros(shape, np.float32)
+    origin, materials = np.zeros((len(maps), 2), np.float32), np.full(shape, hullfield.UNKNOWN_MATERIAL, np.uint8)
+    found = False
+    for i, m in enumerate(maps):
+        if not isinstance(m, Region) or config.region_sources is None:
+            continue
+        field = region_hull_field(m, config.region_sources[m.map_name], config.low_cover)
+        if field is None:
+            continue
+        found = True
+        field = field if field.passage is None else field.passage
+        x, y = field.floors.shape[:2]
+        floors[i, :x, :y], free[i, :x, :y], origin[i] = field.floors, field.free, field.origin
+        if field.materials is not None:
+            materials[i, :x, :y] = field.materials
+    return (*hullfield.pack_fields(floors, free, origin), materials) if found else None
 
 
 # The nav links a standing hull passes on each region's field, by region name, its areas and a digest of the field
@@ -421,6 +446,11 @@ class MapTables(NamedTuple):
     hull_origin: Any  # M x 3
     sight_solid: Any  # M x X x Y x W: what stops a view (`mapgen.sim.sightfield`)
     sight_origin: Any  # M x 4
+    # The fields that a round meets, which go without the doors that a player opens: the heights, the corners and
+    # (M x X x Y x L) the material code of each solid (`HullField.materials`). All None without any field.
+    round_heights: Any
+    round_origin: Any
+    round_materials: Any
     has_hull: Any  # M
     routes: Any  # M x A x D: `links` with only the links a route may take (`route_links`)
     edge_table: Any  # the links of each terrain kind (`_edge_table`)
@@ -471,6 +501,7 @@ def map_tables(config: Level0Config) -> MapTables:
         arrays = _map_arrays(maps, *shape, config.region_sources, config.low_cover)
         hulls = _hull_arrays(maps, config.region_sources, config.min_hull_cells, config.low_cover)
         hull_heights, hull_origin = hullfield.pack_fields(*hulls[:3])
+        rounds = _round_arrays(maps, config, hulls[0].shape)
         gates = _map_gates(maps, config.region_sources)
         passage, walked = None, hulls
         if gates is not None:
@@ -504,6 +535,9 @@ def map_tables(config: Level0Config) -> MapTables:
             hull_origin=hull_origin,
             sight_solid=hulls[4],
             sight_origin=hulls[5],
+            round_heights=None if rounds is None else rounds[0],
+            round_origin=None if rounds is None else rounds[1],
+            round_materials=None if rounds is None else rounds[2],
             has_hull=hulls[3],
             routes=routes,
             edge_table=table,
@@ -513,6 +547,9 @@ def map_tables(config: Level0Config) -> MapTables:
         )
         # Only the device copy is kept: the host arrays are dropped when this returns.
         tables = jax.tree.map(lambda a: jax.device_put(np.asarray(a)), host)
+        if rounds is not None and all(map(np.array_equal, rounds[:2], (hull_heights, hull_origin))):
+            # No door on these maps: one copy serves both.
+            tables = tables._replace(round_heights=tables.hull_heights, round_origin=tables.hull_origin)
     _TABLES[cache_key] = tables
     return tables
 

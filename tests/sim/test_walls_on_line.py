@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from mapgen.geometry.collision import CollisionMesh
+from mapgen.sim import bullet_pierce
 from mapgen.sim.hullfield import (
     UNKNOWN_MATERIAL,
     HullField,
@@ -227,3 +228,25 @@ def test_materials_need_one_code_per_face() -> None:
     mesh = _boxes(GROUND)
     with pytest.raises(ValueError, match="one code per face"):
         mesh_triangles(mesh, materials=np.zeros(len(mesh.faces) - 1, np.uint8))
+
+
+def test_the_solid_of_a_line_is_the_sum_of_its_walls() -> None:
+    low, beside = (40.0, -60.0, 0.0, 60.0, 30.0, 50.0), (-80.0, 20.0, 0.0, -30.0, 90.0, 90.0)
+    field = _build((NEAR, WOOD), (low, BRICK), (beside, WOOD))
+    heights, corner = pack_fields(field.floors[None], field.free[None], np.asarray(field.origin, np.float32)[None])
+    grid = (jnp.asarray(heights), None, jnp.asarray(corner[0]), jnp.int32(0))
+    assert field.materials is not None
+    materials = jnp.asarray(field.materials)[None]
+    weights = np.zeros(256)
+    weights[[WOOD, BRICK]] = 5.0, 40.0
+    draw = np.random.default_rng(4)
+    ends = jnp.asarray(draw.uniform((-95, -95, 2), (180, 95, 110), (600, 2, 3)), jnp.float32)
+    walls = jax.vmap(lambda e: walls_on_line(grid, materials, e[0], e[1]))(ends)
+    solid, use = jax.vmap(lambda e: bullet_pierce.solid_on_line(grid, materials, e[0], e[1], weights))(ends)
+    known = np.isinf(np.asarray(walls.stop_at))
+    assert known.sum() > 500
+    thick = np.asarray(walls.thickness)
+    assert (thick.sum(axis=1)[known] > 0.0).sum() > 100
+    np.testing.assert_allclose(np.asarray(solid)[known], thick.sum(axis=1)[known], atol=0.2)
+    weighed = (thick * weights[np.asarray(walls.material)]).sum(axis=1)
+    np.testing.assert_allclose(np.asarray(use)[known], weighed[known], atol=8.0)
