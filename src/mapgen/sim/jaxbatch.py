@@ -3838,7 +3838,7 @@ class JaxEngagement:
         after.update(counts)
         if self._bullets is not None:
             core = {**self._publish_hits(core), "health": jnp.where(alive, core["health"], 0.0)}
-            if self.health_noise is not None and "blast_hit_tick" in core:
+            if "blast_hit_tick" in core:
                 core = self._mark_gunfire_hits(core, reached, tick)
         fought = {
             **core,
