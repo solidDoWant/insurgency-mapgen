@@ -160,9 +160,16 @@ The column "Engine default" is filled for a key that one of the two theaters lea
 | player | `player_settings` | `damage/damagehitgroups/hitgroup_stomach` | 2.5 | 2.5 |  |
 | player | `player_settings` | `damage/default_penetration_power` | not read | 10 |  |
 | player | `player_settings` | `damage/max_penetration_distance` | not read | 300 |  |
+| player | `player_settings` | `damage/velocityhitgroups/hitgroup_chest` | not read | 0.6 |  |
+| player | `player_settings` | `damage/velocityhitgroups/hitgroup_leftleg` | not read | 0.2 |  |
+| player | `player_settings` | `damage/velocityhitgroups/hitgroup_rightleg` | not read | 0.2 |  |
+| player | `player_settings` | `damage/velocityhitgroups/hitgroup_stomach` | not read | 0.6 |  |
 | player | `player_settings` | `health` | unset | unset | not read (`CINSPlayer::SharedSpawn()` at `0x295af3`) |
+| player | `player_settings` | `slide/post_sprint_grace` | not read | 0.08 |  |
 | player | `player_settings` | `speed/frac_back_move` | 0.65 | 0.65 |  |
 | player | `player_settings` | `speed/frac_side_move` | 0.6 | 0.6 |  |
+| player | `player_settings` | `speed/frac_speed_reload` | not read | unset | 0.75 (`CTheaterPlayerSettings::Clear()` at `0x2c8b81`) |
+| player | `player_settings` | `speed/frac_speed_sights` | not read | unset | 0.6 (`CTheaterPlayerSettings::Clear()` at `0x2c8b88`) |
 | player | `player_settings` | `speed/speed_crouch_run` | 108 | 108 |  |
 | player | `player_settings` | `speed/speed_crouch_walk` | 46 | 46 |  |
 | player | `player_settings` | `speed/speed_prone` | 54 | 54 |  |

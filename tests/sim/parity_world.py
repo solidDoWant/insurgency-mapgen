@@ -38,6 +38,7 @@ from mapgen.sim.movement import RUN_SPEED
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import Region, RegionSource
 from mapgen.sim.settings import DEFAULT_KNOBS, Concealment, Darkness, GameSettings, PositionNoise
+from mapgen.sim.speedfactors import after_hit
 from tests.sim.test_hull_clip import SIDE, SPACING, _box_mesh
 
 TICK = 0.1  # a decision step: level 0's step and level 1's
@@ -70,14 +71,17 @@ class Trace:
 
 class Gait(NamedTuple):
     """How a bot is told to walk: its speed, for how many seconds it is told to lie down, whether it holds the
-    trigger, whether it has its sights up, and whether it presses crouch at once, after a sprint of
-    `SPRINTED` seconds and with the slide switch on."""
+    trigger, whether it has its sights up, whether it presses crouch at once, after a sprint of `SPRINTED` seconds and
+    with the slide switch on, and whether it holds `RELOADED` nearly empty and asks for a reload all the time. `slowed`
+    is the speed factor that a bullet hit left it at the start."""
 
     speed: float
     prone_for: float = 0.0
     fire: bool = False
     sights: bool = False
     slide: bool = False
+    reload: bool = False
+    slowed: float = 1.0
 
     def fields(self, now: Any) -> dict[str, Any]:
         """The intent fields of one bot `now` seconds after its walk began."""
@@ -88,12 +92,15 @@ class Gait(NamedTuple):
             "fire": walks & self.fire,
             **({"sights": jnp.bool_(True)} if self.sights else {}),
             "crouch": walks & self.slide,
+            "reload": walks & self.reload,
         }
 
 
 # Long enough for a slide. The yard has no room to run it.
 SPRINTED = 1.5
 
+# A gun whose reload lasts longer than any walk of a reloading bot.
+RELOADED = Gun(cycle=0.1, magazine=30, spares=3, chamber=False, tactical=4.0, empty=4.0)
 
 # A ceiling that only a prone body passes, over this stretch of the walk along +y from the ground's first column.
 ROOF = (24.0, 90.0)
@@ -236,7 +243,14 @@ def run_level0(
     slides = gait is not None and gait.slide
     if slides:
         config = replace(config, stage=replace(config.stage, features=replace(config.stage.features, slide=True)))
+    if gait is not None and gait.reload:
+        config = replace(config, guns="full", gun=RELOADED)
     state, obs = level0env.reset(jax.random.key(3), config)
+    if gait is not None:
+        state = state._replace(slowed=jnp.full((2, 2), gait.slowed, jnp.float32))
+        if gait.reload:
+            state.gun["clip"] = jnp.ones_like(state.gun["clip"])
+            state.gun["estimate"] = jnp.ones_like(state.gun["estimate"])
     position = state.motors.position.at[:, 0].set(jnp.asarray(start, jnp.float32))
     # A bot mounts a ladder only when its route takes it to the area across it, so the learner's route runs from the
     # area of the start to the area of the goal, as the order of level 1's learner does.
@@ -472,11 +486,17 @@ def run_level1_gait(source: RegionSource, start: Point, goal: Point, steps: int,
     if gait.sights:
         # The rack of a fresh gun keeps its sights down, and level 0's walk starts after it.
         _ready_guns(env)
+    if gait.reload:
+        held = _give_gun(env, RELOADED)
+        for name in ("gun_clip", "gun_estimate"):
+            held[name] = jnp.ones_like(held[name])
     hook: Any = env.batch.hooks[0]
     hook.slides = gait.slide
     goto = move_to_area(env, nearest_area(source, goal))
     positions, lost = [], []
     for step in range(steps + 1):
+        if step == 1:
+            env.batch.state["slowed"] = np.full_like(env.batch.state["slowed"], gait.slowed)
         if gait.slide and step == 1:
             tree = _hook_tree(env, hook, 0)
             tree["motor"] = tree["motor"]._replace(sprint_time=np.full_like(tree["motor"].sprint_time, SPRINTED))
@@ -596,14 +616,32 @@ def level2_env(
 
 
 def run_level2(
-    source: RegionSource, start: Point, goal: Point, steps: int, side: str = "attack", *, jumping: bool = False
+    source: RegionSource,
+    start: Point,
+    goal: Point,
+    steps: int,
+    side: str = "attack",
+    *,
+    jumping: bool = False,
+    slowed: float = 1.0,
 ) -> Trace:
-    """The bot of `side` in level 2's world walking from the area of `start` to the area of `goal`."""
+    """The bot of `side` in level 2's world walking from the area of `start` to the area of `goal`. With
+    `slowed` a bullet hit leaves it that speed factor, and its walk starts with the hit: an order can take a step to
+    arrive, and a step in which the bot still stands is left out."""
     env = level2_env(source, start, goal, side, jumping=jumping)
     bot = 0 if side == "attack" else 1
-    positions, lost, yaws = [], [], []
-    for _ in range(steps):
+    positions, lost, yaws, waited = [], [], [], False
+    stands = slowed != 1.0
+    while len(positions) < steps:
+        place = np.asarray(env.batch.positions)[0, bot].copy()
+        if stands:
+            env.batch.state["slowed"] = np.full_like(env.batch.state["slowed"], slowed)
         env.tick()
+        waits = stands and np.array_equal(place, np.asarray(env.batch.positions)[0, bot])
+        assert not (waits and waited), "the order of the bot never arrives"
+        stands, waited = waits, waits
+        if waits:
+            continue
         positions.append(np.asarray(env.batch.positions)[0, bot].copy())
         lost.append(100.0 - float(np.asarray(env.batch.state["health"])[0, bot]))
         yaws.append(float(np.asarray(env.batch.state["view"])[0, bot, 0]))
@@ -786,11 +824,29 @@ def _shot_env2() -> Any:
     return level2_env(yard(), FLOOR_START, FLOOR_START)
 
 
+def slowed_by_a_shot(level: str, armour: str = "heavy") -> float:
+    """The factor that a round in the chest of a target in `armour` leaves on its top speed."""
+    if level == "level0":
+        from mapgen.sim.jaxmotor import hit_model, landing_damage  # noqa: PLC0415
+
+        group = landing_damage(hit_model(SHOT_WEAPON, armour=armour), SHOT_YAW_DEGREES, 0.0, SHOT_DISTANCE)[0]
+        return float(after_hit(1.0, group))
+    env = _shot_env1() if level == "level1" else _shot_env2()
+    return float(_after_shot(level, env, armour, SHOT_YAW_DEGREES, SHOT_DISTANCE)["slowed"][1])
+
+
 def _shot_in(
     level: str, env: Any, armour: str, yaw_degrees: float, distance: float, *, target_yaw: float | None = None
 ) -> float:
-    """The health agent 0's round takes from agent 1 in `env`'s engagement: the shooter's view is `yaw_degrees` off the
-    line to the target, as a motor-driven shooter's view carries its aim, and the target's armour factor is the one
+    """The health that the round of `_after_shot` takes from agent 1."""
+    return 100.0 - float(_after_shot(level, env, armour, yaw_degrees, distance, target_yaw=target_yaw)["health"][1])
+
+
+def _after_shot(
+    level: str, env: Any, armour: str, yaw_degrees: float, distance: float, *, target_yaw: float | None = None
+) -> Any:
+    """The core state after agent 0's round at agent 1 in `env`'s engagement: the shooter's view is `yaw_degrees` off
+    the line to the target, as a motor-driven shooter's view carries its aim, and the target's armour factor is the one
     its engagement gives it. The bot must hold the gun of level 0's round.
     With `target_yaw` the target's body faces that way (degrees); without it the round reads the front map on its own
     axes, as `shot_level0` does. Only the inputs of the hit are fixed: who fires, the distance and the (zero) weapon
@@ -843,7 +899,7 @@ def _shot_in(
         distance=jnp.full(2, distance, jnp.float32),
         walls=jnp.where(jnp.eye(2, dtype=jnp.bool_), jnp.inf, 0.0),
     )
-    return 100.0 - float(after["health"][1])
+    return after
 
 
 GUN_NO_ERROR = {
@@ -856,6 +912,18 @@ GUN_NO_ERROR = {
 
 def _held_guns(env: Level1Env) -> dict[str, Any]:
     return next(s for s in env.batch.hook_state if "gun_clip" in s)
+
+
+def _give_gun(env: Level1Env, gun: Gun) -> dict[str, Any]:
+    """Puts `gun` in the hands of both bots of a level-1 world, and gives the engagement's state of their guns."""
+    engagement = level1_engagement(env)
+    tables = gun_tables([gun, gun])
+    engagement._guns = tables
+    held = _held_guns(env)
+    for name, value in gun_state([gun, gun], tables, 1).items():
+        if "gun_" + name in held or name in ("queue", "held"):
+            held["gun_" + name] = jnp.asarray(value)
+    return held
 
 
 CLIMB_TICKS = 12

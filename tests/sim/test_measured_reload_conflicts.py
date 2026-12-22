@@ -121,7 +121,7 @@ def test_the_theater_switch_decides_whether_a_reload_pressed_in_a_sprint_runs() 
     assert (bool(stock.reload), int(carry.flag)) == (False, level0order.DROPPED)
     assert float(stock.speed) == pytest.approx(sprint)
     tug, carry = _step(True, reload=True, speed=sprint)
-    assert (bool(tug.reload), float(tug.speed), int(carry.flag)) == (True, 216.0, level0order.CHANGED)
+    assert (bool(tug.reload), float(tug.speed), int(carry.flag)) == (True, pytest.approx(sprint), level0order.KEPT)
 
 
 def test_a_throw_pressed_in_a_sprint_is_refused_under_both_theaters() -> None:

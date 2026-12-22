@@ -155,6 +155,8 @@ def _side_walk(level: str) -> float:
 FLAT_START: Point = (192.0, 0.0, 0.0)
 FLOOR: Point = (192.0, 0.0, 0.0)
 PLATEAU_START: Point = (96.0, 0.0, world.PLATEAU)
+# What a hit in the leg leaves of the top speed.
+LEG_FACTOR = 0.2
 # Told to stand up again after 0.4 s, a bot still has to wait until the game lets it leave prone.
 GAITS = {
     "sprint": world.Gait(SPRINT_SPEED),
@@ -162,6 +164,9 @@ GAITS = {
     "rise": world.Gait(RUN_SPEED, prone_for=0.4),
     "prone_fire": world.Gait(RUN_SPEED, prone_for=60.0, fire=True),
     "slide": world.Gait(SPRINT_SPEED, slide=True),
+    "reload": world.Gait(RUN_SPEED, reload=True),
+    "reload_in_sprint": world.Gait(SPRINT_SPEED, reload=True),
+    "leg_hit": world.Gait(RUN_SPEED, slowed=LEG_FACTOR),
 }
 GAIT_GOAL: Point = (192.0, 288.0, 0.0)
 
@@ -170,6 +175,9 @@ def _gait(name: str, steps: int, level: str, *, roof: bool = False) -> float:
     """The flat distance that a bot of `GAITS` comes in `steps` steps, under a low ceiling with `roof`."""
     source = world.yard(roof=roof)
     goal = world.center_of(source, GAIT_GOAL)
+    if level == "level2":
+        assert GAITS[name].speed == RUN_SPEED, "level 2's skills give no other order"
+        return world.run_level2(source, FLAT_START, goal, steps, slowed=GAITS[name].slowed).walked(FLAT_START)
     run = world.run_level0 if level == "level0" else world.run_level1_gait
     return run(source, FLAT_START, goal, steps, gait=GAITS[name]).walked(FLAT_START)
 
@@ -808,6 +816,10 @@ RULES: dict[str, tuple[Callable[[str], float | Samples], float | None]] = {
     "prone_rise_distance": (functools.partial(_gait, "rise", 25), 1.0),
     "prone_fire_distance": (functools.partial(_gait, "prone_fire", 15), 1.0),
     "low_ceiling_distance": (functools.partial(_gait, "rise", 30, roof=True), 1.0),
+    "reload_distance": (functools.partial(_gait, "reload", 12), 1.0),
+    "reload_in_sprint_distance": (functools.partial(_gait, "reload_in_sprint", 12), 1.0),
+    "hit_slowdown_distance": (functools.partial(_gait, "leg_hit", 15), 1.0),
+    "hit_slowdown_by_a_shot": (world.slowed_by_a_shot, 0.0),
     "stair_up_steps": (_stair_up, 0.0),
     "stair_down_steps": (_stair_down, 0.0),
     "drop_damage": (_drop_damage, 0.01),
@@ -982,6 +994,7 @@ RECOIL_RULES = (
 # The rules with no case at level 2, and why.
 NO_LEVEL_2: dict[str, str] = {
     **dict.fromkeys(GAIT_RULES, "no skill of level 2 gives a sprint or prone order"),
+    **dict.fromkeys(("reload_distance", "reload_in_sprint_distance"), "a bot of level 2 reloads on no order"),
     **dict.fromkeys(("landing_view",), "a bot of level 2 reads no view"),
     "ladder_not_looked_at_height": "a bot of level 2 turns its own view along its walk",
     **dict.fromkeys(GUN_RULES, "a bot of level 2 fires and reloads by its scripted skills, not on an order"),

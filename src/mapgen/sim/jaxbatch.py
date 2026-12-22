@@ -87,6 +87,7 @@ from mapgen.sim import (
     jaxsuppression,
     level0recoil,
     roundfield,
+    speedfactors,
     stepperception,
     turning,
     water,
@@ -4131,6 +4132,9 @@ class JaxEngagement:
         if "bullet_punch" in core:
             core = {**core, "bullet_punch": hits.punch}
         health = jnp.maximum(core["health"] - hits.lost, 0.0)
+        if "slowed" in core:
+            # A bullet slows the bot it hits, also when its armour stops the damage.
+            core = {**core, "slowed": speedfactors.after_hit(core["slowed"], hits.group)}
         if self.suppression:
             core = {**core, "wounded": health < core["health"]}
         died = core["alive"] & (health <= 0.0)

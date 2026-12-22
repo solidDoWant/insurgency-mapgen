@@ -209,17 +209,10 @@ def test_a_reload_in_a_stock_sprint_is_dropped_and_the_sprint_goes_on() -> None:
     assert (bool(under_way.reload), flag) == (True, lo.KEPT)
 
 
-def test_a_reload_in_a_sprint_where_the_theater_allows_it_runs_at_the_capped_speed() -> None:
-    allowed = _ctx(allow_reload_sprint=True)
-    out, flag = _run(17, _order(speed=SPRINT, reload=True), allowed)
-    assert (bool(out.reload), float(out.speed), flag) == (True, lo.RELOAD_SPRINT_SPEED, lo.CHANGED)
-    assert lo.RELOAD_SPRINT_SPEED == 216.0
-    held, flag = _run(17, _order(speed=SPRINT), _ctx(allow_reload_sprint=True, reloading=True))
-    assert (float(held.speed), flag) == (216.0, lo.CHANGED)
-    slow, flag = _run(17, _order(speed=200.0, reload=True), allowed)
-    assert (float(slow.speed), flag) == (200.0, lo.KEPT)
-    none, flag = _run(17, _order(speed=SPRINT), allowed)
-    assert (float(none.speed), flag) == (SPRINT, lo.KEPT)
+def test_a_reload_in_a_sprint_where_the_theater_allows_it_keeps_both_orders() -> None:
+    # The motor slows the bot for the reload, as in every other gait.
+    out, flag = _run(17, _order(speed=SPRINT, reload=True), _ctx(allow_reload_sprint=True))
+    assert (bool(out.reload), float(out.speed), flag) == (True, SPRINT, lo.KEPT)
 
 
 def test_a_crouch_from_a_long_sprint_slides_and_from_a_short_one_crouch_runs() -> None:

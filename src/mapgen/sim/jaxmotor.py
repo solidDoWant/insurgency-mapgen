@@ -45,7 +45,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from mapgen.model.spawnsafety import EYE_HEIGHT
-from mapgen.sim import jaxcache, jumping, settings, stamina, theater_reads, turning, weightmotion
+from mapgen.sim import jaxcache, jumping, settings, speedfactors, stamina, theater_reads, turning, weightmotion
 from mapgen.sim.flash import GOLDEN_FILE
 from mapgen.sim.jaxguns import BODY_RADIUS
 from mapgen.sim.limits import (
@@ -82,7 +82,8 @@ from mapgen.sim.movement import (
 )
 from mapgen.sim.policy import STANCES, TeamObservations, TeamOrders
 from mapgen.sim.settings import DEFAULT_KNOBS, Level0Knobs
-from mapgen.sim.water import SLOW_DEPTH, slowed
+from mapgen.sim.water import SLOW_DEPTH
+from mapgen.sim.water import slowed as slowed_in_water
 
 jaxcache.configure()
 
@@ -187,8 +188,6 @@ STAND_EYE_HEIGHT: Final = EYE_HEIGHT
 CROUCH_EYE_HEIGHT: Final = 44.0
 # With the sights up (`UTIL_PlayerViewOffset`; the game's own bots fired from it in 1,854 of 2,197 crouched rounds).
 SIGHTED_CROUCH_EYE_HEIGHT: Final = 53.0
-# What the raised sights leave of the top speed of every gait and direction (`frac_speed_sights`: no theater sets it).
-SIGHTS_SPEED: Final = 0.6
 
 
 def _measured_stance_ticks(change: str) -> int:
@@ -893,7 +892,7 @@ def gait_limit(ordered: Any, crouched: Any, prone: Any = False) -> jax.Array:
 def sighted_speed(speed: Any, crouched: Any, prone: Any = False) -> Any:
     """The speed of a bot with its sights up that would go at `speed` without them: they lower the top speed of its
     gait, and a slower order stays as it is."""
-    return jnp.minimum(speed, SIGHTS_SPEED * gait_limit(speed, crouched, prone))
+    return jnp.minimum(speed, speedfactors.SIGHTS_FACTOR * gait_limit(speed, crouched, prone))
 
 
 def _sights_up(state: MotorState, intent: IntentArrays, now: Any, *, ready: Any, sprints: Any, changing: Any) -> Any:
@@ -1324,6 +1323,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     lean_blocked: Any = False,
     through: Callable[[MotorState, Any, Any], Any] | None = None,
     lands_later: bool = False,
+    reloading: Any = False,
+    slowed: Any = None,
     grounded: Any = True,
     water: Any = None,
     sights_seconds: Any = (0.0, 0.0),
@@ -1366,6 +1367,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     A bot that is not `grounded` is in the air at the start of the step. With a `walk` it keeps its velocity and steers
     only a little (`mapgen.sim.weightmotion.air_step`): a stop order, a peek or a strafe does not hold it, and it starts
     no slide. The caller plays the height of its fall.
+    A reload (`reloading`), raised sights and a bullet hit (`slowed`, the bot's hit factor; None: never hit) lower the
+    top speed (`mapgen.sim.speedfactors`). A hit slows only a bot that stands on the ground (`grounded`).
 
     A bot with the state of a jump (`with_jump`) takes off when `intent.jump` asks for it and the game allows it
     (`_takes_off`). It is in the air from this step on: `airborne_jump` of the new state is set, and the caller moves
@@ -1466,6 +1469,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         grounded = grounded & ~takes_off
     speed = limit_speed(intent.speed, intent.crouch, prone)
     asked = jnp.where(jnp.isnan(intent.speed), jnp.inf, intent.speed)
+    change_limit: Any = MAX_SPEED
     if stance_from is not None:
         change_limit = prone_change_limit(
             intent.speed, (stance_from, ordered_stance), seconds - change_left, seconds, dt
@@ -1473,7 +1477,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         speed = jnp.where(stance_held, jnp.minimum(asked, change_limit), speed)
     # The attack button ends a sprint, and keeps one from starting.
     speed = jnp.where(intent.fire & ~jnp.asarray(sprint_shoot, jnp.bool_), jnp.minimum(speed, RUN_SPEED), speed)
-    aims, sights, hip_speed = jnp.bool_(False), state.sights, speed
+    aims, sights = jnp.bool_(False), state.sights
     if sights is not None:
         aims = _sights_up(
             state,
@@ -1485,14 +1489,28 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         )
         change = dt / jnp.maximum(jnp.asarray(sights_seconds, jnp.float32), 1e-6)
         sights = jnp.clip(sights + jnp.where(aims, change[0], -change[1]), 0.0, 1.0).astype(jnp.float32)
-        # The top speed drops at once, not in step with the sights.
-        speed = jnp.where(aims, sighted_speed(speed, intent.crouch, prone), speed)
         # A sprint waits until they are down; the bot runs until then.
         speed = jnp.where(jnp.asarray(state.sights) > SLACK, jnp.minimum(speed, RUN_SPEED), speed)
     if water is not None:
-        speed, hip_speed = (slowed(jnp, each, water, intent.crouch, prone) for each in (speed, hip_speed))
+        speed = slowed_in_water(jnp, speed, water, intent.crouch, prone)
+    # With the sights the top speed drops at once, not in step with them.
+    slow = speedfactors.top_speed_factor(
+        reloading=reloading,
+        sights=aims,
+        slowed=1.0 if slowed is None else slowed,
+        upright=~intent.crouch & ~prone,
+        grounded=grounded,
+        dt=dt,
+    )
+
+    def pace(ordered: Any) -> Any:
+        """The speed a bot that orders `ordered` can make: the factors lower the top speed of the gait, so an order
+        for less than that stays."""
+        top = jnp.where(stance_held, change_limit, gait_limit(ordered, intent.crouch, prone))
+        return jnp.minimum(ordered, top * slow)
+
     # A primitive runs at the run speed at most: a sprint lowers the weapon a peek needs.
-    primitive_speed = jnp.minimum(speed, RUN_SPEED)
+    primitive_speed = pace(jnp.minimum(speed, RUN_SPEED))
     # Movement: a primitive replaces the walk.
     yaw_to_point, _ = look_at(origin, intent.primitive_point)
     on_path = _primitive_position(
@@ -1534,7 +1552,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
     speed = jnp.where(
         owns_view & ~holds_forward(goal - pos, view_yaw), jnp.minimum(asked_speed, RUN_SPEED), asked_speed
     )
-    walked = jnp.where(pinned | ~has_goal, pos, _toward(pos, goal, speed * dt))
+    walked = jnp.where(pinned | ~has_goal, pos, _toward(pos, goal, pace(speed) * dt))
     if intent.view_change is not None:
         # The move is relative to the view after this tick's view change, as in a game command.
         reach = jnp.linalg.norm((walked - pos)[:2])
@@ -1543,7 +1561,7 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         turn_limit = view_limit(
             ordered_stance,
             reach > 0.0,
-            ~intent.crouch & ~prone & (speed > SPRINT_ABOVE) & (reach > SPRINT_ABOVE * dt),
+            ~intent.crouch & ~prone & (speed > SPRINT_ABOVE) & (reach > SPRINT_ABOVE * slow * dt),
             state.turn_rate,
             dt,
             lean=state.lean,
@@ -1553,8 +1571,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         )
         view_yaw, _ = held(view_yaw, state.pitch)
         speed = jnp.where(holds_forward(goal - pos, view_yaw), asked_speed, jnp.minimum(asked_speed, RUN_SPEED))
-        walked = jnp.where(pinned | ~has_goal, pos, _toward(pos, goal, speed * dt))
-    cap = speed * dt
+        walked = jnp.where(pinned | ~has_goal, pos, _toward(pos, goal, pace(speed) * dt))
+    cap = pace(speed) * dt
     walk, on_primitive = state.walk, intent.primitive != NO_PRIMITIVE
     if walk is None:
         walked = jnp.where(owns_view, view_relative_step(pos, walked, view_yaw), walked)
@@ -1564,22 +1582,18 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         left = jnp.linalg.norm(way)
         going = has_goal & (speed > 0.0)
         # A bot with no order keeps the limit of its stance: it stops by friction alone.
-        # With the sights up the gait is the one of the order; only its top speed is lower.
-        of_gait = speed if state.sights is None else jnp.where(aims, hip_speed, speed)
-        gait = gait_limit(jnp.where(going, of_gait, jnp.nan), intent.crouch, prone)
+        # Sights up, a reload and a hit leave the gait of the order; only its top speed is lower.
+        gait = gait_limit(jnp.where(going, speed, jnp.nan), intent.crouch, prone)
         # The run gait keeps some of a sprint's speed for a while. Every other gait has its own limit at once.
         runs = ~intent.crouch & ~prone & (gait == RUN_SPEED)
         start, rate = jnp.where(runs, walk.run_limit, gait), jnp.where(runs, -state.motion[2], 0.0)
         # A bot that orders the speed of its gait goes at the top speed. A slower order is for that speed.
-        ordered = jnp.where(of_gait >= gait, jnp.inf, speed)
+        ordered = jnp.where(speed >= gait, jnp.inf, speed)
         if stance_from is not None:
             gait = jnp.where(stance_held, change_limit, gait)
             start, rate = jnp.where(stance_held, change_limit, start), jnp.where(stance_held, 0.0, rate)
             ordered = jnp.where(stance_held, asked, ordered)
-        if state.sights is not None:
-            share = jnp.where(aims, SIGHTS_SPEED, 1.0)
-            start, gait, rate = start * share, gait * share, rate * share
-        top = weightmotion.TopSpeed(start=start, end=gait, rate=rate)
+        top = weightmotion.TopSpeed(start=start * slow, end=gait * slow, rate=rate * slow)
         wished = jnp.where(going, ordered, 0.0)
 
         def by_view(ahead: Any) -> Any:
@@ -1640,7 +1654,8 @@ def motor_step(  # noqa: PLR0912, PLR0915, PLR0917
         walk = weightmotion.Walk(carried.astype(jnp.float32), run_limit.astype(jnp.float32))
     step_length = jnp.linalg.norm((new - pos)[:2])
     # A bot that slows down after a sprint no longer sprints, however fast it still is.
-    sprinting = ~sliding & ~intent.crouch & ~prone & (speed > SPRINT_ABOVE) & (step_length > SPRINT_ABOVE * dt)
+    sprinting = ~sliding & ~intent.crouch & ~prone & (speed > SPRINT_ABOVE)
+    sprinting = sprinting & (step_length > SPRINT_ABOVE * slow * dt)
     speeds_up = ~sliding & ~intent.crouch & ~prone & (speed > SPRINT_ABOVE) & (step_length > 0.0)
     if state.airborne_jump is not None:
         # A take-off ends the sprint: the player keeps the speed in the air and has the weapon up.

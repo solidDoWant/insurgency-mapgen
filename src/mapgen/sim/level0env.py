@@ -74,6 +74,7 @@ from mapgen.sim import (
     rays,
     roundfield,
     sightfield,
+    speedfactors,
     target_styles,
     viewpunch,
     water,
@@ -507,9 +508,9 @@ class Level0Config:
     # With `orders`: the seconds from the start of an episode within which picking up the ordered item is paid by the
     # `pickup_done` term; a pickup after them pays nothing.
     pickup_search: float = 10.0
-    # The theater's `allow_reload_sprint` for the conflict rows: False is the stock engine default (a reload pressed
-    # in a sprint is dropped), True is TUG's (it runs, at a capped speed).
-    allow_reload_sprint: bool = False
+    # The theater's `allow_reload_sprint` for the conflict rows: True is TUG's (a reload runs in a sprint, slower as in
+    # any reload), False is the stock engine default (a reload pressed in a sprint is dropped).
+    allow_reload_sprint: bool = level0order.RELOAD_IN_SPRINT
     # With `orders`: the mean seconds a changed order takes to reach the bot, as under level 1
     # (`mapgen.sim.level0order.ORDER_LATENCY`). Each episode waits no step or one, so at most one step of `dt`.
     order_latency: float = level0order.ORDER_LATENCY
@@ -1058,6 +1059,9 @@ class Level0State(NamedTuple):
     breaking: Any = None
     breaking_taken: Any = None
     fall_lost: Any = None
+    # With a hit model for the learner's or the target's rounds (else None): the factor a bullet hit leaves on the top
+    # speed of each bot (learner, target), 1 for none (`mapgen.sim.speedfactors`).
+    slowed: Any = None
     # The skill knobs `w42.armour_misread` (with `armour_seen`) and `damage.bot_scale` (with `falling`), one per
     # episode (`mapgen.sim.skillknobs`).
     misread_most: Any = None
@@ -2040,7 +2044,9 @@ def resolved_order(state: Level0State) -> tuple[Any, Any, Any]:
         throw_kind=jnp.int32(-1),
         throw_area=jnp.int32(-1),
         carried_throw_point=learner.position,
-        allow_reload_sprint=False if state.allow_reload_sprint is None else state.allow_reload_sprint,
+        allow_reload_sprint=level0order.RELOAD_IN_SPRINT
+        if state.allow_reload_sprint is None
+        else state.allow_reload_sprint,
         sprint_released=False,  # it only refuses throws
         ladder_ahead=None if state.climb_link is None else _next_link(state)[0] > 0,
     )
@@ -3184,13 +3190,14 @@ def _met(state: Level0State, motion: _Motion, learner: MotorState, target: Motor
 
 class _TargetRounds(NamedTuple):
     """What the target's gun does in a step: its state after it, the rounds it fires, and for each round that may leave
-    (R) the health it takes from the learner and the pitch it sets the learner's view punch to (NaN: none). A shell
-    punches as one bullet with the damage of all its pellets."""
+    (R) the health it takes from the learner, the pitch it sets the learner's view punch to (NaN: none) and the hit
+    group it hits (under 0: none). A shell punches as one bullet with the damage of all its pellets."""
 
     gun: Any
     shots: Any
     takes: Any
     punches: Any
+    groups: Any
 
 
 def _round_ticks(gun: dict[str, Any], table: Any, now: Any, rounds: int) -> jax.Array:
@@ -3252,6 +3259,17 @@ def _bipod_order(state: Level0State, before: MotorState, applied: IntentArrays) 
         applied = applied._replace(bipod=applied.bipod & _recoil_table_of(state).has_bipod.astype(jnp.bool_))
     fields = _bipod_surface(state, before, applied.prone)
     return level0order.held_by_bipod(applied, before.bipod_stance, fields["bipod_surface"]), fields
+
+
+def _slows(state: Level0State, bot: int) -> dict[str, Any]:
+    """What lowers the top speed of `bot` in this step, as inputs of `motor_step`: its reload and its hit factor. A bot
+    in a fall is not `grounded`; one on a ladder is."""
+    gun, table = (state.gun, _gun_table) if bot == LEARNER else (state.target_gun, lambda s: s.target_gun_table)
+    return {
+        "reloading": False if gun is None else level0guns.observe(table(state), gun)[1],
+        "slowed": None if state.slowed is None else state.slowed[bot],
+        "grounded": True if state.fall_speed is None else state.fall_speed[bot] == 0.0,
+    }
 
 
 def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
@@ -3336,9 +3354,9 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         peek_hold=None if state.order is None else resolved_order(state)[0].primitive_hold,
         climbing=False if state.climb_link is None else state.climb_link[LEARNER] >= 0,
         body_fits=_body_fits(state, before),
-        grounded=True if state.fall_speed is None else state.fall_speed[LEARNER] == 0.0,
         water=water.depth(jnp, state.water[state.map_id], agents[LEARNER]),
         lands_later=True,
+        **_slows(state, LEARNER),
         **lowering,
         **_lean_room(state, before, applied),
     )
@@ -3376,6 +3394,7 @@ def _motor_phase(state: Level0State, action: IntentArrays) -> _Motion:
         hits=target_hits,
         turns=target_turns,
         body_fits=_body_fits(state, target),
+        **_slows(state, TARGET),
         water=water.depth(jnp, state.water[state.map_id], agents[TARGET]),
         lands_later=True,
     )
@@ -3750,7 +3769,28 @@ def passive_target(state: Level0State, armed: Level0State) -> Level0State:
         target_gun_table=table._replace(cutoff=jnp.zeros_like(table.cutoff)),
         target_hit_model=armed.target_hit_model,
         target_sees=jnp.zeros(count, jnp.bool_),
+        slowed=jnp.ones((count, 2), jnp.float32) if state.slowed is None else state.slowed,
     )
+
+
+def _last_group(groups: Any) -> Any:
+    """The hit group of the last of a step's rounds that hit (`groups`, R: under 0 for a round that did not); -1 for
+    none."""
+    at = jnp.where(groups >= 0, jnp.arange(len(groups)), -1)
+    return jnp.where(jnp.max(at) >= 0, groups[jnp.argmax(at)], -1.0)
+
+
+def _after_bullets(state: Level0State, hits: Any, landing: Any, struck: Any) -> Any:
+    """The hit factors of the top speed (`Level0State.slowed`) after the step's rounds: the learner's rounds that
+    `hits` (R) says hit the target, in the groups of `landing`, and the target's last round that hit the learner, in
+    group `struck` (None: it has no gun). A melee hit slows nobody."""
+    if state.slowed is None:
+        return None
+    none = jnp.float32(-1.0)
+    given = none
+    if landing is not None and _melee_of(state) is None:
+        given = _last_group(jnp.where(hits, jnp.atleast_2d(landing)[:, 0], none))
+    return speedfactors.after_hit(state.slowed, jnp.stack([none if struck is None else struck, given]))
 
 
 def _target_round(state: Level0State, target: MotorState, key: jax.Array, exposed: Any, distance: Any) -> Any:
@@ -3767,11 +3807,12 @@ def _target_round(state: Level0State, target: MotorState, key: jax.Array, expose
         key=jax.random.fold_in(key, 11),
     )
     reach = state.target_gun_table.cutoff[gun["kit"][0]]
-    _, lost = _landed(target, shots)
+    on_target, lost = _landed(target, shots)
     takes = jnp.where(exposed & (distance <= reach), lost, 0.0)
     group = jnp.atleast_2d(target.landing)[:, 0]
     # The game scales the damage of a bot after it has punched the view.
-    return _TargetRounds(gun, shots, takes * state.bot_scale, viewpunch.hit_pitch(group, takes))
+    hit = jnp.where(on_target & exposed & (distance <= reach), group, -1.0)
+    return _TargetRounds(gun, shots, takes * state.bot_scale, viewpunch.hit_pitch(group, takes), hit)
 
 
 # The slack on the time in sight of a peek: one level-0 step on the way out and one on the way back.
@@ -3932,7 +3973,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
     exposed = state.has_target & clear
     enemy = _target_round(state, target, key, exposed, jnp.linalg.norm(learner.position - target.position))
     taken: Any = None
-    struck = jnp.float32(jnp.nan)
+    struck, struck_group = jnp.float32(jnp.nan), None
     if enemy is not None and gun is not None:
         # The learner and the target fire in the order of their rounds, and the dead fire no more.
         mine, theirs = _in_order(state, jnp.where(hits, lost, 0.0), shots, gun, enemy)
@@ -3942,6 +3983,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         left = jnp.maximum(hullfield.FALL_FULL_HEALTH - state.fall_lost[LEARNER], 0.0)
         taken = jnp.minimum(jnp.sum(jnp.where(theirs, enemy.takes, 0.0)), left)
         struck = viewpunch.strongest(*jnp.where(theirs, enemy.punches, jnp.nan))
+        struck_group = _last_group(jnp.where(theirs, enemy.groups, -1.0))
     hit = jnp.any(hits)
     learner = learner._replace(fired=jnp.any(on_target))
     target_health, has_target, removed = _after_hits(state, hit, jnp.sum(jnp.where(hits, lost, 0.0)))
@@ -4020,6 +4062,7 @@ def _play_step(  # noqa: PLR0915, PLR0917 - the pieces of one step
         target_health=target_health,
         has_target=has_target,
         target_gun=None if enemy is None else enemy.gun,
+        slowed=_after_bullets(state, hits, learner.landing, struck_group),
         # A gun that reaches no distance is a passive target's (`passive_target`).
         target_sees=None
         if taken is None or enemy is None
@@ -4265,6 +4308,17 @@ def _under_water(state: Level0State, motion: _Motion, positions: jax.Array) -> t
     return under.astype(jnp.float32), lost.astype(jnp.float32)
 
 
+def _speed_back(state: Level0State, fall: Any, climbs: Any) -> Level0State:
+    """The speed a bullet hit took comes back with each move that ends on the ground, and not on a ladder. `fall` and
+    `climbs` are those of `_step_batch`."""
+    if state.slowed is None:
+        return state
+    ground = jnp.ones_like(state.slowed, jnp.bool_) if fall is None else fall[0] == 0.0
+    ground = ground if climbs is None else ground & (climbs[0] < 0)
+    ground = ground & ~_over(state)[:, None]
+    return state._replace(slowed=speedfactors.recovered(state.slowed, ground, state.dt[:, None]))
+
+
 @jax.jit
 def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     motion = jax.vmap(_motor_phase, in_axes=(EPISODE_AXES, 0))(state, action)
@@ -4337,7 +4391,7 @@ def _step_batch(state: Level0State, action: IntentArrays) -> StepResult:
     seen = jax.lax.cond(targets, sight, lambda: jnp.zeros(positions.shape[0], jnp.bool_))
     new, obs, reward, done, info = jax.vmap(
         _step_one, in_axes=(EPISODE_AXES, 0, 0, 0, None, 0, 0), out_axes=(EPISODE_AXES, 0, 0, 0, 0)
-    )(state, motion, positions, seen, targets, fall_health, landed)
+    )(_speed_back(state, fall, climbs), motion, positions, seen, targets, fall_health, landed)
     if climbs is not None:
         # An episode that has ended keeps its bots as they were, on a ladder or not.
         over = _over(state)[:, None]
@@ -4977,6 +5031,8 @@ def _draw(
         pickup_search=jnp.full(batch, config.pickup_search, jnp.float32) if config.orders else None,
         path_paid=jnp.zeros(batch, jnp.float32),
     )
+    if state.hit_model is not None or state.target_hit_model is not None:
+        state = state._replace(slowed=jnp.ones((batch, 2), jnp.float32))
     result: Level0State = jax.vmap(
         lambda s: _remember(s, None, True if whole_ring else None), in_axes=(EPISODE_AXES,), out_axes=EPISODE_AXES
     )(state)

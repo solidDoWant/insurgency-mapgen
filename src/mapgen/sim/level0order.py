@@ -57,8 +57,9 @@ PICKUP_NONE, PICKUP_UNDER_WAY, PICKUP_DONE, PICKUP_NOT_FOUND = 0, 1, 2, 3
 # A throw is refused until this long after the sprint key is released (the engine refused a press after 0.109 s and
 # took one after 0.203 s).
 SPRINT_THROW_SECONDS: Final = 0.2
-# The speed cap while a reload runs in a sprint, under a theater with `allow_reload_sprint 1` (units per second).
-RELOAD_SPRINT_SPEED: Final = 216.0
+# The theater's `allow_reload_sprint` for the weapons of the TUG 3.9 theater, which the simulator plays (measured: the
+# reload ran in its standing time). The stock theater does not set the key, and the engine's default is off.
+RELOAD_IN_SPRINT: Final = True
 
 
 class Order(NamedTuple):
@@ -133,8 +134,8 @@ class OrderContext(NamedTuple):
     throw_kind: Any  # the pressed throw's kind
     throw_area: Any  # the pressed throw's area
     reloading: Any  # a reload under way
-    # The theater's `allow_reload_sprint`. False (the engine default, no key in any stock theater): a reload pressed in
-    # a sprint is dropped. True: it runs, and the speed is capped at `RELOAD_SPRINT_SPEED` until it ends.
+    # The theater's `allow_reload_sprint` (`RELOAD_IN_SPRINT`). False: a reload pressed in a sprint is dropped. True: it
+    # runs, and the motor lowers the speed as in any reload (`mapgen.sim.speedfactors`).
     allow_reload_sprint: Any
     # The sprint was released less than `SPRINT_THROW_SECONDS` ago, so the engine refuses a throw.
     sprint_released: Any
@@ -504,14 +505,9 @@ def _run_instead(order: Order, applies: Any) -> tuple[Order, Any]:
 def row_17(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
     """Sprint + reload. Without `allow_reload_sprint` (the stock theaters) a reload pressed in a sprint starts and is
     dropped, no rounds load, and the sprint goes on; the bot has to press reload again after the sprint. With it
-    (TUG) the reload runs in its standing time and the speed is capped at `RELOAD_SPRINT_SPEED` until it ends."""
-    allowed = jnp.asarray(ctx.allow_reload_sprint)
-    sprint = _sprint(order)
-    dropped = sprint & order.reload & ~ctx.reloading & ~allowed
-    capped = sprint & (order.reload | ctx.reloading) & allowed & (order.speed > RELOAD_SPRINT_SPEED)
-    return order._replace(
-        reload=_pick(dropped, False, order.reload), speed=_pick(capped, RELOAD_SPRINT_SPEED, order.speed)
-    ), jnp.maximum(_flag(dropped, DROPPED), _flag(capped, CHANGED))
+    (TUG) both orders stay: the reload runs in its standing time, and the motor slows the sprint for it."""
+    dropped = _sprint(order) & order.reload & ~ctx.reloading & ~jnp.asarray(ctx.allow_reload_sprint)
+    return order._replace(reload=_pick(dropped, False, order.reload)), _flag(dropped, DROPPED)
 
 
 def row_18(order: Order, ctx: OrderContext) -> tuple[Order, Any]:
@@ -692,7 +688,7 @@ __all__ = [
     "PICKUP_NONE",
     "PICKUP_NOT_FOUND",
     "PICKUP_UNDER_WAY",
-    "RELOAD_SPRINT_SPEED",
+    "RELOAD_IN_SPRINT",
     "ROWS",
     "ROW_RULES",
     "ROW_WIDTH",

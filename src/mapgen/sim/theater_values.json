@@ -1706,6 +1706,62 @@
     },
     {
       "definition": "player_settings",
+      "key": "damage/velocityhitgroups/hitgroup_chest",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/velocityhitgroups/hitgroup_chest",
+        "state": "set",
+        "value": 0.6
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/velocityhitgroups/hitgroup_leftleg",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/velocityhitgroups/hitgroup_leftleg",
+        "state": "set",
+        "value": 0.2
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/velocityhitgroups/hitgroup_rightleg",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/velocityhitgroups/hitgroup_rightleg",
+        "state": "set",
+        "value": 0.2
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "damage/velocityhitgroups/hitgroup_stomach",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/damage/velocityhitgroups/hitgroup_stomach",
+        "state": "set",
+        "value": 0.6
+      }
+    },
+    {
+      "definition": "player_settings",
       "engine_default": {
         "known": true,
         "note": "The server reads no health key for players. Each spawn sets health and max health to 100.",
@@ -1723,6 +1779,20 @@
       "tug": {
         "key": "player_settings/health",
         "state": "unset"
+      }
+    },
+    {
+      "definition": "player_settings",
+      "key": "slide/post_sprint_grace",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "file": "theater_tug_39_base_player.theater",
+        "key": "player_settings/slide/post_sprint_grace",
+        "state": "set",
+        "value": 0.08
       }
     },
     {
@@ -1757,6 +1827,46 @@
         "key": "player_settings/speed/frac_side_move",
         "state": "set",
         "value": 0.6
+      }
+    },
+    {
+      "definition": "player_settings",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets 0.75; InitFromKV reads frac_speed_reload with the current value as its default.",
+        "offset": "0x2c8b81",
+        "read": true,
+        "symbol": "CTheaterPlayerSettings::Clear()",
+        "value": 0.75
+      },
+      "key": "speed/frac_speed_reload",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_settings/speed/frac_speed_reload",
+        "state": "unset"
+      }
+    },
+    {
+      "definition": "player_settings",
+      "engine_default": {
+        "known": true,
+        "note": "Clear sets 0.6; InitFromKV reads frac_speed_sights with the current value as its default.",
+        "offset": "0x2c8b88",
+        "read": true,
+        "symbol": "CTheaterPlayerSettings::Clear()",
+        "value": 0.6
+      },
+      "key": "speed/frac_speed_sights",
+      "section": "player",
+      "stock": {
+        "state": "not_read"
+      },
+      "tug": {
+        "key": "player_settings/speed/frac_speed_sights",
+        "state": "unset"
       }
     },
     {

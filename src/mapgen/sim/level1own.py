@@ -259,8 +259,7 @@ class OwnTrack:
             throw_kind=jnp.full(n, -1, jnp.int32),
             throw_area=jnp.full(n, -1, jnp.int32),
             reloading=jnp.asarray(np.asarray(reloading).reshape(n)),
-            # The stock theater's default; this observation does not read the theater's key.
-            allow_reload_sprint=jnp.zeros(n, jnp.bool_),
+            allow_reload_sprint=jnp.full(n, level0order.RELOAD_IN_SPRINT),
             sprint_released=jnp.asarray(level0order.sprint_just_released(now, self.sprinted_at).reshape(n)),
         )
         _, flag, rows = _resolve_all(order, ctx)

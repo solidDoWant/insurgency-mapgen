@@ -15,6 +15,7 @@ from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbullets import BulletHits, Hits
 
 CHEST = bullet_damage.HIT_GROUPS.index("chest")
+STOMACH = bullet_damage.HIT_GROUPS.index("stomach")
 # One round of it kills a player with full health at 300 units.
 WEAPON = "weapon_m14"
 CYCLE = 0.1
@@ -22,9 +23,16 @@ LATE = TICK / 2
 
 
 def _tick(
-    first_at: list[float], target: list[int], *, shots: list[int], health: float = 100.0, key: Any = None
+    first_at: list[float],
+    target: list[int],
+    *,
+    shots: list[int],
+    health: float = 100.0,
+    key: Any = None,
+    at: list[int] | None = None,
 ) -> Hits:
-    """One tick of agents that each fire at the chest of `target`, 300 units away, without any error."""
+    """One tick of agents that each fire at the chest (or the hit groups `at`) of `target`, 300 units away, without any
+    error."""
     count = len(target)
     bullets = BulletHits([WEAPON] * count, [CYCLE] * count, aim_spread=[0.0] * count)
     return bullets.tick(
@@ -33,7 +41,7 @@ def _tick(
         target=jnp.asarray(target),
         distance=jnp.full(count, 300.0),
         stance=jnp.zeros(count, jnp.int32),
-        aim_group=jnp.full(count, CHEST),
+        aim_group=jnp.asarray([CHEST] * count if at is None else at),
         spread_tan=jnp.zeros(count),
         view_error=jnp.zeros((count, 2)),
         health=jnp.full(count, health),
@@ -75,6 +83,20 @@ def test_both_fire_when_no_round_kills() -> None:
 @pytest.mark.parametrize(("first_at", "killer"), [([0.0, LATE, 0.0], 0), ([LATE, 0.0, 0.0], 1)])
 def test_the_round_that_takes_the_last_health_gets_the_kill(first_at: list[float], killer: int) -> None:
     assert int(_tick(first_at, [2, 2, 0], shots=[1, 1, 0]).killer[2]) == killer
+
+
+@pytest.mark.parametrize(("first_at", "last"), [([0.0, LATE, 0.0], STOMACH), ([LATE, 0.0, 0.0], CHEST)])
+def test_the_group_of_the_last_round_in_time_is_the_one_that_slows(first_at: list[float], last: int) -> None:
+    hits = _tick(first_at, [2, 2, 0], shots=[1, 1, 0], health=1000.0, at=[CHEST, STOMACH, CHEST])
+    assert np.asarray(hits.group).tolist() == [-1, -1, last]
+
+
+def test_a_round_that_never_left_slows_nobody() -> None:
+    late = _tick([0.0, LATE], [1, 0], shots=[0, 1], at=[CHEST, STOMACH])
+    assert np.asarray(late.group).tolist() == [STOMACH, -1]
+    # The same round with its shooter shot dead before it.
+    dead = _tick([0.0, LATE], [1, 0], shots=[1, 1], at=[CHEST, STOMACH])
+    assert np.asarray(dead.group).tolist() == [-1, CHEST]
 
 
 def test_the_engagement_orders_the_rounds_by_the_times_of_its_guns() -> None:
