@@ -862,7 +862,7 @@ def _stand_flashed(
         return None if value is None else jnp.where(off, other, value).astype(value.dtype)
 
     orders = orders._replace(
-        move_area=held(orders.move_area, obs.nav_area),
+        move_area=held(orders.move_area, obs.nav_area if facts.halt is None else facts.halt),
         stance=held(orders.stance, facts.agent_stance[obs.players]),
         aim_agent=held(orders.aim_agent, -1),
         fire=held(orders.fire, False),

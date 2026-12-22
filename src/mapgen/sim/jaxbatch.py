@@ -4348,9 +4348,10 @@ class JaxPolicies:
             return None
         players = jnp.asarray(self._players[team])
         never = jnp.full(core["alive"].shape[0], -1, jnp.int32)
+        here = self._ids[core["area_index"]]
         return StockFacts(
             agent_alive=core["alive"],
-            agent_area=self._ids[core["area_index"]],
+            agent_area=here,
             health=core["health"][players],
             shot_time=own[f"{_STOCK}shot_time"],
             shot_target=own[f"{_STOCK}shot_target"],
@@ -4364,6 +4365,7 @@ class JaxPolicies:
             lit_time=core.get("light_noticed_tick", never)[players] * jnp.float32(TICK),
             lit_user=core.get("light_noticed_user", never)[players],
             flashed=core["flashed_until"][players] > tick if "flashed_until" in core else None,
+            halt=jnp.where(core.get("motor_driven", False), -1, here)[players],
         )
 
     def _area_fire_state(self, batch: JaxBatch, rounds: int) -> State:
