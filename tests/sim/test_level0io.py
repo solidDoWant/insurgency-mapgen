@@ -24,6 +24,7 @@ from mapgen.sim.level0io import (
     LEAN_CHOICES,
     LOOKAHEAD_FEATURES,
     MOVE_SCALE,
+    OWN_FEATURES,
     SIGHTINGS,
     TARGET_FEATURES,
     USE,
@@ -103,9 +104,10 @@ def test_the_order_input_drops_the_route_the_knobs_and_the_targets_velocity() ->
     assert np.asarray(features(obs, False)).tobytes() == np.asarray(features(shifted, False)).tobytes()
 
 
-# The columns of the ordered target: after the velocity, the view, the five flags and the ammunition estimate.
-TARGET_COLUMNS = slice(11, 11 + TARGET_FEATURES)
-AIM_COLUMNS = slice(TARGET_COLUMNS.stop, TARGET_COLUMNS.stop + VIEW_ERROR_FEATURES)
+# The columns of the ordered target and of the order's aim point: the last of the bot's own columns.
+_AIM = OWN_FEATURES - VIEW_ERROR_FEATURES
+TARGET_COLUMNS = slice(_AIM - TARGET_FEATURES, _AIM)
+AIM_COLUMNS = slice(_AIM, OWN_FEATURES)
 
 
 def test_the_input_shows_the_ordered_target_only_while_the_bot_sees_it() -> None:
