@@ -298,6 +298,17 @@ def test_the_policy_plays_the_numbers_read_from_the_game() -> None:
             "forget": FORGET,
         },
         "retake": {"hunt_from": list(HUNT_FROM), "spot_wait": list(j.SPOT_WAIT)},
+        "arousal": {
+            "every": j.AROUSAL_EVERY,
+            "suppressed": j.SUPPRESSED,
+            "fired_lately": j.FIRED_LATELY,
+            "in_combat": j.IN_COMBAT,
+            "rises_suppressed": j.AROUSAL_SUPPRESSED,
+            "rises_fire": j.AROUSAL_FIRE,
+            "rises_combat": j.AROUSAL_COMBAT,
+            "falls": j.AROUSAL_FALLS,
+            "middle": j.AROUSAL_MIDDLE,
+        },
         "guard": {"seconds": list(GUARD_SECONDS), "leave": list(LEAVE_GUARD)},
         "hold": {
             "class": j.HOLDER,
@@ -1078,14 +1089,76 @@ def test_our_servers_bots_fire_bursts_of_1_to_3_seconds_with_short_pauses() -> N
     server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}
     fired = "".join("x" if f else "." for f in _shots(_Bots(_hold_map(), **server), 30.0))
     first, *rest = [r for r in fired.replace(".", " ").split() if r]
-    # Recognition and delay end after 1.025 s, then the head must be still for 0.39 s. The earliest of the engine's bots
-    # fired after 1.36 s.
-    assert fired.index("x") == 15
+    # A calm bot's recognition and delay end after 0.865 s, then the head must be still for 0.39 s. The earliest of the
+    # engine's bots fired after 1.36 s.
+    assert fired.index("x") == 13
     bursts = [first, *rest[:-1]]
     assert len(bursts) > 4
     assert all(9 <= len(b) <= 31 for b in bursts)
     pauses = [len(p) for p in fired.strip(".").replace("x", " ").split()]
     assert set(pauses) <= {4, 5}  # the engine's bots paused 0.36 s here
+
+
+def _arousal(bots: _Bots, start: float, seconds: int, **call: Any) -> list[float]:
+    """The arousal of bot 1 at the end of each of `seconds` seconds."""
+    levels = []
+    for i in range(seconds * 10):
+        bots.call(start + i / 10, **call)
+        levels.append(float(bots.state.arousal[0]))
+    return levels[9::10]
+
+
+def test_fire_and_a_fight_excite_a_bot_and_quiet_calms_it() -> None:
+    # The enemy it watches does not make it fire before its attack delay is over.
+    bots = _Bots(_hold_map(), attack_delay=100.0)
+    # It is in a fight from its second decision on: a quarter each second, up to 5.
+    assert _arousal(bots, QUIET, 4, attacker=3, seen_by=(0,)) == [0.0, 0.25, 0.5, 0.75]
+    assert _arousal(bots, QUIET + 4, 30, attacker=3, seen_by=(0,))[-1] == 5.0
+    firing = _Bots(_hold_map())
+    assert _arousal(firing, QUIET, 12, attacker=3, seen_by=(0,))[-1] > 4.0
+    # Nobody to fight: it falls by a quarter each second. A dead bot is calm.
+    firing.state = firing.state._replace(known_at=jnp.full((3, 4), -jnp.inf), mode=jnp.zeros(3, jnp.int32))
+    high = float(firing.state.arousal[0])
+    late = _arousal(firing, QUIET + 40, 4)
+    assert late == [high - 0.25 * i for i in range(1, 5)]
+    firing.call(QUIET + 50, alive=(False, True, True))
+    assert float(firing.state.arousal[0]) == 0.0
+
+
+def test_a_flashed_bot_gets_no_excitement_from_shots_it_does_not_fire() -> None:
+    free, stopped = (_Bots(_hold_map()) for _ in range(2))
+    assert _arousal(free, QUIET, 6, attacker=3, seen_by=(0,))[-1] > 1.25
+    # Stopped before it began to fight, it stays calm.
+    assert _arousal(stopped, QUIET, 6, attacker=3, seen_by=(0,), flashed=(0,)) == [0.0] * 6
+    assert np.isneginf(float(stopped.state.fired_at[0]))
+
+
+def test_suppression_excites_a_bot_that_has_no_enemy() -> None:
+    assert _arousal(_Bots(_hold_map()), QUIET, 4, suppression=36.0) == [0.5, 1.0, 1.5, 2.0]
+    assert _arousal(_Bots(_hold_map()), QUIET, 4, suppression=35.0) == [0.0] * 4
+    assert _arousal(_Bots(_hold_map()), QUIET, 30, suppression=80.0)[-1] == 7.0
+
+
+def test_a_bots_arousal_sets_the_speed_of_its_head_and_of_its_recognition() -> None:
+    levels = jnp.asarray([0.0, 2.75, 5.0, 7.5, 10.0, 12.5])
+    factor = np.asarray(jaxstock.arousal_factor(levels, 1.9, 1.6, 0.85))
+    assert factor == pytest.approx([1.9, 1.78, 1.6, 1.3, 0.85, 0.85])
+    server: dict[str, Any] = {n: pair[1] for n, pair in STOCK_SETTINGS.items()}
+
+    def play(level: float) -> tuple[int, float]:
+        """The decision of bot 1's first shot at a new enemy, and how far off its aim is two seconds after it began."""
+        bots = _Bots(_hold_map(), **server)
+        bots.call(QUIET)
+        bots.state = bots.state._replace(arousal=jnp.full(3, level))
+        fired, off = [], []
+        for i in range(1, 30):
+            fired.append(bool(bots.call(QUIET + i / 10, attacker=3, seen_by=(0,)).fire[0]))
+            off.append(float(bots.state.off[0]))
+        return fired.index(True), off[20]
+
+    (calm_shot, calm_off), (excited_shot, excited_off) = play(0.0), play(10.0)
+    assert excited_shot < calm_shot
+    assert excited_off < calm_off
 
 
 def test_a_burst_climbs_as_the_games_bots_measured_it() -> None:

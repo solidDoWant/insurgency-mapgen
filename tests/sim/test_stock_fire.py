@@ -18,6 +18,7 @@ import pytest
 from mapgen.sim import jaxstock, level2env
 from mapgen.sim.constants import TICK
 from mapgen.sim.jaxbatch import JaxEngagement
+from mapgen.sim.jaxstock import StockState
 from mapgen.sim.kits import kit_guns
 from mapgen.sim.level2env import LEVEL2_STAGES, Level2Config, Level2Env, scripted_commander
 from mapgen.sim.map import SimArea, SimEdge, SimMap, SimObjective, SimStage, SimZone, visibility_matrix
@@ -43,6 +44,10 @@ CROUCHED = {
 }
 # Units from the attacker's area to the one around the corner.
 BESIDE = 400.0
+# The arousal of the game's bot in these runs. It was not logged: it follows from their schedule and the measured rates.
+# One bot played the 80 to 90 tries of a run, each 10 s long and 2 s apart, so it never calmed down. It reached its
+# highest level, which is 10 with our server's settings, by the fourth try and kept it.
+AROUSAL = 10.0
 GOLDEN = Path("tests/fixtures/engine_golden.json")
 
 
@@ -86,6 +91,15 @@ def _bots_of_the_game_runs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(jaxstock, "POSTURE_AGAIN", 0.0)
 
 
+def _start_as_in_the_game(env: Level2Env, engagement: int) -> None:
+    """Excite the bots like the game's one, and give them their gun in hand as it had when it saw the attacker."""
+    team, guns = env.batch.hook_state[0], env.batch.hook_state[engagement]
+    level = f"state.{env.defend_team}.{StockState._fields.index('arousal')}"
+    team[level] = np.full_like(np.asarray(team[level]), AROUSAL)
+    guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
+    guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
+
+
 @pytest.mark.parametrize("light", ["bright", "dark"])
 @pytest.mark.parametrize("distance", [300, 1000, 2500])
 def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
@@ -104,10 +118,7 @@ def test_a_stock_bot_hits_as_often_as_the_games_bot_outside_the_known_gaps(
     batch.state["health"] = np.full_like(np.asarray(batch.state["health"]), 1e6)
     places, health = np.asarray(batch.state["positions"]).copy(), np.asarray(batch.state["health"])[:, 0]
     env.play(scripted_commander(env.sim_map), seconds=1 / 64)
-    # The game's bot had its gun in hand when it saw the attacker.
-    guns = batch.hook_state[engagement]
-    guns["gun_wait"] = np.zeros_like(np.asarray(guns["gun_wait"]))
-    guns["gun_racked"] = np.ones_like(np.asarray(guns["gun_racked"]))
+    _start_as_in_the_game(env, engagement)
     fired, shots, hits = (np.zeros(ROUNDS, dtype=int) for _ in range(3))
     held = np.zeros((len(STANCES), ROUNDS), dtype=int)
     stance = f"stance.{env.defend_team}"

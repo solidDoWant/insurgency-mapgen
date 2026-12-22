@@ -249,6 +249,21 @@ HEAD_STILL: Final = 100.0
 # The head follows the point the bot wants to aim at. After each `StockSettings.tracking` seconds, times a draw between
 # these two, it gets the speed that takes it there in `tracking` seconds.
 HEAD_RENEWS: Final = (0.8, 1.2)
+# Arousal (`CINSBotBody::UpdateArousal`, `GetArousalFalloff`): a level of each bot, from 0, that changes once in
+# `AROUSAL_EVERY` seconds. The first cause that holds counts: it is suppressed above `SUPPRESSED`, it fired in the last
+# `FIRED_LATELY` seconds, it fights or fired in the last `IN_COMBAT` seconds. The level rises by the cause's step while
+# its whole part is below the cause's highest level, and stays there. Without a cause it falls. Up to `AROUSAL_MIDDLE`
+# the settings `*_calm` and `*_middle` hold the ends of a straight line, and `*_middle` and `*_high` from there to
+# twice that level.
+AROUSAL_EVERY: Final = 1.0
+SUPPRESSED: Final = 35.0
+FIRED_LATELY: Final = 1.0
+IN_COMBAT: Final = 5.0
+AROUSAL_SUPPRESSED: Final = 0.5
+AROUSAL_FIRE: Final = 0.5
+AROUSAL_COMBAT: Final = 0.25
+AROUSAL_FALLS: Final = 0.25
+AROUSAL_MIDDLE: Final = 5.0
 # What a bot does: nothing, guard a spawn point, look at a place, go round the hiding spots of the point in a
 # counterattack, fight, hold a hiding spot around the point.
 IDLE, GUARD, LOOK, RETAKE, COMBAT, HOLD = range(6)
@@ -277,6 +292,15 @@ class StockSettings(NamedTuple):
     death_radius: Any  # units within which it notices a teammate die unseen
     suppress_seen: Any  # seconds it must have seen an enemy in all to fire at the place where it lost them
     suppress_for: Any  # seconds after the loss in which it begins to
+    tracking_calm: Any  # the factor of `tracking` of a bot at arousal 0 ...
+    tracking_middle: Any  # ... at `AROUSAL_MIDDLE` ...
+    tracking_high: Any  # ... and at twice that
+    recognise_calm: Any  # the same for `recognise`
+    recognise_middle: Any
+    recognise_high: Any
+    arousal_combat: Any  # the highest arousal that a fight alone gives ...
+    arousal_fire: Any  # ... that its own fire gives
+    arousal_suppressed: Any  # ... and that suppression gives
 
 
 # The game's default of each setting (server library) and the value of our servers (`mapgen.build.bot_settings`).
@@ -300,6 +324,15 @@ STOCK_SETTINGS: Final[dict[str, tuple[float, float]]] = {
     "death_radius": (100.0, 200.0),
     "suppress_seen": (1.0, 0.25),
     "suppress_for": (2.0, 5.0),
+    "tracking_calm": (1.25, 1.9),
+    "tracking_middle": (1.0, 1.6),
+    "tracking_high": (1.0, 0.85),
+    "recognise_calm": (1.0, 0.8),
+    "recognise_middle": (0.9, 0.85),
+    "recognise_high": (1.3, 0.5),
+    "arousal_combat": (5.0, 10.0),
+    "arousal_fire": (5.0, 10.0),
+    "arousal_suppressed": (7.0, 12.0),
 }
 # The game's name of each setting. `share_unseen` is 0.65 times the same setting as `share_seen`.
 STOCK_CVARS: Final[dict[str, str]] = {
@@ -322,6 +355,15 @@ STOCK_CVARS: Final[dict[str, str]] = {
     "suppress_seen": "ins_bot_suppress_visible_requirement",
     "suppress_for": "ins_bot_suppressing_fire_duration",
     "death_radius": "ins_bot_friendly_death_hearing_distance",
+    "tracking_calm": "ins_bot_arousal_frac_aimtracking_min",
+    "tracking_middle": "ins_bot_arousal_frac_aimtracking_med",
+    "tracking_high": "ins_bot_arousal_frac_aimtracking_max",
+    "recognise_calm": "ins_bot_arousal_frac_recognizetime_min",
+    "recognise_middle": "ins_bot_arousal_frac_recognizetime_med",
+    "recognise_high": "ins_bot_arousal_frac_recognizetime_max",
+    "arousal_combat": "ins_bot_arousal_combat_max",
+    "arousal_fire": "ins_bot_arousal_firing_max",
+    "arousal_suppressed": "ins_bot_arousal_suppression_max",
 }
 SettingsChoice = Literal["default", "server", "drawn"]
 
@@ -464,6 +506,9 @@ class StockState(NamedTuple):
     danger_since: Any  # P x 2A: since when it has each grenade and charge on the ground in view, inf without
     flee_to: Any  # the area it runs to from one of them, -1 for none
     flee_until: Any  # when it gives that up, -inf when it does not run
+    arousal: Any  # how excited it is, from 0
+    aroused_at: Any  # when that changes next
+    fired_at: Any  # when it last fired
 
 
 def stock_state(players: int, agents: int | None = None) -> StockState:
@@ -525,6 +570,9 @@ def stock_state(players: int, agents: int | None = None) -> StockState:
         danger_since=jnp.full((players, 2 * count), jnp.inf, jnp.float32),
         flee_to=jnp.full(players, -1, jnp.int32),
         flee_until=jnp.full(players, -jnp.inf, jnp.float32),
+        arousal=jnp.zeros(players, jnp.float32),
+        aroused_at=jnp.full(players, -jnp.inf, jnp.float32),
+        fired_at=jnp.full(players, -jnp.inf, jnp.float32),
     )
 
 
@@ -815,6 +863,47 @@ def aim_offset(settings: StockSettings, distance: Any, light: Any, seen_for: Any
     return jnp.maximum(
         amount * jnp.clip(1.0 - seen_for / settle, 0.0, 1.0), HEAD_ERROR * jnp.clip(1.0 - steady_for, 0.0, 1.0)
     )
+
+
+def arousal_factor(level: Any, calm: Any, middle: Any, high: Any) -> Any:
+    """What a bot at arousal `level` multiplies a setting with. The game takes the whole part of the level."""
+    part = jnp.floor(level) / AROUSAL_MIDDLE
+    return jnp.where(
+        part <= 1.0, calm + (middle - calm) * part, middle + (high - middle) * jnp.clip(part - 1.0, 0.0, 1.0)
+    )
+
+
+def excite(settings: StockSettings, level: Any, *, suppressed: Any, fired_ago: Any, fights: Any) -> Any:
+    """The arousal of each bot after a step from `level`. `fired_ago` is the time since its last shot in seconds."""
+    causes = [suppressed, fired_ago < FIRED_LATELY, fights | (fired_ago <= IN_COMBAT)]
+    highest = jnp.select(causes, [settings.arousal_suppressed, settings.arousal_fire, settings.arousal_combat])
+    step = jnp.select(causes, [AROUSAL_SUPPRESSED, AROUSAL_FIRE, AROUSAL_COMBAT])
+    rises = causes[0] | causes[1] | causes[2]
+    return jnp.where(
+        rises, level + jnp.where(jnp.floor(level) < highest, step, 0.0), jnp.maximum(level - AROUSAL_FALLS, 0.0)
+    )
+
+
+def _aroused(
+    obs: TeamObservations, state: StockState, settings: StockSettings, live: Any
+) -> tuple[StockSettings, Any, Any]:
+    """The settings with the head's tracking and the recognition of each bot, its arousal and when that changes next."""
+    now = obs.time
+    due = live & (now >= state.aroused_at - _SLACK)
+    level = excite(
+        settings,
+        state.arousal,
+        suppressed=jnp.zeros_like(live) if obs.suppression is None else obs.suppression > SUPPRESSED,
+        fired_ago=now - state.fired_at,
+        fights=state.mode == COMBAT,
+    )
+    level = jnp.where(live, jnp.where(due, level, state.arousal), 0.0)
+    s = settings
+    own = settings._replace(
+        tracking=s.tracking * arousal_factor(level, s.tracking_calm, s.tracking_middle, s.tracking_high),
+        recognise=s.recognise * arousal_factor(level, s.recognise_calm, s.recognise_middle, s.recognise_high),
+    )
+    return own, level, jnp.where(due, now + AROUSAL_EVERY, state.aroused_at)
 
 
 def first_shot_delay(settings: StockSettings, distance: Any) -> Any:
@@ -1376,6 +1465,7 @@ def _stand_flashed(
         say_at=held(new.say_at, jnp.where(jnp.isinf(state.say_at), jnp.inf, new.say_at)),
         target=held(new.target, -1),
         burst=held(new.burst, jnp.nan),
+        fired_at=held(new.fired_at, state.fired_at),
     )
     return orders, new
 
@@ -1396,6 +1486,8 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         target=jnp.where(again, -1, state.target),
         say_at=jnp.where(again, jnp.inf, state.say_at),
         look_after=jnp.where(again, -jnp.inf, state.look_after),
+        arousal=jnp.where(again, 0.0, state.arousal),
+        fired_at=jnp.where(again, -jnp.inf, state.fired_at),
         was_alive=state.was_alive & ~again,
     )
     facts = no_facts(obs) if obs.stock is None else obs.stock
@@ -1406,6 +1498,7 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         jnp.isnan(state.time), jax.random.uniform(jax.random.fold_in(key, 1), state.drawn.shape), state.drawn
     )
     settings = StockSettings(*(low + (high - low) * d for low, high, d in zip(*params, drawn, strict=True)))
+    settings, arousal, aroused_at = _aroused(obs, state, settings, live)
 
     # A dead bot forgets everything; so does every bot its task when a new stage begins.
     fresh = ~live | (state.stage != stage)
@@ -1605,6 +1698,9 @@ def _stock_defend(  # noqa: PLR0915 - one decision, in the engine's order
         flee_to=flee_to,
         flee_until=flee_until,
         drawn=drawn,
+        arousal=arousal,
+        aroused_at=aroused_at,
+        fired_at=jnp.where(fires, now, state.fired_at),
         look_after=look_after,
         health=facts.health,
         was_alive=obs.alive,
