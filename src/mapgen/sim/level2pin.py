@@ -38,7 +38,8 @@ from mapgen.sim.level1pin import (
     pin_checkpoint,
     pin_level0,
 )
-from mapgen.sim.settings import PositionNoise
+from mapgen.sim.perceptionsettings import read_perception
+from mapgen.sim.settings import PositionNoise, SettingsError
 from mapgen.sim.trainer import RUN_INFO_NAME, TrainerError
 
 KEYS: Final = ("level0", "level1")
@@ -79,8 +80,19 @@ def parse_lower_levels(level2: Mapping[str, Any]) -> LowerLevels:
     )
 
 
+def _perception(stored: Mapping[str, Any]) -> dict[str, Any]:
+    """The perception settings the stored models record. A checkpoint that records none, or in a form the current code
+    cannot read, gets the defaults: its record then differs from the current one, so its exams run."""
+    noisy = stored.get("layout", {}).get("observation", {}).get("enemy_uncertainty")
+    defaults = {"position_noise": PositionNoise() if noisy else None}
+    try:
+        return {**defaults, **read_perception(stored.get("models", {}).get("perception", {}))}
+    except SettingsError:
+        return defaults
+
+
 def _level1_config(stored: Mapping[str, Any]) -> Level1Config:
-    """A level-1 config with the switches that the stored layout records."""
+    """A level-1 config with the switches that the stored fingerprint records."""
     layout = stored.get("layout", {})
     observation, heads = layout.get("observation", {}), layout.get("action_heads", {})
     played = observation.get("kit_stats", {}) or {}
@@ -92,7 +104,7 @@ def _level1_config(stored: Mapping[str, Any]) -> Level1Config:
     named = set(heads.get("heads", {}))
     return Level1Config(
         area_rows=observation.get("area_rows", 0),
-        position_noise=PositionNoise() if observation.get("enemy_uncertainty") else None,
+        **_perception(stored),
         team_counts=observation.get("team_counts", False),
         kit_stats=bool(played),
         armour_classes=observation.get("armour_classes", False),

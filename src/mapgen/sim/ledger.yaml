@@ -314,7 +314,7 @@ rows:
   - id: sight.concealment
     rule: Smoke and foliage hide a target without blocking sight. They widen the position error and make a miss more likely, by the depth of the line inside them.
     source: placeholder
-    value: "0.25 units of position error per unit of depth, miss rate 0.004 per unit of depth, a moving target hidden by 0.5 of the depth. All interim. Method: a person marks a target behind smoke at several depths."
+    value: "0.25 units of position error per unit of depth, miss rate 0.004 per unit of depth, a moving target hidden by 0.5 of the depth. All interim. Method: a person marks a target behind smoke at several depths. Off by default. A level-1 run turns it on with `position_noise.concealment` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.Concealment]
     engine_check: none
     parity_case: none
@@ -323,7 +323,7 @@ rows:
   - id: sight.position_noise
     rule: A player's idea of where a seen enemy or a seen shot is has an error that grows with the range. A seen shot's time is also off a little.
     source: placeholder
-    value: "Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. No source exists yet. The human traces hold no mark or sight events. So the noise on a marked position and the time error of a seen shot cannot be taken from them. Do not read these numbers as measured. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view."
+    value: "Standard deviation 4 units plus 0.02 units per unit of range. A seen shot's time is off by 0.1 s. Add 20 units per second since the enemy was last seen. No source exists yet. The human traces hold no mark or sight events. So the noise on a marked position and the time error of a seen shot cannot be taken from them. Do not read these numbers as measured. Geometry: about 0.09 degrees per pixel at the screen centre at 1,280 px, with an assumed 90 degree field of view. Off by default. A level-1 run turns it on with `position_noise` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.PositionNoise]
     engine_check: none
     parity_case: none
@@ -350,7 +350,7 @@ rows:
   - id: sight.glare
     rule: A bright light that shines at a viewer hides what is near it in the viewer's view. It is close to blinding at short range. It is weaker with distance and with the angle between the beam and the viewer. A lit flashlight makes its bearer easier to see in the dark. It never hides its bearer.
     source: placeholder
-    value: "Strength 1 at point-blank range and a half at 400 units. The beam cosine is raised to the 4th power. The viewer must look inside a 90 degree cone. A target within 25 degrees of the light in the view is hidden, and the hiding falls to 0 at that edge. A lit flashlight adds 0.5 of the full-light level to its bearer's light. The theater has no blind or flash value for a flashlight, so all values are interim. Method: a person stands in front of a lit flashlight at several ranges and angles. The person marks each range and angle at which a target beside it is still seen. Turning a flashlight on or off is a later order. It is not built."
+    value: "Strength 1 at point-blank range and a half at 400 units. The beam cosine is raised to the 4th power. The viewer must look inside a 90 degree cone. A target within 25 degrees of the light in the view is hidden, and the hiding falls to 0 at that edge. A lit flashlight adds 0.5 of the full-light level to its bearer's light. The theater has no blind or flash value for a flashlight, so all values are interim. Method: a person stands in front of a lit flashlight at several ranges and angles. The person marks each range and angle at which a target beside it is still seen. Turning a flashlight on or off is a later order. It is not built. Off by default. A level-1 run turns it on with `position_noise.glare` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.Glare]
     engine_check: none
     parity_case: none
@@ -359,7 +359,7 @@ rows:
   - id: sight.darkness
     rule: A target in a dark area is missed more often and seen with a larger position error. The effect is zero at full light. Stock bots do not change.
     source: placeholder
-    value: "full light at level 300, 20 units of position error and a 0.5 miss chance per look in total darkness. All interim. No trace or measurement gives them yet. Method: a person marks a target in dark and lit rooms."
+    value: "full light at level 300, 20 units of position error and a 0.5 miss chance per look in total darkness. All interim. No trace or measurement gives them yet. Method: a person marks a target in dark and lit rooms. Off by default. A level-1 run turns it on with `position_noise.darkness` in its `level1:` mapping."
     implemented_at: [mapgen.sim.settings.Darkness]
     engine_check: none
     parity_case: none
@@ -386,7 +386,7 @@ rows:
   - id: sound.voice_lines
     rule: A character makes sounds through the chat wheel and other triggers (callouts, reload and grenade shouts), and others hear them like other sounds.
     source: engine
-    value: "Static read of the sound scripts: the close voice is the TALKING level (60 dB), heard inside 500 units, by enemies too (the scripts have no team filter). A reload shout repeats after 30 s, a grenade shout after 7 s. Past 1000 units the game plays a radio version. Whether enemies hear it is not decided, so it is not modelled (unresolved). Only reload and grenade shouts are played."
+    value: "Static read of the sound scripts: the close voice is the TALKING level (60 dB), heard inside 500 units, by enemies too (the scripts have no team filter). A reload shout repeats after 30 s, a grenade shout after 7 s. Past 1000 units the game plays a radio version. Whether enemies hear it is not decided, so it is not modelled (unresolved). Only reload and grenade shouts are played. Off by default. A level-1 run turns it on with `voice_lines` and `live_grenades` in its `level1:` mapping."
     implemented_at: [mapgen.sim.voiceperception.CLOSE_VOICE_RANGE]
     engine_check: tests/sim/test_voice_lines.py::test_an_enemy_inside_the_voice_range_hears_a_reload_and_one_outside_does_not
     parity_case: none
@@ -533,7 +533,7 @@ rows:
   - id: perception.hit_flash
     rule: A player that is hit sees a full-screen colour flash. It starts within 40 ms, fades in about 0.5 s and is the same size for 5 to 50 damage.
     source: measured
-    value: "40 ms start, 0.5 s fade. The level-1 curriculum page still says this line is pending."
+    value: "40 ms start, 0.5 s fade. The level-1 curriculum page still says this line is pending. Off by default. A level-1 run turns it on with `health_noise` in its `level1:` mapping. The same setting gives a gunfire hit its direction mark. Without it, only a blast has one."
     implemented_at: [mapgen.sim.settings.HealthNoise]
     engine_check: none
     parity_case: none
@@ -578,7 +578,7 @@ rows:
   - id: perception.team_channels
     rule: A player learns of teammates only through channels, each with its own refresh, delay and noise.
     source: placeholder
-    value: "values in `CHANNELS`. The knobs `team.mark_noise` (the noise on a marked position, default `position_sigma`) and `team.callout_delay` (default `sighting_delay`) change them per run. The owner session will measure both. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. Method: a server plugin logs `player_hurt` with the hitgroup. A second client tests `mp_friendlyfire`. Audio goes through a PulseAudio null sink. First re-apply the client pod from `spikes/k8s/client-pod.yaml`."
+    value: "values in `CHANNELS`. The knobs `team.mark_noise` (the noise on a marked position, default `position_sigma`) and `team.callout_delay` (default `sighting_delay`) change them per run. The owner session will measure both. The server files give no refresh or delay for the HUD channels. All are interim. Unmeasured: the shooter's hit cue, the kill feed, the wave counter, a seen reload and teammate markers. Method: a server plugin logs `player_hurt` with the hitgroup. A second client tests `mp_friendlyfire`. Audio goes through a PulseAudio null sink. First re-apply the client pod from `spikes/k8s/client-pod.yaml`. On by default, with these values. A level-1 run changes the knobs with `team_skills` in its `level1:` mapping."
     implemented_at: [mapgen.sim.teamchannels.CHANNELS]
     engine_check: none
     parity_case: none

@@ -1,13 +1,14 @@
 """`mapgen sim train` for a config with `curriculum: level1`: the level-1 trainer in a run folder.
 
 The `level1:` mapping of the config sets fields of `Level1Config` (the environment) and `Level1TrainConfig` (the
-trainer, with `rewards` and `league` as nested mappings); an unknown key is an error. The regions are sampled from the
-training maps (not the held-out ones) of `corpus` or `region_files` as the level-1 environment does, with
-`region_count` and `region_cache` as at level 0. A stage with explosives on gets each region's explosive tables, built
-from the collision mesh of its map; otherwise none are built. A pinned level-0 checkpoint (the `level0` key,
-`mapgen.sim.level1pin`) plays the learners' team through the motor on each region's hull field; `scripted` keeps
-the batch's own walk. The run folder gets what `level1trainer.train`
-writes, plus `config.yaml`,
+trainer, with `rewards` and `league` as nested mappings); an unknown key is an error. The perception settings
+(`position_noise`, `health_noise`, `team_skills`) are nested mappings too (`mapgen.sim.perceptionsettings`). The
+regions are sampled from the training maps (not the held-out ones) of `corpus` or `region_files` as the level-1
+environment does, with `region_count` and `region_cache` as at level 0. A stage with explosives on gets each
+region's explosive tables, built from the collision mesh of its map; otherwise none are built. A pinned level-0
+checkpoint (the `level0` key, `mapgen.sim.level1pin`) plays the learners' team through the motor on each region's
+hull field; `scripted` keeps the batch's own walk. The run folder gets what `level1trainer.train` writes, plus
+`config.yaml`,
 `train.pid`, the heartbeat files, `timing.jsonl` memory lines and `peak_memory.json`: the device's and the process's
 memory counters, read after each iteration's PPO update, so the peak covers the rollouts, the pool
 and the update. A run folder with `resume.msgpack` continues from it; SIGTERM stops after the running iteration,
@@ -64,9 +65,11 @@ from mapgen.sim.level1trainer import (
     train,
 )
 from mapgen.sim.map import SimMap
+from mapgen.sim.perceptionsettings import PERCEPTION_KEYS, read_perception
 from mapgen.sim.regionmap import region_sim_map
 from mapgen.sim.regions import STOCK_MAPS, Region, RegionSource, sample_regions, shared_sources
 from mapgen.sim.removedkeys import reject_removed_keys
+from mapgen.sim.settings import SettingsError
 from mapgen.sim.trainer import TIMING_NAME, TrainConfig, TrainerError, prepare_run, read_config
 
 PID_NAME: Final = "train.pid"
@@ -148,6 +151,7 @@ ENVIRONMENT_KEYS: Final = frozenset(
         "respawn_lives",
         "contract",
         "task_urgency",
+        *PERCEPTION_KEYS,
     }
 )
 _NO_MESH: Final = CollisionMesh(np.zeros((0, 3)), np.zeros((0, 3), dtype=int))
@@ -173,6 +177,16 @@ def _stage_named(name: object) -> CurriculumStage:
     return stages[name]
 
 
+def _check_lit(config: Level1Config) -> None:
+    """Refuse a lit flashlight of a bot that the stage does not have."""
+    glare = config.position_noise.glare if config.position_noise else None
+    bots = sum(config.team_sizes())
+    if glare is not None and not all(type(a) is int and 0 <= a < bots for a in glare.lit):
+        raise TrainerError(
+            f"level1: position_noise.glare.lit must hold bot numbers from 0 to {bots - 1}, not {list(glare.lit)}"
+        )
+
+
 def settings_of(level1: Mapping[str, Any]) -> tuple[Level1Config, Level1TrainConfig]:
     """The environment and the trainer settings that the `level1:` mapping of a config names. Its `level0` key is the
     pinned level-0 checkpoint (`mapgen.sim.level1pin`), checked by `train_level1`."""
@@ -180,6 +194,10 @@ def settings_of(level1: Mapping[str, Any]) -> tuple[Level1Config, Level1TrainCon
     reject_removed_keys(level1, {"bullet_damage"}, BULLET_DAMAGE_REMOVED, TrainerError, "level1")
     parse_level0(level1.get(LEVEL0_KEY))
     environment = {k: v for k, v in level1.items() if k in ENVIRONMENT_KEYS}
+    try:
+        environment.update(read_perception(environment))
+    except SettingsError as error:
+        raise TrainerError(f"level1: {error}") from error
     if STAGE_KEY in level1:
         environment["stage"] = _stage_named(level1[STAGE_KEY])
     rest = {
@@ -191,6 +209,7 @@ def settings_of(level1: Mapping[str, Any]) -> tuple[Level1Config, Level1TrainCon
                 raise TrainerError(f"level1: {name} must be a mapping")
             rest[name] = _build(cls, rest[name])
     config = _build(Level1Config, environment)
+    _check_lit(config)
     if config.combat and not config.kit_stats:
         raise TrainerError(
             "level1: a combat run trains across weapons, so the network must read its kit: turn on kit_stats "

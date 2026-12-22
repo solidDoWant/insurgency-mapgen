@@ -225,9 +225,9 @@ def level0_fingerprint(config: TrainConfig, params: Any = None, *, throw_head: b
 
 def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, params: Any = None) -> Fingerprint:
     """The layout of a level-1 checkpoint trained with `config`, and its models: the exam rules, the fingerprint
-    of the level-0 checkpoint beneath it (`scripted` while level 1 plays over the scripted motor) and the order
-    latency. The switches of `config` set which inputs and which heads exist. With the saved `params`, it also
-    records the input widths the network really has."""
+    of the level-0 checkpoint beneath it (`scripted` while level 1 plays over the scripted motor), the order
+    latency and the perception settings (`mapgen.sim.perceptionsettings`). The switches of `config` set which inputs
+    and which heads exist. With the saved `params`, it also records the input widths the network really has."""
     from mapgen.sim import (  # noqa: PLC0415
         areafeatures,
         grenadeperception,
@@ -240,6 +240,7 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         level1learned,
         level1observations,
         level1order,
+        perceptionsettings,
         weapon_stats,
     )
     from mapgen.sim.level1env import KNOB_NAMES, ROUTE_WIDTH, SETTING_NAMES, URGENCIES  # noqa: PLC0415
@@ -336,6 +337,9 @@ def level1_fingerprint(config: Level1Config, level0: Fingerprint | None = None, 
         "gun": mv.GUN_VERSION,
         "level0": level0 if level0 is not None else "scripted",
         "order_latency": config.order_latency,
+        # How much noise and which sounds the bots learnt with: the values fill the same inputs, whatever they are.
+        # Always recorded, so a later change of a default shows.
+        "perception": perceptionsettings.perception_document(config),
         **({"hit_model": mv.HIT_MODEL_VERSION} if config.combat else {}),
     }
     return {"schema": {"name": SCHEMA_NAME, "version": SCHEMA_VERSION}, "layout": layout, "models": models}
