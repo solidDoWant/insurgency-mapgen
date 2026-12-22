@@ -106,7 +106,7 @@ def _goals(orders: Orders) -> Goals:
     env = _env()
     width = env.tables.waypoints.shape[2]
     looks = jnp.asarray([LOOK] * len(env.sim_map.stages), jnp.float32)
-    return contract_goals_of(orders, jnp.zeros(3), env.tables, looks, area_centers(env.sim_map), 0, width)
+    return contract_goals_of(orders, env.tables, looks, area_centers(env.sim_map), 0, width)
 
 
 def test_each_goal_kind_maps_to_the_stand_ins_level_one_goal() -> None:
@@ -120,10 +120,11 @@ def test_each_goal_kind_maps_to_the_stand_ins_level_one_goal() -> None:
     taken = _goals(_contract_orders([GOAL_TAKE, GOAL_TAKE, GOAL_NONE], [x, x, x], route=0))
     assert [int(k) for k in taken.kind] == [FOLLOW_ROUTE, FOLLOW_ROUTE, NO_GOAL]
     assert int(taken.count[0]) > 0
-    # With no route, a take walks to X by the shortest path.
+    # With no route, a take walks to X by the shortest path, and fights on the way as on a route.
     walked = _goals(_contract_orders([GOAL_TAKE, GOAL_TAKE, GOAL_TAKE], [x, x, x]))
-    assert [int(k) for k in walked.kind] == [MOVE_TO] * 3
-    assert [int(a) for a in walked.area] == [x] * 3
+    assert [int(k) for k in walked.kind] == [FOLLOW_ROUTE] * 3
+    assert [int(n) for n in walked.count] == [1] * 3
+    assert [int(a) for a in walked.waypoints[:, 0]] == [x] * 3
 
 
 def test_three_holds_of_one_group_on_one_area_all_hold_that_area() -> None:

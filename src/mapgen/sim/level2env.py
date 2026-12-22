@@ -62,7 +62,7 @@ from mapgen.sim.jaxlayered import (
     layered_defenders,
     layered_params,
 )
-from mapgen.sim.jaxmotor import command
+from mapgen.sim.jaxmotor import SLACK, command
 from mapgen.sim.jaxscripted import (
     AttackTables,
     attack_tables,
@@ -433,16 +433,25 @@ def _center(where: AreaCenters, area: Any) -> Any:
     return jnp.where((where.ids[i] == area)[..., None], where.centers[i], jnp.nan)
 
 
-def watch_points(orders: Orders, where: AreaCenters) -> tuple[Any, Any]:
-    """What each bot of one round's contract orders watches (P x 3) and whether it watches anything (P).
+def _outside(where: AreaCenters, area: Any) -> Any:
+    """The area a leave of each `area` (P ids) goes to: the nearest other area of the map, by centre; -1 for none."""
+    gap = jnp.linalg.norm(where.centers[None, :, :] - _center(where, area)[:, None, :], axis=-1)
+    gap = jnp.where(jnp.isnan(gap) | (where.ids[None, :] == area[:, None]), jnp.inf, gap)
+    return jnp.where(jnp.isfinite(gap).any(axis=1), where.ids[jnp.argmin(gap, axis=1)], -1)
+
+
+def watch_points(orders: Orders, where: AreaCenters, team: Orders | None = None) -> tuple[Any, Any]:
+    """What each bot of one round's contract orders watches (P x 3) and whether it watches anything (P). `team` are
+    the orders a watched group is read from (default: `orders`).
 
     A watch names a group (the centre of the goal area of that group's first ordered bot) or else an area (its
     centre). There is no default: a bot whose watch names nothing, a group with no ordered bot that has a goal
     area, or an area the map lacks, watches nothing and its point is zeros."""
-    goal_at = _center(where, orders.area)
-    has_goal = ordered_of(orders) & (orders.area >= 0) & ~jnp.isnan(goal_at).any(axis=-1)
+    team = orders if team is None else team
+    goal_at = _center(where, team.area)
+    has_goal = ordered_of(team) & (team.area >= 0) & ~jnp.isnan(goal_at).any(axis=-1)
     named = (
-        has_goal[None, :] & (orders.group[None, :] == orders.watch_group[:, None]) & (orders.watch_group >= 0)[:, None]
+        has_goal[None, :] & (team.group[None, :] == orders.watch_group[:, None]) & (orders.watch_group >= 0)[:, None]
     )
     by_group = goal_at[jnp.argmax(named, axis=1)]
     by_area = _center(where, orders.watch_area)
@@ -455,48 +464,47 @@ def watch_points(orders: Orders, where: AreaCenters) -> tuple[Any, Any]:
 
 def contract_goals_of(  # noqa: PLR0917
     orders: Orders,
-    depart_at: Any,
     tables: AttackTables,
     looks: Any,
     where: AreaCenters,
     stage: Any,
     width: int,
+    team: Orders | None = None,
 ) -> Goals:
-    """The level-1 goals of one round's contract orders, played by the scripted level-1 stand-in.
+    """The level-1 goals of one round's contract orders, played by the scripted level-1 stand-in. `stage` is the stage
+    the orders are of: one index, or one for each bot. `team` are the orders a watched group is read from.
 
-    Move is `MOVE_TO` X. Take is `FOLLOW_ROUTE` on the order's route, or with no route the walk to X (the shortest
-    path). Hold is `HOLD_ANGLE` at X itself, looking at the watch point when the order has one, else at the
-    stage's default look. Leave is `FALL_BACK` to the area nearest X that is not X. No goal clears a room, no hold
-    spreads over nearby areas, and no watch is filled in when the order names none. The urgency is not read: the
-    stand-in ignores it."""
+    Move is `MOVE_TO` X. Take is `FOLLOW_ROUTE` on the order's route, or with no route on X alone (the shortest
+    path), so a bot that takes X fights on its way either way. Hold is `HOLD_ANGLE` at X itself, looking at the watch
+    point when the order has one, else at the stage's default look. Leave is `FALL_BACK` to the area nearest X that is
+    not X. No goal clears a room, no hold spreads over nearby areas, and no watch is filled in when the order names
+    none. The urgency is not read: the stand-in ignores it."""
     players = orders.goal_kind.shape[0]
     routes = tables.waypoints.shape[1]
     route = jnp.clip(orders.route, 0, routes - 1)
     count = jnp.where((orders.route >= 0) & (orders.route < routes), tables.lengths[stage, route], 0)
     has_route = count > 0
-    row = jnp.where(has_route[:, None], tables.waypoints[stage, route], -1)
     goal_at = _center(where, orders.area)
     has_area = (orders.area >= 0) & ~jnp.isnan(goal_at).any(axis=-1)
+    straight = jnp.full((players, width), -1, jnp.int32).at[:, 0].set(orders.area.astype(jnp.int32))
+    row = jnp.where(has_route[:, None], tables.waypoints[stage, route], straight)
+    count = jnp.where(has_route, count, 1)
     goal = orders.goal_kind
     kind = jnp.select(
         [
-            (goal == GOAL_TAKE) & has_route,
-            (goal == GOAL_TAKE) & has_area,
+            (goal == GOAL_TAKE) & (has_route | has_area),
             (goal == GOAL_MOVE) & has_area,
             (goal == GOAL_HOLD) & has_area,
             (goal == GOAL_LEAVE) & has_area,
         ],
-        [FOLLOW_ROUTE, MOVE_TO, MOVE_TO, HOLD_ANGLE, FALL_BACK],
+        [FOLLOW_ROUTE, MOVE_TO, HOLD_ANGLE, FALL_BACK],
         NO_GOAL,
     ).astype(jnp.int32)
-    watched, has_watch = watch_points(orders, where)
+    watched, has_watch = watch_points(orders, where, team)
     default = jnp.broadcast_to(looks[stage], (players, 3))
     default = jnp.where(jnp.isnan(default), 0.0, default)
     point = jnp.where(has_watch[:, None], watched, default)
-    # The area a leave falls back to: the nearest other area of the map, by centre.
-    gap = jnp.linalg.norm(where.centers[None, :, :] - goal_at[:, None, :], axis=-1)
-    gap = jnp.where(jnp.isnan(gap) | (where.ids[None, :] == orders.area[:, None]), jnp.inf, gap)
-    outside = jnp.where(jnp.isfinite(gap).any(axis=1), where.ids[jnp.argmin(gap, axis=1)], -1)
+    outside = _outside(where, orders.area)
     kind = jnp.where((kind == FALL_BACK) & (outside < 0), NO_GOAL, kind).astype(jnp.int32)
     area = jnp.select(
         [(kind == MOVE_TO) | (kind == HOLD_ANGLE), kind == FALL_BACK],
@@ -509,7 +517,6 @@ def contract_goals_of(  # noqa: PLR0917
         point=point.astype(jnp.float32),
         waypoints=jnp.where((kind == FOLLOW_ROUTE)[:, None], row, -1).astype(jnp.int32),
         count=jnp.where(kind == FOLLOW_ROUTE, count, 0).astype(jnp.int32),
-        depart_at=depart_at.astype(jnp.float32),
     )
 
 
@@ -540,16 +547,18 @@ def depart_times(
 
 
 class CommandedState(NamedTuple):
-    """The commanded attackers' state: the standing orders and their start times (first, so the environment
-    can set them), then the skills'."""
+    """The commanded bots' state: the standing orders, the game second each of them starts and the stage it was given
+    in (first, so the environment can set them), then the orders the bots play now with their stage, and the skills'.
+
+    A standing order waits until its start time. Until then the bot goes on with the order it had before, on that
+    order's stage, or stays when it had none."""
 
     orders: Orders
     depart_at: Any
+    stage: Any
+    playing: Orders
+    playing_stage: Any
     skills: SkillState
-
-
-def _stage(obs: TeamObservations) -> jax.Array:
-    return jnp.where(obs.objective_index >= 0, obs.objective_index, 0)
 
 
 def _commanded_attack(
@@ -561,21 +570,25 @@ def _commanded_attack(
 ) -> tuple[Any, CommandedState]:
     tables, looks, where, throws = bound
     width = tables.waypoints.shape[2]
-    goals = contract_goals_of(state.orders, state.depart_at, tables, looks, where, _stage(obs), width)
+    due = obs.time >= state.depart_at - SLACK
+    playing = jax.tree.map(lambda new, old: jnp.where(due, new, old), state.orders, state.playing)
+    stage = jnp.where(due, state.stage, state.playing_stage)
+    goals = contract_goals_of(playing, tables, looks, where, stage, width, team=state.orders)
     live = obs.alive & obs.active
     goals = goals._replace(kind=jnp.where(live, goals.kind, NO_GOAL).astype(jnp.int32))
     intents, skill = skills(obs, goals, state.skills, params.skills, key)
     if not throws:
-        return command(intents), CommandedState(state.orders, state.depart_at, skill)
-    # A utility order is carried out once: level 1 makes the throw at this decision and the order is spent.
-    asked = live & (state.orders.utility > UTILITY_NONE) & (state.orders.utility_area >= 0)
+        return command(intents), state._replace(playing=playing, playing_stage=stage, skills=skill)
+    # A utility order is carried out once: level 1 makes the throw at the first decision from its start time on, and
+    # the order is spent.
+    asked = live & due & (state.orders.utility > UTILITY_NONE) & (state.orders.utility_area >= 0)
     intents = carry_out_throw(intents, state.orders.utility - 1, state.orders.utility_area, asked)
     orders = command(intents)._replace(throw_kind=intents.throw_kind, throw_area=intents.throw_area)
     spent = state.orders._replace(
         utility=jnp.where(asked, UTILITY_NONE, state.orders.utility).astype(jnp.int32),
         utility_area=jnp.where(asked, -1, state.orders.utility_area).astype(jnp.int32),
     )
-    return orders, CommandedState(spent, state.depart_at, skill)
+    return orders, CommandedState(spent, state.depart_at, state.stage, playing, stage, skill)
 
 
 def _commanded_attack_throwing(
@@ -1239,7 +1252,13 @@ class Level2Env:
         sim, config = self.sim_map, self.config
         attack = self.tables
         defend = defend_tables(sim, config.scripted)
-        named = np.concatenate([np.asarray(t).ravel() for t in (attack.waypoints, defend.holds, defend.objective)])
+        # A bot walks only to an area that is named here: every area an order can name, and where a leave of it goes.
+        zones = np.unique(np.asarray(attack.zone))
+        orderable = area_centers(sim)
+        outside = np.asarray(_outside(orderable, jnp.asarray(zones[zones >= 0], jnp.int32)))
+        named = np.concatenate(
+            [np.asarray(t).ravel() for t in (attack.waypoints, defend.holds, defend.objective, zones, outside)]
+        )
         looks = jnp.asarray(
             [st.objective.position if st.objective is not None else (np.nan, np.nan, np.nan) for st in sim.stages]
             or [(np.nan, np.nan, np.nan)],
@@ -1251,6 +1270,9 @@ class Level2Env:
             return CommandedState(
                 no_orders(players),
                 jnp.zeros(players, jnp.float32),
+                jnp.zeros(players, jnp.int32),
+                no_orders(players),
+                jnp.zeros(players, jnp.int32),
                 skill_state(players, agents, width),
             )
 
@@ -1260,7 +1282,7 @@ class Level2Env:
         commanded = JaxTeam(
             functools.partial(
                 _commanded_attack_throwing if self._throws else _commanded_attack_plain,
-                jax.tree_util.tree_map(jnp.asarray, (attack, looks, area_centers(sim))),
+                jax.tree_util.tree_map(jnp.asarray, (attack, looks, orderable)),
             ),
             attack_init,
             layered_params(config.scripted, SkillParams()),
@@ -1367,8 +1389,10 @@ class Level2Env:
         play them from the next tick.
         `decision` is the index of the decision that made them (the current one by default); it seeds the jitter.
 
-        A bot whose order is the same as its standing one keeps its start time, unless the stage changed.
-        Any other bot leaves at `depart_times` of the new orders."""
+        Each order, its utility included, waits until its start time; until then the bot goes on with the order it had
+        (`CommandedState`). A bot whose order is the same as its standing one keeps its start time, unless the stage
+        changed. Any other order starts at `depart_times` of the new orders. A throw that still waits stays ordered
+        when the same order comes again without a utility."""
         self._check_commanded(side)
         own = self.batch.hook_state[0]
         mine = self._sides[side]
@@ -1400,15 +1424,37 @@ class Level2Env:
             row = Orders(**{name: value[r] for name, value in zip(names, new, strict=True)})
             leave = depart_times(row, travel, self.time, jitter)
             depart[r] = np.where(changed[r], leave, depart[r])
+        self._keep_waiting_throws(mine, old, new, changed, depart)
         allowed = self._allowed_utility(new[names.index("utility")], new[names.index("utility_area")], players, side)
         if self.config.contract:
             self._start_statuses(mine, new[names.index("goal_kind")], new[names.index("area")], changed, areas)
-            self._start_utility(mine, new[names.index("utility")], new[names.index("utility_area")], allowed)
+            starts = np.maximum(np.round(depart / TICK).astype(np.int64), self.batch.tick)
+            self._start_utility(mine, new[names.index("utility")], new[names.index("utility_area")], allowed, starts)
         new[names.index("utility")] = np.where(allowed, new[names.index("utility")], UTILITY_NONE)
         new[names.index("utility_area")] = np.where(allowed, new[names.index("utility_area")], -1)
         for k, value in enumerate(new):
             own[f"state.{team}.{k}"] = value.astype(old[k].dtype)
         own[f"state.{team}.{len(names)}"] = depart.astype(np.float32)
+        given = own[f"state.{team}.{len(names) + 1}"]
+        own[f"state.{team}.{len(names) + 1}"] = np.where(changed, np.maximum(stage, 0)[:, None], given).astype(np.int32)
+
+    def _keep_waiting_throws(
+        self,
+        side: _SideState,
+        old: Sequence[np.ndarray[Any, Any]],
+        new: list[np.ndarray[Any, Any]],
+        changed: np.ndarray[Any, Any],
+        depart: np.ndarray[Any, Any],
+    ) -> None:
+        """Put each standing throw that still waits for its start back into the `new` orders that repeat the bot's
+        order without a throw. A changed order without a throw drops it, and its status with it."""
+        k, where = self._order_names.index("utility"), self._order_names.index("utility_area")
+        waits = (np.asarray(old[k]) > UTILITY_NONE) & (new[k] == UTILITY_NONE)
+        keep = waits & ~changed & (depart > self.time + 1e-6)
+        new[k], new[where] = np.where(keep, old[k], new[k]), np.where(keep, old[where], new[where])
+        if side.status:
+            status = side.status["utility_status"]
+            side.status["utility_status"] = np.where(waits & ~keep, UTILITY_STATUS_NONE, status).astype(np.int32)
 
     def _start_statuses(
         self,
@@ -1432,16 +1478,18 @@ class Level2Env:
         utility: np.ndarray[Any, Any],
         area: np.ndarray[Any, Any],
         allowed: np.ndarray[Any, Any],
+        starts: np.ndarray[Any, Any],
     ) -> None:
-        """Start the utility status of each bot given a utility order now: pending when the order stands, failed
-        when the bot holds no such item (or the stage has no such kind, or Y is no area of the map)."""
+        """Start the utility status of each bot given a utility order that starts at tick `starts`: pending when the
+        order stands, failed when the bot holds no such item (or the stage has no such kind, or Y is no area of the
+        map)."""
         st = side.status
         ordered = utility > UTILITY_NONE
         start = np.where(allowed, UTILITY_STATUS_PENDING, UTILITY_STATUS_FAILED)
         st["utility_status"] = np.where(ordered, start, st["utility_status"]).astype(np.int32)
         st["utility_kind"] = np.where(ordered, utility, st["utility_kind"]).astype(np.int32)
         st["utility_area"] = np.where(ordered, area, st["utility_area"]).astype(np.int32)
-        st["utility_since"] = np.where(ordered, self.batch.tick, st["utility_since"]).astype(np.int64)
+        st["utility_since"] = np.where(ordered, starts, st["utility_since"]).astype(np.int64)
 
     def _allowed_utility(
         self,

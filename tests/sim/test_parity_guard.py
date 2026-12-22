@@ -46,6 +46,8 @@ def _yard(kind: str) -> RegionSource:
 def _across(level: str, source: RegionSource, start: Point, target: Point, steps: int) -> Trace:
     if level == "level0_across":
         return world.run_level0(source, start, target, steps, across=True)
+    if level == "level2_across":
+        return world.run_level2_across(world.yard(sees=True), start, target, steps)
     return world.run_level1_across(source, start, target, steps)
 
 
@@ -57,7 +59,7 @@ def _trace(kind: str, level: str, start: Point, goal: Point, steps: int) -> Trac
         return world.run_level0(source, start, target, steps)
     if level == "level1":
         return world.run_level1(source, start, target, steps)
-    if level in ("level0_across", "level1_across"):
+    if level.endswith("_across"):
         return _across(level, source, start, target, steps)
     if level == "level1_opponent":
         return world.run_level1_opponent(source, start, target, steps)
@@ -383,9 +385,7 @@ NO_LEVEL_2 = (
 )
 
 # The cases where a level disagrees with level 0 today, and why. A fix removes its entry.
-NO_VIEW = "level 2 has no view: its bots walk at the full speed in every direction"
 DISAGREE: dict[tuple[str, Level], str] = {
-    ("side_walk_distance", "level2"): NO_VIEW,
     ("shot_damage_far", "level1"): "at 3000 units level 1 takes 39.6 health where level 0 takes 40",
     ("shot_damage_far", "level2"): "at 3000 units level 2 takes 39.6 health where level 0 takes 40",
     (
